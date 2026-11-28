@@ -39,6 +39,13 @@ impl ViewState {
             self.visible.len(),
             comparison.rows().len(),
         );
+        if self.timing {
+            let _ = writeln!(
+                preview,
+                "Timing thresholds · {}",
+                comparison.timing_thresholds()
+            );
+        }
         if comparison.limited {
             let _ = writeln!(preview, "{COMPARISON_LIMIT}");
         }
@@ -220,6 +227,13 @@ impl Snapshot {
             "Timing-only changes · {}",
             if self.timing { "Included" } else { "Hidden" }
         )?;
+        if self.timing || compare.timing_thresholds() != Default::default() {
+            writeln!(
+                output,
+                "Timing thresholds · {}",
+                compare.timing_thresholds()
+            )?;
+        }
         writeln!(
             output,
             "Reported changes · {} of {}",

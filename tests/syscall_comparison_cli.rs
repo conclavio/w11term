@@ -141,6 +141,130 @@ fn compares_offline_with_matching_error_evidence_and_optional_timing() {
 }
 
 #[test]
+fn custom_timing_cutoffs_pick_qualifying_evidence_and_preserve_outcome_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let enter = "5 execve(\"/bin/diag\", [\"diag\"], NULL) = 0\n";
+    fs::write(
+        path.join("working.strace"),
+        format!(
+            "{enter}{}",
+            concat!(
+                "5 access(\"/tmp/config\", F_OK) = 0 <0.000100>\n",
+                "5 access(\"/tmp/config\", F_OK) = 0 <0.000800>\n",
+                "5 access(\"/tmp/large\", F_OK) = 0 <0.100000>\n",
+                "5 chdir(\"/tmp/target\") = 0 <0.001000>\n",
+            )
+        ),
+    )
+    .unwrap();
+    fs::write(
+        path.join("failing.strace"),
+        format!(
+            "{enter}{}",
+            concat!(
+                "5 access(\"/tmp/config\", F_OK) = 0 <0.000300>\n",
+                "5 access(\"/tmp/config\", F_OK) = 0 <0.001200>\n",
+                "5 access(\"/tmp/large\", F_OK) = 0 <0.120000>\n",
+                "5 chdir(\"/tmp/target\") = -1 EACCES (Permission denied) <0.001000>\n",
+            )
+        ),
+    )
+    .unwrap();
+    let files = ["--working", "working.strace", "--failing", "failing.strace"];
+    let run = |options: &[&str]| compare(path, &[files.as_slice(), options].concat());
+    let default = report(&run(&["--include-timing"]));
+    assert_eq!(default["total_changes"], 1);
+    assert!(default.get("timing_thresholds").is_none());
+    assert_eq!(default["changes"][0]["kind"], "result");
+
+    let small = report_with_code(
+        &run(&[
+            "--include-timing",
+            "--min-timing-ms",
+            "0.200000",
+            "--min-timing-percent",
+            "50",
+            "--filter",
+            "access /tmp/config",
+            "--fail-on-change",
+        ]),
+        2,
+    );
+    assert_eq!(
+        small["timing_thresholds"],
+        json!({"minimum_delta_ns": 200000, "minimum_slower_percent": 50})
+    );
+    assert_eq!(small["changes"][0]["evidence_pair"], 1);
+    assert_eq!(
+        small["changes"][0]["failing_evidence"]["duration_ns"],
+        300000
+    );
+    assert_eq!(small["change_check"]["confirmed_changes"], 1);
+
+    let later = report(&run(&["--include-timing", "--min-timing-ms", "0.300001"]));
+    assert_eq!(later["total_changes"], 2);
+    let timing = later["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "timing")
+        .unwrap();
+    assert_eq!(timing["evidence_pair"], 2);
+    assert_eq!(timing["failing_evidence"]["duration_ns"], 1200000);
+    let relative = report(&run(&["--include-timing", "--min-timing-percent", "10"]));
+    assert_eq!(relative["total_changes"], 2);
+    assert!(
+        relative["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["kind"] == "timing" && row["duration_delta_ms"] == 20.0)
+    );
+    let strict = report(&run(&[
+        "--include-timing",
+        "--min-timing-ms",
+        "30",
+        "--min-timing-percent",
+        "0",
+    ]));
+    assert_eq!(strict["changes"], default["changes"]);
+
+    for (options, expected) in [
+        (&["--min-timing-ms", "1"][..], "require --include-timing"),
+        (
+            &["--include-timing", "--min-timing-ms", "-1"],
+            "nonnegative milliseconds",
+        ),
+        (
+            &["--include-timing", "--min-timing-ms", "0.0000001"],
+            "six decimal places",
+        ),
+        (
+            &[
+                "--include-timing",
+                "--min-timing-ms",
+                "18446744073709.551616",
+            ],
+            "nonnegative milliseconds",
+        ),
+        (
+            &["--include-timing", "--min-timing-percent", "101"],
+            "whole percent from 0 to 100",
+        ),
+    ] {
+        let error = run(options);
+        assert_eq!(error.status.code(), Some(1), "{error:?}");
+        assert!(error.stdout.is_empty());
+        let reply: Value = serde_json::from_slice(&error.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(expected),
+            "{reply:?}"
+        );
+    }
+}
+
+#[test]
 fn change_check_reports_uncertain_matches_and_incomplete_records_as_inconclusive() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

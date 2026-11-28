@@ -1905,6 +1905,8 @@ Choose **File descriptors** to follow open files, sockets and pipes. Search by p
 
 Open the working capture and choose **Compare with failing trace…**. The comparison pairs processes by the executable and observed ancestry, then aligns syscall sequences by name and resource. It uses recorded descriptor lifetimes and process relationships to interpret numbers that differ between runs. Select a change to see both original records, the result or count delta, and available timing relative to each run's start. Turn on **Include timing-only changes** to include calls that differ by at least 1 ms and by at least a quarter of the slower duration. Some alignments are marked uncertain when evidence is incomplete or several sequences could match. Use the evidence arrows to see each record inside a repeated group.
 
+With timing-only changes enabled, edit **Minimum timing change (ms)** and **Minimum share of slower call (%)**, then choose **Apply timing thresholds**. A matched call must meet both minima. Leave either field blank to use its default. Changing these values keeps the applied filter and any timing reference that still resolves. Added calls, missing calls, changed counts, and changed results are independent of these cutoffs.
+
 Choose **Open working evidence** or **Open failing evidence** to open that run in a separate trace tab at the group and raw-record page containing the selected call. The viewer marks the call in its original records. Close the source tab to return to the comparison with its filter, timing reference, and selected evidence in place.
 
 Choose **Swap runs** to make the other trace the working baseline. The viewer realigns the loaded records, recalculates the deltas, and reapplies the active filter. It selects the first visible divergence and keeps your timing reference when the same calls still align. **Choose another failing trace…** and **Back to working trace** use the new baseline.
@@ -1917,10 +1919,13 @@ Choose **Export comparison…**, then choose Text or JSON under **Save as type**
 
 Use `compare-syscall-traces` to compare saved runs from a script without a GUI or SSH connection. Repeat `--working` or `--failing` to supply each side's `strace -ff` files. The command uses the viewer's normalization and matching, including errno filters and the default of hiding timing-only rows. Add `--include-timing` to include those rows. Use `--anchor WORKING_FILE:LINE,FAILING_FILE:LINE` to choose a reliably aligned pair, including an unchanged call. File positions and line numbers start at 1. File positions follow the order of the arguments for each side. An unfinished and resumed call uses its entry time.
 
+Use `--min-timing-ms` and `--min-timing-percent` with `--include-timing`. Milliseconds can have up to six decimal places. The percentage is a whole number from 0 to 100. A zero disables that minimum, and identical durations stay out of timing-only results. Custom minima appear in the JSON `timing_thresholds` object as nanoseconds and percent.
+
 ```powershell
 $report = & $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --filter 'openat ENOENT' | ConvertFrom-Json
 $report.changes
 & $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --anchor '1:12,1:15'
+& $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --include-timing --min-timing-ms 0.2 --min-timing-percent 15
 & $ctl compare-syscall-traces --working '.\working.21' --working '.\working.22' --failing '.\failing.77' --failing '.\failing.78' --include-timing --output-file '.\syscall-comparison.json'
 ```
 

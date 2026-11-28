@@ -1,4 +1,4 @@
-use super::{Comparison, Kind, Row, RowMatch, TimingAnchor};
+use super::{Comparison, Kind, Row, RowMatch, TimingAnchor, TimingThresholds};
 use crate::syscall_trace::{MAX_QUERY_CHARS, MergeOrder, Outcome, Trace, duration_delta_ms};
 use serde::{Serialize, Serializer, ser::SerializeSeq};
 use std::{
@@ -116,6 +116,7 @@ impl Comparison {
             failing: source(&self.traces[1]),
             filter,
             include_timing,
+            timing_thresholds: self.timing_thresholds.custom(),
             limited: self.limited,
             total_changes: self.rows.len(),
             timing_anchor: anchor.map(|anchor| AnchorReport::from_comparison(self, anchor)),
@@ -165,6 +166,8 @@ struct Report<'a> {
     failing: Source<'a>,
     filter: &'a str,
     include_timing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timing_thresholds: Option<TimingThresholds>,
     limited: bool,
     total_changes: usize,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -8,11 +8,12 @@ use std::{
 };
 
 mod report;
+mod timing;
 pub use report::ChangeCheckStatus;
+pub use timing::TimingThresholds;
 
 const MAX_ROWS: usize = 20_000;
 const LOOKAHEAD: usize = 48;
-const TIME_FLOOR_NS: u64 = 1_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -81,12 +82,21 @@ pub struct Comparison {
     traces: [Arc<Trace>; 2],
     rows: Vec<Row>,
     pub limited: bool,
+    timing_thresholds: TimingThresholds,
     orders: [Vec<usize>; 2],
     paired_events: Vec<Option<NonZeroU32>>,
 }
 
 impl Comparison {
     pub fn build(working: Arc<Trace>, failing: Arc<Trace>) -> Self {
+        Self::build_with_timing(working, failing, TimingThresholds::default())
+    }
+
+    pub fn build_with_timing(
+        working: Arc<Trace>,
+        failing: Arc<Trace>,
+        timing_thresholds: TimingThresholds,
+    ) -> Self {
         let traces = [working, failing];
         let processes = traces.each_ref().map(|trace| Processes::read(trace));
         let (pairs, identities) = pair_processes(&processes);
@@ -96,6 +106,7 @@ impl Comparison {
             traces: traces.clone(),
             rows: Vec::new(),
             limited: normalized.iter().any(|side| side.limited),
+            timing_thresholds,
             orders: Default::default(),
             paired_events: vec![None; traces[0].events.len()],
         };
@@ -143,6 +154,21 @@ impl Comparison {
 
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    pub fn timing_thresholds(&self) -> TimingThresholds {
+        self.timing_thresholds
+    }
+
+    /// Locate the row and evidence index for an event in the same source trace.
+    pub fn evidence_position(&self, side: usize, event: usize) -> Option<(usize, usize)> {
+        let order = self.orders.get(side)?;
+        self.rows.iter().enumerate().find_map(|(index, row)| {
+            order[row.spans[side].clone()]
+                .iter()
+                .position(|&candidate| candidate == event)
+                .map(|sample| (index, sample))
+        })
     }
 
     pub fn row_visible(&self, index: usize, include_timing: bool) -> bool {
@@ -268,7 +294,8 @@ impl Comparison {
                                 NonZeroU32::new(right.event as u32 + 1);
                         }
                     }
-                    if let Some(difference) = paired_difference(left, right) {
+                    if let Some(difference) = paired_difference(left, right, self.timing_thresholds)
+                    {
                         self.store(
                             [before, after],
                             difference,
@@ -981,7 +1008,7 @@ impl Difference {
     }
 }
 
-fn paired_difference(left: &Run, right: &Run) -> Option<Difference> {
+fn paired_difference(left: &Run, right: &Run, thresholds: TimingThresholds) -> Option<Difference> {
     let mut result = None;
     let mut changes = 0;
     let mut timing = None;
@@ -991,8 +1018,7 @@ fn paired_difference(left: &Run, right: &Run) -> Option<Difference> {
             changes += 1;
         }
         if let Some((a, b)) = left.duration.zip(right.duration)
-            && a.abs_diff(b) >= TIME_FLOOR_NS
-            && a.abs_diff(b) >= a.max(b) / 4
+            && thresholds.matches(a, b)
         {
             timing.get_or_insert(index);
         }

@@ -16,7 +16,7 @@ mod descriptors;
 mod summary;
 pub use comparison::{
     ChangeCheckStatus, Comparison, Kind as ComparisonKind, Row as ComparisonRow,
-    RowMatch as ComparisonMatch, TimingAnchor as ComparisonTimingAnchor,
+    RowMatch as ComparisonMatch, TimingAnchor as ComparisonTimingAnchor, TimingThresholds,
 };
 pub use descriptors::{DescriptorReport, Lifetime, Step};
 pub use summary::{CallStats, Summary, SummarySort, Timing};

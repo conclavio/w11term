@@ -1,10 +1,11 @@
 use super::*;
 use trace::{
     Comparison, ComparisonKind, ComparisonMatch, ComparisonRow, ComparisonTimingAnchor,
-    duration_delta_ms as delta,
+    TimingThresholds, duration_delta_ms as delta,
 };
 
 mod report;
+mod timing;
 
 const ROWS: usize = 40;
 const COMPARISON_LIMIT: &str =
@@ -14,7 +15,7 @@ pub enum Action {
     Open(TabId),
     OpenRepeat(TabId),
     Swap(TabId),
-    Swapped(TabId, Arc<()>, Result<SwappedRuns, &'static str>),
+    Rebuilt(TabId, Arc<()>, Result<RebuiltComparison, &'static str>),
     Back(TabId),
     Ready(TabId, Arc<()>, Result<Option<Arc<Comparison>>, String>),
     Select(TabId, Arc<Comparison>, usize),
@@ -24,6 +25,8 @@ pub enum Action {
     SetTimingAnchor(TabId),
     ClearTimingAnchor(TabId),
     Timing(TabId, bool),
+    TimingThreshold(TabId, usize, String),
+    ApplyTimingThresholds(TabId),
     Query(TabId, String),
     Filter(TabId),
     Filtered(TabId, Arc<()>, Result<AppliedFilter, String>),
@@ -43,10 +46,17 @@ impl AppliedFilter {
     }
 }
 
-pub struct SwappedRuns {
+pub struct RebuiltComparison {
     compare: Arc<Comparison>,
     applied: Option<AppliedFilter>,
     anchor: Option<ComparisonTimingAnchor>,
+    selection: Option<(usize, usize)>,
+}
+
+#[derive(Clone, Copy)]
+enum Rebuild {
+    Swap,
+    Timing,
 }
 
 #[derive(Default)]
@@ -54,6 +64,7 @@ pub(super) struct ViewState {
     pub(super) open: bool,
     compare: Option<Arc<Comparison>>,
     timing: bool,
+    timing_input: timing::Draft,
     query: String,
     applied: Option<AppliedFilter>,
     visible: Vec<usize>,
@@ -97,24 +108,30 @@ impl TerminalApp {
         match action {
             Action::Open(tab) => self.open_trace_comparison(tab, ctx),
             Action::OpenRepeat(tab) => self.open_repeat_trace_comparison(tab, ctx),
-            Action::Swap(tab) => self.swap_syscall_runs(tab, ctx),
-            Action::Swapped(tab, ticket, result) => {
+            Action::Swap(tab) => self.rebuild_syscall_comparison(tab, Rebuild::Swap, ctx),
+            Action::ApplyTimingThresholds(tab) => {
+                self.rebuild_syscall_comparison(tab, Rebuild::Timing, ctx)
+            }
+            Action::Rebuilt(tab, ticket, result) => {
                 if let Some(page) = self.syscall_page(tab)
                     && page.finish(&ticket)
                 {
                     match result {
-                        Ok(swapped) => {
+                        Ok(rebuilt) => {
                             let state = &mut page.comparison;
-                            if state.anchor.is_some() && swapped.anchor.is_none() {
+                            if state.anchor.is_some() && rebuilt.anchor.is_none() {
                                 page.status = Some(
-                                    "The timing reference is unavailable with the runs swapped."
+                                    "The timing reference is unavailable in this comparison."
                                         .into(),
                                 );
                             }
-                            state.compare = Some(swapped.compare);
-                            state.applied = swapped.applied;
-                            state.anchor = swapped.anchor;
-                            state.select(None);
+                            state.compare = Some(rebuilt.compare);
+                            state.applied = rebuilt.applied;
+                            state.anchor = rebuilt.anchor;
+                            state.select(rebuilt.selection.map(|(row, _)| row));
+                            if let Some((_, sample)) = rebuilt.selection {
+                                state.sample = sample;
+                            }
                             state.filter(false);
                         }
                         Err(error) => page.status = Some(error.into()),
@@ -230,6 +247,11 @@ impl TerminalApp {
                     state.filter(false);
                 }
             }
+            Action::TimingThreshold(tab, index, text) => {
+                if let Some(state) = self.comparison_input(tab) {
+                    state.timing_input.update(index, text);
+                }
+            }
             Action::Query(tab, text) => {
                 if let Some(state) = self.comparison_input(tab) {
                     state.query = text.chars().take(trace::MAX_QUERY_CHARS).collect();
@@ -283,7 +305,12 @@ impl TerminalApp {
         (page.comparison.open && page.pending.is_none()).then_some(&mut page.comparison)
     }
 
-    fn swap_syscall_runs(&mut self, tab: TabId, ctx: &ComponentContext<Self>) {
+    fn rebuild_syscall_comparison(
+        &mut self,
+        tab: TabId,
+        operation: Rebuild,
+        ctx: &ComponentContext<Self>,
+    ) {
         if self.tabs.active_id() != Some(tab) {
             return;
         }
@@ -297,7 +324,30 @@ impl TerminalApp {
         let Some(compare) = &state.compare else {
             return;
         };
-        let [working, failing] = compare.traces().clone();
+        let swapping = matches!(operation, Rebuild::Swap);
+        let thresholds = match operation {
+            Rebuild::Swap => compare.timing_thresholds(),
+            Rebuild::Timing if state.timing => match state.timing_input.parse() {
+                Ok(value) if value != compare.timing_thresholds() => value,
+                Ok(_) => return,
+                Err(error) => {
+                    page.status = Some(error.to_string());
+                    return;
+                }
+            },
+            Rebuild::Timing => return,
+        };
+        let selected_event = (!swapping)
+            .then(|| {
+                let (_, row) = state.current()?;
+                [0, 1].into_iter().find_map(|side| {
+                    compare
+                        .event(row, side, state.sample)
+                        .map(|event| (side, event))
+                })
+            })
+            .flatten();
+        let mut traces = compare.traces().clone();
         let sources = state.anchor.and_then(|anchor| {
             let source = |side: usize| {
                 let raw = compare.traces()[side].events()[anchor.event(side)]
@@ -305,11 +355,22 @@ impl TerminalApp {
                     .next()?;
                 Some((raw.source_number(), raw.line))
             };
-            Some([source(1)?, source(0)?])
+            Some([source(0)?, source(1)?])
         });
+        let mut sources = sources;
+        if swapping {
+            traces.swap(0, 1);
+            if let Some(sources) = &mut sources {
+                sources.swap(0, 1);
+            }
+        }
         let query = state.applied.as_ref().map(|filter| filter.query.clone());
-        let ticket = page.begin("Comparing syscall traces with the runs swapped…");
-        let rejected = message(Action::Swapped(
+        let ticket = page.begin(if swapping {
+            "Comparing syscall traces with the runs swapped…"
+        } else {
+            "Applying syscall timing thresholds…"
+        });
+        let rejected = message(Action::Rebuilt(
             tab,
             ticket.clone(),
             Err("Trace comparison worker unavailable"),
@@ -317,19 +378,24 @@ impl TerminalApp {
         ctx.spawn_background_with_rejection(
             move |scope| {
                 let result = if scope.is_cancelled() {
-                    Err("Swapping syscall traces was cancelled")
+                    Err("Rebuilding the syscall comparison was cancelled")
                 } else {
-                    let compare = Arc::new(Comparison::build(failing, working));
+                    let [working, failing] = traces;
+                    let compare =
+                        Arc::new(Comparison::build_with_timing(working, failing, thresholds));
                     let anchor =
                         sources.and_then(|sources| compare.timing_anchor_for_sources(sources));
                     let applied = query.map(|query| AppliedFilter::search(&compare, query));
-                    Ok(SwappedRuns {
+                    let selection = selected_event
+                        .and_then(|(side, event)| compare.evidence_position(side, event));
+                    Ok(RebuiltComparison {
                         compare,
                         applied,
                         anchor,
+                        selection,
                     })
                 };
-                message(Action::Swapped(tab, ticket, result))
+                message(Action::Rebuilt(tab, ticket, result))
             },
             rejected,
         );
@@ -623,6 +689,12 @@ impl ViewState {
                         .content("Include timing-only changes"),
                 )),
         ));
+        if self.timing {
+            header.push(
+                self.timing_input
+                    .fields(tab, comparison.timing_thresholds(), idle, ctx),
+            );
+        }
         header.push(KeyedView::new(
             "compare-filter",
             Grid::new()

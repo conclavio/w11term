@@ -443,11 +443,57 @@ try {
             (Find-Element 'Selected call duration delta +4.000 ms') -and
             !(Find-TraceGroup 'Changed count*read*')
     }
+    Click 'Use selected pair as time zero'
+    $minTime = Wait-Until 'minimum duration field' { Find-Element 'Minimum timing change (ms)' $edit }
+    $relative = Wait-Until 'minimum share field' { Find-Element 'Minimum share of slower call (%)' $edit }
+    $minTime.GetCurrentPattern($value).SetValue('5')
+    Click 'Apply timing thresholds'
+    $null = Wait-Until 'the higher threshold hides the close change and retains its timing anchor' {
+        (Find-Element "Applied timing thresholds${dot}5 ms and 25% of the slower call") -and
+            (Find-Element 'No changes match the filter.') -and
+            (Find-Element "Timing reference${dot}close${dot}Working working diag.strace line 7${dot}Failing failing diag.strace line 5")
+    }
+    $minTime.GetCurrentPattern($value).SetValue('4')
+    $relative.GetCurrentPattern($value).SetValue('100')
+    Click 'Apply timing thresholds'
+    $null = Wait-Until 'the relative threshold can hide an otherwise qualifying duration' {
+        (Find-Element "Applied timing thresholds${dot}4 ms and 100% of the slower call") -and
+            (Find-Element 'No changes match the filter.')
+    }
+    $relative.GetCurrentPattern($value).SetValue('75')
+    Click 'Apply timing thresholds'
+    $null = Wait-Until 'an exactly matching minimum restores the timing change' {
+        (Find-Element "Applied timing thresholds${dot}4 ms and 75% of the slower call") -and
+            (Find-Element 'Selected call duration delta +4.000 ms') -and
+            (Find-Element "1 matching change row${dot}Page 1 of 1")
+    }
     Click $swapLabel
     $null = Wait-Until 'swap retains timing-only visibility and reverses the duration delta' {
         (Find-TraceGroup 'Changed timing*close*/tmp/data*') -and
             (Find-Element 'Selected call duration delta -4.000 ms') -and
-            (Find-Element "1 matching change row${dot}Page 1 of 1")
+            (Find-Element "1 matching change row${dot}Page 1 of 1") -and
+            (Find-Element "Applied timing thresholds${dot}4 ms and 75% of the slower call") -and
+            (Find-Element "Timing reference${dot}close${dot}Working failing diag.strace line 5${dot}Failing working diag.strace line 7")
+    }
+    $thresholdOutput = Join-Path $State 'custom timing thresholds.json'
+    Save-Comparison $thresholdOutput -Json
+    $exportStatus = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'text-export-status')
+    $null = Wait-Until 'custom timing report saved' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $element = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $exportStatus)
+        $element -and $element.Current.Name.StartsWith('Saved syscall comparison to ') -and
+            [IO.File]::Exists($thresholdOutput)
+    }
+    $nativeTiming = [IO.File]::ReadAllText($thresholdOutput) | ConvertFrom-Json
+    $offlineTiming = & $Cli compare-syscall-traces --working $failing --failing $working --include-timing `
+        --min-timing-ms 4 --min-timing-percent 75 --filter 'changed timing close /tmp/data' --anchor '1:5,1:7' |
+        ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $nativeTiming.timing_thresholds.minimum_delta_ns -ne 4000000 -or
+        $nativeTiming.timing_thresholds.minimum_slower_percent -ne 75 -or
+        $nativeTiming.changes[0].duration_delta_ms -ne -4 -or
+        ($nativeTiming | ConvertTo-Json -Depth 10 -Compress) -cne ($offlineTiming | ConvertTo-Json -Depth 10 -Compress)) {
+        throw 'Custom timing comparisons differ between the native export and CLI'
     }
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($trace)) -cne $before) { throw 'The viewer changed the original trace' }
     Run-Palette 'Diagnostics overview'

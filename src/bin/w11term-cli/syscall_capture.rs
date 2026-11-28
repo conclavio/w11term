@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, io::Write, path, process::ExitCode, sync::Arc};
 use w11term::{
     control::{Reply, Request, SyscallFilter, SyscallOptions},
     ssh::verify_syscall_capture_report,
-    syscall_trace::{ChangeCheckStatus, Comparison, SummarySort, Trace},
+    syscall_trace::{ChangeCheckStatus, Comparison, SummarySort, TimingThresholds, Trace},
 };
 
 pub(super) const HELP: &str = concat!(
@@ -136,6 +136,7 @@ pub(super) const COMPARE_VERB: &str = "compare-syscall-traces";
 pub(super) const COMPARE_HELP: &str = concat!(
     "w11term-cli compare-syscall-traces --working PATH [--working PATH ...] ",
     "--failing PATH [--failing PATH ...] [--filter TEXT] [--include-timing] ",
+    "[--min-timing-ms MS] [--min-timing-percent PERCENT] ",
     "[--anchor WORKING_FILE:LINE,FAILING_FILE:LINE] [--fail-on-change] [--output-file PATH]",
 );
 
@@ -146,6 +147,8 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
     let mut filter = None;
     let mut output_file = None;
     let mut include_timing = false;
+    let mut minimum_ms = None;
+    let mut minimum_percent = None;
     let mut fail_on_change = false;
     let mut anchor = None;
     while let Some(flag) = args.next() {
@@ -168,6 +171,15 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
                 ensure!(anchor.is_none(), "specify {flag} only once");
                 anchor = Some(parse_anchor(value()?)?);
             }
+            "--min-timing-ms" | "--min-timing-percent" => {
+                let target = if flag == "--min-timing-ms" {
+                    &mut minimum_ms
+                } else {
+                    &mut minimum_percent
+                };
+                ensure!(target.is_none(), "specify {flag} only once");
+                *target = Some(value()?.as_str());
+            }
             "--filter" | "--output-file" => {
                 let target = if flag == "--filter" {
                     &mut filter
@@ -188,9 +200,14 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
         !failing.is_empty(),
         "provide at least one --failing trace file"
     );
+    ensure!(
+        include_timing || (minimum_ms.is_none() && minimum_percent.is_none()),
+        "Timing thresholds require --include-timing"
+    );
+    let timing = TimingThresholds::parse(minimum_ms, minimum_percent)?;
     let working = Arc::new(Trace::open(working).context("Reading the working trace")?);
     let failing = Arc::new(Trace::open(failing).context("Reading the failing trace")?);
-    let comparison = Comparison::build(working, failing);
+    let comparison = Comparison::build_with_timing(working, failing, timing);
     let anchor = anchor
         .map(|sources| {
             comparison.timing_anchor_for_sources(sources).context(
