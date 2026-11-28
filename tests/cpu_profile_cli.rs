@@ -8,7 +8,7 @@ use std::{
 };
 use w11term::{
     cpu_profile::{Comparison, Profile},
-    ssh::verify_cpu_profile_report,
+    ssh::{CpuCaptureSettings, verify_cpu_profile_report},
 };
 
 fn compare(directory: &Path, after: &str, options: &[&str]) -> Output {
@@ -68,6 +68,117 @@ fn assert_rejected(output: Output, expected: &str) {
 }
 
 #[test]
+fn writes_reusable_cpu_settings_for_both_modes_and_preserves_existing_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let save = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .current_dir(path)
+            .env_remove("LOCALAPPDATA")
+            .arg("save-cpu-capture-settings")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let process = save(&[
+        "--mode",
+        "process",
+        "--frequency",
+        "57",
+        "--call-graph",
+        "dwarf",
+    ]);
+    assert!(process.status.success(), "{process:?}");
+    let process: Value = serde_json::from_slice(&process.stdout).unwrap();
+    assert_eq!(
+        process,
+        json!({
+            "schema_version": 1,
+            "options": { "mode": "process", "seconds": 10, "frequency": 57, "call_graph": "dwarf" }
+        })
+    );
+
+    let filename = "launch settings.json";
+    let command = [
+        "--mode",
+        "command",
+        "--program",
+        "./bench command",
+        "--directory",
+        "/tmp/work tree",
+        "--arg",
+        "it's $literal",
+        "--arg",
+        "",
+        "--arg",
+        "--worker",
+        "--seconds",
+        "3",
+        "--frequency",
+        "71",
+        "--output-file",
+        filename,
+    ];
+    let output = save(&command);
+    assert!(output.status.success(), "{output:?}");
+    let original = fs::read(path.join(filename)).unwrap();
+    let contents: Value = serde_json::from_slice(&original).unwrap();
+    assert_eq!(
+        contents,
+        json!({
+            "schema_version": 1,
+            "options": {
+                "mode": "command",
+                "program": "./bench command",
+                "directory": "/tmp/work tree",
+                "arguments": ["it's $literal", "", "--worker"],
+                "seconds": 3, "frequency": 71, "call_graph": "fp",
+            },
+        })
+    );
+    assert_rejected(save(&command), "Saving");
+    assert_eq!(fs::read(path.join(filename)).unwrap(), original);
+    assert_rejected(
+        save(&["--mode", "process", "--target-pid", "42"]),
+        "Unsupported option --target-pid",
+    );
+    assert_rejected(
+        save(&["--mode", "command", "--program", "bench", "--seconds", "31"]),
+        "1..=30 seconds",
+    );
+}
+
+#[test]
+fn rejects_malformed_cpu_settings_before_using_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("process.json");
+    let mut saved = json!({
+        "schema_version": 1,
+        "options": { "mode": "process", "seconds": 10, "frequency": 57, "call_graph": "dwarf" }
+    });
+    let load = |document: &Value| {
+        fs::write(&path, serde_json::to_vec(document).unwrap()).unwrap();
+        CpuCaptureSettings::load_settings(&path)
+    };
+    assert!(matches!(
+        load(&saved).unwrap(),
+        CpuCaptureSettings::Process { frequency: 57, .. }
+    ));
+    saved["schema_version"] = json!(2);
+    assert!(load(&saved).unwrap_err().to_string().contains("version 2"));
+    saved["schema_version"] = json!(1);
+    saved["options"]["target_pid"] = json!(42);
+    assert!(format!("{:#}", load(&saved).unwrap_err()).contains("unknown field"));
+    fs::write(&path, vec![b' '; 64 * 1024 + 1]).unwrap();
+    assert!(
+        CpuCaptureSettings::load_settings(&path)
+            .unwrap_err()
+            .to_string()
+            .contains("64 KiB")
+    );
+}
+
+#[test]
 fn verifies_renamed_cpu_artifacts_and_reports_distinct_mismatches() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
@@ -108,11 +219,30 @@ fn verifies_renamed_cpu_artifacts_and_reports_distinct_mismatches() {
         Path::new(reply["result"]["verified_perf_data_path"].as_str().unwrap())
             .ends_with("renamed raw.data")
     );
+    let extracted = "CPU settings from report.json";
+    let output = verify(&["--save-settings", extracted, options[0], options[1]]);
+    assert!(output.status.success(), "{output:?}");
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(Path::new(reply["result"]["settings_path"].as_str().unwrap()).ends_with(extracted));
+    let contents: Value = serde_json::from_slice(&fs::read(path.join(extracted)).unwrap()).unwrap();
+    assert_eq!(
+        contents,
+        json!({
+            "schema_version": 1,
+            "options": { "mode": "process", "seconds": 2, "frequency": 99, "call_graph": "fp" }
+        })
+    );
 
     fs::write(path.join("renamed raw.data"), b"PERFILE2 modified").unwrap();
     assert_rejected(verify(&options), "byte count differs");
     fs::write(path.join("renamed raw.data"), b"PERFILE2 Fixture").unwrap();
     assert_rejected(verify(&options), "Raw perf recording SHA-256 differs");
+    let invalid = "settings from invalid raw.json";
+    assert_rejected(
+        verify(&[options[0], options[1], "--save-settings", invalid]),
+        "Raw perf recording SHA-256 differs",
+    );
+    assert!(!path.join(invalid).exists());
     let folded_only = verify(&[]);
     assert!(folded_only.status.success(), "{folded_only:?}");
     let reply: Value = serde_json::from_slice(&folded_only.stdout).unwrap();

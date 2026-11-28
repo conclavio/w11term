@@ -30,6 +30,7 @@ const STOP_MARKER: &[u8] = b"w11term-cpu-profile-stopped-v1\n";
 pub(crate) mod launch;
 mod raw;
 mod report;
+mod settings;
 pub use launch::CpuWorkloadOutcome;
 pub use raw::PerfDataArtifact;
 pub use report::{
@@ -38,6 +39,7 @@ pub use report::{
     SamplingField as CpuProfileSamplingField, Target as CpuProfileReportTarget,
     verify_cpu_profile_report,
 };
+pub use settings::CpuCaptureSettings;
 pub const PERF_DATA_TRANSFER_SECONDS: u64 = 60;
 pub(crate) const CONTROL_TIMEOUT_SECONDS: u64 =
     MAX_SECONDS as u64 + EXTRA_WORK_SECONDS + SSH_MARGIN_SECONDS + 20;

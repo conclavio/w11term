@@ -11,25 +11,30 @@ use std::{
     sync::Arc,
 };
 use w11term::{
-    control::{CpuCallGraph, CpuLaunchOptions, CpuProfileOptions, Reply, Request},
+    control::{CpuCallGraph, CpuProfileOptions, Reply, Request},
     cpu_profile::{
         Comparison, Profile,
         flame_graph::{Differential, ProfileSide},
     },
-    ssh::verify_cpu_profile_report,
+    ssh::{CpuCaptureSettings, verify_cpu_profile_report},
 };
+
+#[path = "cpu_profile/settings.rs"]
+mod settings;
+pub(super) use settings::{SAVE_SETTINGS_HELP, SAVE_SETTINGS_VERB, save_settings};
 
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] preview-cpu-profile --pane ID --target-pid PID ",
-    "[--seconds N] [--frequency HZ] [--call-graph fp|dwarf]\n",
+    "[SAMPLING OPTIONS | --settings-file PATH]\n",
     "w11term-cli [--pid PID] capture-cpu-profile --pane ID --target-pid PID ",
-    "[--seconds N] [--frequency HZ] [--call-graph fp|dwarf] ",
+    "[SAMPLING OPTIONS | --settings-file PATH] ",
     "--connection-generation N --process-start-ticks N --output-file PATH [--perf-data PATH] [--report-file PATH]\n",
-    "w11term-cli [--pid PID] preview-cpu-command --pane ID --program PROGRAM [COMMAND OPTIONS]\n",
-    "w11term-cli [--pid PID] capture-cpu-command --pane ID --program PROGRAM [COMMAND OPTIONS] ",
+    "w11term-cli [--pid PID] preview-cpu-command --pane ID (--program PROGRAM [COMMAND OPTIONS] | --settings-file PATH)\n",
+    "w11term-cli [--pid PID] capture-cpu-command --pane ID (--program PROGRAM [COMMAND OPTIONS] | --settings-file PATH) ",
     "--connection-generation N --review-id ID --job-id HEX --output-file PATH [--perf-data PATH] [--report-file PATH]\n",
     "w11term-cli [--pid PID] stop-cpu-command --pane ID --connection-generation N --job-id HEX\n",
-    "COMMAND OPTIONS: [--arg ARG ...] [--directory PATH] [--seconds N] [--frequency HZ] [--call-graph fp|dwarf]",
+    "COMMAND OPTIONS: [--arg ARG ...] [--directory PATH] [SAMPLING OPTIONS]\n",
+    "SAMPLING OPTIONS: [--seconds N] [--frequency HZ] [--call-graph fp|dwarf]",
 );
 
 pub(super) const COMPARE_VERB: &str = "compare-cpu-profiles";
@@ -40,27 +45,38 @@ pub(super) const COMPARE_HELP: &str = concat!(
 );
 
 pub(super) const VERIFY_REPORT_VERB: &str = "verify-cpu-profile-report";
-pub(super) const VERIFY_REPORT_HELP: &str =
-    "w11term-cli verify-cpu-profile-report PROFILE REPORT [--perf-data PATH]";
+pub(super) const VERIFY_REPORT_HELP: &str = "w11term-cli verify-cpu-profile-report PROFILE REPORT [--perf-data PATH] [--save-settings PATH]";
 
 pub(super) fn verify_report(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     let [profile, report, rest @ ..] = args else {
         bail!("Provide the folded profile and report paths");
     };
-    let perf_data = match rest {
-        [] => None,
-        [flag, path] if flag == "--perf-data" => Some(path::absolute(path)?),
-        _ => bail!("After the two paths, use --perf-data PATH at most once"),
-    };
+    let CaptureFlags { mut flags, .. } =
+        read_capture_flags(VERIFY_REPORT_VERB, rest.iter().cloned(), |flag| {
+            matches!(flag, "--perf-data" | "--save-settings")
+        })?;
+    let perf_data = flags
+        .remove("--perf-data")
+        .map(path::absolute)
+        .transpose()?;
+    let save_settings = flags
+        .remove("--save-settings")
+        .map(path::absolute)
+        .transpose()?;
     let profile = path::absolute(profile)?;
     let report = path::absolute(report)?;
     let verified = verify_cpu_profile_report(&profile, &report, perf_data.as_deref())?;
-    let reply = Reply::from_result(Ok(serde_json::json!({
+    let mut result = serde_json::json!({
         "profile_path": profile,
         "report_path": report,
         "verified_perf_data_path": perf_data,
         "report": verified,
-    })));
+    });
+    if let Some(path) = save_settings {
+        CpuCaptureSettings::from(&verified).save_settings(&path)?;
+        result["settings_path"] = serde_json::json!(path);
+    }
+    let reply = Reply::from_result(Ok(result));
     serde_json::to_writer(&mut *stdout, &reply)?;
     writeln!(stdout)?;
     Ok(())
@@ -157,18 +173,17 @@ pub(super) fn parse(
 ) -> Result<Request> {
     let mut flags = BTreeMap::new();
     while let Some(flag) = args.next() {
-        let allowed = matches!(
-            flag.as_str(),
-            "--pane" | "--target-pid" | "--seconds" | "--frequency" | "--call-graph"
-        ) || (verb == "capture-cpu-profile"
-            && matches!(
-                flag.as_str(),
-                "--connection-generation"
-                    | "--process-start-ticks"
-                    | "--output-file"
-                    | "--perf-data"
-                    | "--report-file"
-            ));
+        let allowed = matches!(flag.as_str(), "--pane" | "--target-pid" | "--settings-file")
+            || settings::SAMPLING_FLAGS.contains(&flag.as_str())
+            || (verb == "capture-cpu-profile"
+                && matches!(
+                    flag.as_str(),
+                    "--connection-generation"
+                        | "--process-start-ticks"
+                        | "--output-file"
+                        | "--perf-data"
+                        | "--report-file"
+                ));
         ensure!(allowed, "unknown option {flag} for {verb}");
         let value = args
             .next()
@@ -184,7 +199,7 @@ pub(super) fn parse(
         .context("provide --target-pid from the remote Linux host")?
         .parse()
         .context("--target-pid requires a positive Linux PID")?;
-    let (seconds, frequency, call_graph) = sampling(&mut flags)?;
+    let (seconds, frequency, call_graph) = settings::process_sampling(&mut flags)?;
     let options = CpuProfileOptions {
         target_pid,
         seconds,
@@ -244,15 +259,9 @@ pub(super) fn parse_command(
                     "--review-id" | "--output-file" | "--perf-data" | "--report-file"
                 )
             || !stop
-                && matches!(
-                    flag,
-                    "--program"
-                        | "--arg"
-                        | "--directory"
-                        | "--seconds"
-                        | "--frequency"
-                        | "--call-graph"
-                )
+                && (flag == "--settings-file"
+                    || settings::COMMAND_FLAGS.contains(&flag)
+                    || settings::SAMPLING_FLAGS.contains(&flag))
     })?;
     let pane = capture_pane(&mut flags, pane)?;
     if stop {
@@ -263,16 +272,7 @@ pub(super) fn parse_command(
             job_id,
         });
     }
-    let (seconds, frequency, call_graph) = sampling(&mut flags)?;
-    let options = CpuLaunchOptions {
-        program: flags.remove("--program").context("provide --program")?,
-        arguments,
-        directory: flags.remove("--directory").unwrap_or_default(),
-        seconds,
-        frequency,
-        call_graph,
-    };
-    options.validate()?;
+    let options = settings::command_options(&mut flags, arguments)?;
     if preview {
         return Ok(Request::PreviewCpuCommand { pane, options });
     }
@@ -353,6 +353,42 @@ mod tests {
 
     fn invoke(verb: &str, args: &[&str]) -> Result<Request> {
         parse(verb, args.iter().map(|arg| arg.to_string()), Some(7))
+    }
+
+    #[test]
+    fn settings_leave_the_current_pid_and_review_binding_explicit() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cpu settings.json");
+        CpuCaptureSettings::Process {
+            seconds: 3,
+            frequency: 71,
+            call_graph: CpuCallGraph::Dwarf,
+        }
+        .save_settings(&path)
+        .unwrap();
+        let path = path.to_str().unwrap();
+        let loaded = ["--settings-file", path, "--target-pid", "73"];
+        let request = invoke("preview-cpu-profile", &loaded).unwrap();
+        assert!(matches!(request, Request::PreviewCpuProfile { options, .. }
+            if options.target_pid.get() == 73 && options.frequency == 71
+                && matches!(options.call_graph, CpuCallGraph::Dwarf)));
+        assert!(invoke("preview-cpu-profile", &loaded[..2]).is_err());
+        let mixed = [&loaded[..], &["--seconds", "7"]].concat();
+        assert!(invoke("preview-cpu-profile", &mixed).is_err());
+        assert!(invoke("capture-cpu-profile", &loaded).is_err());
+        let wrong_type = parse_command(
+            "preview-cpu-command",
+            loaded[..2].iter().map(|arg| arg.to_string()),
+            Some(7),
+        );
+        let Err(error) = wrong_type else {
+            panic!("expected a mode mismatch");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("Choose command CPU capture settings")
+        );
     }
 
     #[test]

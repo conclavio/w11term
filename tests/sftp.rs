@@ -2669,7 +2669,9 @@ async fn syscall_capture_requires_review_and_stops_only_the_matching_job() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn scripted_cpu_command_revalidates_review_and_saves_after_a_scoped_stop() {
+async fn scripted_cpu_captures_load_settings_and_revalidate_the_review() {
+    use w11term::ssh::CpuCaptureSettings;
+
     let _pipe = CONTROL_PIPE_FIXTURE.lock().await;
     let (pane, _, remote, _, server) = fixture(false).await;
     let local = tempfile::tempdir().unwrap();
@@ -2734,6 +2736,18 @@ async fn scripted_cpu_command_revalidates_review_and_saves_after_a_scoped_stop()
         json!(["one arg", "it's $literal", "", "--child"])
     );
     assert!(plan.get("identity").is_none());
+    let command_settings = "command settings.json";
+    CpuCaptureSettings::Command(serde_json::from_value(plan["options"].clone()).unwrap())
+        .save_settings(&local.path().join(command_settings))
+        .unwrap();
+    let saved_inputs = || {
+        ["--settings-file", command_settings]
+            .map(str::to_owned)
+            .to_vec()
+    };
+    let saved_plan = invoke("preview-cpu-command", saved_inputs()).await.unwrap();
+    assert!(saved_plan.ok, "{:?}", saved_plan.error);
+    assert_eq!(&saved_plan.result.unwrap()["plan"], plan);
     let generation = plan["connection_generation"].as_u64().unwrap().to_string();
     let review_id = plan["review_id"].as_str().unwrap();
     let job = "1234567890abcdef1234567890abcdef";
@@ -2746,8 +2760,7 @@ async fn scripted_cpu_command_revalidates_review_and_saves_after_a_scoped_stop()
         ]
         .map(str::to_owned)
     };
-    let capture = |frequency, report| {
-        let mut args = options(frequency);
+    let capture = |mut args: Vec<String>, report| {
         args.extend(bound(job));
         args.extend(
             [
@@ -2766,22 +2779,26 @@ async fn scripted_cpu_command_revalidates_review_and_saves_after_a_scoped_stop()
     };
     let marker = remote.path().join("profile-launched");
     assert!(!marker.exists(), "preview ran the workload");
-    let duplicate = capture("73", "COMMAND RAW.PERF.DATA").await.unwrap();
+    let duplicate = capture(saved_inputs(), "COMMAND RAW.PERF.DATA")
+        .await
+        .unwrap();
     assert!(!duplicate.ok);
     assert!(duplicate.error.unwrap().contains("different destinations"));
-    let edited = capture("79", "command report.json").await.unwrap();
+    let edited = capture(options("79"), "command report.json").await.unwrap();
     assert!(!edited.ok);
     assert!(edited.error.unwrap().contains("Review the command again"));
     let identity = remote.path().join("profile-launch-identity");
     fs::write(&identity, "replacement-executable").unwrap();
-    let replaced = capture("73", "command report.json").await.unwrap();
+    let replaced = capture(saved_inputs(), "command report.json")
+        .await
+        .unwrap();
     assert!(!replaced.ok);
     assert!(replaced.error.unwrap().contains("Review the command again"));
     assert!(!marker.exists(), "an invalid review ran the workload");
     fs::remove_file(identity).unwrap();
     fs::write(remote.path().join("profile-wait-for-stop"), []).unwrap();
 
-    let running = capture("73", "command report.json");
+    let running = capture(saved_inputs(), "command report.json");
     let stopping = async {
         while !marker.exists() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -2837,11 +2854,73 @@ async fn scripted_cpu_command_revalidates_review_and_saves_after_a_scoped_stop()
         options.arguments,
         ["one arg", "it's $literal", "", "--child"]
     );
+    let export_dir = local.path().to_owned();
+    let extracted = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .current_dir(export_dir)
+            .args([
+                "verify-cpu-profile-report",
+                "command stacks.folded",
+                "command report.json",
+                "--perf-data",
+                "command raw.perf.data",
+                "--save-settings",
+                "settings from verified command.json",
+            ])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(extracted.status.success(), "{extracted:?}");
+    assert_eq!(
+        fs::read(local.path().join("settings from verified command.json")).unwrap(),
+        fs::read(local.path().join(command_settings)).unwrap(),
+    );
     assert!(
         !invoke("stop-cpu-command", bound(job).to_vec())
             .await
             .unwrap()
             .ok
+    );
+    fs::remove_file(remote.path().join("profile-wait-for-stop")).unwrap();
+    fs::write(
+        remote.path().join("profile-response"),
+        "w11term-cpu-profile-v1\t800\td29ya2Vy\n 42 22.01: cpu-clock:u: ab hot_loop (worker)\n\nw11term-cpu-profile-end\n",
+    ).unwrap();
+    let process_settings = "process settings.json";
+    CpuCaptureSettings::Process {
+        seconds: 2,
+        frequency: 99,
+        call_graph: control::CpuCallGraph::Fp,
+    }
+    .save_settings(&local.path().join(process_settings))
+    .unwrap();
+    let pid_inputs = ["--target-pid", "42", "--settings-file", process_settings].map(str::to_owned);
+    let preview = invoke("preview-cpu-profile", pid_inputs.to_vec())
+        .await
+        .unwrap();
+    assert!(preview.ok, "{:?}", preview.error);
+    let preview = &preview.result.unwrap()["plan"];
+    assert_eq!(preview["options"]["seconds"], 2);
+    assert_eq!(preview["options"]["target_pid"], 42);
+    let mut args = pid_inputs.to_vec();
+    args.extend([
+        "--connection-generation".into(),
+        preview["connection_generation"]
+            .as_u64()
+            .unwrap()
+            .to_string(),
+        "--process-start-ticks".into(),
+        preview["process_start_ticks"].as_u64().unwrap().to_string(),
+        "--output-file".into(),
+        "process stacks.folded".into(),
+    ]);
+    let capture = invoke("capture-cpu-profile", args).await.unwrap();
+    assert!(capture.ok, "{:?}", capture.error);
+    assert_eq!(
+        fs::read_to_string(local.path().join("process stacks.folded")).unwrap(),
+        "worker;hot_loop 1\n"
     );
     server.abort();
 }

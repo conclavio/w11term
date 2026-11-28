@@ -2032,6 +2032,17 @@ $job = [guid]::NewGuid().ToString('N')
 
 To finish early from a second CLI invocation, run `stop-cpu-command --pane ID --connection-generation N --job-id HEX` with the same pane, generation, and job ID. The capture invocation returns the folded profile and any requested artifacts when collected samples are available. Its `result.summary.workload` records the command exit status, time limit, or requested stop.
 
+Use `save-cpu-capture-settings` to save portable inputs offline. Process settings record sampling duration, frequency, and unwind mode. Command settings also record the executable input, working directory, and literal arguments. Supply `--settings-file PATH` to the matching preview and capture commands in place of those input flags. Pass the current PID for a process capture, review the target on the current SSH connection, and choose new output paths for each capture.
+
+```powershell
+& $ctl save-cpu-capture-settings --mode process --seconds 5 --frequency 99 --call-graph fp --output-file '.\sampling.json'
+& $ctl --pid 12345 preview-cpu-profile --pane $pane --target-pid 4102 --settings-file '.\sampling.json'
+& $ctl save-cpu-capture-settings --mode command --program './worker' --directory '/opt/demo' --arg '--bench' --output-file '.\workload.json'
+& $ctl --pid 12345 preview-cpu-command --pane $pane --settings-file '.\workload.json'
+```
+
+Use `verify-cpu-profile-report PROFILE REPORT --save-settings PATH` to recover the portable inputs from a verified report. The command writes a new settings file after checking the folded profile and any raw recording you supplied with `--perf-data`.
+
 The defaults are 10 seconds, 99 Hz, and frame pointers. Choose 1–30 seconds, 1–199 Hz, or `dwarf` for DWARF unwinding with an 8 KiB stack snapshot. The remote Linux host needs `perf`, Bash, GNU coreutils, and permission to sample the process. w11term samples user-space CPU activity on the selected process and checks that its start time matches before and after recording. It runs under the signed-in SSH account. [perf record](https://github.com/torvalds/linux/blob/master/tools/perf/Documentation/perf-record.txt) · [Linux perf permissions](https://docs.kernel.org/admin-guide/perf-security.html)
 
 The capture uses a sibling SSH exec channel, with up to 32 MiB for the temporary recording and 4 MiB for the `perf script` output. The worker has a deadline and its private files are removed at completion. w11term folds the captured stacks into a new Windows file and reports the sample count, unresolved frames, and any diagnostics printed by perf, including lost-sample warnings when reported. [perf script](https://github.com/torvalds/linux/blob/master/tools/perf/Documentation/perf-script.txt)

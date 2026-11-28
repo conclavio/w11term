@@ -40,6 +40,9 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         cpu_profile::VERIFY_REPORT_VERB => {
             (cpu_profile::VERIFY_REPORT_HELP, cpu_profile::verify_report)
         }
+        cpu_profile::SAVE_SETTINGS_VERB => {
+            (cpu_profile::SAVE_SETTINGS_HELP, cpu_profile::save_settings)
+        }
         syscall_capture::INSPECT_VERB => (
             syscall_capture::INSPECT_HELP,
             syscall_capture::inspect_files,
