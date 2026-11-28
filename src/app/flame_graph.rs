@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use w11term::cpu_profile::flame_graph::{Differential, ProfileSide, ROW_HEIGHT, Range};
 use w11term::cpu_profile::{FilteredComparison, Profile, Search, SymbolComparison, sample_share};
 use w11term::diagnostic_history::Kind as ArtifactKind;
-use w11term::options::CpuProfileFiles;
+use w11term::options::CaptureFiles;
 use w11term::ssh::{CaptureStop, CpuProfileCaptureReport, CpuProfileSummary};
 
 mod capture;
@@ -73,21 +73,21 @@ pub struct CapturedProfile {
 
 #[derive(Clone)]
 pub struct ProfileInput {
-    files: CpuProfileFiles,
+    files: CaptureFiles,
     require_report: bool,
 }
 
 impl ProfileInput {
     pub(super) fn remembered(path: PathBuf, report: Option<PathBuf>) -> Self {
         Self {
-            files: CpuProfileFiles { path, report },
+            files: CaptureFiles { path, report },
             require_report: false,
         }
     }
 }
 
-impl From<CpuProfileFiles> for ProfileInput {
-    fn from(files: CpuProfileFiles) -> Self {
+impl From<CaptureFiles> for ProfileInput {
+    fn from(files: CaptureFiles) -> Self {
         Self {
             files,
             require_report: true,
@@ -110,7 +110,7 @@ pub struct ProfileSource {
 
 impl ProfileSource {
     fn open(input: ProfileInput) -> anyhow::Result<Self> {
-        let CpuProfileFiles { path, report } = input.files;
+        let CaptureFiles { path, report } = input.files;
         let profile = Arc::new(Profile::open(&path)?);
         let report = report
             .map(

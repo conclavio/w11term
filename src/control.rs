@@ -1967,7 +1967,7 @@ impl Registry {
                     compare_with,
                     DiagnosticReports {
                         syscall: [working_report, failing_report],
-                        cpu: [before_report, after_report],
+                        capture: [before_report, after_report],
                     },
                 )?;
                 let ui = self.window_ui(window_id)?;

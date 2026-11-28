@@ -10,7 +10,7 @@ pub(super) const HELP: &str = concat!(
     "--kind cpu-profile|triage-report|syscall-trace|packet-capture ",
     "--file PATH [--file PATH ...] [--compare-with PATH ...]\n",
     "Syscall capture reports: [--working-report PATH] [--failing-report PATH]\n",
-    "CPU capture reports: [--before-report PATH] [--after-report PATH]",
+    "CPU or packet capture reports: [--before-report PATH] [--after-report PATH]",
 );
 
 pub(super) struct CaptureFlags {
@@ -48,7 +48,7 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
     let mut paths = Vec::new();
     let mut compare_with = Vec::new();
     let mut reports = [None, None];
-    let mut cpu_reports = [None, None];
+    let mut capture_reports = [None, None];
     while let Some(flag) = args.next() {
         let mut value = || {
             args.next()
@@ -79,14 +79,14 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
                 capture_report_arg(&flag, &value()?, &mut reports)?
             }
             "--before-report" | "--after-report" => {
-                capture_report_arg(&flag, &value()?, &mut cpu_reports)?
+                capture_report_arg(&flag, &value()?, &mut capture_reports)?
             }
             _ => bail!("Unknown open-diagnostic option {flag}"),
         }
     }
     ensure!(!paths.is_empty(), "Provide at least one --file PATH");
     let [working_report, failing_report] = reports;
-    let [before_report, after_report] = cpu_reports;
+    let [before_report, after_report] = capture_reports;
     Ok(Request::OpenDiagnostic {
         window_id: window.context("Provide --window ID from list-windows")?,
         artifact: Artifact {

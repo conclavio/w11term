@@ -427,6 +427,18 @@ impl TerminalApp {
             } => {
                 self.compare_saved_profiles(before.into(), after.into(), ctx);
             }
+            DiagnosticLaunch::PacketWithReports {
+                before,
+                after: None,
+            } => {
+                self.open_saved_packet_capture(before.into(), ctx);
+            }
+            DiagnosticLaunch::PacketWithReports {
+                before,
+                after: Some(after),
+            } => {
+                self.compare_saved_packet_captures(before.into(), after.into(), ctx);
+            }
         }
     }
 

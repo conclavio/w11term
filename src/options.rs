@@ -1191,7 +1191,7 @@ impl Source {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CpuProfileFiles {
+pub struct CaptureFiles {
     pub path: PathBuf,
     pub report: Option<PathBuf>,
 }
@@ -1199,7 +1199,7 @@ pub struct CpuProfileFiles {
 #[derive(Default)]
 pub(crate) struct DiagnosticReports {
     pub(crate) syscall: [Option<PathBuf>; 2],
-    pub(crate) cpu: [Option<PathBuf>; 2],
+    pub(crate) capture: [Option<PathBuf>; 2],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1214,8 +1214,12 @@ pub enum DiagnosticLaunch {
         after: Option<TraceInput>,
     },
     CpuWithReports {
-        before: CpuProfileFiles,
-        after: Option<CpuProfileFiles>,
+        before: CaptureFiles,
+        after: Option<CaptureFiles>,
+    },
+    PacketWithReports {
+        before: CaptureFiles,
+        after: Option<CaptureFiles>,
     },
 }
 
@@ -1240,11 +1244,15 @@ impl DiagnosticLaunch {
             kind.max_paths()
         );
         let [working_report, failing_report] = reports.syscall;
-        let [before_report, after_report] = reports.cpu;
-        let has_cpu_report = before_report.is_some() || after_report.is_some();
+        let [before_report, after_report] = reports.capture;
+        let has_capture_report = before_report.is_some() || after_report.is_some();
         ensure!(
-            !has_cpu_report || kind == DiagnosticKind::CpuProfile,
-            "--before-report and --after-report require a CPU profile"
+            !has_capture_report
+                || matches!(
+                    kind,
+                    DiagnosticKind::CpuProfile | DiagnosticKind::PacketCapture
+                ),
+            "--before-report and --after-report require a CPU profile or packet capture"
         );
         if working_report.is_some() || failing_report.is_some() {
             ensure!(
@@ -1272,33 +1280,36 @@ impl DiagnosticLaunch {
                 after: after.map(|after| TraceInput::new(after.paths, failing_report)),
             });
         }
-        if has_cpu_report {
+        if has_capture_report {
             ensure!(
                 [&before_report, &after_report]
                     .into_iter()
                     .flatten()
                     .all(|path| path.is_absolute()),
-                "Supply absolute CPU capture report paths"
+                "Supply absolute capture report paths"
             );
             ensure!(
                 after_report.is_none() || after.is_some(),
-                "--after-report requires a --compare-with CPU profile"
+                "--after-report requires a --compare-with capture"
             );
-            let profile = |artifact: Artifact, report| -> Result<CpuProfileFiles> {
-                Ok(CpuProfileFiles {
+            let capture = |artifact: Artifact, report| -> Result<CaptureFiles> {
+                Ok(CaptureFiles {
                     path: artifact
                         .paths
                         .into_iter()
                         .next()
-                        .context("Missing CPU profile")?,
+                        .context("Missing capture file")?,
                     report,
                 })
             };
-            return Ok(Self::CpuWithReports {
-                before: profile(before, before_report)?,
-                after: after
-                    .map(|after| profile(after, after_report))
-                    .transpose()?,
+            let before = capture(before, before_report)?;
+            let after = after
+                .map(|after| capture(after, after_report))
+                .transpose()?;
+            return Ok(if kind == DiagnosticKind::CpuProfile {
+                Self::CpuWithReports { before, after }
+            } else {
+                Self::PacketWithReports { before, after }
             });
         }
         Ok(match after {
@@ -1312,6 +1323,7 @@ impl DiagnosticLaunch {
             Self::Open(before) | Self::Compare { before, .. } => before.kind,
             Self::SyscallWithReports { .. } => DiagnosticKind::SyscallTrace,
             Self::CpuWithReports { .. } => DiagnosticKind::CpuProfile,
+            Self::PacketWithReports { .. } => DiagnosticKind::PacketCapture,
         }
     }
 
@@ -1321,6 +1333,7 @@ impl DiagnosticLaunch {
             Self::Compare { .. }
                 | Self::SyscallWithReports { after: Some(_), .. }
                 | Self::CpuWithReports { after: Some(_), .. }
+                | Self::PacketWithReports { after: Some(_), .. }
         )
     }
 }
@@ -1403,7 +1416,7 @@ impl Options {
             match arg.as_str() {
                 "--help" | "-h" => {
                     println!(
-                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-packet-capture PATH [--compare-with PATH]\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
+                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
                     );
                     return Ok(None);
                 }
@@ -1433,7 +1446,7 @@ impl Options {
                     *report = Some(diagnostic_path(&mut args, &arg)?);
                 }
                 "--before-report" | "--after-report" => {
-                    let report = &mut capture_reports.cpu[usize::from(arg == "--after-report")];
+                    let report = &mut capture_reports.capture[usize::from(arg == "--after-report")];
                     ensure!(report.is_none(), "Specify {arg} only once");
                     *report = Some(diagnostic_path(&mut args, &arg)?);
                 }
@@ -1517,8 +1530,8 @@ impl Options {
             "--working-report and --failing-report require --open-syscall-trace"
         );
         ensure!(
-            diagnostic.is_some() || capture_reports.cpu.iter().all(Option::is_none),
-            "--before-report and --after-report require --open-cpu-profile"
+            diagnostic.is_some() || capture_reports.capture.iter().all(Option::is_none),
+            "--before-report and --after-report require --open-cpu-profile or --open-packet-capture"
         );
         let diagnostic = diagnostic
             .map(|before| DiagnosticLaunch::from_paths(before, comparison_paths, capture_reports))
@@ -2386,7 +2399,7 @@ mod tests {
         .unwrap();
         assert_eq!(launch.kind(), DiagnosticKind::CpuProfile);
         assert!(launch.is_comparison());
-        let files = |path, report| CpuProfileFiles {
+        let files = |path, report| CaptureFiles {
             path: std::path::absolute(path).unwrap(),
             report: Some(std::path::absolute(report).unwrap()),
         };
@@ -2417,8 +2430,8 @@ mod tests {
                 "working.json",
             ],
             &[
-                "--open-packet-capture",
-                "before.pcap",
+                "--open-triage-report",
+                "triage.json",
                 "--before-report",
                 "before.json",
             ],
@@ -2433,15 +2446,56 @@ mod tests {
             raw,
             Vec::new(),
             DiagnosticReports {
-                cpu: [Some("relative.json".into()), None],
+                capture: [Some("relative.json".into()), None],
                 ..DiagnosticReports::default()
             },
         )
         .unwrap_err();
+        assert_eq!(error.to_string(), "Supply absolute capture report paths");
+    }
+
+    #[test]
+    fn packet_launch_pairs_a_report_with_each_requested_capture() {
+        let parse = |arguments: &[&str]| {
+            Options::parse_from(
+                [
+                    "--profiles",
+                    "profiles.json",
+                    "--open-packet-capture",
+                    "before.pcap",
+                ]
+                .into_iter()
+                .chain(arguments.iter().copied())
+                .map(str::to_owned),
+            )
+        };
+        let launch = parse(&[
+            "--compare-with",
+            "after.pcapng",
+            "--after-report",
+            "after report.json",
+        ])
+        .unwrap()
+        .unwrap()
+        .diagnostic
+        .unwrap();
+        assert_eq!(launch.kind(), DiagnosticKind::PacketCapture);
+        assert!(launch.is_comparison());
         assert_eq!(
-            error.to_string(),
-            "Supply absolute CPU capture report paths"
+            launch,
+            DiagnosticLaunch::PacketWithReports {
+                before: CaptureFiles {
+                    path: std::path::absolute("before.pcap").unwrap(),
+                    report: None,
+                },
+                after: Some(CaptureFiles {
+                    path: std::path::absolute("after.pcapng").unwrap(),
+                    report: Some(std::path::absolute("after report.json").unwrap()),
+                }),
+            },
         );
+        assert!(parse(&["--after-report", "after.json"]).is_err());
+        assert!(parse(&["--working-report", "working.json"]).is_err());
     }
 
     #[test]

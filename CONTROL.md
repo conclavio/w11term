@@ -1726,6 +1726,8 @@ With `--kind syscall-trace`, use `--working-report PATH` to attach the capture r
 
 For a CPU profile, pass `--before-report PATH` with `--open-cpu-profile` or `open-diagnostic --kind cpu-profile --file PATH`. Pass `--after-report PATH` with the profile supplied to `--compare-with`. Direct `open-diagnostic` requests use absolute `before_report` and `after_report` paths. The viewer opens with the verified sampling settings and remembers the report paths in Recent Diagnostics. If a supplied report fails verification, the open fails and a control request returns the verification error.
 
+The same `--before-report` and `--after-report` options work with `--open-packet-capture` and `open-diagnostic --kind packet-capture`. The packet viewer verifies each supplied report before showing the capture or comparison. It remembers the verified report paths. If verification fails, the control request returns the error and the current capture or comparison stays in place.
+
 ```powershell
 & $ctl --pid 12345 list-windows
 & $ctl --pid 12345 open-diagnostic --window 1 --kind cpu-profile --file '.\before.folded' --compare-with '.\after.folded'

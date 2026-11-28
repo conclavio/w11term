@@ -1,15 +1,19 @@
 use super::*;
+use w11term::options::CaptureFiles;
 
 pub struct CaptureInput {
-    path: PathBuf,
-    remembered_report: Option<PathBuf>,
+    files: CaptureFiles,
+    require_report: bool,
 }
 
 impl CaptureInput {
     pub(in crate::app) fn remembered(path: PathBuf, remembered_report: Option<PathBuf>) -> Self {
         Self {
-            path,
-            remembered_report,
+            files: CaptureFiles {
+                path,
+                report: remembered_report,
+            },
+            require_report: false,
         }
     }
 }
@@ -20,26 +24,36 @@ impl From<PathBuf> for CaptureInput {
     }
 }
 
+impl From<CaptureFiles> for CaptureInput {
+    fn from(files: CaptureFiles) -> Self {
+        Self {
+            files,
+            require_report: true,
+        }
+    }
+}
+
 pub struct OpenedCapture {
     pub(super) capture: Arc<LocalPacketCapture>,
     pub(super) report: Option<Arc<Status>>,
+    pub(super) report_to_remember: Option<PathBuf>,
 }
 
 impl OpenedCapture {
-    pub(super) fn open(
-        CaptureInput {
-            path,
-            remembered_report,
-        }: CaptureInput,
-    ) -> anyhow::Result<Self> {
-        let warning = match remembered_report {
+    pub(super) fn open(input: CaptureInput) -> anyhow::Result<Self> {
+        let CaptureFiles { path, report } = input.files;
+        let warning = match report {
             Some(report_path) => {
                 match LocalPacketCapture::open_with_report(path.clone(), &report_path) {
                     Ok((capture, report)) => {
                         return Ok(Self {
                             capture: Arc::new(capture),
+                            report_to_remember: input.require_report.then(|| report_path.clone()),
                             report: Some(Arc::new(Status::Verified(report_path, report))),
                         });
+                    }
+                    Err(error) if input.require_report => {
+                        return Err(error.context("Verifying the packet capture report"));
                     }
                     Err(error) => Some(Arc::new(Status::Unavailable(format!(
                         "Saved capture report could not be verified · {error:#}"
@@ -48,16 +62,24 @@ impl OpenedCapture {
             }
             None => None,
         };
-        Ok(Self {
-            capture: Arc::new(LocalPacketCapture::open(path)?),
-            report: warning,
-        })
+        Ok(Self::with_report(
+            Arc::new(LocalPacketCapture::open(path)?),
+            warning,
+        ))
     }
 
     pub(super) fn plain(capture: LocalPacketCapture) -> Self {
+        Self::with_report(Arc::new(capture), None)
+    }
+
+    pub(super) fn with_report(
+        capture: Arc<LocalPacketCapture>,
+        report: Option<Arc<Status>>,
+    ) -> Self {
         Self {
-            capture: Arc::new(capture),
-            report: None,
+            capture,
+            report,
+            report_to_remember: None,
         }
     }
 }

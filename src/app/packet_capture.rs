@@ -99,6 +99,7 @@ pub enum Outcome {
         baseline: Option<Arc<LocalPacketCapture>>,
         paths: [PathBuf; 2],
         reports: [Option<Arc<report::Status>>; 2],
+        report_paths_to_remember: [Option<PathBuf>; 2],
     },
     ComparedElapsed(Arc<()>, RangeInclusive<usize>, Arc<PacketCaptureComparison>),
     Wireshark(PathBuf),
@@ -1726,10 +1727,10 @@ impl TerminalApp {
         };
         let before = if matches!(choice, FileChoice::Compare) {
             panel.loaded.as_ref().map(|capture| match capture {
-                LoadedCapture::Local(capture) => Ok(OpenedCapture {
-                    capture: Arc::clone(capture),
-                    report: panel.report.clone(),
-                }),
+                LoadedCapture::Local(capture) => Ok(OpenedCapture::with_report(
+                    Arc::clone(capture),
+                    panel.report.clone(),
+                )),
                 LoadedCapture::Captured(capture) => {
                     Err((SavedCaptureFile::from(capture), panel.report.clone()))
                 }
@@ -1754,10 +1755,7 @@ impl TerminalApp {
                                 LocalPacketCapture::open(source.path)
                             }
                             .context("Opening the before capture")?;
-                            OpenedCapture {
-                                capture: Arc::new(capture),
-                                report,
-                            }
+                            OpenedCapture::with_report(Arc::new(capture), report)
                         }
                     };
                     compare_captures(before, file.path.into(), false)?
@@ -1948,7 +1946,7 @@ impl TerminalApp {
             Ok(Some(Outcome::ReportVerified(path, verified, reloaded))) => {
                 let report = Some(Arc::new(report::Status::Verified(path.clone(), verified)));
                 if let Some(capture) = reloaded {
-                    panel.install_local(OpenedCapture { capture, report });
+                    panel.install_local(OpenedCapture::with_report(capture, report));
                 } else {
                     panel.report = report;
                 }
@@ -1977,14 +1975,11 @@ impl TerminalApp {
                     path.display()
                 ));
             }
-            Ok(Some(Outcome::Loaded(capture))) => {
+            Ok(Some(Outcome::Loaded(mut capture))) => {
                 let path = capture.capture.path.clone();
+                let report = capture.report_to_remember.take();
                 panel.install_local(capture);
-                self.remember_diagnostic(
-                    w11term::diagnostic_history::Kind::PacketCapture,
-                    [path],
-                    ctx,
-                );
+                self.remember_diagnostic_file(ArtifactKind::PacketCapture, path, report, ctx);
             }
             Ok(Some(Outcome::ExcerptSaved(excerpt))) => {
                 let unit = if excerpt.packets == 1 {
@@ -2008,21 +2003,15 @@ impl TerminalApp {
                 baseline,
                 paths,
                 reports,
+                report_paths_to_remember,
             })) => {
                 if let Some(baseline) = baseline {
-                    panel.install_local(OpenedCapture {
-                        capture: baseline,
-                        report: reports[0].clone(),
-                    });
+                    panel.install_local(OpenedCapture::with_report(baseline, reports[0].clone()));
                 }
                 panel.comparison =
                     Some(compare::Comparison::new(comparison, paths.clone(), reports));
-                for path in paths {
-                    self.remember_diagnostic(
-                        w11term::diagnostic_history::Kind::PacketCapture,
-                        [path],
-                        ctx,
-                    );
+                for (path, report) in paths.into_iter().zip(report_paths_to_remember) {
+                    self.remember_diagnostic_file(ArtifactKind::PacketCapture, path, report, ctx);
                 }
             }
             Ok(Some(Outcome::Wireshark(path))) => {
@@ -2098,6 +2087,7 @@ fn build_capture_comparison(
         paths: [before.capture.path.clone(), after.capture.path.clone()],
         baseline: install_baseline.then_some(before.capture),
         reports: [before.report, after.report],
+        report_paths_to_remember: [before.report_to_remember, after.report_to_remember],
     }
 }
 

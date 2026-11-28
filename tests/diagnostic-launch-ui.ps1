@@ -119,6 +119,10 @@ for ($index = 0; $index -lt $packetSources.Length; $index++) {
     $digest = @{ schema_version = 1; bytes = $captureBytes.Length; sha256 = Get-FixtureSha256 $captureBytes }
     [IO.File]::WriteAllText($packetReports[$index], ($digest | ConvertTo-Json))
 }
+$badPacketReport = Join-Path $State 'bad packet digest.json'
+$invalidPacketDigest = [IO.File]::ReadAllText($packetReports[1]) | ConvertFrom-Json
+$invalidPacketDigest.sha256 = '0' * 64
+[IO.File]::WriteAllText($badPacketReport, ($invalidPacketDigest | ConvertTo-Json))
 $ids = @('uptime','dmesg','vmstat','mpstat','pidstat','iostat','free','sar-dev','sar-tcp','top')
 $triage = @{
     version = 1
@@ -196,6 +200,13 @@ function Wait-PacketComparison {
     }
 }
 
+function Wait-VerifiedPacketComparison {
+    Wait-PacketComparison
+    $null = Wait-Until 'both reports appear in the comparison' {
+        (Find-Element 'Before verified capture report') -and (Find-Element 'After verified capture report')
+    }
+}
+
 function Verify-PacketDigest([string]$CapturePath, [string]$ReportPath) {
     Invoke-Button (Wait-Until 'verify the packet capture' { Find-Element ('Verify capture report' + [char]0x2026) $button })
     $dialog = Wait-OwnedDialog 'Open packet capture report'
@@ -244,15 +255,21 @@ try {
     }
     Close-Artifact
 
-    Open-Artifact @('--open-packet-capture','"baseline packets.pcap"','--compare-with','"candidate packets.pcapng"') 'Packet capture'
-    Wait-PacketComparison
-    $null = Wait-Until 'both compared packet captures are remembered as individual files' {
+    Open-Artifact @('--open-packet-capture','"baseline packets.pcap"','--before-report','"baseline packet digest.json"',
+        '--compare-with','"candidate packets.pcapng"','--after-report','"candidate packet digest.json"') 'Packet capture'
+    Wait-VerifiedPacketComparison
+    $null = Wait-Until 'both captures are remembered with their verified reports' {
         $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
-        $files = @($recent.entries | ForEach-Object { $_.paths[0] })
-        ($files -contains $beforePackets) -and ($files -contains $afterPackets)
+        $before = Find-RecentArtifact $recent.entries @('baseline packets.pcap')
+        $after = Find-RecentArtifact $recent.entries @('candidate packets.pcapng')
+        $before.capture_report -and $after.capture_report -and
+            [FixtureDialog]::SameFile($before.capture_report, $packetReports[0]) -and
+            [FixtureDialog]::SameFile($after.capture_report, $packetReports[1])
     }
     Invoke-Button (Find-Element 'Back to capture' $button)
-    $null = Wait-Until 'back returns to the packet baseline installed at launch' { Find-Element $beforePackets }
+    $null = Wait-Until 'back returns to the verified packet baseline installed at launch' {
+        (Find-Element $beforePackets) -and (Find-Element "Capture matches report${dot}24 bytes verified")
+    }
     Close-Artifact
 
     Open-Artifact @('--open-syscall-trace','"split trace.301"','--open-syscall-trace','"split trace.300"') 'Syscall trace viewer'
@@ -437,11 +454,13 @@ try {
         $null = Control ($open + @('--kind','packet-capture','--file',(Join-Path $State 'saved packets.pcap')))
         $null = Wait-Until 'control opens a saved packet capture' { Find-Element "PCAP${dot}24 bytes" }
         $packetForeground = [FixtureMessages]::GetForegroundWindow()
-        $details = Control ($open + @('--kind','packet-capture','--file',$beforePackets,'--compare-with',$afterPackets))
+        $packetSingle = $open + @('--kind','packet-capture','--file',$beforePackets,'--before-report',$packetReports[0])
+        $packetPair = $packetSingle + @('--compare-with',$afterPackets,'--after-report')
+        $details = Control ($packetPair + @($packetReports[1]))
         if ($details.window_id -ne $windowId -or $details.kind -cne 'packet-capture' -or !$details.comparison) {
             throw 'Expected a completed packet comparison in the requested window'
         }
-        Wait-PacketComparison
+        Wait-VerifiedPacketComparison
         if ($packetForeground -ne $window -and [FixtureMessages]::GetForegroundWindow() -eq $window) {
             throw 'Opening the packet comparison stole focus'
         }
@@ -452,6 +471,16 @@ try {
         $null = Wait-Until 'a failed replacement leaves the previous comparison and reports the reader error' {
             (Find-Element "After${dot}candidate packets.pcapng${dot}PCAPNG") -and
                 (Find-Element 'Opening the after capture: Choose a PCAP or PCAPNG capture file')
+        }
+        $invalid = & $Cli --pid $app.Id @packetPair $badPacketReport | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 1 -or $invalid.ok -or $invalid.error -notmatch 'Opening the after capture.+File SHA-256 differs') {
+            throw 'Control did not return the capture report verification failure on the After side'
+        }
+        Wait-VerifiedPacketComparison
+        $details = Control $packetSingle
+        if ($details.comparison -or $details.kind -cne 'packet-capture') { throw 'Expected a standalone verified packet capture' }
+        $null = Wait-Until 'the standalone packet launch displays the verified report' {
+            Find-Element "Capture matches report${dot}24 bytes verified"
         }
         $cpuSingle = $open + @('--kind','cpu-profile','--file',$beforeCpu,'--before-report',$beforeCpuReport)
         $cpuPair = $cpuSingle + @('--compare-with',$afterCpu,'--after-report')
@@ -574,16 +603,11 @@ try {
     Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
     Choose-DiagnosticFileAction 'baseline packets.pcap' 'Use as baseline'
     Choose-DiagnosticFileAction 'candidate packets.pcapng' 'Compare with baseline'
-    Wait-PacketComparison
-    $null = Wait-Until 'both reports appear in the comparison' {
-        (Find-Element 'Before verified capture report') -and (Find-Element 'After verified capture report')
-    }
+    Wait-VerifiedPacketComparison
 
     $packetReportBackup = [IO.File]::ReadAllBytes($packetReports[1])
     try {
-        $contents = [IO.File]::ReadAllText($packetReports[1]) | ConvertFrom-Json
-        $contents.sha256 = '0' * 64
-        [IO.File]::WriteAllText($packetReports[1], ($contents | ConvertTo-Json))
+        [IO.File]::Copy($badPacketReport, $packetReports[1], $true)
         Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
         Choose-DiagnosticFileAction 'candidate packets.pcapng' 'Compare with baseline'
         Wait-PacketComparison
