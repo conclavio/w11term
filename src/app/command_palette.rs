@@ -3,6 +3,8 @@ use host_groups::WindowRunScope;
 use w11term::shortcuts::BINDINGS;
 use w11term::terminal::BookmarkScreen;
 
+mod fuzzy;
+
 pub(super) const FIND_TAB_LABEL: &str = "Find tab…";
 pub(super) const FIND_WINDOW_LABEL: &str = "Find window…";
 pub(super) const FIND_CLOSED_TAB_LABEL: &str = "Recently closed tabs…";
@@ -279,33 +281,60 @@ fn menu_rows(items: Vec<MenuItem>, profiles: bool, rows: &mut Vec<Row>) {
     }
 }
 
-pub(super) fn filter(mut rows: Vec<Row>, query: &str) -> Vec<Row> {
+pub(super) fn filter(rows: Vec<Row>, query: &str) -> Vec<Row> {
+    filter_rows(rows, query, false)
+}
+
+fn filter_commands(rows: Vec<Row>, query: &str) -> Vec<Row> {
+    filter_rows(rows, query, true)
+}
+
+fn filter_rows(rows: Vec<Row>, query: &str, allow_fuzzy: bool) -> Vec<Row> {
     let query = query.trim().to_lowercase();
     let words: Vec<_> = query.split_whitespace().collect();
-    rows.retain(|row| {
-        let text = format!("{} {}", row.label, row.chord).to_lowercase();
-        words.iter().all(|word| text.contains(word))
-    });
-    rows.sort_by_cached_key(|row| {
-        let label = row.label.to_lowercase();
-        // Stable sorting keeps profiles within each action in the Settings order.
-        let group = [
-            "new tab with ",
-            "split right with ",
-            "split below with ",
-            "find sessions on ",
-            "browse herdr terminals on ",
-        ]
+    let mut matches: Vec<_> = rows
         .into_iter()
-        .find(|prefix| label.starts_with(prefix));
-        (
-            !row.enabled,
-            label != query,
-            !label.starts_with(&query),
-            group.map_or(label, str::to_owned),
-        )
-    });
-    rows
+        .filter_map(|row| {
+            let label = row.label.to_lowercase();
+            let chord = row.chord.to_lowercase();
+            let rank = if allow_fuzzy {
+                fuzzy::rank(&row.label, &label, &chord, &words)?
+            } else {
+                words
+                    .iter()
+                    .all(|word| label.contains(word) || chord.contains(word))
+                    .then_some(Default::default())?
+            };
+            let group = [
+                "new tab with ",
+                "split right with ",
+                "split below with ",
+                "find sessions on ",
+                "browse herdr terminals on ",
+            ]
+            .into_iter()
+            .find(|prefix| label.starts_with(prefix));
+            let fuzzy_length = if rank.0 == 0 {
+                0
+            } else {
+                label.chars().count()
+            };
+            let key = (
+                // Choosing a disabled literal match must not run a looser match on Enter.
+                rank.0 != 0,
+                !row.enabled,
+                label != query,
+                !label.starts_with(&query),
+                rank,
+                fuzzy_length,
+                group.map_or(label, str::to_owned),
+            );
+            Some((key, row))
+        })
+        .collect();
+    // Stable sorting keeps equivalent profile matches in their Settings order.
+    matches.sort_by(|left, right| left.0.cmp(&right.0));
+    matches.into_iter().map(|(_, row)| row).collect()
 }
 
 pub(super) fn profile_search_rows(
@@ -914,7 +943,7 @@ impl TerminalApp {
                 enabled: origin.is_some(),
             }));
         }
-        filter(rows, query)
+        filter_commands(rows, query)
     }
 
     fn group_saved_rows(&self, group: TabId) -> impl Iterator<Item = Row> + '_ {
@@ -1606,6 +1635,51 @@ mod tests {
             found[0].id,
             CommandId::Shortcut(Shortcut::DuplicateTabLayout)
         );
+    }
+
+    #[test]
+    fn command_abbreviations_rank_words_and_keep_literal_matches_first() {
+        let row = |label: &str, enabled| Row {
+            id: CommandId::Menu(label.to_owned()),
+            label: label.to_owned(),
+            chord: String::new(),
+            enabled,
+        };
+        let labels: Vec<_> = filter_commands(
+            vec![
+                row("Process settings history", true),
+                row("PowerShell", true),
+                row("PSH archives", false),
+                row("Shell Power", true),
+            ],
+            "pSh",
+        )
+        .into_iter()
+        .map(|row| row.label)
+        .collect();
+        assert_eq!(
+            labels,
+            ["PSH archives", "PowerShell", "Process settings history"]
+        );
+
+        let found = filter_commands(
+            vec![row("Rename tab title", true), row("Rename tab…", true)],
+            "rnmtb",
+        );
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].label, "Rename tab…");
+
+        let mut rename = row("Rename tab…", true);
+        rename.chord = "Ctrl+R".into();
+        let found = filter_commands(vec![row("Rename tab title", true), rename], "ctrl+r rnmtb");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].label, "Rename tab…");
+        assert_eq!(filter_commands(vec![row("Édit pane", true)], "Ét").len(), 1);
+        assert!(filter(vec![row("Rename tab…", true)], "rnmtb").is_empty());
+
+        let label = format!("{} PowerShell", "a".repeat(1200));
+        let query = format!("{}psh", "a".repeat(70));
+        assert_eq!(filter_commands(vec![row(&label, true)], &query).len(), 1);
     }
 
     #[test]
