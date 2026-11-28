@@ -16,8 +16,51 @@ impl Comparison {
         anchor: Option<TimingAnchor>,
         output: impl Write,
     ) -> io::Result<()> {
-        let query: String = query.chars().take(MAX_QUERY_CHARS).collect();
-        let filter = query.trim();
+        let filter = report_filter(query);
+        let rows = self.matching_evidence(filter, include_timing);
+        self.write_visible_json(filter, include_timing, &rows, anchor, output)
+    }
+
+    /// Check the same changes as the JSON report and preserve evidence for every outcome.
+    pub fn write_json_with_change_check(
+        &self,
+        query: &str,
+        include_timing: bool,
+        anchor: Option<TimingAnchor>,
+        output: impl Write,
+    ) -> io::Result<ChangeCheckStatus> {
+        let filter = report_filter(query);
+        let rows = self.matching_evidence(filter, include_timing);
+        let uncertain_changes = rows
+            .iter()
+            .filter(|&&(index, _)| self.rows[index].uncertain)
+            .count();
+        let confirmed_changes = rows.len() - uncertain_changes;
+        let [working_incomplete_records, failing_incomplete_records] =
+            self.traces.each_ref().map(|trace| trace.incomplete);
+        let status = if confirmed_changes != 0 {
+            ChangeCheckStatus::Changed
+        } else if self.limited
+            || uncertain_changes != 0
+            || working_incomplete_records != 0
+            || failing_incomplete_records != 0
+        {
+            ChangeCheckStatus::Inconclusive
+        } else {
+            ChangeCheckStatus::Unchanged
+        };
+        let check = ChangeCheck {
+            status,
+            confirmed_changes,
+            uncertain_changes,
+            working_incomplete_records,
+            failing_incomplete_records,
+        };
+        self.write_report(filter, include_timing, &rows, anchor, Some(check), output)?;
+        Ok(status)
+    }
+
+    fn matching_evidence(&self, filter: &str, include_timing: bool) -> Vec<(usize, usize)> {
         let matches = if filter.is_empty() {
             (0..self.rows.len())
                 .map(|index| RowMatch {
@@ -28,15 +71,14 @@ impl Comparison {
         } else {
             self.search(filter)
         };
-        let rows: Vec<_> = matches
+        matches
             .into_iter()
             .filter(|matched| self.row_visible(matched.index, include_timing))
             .map(|matched| {
                 let row = &self.rows[matched.index];
                 (matched.index, matched.sample.unwrap_or(row.sample))
             })
-            .collect();
-        self.write_visible_json(filter, include_timing, &rows, anchor, output)
+            .collect()
     }
 
     /// Write a report from the viewer's ordered (row index, evidence index) selection.
@@ -46,6 +88,18 @@ impl Comparison {
         include_timing: bool,
         rows: &[(usize, usize)],
         anchor: Option<TimingAnchor>,
+        output: impl Write,
+    ) -> io::Result<()> {
+        self.write_report(filter, include_timing, rows, anchor, None, output)
+    }
+
+    fn write_report(
+        &self,
+        filter: &str,
+        include_timing: bool,
+        rows: &[(usize, usize)],
+        anchor: Option<TimingAnchor>,
+        change_check: Option<ChangeCheck>,
         output: impl Write,
     ) -> io::Result<()> {
         if rows.iter().any(|&(index, sample)| {
@@ -65,6 +119,7 @@ impl Comparison {
             limited: self.limited,
             total_changes: self.rows.len(),
             timing_anchor: anchor.map(|anchor| AnchorReport::from_comparison(self, anchor)),
+            change_check,
             changes: Changes {
                 comparison: self,
                 rows,
@@ -78,6 +133,31 @@ impl Comparison {
     }
 }
 
+fn report_filter(query: &str) -> &str {
+    let query = &query[..query
+        .char_indices()
+        .nth(MAX_QUERY_CHARS)
+        .map_or(query.len(), |(index, _)| index)];
+    query.trim()
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeCheckStatus {
+    Unchanged,
+    Changed,
+    Inconclusive,
+}
+
+#[derive(Serialize)]
+struct ChangeCheck {
+    status: ChangeCheckStatus,
+    confirmed_changes: usize,
+    uncertain_changes: usize,
+    working_incomplete_records: usize,
+    failing_incomplete_records: usize,
+}
+
 #[derive(Serialize)]
 struct Report<'a> {
     schema_version: u8,
@@ -89,6 +169,8 @@ struct Report<'a> {
     total_changes: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     timing_anchor: Option<AnchorReport<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    change_check: Option<ChangeCheck>,
     changes: Changes<'a>,
 }
 

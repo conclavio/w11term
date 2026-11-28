@@ -16,7 +16,11 @@ fn compare(directory: &Path, options: &[&str]) -> Output {
 }
 
 fn report(output: &Output) -> Value {
-    assert!(output.status.success(), "{output:?}");
+    report_with_code(output, 0)
+}
+
+fn report_with_code(output: &Output, code: i32) -> Value {
+    assert_eq!(output.status.code(), Some(code), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
     serde_json::from_slice(&output.stdout).unwrap()
 }
@@ -53,6 +57,7 @@ fn compares_offline_with_matching_error_evidence_and_optional_timing() {
     assert_eq!(all["total_changes"], 2);
     assert_eq!(all["changes"].as_array().unwrap().len(), 1);
     assert!(all.get("timing_anchor").is_none());
+    assert!(all.get("change_check").is_none());
     let with_timing = [&inputs[..], &["--include-timing"]].concat();
     let timed = report(&compare(path, &with_timing));
     assert_eq!(timed["changes"].as_array().unwrap().len(), 2);
@@ -100,6 +105,109 @@ fn compares_offline_with_matching_error_evidence_and_optional_timing() {
     );
     assert!(!collision.status.success());
     assert_eq!(fs::read(path.join(destination)).unwrap(), result.stdout);
+
+    let destination = "failed change check.json";
+    let save = [
+        &filtered[..],
+        &["--fail-on-change", "--output-file", destination],
+    ]
+    .concat();
+    let receipt = report_with_code(&compare(path, &save), 2);
+    assert!(Path::new(receipt["result"]["path"].as_str().unwrap()).ends_with(destination));
+    let saved: Value = serde_json::from_slice(&fs::read(path.join(destination)).unwrap()).unwrap();
+    assert_eq!(saved["changes"], filtered_report["changes"]);
+    assert_eq!(
+        saved["change_check"],
+        json!({
+            "status": "changed",
+            "confirmed_changes": 1,
+            "uncertain_changes": 0,
+            "working_incomplete_records": 0,
+            "failing_incomplete_records": 0,
+        }),
+    );
+    let timing_scope = [
+        &inputs[..],
+        &["--filter", "clock_nanosleep", "--fail-on-change"],
+    ]
+    .concat();
+    let hidden = report(&compare(path, &timing_scope));
+    assert_eq!(hidden["changes"], json!([]));
+    assert_eq!(hidden["change_check"]["status"], "unchanged");
+    let visible = [&timing_scope, &["--include-timing"][..]].concat();
+    let visible = report_with_code(&compare(path, &visible), 2);
+    assert_eq!(visible["changes"], json!([timed["changes"][1]]));
+    assert_eq!(visible["change_check"]["confirmed_changes"], 1);
+}
+
+#[test]
+fn change_check_reports_uncertain_matches_and_incomplete_records_as_inconclusive() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let working = path.join("working.strace");
+    let failing = path.join("failing.strace");
+    let enter = "5 execve(\"/bin/diag\", [\"diag\"], NULL) = 0\n";
+    fs::write(&working, format!("{enter}5 access(\"/old\", R_OK) = 0\n")).unwrap();
+    fs::write(&failing, format!("{enter}5 chdir(\"/new\") = 0\n")).unwrap();
+    let args = ["--working", "working.strace", "--failing", "failing.strace"];
+    let checked = [&args[..], &["--fail-on-change"]].concat();
+    let comparison = report_with_code(&compare(path, &checked), 1);
+    assert_eq!(comparison["changes"][0]["kind"], "unaligned");
+    assert_eq!(comparison["change_check"]["status"], "inconclusive");
+    assert_eq!(comparison["change_check"]["confirmed_changes"], 0);
+    assert_eq!(comparison["change_check"]["uncertain_changes"], 1);
+
+    let truncated = format!("{enter}5 read(3,  <unfinished ...>\n");
+    fs::write(&working, &truncated).unwrap();
+    fs::write(&failing, &truncated).unwrap();
+    let report = report_with_code(&compare(path, &checked), 1);
+    assert_eq!(report["change_check"]["status"], "inconclusive");
+    assert_eq!(report["change_check"]["working_incomplete_records"], 1);
+    assert_eq!(report["change_check"]["failing_incomplete_records"], 1);
+
+    let duplicate = [&checked, &["--fail-on-change"][..]].concat();
+    let invalid = compare(path, &duplicate);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(invalid.stdout.is_empty());
+    let reply: Value = serde_json::from_slice(&invalid.stderr).unwrap();
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("specify --fail-on-change only once")
+    );
+}
+
+#[test]
+fn change_check_cannot_pass_a_filtered_comparison_that_hit_its_row_limit() {
+    use std::fmt::Write as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut input = "5 execve(\"/bin/diag\", [\"diag\"], NULL) = 0\n".to_owned();
+    fs::write(path.join("working.strace"), &input).unwrap();
+    for index in 0..20_010 {
+        writeln!(input, "5 access(\"/observed/{index}\", R_OK) = 0").unwrap();
+    }
+    fs::write(path.join("failing.strace"), input).unwrap();
+    let args = [
+        "--working",
+        "working.strace",
+        "--failing",
+        "failing.strace",
+        "--fail-on-change",
+    ];
+    let filtered = [&args[..], &["--filter", "unseen-marker"]].concat();
+    let output = report_with_code(&compare(path, &filtered), 1);
+    assert_eq!(output["limited"], true);
+    assert_eq!(output["changes"], json!([]));
+    assert_eq!(output["change_check"]["status"], "inconclusive");
+
+    let observed = [&args[..], &["--filter", "/observed/0"]].concat();
+    let output = report_with_code(&compare(path, &observed), 2);
+    assert_eq!(output["limited"], true);
+    assert_eq!(output["change_check"]["status"], "changed");
+    assert_eq!(output["change_check"]["confirmed_changes"], 1);
 }
 
 #[test]

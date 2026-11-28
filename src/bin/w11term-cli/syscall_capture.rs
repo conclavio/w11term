@@ -3,11 +3,11 @@ use super::{
     offline,
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::{collections::BTreeMap, io::Write, path, sync::Arc};
+use std::{collections::BTreeMap, io::Write, path, process::ExitCode, sync::Arc};
 use w11term::{
     control::{Reply, Request, SyscallFilter, SyscallOptions},
     ssh::verify_syscall_capture_report,
-    syscall_trace::{Comparison, SummarySort, Trace},
+    syscall_trace::{ChangeCheckStatus, Comparison, SummarySort, Trace},
 };
 
 pub(super) const HELP: &str = concat!(
@@ -136,16 +136,17 @@ pub(super) const COMPARE_VERB: &str = "compare-syscall-traces";
 pub(super) const COMPARE_HELP: &str = concat!(
     "w11term-cli compare-syscall-traces --working PATH [--working PATH ...] ",
     "--failing PATH [--failing PATH ...] [--filter TEXT] [--include-timing] ",
-    "[--anchor WORKING_FILE:LINE,FAILING_FILE:LINE] [--output-file PATH]",
+    "[--anchor WORKING_FILE:LINE,FAILING_FILE:LINE] [--fail-on-change] [--output-file PATH]",
 );
 
-pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
     let mut args = args.iter();
     let mut working = Vec::new();
     let mut failing = Vec::new();
     let mut filter = None;
     let mut output_file = None;
     let mut include_timing = false;
+    let mut fail_on_change = false;
     let mut anchor = None;
     while let Some(flag) = args.next() {
         let mut value = || {
@@ -158,6 +159,10 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
             "--include-timing" => {
                 ensure!(!include_timing, "specify {flag} only once");
                 include_timing = true;
+            }
+            "--fail-on-change" => {
+                ensure!(!fail_on_change, "specify {flag} only once");
+                fail_on_change = true;
             }
             "--anchor" => {
                 ensure!(anchor.is_none(), "specify {flag} only once");
@@ -193,9 +198,23 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
             )
         })
         .transpose()?;
+    let filter = filter.unwrap_or_default();
+    let mut exit = ExitCode::SUCCESS;
     offline::write_report(stdout, output_file, |dest| {
-        comparison.write_json(filter.unwrap_or_default(), include_timing, anchor, dest)
-    })
+        if fail_on_change {
+            let status =
+                comparison.write_json_with_change_check(filter, include_timing, anchor, dest)?;
+            exit = match status {
+                ChangeCheckStatus::Unchanged => ExitCode::SUCCESS,
+                ChangeCheckStatus::Changed => ExitCode::from(2),
+                ChangeCheckStatus::Inconclusive => ExitCode::FAILURE,
+            };
+            Ok(())
+        } else {
+            comparison.write_json(filter, include_timing, anchor, dest)
+        }
+    })?;
+    Ok(exit)
 }
 
 fn parse_anchor(value: &str) -> Result<[(usize, u32); 2]> {

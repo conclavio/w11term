@@ -8,6 +8,7 @@ use std::{
 };
 
 mod report;
+pub use report::ChangeCheckStatus;
 
 const MAX_ROWS: usize = 20_000;
 const LOOKAHEAD: usize = 48;

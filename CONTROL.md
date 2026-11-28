@@ -1926,6 +1926,14 @@ $report.changes
 
 The schema-version-1 JSON includes the source file names, merge order, comparison limit status, and all matching changes. Each change contains counts, timing when available, alignment confidence, and the file and line references for the representative evidence pair or the pair matched by the filter. The `representative_working_result` and `representative_failing_result` fields describe the group. Read `working_evidence` and `failing_evidence` for the exact call that matched an errno filter and its `elapsed_ns` from the start of that run. A timing reference adds a top-level `timing_anchor` with the source of each call and a signed `offset_from_anchor_ns` to evidence with usable times. With `--output-file`, the command writes a new report file and returns its path at `result.path`. Errors return a nonzero exit code and a JSON reply on stderr.
 
+Add `--fail-on-change` to check the rows selected by the applied filter and timing setting in CI. The command writes the full comparison report even when the check fails. `change_check.status` is `changed` (exit 2) when at least one matching change has a reliable alignment. It is `inconclusive` (exit 1) when no reliable change matched and the report has matching uncertain rows, incomplete or unrecognized records, or a comparison limit. Otherwise it is `unchanged` (exit 0). The check includes counts for reliable and uncertain changes and incomplete records on each side.
+
+```powershell
+$json = & $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --filter 'openat EACCES' --fail-on-change
+$comparisonExit = $LASTEXITCODE
+($json | ConvertFrom-Json).change_check
+```
+
 ### Collect Linux performance triage
 
 In the Windows app, open **More → Diagnostics → Linux performance triage** or find it in the command palette. Select a connected SSH pane to review the endpoint and checks, then choose **Run triage**. Choose a resource under **Findings by resource**, then select a finding to see its source sample and output line when available. **Save report** writes a new JSON file. **Open report** reopens that format from the app, including reports collected by the CLI.
