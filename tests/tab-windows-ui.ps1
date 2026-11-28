@@ -243,12 +243,18 @@ function Expect-Focus([IntPtr]$Hwnd, [int]$Pane, [string]$Stage, [switch]$Prepar
     try {
         $null = Wait-Until "$Stage (pane $Pane, HWND $Hwnd)" {
             $foreground = [TabFixtureWindows]::GetForegroundWindow()
-            # Window activation can be arranged for setup, or recovered after an
-            # unrelated process takes the desktop. A wrong w11term window is
-            # still a failure when observing an action result.
-            if ($foreground -ne $Hwnd -and ($PrepareWindow -or
-                    ($RecoverExternalFocus -and [TabFixtureWindows]::ProcessId($foreground) -ne $app.Id))) {
+            if ($foreground -ne $Hwnd -and $PrepareWindow) {
                 Use-Window $Hwnd
+            } elseif ($RecoverExternalFocus -and $foreground -ne $Hwnd -and
+                    $foreground -ne [IntPtr]::Zero -and
+                    [TabFixtureWindows]::ProcessId($foreground) -ne $app.Id -and
+                    ![TabFixtureWindows]::IsIconic($Hwnd)) {
+                # Verify the application already selected the expected tab
+                # before reclaiming focus from the unrelated foreground owner.
+                $selected = (Control @('list')).sessions | Where-Object { $_.id -eq $Pane -and $_.visible }
+                if ($selected -and [TabFixtureWindows]::GetForegroundWindow() -eq $foreground) {
+                    Use-Window $Hwnd
+                }
             }
             $active = @((Control @('list')).sessions | Where-Object active)
             $active.Count -eq 1 -and $active[0].id -eq $Pane -and
@@ -1947,7 +1953,7 @@ function Test-CopySavedWorkspace {
     })
     $copySsh = $panes | Where-Object label -eq 'window-ssh'
     $copyAnchor = $panes | Where-Object label -eq 'Source PowerShell'
-    Expect-Focus $copied $copyAnchor.id 'The copy restores the saved active tab'
+    Expect-Focus $copied $copyAnchor.id 'The copy restores the saved active tab' -RecoverExternalFocus
     $claims = @(Wait-Until 'both saved workspace windows are registered' {
         $records = @((Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json).workspace_windows)
         if ($records.Count -eq 2) { $records }
@@ -2362,9 +2368,8 @@ try {
     }
     Write-Output "Moving split from source $origin"
     if ($FirstClose -eq 'Context') {
-        Use-Window $origin
         $window = $origin
-        Expect-Focus $origin $anchor.id 'The source shell is active before opening the background tab menu'
+        Expect-Focus $origin $anchor.id 'The source shell is active before opening the background tab menu' -PrepareWindow
         Press-Key 0x79 # F10 enters copy mode on the source shell.
         $null = Wait-Until 'copy mode in the source shell before moving the background tab' { Copy-ModeOpen }
         Invoke-Button (Open-Context 'Cockpit tools' 'Move tab to new window')
