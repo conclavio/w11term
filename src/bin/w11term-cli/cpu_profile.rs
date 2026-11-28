@@ -7,7 +7,7 @@ use std::{
     collections::BTreeMap,
     io::Write,
     num::NonZeroU64,
-    path::{self, PathBuf},
+    path::{self, Path, PathBuf},
     process::ExitCode,
     sync::Arc,
 };
@@ -15,7 +15,7 @@ use w11term::{
     control::{CpuCallGraph, CpuProfileOptions, Reply, Request},
     cpu_profile::{
         Comparison, Profile,
-        flame_graph::{Differential, ProfileSide},
+        flame_graph::{Differential, ProfileSide, write_svg},
     },
     ssh::{CpuCaptureSettings, verify_cpu_profile_report},
 };
@@ -45,6 +45,33 @@ pub(super) const COMPARE_HELP: &str = concat!(
     "[--before-report PATH] [--after-report PATH] [--max-stack-increase-pp POINTS] [--output-file PATH]\n",
     "w11term-cli compare-cpu-profiles BEFORE AFTER --format svg [--widths before|after] [--output-file PATH]",
 );
+
+pub(super) const EXPORT_VERB: &str = "export-cpu-flame-graph";
+pub(super) const EXPORT_HELP: &str =
+    "w11term-cli export-cpu-flame-graph PROFILE [--stack CALLER;CALLEE] [--output-file PATH]";
+
+pub(super) fn export_flame_graph(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let [input, rest @ ..] = args else {
+        bail!("Provide the folded profile path");
+    };
+    let CaptureFlags { flags, .. } =
+        read_capture_flags(EXPORT_VERB, rest.iter().cloned(), |flag| {
+            matches!(flag, "--stack" | "--output-file")
+        })?;
+    let profile = Profile::open(Path::new(input))
+        .with_context(|| format!("Reading the CPU profile {input}"))?;
+    let root = match flags.get("--stack") {
+        Some(stack) => profile
+            .stack_frame(stack)
+            .with_context(|| format!("No call path matches --stack {stack:?}"))?,
+        None => 0,
+    };
+    offline::write_report(
+        stdout,
+        flags.get("--output-file").map(String::as_str),
+        |dest| write_svg(&profile, root, dest),
+    )
+}
 
 pub(super) const VERIFY_REPORT_VERB: &str = "verify-cpu-profile-report";
 pub(super) const VERIFY_REPORT_HELP: &str = "w11term-cli verify-cpu-profile-report PROFILE REPORT [--perf-data PATH] [--save-settings PATH]";

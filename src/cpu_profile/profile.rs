@@ -197,6 +197,18 @@ impl Profile {
         &frames[begin..end]
     }
 
+    /// Finds an exact call path written in folded-stack syntax.
+    pub fn stack_frame(&self, stack: &str) -> Option<usize> {
+        stack.split(';').map(str::trim).try_fold(0, |parent, name| {
+            let children = self.row(parent, 1);
+            // Direct children retain the order of the original symbols.
+            let index = children
+                .binary_search_by(|&id| self.symbol(id).cmp(name))
+                .ok()?;
+            Some(children[index])
+        })
+    }
+
     pub(super) fn matching_paths(&self, needle: &regex::Regex) -> Vec<bool> {
         let mut matched = vec![false; self.frames.len()];
         for (id, frame) in self.frames.iter().enumerate().skip(1) {

@@ -12,10 +12,18 @@ use w11term::{
 };
 
 fn compare(directory: &Path, after: &str, options: &[&str]) -> Output {
+    run_offline(
+        directory,
+        &["compare-cpu-profiles", "before capture.folded", after],
+        options,
+    )
+}
+
+fn run_offline(directory: &Path, command: &[&str], options: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
         .current_dir(directory)
         .env_remove("LOCALAPPDATA")
-        .args(["compare-cpu-profiles", "before capture.folded", after])
+        .args(command)
         .args(options)
         .output()
         .unwrap()
@@ -534,6 +542,86 @@ fn invalid_inputs_fail_before_creating_a_report() {
     assert!(error.contains("after CPU profile bad.folded"), "{error}");
     assert!(error.contains("Invalid folded stack on line 1"), "{error}");
     assert!(!path.join("report.json").exists());
+}
+
+#[test]
+fn exports_a_single_flame_graph_and_preserves_capture_shares_when_zoomed() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let source = "single profile.folded";
+    fs::write(
+        path.join(source),
+        "process;Wait 5\nprocess;work<&>;dispatch 40\nprocess;work<&>;work<&> 20\nprocess;work<&> 10\nother;work<&>;detour 25\n",
+    )
+    .unwrap();
+    let export = |options: &[&str]| run_offline(path, &["export-cpu-flame-graph", source], options);
+    let full = export(&[]);
+    assert!(full.status.success(), "{full:?}");
+    assert!(full.stderr.is_empty());
+    let svg = std::str::from_utf8(&full.stdout).unwrap();
+    assert!(svg.contains("<title>CPU flame graph — All samples</title>"));
+    assert!(svg.contains("100 samples (100.0% of capture)"));
+    assert!(svg.contains("<title>detour — 25 samples"));
+
+    let zoom = ["--stack", "process;work<&>"];
+    let zoomed = export(&zoom);
+    assert!(zoomed.status.success(), "{zoomed:?}");
+    let svg = std::str::from_utf8(&zoomed.stdout).unwrap();
+    assert!(svg.contains("<title>CPU flame graph — work&lt;&amp;&gt;</title>"));
+    assert!(svg.contains("70 samples (70.0% of capture)"));
+    assert!(svg.contains("<title>dispatch — 40 samples"));
+    assert!(svg.contains("<title>work&lt;&amp;&gt; — 20 samples"));
+    assert!(!svg.contains("All samples"));
+    assert!(!svg.contains("detour"));
+    assert!(!svg.contains("<title>Wait"));
+
+    let destination = "focused flame graph.svg";
+    let save = [zoom[0], zoom[1], "--output-file", destination];
+    let saved = export(&save);
+    assert!(saved.status.success(), "{saved:?}");
+    let reply: Value = serde_json::from_slice(&saved.stdout).unwrap();
+    let reported = Path::new(reply["result"]["path"].as_str().unwrap());
+    assert!(reported.is_absolute() && reported.ends_with(destination));
+    let output_path = path.join(destination);
+    assert_eq!(fs::read(&output_path).unwrap(), zoomed.stdout);
+    let existing = export(&["--output-file", destination]);
+    assert!(!existing.status.success(), "{existing:?}");
+    assert!(existing.stdout.is_empty());
+    assert_eq!(fs::read(&output_path).unwrap(), zoomed.stdout);
+}
+
+#[test]
+fn flame_graph_zoom_requires_an_exact_path_with_the_original_symbol_spelling() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let source = "single.folded";
+    fs::write(
+        path.join(source),
+        "main;worker 1\nother;worker 2\nmain;foo\u{202e}bar 3\nmain;foo\\u{202e}bar 4\n",
+    )
+    .unwrap();
+    let export = |options: &[&str]| run_offline(path, &["export-cpu-flame-graph", source], options);
+    for stack in ["", "worker", "Main;worker", "main;;worker", "main;work"] {
+        let destination = "unmatched.svg";
+        assert_rejected(
+            export(&["--stack", stack, "--output-file", destination]),
+            "No call path matches --stack",
+        );
+        assert!(!path.join(destination).exists());
+    }
+    for (stack, count) in [("main;foo\u{202e}bar", 3), ("main;foo\\u{202e}bar", 4)] {
+        let output = export(&["--stack", stack]);
+        assert!(output.status.success(), "{output:?}");
+        let svg = std::str::from_utf8(&output.stdout).unwrap();
+        assert!(svg.contains(&format!("<title>foo\\u{{202e}}bar — {count} samples")));
+    }
+    let help = run_offline(path, &["export-cpu-flame-graph"], &["--help"]);
+    assert!(help.status.success(), "{help:?}");
+    assert!(
+        std::str::from_utf8(&help.stdout)
+            .unwrap()
+            .contains("--stack")
+    );
 }
 
 #[test]
