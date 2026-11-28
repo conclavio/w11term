@@ -92,9 +92,22 @@ impl CallPathComparison {
         self.totals
     }
 
+    pub fn symbol_counts(&self, metric: HotspotSort) -> [u64; 2] {
+        metric.metric(self.symbol_counts)
+    }
+
+    pub fn symbol_delta(&self, metric: HotspotSort) -> String {
+        ShareDelta::new(self.symbol_counts(metric), self.totals).label(self.totals)
+    }
+
     pub fn display_path(&self, change: &CallPathChange, max_chars: usize) -> String {
         let (side, frame) = source_frame(change.frames);
         self.profiles[side].display_call_path(frame, max_chars)
+    }
+
+    pub fn display_symbol(&self, change: &CallPathChange) -> &str {
+        let (side, frame) = source_frame(change.frames);
+        &self.profiles[side].frame(frame).name
     }
 
     pub fn delta(&self, change: &CallPathChange, metric: HotspotSort) -> String {

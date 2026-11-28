@@ -8,7 +8,7 @@ mod capture_context;
 pub(super) mod symbol_view;
 
 const PAGE_SIZE: usize = 16;
-const REVIEW_OTHER_STACKS: usize = 10;
+const REVIEW_OTHER_ROWS: usize = 10;
 
 pub enum Action {
     Back,
@@ -225,6 +225,12 @@ impl ViewState {
     }
 
     pub(super) fn openrouter_preview(&self) -> Option<String> {
+        if let Some(paths) = &self.call_paths {
+            return paths.openrouter_preview();
+        }
+        if self.symbols.open {
+            return self.symbols.openrouter_preview();
+        }
         let selected = self.selected?;
         let comparison = self.results.comparison();
         let selected_change = comparison.changes().get(selected)?;
@@ -248,11 +254,11 @@ impl ViewState {
             for &id in matches
                 .iter()
                 .filter(|&&id| id != selected)
-                .take(REVIEW_OTHER_STACKS)
+                .take(REVIEW_OTHER_ROWS)
             {
                 write_preview_stack(&mut preview, comparison, &comparison.changes()[id], 768);
             }
-            let omitted = matches.len().saturating_sub(REVIEW_OTHER_STACKS + 1);
+            let omitted = matches.len().saturating_sub(REVIEW_OTHER_ROWS + 1);
             if omitted > 0 {
                 let _ = writeln!(preview, "{omitted} additional matching stacks omitted.");
             }
@@ -452,16 +458,20 @@ impl ViewState {
                     .is_text_selection_enabled(true),
             ));
             fields.extend(inspect_buttons(change.frame_ids(), idle, ctx));
-            fields.push(KeyedView::new(
-                "compare-review",
-                Button::new()
-                    .is_enabled(idle)
-                    .on_click(send(|| Action::OpenRouter))
-                    .content("Review comparison with OpenRouter…"),
-            ));
+            fields.push(review_button(idle, ctx));
         }
         fields
     }
+}
+
+fn review_button(idle: bool, ctx: &ViewContext<TerminalApp>) -> KeyedView {
+    KeyedView::new(
+        "compare-review",
+        Button::new()
+            .is_enabled(idle)
+            .on_click(ctx.callback(|_| message(super::Action::Compare(Action::OpenRouter))))
+            .content("Review comparison with OpenRouter…"),
+    )
 }
 
 fn inspect_buttons(
@@ -575,6 +585,47 @@ fn metric_detail(
     )
 }
 
+fn ranked_review<T>(
+    mut preview: String,
+    rows: &[T],
+    selected: usize,
+    [singular, plural]: [&str; 2],
+    sort: HotspotSort,
+    write_row: impl Fn(&mut String, &T, usize),
+) -> Option<String> {
+    let row = rows.get(selected)?;
+    let _ = writeln!(preview, "\nSelected {singular}");
+    write_row(&mut preview, row, 2048);
+    if rows.len() > 1 {
+        let metric = match sort {
+            HotspotSort::SelfSamples => "self",
+            HotspotSort::Inclusive => "inclusive",
+        };
+        let _ = writeln!(
+            preview,
+            "\nOther matching {plural} ranked by absolute change in {metric} sample share",
+        );
+        for (_, row) in rows
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != selected)
+            .take(REVIEW_OTHER_ROWS)
+        {
+            write_row(&mut preview, row, 768);
+        }
+        let omitted = rows.len().saturating_sub(REVIEW_OTHER_ROWS + 1);
+        if omitted > 0 {
+            let _ = writeln!(preview, "{omitted} additional matching {plural} omitted.");
+        }
+    }
+    Some(preview)
+}
+
+fn write_preview_name(output: &mut String, name: &str, limit: usize) {
+    let suffix = if name.len() > limit { "…" } else { "" };
+    let _ = writeln!(output, "{}{suffix}", clip(name, limit));
+}
+
 fn write_preview_stack(
     output: &mut String,
     comparison: &Comparison,
@@ -642,6 +693,50 @@ mod tests {
         state.filtered(state.results.comparison().filter("replacement"));
         assert_eq!(state.page_count(), 1);
         assert_eq!(state.selected, Some(0));
+    }
+
+    #[test]
+    fn caller_review_keeps_the_selected_path_and_bounds_the_ranked_evidence() {
+        let mut before = String::new();
+        for id in 0..22 {
+            writeln!(before, "root;caller-{id:02}-{};lookup 1", "β".repeat(2400)).unwrap();
+        }
+        let mut state = ViewState::new(
+            parsed(&before, "private/baseline.folded"),
+            parsed(
+                "root;keep;lookup 1\nroot;idle 21",
+                "private/candidate.folded",
+            ),
+        );
+        state.apply_symbols(symbol_view::Action::Open);
+        let profiles = state.results.comparison().profiles().clone();
+        state.symbols.set_results(Arc::new(SymbolComparison::new(
+            profiles.clone(),
+            "lookup",
+            HotspotSort::Inclusive,
+        )));
+        let symbol_preview = state.openrouter_preview().unwrap();
+        assert!(symbol_preview.contains("Selected symbol\nlookup\n"));
+        assert!(!symbol_preview.contains("caller-"));
+        let (symbol, sort) = state.apply_caller_paths(call_paths::Action::Open).unwrap();
+        assert!(state.openrouter_preview().is_none());
+        state.set_caller_paths(call_paths::Results::compare(profiles, symbol, sort));
+        state.apply_caller_paths(call_paths::Action::Page(true));
+        state.apply_caller_paths(call_paths::Action::Query("unapplied query".into()));
+        let preview = state.openrouter_preview().unwrap();
+        assert!(preview.len() < 16 * 1024);
+        assert!(preview.contains("Selected caller path\nroot → caller-16-"));
+        assert!(preview.contains("Symbol across all callers\nlookup\nSelf · Before 22 samples"));
+        assert!(preview.contains("12 additional matching caller paths omitted."));
+        assert!(preview.contains("β…\nSelf · Before 1 sample"));
+        for excluded in [
+            "baseline.folded",
+            "candidate.folded",
+            "unapplied query",
+            "caller-10-",
+        ] {
+            assert!(!preview.contains(excluded));
+        }
     }
 
     #[test]

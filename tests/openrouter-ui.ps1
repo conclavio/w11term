@@ -210,6 +210,75 @@ function Review-CpuComparison {
     }
 }
 
+function Review-CpuCallerComparison {
+    $before = Join-Path $State 'private callers before.folded'
+    $after = Join-Path $State 'private callers after.folded'
+    [IO.File]::WriteAllText($before, "app;parse;lookup 30`napp;render;lookup 10`napp;idle;unrelated 60`n")
+    [IO.File]::WriteAllText($after, "app;parse;lookup 20`napp;render;lookup 30`napp;new;lookup 10`napp;idle;unrelated 40`n")
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','cpu-profile','--file',$before,'--compare-with',$after)
+    Click 'Compare by symbol'
+    Set-Field 'Filter changed CPU symbols' 'lookup'
+    Click 'Apply symbol filter'
+    $dot = ' ' + [char]0xb7 + ' '
+    $arrow = ' ' + [char]0x2192 + ' '
+    $review = 'Review comparison with OpenRouter' + [char]0x2026
+    $aggregate = "Self${dot}Before 40 samples (40.00%)${dot}After 60 samples (60.00%)${dot}+20.00 pp"
+    $null = Wait-Until 'the filtered symbol is selected' { Find-Element $aggregate }
+    Set-Field 'Filter changed CPU symbols' 'unapplied-symbol-draft'
+    Click $review
+    $symbolDraft = Wait-Until 'the aggregate review reflects the applied symbol filter' {
+        $field = Find-Element $preview $edit
+        if ($field -and $field.Current.IsEnabled) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $lines = $text.Replace("`r`n", "`n").Replace("`r", "`n")
+            if ($lines.Contains("Selected symbol`nlookup`n$aggregate")) { $text }
+        }
+    }
+    foreach ($excluded in @('unapplied-symbol-draft','unrelated','private callers',"app${arrow}")) {
+        if ($symbolDraft.Contains($excluded)) { throw "Symbol review unexpectedly included '$excluded'" }
+    }
+    Confirm-NoRequest 7
+    Click 'Compare caller paths'
+    Click 'Rank by inclusive change'
+    $stack = "app${arrow}parse${arrow}lookup"
+    $detail = "Inclusive${dot}Before 30 samples (30.00%)${dot}After 20 samples (20.00%)${dot}-10.00 pp"
+    $path = Wait-Until 'the parse caller path can be selected' {
+        Find-Element "-10.00 pp${dot}$stack" ([System.Windows.Automation.ControlType]::ListItem)
+    }
+    $path.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $null = Wait-Until 'the selected caller shows its inclusive change' { Find-Element $detail }
+    Set-Field 'Exact CPU symbol for caller paths' 'unapplied-path-draft'
+    Click $review
+    $seed = Wait-Until 'the caller-path review shows the applied symbol, selection and ranking' {
+        $field = Find-Element $preview $edit
+        if ($field -and $field.Current.IsEnabled -and (Find-Element $detail)) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $lines = $text.Replace("`r`n", "`n").Replace("`r", "`n")
+            if ($text.Contains('CPU caller-path comparison') -and
+                $text.Contains('3 of 3 caller paths changed for the exact symbol') -and
+                $lines.Contains("Symbol across all callers`nlookup`n$aggregate") -and
+                $lines.Contains("Selected caller path`n$stack`n") -and $text.Contains($detail) -and
+                $text.Contains('ranked by absolute change in inclusive sample share') -and
+                $text.Contains("app${arrow}render${arrow}lookup")) { $text }
+        }
+    }
+    foreach ($excluded in @('unapplied-path-draft','unrelated','private callers before.folded','private callers after.folded')) {
+        if ($seed.Contains($excluded)) { throw "Caller-path review unexpectedly included '$excluded'" }
+    }
+    Confirm-NoRequest 7
+    $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace($stack, "app${arrow}[redacted caller]${arrow}lookup")
+    Set-Field $preview $edited
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'the revised caller evidence is ready to send' { Find-Element 'Send reviewed request' $button }
+    Confirm-NoRequest 7
+    [IO.File]::WriteAllText((Join-Path $State 'approved-cpu-callers'), $edited.Replace("`r", "`n"))
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the caller review response and selected path remain visible' {
+        (Find-Element 'reviewed the CPU caller paths') -and (Find-Element $detail)
+    }
+}
+
 function Review-PacketComparison {
     $before = Join-Path $State 'private before.pcap'
     $after = Join-Path $State 'private after.pcap'
@@ -241,12 +310,12 @@ function Review-PacketComparison {
     foreach ($excluded in @('192.0.2.41','198.51.100.72','private before.pcap','private after.pcap','private fixture packet payload')) {
         if ($seed.Contains($excluded)) { throw "Packet review unexpectedly included '$excluded'" }
     }
-    Confirm-NoRequest 7
+    Confirm-NoRequest 8
     $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace('49152', '[redacted]')
     Set-Field $preview $edited
     Click 'Review OpenRouter request'
     $null = Wait-Until 'the edited packet evidence is ready to send' { Find-Element 'Send reviewed request' $button }
-    Confirm-NoRequest 7
+    Confirm-NoRequest 8
     [IO.File]::WriteAllText((Join-Path $State 'approved-packets'), $edited.Replace("`r", "`n"))
     Click 'Send reviewed request'
     $null = Wait-Until 'the packet response and source comparison are both visible' {
@@ -317,6 +386,7 @@ try {
     Review-VisibleSshPane
     Review-SyscallComparison
     Review-CpuComparison
+    Review-CpuCallerComparison
     Review-PacketComparison
     Click 'Remove OpenRouter key'
     $null = Wait-Until 'saved key is removed' { Find-Element 'Saved OpenRouter API key removed' }

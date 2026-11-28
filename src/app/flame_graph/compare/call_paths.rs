@@ -1,6 +1,6 @@
 use super::*;
 use std::ops::Range;
-use w11term::cpu_profile::{CallPathComparison, HotspotSort};
+use w11term::cpu_profile::{CallPathChange, CallPathComparison, HotspotSort};
 
 pub enum Action {
     Open,
@@ -68,6 +68,45 @@ impl ViewState {
 
     pub(super) fn selected_frame(&self, side: usize) -> Option<usize> {
         self.comparison()?.changes().get(self.selected)?.frame_ids()[side]
+    }
+
+    pub(super) fn openrouter_preview(&self) -> Option<String> {
+        let result = self.comparison()?;
+        let symbol = result.display_symbol(result.changes().get(self.selected)?);
+        let [before, after] = result.totals();
+        let mut preview = format!(
+            "CPU caller-path comparison\nBefore: {} total · After: {} total\n{} of {} caller paths changed for the exact symbol.\n\nSymbol across all callers\n",
+            sample_count(before),
+            sample_count(after),
+            result.changes().len(),
+            result.total_call_paths(),
+        );
+        write_preview_name(&mut preview, symbol, 256);
+        for (_, label, metric) in METRICS {
+            let _ = writeln!(
+                preview,
+                "{}",
+                metric_detail(
+                    result.symbol_counts(metric),
+                    result.totals(),
+                    result.symbol_delta(metric),
+                    label,
+                )
+            );
+        }
+        ranked_review(
+            preview,
+            result.changes(),
+            self.selected,
+            ["caller path", "caller paths"],
+            self.sort,
+            |text, change, limit| {
+                write_preview_name(text, &result.display_path(change, limit), limit);
+                for (_, label, metric) in METRICS {
+                    let _ = writeln!(text, "{}", detail(result, change, label, metric));
+                }
+            },
+        )
     }
 
     fn can_apply(&self) -> bool {
@@ -243,21 +282,30 @@ impl ViewState {
                 .text_wrapping(TextWrapping::Wrap)
                 .is_text_selection_enabled(true),
         ));
-        for (key, label, metric) in [
-            ("caller-path-self", "Self", HotspotSort::SelfSamples),
-            ("caller-path-inclusive", "Inclusive", HotspotSort::Inclusive),
-        ] {
-            fields.push(text(
-                key,
-                metric_detail(
-                    change.counts(metric),
-                    result.totals(),
-                    result.delta(change, metric),
-                    label,
-                ),
-            ));
+        for (key, label, metric) in METRICS {
+            fields.push(text(key, detail(result, change, label, metric)));
         }
         fields.extend(inspect_buttons(change.frame_ids(), idle, ctx));
+        fields.push(review_button(idle, ctx));
         fields
     }
+}
+
+const METRICS: [(&str, &str, HotspotSort); 2] = [
+    ("caller-path-self", "Self", HotspotSort::SelfSamples),
+    ("caller-path-inclusive", "Inclusive", HotspotSort::Inclusive),
+];
+
+fn detail(
+    result: &CallPathComparison,
+    change: &CallPathChange,
+    label: &str,
+    metric: HotspotSort,
+) -> String {
+    metric_detail(
+        change.counts(metric),
+        result.totals(),
+        result.delta(change, metric),
+        label,
+    )
 }

@@ -127,6 +127,42 @@ impl ViewState {
             .is_none_or(|results| !results.matches_query(&self.query))
     }
 
+    pub(super) fn openrouter_preview(&self) -> Option<String> {
+        let results = self.results.as_ref()?;
+        let [before, after] = results.totals();
+        let scope = if results.matches_query("") {
+            "across both captures"
+        } else {
+            "match the applied filter"
+        };
+        let preview = format!(
+            "CPU symbol comparison\nBefore: {} total · After: {} total\n{} changed symbols {scope}. Counts combine all callers.\n",
+            sample_count(before),
+            sample_count(after),
+            results.changes().len(),
+        );
+        ranked_review(
+            preview,
+            results.changes(),
+            self.selected?,
+            ["symbol", "symbols"],
+            results.sort(),
+            |text, change, limit| {
+                write_preview_name(text, results.display_symbol(change), limit);
+                let _ = writeln!(
+                    text,
+                    "{}",
+                    detail(results, change, HotspotSort::SelfSamples, "Self")
+                );
+                let _ = writeln!(
+                    text,
+                    "{}",
+                    detail(results, change, HotspotSort::Inclusive, "Inclusive")
+                );
+            },
+        )
+    }
+
     pub(super) fn fields(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
         let event = |action| {
             message(super::super::Action::Compare(super::Action::Symbols(
@@ -271,6 +307,7 @@ impl ViewState {
                 detail(results, change, HotspotSort::Inclusive, "Inclusive"),
             ));
             fields.extend(inspect_buttons(change.frame_ids(), idle, ctx));
+            fields.push(review_button(idle, ctx));
         }
         fields
     }
