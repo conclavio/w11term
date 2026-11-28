@@ -135,7 +135,7 @@ pub(super) fn compare_symbols(args: &[String], stdout: &mut dyn Write) -> Result
         [flags.get("--before-report"), flags.get("--after-report")],
     )?;
     let comparison = SymbolComparison::new(
-        profiles.each_ref(),
+        profiles.map(Arc::new),
         flags.get("--filter").map_or("", String::as_str),
         sort,
     );

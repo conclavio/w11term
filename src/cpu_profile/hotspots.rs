@@ -43,6 +43,10 @@ impl Counts {
     pub(super) fn samples(&self) -> [u64; 2] {
         [self.self_samples, self.inclusive_samples]
     }
+
+    pub(super) fn representative_frame(&self) -> usize {
+        self.representative_frame
+    }
 }
 
 pub(super) struct CollectedSymbols<'a> {

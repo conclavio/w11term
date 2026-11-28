@@ -231,6 +231,63 @@ try {
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($comparisonPath))) {
         throw 'CLI comparison differs from the GUI export with the same profiles and filter'
     }
+
+    Click-GraphButton 'Compare by symbol'
+    $null = Wait-Until 'self ranking selects a symbol added in the after profile' {
+        $row = Find-Element "+75.00 pp${dot}read_file" $listItem
+        $inspectBefore = Find-Element 'Inspect before flame graph' $button
+        $inspectAfter = Find-Element 'Inspect after flame graph' $button
+        $row -and $row.GetCurrentPattern($selectionItem).Current.IsSelected -and
+            $inspectBefore -and !$inspectBefore.Current.IsEnabled -and
+            $inspectAfter -and $inspectAfter.Current.IsEnabled
+    }
+    Click-GraphButton 'Rank by inclusive change'
+    $null = Wait-Until 'inclusive ranking selects the new caller' {
+        $row = Find-Element "+75.00 pp${dot}io" $listItem
+        $row -and $row.GetCurrentPattern($selectionItem).Current.IsSelected
+    }
+    $symbolFilter = Wait-Until 'symbol comparison filter' { Find-Element 'Filter changed CPU symbols' $editType }
+    $symbolFilter.GetCurrentPattern($valuePattern).SetValue('HOT_LOOP')
+    Click-GraphButton 'Apply symbol filter'
+    $null = Wait-Until 'filtered symbol shows the self and inclusive comparisons' {
+        (Find-Element "1 changed symbol${dot}Page 1 of 1") -and
+        (Find-Element "Self${dot}Before 3 samples (75.00%)${dot}After 5 samples (25.00%)${dot}-50.00 pp") -and
+        (Find-Element "Inclusive${dot}Before 3 samples (75.00%)${dot}After 5 samples (25.00%)${dot}-50.00 pp")
+    }
+    Click-GraphButton 'Inspect before flame graph'
+    $null = Wait-Until 'before symbol opens its strongest call path' {
+        (Find-Element 'Before profile') -and (Find-Element 'Zoomed to hot_loop') -and
+        (Find-Element 'Caller main') -and (Find-Element "hot_loop${dot}3 samples${dot}75.0% of capture")
+    }
+    Click-GraphButton 'Back to comparison'
+    Click-GraphButton 'Inspect after flame graph'
+    $null = Wait-Until 'after symbol opens its strongest call path' {
+        (Find-Element 'After profile') -and (Find-Element 'Zoomed to hot_loop') -and
+        (Find-Element 'Caller main') -and (Find-Element "hot_loop${dot}5 samples${dot}25.0% of capture")
+    }
+    Click-GraphButton 'Back to comparison'
+    $symbolPath = Join-Path $State 'windows CPU symbol comparison.json'
+    Click-GraphButton ('Export comparison' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save CPU profile comparison'
+    $null = Wait-Until 'enter the symbol comparison destination' {
+        [FixtureDialog]::SetFilename($dialog, $symbolPath, 'cpu-profile-comparison.json')
+    }
+    $null = Wait-Until 'save the filtered symbol comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'symbol comparison JSON published' { [IO.File]::Exists($symbolPath) }
+    $symbolCli = Join-Path $State 'offline CPU symbol comparison.json'
+    $null = & $Cli compare-cpu-symbols $folded $after --sort inclusive --filter HOT_LOOP --output-file $symbolCli
+    if ($LASTEXITCODE -ne 0 -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($symbolCli)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($symbolPath))) {
+        throw 'Windows and CLI symbol comparison reports differ for the same sort and filter'
+    }
+    Click-GraphButton 'Compare by call stack'
+    $null = Wait-Until 'switching back restores the exact stack filter and selection' {
+        $stackFilter = Find-Element 'Filter changed call stacks' $editType
+        $stackFilter -and $stackFilter.GetCurrentPattern($valuePattern).Current.Value -ceq 'read_file' -and
+            (Find-Element "1 of 3 changed stacks${dot}Page 1 of 1") -and
+            (Find-Element "Before 3 samples (75.00%)${dot}After 5 samples (25.00%)${dot}-50.00 pp")
+    }
+
     Click-GraphButton 'Differential flame graph'
     $null = Wait-Until 'differential opens with the after recording widths' {
         (Find-Element 'Differential CPU flame graph') -and (Find-Element 'After profile') -and

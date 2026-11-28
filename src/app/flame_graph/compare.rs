@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use w11term::cpu_profile::{Change, Comparison, FilteredComparison};
 
 mod capture_context;
+pub(super) mod symbol_view;
 
 const PAGE_SIZE: usize = 16;
 const REVIEW_OTHER_STACKS: usize = 10;
@@ -19,6 +20,7 @@ pub enum Action {
     Select(Arc<Comparison>, usize),
     CaptureSettingsExpanded(bool),
     VerifyReport(ProfileSide),
+    Symbols(symbol_view::Action),
 }
 
 pub struct ViewState {
@@ -27,6 +29,7 @@ pub struct ViewState {
     capture_context: capture_context::Context,
     page: usize,
     selected: Option<usize>,
+    pub(super) symbols: symbol_view::ViewState,
 }
 
 impl ViewState {
@@ -43,6 +46,7 @@ impl ViewState {
             results,
             capture_context,
             page: 0,
+            symbols: symbol_view::ViewState::default(),
         }
     }
 
@@ -89,9 +93,12 @@ impl ViewState {
         side: ProfileSide,
     ) -> Option<(Arc<Profile>, PathBuf, usize)> {
         let comparison = self.results.comparison();
-        let change = comparison.changes().get(self.selected?)?;
         let side = side.index();
-        let frame = change.frame_ids()[side]?;
+        let frame = if self.symbols.open {
+            self.symbols.selected_frame(side)?
+        } else {
+            comparison.changes().get(self.selected?)?.frame_ids()[side]?
+        };
         Some((
             comparison.profiles()[side].clone(),
             comparison.paths()[side].clone(),
@@ -173,6 +180,7 @@ impl ViewState {
             ctx.callback(move |_| message(super::Action::Compare(action())))
         };
         let comparison = self.results.comparison();
+        let showing_symbols = self.symbols.open;
         let mut fields = vec![
             KeyedView::new(
                 "compare-back",
@@ -185,20 +193,45 @@ impl ViewState {
             text("compare-after", source(comparison, 1)),
             self.capture_context.view(idle, ctx),
             KeyedView::new(
+                "compare-mode",
+                Button::new()
+                    .is_enabled(idle)
+                    .on_click(ctx.callback(move |_| {
+                        let action = if showing_symbols {
+                            symbol_view::Action::Back
+                        } else {
+                            symbol_view::Action::Open
+                        };
+                        message(super::Action::Compare(Action::Symbols(action)))
+                    }))
+                    .content(if self.symbols.open {
+                        "Compare by call stack"
+                    } else {
+                        "Compare by symbol"
+                    }),
+            ),
+            KeyedView::new(
                 "compare-export",
                 Button::new()
-                    .is_enabled(idle && export_idle)
+                    .is_enabled(
+                        idle && export_idle
+                            && (!self.symbols.open || self.symbols.results.is_some()),
+                    )
                     .on_click(send(|| Action::Export))
                     .content("Export comparison…"),
             ),
-            KeyedView::new(
-                "compare-differential",
-                Button::new()
-                    .is_enabled(idle)
-                    .on_click(ctx.callback(|_| message(super::Action::Differential)))
-                    .content("Differential flame graph"),
-            ),
         ];
+        if self.symbols.open {
+            fields.extend(self.symbols.fields(idle, ctx));
+            return fields;
+        }
+        fields.push(KeyedView::new(
+            "compare-differential",
+            Button::new()
+                .is_enabled(idle)
+                .on_click(ctx.callback(|_| message(super::Action::Differential)))
+                .content("Differential flame graph"),
+        ));
         if comparison.changes().is_empty() {
             fields.push(text(
                 "compare-empty",
@@ -322,28 +355,7 @@ impl ViewState {
                     .text_wrapping(TextWrapping::Wrap)
                     .is_text_selection_enabled(true),
             ));
-            for (side, key, label) in [
-                (
-                    ProfileSide::Before,
-                    "inspect-before",
-                    "Inspect before flame graph",
-                ),
-                (
-                    ProfileSide::After,
-                    "inspect-after",
-                    "Inspect after flame graph",
-                ),
-            ] {
-                fields.push(KeyedView::new(
-                    key,
-                    Button::new()
-                        .is_enabled(idle && change.frame_ids()[side.index()].is_some())
-                        .on_click(ctx.callback(move |_| {
-                            message(super::Action::Compare(Action::Inspect(side)))
-                        }))
-                        .content(label),
-                ));
-            }
+            fields.extend(inspect_buttons(change.frame_ids(), idle, ctx));
             fields.push(KeyedView::new(
                 "compare-review",
                 Button::new()
@@ -354,6 +366,36 @@ impl ViewState {
         }
         fields
     }
+}
+
+fn inspect_buttons(
+    frames: [Option<usize>; 2],
+    idle: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> [KeyedView; 2] {
+    [
+        (
+            ProfileSide::Before,
+            "inspect-before",
+            "Inspect before flame graph",
+        ),
+        (
+            ProfileSide::After,
+            "inspect-after",
+            "Inspect after flame graph",
+        ),
+    ]
+    .map(|(side, key, label)| {
+        KeyedView::new(
+            key,
+            Button::new()
+                .is_enabled(idle && frames[side.index()].is_some())
+                .on_click(
+                    ctx.callback(move |_| message(super::Action::Compare(Action::Inspect(side)))),
+                )
+                .content(label),
+        )
+    })
 }
 
 impl TerminalApp {

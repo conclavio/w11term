@@ -15,64 +15,71 @@ use std::{
     collections::HashMap,
     io::{self, Write},
     path::Path,
+    sync::Arc,
 };
 
-pub struct SymbolComparison<'a> {
-    profiles: [&'a Profile; 2],
+pub struct SymbolComparison {
+    profiles: [Arc<Profile>; 2],
     totals: [u64; 2],
     sort: HotspotSort,
     filter: String,
-    changes: Vec<SymbolChange<'a>>,
+    changes: Vec<SymbolChange>,
 }
 
-struct SymbolChange<'a> {
-    symbol: &'a str,
+pub struct SymbolChange {
+    frames: [Option<usize>; 2],
     self_counts: [u64; 2],
     inclusive_counts: [u64; 2],
     deltas: [ShareDelta; 2],
 }
 
-impl<'a> SymbolComparison<'a> {
-    pub fn new(profiles: [&'a Profile; 2], query: &str, sort: HotspotSort) -> Self {
-        let totals = profiles.map(|profile| profile.frame(0).samples);
+#[derive(Clone, Copy)]
+struct Occurrence {
+    frame: usize,
+    counts: [u64; 2],
+}
+
+impl SymbolComparison {
+    pub fn new(profiles: [Arc<Profile>; 2], query: &str, sort: HotspotSort) -> Self {
+        let totals = profiles.each_ref().map(|profile| profile.frame(0).samples);
         let filter = symbol_query(query).to_owned();
         let pattern = symbol_pattern(&filter);
-        let mut by_symbol = HashMap::<&str, [[u64; 2]; 2]>::new();
-        for (side, profile) in profiles.into_iter().enumerate() {
+        let mut by_symbol = HashMap::<&str, [Option<Occurrence>; 2]>::new();
+        for (side, profile) in profiles.iter().enumerate() {
             let samples = profile.collect_symbols(pattern.as_ref(), sort);
             for (symbol, counts) in samples.by_symbol {
-                by_symbol.entry(symbol).or_default()[side] = counts.samples();
+                by_symbol.entry(symbol).or_default()[side] = Some(Occurrence {
+                    frame: counts.representative_frame(),
+                    counts: counts.samples(),
+                });
             }
         }
         let mut changes: Vec<_> = by_symbol
-            .into_iter()
-            .filter_map(
-                |(
-                    symbol,
-                    [
-                        [before_self, before_inclusive],
-                        [after_self, after_inclusive],
-                    ],
-                )| {
-                    let self_counts = [before_self, after_self];
-                    let inclusive_counts = [before_inclusive, after_inclusive];
-                    let deltas = [self_counts, inclusive_counts]
-                        .map(|counts| ShareDelta::new(counts, totals));
-                    deltas
-                        .iter()
-                        .any(|delta| delta.magnitude != 0)
-                        .then_some(SymbolChange {
-                            symbol,
-                            self_counts,
-                            inclusive_counts,
-                            deltas,
-                        })
-                },
-            )
+            .into_values()
+            .filter_map(|sides| {
+                let [
+                    [before_self, before_inclusive],
+                    [after_self, after_inclusive],
+                ] = sides.map(|side| side.map_or([0; 2], |side| side.counts));
+                let self_counts = [before_self, after_self];
+                let inclusive_counts = [before_inclusive, after_inclusive];
+                let deltas =
+                    [self_counts, inclusive_counts].map(|counts| ShareDelta::new(counts, totals));
+                deltas
+                    .iter()
+                    .any(|delta| delta.magnitude != 0)
+                    .then_some(SymbolChange {
+                        frames: sides.map(|side| side.map(|side| side.frame)),
+                        self_counts,
+                        inclusive_counts,
+                        deltas,
+                    })
+            })
             .collect();
         changes.sort_unstable_by_key(|change| {
             let magnitude = sort.metric(change.deltas.map(|delta| delta.magnitude));
-            (Reverse(magnitude), change.symbol)
+            let (side, frame) = change.source_frame();
+            (Reverse(magnitude), profiles[side].symbol(frame))
         });
         Self {
             profiles,
@@ -83,6 +90,35 @@ impl<'a> SymbolComparison<'a> {
         }
     }
 
+    pub fn sort(&self) -> HotspotSort {
+        self.sort
+    }
+
+    pub fn matches_query(&self, query: &str) -> bool {
+        self.filter == symbol_query(query)
+    }
+
+    pub fn query(&self) -> &str {
+        &self.filter
+    }
+
+    pub fn totals(&self) -> [u64; 2] {
+        self.totals
+    }
+
+    pub fn changes(&self) -> &[SymbolChange] {
+        &self.changes
+    }
+
+    pub fn display_symbol(&self, change: &SymbolChange) -> &str {
+        let (side, frame) = change.source_frame();
+        &self.profiles[side].frame(frame).name
+    }
+
+    pub fn delta(&self, change: &SymbolChange, metric: HotspotSort) -> String {
+        metric.metric(change.deltas).label(self.totals)
+    }
+
     pub fn write_json(
         &self,
         paths: [&Path; 2],
@@ -91,13 +127,34 @@ impl<'a> SymbolComparison<'a> {
     ) -> io::Result<()> {
         let report = Report {
             schema_version: 1,
-            sources: ReportSources::new(self.profiles, paths, reports)?,
+            sources: ReportSources::new(self.profiles.each_ref().map(Arc::as_ref), paths, reports)?,
             filter: &self.filter,
             sort: self.sort,
             changed_symbols: self.changes.len(),
             changes: Changes(self),
         };
         write_json(output, &report)
+    }
+}
+
+impl SymbolChange {
+    pub fn frame_ids(&self) -> [Option<usize>; 2] {
+        self.frames
+    }
+
+    pub fn counts(&self, metric: HotspotSort) -> [u64; 2] {
+        metric.metric([self.self_counts, self.inclusive_counts])
+    }
+
+    fn source_frame(&self) -> (usize, usize) {
+        if let Some(before) = self.frames[0] {
+            (0, before)
+        } else {
+            (
+                1,
+                self.frames[1].expect("changed symbol exists in one profile"),
+            )
+        }
     }
 }
 
@@ -112,7 +169,7 @@ struct Report<'a> {
     changes: Changes<'a>,
 }
 
-struct Changes<'a>(&'a SymbolComparison<'a>);
+struct Changes<'a>(&'a SymbolComparison);
 
 impl Serialize for Changes<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -120,8 +177,9 @@ impl Serialize for Changes<'_> {
         let mut rows = serializer.serialize_seq(Some(comparison.changes.len()))?;
         for change in &comparison.changes {
             let [self_delta, inclusive_delta] = change.deltas;
+            let (side, frame) = change.source_frame();
             rows.serialize_element(&SymbolRow {
-                symbol: change.symbol,
+                symbol: comparison.profiles[side].symbol(frame),
                 self_samples: SampleShareChange::new(
                     change.self_counts,
                     comparison.totals,
@@ -144,4 +202,31 @@ struct SymbolRow<'a> {
     #[serde(rename = "self")]
     self_samples: SampleShareChange,
     inclusive: SampleShareChange,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_side_keeps_its_strongest_call_path_for_the_selected_metric() {
+        let profiles = [
+            "left;lookup;child 8\nleft;lookup 1\nright;lookup 4\nidle 2",
+            "after;lookup 10\nidle 10",
+        ]
+        .map(|text| Arc::new(Profile::parse(text).unwrap()));
+        let check = |sort, before| {
+            let comparison = SymbolComparison::new(profiles.clone(), "lookup", sort);
+            let change = &comparison.changes()[0];
+            assert_eq!(
+                change.frame_ids(),
+                [
+                    profiles[0].stack_frame(before),
+                    profiles[1].stack_frame("after;lookup")
+                ]
+            );
+        };
+        check(HotspotSort::SelfSamples, "right;lookup");
+        check(HotspotSort::Inclusive, "left;lookup");
+    }
 }

@@ -2,7 +2,7 @@ use super::*;
 use plot::Plot;
 use std::path::PathBuf;
 use w11term::cpu_profile::flame_graph::{Differential, ProfileSide, ROW_HEIGHT, Range};
-use w11term::cpu_profile::{FilteredComparison, Profile, Search, sample_share};
+use w11term::cpu_profile::{FilteredComparison, Profile, Search, SymbolComparison, sample_share};
 use w11term::diagnostic_history::Kind as ArtifactKind;
 use w11term::ssh::{CaptureStop, CpuProfileCaptureReport, CpuProfileSummary};
 
@@ -51,6 +51,7 @@ pub enum Outcome {
         install_baseline: bool,
     },
     ComparisonFiltered(FilteredComparison),
+    ComparisonSymbols(Arc<SymbolComparison>),
     ComparisonReport(ProfileSide, Arc<CpuProfileCaptureReport>),
     Reviewed(Box<capture::Review>),
     Destination(Box<capture::Recording>),
@@ -783,7 +784,7 @@ impl TerminalApp {
                     && panel.capture.is_none()
                     && panel.inspection.is_none() =>
             {
-                if let Some(view) = &panel.comparison {
+                if let Some(view) = panel.comparison.as_ref().filter(|view| !view.symbols.open) {
                     let comparison = view.results.comparison().clone();
                     panel.status = None;
                     panel.inspection = Some(Inspection {
@@ -981,19 +982,34 @@ impl TerminalApp {
                     compare::Action::Export => {
                         let snapshot = view.results.clone();
                         let reports = view.capture_reports();
+                        let symbols = if view.symbols.open {
+                            let Some(symbols) = &view.symbols.results else {
+                                return;
+                            };
+                            Some(symbols.clone())
+                        } else {
+                            None
+                        };
                         self.begin_text_export(
                             text_export::Subject::CpuComparison,
                             move |output| {
-                                snapshot.write_json_with_capture_reports(
-                                    output,
-                                    reports.each_ref().map(Option::as_deref),
-                                )
+                                let reports = reports.each_ref().map(Option::as_deref);
+                                if let Some(symbols) = symbols {
+                                    let paths = snapshot
+                                        .comparison()
+                                        .paths()
+                                        .each_ref()
+                                        .map(PathBuf::as_path);
+                                    symbols.write_json(paths, reports, output)
+                                } else {
+                                    snapshot.write_json_with_capture_reports(output, reports)
+                                }
                             },
                             ctx,
                         );
                     }
                     compare::Action::Filter => {
-                        if view.results.matches_query(&view.query) {
+                        if view.symbols.open || view.results.matches_query(&view.query) {
                             return;
                         }
                         let query = view.query.clone();
@@ -1007,6 +1023,31 @@ impl TerminalApp {
                             move |scope| {
                                 let outcome = (!scope.is_cancelled()).then(|| {
                                     Outcome::ComparisonFiltered(comparison.filter(&query))
+                                });
+                                message(Action::Finished(ticket, Ok(outcome)))
+                            },
+                            rejected,
+                        );
+                    }
+                    compare::Action::Symbols(action) => {
+                        if !panel.open {
+                            return;
+                        }
+                        let Some((query, sort)) = view.symbols.apply(action) else {
+                            return;
+                        };
+                        let profiles = view.results.comparison().profiles().clone();
+                        let ticket = panel.begin("Comparing CPU symbols…");
+                        let rejected = message(Action::Finished(
+                            ticket.clone(),
+                            Err("CPU symbol comparison worker unavailable".into()),
+                        ));
+                        ctx.spawn_background_with_rejection(
+                            move |scope| {
+                                let outcome = (!scope.is_cancelled()).then(|| {
+                                    Outcome::ComparisonSymbols(Arc::new(SymbolComparison::new(
+                                        profiles, &query, sort,
+                                    )))
                                 });
                                 message(Action::Finished(ticket, Ok(outcome)))
                             },
@@ -1070,6 +1111,11 @@ impl TerminalApp {
                     Ok(Some(Outcome::ComparisonFiltered(results))) => {
                         if let Some(comparison) = &mut panel.comparison {
                             comparison.filtered(results);
+                        }
+                    }
+                    Ok(Some(Outcome::ComparisonSymbols(results))) => {
+                        if let Some(comparison) = &mut panel.comparison {
+                            comparison.symbols.set_results(results);
                         }
                     }
                     Ok(Some(Outcome::ComparisonReport(side, report))) => {

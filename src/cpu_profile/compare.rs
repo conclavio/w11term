@@ -9,7 +9,7 @@ use std::{
 
 mod export;
 mod symbols;
-pub use symbols::SymbolComparison;
+pub use symbols::{SymbolChange, SymbolComparison};
 
 pub struct Comparison {
     profiles: [Arc<Profile>; 2],
@@ -49,6 +49,19 @@ impl ShareDelta {
             pp
         } else {
             -pp
+        }
+    }
+
+    fn label(self, totals: [u64; 2]) -> String {
+        if self.magnitude == 0 {
+            return "0.00 pp".into();
+        }
+        let points = self.points(totals);
+        let sign = if self.increased { '+' } else { '-' };
+        if points.abs() < 0.005 {
+            format!("{sign}<0.01 pp")
+        } else {
+            format!("{points:+.2} pp")
         }
     }
 }
@@ -177,13 +190,7 @@ impl Comparison {
     }
 
     pub fn delta(&self, change: &Change) -> String {
-        let pp = self.delta_points(change);
-        let sign = if change.delta.increased { '+' } else { '-' };
-        if pp.abs() < 0.005 {
-            format!("{sign}<0.01 pp")
-        } else {
-            format!("{pp:+.2} pp")
-        }
+        change.delta.label(self.totals)
     }
 }
 
