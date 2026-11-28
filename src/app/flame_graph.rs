@@ -8,6 +8,7 @@ use w11term::ssh::{CaptureStop, CpuProfileCaptureReport, CpuProfileSummary};
 
 mod capture;
 mod compare;
+mod hotspots;
 mod plot;
 mod report;
 pub(super) use capture::Connection;
@@ -29,6 +30,7 @@ pub enum Action {
     Capture(capture::Action),
     Stop(Arc<()>),
     Graph(Arc<()>, GraphAction),
+    Hotspots(Arc<()>, hotspots::Action),
     Finished(Arc<()>, Result<Option<Outcome>, String>),
 }
 
@@ -56,6 +58,7 @@ pub enum Outcome {
     Exported,
     Report(report::Outcome),
     Settings(capture::settings::Outcome),
+    Hotspots(Arc<()>, hotspots::Results),
 }
 
 pub struct CapturedProfile {
@@ -99,6 +102,7 @@ struct Loaded {
     query: String,
     search: Arc<Search>,
     current_match: Option<usize>,
+    hotspots: hotspots::ViewState,
 }
 
 struct Inspection {
@@ -156,7 +160,14 @@ impl Panel {
     }
 
     fn graph_input(&mut self, ticket: &Arc<()>) -> Option<&mut Loaded> {
-        if !self.open || self.capture.is_some() {
+        if !self.open {
+            return None;
+        }
+        self.graph_source(ticket)
+    }
+
+    fn graph_source(&mut self, ticket: &Arc<()>) -> Option<&mut Loaded> {
+        if self.capture.is_some() {
             return None;
         }
         if let Some(inspection) = &mut self.inspection {
@@ -197,6 +208,8 @@ impl Panel {
         }
         if let Some(capture) = &self.capture {
             fields.extend(capture.fields(active, idle, ctx));
+        } else if let Some(source) = self.visible_graph().filter(|graph| graph.hotspots.open) {
+            fields.extend(source.hotspots.fields(source, idle, ctx));
         } else if let Some(inspection) = &self.inspection {
             let source = inspection.source.ticket.clone();
             fields.extend([
@@ -235,7 +248,9 @@ impl Panel {
                 ]);
             }
             fields.push(text("inspection-side", inspection.side.caption()));
-            inspection.source.graph(window_height, ctx, &mut fields);
+            inspection
+                .source
+                .graph(window_height, idle, ctx, &mut fields);
         } else if let Some(comparison) = &self.comparison {
             fields.extend(comparison.fields(idle, export_idle, ctx));
         } else {
@@ -298,7 +313,7 @@ impl Panel {
                         .content("Compare profiles"),
                 ));
                 report::fields(loaded, idle, ctx, &mut fields);
-                loaded.graph(window_height, ctx, &mut fields);
+                loaded.graph(window_height, idle, ctx, &mut fields);
             } else if self.status.is_none() {
                 fields.push(text(
                     "empty",
@@ -315,6 +330,13 @@ impl Panel {
 }
 
 impl Loaded {
+    fn file_name(&self) -> std::borrow::Cow<'_, str> {
+        self.path
+            .file_name()
+            .unwrap_or(self.path.as_os_str())
+            .to_string_lossy()
+    }
+
     fn source(&self) -> ProfileSource {
         ProfileSource {
             profile: self.profile.clone(),
@@ -372,6 +394,7 @@ impl Loaded {
             query: String::new(),
             search,
             current_match: None,
+            hotspots: hotspots::ViewState::default(),
         }
     }
 
@@ -407,6 +430,7 @@ impl Loaded {
     fn graph(
         &self,
         window_height: f64,
+        idle: bool,
         ctx: &ViewContext<TerminalApp>,
         fields: &mut Vec<KeyedView>,
     ) {
@@ -420,15 +444,10 @@ impl Loaded {
         let (range, depth) = self.range(window_height);
         let root = profile.frame(self.zoom);
         let focus = profile.frame(self.hovered.unwrap_or(self.zoom));
-        let name = self
-            .path
-            .file_name()
-            .unwrap_or(self.path.as_os_str())
-            .to_string_lossy();
         fields.push(KeyedView::new(
             "source",
             TextBlock::new()
-                .text(name)
+                .text(self.file_name())
                 .text_trimming(TextTrimming::CharacterEllipsis),
         ));
         fields.push(text("total", sample_count(total)));
@@ -480,6 +499,7 @@ impl Loaded {
         let shallow_at = range
             .first_depth
             .saturating_sub(Self::visible_rows(window_height));
+        let hotspot_source = self.ticket.clone();
         fields.push(KeyedView::new(
             "navigation",
             StackPanel::new()
@@ -495,6 +515,15 @@ impl Loaded {
                         .is_enabled(self.zoom != 0 || range.first_depth != 0)
                         .on_click(command(GraphAction::Zoom(0)))
                         .content("Reset zoom"),
+                    Button::new()
+                        .is_enabled(idle)
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::Hotspots(
+                                hotspot_source.clone(),
+                                hotspots::Action::Open,
+                            ))
+                        }))
+                        .content("Hotspots"),
                 )),
         ));
         if range.rows != depth {
@@ -1067,15 +1096,24 @@ impl TerminalApp {
                     }
                     Ok(Some(Outcome::Report(result))) => report::finish(panel, result),
                     Ok(Some(Outcome::Settings(result))) => capture::settings::finish(panel, result),
+                    Ok(Some(Outcome::Hotspots(source, results))) => {
+                        if let Some(graph) = panel.graph_source(&source) {
+                            graph.hotspots.set_results(results);
+                        }
+                    }
                     Ok(None) => (),
                     Err(error) => panel.status = Some(error),
                 }
             }
             Action::Graph(ticket, action) => {
-                if let Some(graph) = panel.graph_input(&ticket) {
+                if let Some(graph) = panel
+                    .graph_input(&ticket)
+                    .filter(|graph| !graph.hotspots.open)
+                {
                     graph.apply(action);
                 }
             }
+            Action::Hotspots(ticket, action) => hotspots::update(panel, ticket, action, ctx),
             Action::Capture(action) => self.cpu_capture_action(action, ctx),
         }
     }

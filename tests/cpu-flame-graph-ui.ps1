@@ -76,6 +76,45 @@ try {
         (Find-Element ('hot_loop' + $dot + '3 samples' + $dot + '75.0% of capture')) -and
         (Find-Element 'Caller main')
     }
+
+    $listItem = [System.Windows.Automation.ControlType]::ListItem
+    $selectionItem = [System.Windows.Automation.SelectionItemPattern]::Pattern
+    $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+    $editType = [System.Windows.Automation.ControlType]::Edit
+    Click-GraphButton 'Hotspots'
+    $null = Wait-Until 'hotspot list shows the hottest self symbol' {
+        $hotspot = Find-Element "hot_loop${dot}Self 3 (75.0%)${dot}Inclusive 3 (75.0%)" $listItem
+        $hotspot -and $hotspot.GetCurrentPattern($selectionItem).Current.IsSelected
+    }
+    Click-GraphButton 'Rank by inclusive samples'
+    $null = Wait-Until 'inclusive ranking selects the outer caller' {
+        $hotspot = Find-Element "worker${dot}Self 0 (0.0%)${dot}Inclusive 4 (100.0%)" $listItem
+        $hotspot -and $hotspot.GetCurrentPattern($selectionItem).Current.IsSelected
+    }
+    $filter = Wait-Until 'hotspot filter' { Find-Element 'Filter hotspot symbols' $editType }
+    $filter.GetCurrentPattern($valuePattern).SetValue('MAIN')
+    Click-GraphButton 'Apply hotspot filter'
+    $null = Wait-Until 'filtered hotspot has the expected counts and capture share' {
+        (Find-Element "1 of 1 symbols${dot}3 samples (75.0% of capture)") -and
+        (Find-Element "main${dot}Self 0 (0.0%)${dot}Inclusive 3 (75.0%)" $listItem)
+    }
+    Click-GraphButton 'Back to flame graph'
+    $null = Wait-Until 'back preserves the existing zoom and search' {
+        $search = Find-Element 'Search flame graph symbols' $editType
+        $search -and $search.GetCurrentPattern($valuePattern).Current.Value -ceq 'HOT_LOOP' -and
+            (Find-Element 'Zoomed to hot_loop')
+    }
+    Click-GraphButton 'Hotspots'
+    $null = Wait-Until 'reopening preserves the applied hotspot filter' {
+        (Find-Element "1 of 1 symbols${dot}3 samples (75.0% of capture)") -and
+        (Find-Element "main${dot}Self 0 (0.0%)${dot}Inclusive 3 (75.0%)" $listItem)
+    }
+    Click-GraphButton 'Show on flame graph'
+    $null = Wait-Until 'the chosen hotspot zooms the original profile' {
+        (Find-Element 'Zoomed to main') -and (Find-Element 'Caller worker')
+    }
+    Click-GraphButton 'Next symbol match'
+    $null = Wait-Until 'search still navigates after a hotspot jump' { Find-Element 'Zoomed to hot_loop' }
     Click-GraphButton 'Zoom to caller'
     $null = Wait-Until 'move up to the sampled caller' { Find-Element 'Zoomed to main' }
     Click-GraphButton 'Export SVG'

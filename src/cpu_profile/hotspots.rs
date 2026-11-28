@@ -12,9 +12,10 @@ use std::{
     path::Path,
 };
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HotspotSort {
+    #[default]
     #[serde(rename = "self")]
     SelfSamples,
     Inclusive,
@@ -25,27 +26,31 @@ struct Counts {
     self_samples: u64,
     inclusive_samples: u64,
     covered_end: u64,
+    representative_frame: usize,
+    representative_score: [u64; 2],
 }
 
 #[derive(Serialize)]
 pub struct HotspotSummary<'a> {
     total_samples: u64,
     distinct_stacks: usize,
-    matching_samples: u64,
-    matching_percent: f64,
-    matching_symbols: usize,
+    pub matching_samples: u64,
+    pub matching_percent: f64,
+    pub matching_symbols: usize,
     sort: HotspotSort,
     filter: String,
-    hotspots: Vec<Hotspot<'a>>,
+    pub hotspots: Vec<Hotspot<'a>>,
 }
 
 #[derive(Serialize)]
-struct Hotspot<'a> {
+pub struct Hotspot<'a> {
     symbol: &'a str,
-    self_samples: u64,
-    self_percent: f64,
-    inclusive_samples: u64,
-    inclusive_percent: f64,
+    pub self_samples: u64,
+    pub self_percent: f64,
+    pub inclusive_samples: u64,
+    pub inclusive_percent: f64,
+    #[serde(skip)]
+    pub representative_frame: usize,
 }
 
 impl Profile {
@@ -70,6 +75,14 @@ impl Profile {
             counts.self_samples += frame.own_samples;
             counts.inclusive_samples += frame.add_coverage(&mut counts.covered_end);
             matching_samples += frame.add_coverage(&mut matching_end);
+            let score = match sort {
+                HotspotSort::SelfSamples => [frame.own_samples, frame.samples],
+                HotspotSort::Inclusive => [frame.samples, frame.own_samples],
+            };
+            if score > counts.representative_score {
+                counts.representative_frame = id;
+                counts.representative_score = score;
+            }
         }
         let mut ranked: Vec<_> = by_symbol.into_iter().collect();
         ranked.sort_unstable_by_key(|(symbol, counts)| {
@@ -96,6 +109,7 @@ impl Profile {
                     self_percent: sample_share(counts.self_samples, total_samples),
                     inclusive_samples: counts.inclusive_samples,
                     inclusive_percent: sample_share(counts.inclusive_samples, total_samples),
+                    representative_frame: counts.representative_frame,
                 })
                 .collect(),
         }
@@ -120,5 +134,20 @@ impl HotspotSummary<'_> {
         serde_json::to_writer(&mut writer, &report).map_err(io::Error::other)?;
         writer.write_all(b"\n")?;
         writer.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chooses_the_strongest_call_path_for_each_ranking() {
+        let profile = Profile::parse("left;lookup;child 8\nleft;lookup 1\nright;lookup 4").unwrap();
+        let by_self = profile.hotspots("lookup", HotspotSort::SelfSamples, 10);
+        let by_inclusive = profile.hotspots("lookup", HotspotSort::Inclusive, 10);
+        let frame = |summary: HotspotSummary<'_>| Some(summary.hotspots[0].representative_frame);
+        assert_eq!(frame(by_self), profile.stack_frame("right;lookup"));
+        assert_eq!(frame(by_inclusive), profile.stack_frame("left;lookup"));
     }
 }
