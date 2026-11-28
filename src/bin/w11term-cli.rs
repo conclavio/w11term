@@ -163,10 +163,15 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 );
                 return Ok(Invocation::new(pid, command_reference::parse_open(args)?));
             }
-            "preview-cpu-profile" | "capture-cpu-profile" if verb.is_none() => {
+            "preview-cpu-profile" | "capture-cpu-profile" | "stop-cpu-profile"
+                if verb.is_none() =>
+            {
                 ensure!(
-                    payload.is_none() && path.is_none() && !no_paste,
-                    "invalid options before CPU profile command"
+                    payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "CPU process profiling accepts --pid and --pane before the command"
                 );
                 let request = cpu_profile::parse(&arg, args, pane)?;
                 return Ok(Invocation::new(pid, request));

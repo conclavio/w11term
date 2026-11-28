@@ -77,11 +77,18 @@ pub enum Request {
         options: CpuProfileOptions,
         connection_generation: std::num::NonZeroU64,
         process_start_ticks: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job_id: Option<String>,
         output_file: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         perf_data_file: Option<PathBuf>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         report_file: Option<PathBuf>,
+    },
+    StopCpuProfile {
+        pane: u64,
+        connection_generation: std::num::NonZeroU64,
+        job_id: String,
     },
     PreviewCpuCommand {
         pane: u64,
@@ -1602,6 +1609,7 @@ impl Registry {
                 options,
                 connection_generation,
                 process_start_ticks,
+                job_id,
                 output_file,
                 perf_data_file,
                 report_file,
@@ -1609,8 +1617,11 @@ impl Registry {
                 self.capture_cpu_profile(
                     pane,
                     options,
-                    connection_generation,
-                    process_start_ticks,
+                    triage::CpuProfileReview {
+                        generation: connection_generation,
+                        process_start_ticks,
+                        job_id: job_id.as_deref(),
+                    },
                     triage::CapturePaths {
                         capture: output_file,
                         report: report_file,
@@ -1618,6 +1629,14 @@ impl Registry {
                     perf_data_file,
                 )
                 .await
+            }
+            Request::StopCpuProfile {
+                pane,
+                connection_generation,
+                job_id,
+            } => {
+                self.stop_cpu_profile(pane, connection_generation, &job_id)
+                    .await
             }
             Request::CaptureCpuCommand {
                 pane,

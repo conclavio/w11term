@@ -2020,6 +2020,8 @@ $plan
 
 Add `--report-file PATH` to save the same capture report from the CLI. The reply returns `result.report_path` on success or `result.report_error` if the profile was saved and the report could not be written.
 
+To make a PID capture stoppable, pass `--job-id HEX` to `capture-cpu-profile`. Use a fresh 32-character lowercase hex ID such as `[guid]::NewGuid().ToString('N')`. From a second invocation, use `stop-cpu-profile --pane ID --connection-generation N --job-id HEX` with the same control process, pane, connection generation, and job ID. The target process keeps running. The capture saves the samples and any requested artifacts collected so far when available, and its reply sets `result.summary.stopped_by_user`.
+
 To script a command capture, use `preview-cpu-command` with its executable, literal arguments, directory, and sampling settings. The preview resolves the executable and directory and returns a review ID and connection generation. Use the same options for `capture-cpu-command`. It checks that review again before starting the workload, including the identity of the executable at the resolved path.
 
 ```powershell

@@ -16,6 +16,12 @@ pub(super) struct CpuCommandReview<'a> {
     pub job_id: &'a str,
 }
 
+pub(super) struct CpuProfileReview<'a> {
+    pub generation: NonZeroU64,
+    pub process_start_ticks: u64,
+    pub job_id: Option<&'a str>,
+}
+
 impl CapturePaths {
     fn check_report_destination(&self, artifact: &str) -> Result<()> {
         if let Some(report) = &self.report {
@@ -116,8 +122,7 @@ impl Registry {
         &self,
         pane: u64,
         options: CpuProfileOptions,
-        generation: NonZeroU64,
-        process_start_ticks: u64,
+        review: CpuProfileReview<'_>,
         paths: CapturePaths,
         perf_data_file: Option<PathBuf>,
     ) -> Result<Value> {
@@ -126,20 +131,47 @@ impl Registry {
             perf_data_file.as_deref(),
             paths.report.as_deref(),
         )?;
-        let target = self.diagnostic_target(pane, Some(generation)).await?;
-        let profile = target
-            .capture_cpu_profile(options, process_start_ticks, perf_data_file, None)
+        let target = self
+            .diagnostic_target(pane, Some(review.generation))
             .await?;
-        publish_cpu_profile(
-            profile,
-            paths,
-            json!({
-                "pane": pane,
-                "connection_generation": generation,
-                "target_pid": options.target_pid,
-            }),
-        )
-        .await
+        let profile = match review.job_id {
+            Some(job) => {
+                target
+                    .capture_registered_cpu_profile(
+                        pane,
+                        options,
+                        review.process_start_ticks,
+                        job,
+                        perf_data_file,
+                    )
+                    .await?
+            }
+            None => {
+                target
+                    .capture_cpu_profile(options, review.process_start_ticks, perf_data_file, None)
+                    .await?
+            }
+        };
+        let mut result = json!({
+            "pane": pane,
+            "connection_generation": review.generation,
+            "target_pid": options.target_pid,
+        });
+        if let Some(job) = review.job_id {
+            result["job_id"] = json!(job);
+        }
+        publish_cpu_profile(profile, paths, result).await
+    }
+
+    pub(super) async fn stop_cpu_profile(
+        &self,
+        pane: u64,
+        generation: NonZeroU64,
+        job_id: &str,
+    ) -> Result<Value> {
+        let target = self.diagnostic_target(pane, Some(generation)).await?;
+        target.stop_cpu_profile_capture(pane, job_id)?;
+        Ok(json!({ "pane": pane, "job_id": job_id, "stop_requested": true }))
     }
 
     pub(super) async fn preview_cpu_command(

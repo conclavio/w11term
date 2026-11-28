@@ -28,7 +28,8 @@ pub(super) const HELP: &str = concat!(
     "[SAMPLING OPTIONS | --settings-file PATH]\n",
     "w11term-cli [--pid PID] capture-cpu-profile --pane ID --target-pid PID ",
     "[SAMPLING OPTIONS | --settings-file PATH] ",
-    "--connection-generation N --process-start-ticks N --output-file PATH [--perf-data PATH] [--report-file PATH]\n",
+    "--connection-generation N --process-start-ticks N --output-file PATH [--job-id HEX] [--perf-data PATH] [--report-file PATH]\n",
+    "w11term-cli [--pid PID] stop-cpu-profile --pane ID --connection-generation N --job-id HEX\n",
     "w11term-cli [--pid PID] preview-cpu-command --pane ID (--program PROGRAM [COMMAND OPTIONS] | --settings-file PATH)\n",
     "w11term-cli [--pid PID] capture-cpu-command --pane ID (--program PROGRAM [COMMAND OPTIONS] | --settings-file PATH) ",
     "--connection-generation N --review-id ID --job-id HEX --output-file PATH [--perf-data PATH] [--report-file PATH]\n",
@@ -168,32 +169,32 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
 
 pub(super) fn parse(
     verb: &str,
-    mut args: impl Iterator<Item = String>,
+    args: impl Iterator<Item = String>,
     pane: Option<u64>,
 ) -> Result<Request> {
-    let mut flags = BTreeMap::new();
-    while let Some(flag) = args.next() {
-        let allowed = matches!(flag.as_str(), "--pane" | "--target-pid" | "--settings-file")
-            || settings::SAMPLING_FLAGS.contains(&flag.as_str())
-            || (verb == "capture-cpu-profile"
+    let preview = verb == "preview-cpu-profile";
+    let stop = verb == "stop-cpu-profile";
+    let CaptureFlags { mut flags, .. } = read_capture_flags(verb, args, |flag| {
+        flag == "--pane"
+            || !preview && matches!(flag, "--connection-generation" | "--job-id")
+            || !stop
+                && (matches!(flag, "--target-pid" | "--settings-file")
+                    || settings::SAMPLING_FLAGS.contains(&flag))
+            || !preview
+                && !stop
                 && matches!(
-                    flag.as_str(),
-                    "--connection-generation"
-                        | "--process-start-ticks"
-                        | "--output-file"
-                        | "--perf-data"
-                        | "--report-file"
-                ));
-        ensure!(allowed, "unknown option {flag} for {verb}");
-        let value = args
-            .next()
-            .with_context(|| format!("{flag} requires a value"))?;
-        ensure!(
-            flags.insert(flag.clone(), value).is_none(),
-            "specify {flag} only once"
-        );
-    }
+                    flag,
+                    "--process-start-ticks" | "--output-file" | "--perf-data" | "--report-file"
+                )
+    })?;
     let pane = capture_pane(&mut flags, pane)?;
+    if stop {
+        return Ok(Request::StopCpuProfile {
+            pane,
+            connection_generation: reviewed_generation(&mut flags, "preview-cpu-profile")?,
+            job_id: flags.remove("--job-id").context("provide --job-id")?,
+        });
+    }
     let target_pid = flags
         .remove("--target-pid")
         .context("provide --target-pid from the remote Linux host")?
@@ -207,22 +208,19 @@ pub(super) fn parse(
         call_graph,
     }
     .validate()?;
-    if verb == "preview-cpu-profile" {
+    if preview {
         return Ok(Request::PreviewCpuProfile { pane, options });
     }
     Ok(Request::CaptureCpuProfile {
         pane,
         options,
-        connection_generation: flags
-            .remove("--connection-generation")
-            .context("provide --connection-generation from preview-cpu-profile")?
-            .parse()
-            .context("--connection-generation requires a positive integer")?,
+        connection_generation: reviewed_generation(&mut flags, "preview-cpu-profile")?,
         process_start_ticks: flags
             .remove("--process-start-ticks")
             .context("provide --process-start-ticks from preview-cpu-profile")?
             .parse()
             .context("--process-start-ticks requires the Linux process start time in ticks")?,
+        job_id: flags.remove("--job-id"),
         output_file: path::absolute(
             flags
                 .remove("--output-file")
@@ -338,13 +336,17 @@ fn sampling(flags: &mut BTreeMap<String, String>) -> Result<(u8, u8, CpuCallGrap
 }
 
 fn command_job(flags: &mut BTreeMap<String, String>) -> Result<(NonZeroU64, String)> {
-    let generation = flags
-        .remove("--connection-generation")
-        .context("provide --connection-generation from preview-cpu-command")?
-        .parse()
-        .context("--connection-generation requires a positive integer")?;
+    let generation = reviewed_generation(flags, "preview-cpu-command")?;
     let job = flags.remove("--job-id").context("provide --job-id")?;
     Ok((generation, job))
+}
+
+fn reviewed_generation(flags: &mut BTreeMap<String, String>, verb: &str) -> Result<NonZeroU64> {
+    flags
+        .remove("--connection-generation")
+        .with_context(|| format!("provide --connection-generation from {verb}"))?
+        .parse()
+        .context("--connection-generation requires a positive integer")
 }
 
 #[cfg(test)]
@@ -456,6 +458,7 @@ mod tests {
         ];
         let original = invoke("capture-cpu-profile", &args).unwrap();
         let json = serde_json::to_value(original).unwrap();
+        assert!(json.get("job_id").is_none());
         assert!(json.get("perf_data_file").is_none());
         assert!(json.get("report_file").is_none());
         let artifacts = [
@@ -478,6 +481,25 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn stopping_a_pid_capture_requires_a_job_and_reviewed_connection() {
+        let flags = ["--connection-generation", "9", "--job-id", "job"];
+        let request = invoke("stop-cpu-profile", &flags).unwrap();
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({
+                "verb": "stop-cpu-profile",
+                "pane": 7,
+                "connection_generation": 9,
+                "job_id": "job",
+            })
+        );
+        assert!(invoke("stop-cpu-profile", &flags[..2]).is_err());
+        assert!(invoke("stop-cpu-profile", &flags[2..]).is_err());
+        let with_target = [flags.as_slice(), &["--target-pid", "54"]].concat();
+        assert!(invoke("stop-cpu-profile", &with_target).is_err());
     }
 
     #[test]

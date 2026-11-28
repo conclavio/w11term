@@ -2883,10 +2883,9 @@ async fn scripted_cpu_captures_load_settings_and_revalidate_the_review() {
             .unwrap()
             .ok
     );
-    fs::remove_file(remote.path().join("profile-wait-for-stop")).unwrap();
     fs::write(
         remote.path().join("profile-response"),
-        "w11term-cpu-profile-v1\t800\td29ya2Vy\n 42 22.01: cpu-clock:u: ab hot_loop (worker)\n\nw11term-cpu-profile-end\n",
+        "w11term-cpu-profile-v1\t800\td29ya2Vy\nw11term-cpu-profile-stopped-v1\n 42 22.01: cpu-clock:u: ab hot_loop (worker)\n\nw11term-cpu-profile-end\n",
     ).unwrap();
     let process_settings = "process settings.json";
     CpuCaptureSettings::Process {
@@ -2904,23 +2903,73 @@ async fn scripted_cpu_captures_load_settings_and_revalidate_the_review() {
     let preview = &preview.result.unwrap()["plan"];
     assert_eq!(preview["options"]["seconds"], 2);
     assert_eq!(preview["options"]["target_pid"], 42);
+    assert_eq!(
+        preview["connection_generation"],
+        plan["connection_generation"]
+    );
     let mut args = pid_inputs.to_vec();
+    args.extend(bound(job));
     args.extend([
-        "--connection-generation".into(),
-        preview["connection_generation"]
-            .as_u64()
-            .unwrap()
-            .to_string(),
         "--process-start-ticks".into(),
         preview["process_start_ticks"].as_u64().unwrap().to_string(),
         "--output-file".into(),
         "process stacks.folded".into(),
+        "--perf-data".into(),
+        "process raw.perf.data".into(),
+        "--report-file".into(),
+        "process report.json".into(),
     ]);
-    let capture = invoke("capture-cpu-profile", args).await.unwrap();
+    let marker = remote.path().join("profile-captured");
+    let running = invoke("capture-cpu-profile", args);
+    let stopping = async {
+        while !marker.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let wrong_kind = invoke("stop-cpu-command", bound(job).to_vec())
+            .await
+            .unwrap();
+        assert!(!wrong_kind.ok);
+        let wrong_job = invoke(
+            "stop-cpu-profile",
+            bound("00000000000000000000000000000000").to_vec(),
+        )
+        .await
+        .unwrap();
+        assert!(!wrong_job.ok);
+        assert!(
+            wrong_job
+                .error
+                .unwrap()
+                .contains("No matching running CPU profile capture")
+        );
+        let stop = invoke("stop-cpu-profile", bound(job).to_vec())
+            .await
+            .unwrap();
+        assert!(stop.ok, "{:?}", stop.error);
+        assert_eq!(stop.result.unwrap()["stop_requested"], true);
+    };
+    let (capture, ()) = tokio::time::timeout(Duration::from_secs(12), async {
+        tokio::join!(running, stopping)
+    })
+    .await
+    .expect("CLI PID capture and stop timed out");
+    let capture = capture.unwrap();
     assert!(capture.ok, "{:?}", capture.error);
-    assert_eq!(
-        fs::read_to_string(local.path().join("process stacks.folded")).unwrap(),
-        "worker;hot_loop 1\n"
+    let result = capture.result.unwrap();
+    assert_eq!(result["job_id"], job);
+    assert_eq!(result["summary"]["stopped_by_user"], true);
+    let folded = local.path().join("process stacks.folded");
+    let raw = local.path().join("process raw.perf.data");
+    let report = local.path().join("process report.json");
+    assert_eq!(result["report_path"], json!(report));
+    assert_eq!(fs::read_to_string(&folded).unwrap(), "worker;hot_loop 1\n");
+    assert_eq!(fs::read(&raw).unwrap(), PERF_DATA_FIXTURE);
+    w11term::ssh::verify_cpu_profile_report(&folded, &report, Some(&raw)).unwrap();
+    assert!(
+        !invoke("stop-cpu-profile", bound(job).to_vec())
+            .await
+            .unwrap()
+            .ok
     );
     server.abort();
 }
@@ -2955,6 +3004,7 @@ async fn cpu_profile_raw_export_keeps_valid_recording_when_folding_fails() {
             .try_into()
             .unwrap(),
         process_start_ticks: plan["process_start_ticks"].as_u64().unwrap(),
+        job_id: None,
         output_file: local.path().join(name),
         perf_data_file: Some(perf_data_file),
         report_file,
@@ -3090,6 +3140,7 @@ async fn cpu_profile_reuses_the_verified_ssh_transport_and_saves_only_complete_s
         options,
         connection_generation: generation.try_into().unwrap(),
         process_start_ticks,
+        job_id: None,
         output_file: destination.clone(),
         perf_data_file: None,
         report_file: None,

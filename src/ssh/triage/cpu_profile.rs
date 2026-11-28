@@ -1,4 +1,8 @@
-use super::{Target, capture_job::CaptureStop, diagnostic_destination, quote};
+use super::{
+    Target,
+    capture_job::{CaptureStop, Kind, validate_job},
+    diagnostic_destination, quote,
+};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
@@ -204,6 +208,30 @@ impl Target {
             max_recording_bytes: RECORD_KIB * 1024,
             max_stack_output_bytes: STACKS_KIB * 1024,
         })
+    }
+
+    pub(crate) async fn capture_registered_cpu_profile(
+        self,
+        pane: u64,
+        options: CpuProfileOptions,
+        expected_ticks: u64,
+        job: &str,
+        perf_data: Option<PathBuf>,
+    ) -> Result<Recording> {
+        let job = validate_job(job)?;
+        let link = self.link.clone();
+        let stop = CaptureStop::default();
+        let _active =
+            link.capture_jobs()
+                .register(Kind::CpuProfiles, self.generation, pane, job, &stop)?;
+        self.capture_cpu_profile(options, expected_ticks, perf_data, Some(&stop))
+            .await
+    }
+
+    pub(crate) fn stop_cpu_profile_capture(&self, pane: u64, job: &str) -> Result<()> {
+        self.link
+            .capture_jobs()
+            .stop(Kind::CpuProfiles, self.generation, pane, validate_job(job)?)
     }
 
     pub(crate) async fn capture_cpu_profile(

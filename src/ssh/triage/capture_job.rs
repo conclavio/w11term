@@ -7,6 +7,7 @@ use tokio::sync::watch;
 pub enum Kind {
     Packets,
     Syscalls,
+    CpuProfiles,
     CpuCommands,
 }
 
@@ -15,6 +16,7 @@ impl Kind {
         match self {
             Self::Packets => "packet capture",
             Self::Syscalls => "syscall capture",
+            Self::CpuProfiles => "CPU profile capture",
             Self::CpuCommands => "CPU command capture",
         }
     }
