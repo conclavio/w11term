@@ -2094,6 +2094,12 @@ $report.changes
 & $ctl compare-cpu-profiles '.\before.folded' '.\after.folded' --output-file '.\comparison.json'
 ```
 
+Use `compare-cpu-symbols` to compare a symbol's total samples across callers. It pairs original symbol names and reports changes in self or inclusive sample share using each profile's own total. Recursive occurrences count once per symbol for inclusive samples. Version-1 JSON includes the Before and After counts and percentages and their signed difference in percentage points for both metrics. By default it ranks the largest absolute change in self share first. Use `--sort inclusive` to rank by inclusive share and `--filter` for a case-insensitive literal symbol search. It also accepts `--before-report`, `--after-report`, and `--output-file`.
+
+```powershell
+& $ctl compare-cpu-symbols '.\before.folded' '.\after.folded' --sort inclusive --filter 'worker'
+```
+
 Use `--max-stack-increase-pp POINTS` to check a JSON comparison in CI. The check finds the largest increase in exact-stack sample share among the selected stacks, including new stacks. The limit is inclusive and accepts values from 0 to 100 with up to two decimal places. A nonempty `--filter` must match a stack in at least one profile, even if its sample share stayed the same.
 
 ```powershell

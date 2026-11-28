@@ -309,6 +309,28 @@ fn comparison_exports_verified_reports_and_only_compares_available_sampling_sett
     );
     assert_eq!(changed["after"]["capture_report"], after_report);
     assert_eq!(changed["changes"], json!([]));
+    let symbols_command = ["compare-cpu-symbols", "before capture.folded", after_file];
+    let grouped = run_offline(path, &symbols_command, &both);
+    assert!(grouped.status.success(), "{grouped:?}");
+    let grouped: Value = serde_json::from_slice(&grouped.stdout).unwrap();
+    for key in ["before", "after", "sampling_differences"] {
+        assert_eq!(grouped[key], changed[key]);
+    }
+    assert_eq!(grouped["changed_symbols"], 0);
+    assert_rejected(
+        run_offline(
+            path,
+            &symbols_command,
+            &[
+                "--after-report",
+                "before report.json",
+                "--output-file",
+                "invalid symbol report.json",
+            ],
+        ),
+        "Verifying the After capture report",
+    );
+    assert!(!path.join("invalid symbol report.json").exists());
 
     let one = read(&both[2..]);
     assert!(one.get("sampling_differences").is_none());
@@ -400,6 +422,92 @@ fn compares_offline_and_writes_the_same_report_to_a_new_file() {
     assert!(!collision.status.success());
     assert!(collision.stdout.is_empty());
     assert_eq!(fs::read(path.join(destination)).unwrap(), output.stdout);
+}
+
+#[test]
+fn compares_normalized_symbol_shares_across_callers_and_recursive_frames() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let after = "after capture.folded";
+    fs::write(
+        path.join("before capture.folded"),
+        "old;steady 40\nroot;f;f;leaf 10\nroot;f 10\nother;io 10\nidle 30\n",
+    )
+    .unwrap();
+    fs::write(
+        path.join(after),
+        "new;steady 80\nroot;f;f;leaf 80\nroot;f 20\nother;io 10\nidle 10\n",
+    )
+    .unwrap();
+    let command = ["compare-cpu-symbols", "before capture.folded", after];
+    let symbols = |flags: &[&str]| run_offline(path, &command, flags);
+    let read = |output: Output| -> Value {
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+
+    let stacks = read(compare(path, after, &["--filter", "steady"]));
+    assert_eq!(stacks["changes"].as_array().unwrap().len(), 2);
+    let same_symbol = read(symbols(&["--filter", "steady"]));
+    assert_eq!(same_symbol["changed_symbols"], 0);
+
+    let by_self = read(symbols(&["--filter", " F "]));
+    assert_eq!(by_self["schema_version"], 1);
+    assert_eq!(by_self["before"]["total_samples"], 100);
+    assert_eq!(by_self["after"]["total_samples"], 200);
+    assert_eq!(by_self["filter"], "F");
+    assert_eq!(by_self["sort"], "self");
+    assert_eq!(by_self["changed_symbols"], 2);
+    assert_eq!(by_self["changes"][0]["symbol"], "leaf");
+    let recursive = &by_self["changes"][1];
+    assert_eq!(recursive["symbol"], "f");
+    assert_eq!(
+        recursive["self"],
+        json!({
+            "before_samples": 10, "after_samples": 20, "before_percent": 10.0,
+            "after_percent": 10.0, "delta_percentage_points": 0.0,
+        })
+    );
+    assert_eq!(
+        recursive["inclusive"],
+        json!({
+            "before_samples": 20, "after_samples": 100, "before_percent": 20.0,
+            "after_percent": 50.0, "delta_percentage_points": 30.0,
+        })
+    );
+
+    let options = ["--sort", "inclusive"];
+    let all = symbols(&options);
+    let report = read(symbols(&options));
+    assert_eq!(report["sort"], "inclusive");
+    assert_eq!(report["changes"][0]["symbol"], "new");
+    assert_eq!(report["changes"][0]["inclusive"]["before_samples"], 0);
+    assert_eq!(
+        report["changes"][0]["inclusive"]["delta_percentage_points"],
+        40.0
+    );
+    assert_eq!(report["changes"][1]["symbol"], "old");
+    assert_eq!(report["changes"][1]["inclusive"]["after_samples"], 0);
+    assert_eq!(
+        report["changes"][1]["inclusive"]["delta_percentage_points"],
+        -40.0
+    );
+    assert_eq!(report["changes"][2]["symbol"], "f");
+
+    let destination = "changed CPU symbols.json";
+    let save = [options[0], options[1], "--output-file", destination];
+    let reply = read(symbols(&save));
+    assert!(Path::new(reply["result"]["path"].as_str().unwrap()).ends_with(destination));
+    assert_eq!(fs::read(path.join(destination)).unwrap(), all.stdout);
+    assert!(!symbols(&save).status.success());
+    assert_eq!(fs::read(path.join(destination)).unwrap(), all.stdout);
+    assert_rejected(
+        symbols(&["--sort", "delta"]),
+        "--sort requires self or inclusive",
+    );
 }
 
 #[test]

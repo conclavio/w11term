@@ -1,9 +1,13 @@
-use super::{super::sample_share, Change, Comparison, FilteredComparison};
+use super::{
+    super::{Profile, sample_share},
+    Change, Comparison, FilteredComparison, ShareDelta,
+};
 use crate::ssh::{CpuProfileCaptureReport, CpuProfileSamplingField};
 use serde::{Serialize, Serializer, ser::SerializeSeq};
 use std::{
     borrow::Cow,
     io::{self, BufWriter, Write},
+    path::Path,
 };
 
 impl FilteredComparison {
@@ -40,7 +44,7 @@ impl FilteredComparison {
             .indices
             .iter()
             .map(|&index| &comparison.changes[index])
-            .find(|change| change.increased);
+            .find(|change| change.delta.increased);
         let passed = largest.is_none_or(|change| {
             let [before, after] = comparison.totals.map(u128::from);
             let denominator = before * after;
@@ -48,7 +52,7 @@ impl FilteredComparison {
             // Compute floor(denominator * limit / 10_000) without overflowing
             // even when both source profiles have u64::MAX total samples.
             let allowed = (denominator / 10_000) * limit + (denominator % 10_000) * limit / 10_000;
-            change.magnitude <= allowed
+            change.delta.magnitude <= allowed
         });
         self.write_report(
             output,
@@ -69,40 +73,31 @@ impl FilteredComparison {
         stack_increase_check: Option<StackIncreaseCheck<'_>>,
     ) -> io::Result<()> {
         let comparison = &self.comparison;
-        for (side, label) in ["Before", "After"].into_iter().enumerate() {
-            if capture_reports[side]
-                .is_some_and(|report| !report.matches_profile(&comparison.profiles[side]))
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("{label} capture report does not match the loaded profile"),
-                ));
-            }
-        }
-        let source = |side: usize| Source {
-            file_name: comparison.paths[side]
-                .file_name()
-                .map(|name| name.to_string_lossy()),
-            total_samples: comparison.totals[side],
-            capture_report: capture_reports[side],
-        };
+        let sources = ReportSources::new(
+            comparison
+                .profiles
+                .each_ref()
+                .map(|profile| profile.as_ref()),
+            comparison.paths.each_ref().map(|path| path.as_path()),
+            capture_reports,
+        )?;
         let report = Report {
             schema_version: 1,
-            before: source(0),
-            after: source(1),
-            sampling_differences: capture_reports[0]
-                .zip(capture_reports[1])
-                .map(|(before, after)| before.sampling().differences(&after.sampling())),
+            sources,
             filter: &self.filter,
             total_changed_stacks: comparison.changes.len(),
             changes: Changes(self),
             stack_increase_check,
         };
-        let mut output = BufWriter::new(output);
-        serde_json::to_writer(&mut output, &report).map_err(io::Error::other)?;
-        output.write_all(b"\n")?;
-        output.flush()
+        write_json(output, &report)
     }
+}
+
+pub(super) fn write_json(output: impl Write, report: &impl Serialize) -> io::Result<()> {
+    let mut output = BufWriter::new(output);
+    serde_json::to_writer(&mut output, report).map_err(io::Error::other)?;
+    output.write_all(b"\n")?;
+    output.flush()
 }
 
 #[derive(Serialize)]
@@ -114,12 +109,47 @@ struct Source<'a> {
 }
 
 #[derive(Serialize)]
-struct Report<'a> {
-    schema_version: u8,
+pub(super) struct ReportSources<'a> {
     before: Source<'a>,
     after: Source<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sampling_differences: Option<Vec<CpuProfileSamplingField>>,
+}
+
+impl<'a> ReportSources<'a> {
+    pub(super) fn new(
+        profiles: [&Profile; 2],
+        paths: [&'a Path; 2],
+        capture_reports: [Option<&'a CpuProfileCaptureReport>; 2],
+    ) -> io::Result<Self> {
+        for (side, label) in ["Before", "After"].into_iter().enumerate() {
+            if capture_reports[side].is_some_and(|report| !report.matches_profile(profiles[side])) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{label} capture report does not match the loaded profile"),
+                ));
+            }
+        }
+        let source = |side: usize| Source {
+            file_name: paths[side].file_name().map(|name| name.to_string_lossy()),
+            total_samples: profiles[side].frame(0).samples,
+            capture_report: capture_reports[side],
+        };
+        Ok(Self {
+            before: source(0),
+            after: source(1),
+            sampling_differences: capture_reports[0]
+                .zip(capture_reports[1])
+                .map(|(before, after)| before.sampling().differences(&after.sampling())),
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct Report<'a> {
+    schema_version: u8,
+    #[serde(flatten)]
+    sources: ReportSources<'a>,
     filter: &'a str,
     total_changed_stacks: usize,
     changes: Changes<'a>,
@@ -151,6 +181,12 @@ impl Serialize for Changes<'_> {
 #[derive(Serialize)]
 struct StackChange<'a> {
     stack: Vec<&'a str>,
+    #[serde(flatten)]
+    samples: SampleShareChange,
+}
+
+#[derive(Serialize)]
+pub(super) struct SampleShareChange {
     before_samples: u64,
     after_samples: u64,
     before_percent: f64,
@@ -161,14 +197,25 @@ struct StackChange<'a> {
 impl<'a> StackChange<'a> {
     fn new(comparison: &'a Comparison, change: &Change) -> Self {
         let (profile, frames) = change.stack_frames(comparison);
-        let [before_samples, after_samples] = change.counts;
         Self {
             stack: frames.into_iter().map(|id| profile.symbol(id)).collect(),
+            samples: SampleShareChange::new(change.counts, comparison.totals, change.delta),
+        }
+    }
+}
+
+impl SampleShareChange {
+    pub(super) fn new(
+        [before_samples, after_samples]: [u64; 2],
+        totals: [u64; 2],
+        delta: ShareDelta,
+    ) -> Self {
+        Self {
             before_samples,
             after_samples,
-            before_percent: sample_share(before_samples, comparison.totals[0]),
-            after_percent: sample_share(after_samples, comparison.totals[1]),
-            delta_percentage_points: comparison.delta_points(change),
+            before_percent: sample_share(before_samples, totals[0]),
+            after_percent: sample_share(after_samples, totals[1]),
+            delta_percentage_points: delta.points(totals),
         }
     }
 }

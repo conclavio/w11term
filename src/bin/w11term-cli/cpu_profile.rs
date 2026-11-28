@@ -14,10 +14,10 @@ use std::{
 use w11term::{
     control::{CpuCallGraph, CpuProfileOptions, Reply, Request},
     cpu_profile::{
-        Comparison, HotspotSort, Profile,
+        Comparison, HotspotSort, Profile, SymbolComparison,
         flame_graph::{Differential, ProfileSide, write_svg},
     },
-    ssh::{CpuCaptureSettings, verify_cpu_profile_report},
+    ssh::{CpuCaptureSettings, CpuProfileCaptureReport, verify_cpu_profile_report},
 };
 
 #[path = "cpu_profile/settings.rs"]
@@ -60,11 +60,7 @@ pub(super) fn inspect_file(args: &[String], stdout: &mut dyn Write) -> Result<()
         read_capture_flags(INSPECT_VERB, rest.iter().cloned(), |flag| {
             matches!(flag, "--sort" | "--filter" | "--limit" | "--output-file")
         })?;
-    let sort = match flags.get("--sort").map(String::as_str) {
-        None | Some("self") => HotspotSort::SelfSamples,
-        Some("inclusive") => HotspotSort::Inclusive,
-        Some(_) => bail!("--sort requires self or inclusive"),
-    };
+    let sort = parse_hotspot_sort(flags.get("--sort").map(String::as_str))?;
     let limit = flags
         .get("--limit")
         .map_or("20", String::as_str)
@@ -112,6 +108,56 @@ pub(super) fn export_flame_graph(args: &[String], stdout: &mut dyn Write) -> Res
         flags.get("--output-file").map(String::as_str),
         |dest| write_svg(&profile, root, dest),
     )
+}
+
+pub(super) const COMPARE_SYMBOLS_VERB: &str = "compare-cpu-symbols";
+pub(super) const COMPARE_SYMBOLS_HELP: &str = concat!(
+    "w11term-cli compare-cpu-symbols BEFORE AFTER [--sort self|inclusive] [--filter TEXT] ",
+    "[--before-report PATH] [--after-report PATH] [--output-file PATH]",
+);
+
+pub(super) fn compare_symbols(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let [before, after, rest @ ..] = args else {
+        bail!("Provide the Before and After folded profile paths");
+    };
+    let CaptureFlags { flags, .. } =
+        read_capture_flags(COMPARE_SYMBOLS_VERB, rest.iter().cloned(), |flag| {
+            matches!(
+                flag,
+                "--sort" | "--filter" | "--before-report" | "--after-report" | "--output-file"
+            )
+        })?;
+    let sort = parse_hotspot_sort(flags.get("--sort").map(String::as_str))?;
+    let paths = [PathBuf::from(before), PathBuf::from(after)];
+    let profiles = read_comparison_profiles(&paths)?;
+    let reports = verify_comparison_reports(
+        &paths,
+        [flags.get("--before-report"), flags.get("--after-report")],
+    )?;
+    let comparison = SymbolComparison::new(
+        profiles.each_ref(),
+        flags.get("--filter").map_or("", String::as_str),
+        sort,
+    );
+    offline::write_report(
+        stdout,
+        flags.get("--output-file").map(String::as_str),
+        |dest| {
+            comparison.write_json(
+                paths.each_ref().map(PathBuf::as_path),
+                reports.each_ref().map(Option::as_ref),
+                dest,
+            )
+        },
+    )
+}
+
+fn parse_hotspot_sort(value: Option<&str>) -> Result<HotspotSort> {
+    match value {
+        None | Some("self") => Ok(HotspotSort::SelfSamples),
+        Some("inclusive") => Ok(HotspotSort::Inclusive),
+        Some(_) => bail!("--sort requires self or inclusive"),
+    }
 }
 
 pub(super) const VERIFY_REPORT_VERB: &str = "verify-cpu-profile-report";
@@ -212,33 +258,19 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
         .map(parse_increase_limit)
         .transpose()?;
     let paths = [PathBuf::from(before), PathBuf::from(after)];
-    let open = |side: usize, name: &str| {
-        Profile::open(&paths[side])
-            .with_context(|| format!("Reading the {name} CPU profile {}", paths[side].display()))
-            .map(Arc::new)
-    };
-    let profiles = [open(0, "before")?, open(1, "after")?];
-    let comparison = Arc::new(Comparison::new(profiles, paths));
+    let profiles = read_comparison_profiles(&paths)?.map(Arc::new);
     let output_file = output_file.map(String::as_str);
     let mut passed = true;
     match svg_side {
-        Some(side) => offline::write_report(stdout, output_file, |dest| {
-            Differential { comparison, side }.write_svg(0, dest)
-        }),
+        Some(side) => {
+            let comparison = Arc::new(Comparison::new(profiles, paths));
+            offline::write_report(stdout, output_file, |dest| {
+                Differential { comparison, side }.write_svg(0, dest)
+            })
+        }
         None => {
-            let verify = |side: usize, label, path: Option<&String>| {
-                path.map(|path| {
-                    let profile = path::absolute(&comparison.paths()[side])?;
-                    let report = path::absolute(path)?;
-                    verify_cpu_profile_report(&profile, &report, None)
-                        .with_context(|| format!("Verifying the {label} capture report {path}"))
-                })
-                .transpose()
-            };
-            let reports = [
-                verify(0, "Before", before_report)?,
-                verify(1, "After", after_report)?,
-            ];
+            let reports = verify_comparison_reports(&paths, [before_report, after_report])?;
+            let comparison = Arc::new(Comparison::new(profiles, paths));
             let report = comparison.filter(filter.map_or("", String::as_str));
             offline::write_report(stdout, output_file, |dest| {
                 let reports = reports.each_ref().map(Option::as_ref);
@@ -256,6 +288,30 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
     } else {
         ExitCode::from(2)
     })
+}
+
+fn read_comparison_profiles(paths: &[PathBuf; 2]) -> Result<[Profile; 2]> {
+    let read = |side: usize, label| {
+        Profile::open(&paths[side])
+            .with_context(|| format!("Reading the {label} CPU profile {}", paths[side].display()))
+    };
+    Ok([read(0, "before")?, read(1, "after")?])
+}
+
+fn verify_comparison_reports(
+    paths: &[PathBuf; 2],
+    [before, after]: [Option<&String>; 2],
+) -> Result<[Option<CpuProfileCaptureReport>; 2]> {
+    let verify = |side: usize, label, path: Option<&String>| {
+        path.map(|path| {
+            let profile = path::absolute(&paths[side])?;
+            let report = path::absolute(path)?;
+            verify_cpu_profile_report(&profile, &report, None)
+                .with_context(|| format!("Verifying the {label} capture report {path}"))
+        })
+        .transpose()
+    };
+    Ok([verify(0, "Before", before)?, verify(1, "After", after)?])
 }
 
 fn parse_increase_limit(value: &str) -> Result<u16> {

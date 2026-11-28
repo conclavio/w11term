@@ -8,6 +8,8 @@ use std::{
 };
 
 mod export;
+mod symbols;
+pub use symbols::SymbolComparison;
 
 pub struct Comparison {
     profiles: [Arc<Profile>; 2],
@@ -20,8 +22,35 @@ pub struct Comparison {
 pub struct Change {
     frames: [Option<usize>; 2],
     counts: [u64; 2],
+    delta: ShareDelta,
+}
+
+#[derive(Clone, Copy)]
+struct ShareDelta {
     magnitude: u128,
     increased: bool,
+}
+
+impl ShareDelta {
+    fn new([before, after]: [u64; 2], totals: [u64; 2]) -> Self {
+        // Cross multiplication preserves equality and rank without rounding.
+        let left = u128::from(before) * u128::from(totals[1]);
+        let right = u128::from(after) * u128::from(totals[0]);
+        Self {
+            magnitude: left.abs_diff(right),
+            increased: right > left,
+        }
+    }
+
+    fn points(self, totals: [u64; 2]) -> f64 {
+        let denominator = u128::from(totals[0]) * u128::from(totals[1]);
+        let pp = 100.0 * (self.magnitude as f64 / denominator as f64);
+        if self.increased || self.magnitude == 0 {
+            pp
+        } else {
+            -pp
+        }
+    }
 }
 
 impl Comparison {
@@ -34,16 +63,12 @@ impl Comparison {
             let counts = std::array::from_fn(|side| {
                 frames[side].map_or(0, |id| profiles[side].frame(id).own_samples)
             });
-            // Cross multiply to test equality and rank changes without rounding,
-            // even for recordings whose totals approach u64::MAX.
-            let left = u128::from(counts[0]) * u128::from(totals[1]);
-            let right = u128::from(counts[1]) * u128::from(totals[0]);
-            if left != right {
+            let delta = ShareDelta::new(counts, totals);
+            if delta.magnitude != 0 {
                 changes.push(Change {
                     frames,
                     counts,
-                    magnitude: left.abs_diff(right),
-                    increased: right > left,
+                    delta,
                 });
             }
 
@@ -70,7 +95,7 @@ impl Comparison {
                 pending.push(pair);
             }
         }
-        changes.sort_unstable_by_key(|change| (Reverse(change.magnitude), change.frames));
+        changes.sort_unstable_by_key(|change| (Reverse(change.delta.magnitude), change.frames));
         let mut frame_changes = profiles
             .each_ref()
             .map(|profile| vec![None; profile.frame_count()].into_boxed_slice());
@@ -148,14 +173,12 @@ impl Comparison {
     }
 
     pub fn delta_points(&self, change: &Change) -> f64 {
-        let denominator = u128::from(self.totals[0]) * u128::from(self.totals[1]);
-        let pp = 100.0 * (change.magnitude as f64 / denominator as f64);
-        if change.increased { pp } else { -pp }
+        change.delta.points(self.totals)
     }
 
     pub fn delta(&self, change: &Change) -> String {
         let pp = self.delta_points(change);
-        let sign = if change.increased { '+' } else { '-' };
+        let sign = if change.delta.increased { '+' } else { '-' };
         if pp.abs() < 0.005 {
             format!("{sign}<0.01 pp")
         } else {

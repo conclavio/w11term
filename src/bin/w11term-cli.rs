@@ -357,11 +357,12 @@ async fn main() -> ExitCode {
         );
         println!("{}", triage::COMPARE_HELP);
         println!(
-            "\n{}\n{}\n{}\n{}\n{}\n{}",
+            "\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             cpu_profile::HELP,
             cpu_profile::INSPECT_HELP,
             cpu_profile::EXPORT_HELP,
             cpu_profile::COMPARE_HELP,
+            cpu_profile::COMPARE_SYMBOLS_HELP,
             cpu_profile::VERIFY_REPORT_HELP,
             cpu_profile::SAVE_SETTINGS_HELP,
         );

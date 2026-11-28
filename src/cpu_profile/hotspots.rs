@@ -21,13 +21,34 @@ pub enum HotspotSort {
     Inclusive,
 }
 
+impl HotspotSort {
+    pub(super) fn metric<T>(self, [own, inclusive]: [T; 2]) -> T {
+        match self {
+            Self::SelfSamples => own,
+            Self::Inclusive => inclusive,
+        }
+    }
+}
+
 #[derive(Default)]
-struct Counts {
+pub(super) struct Counts {
     self_samples: u64,
     inclusive_samples: u64,
     covered_end: u64,
     representative_frame: usize,
     representative_score: [u64; 2],
+}
+
+impl Counts {
+    pub(super) fn samples(&self) -> [u64; 2] {
+        [self.self_samples, self.inclusive_samples]
+    }
+}
+
+pub(super) struct CollectedSymbols<'a> {
+    pub(super) by_symbol: HashMap<&'a str, Counts>,
+    distinct_stacks: usize,
+    matching_samples: u64,
 }
 
 #[derive(Serialize)]
@@ -57,40 +78,15 @@ impl Profile {
     pub fn hotspots(&self, query: &str, sort: HotspotSort, limit: usize) -> HotspotSummary<'_> {
         let filter = symbol_query(query).to_owned();
         let pattern = symbol_pattern(&filter);
+        let CollectedSymbols {
+            by_symbol,
+            distinct_stacks,
+            matching_samples,
+        } = self.collect_symbols(pattern.as_ref(), sort);
         let total_samples = self.frame(0).samples;
-        let mut distinct_stacks = 0;
-        let mut matching_samples = 0;
-        let mut matching_end = 0;
-        let mut by_symbol = HashMap::<&str, Counts>::new();
-        for id in 1..self.frame_count() {
-            let frame = self.frame(id);
-            distinct_stacks += usize::from(frame.own_samples > 0);
-            if pattern
-                .as_ref()
-                .is_some_and(|needle| !needle.is_match(&frame.name))
-            {
-                continue;
-            }
-            let counts = by_symbol.entry(self.symbol(id)).or_default();
-            counts.self_samples += frame.own_samples;
-            counts.inclusive_samples += frame.add_coverage(&mut counts.covered_end);
-            matching_samples += frame.add_coverage(&mut matching_end);
-            let score = match sort {
-                HotspotSort::SelfSamples => [frame.own_samples, frame.samples],
-                HotspotSort::Inclusive => [frame.samples, frame.own_samples],
-            };
-            if score > counts.representative_score {
-                counts.representative_frame = id;
-                counts.representative_score = score;
-            }
-        }
         let mut ranked: Vec<_> = by_symbol.into_iter().collect();
         ranked.sort_unstable_by_key(|(symbol, counts)| {
-            let samples = match sort {
-                HotspotSort::SelfSamples => counts.self_samples,
-                HotspotSort::Inclusive => counts.inclusive_samples,
-            };
-            (Reverse(samples), *symbol)
+            (Reverse(sort.metric(counts.samples())), *symbol)
         });
         HotspotSummary {
             total_samples,
@@ -112,6 +108,41 @@ impl Profile {
                     representative_frame: counts.representative_frame,
                 })
                 .collect(),
+        }
+    }
+
+    pub(super) fn collect_symbols(
+        &self,
+        pattern: Option<&regex::Regex>,
+        sort: HotspotSort,
+    ) -> CollectedSymbols<'_> {
+        let mut distinct_stacks = 0;
+        let mut matching_samples = 0;
+        let mut matching_end = 0;
+        let mut by_symbol = HashMap::<&str, Counts>::new();
+        for id in 1..self.frame_count() {
+            let frame = self.frame(id);
+            distinct_stacks += usize::from(frame.own_samples > 0);
+            if pattern.is_some_and(|needle| !needle.is_match(&frame.name)) {
+                continue;
+            }
+            let counts = by_symbol.entry(self.symbol(id)).or_default();
+            counts.self_samples += frame.own_samples;
+            counts.inclusive_samples += frame.add_coverage(&mut counts.covered_end);
+            matching_samples += frame.add_coverage(&mut matching_end);
+            let score = match sort {
+                HotspotSort::SelfSamples => [frame.own_samples, frame.samples],
+                HotspotSort::Inclusive => [frame.samples, frame.own_samples],
+            };
+            if score > counts.representative_score {
+                counts.representative_frame = id;
+                counts.representative_score = score;
+            }
+        }
+        CollectedSymbols {
+            by_symbol,
+            distinct_stacks,
+            matching_samples,
         }
     }
 }

@@ -5,7 +5,7 @@ pub mod flame_graph;
 mod hotspots;
 mod profile;
 
-pub use compare::{Change, Comparison, FilteredComparison};
+pub use compare::{Change, Comparison, FilteredComparison, SymbolComparison};
 pub use hotspots::{Hotspot, HotspotSort, HotspotSummary};
 pub(crate) use profile::MAX_FILE_BYTES;
 pub use profile::{Frame, Profile, Search};
