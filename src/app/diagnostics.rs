@@ -59,6 +59,13 @@ fn remembered_trace(entry: &Entry) -> TraceInput {
     TraceInput::remembered(entry.artifact.paths.clone(), entry.capture_report.clone())
 }
 
+fn remembered_cpu_profile(entry: &Entry) -> flame_graph::ProfileInput {
+    flame_graph::ProfileInput {
+        path: entry.artifact.paths[0].clone(),
+        report: entry.capture_report.clone(),
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Recent {
     entries: Vec<RecentRow>,
@@ -453,6 +460,9 @@ impl TerminalApp {
                     RecentAction::Open if entry.artifact.kind == Kind::SyscallTrace => {
                         self.open_saved_syscall_trace(remembered_trace(&entry), ctx);
                     }
+                    RecentAction::Open if entry.artifact.kind == Kind::CpuProfile => {
+                        self.open_saved_cpu_profile(remembered_cpu_profile(&entry), ctx);
+                    }
                     RecentAction::Open => self.open_diagnostic_artifact(&entry.artifact, ctx),
                     RecentAction::Pin(pinned) => {
                         self.edit_diagnostics_recent(Edit::Pin(entry, pinned), ctx)
@@ -476,18 +486,25 @@ impl TerminalApp {
                             self.diagnostics_recent.baseline_menu(&entry)
                             && current.artifact == before.artifact
                         {
-                            if current.artifact.kind == Kind::SyscallTrace {
-                                self.compare_saved_syscall_traces(
+                            match current.artifact.kind {
+                                Kind::SyscallTrace => self.compare_saved_syscall_traces(
                                     remembered_trace(&current),
                                     remembered_trace(&entry),
                                     ctx,
-                                );
-                            } else {
-                                self.compare_saved_diagnostics(
+                                ),
+                                Kind::CpuProfile => {
+                                    let started = self.compare_saved_profiles(
+                                        remembered_cpu_profile(&current),
+                                        remembered_cpu_profile(&entry),
+                                        ctx,
+                                    );
+                                    self.note_comparison_busy(started);
+                                }
+                                _ => self.compare_saved_diagnostics(
                                     &current.artifact,
                                     &entry.artifact,
                                     ctx,
-                                );
+                                ),
                             }
                         }
                     }
@@ -569,6 +586,24 @@ impl TerminalApp {
         );
     }
 
+    pub(super) fn remember_cpu_profile_report(
+        &mut self,
+        profile: std::path::PathBuf,
+        report: std::path::PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.edit_diagnostics_recent(
+            Edit::Remember(
+                Artifact {
+                    kind: Kind::CpuProfile,
+                    paths: vec![profile],
+                },
+                Some(report),
+            ),
+            ctx,
+        );
+    }
+
     fn edit_diagnostics_recent(&mut self, edit: Edit, ctx: &ComponentContext<Self>) {
         self.diagnostics_recent.edits.push_back(edit);
         self.write_next_diagnostics_edit(ctx);
@@ -616,8 +651,7 @@ impl TerminalApp {
                 self.triage_action(triage::Action::OpenReport(Some(path.clone())), ctx);
             }
             (Kind::CpuProfile, [path]) => {
-                self.set_diagnostics_drawer(Some(Drawer::FlameGraph));
-                self.flame_graph_action(flame_graph::Action::OpenFile(Some(path.clone())), ctx);
+                self.open_saved_cpu_profile(path.clone().into(), ctx);
             }
             (Kind::PacketCapture, [path]) => {
                 self.set_diagnostics_drawer(Some(Drawer::PacketCapture));
@@ -631,6 +665,15 @@ impl TerminalApp {
             }
             _ => (),
         }
+    }
+
+    fn open_saved_cpu_profile(
+        &mut self,
+        input: flame_graph::ProfileInput,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.set_diagnostics_drawer(Some(Drawer::FlameGraph));
+        self.flame_graph_action(flame_graph::Action::OpenFile(Some(input)), ctx);
     }
 
     fn copy_diagnostic_paths(&mut self, artifact: &Artifact) {
@@ -661,7 +704,7 @@ impl TerminalApp {
                 self.compare_saved_triage_reports(before.clone(), after.clone(), ctx)
             }
             (Kind::CpuProfile, [before], [after]) => {
-                self.compare_saved_profiles(before.clone(), after.clone(), ctx)
+                self.compare_saved_profiles(before.clone().into(), after.clone().into(), ctx)
             }
             (Kind::PacketCapture, [before], [after]) => {
                 self.compare_saved_packet_captures(before.clone(), after.clone(), ctx)
@@ -676,6 +719,10 @@ impl TerminalApp {
             }
             _ => return,
         };
+        self.note_comparison_busy(started);
+    }
+
+    fn note_comparison_busy(&mut self, started: bool) {
         if !started {
             self.diagnostics_recent.status =
                 Some("Wait for the current diagnostics job to finish.".into());

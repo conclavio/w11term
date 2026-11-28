@@ -59,15 +59,18 @@ impl ViewState {
     }
 
     pub(super) fn capture_reports(&self) -> [Option<Arc<CpuProfileCaptureReport>>; 2] {
-        self.capture_context.reports.clone()
+        self.capture_context
+            .reports
+            .each_ref()
+            .map(|source| source.as_ref().and_then(report::Source::details).cloned())
     }
 
     pub(super) fn attach_report(
         &mut self,
         side: ProfileSide,
-        report: Arc<CpuProfileCaptureReport>,
+        verified: report::Verified,
     ) -> &'static str {
-        self.capture_context.reports[side.index()] = Some(report);
+        self.capture_context.reports[side.index()] = Some(report::Source::Verified(verified));
         match side {
             ProfileSide::Before => "Before capture report verified",
             ProfileSide::After => "After capture report verified",
@@ -84,12 +87,14 @@ impl ViewState {
         &self.results.comparison().paths()[1]
     }
 
-    pub(super) fn before_source(&self) -> (Arc<Profile>, PathBuf) {
+    pub(super) fn source(&self, side: ProfileSide) -> ProfileSource {
         let comparison = self.results.comparison();
-        (
-            comparison.profiles()[0].clone(),
-            comparison.paths()[0].clone(),
-        )
+        let side = side.index();
+        ProfileSource {
+            profile: comparison.profiles()[side].clone(),
+            path: comparison.paths()[side].clone(),
+            report: self.capture_context.reports[side].clone(),
+        }
     }
 
     pub(super) fn selected_source(
@@ -542,7 +547,7 @@ impl TerminalApp {
                     if scope.is_cancelled() {
                         return Ok(None);
                     }
-                    let report = report::verify_for_profile(&profile, &folded, &file.path)?;
+                    let report = report::Verified::open(&profile, &folded, file.path)?;
                     Ok(Some(Outcome::ComparisonReport(side, report)))
                 })()
                 .map_err(|error| format!("{error:#}"));

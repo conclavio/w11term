@@ -20,20 +20,54 @@ pub enum Action {
 }
 
 pub enum Outcome {
-    Saved,
+    Saved(anyhow::Result<Verified>),
     Verified(Verified),
     RawVerified(PathBuf),
 }
 
+#[derive(Clone)]
 pub struct Verified {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     pub(super) report: Arc<CpuProfileCaptureReport>,
     raw_path: Option<PathBuf>,
     expanded: bool,
 }
 
+#[derive(Clone)]
+pub(super) enum Source {
+    Captured(Arc<CpuProfileCaptureReport>),
+    Verified(Verified),
+    Unavailable(String),
+}
+
+impl Source {
+    pub(super) fn details(&self) -> Option<&Arc<CpuProfileCaptureReport>> {
+        match self {
+            Self::Captured(report) => Some(report),
+            Self::Verified(verified) => Some(&verified.report),
+            Self::Unavailable(_) => None,
+        }
+    }
+}
+
+impl Verified {
+    pub(super) fn open(profile: &Profile, folded: &Path, path: PathBuf) -> anyhow::Result<Self> {
+        let report = verify_cpu_profile_report(folded, &path, None)?;
+        anyhow::ensure!(
+            report.matches_profile(profile),
+            "The folded profile changed after it was opened. Reopen it before verifying the report."
+        );
+        Ok(Self {
+            path,
+            report: Arc::new(report),
+            raw_path: None,
+            expanded: true,
+        })
+    }
+}
+
 enum Task {
-    Save(Arc<CpuProfileCaptureReport>),
+    Save(Arc<CpuProfileCaptureReport>, ProfileSource),
     Verify(ProfileSource),
     VerifyRaw(Arc<CpuProfileCaptureReport>),
 }
@@ -41,38 +75,25 @@ enum Task {
 impl Task {
     fn run(self, path: PathBuf) -> anyhow::Result<Outcome> {
         match self {
-            Self::Save(report) => {
+            Self::Save(report, source) => {
                 report.save(&path)?;
-                Ok(Outcome::Saved)
-            }
-            Self::Verify(source) => {
-                let report = verify_for_profile(&source.profile, &source.path, &path)?;
-                Ok(Outcome::Verified(Verified {
+                Ok(Outcome::Saved(Verified::open(
+                    &source.profile,
+                    &source.path,
                     path,
-                    report,
-                    raw_path: None,
-                    expanded: true,
-                }))
+                )))
             }
+            Self::Verify(source) => Ok(Outcome::Verified(Verified::open(
+                &source.profile,
+                &source.path,
+                path,
+            )?)),
             Self::VerifyRaw(report) => {
                 report.verify_raw_recording(&path)?;
                 Ok(Outcome::RawVerified(path))
             }
         }
     }
-}
-
-pub(super) fn verify_for_profile(
-    profile: &Profile,
-    folded: &Path,
-    path: &Path,
-) -> anyhow::Result<Arc<CpuProfileCaptureReport>> {
-    let report = verify_cpu_profile_report(folded, path, None)?;
-    anyhow::ensure!(
-        report.matches_profile(profile),
-        "The folded profile changed after it was opened. Reopen it before verifying the report."
-    );
-    Ok(Arc::new(report))
 }
 
 impl TerminalApp {
@@ -85,7 +106,7 @@ impl TerminalApp {
             return;
         };
         if let Action::Expanded(expanded) = action {
-            if let Some(verified) = &mut loaded.verified_report {
+            if let Some(Source::Verified(verified)) = &mut loaded.report {
                 verified.expanded = expanded;
             }
             return;
@@ -108,12 +129,14 @@ impl TerminalApp {
                 };
                 (
                     report_picker(true),
-                    Task::Save(report.clone()),
+                    Task::Save(report.clone(), loaded.source()),
                     "Choosing where to save the CPU profile report…",
                 )
             }
             Action::Verify => {
-                loaded.verified_report = None;
+                if matches!(&loaded.report, Some(Source::Verified(_))) {
+                    loaded.report = None;
+                }
                 (
                     report_picker(false),
                     Task::Verify(loaded.source()),
@@ -121,7 +144,7 @@ impl TerminalApp {
                 )
             }
             Action::VerifyRaw => {
-                let Some(verified) = &mut loaded.verified_report else {
+                let Some(Source::Verified(verified)) = &mut loaded.report else {
                     return;
                 };
                 if verified.report.raw_perf_data.is_none() {
@@ -160,24 +183,33 @@ impl TerminalApp {
     }
 }
 
-pub(super) fn finish(panel: &mut Panel, result: Outcome) {
-    let Some(loaded) = &mut panel.loaded else {
-        return;
-    };
+pub(super) fn finish(panel: &mut Panel, result: Outcome) -> Option<(PathBuf, PathBuf)> {
+    let loaded = panel.loaded.as_mut()?;
+    let mut association = None;
     panel.status = Some(match result {
-        Outcome::Saved => "Saved CPU profile report".into(),
+        Outcome::Saved(Ok(verified)) => {
+            association = Some((loaded.path.clone(), verified.path));
+            "Saved CPU profile report".into()
+        }
+        Outcome::Saved(Err(error)) => {
+            format!(
+                "Saved CPU profile report · Could not verify it against the profile · {error:#}"
+            )
+        }
         Outcome::Verified(verified) => {
             let bytes = verified.report.folded.bytes;
-            loaded.verified_report = Some(verified);
+            association = Some((loaded.path.clone(), verified.path.clone()));
+            loaded.report = Some(Source::Verified(verified));
             format!("Folded profile matches report · {bytes} bytes verified")
         }
         Outcome::RawVerified(path) => {
-            if let Some(verified) = &mut loaded.verified_report {
+            if let Some(Source::Verified(verified)) = &mut loaded.report {
                 verified.raw_path = Some(path);
             }
             "Raw perf recording matches report".into()
         }
     });
+    association
 }
 
 pub(super) fn capture_report(loaded: &Loaded) -> Option<&Arc<CpuProfileCaptureReport>> {
@@ -210,7 +242,10 @@ pub(super) fn fields(
             .on_click(ctx.callback(|_| send(Action::Verify)))
             .content("Verify capture report…"),
     ));
-    if let Some(verified) = &loaded.verified_report {
+    if let Some(Source::Unavailable(warning)) = &loaded.report {
+        fields.push(text("capture-report-warning", warning));
+    }
+    if let Some(Source::Verified(verified)) = &loaded.report {
         let mut content = vec![
             KeyedView::new(
                 "repeat-from-report",

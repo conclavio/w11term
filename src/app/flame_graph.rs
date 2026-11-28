@@ -18,7 +18,7 @@ pub(super) const LABEL: &str = "CPU flame graph";
 pub enum Action {
     Open,
     Close,
-    OpenFile(Option<PathBuf>),
+    OpenFile(Option<ProfileInput>),
     CompareFile,
     CompareRepeat,
     Compare(compare::Action),
@@ -45,7 +45,7 @@ pub enum GraphAction {
 }
 
 pub enum Outcome {
-    Opened(Arc<Profile>, PathBuf),
+    Opened(ProfileSource),
     Compared {
         view: Box<compare::ViewState>,
         install_baseline: bool,
@@ -53,7 +53,7 @@ pub enum Outcome {
     ComparisonFiltered(FilteredComparison),
     ComparisonSymbols(Arc<SymbolComparison>),
     ComparisonCallPaths(compare::call_paths::Results),
-    ComparisonReport(ProfileSide, Arc<CpuProfileCaptureReport>),
+    ComparisonReport(ProfileSide, report::Verified),
     Reviewed(Box<capture::Review>),
     Destination(Box<capture::Recording>),
     Captured(Arc<Profile>, PathBuf, Box<CapturedProfile>),
@@ -71,23 +71,46 @@ pub struct CapturedProfile {
 }
 
 #[derive(Clone)]
-struct ProfileSource {
+pub struct ProfileInput {
+    pub(super) path: PathBuf,
+    pub(super) report: Option<PathBuf>,
+}
+
+impl From<PathBuf> for ProfileInput {
+    fn from(path: PathBuf) -> Self {
+        Self { path, report: None }
+    }
+}
+
+#[derive(Clone)]
+pub struct ProfileSource {
     profile: Arc<Profile>,
     path: PathBuf,
-    report: Option<Arc<CpuProfileCaptureReport>>,
+    report: Option<report::Source>,
 }
 
 impl ProfileSource {
-    fn open(path: PathBuf) -> anyhow::Result<Self> {
-        let profile = Arc::new(
-            Profile::open(&path)
-                .with_context(|| format!("Opening CPU profile {}", path.display()))?,
+    fn open(input: ProfileInput) -> anyhow::Result<Self> {
+        let ProfileInput { path, report } = input;
+        let profile = Arc::new(Profile::open(&path)?);
+        let report = report.map(
+            |report| match report::Verified::open(&profile, &path, report) {
+                Ok(verified) => report::Source::Verified(verified),
+                Err(error) => report::Source::Unavailable(format!(
+                    "Saved capture report could not be verified · {error:#}"
+                )),
+            },
         );
         Ok(Self {
             profile,
             path,
-            report: None,
+            report,
         })
+    }
+
+    fn open_for_comparison(input: ProfileInput) -> anyhow::Result<Self> {
+        let label = format!("Opening CPU profile {}", input.path.display());
+        Self::open(input).context(label)
     }
 }
 
@@ -96,7 +119,7 @@ struct Loaded {
     path: PathBuf,
     plot: Plot,
     capture: Option<Box<CapturedProfile>>,
-    verified_report: Option<report::Verified>,
+    report: Option<report::Source>,
     differential: Option<Differential>,
     ticket: Arc<()>,
     zoom: usize,
@@ -148,6 +171,18 @@ impl Panel {
         self.comparison = None;
         self.inspection = None;
         self.loaded = Some(Loaded::new(profile, path, capture, 0));
+    }
+
+    fn load_saved(&mut self, source: ProfileSource) {
+        let ProfileSource {
+            profile,
+            path,
+            report,
+        } = source;
+        self.load(profile, path, None);
+        if let Some(loaded) = &mut self.loaded {
+            loaded.report = report;
+        }
     }
 
     fn visible_graph(&self) -> Option<&Loaded> {
@@ -344,14 +379,18 @@ impl Loaded {
         ProfileSource {
             profile: self.profile.clone(),
             path: self.path.clone(),
-            report: report::capture_report(self)
-                .filter(|report| report.matches_profile(&self.profile))
-                .or_else(|| {
-                    self.verified_report
-                        .as_ref()
-                        .map(|verified| &verified.report)
-                })
-                .cloned(),
+            report: self.report.clone().or_else(|| {
+                report::capture_report(self)
+                    .filter(|report| report.matches_profile(&self.profile))
+                    .map(|report| report::Source::Captured(report.clone()))
+            }),
+        }
+    }
+
+    fn verified_report(&self) -> Option<&report::Verified> {
+        match &self.report {
+            Some(report::Source::Verified(verified)) => Some(verified),
+            _ => None,
         }
     }
 
@@ -388,7 +427,7 @@ impl Loaded {
             profile,
             path,
             capture,
-            verified_report: None,
+            report: None,
             differential,
             ticket: Arc::new(()),
             zoom,
@@ -708,8 +747,8 @@ fn profile_outcome(summary: &CpuProfileSummary) -> Option<String> {
 impl TerminalApp {
     pub(super) fn compare_saved_profiles(
         &mut self,
-        before: PathBuf,
-        after: PathBuf,
+        before: ProfileInput,
+        after: ProfileInput,
         ctx: &ComponentContext<Self>,
     ) -> bool {
         if self.flame_graph.pending.is_some() {
@@ -727,8 +766,10 @@ impl TerminalApp {
                     if scope.is_cancelled() {
                         return Ok(None);
                     }
-                    let before = ProfileSource::open(before).context("Reading Before profile")?;
-                    let after = ProfileSource::open(after).context("Reading After profile")?;
+                    let before = ProfileSource::open_for_comparison(before)
+                        .context("Reading Before profile")?;
+                    let after = ProfileSource::open_for_comparison(after)
+                        .context("Reading After profile")?;
                     Ok(Some(Outcome::Compared {
                         view: Box::new(compare::ViewState::new(before, after)),
                         install_baseline: true,
@@ -861,7 +902,7 @@ impl TerminalApp {
                 let export = matches!(action, Action::Export(_));
                 let inspecting = export && panel.inspection.is_some();
                 let recent = match &action {
-                    Action::OpenFile(path) => path.clone(),
+                    Action::OpenFile(input) => input.clone(),
                     _ => None,
                 };
                 if panel.pending.is_some()
@@ -905,8 +946,8 @@ impl TerminalApp {
                 ctx.spawn_background_with_rejection(
                     move |scope| {
                         let result = (|| -> anyhow::Result<_> {
-                            let file = if let Some(path) = recent {
-                                path
+                            let input = if let Some(input) = recent {
+                                input
                             } else {
                                 let Some(file) = file_picker::pick(
                                     owner,
@@ -915,7 +956,7 @@ impl TerminalApp {
                                 else {
                                     return Ok(None);
                                 };
-                                file.path
+                                file.path.into()
                             };
                             if scope.is_cancelled() {
                                 return Ok(None);
@@ -923,17 +964,17 @@ impl TerminalApp {
                             if export {
                                 let profile =
                                     profile.context("Open folded stacks before exporting")?;
-                                plot::export(&profile, zoom, &file, differential.as_ref())?;
+                                plot::export(&profile, zoom, &input.path, differential.as_ref())?;
                                 Ok(Some(Outcome::Exported))
                             } else if compare {
                                 let before = before.context("Open a before profile to compare")?;
-                                let after = ProfileSource::open(file)?;
+                                let after = ProfileSource::open_for_comparison(input)?;
                                 Ok(Some(Outcome::Compared {
                                     view: Box::new(compare::ViewState::new(before, after)),
                                     install_baseline: false,
                                 }))
                             } else {
-                                Ok(Some(Outcome::Opened(Arc::new(Profile::open(&file)?), file)))
+                                Ok(Some(Outcome::Opened(ProfileSource::open(input)?)))
                             }
                         })()
                         .map_err(|error| format!("{error:#}"));
@@ -1083,10 +1124,11 @@ impl TerminalApp {
                     });
                 }
                 match result {
-                    Ok(Some(Outcome::Opened(profile, path))) => {
+                    Ok(Some(Outcome::Opened(source))) => {
                         panel.activity = None;
                         panel.capture = None;
-                        panel.load(profile, path.clone(), None);
+                        let path = source.path.clone();
+                        panel.load_saved(source);
                         self.remember_diagnostic(ArtifactKind::CpuProfile, [path], ctx);
                     }
                     Ok(Some(Outcome::Compared {
@@ -1094,10 +1136,11 @@ impl TerminalApp {
                         install_baseline,
                     })) => {
                         let before = if install_baseline {
-                            let (profile, path) = view.before_source();
+                            let source = view.source(ProfileSide::Before);
+                            let path = source.path.clone();
                             panel.activity = None;
                             panel.capture = None;
-                            panel.load(profile, path.clone(), None);
+                            panel.load_saved(source);
                             Some(path)
                         } else {
                             None
@@ -1130,7 +1173,16 @@ impl TerminalApp {
                     }
                     Ok(Some(Outcome::ComparisonReport(side, report))) => {
                         if let Some(comparison) = &mut panel.comparison {
+                            let source = comparison.source(side);
+                            let report_path = report.path.clone();
+                            if side == ProfileSide::Before
+                                && let Some(loaded) = &mut panel.loaded
+                                && Arc::ptr_eq(&loaded.profile, &source.profile)
+                            {
+                                loaded.report = Some(report::Source::Verified(report.clone()));
+                            }
                             panel.status = Some(comparison.attach_report(side, report).into());
+                            self.remember_cpu_profile_report(source.path, report_path, ctx);
                         }
                     }
                     Ok(Some(Outcome::Reviewed(review))) => {
@@ -1150,7 +1202,11 @@ impl TerminalApp {
                     Ok(Some(Outcome::Exported)) => {
                         panel.status = Some("Saved flame graph SVG".into())
                     }
-                    Ok(Some(Outcome::Report(result))) => report::finish(panel, result),
+                    Ok(Some(Outcome::Report(result))) => {
+                        if let Some((profile, report)) = report::finish(panel, result) {
+                            self.remember_cpu_profile_report(profile, report, ctx);
+                        }
+                    }
                     Ok(Some(Outcome::Settings(result))) => capture::settings::finish(panel, result),
                     Ok(Some(Outcome::Hotspots(source, results))) => {
                         if let Some(graph) = panel.graph_source(&source) {

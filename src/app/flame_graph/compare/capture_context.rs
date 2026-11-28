@@ -4,19 +4,22 @@ use crate::app::*;
 use w11term::ssh::CpuProfileCaptureReport;
 
 pub(super) struct Context {
-    pub(super) reports: [Option<Arc<CpuProfileCaptureReport>>; 2],
+    pub(super) reports: [Option<report::Source>; 2],
     pub(super) expanded: bool,
 }
 
 impl Context {
-    pub(super) fn new(reports: [Option<Arc<CpuProfileCaptureReport>>; 2]) -> Self {
+    pub(super) fn new(reports: [Option<report::Source>; 2]) -> Self {
         let expanded = reports.iter().any(Option::is_some);
         Self { reports, expanded }
     }
 
     pub(super) fn view(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> KeyedView {
         let mut fields = Vec::new();
-        if let [Some(before), Some(after)] = &self.reports {
+        let reports = self.reports.each_ref().map(Option::as_ref);
+        if let [Some(before), Some(after)] =
+            reports.map(|source| source.and_then(report::Source::details))
+        {
             fields.push(text("sampling-comparison", compare_sampling(before, after)));
         }
         for (side, key, title, button) in [
@@ -45,7 +48,9 @@ impl Context {
                         .content(button),
                 ),
             ];
-            if let Some(report) = &self.reports[side.index()] {
+            if let Some(report::Source::Unavailable(warning)) = reports[side.index()] {
+                details.push(text("report-warning", warning));
+            } else if let Some(report) = reports[side.index()].and_then(report::Source::details) {
                 details.push(KeyedView::new(
                     "capture-details",
                     ScrollViewer::new().max_height(146.0).content(

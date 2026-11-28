@@ -566,7 +566,7 @@ impl TerminalApp {
             Action::RepeatReport => {
                 let panel = &mut self.flame_graph;
                 if let Some(graph) = panel.visible_graph()
-                    && let Some(verified) = &graph.verified_report
+                    && let Some(verified) = graph.verified_report()
                 {
                     panel.capture = Some(Form::from_report(&verified.report, graph.source()));
                     panel.status = None;

@@ -70,7 +70,7 @@ impl Entry {
         self.artifact.valid()
             && self.capture_report.as_ref().is_none_or(|path| {
                 path.is_absolute()
-                    && self.artifact.kind == Kind::SyscallTrace
+                    && matches!(self.artifact.kind, Kind::SyscallTrace | Kind::CpuProfile)
                     && self.artifact.paths.len() == 1
             })
     }
@@ -167,7 +167,7 @@ impl Store {
             };
             ensure!(
                 entry.valid(),
-                "A remembered capture report requires an absolute path and a single syscall trace"
+                "A remembered capture report requires an absolute path and one syscall trace or CPU profile"
             );
             ensure!(
                 entry.size()? <= MAX_ENTRY_BYTES,
@@ -314,6 +314,28 @@ mod tests {
                 .remember_with_report(&trace, Some(Path::new("relative.json")))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_cpu_profile_reopen_preserves_newer_report_associations() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store {
+            path: dir.path().join("history.json"),
+        };
+        let profile = Artifact {
+            kind: Kind::CpuProfile,
+            paths: vec![dir.path().join("profile.folded")],
+        };
+        let previous = dir.path().join("previous.json");
+        let replacement = dir.path().join("replacement.json");
+        store
+            .remember_with_report(&profile, Some(&previous))
+            .unwrap();
+        store
+            .remember_with_report(&profile, Some(&replacement))
+            .unwrap();
+        let reopened = store.remember(&profile).unwrap();
+        assert_eq!(reopened[0].capture_report, Some(replacement));
     }
 
     #[test]

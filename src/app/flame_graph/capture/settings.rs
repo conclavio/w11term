@@ -1,5 +1,7 @@
 use super::{Action, send};
-use crate::app::flame_graph::{Action as ViewerAction, Outcome as ViewerOutcome, Panel, message};
+use crate::app::flame_graph::{
+    Action as ViewerAction, Loaded, Outcome as ViewerOutcome, Panel, message,
+};
 use crate::app::*;
 use w11term::ssh::CpuCaptureSettings;
 
@@ -58,10 +60,7 @@ impl TerminalApp {
                     .map(Some)
             }
             Choice::SaveReport => {
-                let Some(verified) = panel
-                    .visible_graph()
-                    .and_then(|graph| graph.verified_report.as_ref())
-                else {
+                let Some(verified) = panel.visible_graph().and_then(Loaded::verified_report) else {
                     return;
                 };
                 CpuCaptureSettings::from(verified.report.as_ref())

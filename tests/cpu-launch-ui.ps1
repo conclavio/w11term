@@ -10,6 +10,8 @@ $reportPath = "$folded.json"
 $draftSettings = Join-Path $State 'CPU command settings.json'
 $repeated = Join-Path $State 'repeated workload.folded'
 $repeatedReport = "$repeated.json"
+$verifiedAfterReport = Join-Path $State 'verified After CPU report.json'
+$historyPath = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
 $compareOriginal = 'Compare with original profile'
 $dot = ' ' + [char]0xb7 + ' '
 $marker = [IO.File]::ReadAllText((Join-Path $State 'launch-marker'))
@@ -81,6 +83,13 @@ function Find-SamplingComparison {
     (Find-Element ('2 seconds' + $dot + '73 Hz' + $dot + 'Frame pointers' + $dot + 'cpu-clock:u')) -and
         (Find-Element ('2 seconds' + $dot + '79 Hz' + $dot + 'Frame pointers' + $dot + 'cpu-clock:u')) -and
         (Find-Element ('Sampling settings differ' + $dot + 'frequency'))
+}
+
+function Find-RememberedReport([string]$ProfilePath, [string]$ReportPath) {
+    if (![IO.File]::Exists($historyPath)) { return }
+    $history = [IO.File]::ReadAllText($historyPath) | ConvertFrom-Json
+    $entry = $history.entries | Where-Object { $_.paths[0] -eq $ProfilePath }
+    $entry.capture_report -and [FixtureDialog]::SameFile($entry.capture_report, $ReportPath)
 }
 
 function Wait-LaunchedDraft {
@@ -211,6 +220,9 @@ try {
         [byte[]]@(0,255,13,10) + [Text.Encoding]::ASCII.GetBytes('raw perf fixture') + [byte]0
     if (($actual -join ',') -cne ($expected -join ',')) { throw 'The raw perf recording was not preserved byte for byte' }
     Save-LaunchedReport $reportPath
+    $null = Wait-Until 'saving a CPU report associates it with the profile in history' {
+        Find-RememberedReport $folded $reportPath
+    }
     $proof = & $Cli verify-cpu-profile-report $folded $reportPath --perf-data $raw | ConvertFrom-Json
     $report = $proof.result.report
     $target = $report.reviewed.target
@@ -313,10 +325,11 @@ try {
         (Find-Element ('2 seconds' + $dot + '73 Hz' + $dot + 'Frame pointers' + $dot + 'cpu-clock:u')) -and
             (Find-Element 'Capture report unavailable')
     }
+    [IO.File]::Copy($repeatedReport, $verifiedAfterReport)
     Click-LaunchButton ('Verify After report' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Open CPU profile report'
     $null = Wait-Until 'select the After report' {
-        [FixtureDialog]::SetFilename($dialog, $repeatedReport, [IO.Path]::GetFileName($repeatedReport))
+        [FixtureDialog]::SetFilename($dialog, $verifiedAfterReport, [IO.Path]::GetFileName($repeatedReport))
     }
     $null = Wait-Until 'verify the After report' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the saved pair shows both verified settings and their difference' {
@@ -342,6 +355,43 @@ try {
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($comparisonPath))) {
         throw 'The offline and Windows comparison exports differ for the same verified reports'
     }
+    $null = Wait-Until 'verifying a comparison report updates the remembered association' {
+        (Find-RememberedReport $folded $reportPath) -and (Find-RememberedReport $repeated $verifiedAfterReport)
+    }
+    Close-FixtureApp $app
+    $app = $null
+    $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui-restart.log')
+    $window = Wait-InputWindow
+    $local = ((Control @('list')).sessions | Where-Object label -eq 'Palette PowerShell').id
+    Wait-Text $local 'PS '
+    Run-Palette 'Diagnostics overview'
+    Click-LaunchButton 'Reopen launched workload.folded'
+    $null = Wait-Until 'a CPU profile reopens offline with its verified report after restart' {
+        (Find-Element 'CPU profile capture report') -and (Find-Element 'Executable /tmp/work space/cpu worker')
+    }
+    Click-LaunchButton 'Return to diagnostics overview'
+    Choose-DiagnosticFileAction 'launched workload.folded' 'Use as baseline'
+    Choose-DiagnosticFileAction 'repeated workload.folded' 'Compare with baseline'
+    $null = Wait-Until 'a history comparison restores the two verified frequencies' { Find-SamplingComparison }
+
+    $validAfterReport = [IO.File]::ReadAllText($verifiedAfterReport)
+    try {
+        $invalidAfterReport = $validAfterReport | ConvertFrom-Json
+        $invalidAfterReport.folded.sha256 = '0' * 64
+        [IO.File]::WriteAllText($verifiedAfterReport, ($invalidAfterReport | ConvertTo-Json -Depth 10))
+        Click-LaunchButton 'Return to diagnostics overview'
+        Choose-DiagnosticFileAction 'repeated workload.folded' 'Compare with baseline'
+        $null = Wait-Until 'a stale report warns only on the affected profile and keeps the comparison' {
+            (Find-Element ('Saved capture report could not be verified' + $dot + 'Folded profile SHA-256 differs from the CPU profile report')) -and
+            (Find-Element ('2 seconds' + $dot + '73 Hz' + $dot + 'Frame pointers' + $dot + 'cpu-clock:u')) -and
+            !(Find-SamplingComparison)
+        }
+    } finally {
+        [IO.File]::WriteAllText($verifiedAfterReport, $validAfterReport)
+    }
+    Click-LaunchButton 'Return to diagnostics overview'
+    Choose-DiagnosticFileAction 'repeated workload.folded' 'Compare with baseline'
+    $null = Wait-Until 'the remembered comparison recovers after restoring the report' { Find-SamplingComparison }
     Click-LaunchButton 'Back to flame graph'
 
     $changedRaw = Join-Path $State 'changed raw.data'
