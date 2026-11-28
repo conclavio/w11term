@@ -29,6 +29,7 @@ pub enum Outcome {
 pub struct Verified {
     pub(super) path: PathBuf,
     pub(super) report: Arc<CpuProfileCaptureReport>,
+    pub(super) remember_on_open: bool,
     raw_path: Option<PathBuf>,
     expanded: bool,
 }
@@ -41,6 +42,13 @@ pub(super) enum Source {
 }
 
 impl Source {
+    pub(super) fn take_history_path(&mut self) -> Option<PathBuf> {
+        let Self::Verified(verified) = self else {
+            return None;
+        };
+        std::mem::take(&mut verified.remember_on_open).then(|| verified.path.clone())
+    }
+
     pub(super) fn details(&self) -> Option<&Arc<CpuProfileCaptureReport>> {
         match self {
             Self::Captured(report) => Some(report),
@@ -60,6 +68,7 @@ impl Verified {
         Ok(Self {
             path,
             report: Arc::new(report),
+            remember_on_open: false,
             raw_path: None,
             expanded: true,
         })

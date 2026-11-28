@@ -65,6 +65,13 @@ impl ViewState {
             .map(|source| source.as_ref().and_then(report::Source::details).cloned())
     }
 
+    pub(super) fn take_history_report_paths(&mut self) -> [Option<PathBuf>; 2] {
+        self.capture_context
+            .reports
+            .each_mut()
+            .map(|source| source.as_mut().and_then(report::Source::take_history_path))
+    }
+
     pub(super) fn attach_report(
         &mut self,
         side: ProfileSide,

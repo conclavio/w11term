@@ -13,6 +13,42 @@ $env:W11TERM_TEST_DIAGNOSTIC_DROP = $dropFixture
 [IO.File]::WriteAllText((Join-Path $State 'candidate CPU.folded'), "worker;main 3`nworker;other 3`n")
 [IO.File]::WriteAllText((Join-Path $State 'cancelled CPU.folded'), "worker;main 1`n")
 [IO.File]::WriteAllText((Join-Path $State 'empty CPU.folded'), '')
+$beforeCpu = Join-Path $State 'baseline CPU.folded'
+$afterCpu = Join-Path $State 'candidate CPU.folded'
+$beforeCpuReport = Join-Path $State 'baseline CPU report.json'
+$afterCpuReport = Join-Path $State 'candidate CPU report.json'
+$badCpuReport = Join-Path $State 'incorrect CPU report.json'
+$differentCpuSampling = "Sampling settings differ${dot}frequency"
+function Get-FixtureSha256([byte[]]$Bytes, [switch]$BadChecksum) {
+    if ($BadChecksum) { return '0' * 64 }
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($hash.ComputeHash($Bytes)).Replace('-', '') }
+    finally { $hash.Dispose() }
+}
+
+function Save-CpuReport([string]$ProfilePath, [string]$ReportPath, [int]$Samples, [int]$Stacks, [int]$Frequency, [switch]$BadChecksum) {
+    $bytes = [IO.File]::ReadAllBytes($ProfilePath)
+    $capture = @{
+        schema_version = 1; kind = 'cpu-profile-capture'; samples = $Samples; distinct_stacks = $Stacks
+        unresolved_frames = 0; stopped_by_user = $false
+        folded = @{
+            file_name = [IO.Path]::GetFileName($ProfilePath); bytes = $bytes.Length
+            sha256 = Get-FixtureSha256 $bytes -BadChecksum:$BadChecksum
+        }
+        reviewed = @{
+            host = 'lab.example'; user = 'user'; port = 22; host_key_fingerprint = 'SHA256:fixture'
+            event = 'cpu-clock:u'; raw_perf_data_requested = $false
+            target = @{
+                mode = 'process'; process_name = 'worker'; process_start_ticks = 42
+                options = @{ target_pid = 7; seconds = 2; frequency = $Frequency; call_graph = 'fp' }
+            }
+        }
+    }
+    [IO.File]::WriteAllText($ReportPath, ($capture | ConvertTo-Json -Depth 8))
+}
+Save-CpuReport $beforeCpu $beforeCpuReport 5 1 71
+Save-CpuReport $afterCpu $afterCpuReport 6 2 79
+Save-CpuReport $afterCpu $badCpuReport 6 2 83 -BadChecksum
 [IO.File]::WriteAllText((Join-Path $State 'split trace.300'), "1700000000.001000 getpid() = 300`n")
 [IO.File]::WriteAllText((Join-Path $State 'split trace.301'), "1700000000.002000 close(3) = 0`n")
 $workingTrace = @'
@@ -36,10 +72,7 @@ $comparisonReport = Join-Path $State 'failing capture report.json'
 $badReport = Join-Path $State 'wrong checksum report.json'
 function Save-SyscallReport([string]$TracePath, [string]$ReportPath, [string]$Preset, [switch]$BadChecksum) {
     $bytes = [IO.File]::ReadAllBytes($TracePath)
-    $hash = [Security.Cryptography.SHA256]::Create()
-    try { $digest = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '') }
-    finally { $hash.Dispose() }
-    if ($BadChecksum) { $digest = '0' * 64 }
+    $digest = Get-FixtureSha256 $bytes -BadChecksum:$BadChecksum
     $filter = if ($Preset -ceq 'files') { '%file,%desc,%process' } else { 'all' }
     $capture = @{
         schema_version = 1; kind = 'syscall-capture'; file_name = [IO.Path]::GetFileName($TracePath)
@@ -201,20 +234,25 @@ try {
     $null = Wait-Until 'both trace parts merge by epoch' { Find-Element 'Files merged by epoch timestamp' }
     Close-Artifact
 
-    Open-Artifact @('--open-cpu-profile','"baseline CPU.folded"','--compare-with','"candidate CPU.folded"') 'CPU flame graph'
+    Open-Artifact @('--open-cpu-profile','"baseline CPU.folded"','--before-report','"baseline CPU report.json"',
+        '--compare-with','"candidate CPU.folded"','--after-report','"candidate CPU report.json"') 'CPU flame graph'
     $null = Wait-Until 'both CPU comparison sources load with their roles' {
         (Find-Element "Before${dot}baseline CPU.folded${dot}5 samples") -and
             (Find-Element "After${dot}candidate CPU.folded${dot}6 samples") -and
-            (Find-Element "2 of 2 changed stacks${dot}Page 1 of 1")
+            (Find-Element "2 of 2 changed stacks${dot}Page 1 of 1") -and (Find-Element $differentCpuSampling)
     }
     $null = Wait-Until 'both newly opened CPU inputs appear in history' {
         $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
-        $files = @($recent.entries | ForEach-Object { $_.paths[0] })
-        ($files -contains (Join-Path $State 'baseline CPU.folded')) -and
-            ($files -contains (Join-Path $State 'candidate CPU.folded'))
+        $before = Find-RecentArtifact $recent.entries @('baseline CPU.folded')
+        $after = Find-RecentArtifact $recent.entries @('candidate CPU.folded')
+        $before.capture_report -and $after.capture_report -and
+            [FixtureDialog]::SameFile($before.capture_report, $beforeCpuReport) -and
+            [FixtureDialog]::SameFile($after.capture_report, $afterCpuReport)
     }
     Invoke-Button (Find-Element 'Back to flame graph' $button)
-    $null = Wait-Until 'the baseline remains open after leaving the comparison' { Find-Element '5 samples' }
+    $null = Wait-Until 'the standalone baseline keeps the verified report after leaving the comparison' {
+        (Find-Element '5 samples') -and (Find-Element 'CPU profile capture report')
+    }
     Close-Artifact
 
     Open-Artifact @('--open-triage-report','"baseline triage.json"','--compare-with','"candidate triage.json"') 'Linux performance triage'
@@ -389,6 +427,27 @@ try {
         $null = Wait-Until 'a failed replacement leaves the previous comparison and reports the reader error' {
             (Find-Element "After${dot}candidate packets.pcapng${dot}PCAPNG") -and
                 (Find-Element 'Opening the after capture: Choose a PCAP or PCAPNG capture file')
+        }
+        $cpuSingle = $open + @('--kind','cpu-profile','--file',$beforeCpu,'--before-report',$beforeCpuReport)
+        $cpuPair = $cpuSingle + @('--compare-with',$afterCpu,'--after-report')
+        $cpuForeground = [FixtureMessages]::GetForegroundWindow()
+        $details = Control ($cpuPair + @($afterCpuReport))
+        if ($details.window_id -ne $windowId -or $details.kind -cne 'cpu-profile' -or !$details.comparison) {
+            throw 'Expected the requested CPU viewer to complete the verified comparison'
+        }
+        $null = Wait-Until 'the control CPU comparison restores verified settings' { Find-Element $differentCpuSampling }
+        $invalid = & $Cli --pid $app.Id @cpuPair $badCpuReport | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 1 -or $invalid.ok -or $invalid.error -notmatch 'Reading After profile.+Folded profile SHA-256 differs') {
+            throw 'Control did not return the CPU checksum failure on the After side'
+        }
+        $null = Wait-Until 'a failed report leaves the previous CPU comparison visible' { Find-Element $differentCpuSampling }
+        $details = Control $cpuSingle
+        if ($details.comparison -or $details.kind -cne 'cpu-profile') { throw 'Expected a standalone verified CPU profile' }
+        $null = Wait-Until 'a standalone control launch attaches its CPU report' {
+            (Find-Element 'CPU profile capture report') -and (Find-Element '5 samples')
+        }
+        if ($cpuForeground -ne $window -and [FixtureMessages]::GetForegroundWindow() -eq $window) {
+            throw 'Opening the CPU profile reports activated the target window'
         }
         $null = Control ($open + @('--kind','syscall-trace','--file',(Join-Path $State 'split trace.300'),
             '--file',(Join-Path $State 'split trace.301')))

@@ -60,10 +60,10 @@ fn remembered_trace(entry: &Entry) -> TraceInput {
 }
 
 fn remembered_cpu_profile(entry: &Entry) -> flame_graph::ProfileInput {
-    flame_graph::ProfileInput {
-        path: entry.artifact.paths[0].clone(),
-        report: entry.capture_report.clone(),
-    }
+    flame_graph::ProfileInput::remembered(
+        entry.artifact.paths[0].clone(),
+        entry.capture_report.clone(),
+    )
 }
 
 #[derive(Default)]
@@ -408,6 +408,18 @@ impl TerminalApp {
                 before,
                 after: Some(after),
             } => self.compare_saved_syscall_traces(before, after, ctx),
+            DiagnosticLaunch::CpuWithReports {
+                before,
+                after: None,
+            } => {
+                self.open_saved_cpu_profile(before.into(), ctx);
+            }
+            DiagnosticLaunch::CpuWithReports {
+                before,
+                after: Some(after),
+            } => {
+                self.compare_saved_profiles(before.into(), after.into(), ctx);
+            }
         }
     }
 
@@ -586,10 +598,10 @@ impl TerminalApp {
         );
     }
 
-    pub(super) fn remember_cpu_profile_report(
+    pub(super) fn remember_cpu_profile(
         &mut self,
         profile: std::path::PathBuf,
-        report: std::path::PathBuf,
+        report: Option<std::path::PathBuf>,
         ctx: &ComponentContext<Self>,
     ) {
         self.edit_diagnostics_recent(
@@ -598,7 +610,7 @@ impl TerminalApp {
                     kind: Kind::CpuProfile,
                     paths: vec![profile],
                 },
-                Some(report),
+                report,
             ),
             ctx,
         );

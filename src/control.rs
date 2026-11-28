@@ -2,7 +2,7 @@
 use crate::{
     command_reference::{self, Platform},
     diagnostic_history::Artifact,
-    options::{DiagnosticLaunch, TabColor},
+    options::{DiagnosticLaunch, DiagnosticReports, TabColor},
     pane_layout::{Axis, Direction},
     session::{Command, PaneDescription},
     tabs::TabTitle,
@@ -328,6 +328,10 @@ pub enum Request {
         working_report: Option<PathBuf>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failing_report: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before_report: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_report: Option<PathBuf>,
     },
     ReorderTabs {
         window_id: WindowId,
@@ -1955,11 +1959,16 @@ impl Registry {
                 compare_with,
                 working_report,
                 failing_report,
+                before_report,
+                after_report,
             } => {
                 let launch = DiagnosticLaunch::from_paths(
                     artifact,
                     compare_with,
-                    [working_report, failing_report],
+                    DiagnosticReports {
+                        syscall: [working_report, failing_report],
+                        cpu: [before_report, after_report],
+                    },
                 )?;
                 let ui = self.window_ui(window_id)?;
                 let (reply, response) = oneshot::channel();

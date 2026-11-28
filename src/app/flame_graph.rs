@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use w11term::cpu_profile::flame_graph::{Differential, ProfileSide, ROW_HEIGHT, Range};
 use w11term::cpu_profile::{FilteredComparison, Profile, Search, SymbolComparison, sample_share};
 use w11term::diagnostic_history::Kind as ArtifactKind;
+use w11term::options::CpuProfileFiles;
 use w11term::ssh::{CaptureStop, CpuProfileCaptureReport, CpuProfileSummary};
 
 mod capture;
@@ -72,13 +73,31 @@ pub struct CapturedProfile {
 
 #[derive(Clone)]
 pub struct ProfileInput {
-    pub(super) path: PathBuf,
-    pub(super) report: Option<PathBuf>,
+    files: CpuProfileFiles,
+    require_report: bool,
+}
+
+impl ProfileInput {
+    pub(super) fn remembered(path: PathBuf, report: Option<PathBuf>) -> Self {
+        Self {
+            files: CpuProfileFiles { path, report },
+            require_report: false,
+        }
+    }
+}
+
+impl From<CpuProfileFiles> for ProfileInput {
+    fn from(files: CpuProfileFiles) -> Self {
+        Self {
+            files,
+            require_report: true,
+        }
+    }
 }
 
 impl From<PathBuf> for ProfileInput {
     fn from(path: PathBuf) -> Self {
-        Self { path, report: None }
+        Self::remembered(path, None)
     }
 }
 
@@ -91,16 +110,22 @@ pub struct ProfileSource {
 
 impl ProfileSource {
     fn open(input: ProfileInput) -> anyhow::Result<Self> {
-        let ProfileInput { path, report } = input;
+        let CpuProfileFiles { path, report } = input.files;
         let profile = Arc::new(Profile::open(&path)?);
-        let report = report.map(
-            |report| match report::Verified::open(&profile, &path, report) {
-                Ok(verified) => report::Source::Verified(verified),
-                Err(error) => report::Source::Unavailable(format!(
-                    "Saved capture report could not be verified · {error:#}"
-                )),
-            },
-        );
+        let report = report
+            .map(
+                |report| match report::Verified::open(&profile, &path, report) {
+                    Ok(mut verified) => {
+                        verified.remember_on_open = input.require_report;
+                        Ok(report::Source::Verified(verified))
+                    }
+                    Err(error) if !input.require_report => Ok(report::Source::Unavailable(
+                        format!("Saved capture report could not be verified · {error:#}"),
+                    )),
+                    Err(error) => Err(error),
+                },
+            )
+            .transpose()?;
         Ok(Self {
             profile,
             path,
@@ -109,7 +134,7 @@ impl ProfileSource {
     }
 
     fn open_for_comparison(input: ProfileInput) -> anyhow::Result<Self> {
-        let label = format!("Opening CPU profile {}", input.path.display());
+        let label = format!("Opening CPU profile {}", input.files.path.display());
         Self::open(input).context(label)
     }
 }
@@ -964,7 +989,12 @@ impl TerminalApp {
                             if export {
                                 let profile =
                                     profile.context("Open folded stacks before exporting")?;
-                                plot::export(&profile, zoom, &input.path, differential.as_ref())?;
+                                plot::export(
+                                    &profile,
+                                    zoom,
+                                    &input.files.path,
+                                    differential.as_ref(),
+                                )?;
                                 Ok(Some(Outcome::Exported))
                             } else if compare {
                                 let before = before.context("Open a before profile to compare")?;
@@ -1124,17 +1154,22 @@ impl TerminalApp {
                     });
                 }
                 match result {
-                    Ok(Some(Outcome::Opened(source))) => {
+                    Ok(Some(Outcome::Opened(mut source))) => {
                         panel.activity = None;
                         panel.capture = None;
                         let path = source.path.clone();
+                        let report = source
+                            .report
+                            .as_mut()
+                            .and_then(report::Source::take_history_path);
                         panel.load_saved(source);
-                        self.remember_diagnostic(ArtifactKind::CpuProfile, [path], ctx);
+                        self.remember_cpu_profile(path, report, ctx);
                     }
                     Ok(Some(Outcome::Compared {
-                        view,
+                        mut view,
                         install_baseline,
                     })) => {
+                        let [before_report, after_report] = view.take_history_report_paths();
                         let before = if install_baseline {
                             let source = view.source(ProfileSide::Before);
                             let path = source.path.clone();
@@ -1152,9 +1187,9 @@ impl TerminalApp {
                             loaded.hovered = None;
                         }
                         if let Some(before) = before {
-                            self.remember_diagnostic(ArtifactKind::CpuProfile, [before], ctx);
+                            self.remember_cpu_profile(before, before_report, ctx);
                         }
-                        self.remember_diagnostic(ArtifactKind::CpuProfile, [path], ctx);
+                        self.remember_cpu_profile(path, after_report, ctx);
                     }
                     Ok(Some(Outcome::ComparisonFiltered(results))) => {
                         if let Some(comparison) = &mut panel.comparison {
@@ -1182,7 +1217,7 @@ impl TerminalApp {
                                 loaded.report = Some(report::Source::Verified(report.clone()));
                             }
                             panel.status = Some(comparison.attach_report(side, report).into());
-                            self.remember_cpu_profile_report(source.path, report_path, ctx);
+                            self.remember_cpu_profile(source.path, Some(report_path), ctx);
                         }
                     }
                     Ok(Some(Outcome::Reviewed(review))) => {
@@ -1204,7 +1239,7 @@ impl TerminalApp {
                     }
                     Ok(Some(Outcome::Report(result))) => {
                         if let Some((profile, report)) = report::finish(panel, result) {
-                            self.remember_cpu_profile_report(profile, report, ctx);
+                            self.remember_cpu_profile(profile, Some(report), ctx);
                         }
                     }
                     Ok(Some(Outcome::Settings(result))) => capture::settings::finish(panel, result),
