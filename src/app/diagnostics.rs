@@ -66,6 +66,13 @@ fn remembered_cpu_profile(entry: &Entry) -> flame_graph::ProfileInput {
     )
 }
 
+fn remembered_packet_capture(entry: &Entry) -> packet_capture::CaptureInput {
+    packet_capture::CaptureInput::remembered(
+        entry.artifact.paths[0].clone(),
+        entry.capture_report.clone(),
+    )
+}
+
 #[derive(Default)]
 pub(super) struct Recent {
     entries: Vec<RecentRow>,
@@ -475,6 +482,9 @@ impl TerminalApp {
                     RecentAction::Open if entry.artifact.kind == Kind::CpuProfile => {
                         self.open_saved_cpu_profile(remembered_cpu_profile(&entry), ctx);
                     }
+                    RecentAction::Open if entry.artifact.kind == Kind::PacketCapture => {
+                        self.open_saved_packet_capture(remembered_packet_capture(&entry), ctx);
+                    }
                     RecentAction::Open => self.open_diagnostic_artifact(&entry.artifact, ctx),
                     RecentAction::Pin(pinned) => {
                         self.edit_diagnostics_recent(Edit::Pin(entry, pinned), ctx)
@@ -508,6 +518,14 @@ impl TerminalApp {
                                     let started = self.compare_saved_profiles(
                                         remembered_cpu_profile(&current),
                                         remembered_cpu_profile(&entry),
+                                        ctx,
+                                    );
+                                    self.note_comparison_busy(started);
+                                }
+                                Kind::PacketCapture => {
+                                    let started = self.compare_saved_packet_captures(
+                                        remembered_packet_capture(&current),
+                                        remembered_packet_capture(&entry),
                                         ctx,
                                     );
                                     self.note_comparison_busy(started);
@@ -598,17 +616,18 @@ impl TerminalApp {
         );
     }
 
-    pub(super) fn remember_cpu_profile(
+    pub(super) fn remember_diagnostic_file(
         &mut self,
-        profile: std::path::PathBuf,
+        kind: Kind,
+        path: std::path::PathBuf,
         report: Option<std::path::PathBuf>,
         ctx: &ComponentContext<Self>,
     ) {
         self.edit_diagnostics_recent(
             Edit::Remember(
                 Artifact {
-                    kind: Kind::CpuProfile,
-                    paths: vec![profile],
+                    kind,
+                    paths: vec![path],
                 },
                 report,
             ),
@@ -666,11 +685,7 @@ impl TerminalApp {
                 self.open_saved_cpu_profile(path.clone().into(), ctx);
             }
             (Kind::PacketCapture, [path]) => {
-                self.set_diagnostics_drawer(Some(Drawer::PacketCapture));
-                self.packet_capture_action(
-                    packet_capture::Action::OpenCaptureFile(Some(path.clone())),
-                    ctx,
-                );
+                self.open_saved_packet_capture(path.clone().into(), ctx);
             }
             (Kind::SyscallTrace, paths) => {
                 self.open_saved_syscall_trace(paths.to_vec().into(), ctx);
@@ -686,6 +701,15 @@ impl TerminalApp {
     ) {
         self.set_diagnostics_drawer(Some(Drawer::FlameGraph));
         self.flame_graph_action(flame_graph::Action::OpenFile(Some(input)), ctx);
+    }
+
+    fn open_saved_packet_capture(
+        &mut self,
+        input: packet_capture::CaptureInput,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.set_diagnostics_drawer(Some(Drawer::PacketCapture));
+        self.packet_capture_action(packet_capture::Action::OpenCaptureFile(Some(input)), ctx);
     }
 
     fn copy_diagnostic_paths(&mut self, artifact: &Artifact) {
@@ -719,7 +743,7 @@ impl TerminalApp {
                 self.compare_saved_profiles(before.clone().into(), after.clone().into(), ctx)
             }
             (Kind::PacketCapture, [before], [after]) => {
-                self.compare_saved_packet_captures(before.clone(), after.clone(), ctx)
+                self.compare_saved_packet_captures(before.clone().into(), after.clone().into(), ctx)
             }
             (Kind::SyscallTrace, before, after) => {
                 self.compare_saved_syscall_traces(

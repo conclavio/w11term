@@ -5,6 +5,7 @@ use std::{
 };
 use w11term::{
     control::PacketCaptureOptions,
+    diagnostic_history::Kind as ArtifactKind,
     ssh::{
         CaptureReportDetails, CaptureReportVerification, CaptureStop, LocalPacketCapture,
         PacketCapture, PacketCaptureComparison, PacketCaptureExcerpt, PacketCaptureExcerptPlan,
@@ -16,6 +17,9 @@ use w11term::{
 
 mod compare;
 mod conversations;
+mod report;
+pub(super) use report::CaptureInput;
+use report::OpenedCapture;
 
 pub(super) const LABEL: &str = "Packet capture";
 
@@ -57,7 +61,7 @@ pub enum Action {
     OpenSettings,
     SaveSettings,
     Stop(Arc<()>),
-    OpenCaptureFile(Option<PathBuf>),
+    OpenCaptureFile(Option<CaptureInput>),
     CompareCapture,
     CompareRepeat,
     Comparison(Arc<()>, compare::Change),
@@ -80,16 +84,21 @@ pub enum Outcome {
     Reviewed(u64, Box<PacketCapturePlan>),
     Destination(PathBuf),
     Saved(PacketCapture),
-    ReportSaved(PathBuf),
-    ReportVerified(PathBuf, CaptureReportVerification),
+    ReportSaved(PathBuf, anyhow::Result<()>),
+    ReportVerified(
+        PathBuf,
+        CaptureReportVerification,
+        Option<Arc<LocalPacketCapture>>,
+    ),
     SettingsLoaded(PathBuf, PacketCaptureOptions),
     SettingsSaved(PathBuf),
     ExcerptSaved(PacketCaptureExcerpt),
-    Loaded(Arc<LocalPacketCapture>),
+    Loaded(OpenedCapture),
     Compared {
         comparison: Arc<PacketCaptureComparison>,
         baseline: Option<Arc<LocalPacketCapture>>,
         paths: [PathBuf; 2],
+        reports: [Option<Arc<report::Status>>; 2],
     },
     ComparedElapsed(Arc<()>, RangeInclusive<usize>, Arc<PacketCaptureComparison>),
     Wireshark(PathBuf),
@@ -274,7 +283,7 @@ pub(super) struct Panel {
     interfaces: Option<(flame_graph::Connection, PacketCaptureInterfaces)>,
     review: Option<Review>,
     loaded: Option<LoadedCapture>,
-    verified_report: Option<(PathBuf, CaptureReportVerification)>,
+    report: Option<Arc<report::Status>>,
     repeat_draft: Option<SavedCaptureFile>,
     repeat_original: Option<SavedCaptureFile>,
     comparison: Option<compare::Comparison>,
@@ -417,9 +426,9 @@ impl Panel {
         ticket
     }
 
-    fn install_local(&mut self, capture: Arc<LocalPacketCapture>) {
-        self.loaded = Some(LoadedCapture::Local(capture));
-        self.verified_report = None;
+    fn install_local(&mut self, source: OpenedCapture) {
+        self.loaded = Some(LoadedCapture::Local(source.capture));
+        self.report = source.report;
         self.repeat_draft = None;
         self.repeat_original = None;
         self.comparison = None;
@@ -439,7 +448,7 @@ impl Panel {
                 Some((capture.options(), capture.bytes, &capture.sha256))
             }
             LoadedCapture::Local(_) => {
-                let (_, report) = self.verified_report.as_ref()?;
+                let report = self.report.as_ref()?.verified()?;
                 let details = report.details.as_ref()?;
                 Some((&details.reviewed.options, report.bytes, &report.sha256))
             }
@@ -1182,10 +1191,8 @@ impl Panel {
                 ),
             ]);
         }
-        if let Some((path, report)) = &self.verified_report
-            && let Some(details) = &report.details
-        {
-            files.extend(verified_report_view(path, details));
+        if let Some(report) = &self.report {
+            files.extend(report.fields());
         }
         files.append(&mut fields);
         Grid::new()
@@ -1237,8 +1244,8 @@ fn default_wireshark() -> Option<PathBuf> {
 impl TerminalApp {
     pub(super) fn compare_saved_packet_captures(
         &mut self,
-        before: PathBuf,
-        after: PathBuf,
+        before: CaptureInput,
+        after: CaptureInput,
         ctx: &ComponentContext<Self>,
     ) -> bool {
         if self.packet_capture.pending.is_some() {
@@ -1249,8 +1256,7 @@ impl TerminalApp {
             .packet_capture
             .begin("Comparing saved packet captures…");
         work(ctx, ticket, move || {
-            let before =
-                Arc::new(LocalPacketCapture::open(before).context("Opening the before capture")?);
+            let before = OpenedCapture::open(before).context("Opening the before capture")?;
             compare_captures(before, after, true).map(Some)
         });
         true
@@ -1415,12 +1421,10 @@ impl TerminalApp {
             Action::OpenSettings => self.choose_capture_file(FileChoice::OpenSettings, ctx),
             Action::SaveSettings => self.choose_capture_file(FileChoice::SaveSettings, ctx),
             Action::OpenCaptureFile(None) => self.choose_capture_file(FileChoice::Capture, ctx),
-            Action::OpenCaptureFile(Some(path)) => {
+            Action::OpenCaptureFile(Some(input)) => {
                 let ticket = panel.begin("Opening packet capture…");
                 work(ctx, ticket, move || {
-                    Ok(Some(Outcome::Loaded(Arc::new(LocalPacketCapture::open(
-                        path,
-                    )?))))
+                    Ok(Some(Outcome::Loaded(OpenedCapture::open(input)?)))
                 });
             }
             Action::CompareCapture => self.choose_capture_file(FileChoice::Compare, ctx),
@@ -1722,8 +1726,13 @@ impl TerminalApp {
         };
         let before = if matches!(choice, FileChoice::Compare) {
             panel.loaded.as_ref().map(|capture| match capture {
-                LoadedCapture::Local(capture) => Ok(Arc::clone(capture)),
-                LoadedCapture::Captured(capture) => Err(capture.path.clone()),
+                LoadedCapture::Local(capture) => Ok(OpenedCapture {
+                    capture: Arc::clone(capture),
+                    report: panel.report.clone(),
+                }),
+                LoadedCapture::Captured(capture) => {
+                    Err((SavedCaptureFile::from(capture), panel.report.clone()))
+                }
             })
         } else {
             None
@@ -1734,17 +1743,24 @@ impl TerminalApp {
                 return Ok(None);
             };
             Ok(Some(match choice {
-                FileChoice::Capture => {
-                    Outcome::Loaded(Arc::new(LocalPacketCapture::open(file.path)?))
-                }
+                FileChoice::Capture => Outcome::Loaded(OpenedCapture::open(file.path.into())?),
                 FileChoice::Compare => {
                     let before = match before.context("Open a before capture first")? {
                         Ok(before) => before,
-                        Err(path) => Arc::new(
-                            LocalPacketCapture::open(path).context("Opening the before capture")?,
-                        ),
+                        Err((source, report)) => {
+                            let capture = if report.is_some() {
+                                source.open()
+                            } else {
+                                LocalPacketCapture::open(source.path)
+                            }
+                            .context("Opening the before capture")?;
+                            OpenedCapture {
+                                capture: Arc::new(capture),
+                                report,
+                            }
+                        }
                     };
-                    compare_captures(before, file.path, false)?
+                    compare_captures(before, file.path.into(), false)?
                 }
                 FileChoice::Save => Outcome::Destination(file.path),
                 FileChoice::Wireshark => Outcome::Wireshark(file.path),
@@ -1782,7 +1798,8 @@ impl TerminalApp {
                 return Ok(None);
             };
             capture.save_report(&file.path)?;
-            Ok(Some(Outcome::ReportSaved(file.path)))
+            let verification = verify_packet_capture_report(&capture.path, &file.path).map(|_| ());
+            Ok(Some(Outcome::ReportSaved(file.path, verification)))
         });
     }
 
@@ -1797,8 +1814,10 @@ impl TerminalApp {
         let repeated = SavedCaptureFile::from(repeated);
         let ticket = panel.begin("Comparing the original and repeated captures…");
         work(ctx, ticket, move || {
-            let before = Arc::new(original.open().context("Opening the original capture")?);
-            let after = repeated.open().context("Opening the repeated capture")?;
+            let before =
+                OpenedCapture::plain(original.open().context("Opening the original capture")?);
+            let after =
+                OpenedCapture::plain(repeated.open().context("Opening the repeated capture")?);
             Ok(Some(build_capture_comparison(before, after, false)))
         });
     }
@@ -1809,8 +1828,12 @@ impl TerminalApp {
         };
         let panel = &mut self.packet_capture;
         let Some(capture) = &panel.loaded else { return };
+        let saved = match capture {
+            LoadedCapture::Captured(capture) => Some(capture.sha256.clone()),
+            LoadedCapture::Local(_) => None,
+        };
         let capture = capture.path().to_owned();
-        panel.verified_report = None;
+        panel.report = None;
         let ticket = panel.begin("Choosing a packet capture report to verify…");
         work(ctx, ticket, move || {
             let purpose = file_picker::Purpose::CaptureReport {
@@ -1821,8 +1844,19 @@ impl TerminalApp {
             let Some(file) = file_picker::pick(owner, purpose)? else {
                 return Ok(None);
             };
-            let verified = verify_packet_capture_report(&capture, &file.path)?;
-            Ok(Some(Outcome::ReportVerified(file.path, verified)))
+            let (verified, reloaded) = if let Some(sha256) = saved {
+                let verified = verify_packet_capture_report(&capture, &file.path)?;
+                anyhow::ensure!(
+                    verified.sha256 == sha256,
+                    "The capture file changed after it was saved. Reopen it before verifying its report."
+                );
+                (verified, None)
+            } else {
+                let (capture, verified) =
+                    LocalPacketCapture::open_with_report(capture, &file.path)?;
+                (verified, Some(Arc::new(capture)))
+            };
+            Ok(Some(Outcome::ReportVerified(file.path, verified, reloaded)))
         });
     }
 
@@ -1879,7 +1913,7 @@ impl TerminalApp {
             Ok(Some(Outcome::Saved(capture))) => {
                 let path = capture.path.clone();
                 panel.loaded = Some(LoadedCapture::Captured(capture));
-                panel.verified_report = None;
+                panel.report = None;
                 panel.repeat_original = panel.repeat_draft.take();
                 panel.comparison = None;
                 panel.status = Some("Saved packet capture".into());
@@ -1889,13 +1923,44 @@ impl TerminalApp {
                     ctx,
                 );
             }
-            Ok(Some(Outcome::ReportSaved(path))) => {
-                panel.status = Some(format!("Saved packet capture report · {}", path.display()));
+            Ok(Some(Outcome::ReportSaved(path, verification))) => {
+                let saved = format!("Saved packet capture report · {}", path.display());
+                match verification {
+                    Ok(()) => {
+                        panel.status = Some(saved);
+                        if let Some(capture) = &panel.loaded {
+                            let capture = capture.path().to_owned();
+                            self.remember_diagnostic_file(
+                                ArtifactKind::PacketCapture,
+                                capture,
+                                Some(path),
+                                ctx,
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        panel.status = Some(format!(
+                            "{saved} · Could not verify the capture file · {error:#}"
+                        ));
+                    }
+                }
             }
-            Ok(Some(Outcome::ReportVerified(path, verified))) => {
-                let bytes = verified.bytes;
-                panel.status = Some(format!("Capture matches report · {bytes} bytes verified"));
-                panel.verified_report = Some((path, verified));
+            Ok(Some(Outcome::ReportVerified(path, verified, reloaded))) => {
+                let report = Some(Arc::new(report::Status::Verified(path.clone(), verified)));
+                if let Some(capture) = reloaded {
+                    panel.install_local(OpenedCapture { capture, report });
+                } else {
+                    panel.report = report;
+                }
+                if let Some(capture) = &panel.loaded {
+                    let capture = capture.path().to_owned();
+                    self.remember_diagnostic_file(
+                        ArtifactKind::PacketCapture,
+                        capture,
+                        Some(path),
+                        ctx,
+                    );
+                }
             }
             Ok(Some(Outcome::SettingsLoaded(path, settings))) => {
                 panel.inputs = settings.into();
@@ -1913,7 +1978,7 @@ impl TerminalApp {
                 ));
             }
             Ok(Some(Outcome::Loaded(capture))) => {
-                let path = capture.path.clone();
+                let path = capture.capture.path.clone();
                 panel.install_local(capture);
                 self.remember_diagnostic(
                     w11term::diagnostic_history::Kind::PacketCapture,
@@ -1942,11 +2007,16 @@ impl TerminalApp {
                 comparison,
                 baseline,
                 paths,
+                reports,
             })) => {
                 if let Some(baseline) = baseline {
-                    panel.install_local(baseline);
+                    panel.install_local(OpenedCapture {
+                        capture: baseline,
+                        report: reports[0].clone(),
+                    });
                 }
-                panel.comparison = Some(compare::Comparison::new(comparison, paths.clone()));
+                panel.comparison =
+                    Some(compare::Comparison::new(comparison, paths.clone(), reports));
                 for path in paths {
                     self.remember_diagnostic(
                         w11term::diagnostic_history::Kind::PacketCapture,
@@ -2007,23 +2077,27 @@ impl TerminalApp {
 }
 
 fn compare_captures(
-    before: Arc<LocalPacketCapture>,
-    after: PathBuf,
+    before: OpenedCapture,
+    after: CaptureInput,
     install_baseline: bool,
 ) -> anyhow::Result<Outcome> {
-    let after = LocalPacketCapture::open(after).context("Opening the after capture")?;
+    let after = OpenedCapture::open(after).context("Opening the after capture")?;
     Ok(build_capture_comparison(before, after, install_baseline))
 }
 
 fn build_capture_comparison(
-    before: Arc<LocalPacketCapture>,
-    after: LocalPacketCapture,
+    before: OpenedCapture,
+    after: OpenedCapture,
     install_baseline: bool,
 ) -> Outcome {
     Outcome::Compared {
-        comparison: Arc::new(PacketCaptureComparison::new(&before, &after)),
-        paths: [before.path.clone(), after.path],
-        baseline: install_baseline.then_some(before),
+        comparison: Arc::new(PacketCaptureComparison::new(
+            &before.capture,
+            &after.capture,
+        )),
+        paths: [before.capture.path.clone(), after.capture.path.clone()],
+        baseline: install_baseline.then_some(before.capture),
+        reports: [before.report, after.report],
     }
 }
 

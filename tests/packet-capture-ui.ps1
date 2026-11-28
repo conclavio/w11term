@@ -1154,6 +1154,14 @@ try {
     $null = Wait-Until 'the capture report is saved after closing SSH' {
         [IO.File]::Exists($reportPath) -and (Find-Element 'Open in Wireshark' $button).Current.IsEnabled
     }
+    $null = Wait-Until 'saving the capture report associates it with the recent file' {
+        $catalog = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
+        $history = [IO.File]::ReadAllText($catalog) | ConvertFrom-Json
+        $entry = $history.entries | Where-Object {
+            $_.kind -eq 'packet-capture' -and [FixtureDialog]::SameFile($_.paths[0], $destination)
+        }
+        $entry.capture_report -and [FixtureDialog]::SameFile($entry.capture_report, $reportPath)
+    }
     $report = [IO.File]::ReadAllText($reportPath) | ConvertFrom-Json
     $sha256 = [Security.Cryptography.SHA256]::Create()
     try {

@@ -70,7 +70,10 @@ impl Entry {
         self.artifact.valid()
             && self.capture_report.as_ref().is_none_or(|path| {
                 path.is_absolute()
-                    && matches!(self.artifact.kind, Kind::SyscallTrace | Kind::CpuProfile)
+                    && matches!(
+                        self.artifact.kind,
+                        Kind::SyscallTrace | Kind::CpuProfile | Kind::PacketCapture
+                    )
                     && self.artifact.paths.len() == 1
             })
     }
@@ -167,7 +170,7 @@ impl Store {
             };
             ensure!(
                 entry.valid(),
-                "A remembered capture report requires an absolute path and one syscall trace or CPU profile"
+                "A remembered capture report requires an absolute path and one trace, CPU profile, or packet capture"
             );
             ensure!(
                 entry.size()? <= MAX_ENTRY_BYTES,
@@ -303,12 +306,12 @@ mod tests {
             kind: Kind::SyscallTrace,
             paths: vec![report.clone(), dir.path().join("other.2")],
         };
-        let packet = Artifact {
-            kind: Kind::PacketCapture,
-            paths: vec![dir.path().join("run.pcap")],
+        let triage = Artifact {
+            kind: Kind::TriageReport,
+            paths: vec![dir.path().join("triage.json")],
         };
         assert!(store.remember_with_report(&split, Some(&report)).is_err());
-        assert!(store.remember_with_report(&packet, Some(&report)).is_err());
+        assert!(store.remember_with_report(&triage, Some(&report)).is_err());
         assert!(
             store
                 .remember_with_report(&trace, Some(Path::new("relative.json")))

@@ -1700,6 +1700,8 @@ Choose **Compare saved diagnostics…** to browse for two CPU profiles, Linux tr
 
 Recent and pinned CPU profiles remember capture reports you save or successfully verify, including reports verified from a comparison. Reopening a profile or comparing it from the list checks the report against the loaded folded stacks again. If the report is missing or no longer matches, the graph or comparison still opens and shows a warning for the affected recording. Use **Verify capture report…** or the corresponding comparison button to associate a replacement report.
 
+Recent and pinned packet captures also remember saved or verified reports. Reopening or comparing entries rechecks each report against the capture before displaying the verified details. If verification fails, the viewer opens the capture and explains which report failed. Open the affected capture and choose **Verify capture report…** to remember a replacement.
+
 Use `w11term.exe` to launch directly into the corresponding offline viewer. Paths can be relative to the working directory or absolute. Repeat `--open-syscall-trace` for all parts of a split trace. A diagnostics-only window uses the full width and starts without opening a terminal or applying the startup profile.
 
 ```powershell

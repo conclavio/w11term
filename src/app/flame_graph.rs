@@ -1163,7 +1163,7 @@ impl TerminalApp {
                             .as_mut()
                             .and_then(report::Source::take_history_path);
                         panel.load_saved(source);
-                        self.remember_cpu_profile(path, report, ctx);
+                        self.remember_diagnostic_file(ArtifactKind::CpuProfile, path, report, ctx);
                     }
                     Ok(Some(Outcome::Compared {
                         mut view,
@@ -1187,9 +1187,19 @@ impl TerminalApp {
                             loaded.hovered = None;
                         }
                         if let Some(before) = before {
-                            self.remember_cpu_profile(before, before_report, ctx);
+                            self.remember_diagnostic_file(
+                                ArtifactKind::CpuProfile,
+                                before,
+                                before_report,
+                                ctx,
+                            );
                         }
-                        self.remember_cpu_profile(path, after_report, ctx);
+                        self.remember_diagnostic_file(
+                            ArtifactKind::CpuProfile,
+                            path,
+                            after_report,
+                            ctx,
+                        );
                     }
                     Ok(Some(Outcome::ComparisonFiltered(results))) => {
                         if let Some(comparison) = &mut panel.comparison {
@@ -1217,7 +1227,12 @@ impl TerminalApp {
                                 loaded.report = Some(report::Source::Verified(report.clone()));
                             }
                             panel.status = Some(comparison.attach_report(side, report).into());
-                            self.remember_cpu_profile(source.path, Some(report_path), ctx);
+                            self.remember_diagnostic_file(
+                                ArtifactKind::CpuProfile,
+                                source.path,
+                                Some(report_path),
+                                ctx,
+                            );
                         }
                     }
                     Ok(Some(Outcome::Reviewed(review))) => {
@@ -1239,7 +1254,12 @@ impl TerminalApp {
                     }
                     Ok(Some(Outcome::Report(result))) => {
                         if let Some((profile, report)) = report::finish(panel, result) {
-                            self.remember_cpu_profile(profile, Some(report), ctx);
+                            self.remember_diagnostic_file(
+                                ArtifactKind::CpuProfile,
+                                profile,
+                                Some(report),
+                                ctx,
+                            );
                         }
                     }
                     Ok(Some(Outcome::Settings(result))) => capture::settings::finish(panel, result),

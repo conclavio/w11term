@@ -1,4 +1,4 @@
-use super::classic_little_endian;
+use super::{CaptureReportVerification, classic_little_endian, report};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use std::{
@@ -7,7 +7,7 @@ use std::{
     fs::{File, Metadata},
     io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     ops::Range,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::SystemTime,
 };
 
@@ -134,6 +134,15 @@ impl From<&PacketStats> for StatsReport {
 impl LocalCapture {
     pub fn open(path: PathBuf) -> Result<Self> {
         Self::scan(path, None, None)
+    }
+
+    pub fn open_with_report(
+        path: PathBuf,
+        report_path: &Path,
+    ) -> Result<(Self, CaptureReportVerification)> {
+        let report = report::read_report(report_path)?;
+        let capture = Self::open_verified(path, report.bytes, &report.sha256)?;
+        Ok((capture, report))
     }
 
     /// Read the verified capture through the same handle that checked its digest.

@@ -65,6 +65,7 @@ pub(super) struct Comparison {
     model: Arc<PacketCaptureComparison>,
     elapsed_model: Option<(RangeInclusive<usize>, Arc<PacketCaptureComparison>)>,
     paths: [PathBuf; 2],
+    reports: [Option<Arc<report::Status>>; 2],
     revision: Arc<()>,
     conversation_view: ConversationView,
     conversation_query: String,
@@ -80,11 +81,16 @@ pub(super) struct Comparison {
 }
 
 impl Comparison {
-    pub(super) fn new(model: Arc<PacketCaptureComparison>, paths: [PathBuf; 2]) -> Self {
+    pub(super) fn new(
+        model: Arc<PacketCaptureComparison>,
+        paths: [PathBuf; 2],
+        reports: [Option<Arc<report::Status>>; 2],
+    ) -> Self {
         Self {
             model,
             elapsed_model: None,
             paths,
+            reports,
             revision: Arc::new(()),
             conversation_view: ConversationView::Ip,
             conversation_query: String::new(),
@@ -512,6 +518,34 @@ impl Comparison {
             }
             if let Some(issue) = &capture.issue {
                 details.push(text("partial", format!("Partial scan · {issue}")));
+            }
+            if let Some(report) = &self.reports[index] {
+                match report.as_ref() {
+                    report::Status::Verified(..) => details.push(KeyedView::new(
+                        "verified-report",
+                        Expander::new()
+                            .automation_name(format!("{side} verified capture report"))
+                            .slots([
+                                SlotView::new(
+                                    ExpanderSlot::Header,
+                                    TextBlock::new()
+                                        .text(format!("{side} verified capture report")),
+                                ),
+                                SlotView::new(
+                                    ExpanderSlot::Content,
+                                    StackPanel::new()
+                                        .spacing(4.0)
+                                        .keyed_children(report.fields()),
+                                ),
+                            ]),
+                    )),
+                    report::Status::Unavailable(warning) => {
+                        details.push(text(
+                            "report-warning",
+                            format!("{side} capture · {warning}"),
+                        ));
+                    }
+                }
             }
             fields.push(KeyedView::new(
                 side,

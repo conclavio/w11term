@@ -109,6 +109,16 @@ $badPackets = Join-Path $State 'invalid packets.pcapng'
     69,0,0,20, 0,0,0,0, 64,253,0,0, 192,0,2,1, 192,0,2,2, 52,0,0,0
 ))
 [IO.File]::WriteAllText($badPackets, 'invalid capture')
+$packetReports = @(
+    (Join-Path $State 'baseline packet digest.json'),
+    (Join-Path $State 'candidate packet digest.json')
+)
+$packetSources = @($beforePackets, $afterPackets)
+for ($index = 0; $index -lt $packetSources.Length; $index++) {
+    $captureBytes = [IO.File]::ReadAllBytes($packetSources[$index])
+    $digest = @{ schema_version = 1; bytes = $captureBytes.Length; sha256 = Get-FixtureSha256 $captureBytes }
+    [IO.File]::WriteAllText($packetReports[$index], ($digest | ConvertTo-Json))
+}
 $ids = @('uptime','dmesg','vmstat','mpstat','pidstat','iostat','free','sar-dev','sar-tcp','top')
 $triage = @{
     version = 1
@@ -183,6 +193,21 @@ function Wait-PacketComparison {
             (Find-Element "After${dot}candidate packets.pcapng${dot}PCAPNG") -and
             (Find-Element "Capture change${dot}+1 packets${dot}+20 captured bytes${dot}+0 truncated${dot}+20 original bytes") -and
             (Find-Element 'IP conversation changes 1')
+    }
+}
+
+function Verify-PacketDigest([string]$CapturePath, [string]$ReportPath) {
+    Invoke-Button (Wait-Until 'verify the packet capture' { Find-Element ('Verify capture report' + [char]0x2026) $button })
+    $dialog = Wait-OwnedDialog 'Open packet capture report'
+    $suggested = [IO.Path]::GetFileName($CapturePath) + '.json'
+    $null = Wait-Until 'enter a packet report path' {
+        [FixtureDialog]::SetFilename($dialog, $ReportPath, $suggested) -or
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $ReportPath)
+    }
+    $null = Wait-Until 'select the report to verify' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $bytes = [IO.File]::ReadAllBytes($CapturePath).Length
+    $null = Wait-Until 'the digest-only report is verified' {
+        Find-Element "Capture matches report${dot}$Bytes bytes verified"
     }
 }
 
@@ -526,6 +551,52 @@ try {
     Open-DiagnosticHistory
     Choose-DiagnosticFileAction 'reported failing.strace' 'Compare with baseline'
     $null = Wait-Until 'the retained association recovers after restoring the report' { Find-Element $presetMismatch }
+    Close-Artifact
+
+    foreach ($index in 0..1) {
+        $capture = $packetSources[$index]
+        Open-Artifact @('--open-packet-capture',('"' + [IO.Path]::GetFileName($capture) + '"')) 'Packet capture'
+        Verify-PacketDigest $capture $packetReports[$index]
+        $null = Wait-Until 'history stores the manually verified packet report' {
+            $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
+            $entry = Find-RecentArtifact $recent.entries @([IO.Path]::GetFileName($capture))
+            $entry.capture_report -and [FixtureDialog]::SameFile($entry.capture_report, $packetReports[$index])
+        }
+        Close-Artifact
+    }
+
+    Open-Artifact @('--open-cpu-profile','"saved CPU.folded"') 'CPU flame graph'
+    Invoke-Button (Wait-Until 'open diagnostics history after restart' { Find-Element 'Return to diagnostics overview' $button })
+    Invoke-Button (Wait-Until 'the baseline packet file is listed' { Find-Element 'Reopen baseline packets.pcap' $button })
+    $null = Wait-Until 'reopening the baseline restores its verified report' {
+        (Find-Element "PCAP${dot}24 bytes") -and (Find-Element "Capture matches report${dot}24 bytes verified")
+    }
+    Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
+    Choose-DiagnosticFileAction 'baseline packets.pcap' 'Use as baseline'
+    Choose-DiagnosticFileAction 'candidate packets.pcapng' 'Compare with baseline'
+    Wait-PacketComparison
+    $null = Wait-Until 'both reports appear in the comparison' {
+        (Find-Element 'Before verified capture report') -and (Find-Element 'After verified capture report')
+    }
+
+    $packetReportBackup = [IO.File]::ReadAllBytes($packetReports[1])
+    try {
+        $contents = [IO.File]::ReadAllText($packetReports[1]) | ConvertFrom-Json
+        $contents.sha256 = '0' * 64
+        [IO.File]::WriteAllText($packetReports[1], ($contents | ConvertTo-Json))
+        Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
+        Choose-DiagnosticFileAction 'candidate packets.pcapng' 'Compare with baseline'
+        Wait-PacketComparison
+        $null = Wait-Until 'the stale After report warns while Before remains verified' {
+            (Find-Element 'Before verified capture report') -and !(Find-Element 'After verified capture report') -and
+                (Find-Element "After capture${dot}Saved capture report could not be verified${dot}File SHA-256 differs from the expected digest")
+        }
+    } finally {
+        [IO.File]::WriteAllBytes($packetReports[1], $packetReportBackup)
+    }
+    Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
+    Choose-DiagnosticFileAction 'candidate packets.pcapng' 'Compare with baseline'
+    $null = Wait-Until 'restoring the report restores the After verification' { Find-Element 'After verified capture report' }
 } finally {
     Close-Artifact
 }
