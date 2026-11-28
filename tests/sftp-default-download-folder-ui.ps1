@@ -23,6 +23,32 @@ function Invoke-DownloadFolderSetting([string]$Name) {
     Invoke-Button (Get-NativeMenuAction 'More folder actions' $Name -Submenu 'Default download folder')
 }
 
+function Get-ListingStatus {
+    $byId = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'sftp-listing-status')
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $byId)
+    if ($item) { $item.Current.Name }
+}
+
+function Wait-DownloadFolderStatus([string]$Description, [string]$Expected) {
+    try {
+        $null = Wait-Until $Description {
+            $status = Get-ListingStatus
+            if ($status -like 'Saving profiles*') { throw $status }
+            $status -like $Expected
+        }
+    } catch {
+        $status = if (!$app.HasExited) { Get-ListingStatus }
+        throw "$($_.Exception.Message) (SFTP drawer status: $status)"
+    }
+}
+
+function Read-DownloadFolder {
+    # Reading the catalog during a write can block its atomic replacement on Windows.
+    (Get-Content -LiteralPath $profiles -Raw -Encoding utf8 | ConvertFrom-Json).profiles.'palette-ssh'.sftp_download_folder
+}
+
 function Open-DownloadDialog([string]$Entry, [string]$Action, [string]$Title, [string]$Marker) {
     Click $Entry
     Click $Action
@@ -56,9 +82,10 @@ try {
     }
     Select-DialogItem $dialog 'preferred downloads'
     $null = Wait-Until 'confirm the preferred folder' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'saved profile default' {
-        $saved = (Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json).profiles.'palette-ssh'.sftp_download_folder
-        $saved -and [FixtureDialog]::DirectoryPath($saved) -ieq [FixtureDialog]::DirectoryPath($preferred)
+    Wait-DownloadFolderStatus 'the app saved the profile download folder' 'Default download folder for palette-ssh: *'
+    $saved = Read-DownloadFolder
+    if (!$saved -or [FixtureDialog]::DirectoryPath($saved) -ine [FixtureDialog]::DirectoryPath($preferred)) {
+        throw "The saved profile download folder was '$saved'. Expected '$preferred'."
     }
 
     $dialog = Open-DownloadDialog 'payload.bin' "Download$ellipsis" 'Save As' 'preferred marker'
@@ -74,9 +101,8 @@ try {
     $null = Wait-Until 'downloaded file in the preferred folder' { Test-Path -LiteralPath $savedFile }
 
     Invoke-DownloadFolderSetting 'Use Windows default folder'
-    $null = Wait-Until 'cleared profile default' {
-        !(Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json).profiles.'palette-ssh'.sftp_download_folder
-    }
+    Wait-DownloadFolderStatus 'the app cleared the profile download folder' "Downloads will use the Windows dialog's usual starting folder."
+    if (Read-DownloadFolder) { throw 'The saved profile download folder was not cleared' }
     $dialog = Open-DownloadDialog 'payload.bin' "Download$ellipsis" 'Save As' 'usual marker'
     Cancel-DownloadDialog $dialog 'Save As'
 } finally {
