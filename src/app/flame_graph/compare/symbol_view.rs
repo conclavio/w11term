@@ -116,6 +116,11 @@ impl ViewState {
         }
     }
 
+    pub(super) fn selected_symbol(&self) -> Option<&str> {
+        let results = self.results.as_ref()?;
+        Some(results.symbol(results.changes().get(self.selected?)?))
+    }
+
     fn can_apply(&self) -> bool {
         self.results
             .as_ref()
@@ -137,6 +142,17 @@ impl ViewState {
                 .content(label)
         };
         let mut fields = vec![
+            KeyedView::new(
+                "compare-caller-paths",
+                Button::new()
+                    .is_enabled(idle)
+                    .on_click(ctx.callback(|_| {
+                        message(super::super::Action::Compare(super::Action::CallerPaths(
+                            super::call_paths::Action::Open,
+                        )))
+                    }))
+                    .content("Compare caller paths"),
+            ),
             KeyedView::new(
                 "symbol-sort",
                 StackPanel::new()
@@ -266,14 +282,10 @@ fn detail(
     metric: HotspotSort,
     label: &str,
 ) -> String {
-    let [before, after] = change.counts(metric);
-    let [before_total, after_total] = comparison.totals();
-    format!(
-        "{label} · Before {} ({:.2}%) · After {} ({:.2}%) · {}",
-        sample_count(before),
-        sample_share(before, before_total),
-        sample_count(after),
-        sample_share(after, after_total),
+    metric_detail(
+        change.counts(metric),
+        comparison.totals(),
         comparison.delta(change, metric),
+        label,
     )
 }

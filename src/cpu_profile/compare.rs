@@ -10,7 +10,7 @@ use std::{
 mod call_paths;
 mod export;
 mod symbols;
-pub use call_paths::CallPathComparison;
+pub use call_paths::{CallPathChange, CallPathComparison};
 pub use symbols::{SymbolChange, SymbolComparison};
 
 pub struct Comparison {

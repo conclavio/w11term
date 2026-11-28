@@ -6,7 +6,8 @@ mod hotspots;
 mod profile;
 
 pub use compare::{
-    CallPathComparison, Change, Comparison, FilteredComparison, SymbolChange, SymbolComparison,
+    CallPathChange, CallPathComparison, Change, Comparison, FilteredComparison, SymbolChange,
+    SymbolComparison,
 };
 pub use hotspots::{Hotspot, HotspotSort, HotspotSummary, SymbolCallPath, SymbolCallPaths};
 pub(crate) use profile::MAX_FILE_BYTES;

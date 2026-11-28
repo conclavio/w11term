@@ -52,6 +52,7 @@ pub enum Outcome {
     },
     ComparisonFiltered(FilteredComparison),
     ComparisonSymbols(Arc<SymbolComparison>),
+    ComparisonCallPaths(compare::call_paths::Results),
     ComparisonReport(ProfileSide, Arc<CpuProfileCaptureReport>),
     Reviewed(Box<capture::Review>),
     Destination(Box<capture::Recording>),
@@ -981,33 +982,9 @@ impl TerminalApp {
                         }
                     }
                     compare::Action::Export => {
-                        let snapshot = view.results.clone();
-                        let reports = view.capture_reports();
-                        let symbols = if view.symbols.open {
-                            let Some(symbols) = &view.symbols.results else {
-                                return;
-                            };
-                            Some(symbols.clone())
-                        } else {
-                            None
-                        };
-                        self.begin_text_export(
-                            text_export::Subject::CpuComparison,
-                            move |output| {
-                                let reports = reports.each_ref().map(Option::as_deref);
-                                if let Some(symbols) = symbols {
-                                    let paths = snapshot
-                                        .comparison()
-                                        .paths()
-                                        .each_ref()
-                                        .map(PathBuf::as_path);
-                                    symbols.write_json(paths, reports, output)
-                                } else {
-                                    snapshot.write_json_with_capture_reports(output, reports)
-                                }
-                            },
-                            ctx,
-                        );
+                        if let Some(write) = view.export_writer() {
+                            self.begin_text_export(text_export::Subject::CpuComparison, write, ctx);
+                        }
                     }
                     compare::Action::Filter => {
                         if view.symbols.open || view.results.matches_query(&view.query) {
@@ -1034,7 +1011,7 @@ impl TerminalApp {
                         if !panel.open {
                             return;
                         }
-                        let Some((query, sort)) = view.symbols.apply(action) else {
+                        let Some((query, sort)) = view.apply_symbols(action) else {
                             return;
                         };
                         let profiles = view.results.comparison().profiles().clone();
@@ -1049,6 +1026,33 @@ impl TerminalApp {
                                     Outcome::ComparisonSymbols(Arc::new(SymbolComparison::new(
                                         profiles, &query, sort,
                                     )))
+                                });
+                                message(Action::Finished(ticket, Ok(outcome)))
+                            },
+                            rejected,
+                        );
+                    }
+                    compare::Action::CallerPaths(action) => {
+                        if !panel.open {
+                            return;
+                        }
+                        let Some((symbol, sort)) = view.apply_caller_paths(action) else {
+                            return;
+                        };
+                        let profiles = view.results.comparison().profiles().clone();
+                        let ticket = panel.begin("Comparing CPU caller paths…");
+                        let rejected = message(Action::Finished(
+                            ticket.clone(),
+                            Err("CPU caller-path comparison worker unavailable".into()),
+                        ));
+                        ctx.spawn_background_with_rejection(
+                            move |scope| {
+                                let outcome = (!scope.is_cancelled()).then(|| {
+                                    Outcome::ComparisonCallPaths(
+                                        compare::call_paths::Results::compare(
+                                            profiles, symbol, sort,
+                                        ),
+                                    )
                                 });
                                 message(Action::Finished(ticket, Ok(outcome)))
                             },
@@ -1117,6 +1121,11 @@ impl TerminalApp {
                     Ok(Some(Outcome::ComparisonSymbols(results))) => {
                         if let Some(comparison) = &mut panel.comparison {
                             comparison.symbols.set_results(results);
+                        }
+                    }
+                    Ok(Some(Outcome::ComparisonCallPaths(results))) => {
+                        if let Some(comparison) = &mut panel.comparison {
+                            comparison.set_caller_paths(results);
                         }
                     }
                     Ok(Some(Outcome::ComparisonReport(side, report))) => {

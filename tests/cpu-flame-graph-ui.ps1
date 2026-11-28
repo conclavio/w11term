@@ -280,6 +280,19 @@ try {
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($symbolPath))) {
         throw 'Windows and CLI symbol comparison reports differ for the same sort and filter'
     }
+    Click-GraphButton 'Compare caller paths'
+    $null = Wait-Until 'caller comparison opens for the selected original symbol' {
+        $query = Find-Element 'Exact CPU symbol for caller paths' $editType
+        $query -and $query.GetCurrentPattern($valuePattern).Current.Value -ceq 'hot_loop' -and
+            (Find-Element "-50.00 pp${dot}worker${arrow}main${arrow}hot_loop" $listItem)
+    }
+    Click-GraphButton 'Back to symbols'
+    $null = Wait-Until 'returning restores the symbol ranking and filter' {
+        $query = Find-Element 'Filter changed CPU symbols' $editType
+        $query -and $query.GetCurrentPattern($valuePattern).Current.Value -ceq 'HOT_LOOP' -and
+            (Find-Element "1 changed symbol${dot}Page 1 of 1") -and
+            (Find-Element "Inclusive${dot}Before 3 samples (75.00%)${dot}After 5 samples (25.00%)${dot}-50.00 pp")
+    }
     Click-GraphButton 'Compare by call stack'
     $null = Wait-Until 'switching back restores the exact stack filter and selection' {
         $stackFilter = Find-Element 'Filter changed call stacks' $editType
@@ -464,6 +477,85 @@ try {
     $null = Wait-Until 'the flame graph opens the selected render caller' {
         (Find-Element 'Zoomed to lookup') -and (Find-Element 'Caller render') -and
             (Find-Element "lookup${dot}3 samples${dot}5.9% of capture")
+    }
+
+    $newCallers = Join-Path $State 'changed symbol callers.folded'
+    $rows = @('app;serve;lookup 11', 'app;render;lookup 4', 'app;load;lookup;child 20', 'app;load;lookup 1')
+    $rows += @(0..14 | ForEach-Object { 'app;more{0:D2};lookup 1' -f $_ })
+    [IO.File]::WriteAllLines($newCallers, [string[]]$rows)
+    $null = Control @('open-diagnostic','--window',"$target",'--kind','cpu-profile','--file',$callers,'--compare-with',$newCallers)
+    Click-GraphButton 'Compare by symbol'
+    $filter = Wait-Until 'filter for an unchanged aggregate symbol' { Find-Element 'Filter changed CPU symbols' $editType }
+    $filter.GetCurrentPattern($valuePattern).SetValue('lookup')
+    Click-GraphButton 'Apply symbol filter'
+    $null = Wait-Until 'lookup has no aggregate share change' { Find-Element 'No changed symbols match the filter.' }
+    Click-GraphButton 'Compare caller paths'
+    $query = Wait-Until 'exact caller-path symbol entry' { Find-Element 'Exact CPU symbol for caller paths' $editType }
+    $query.GetCurrentPattern($valuePattern).SetValue('LOOKUP')
+    Click-GraphButton 'Compare exact symbol'
+    $null = Wait-Until 'caller-path symbol matching is case-sensitive' {
+        Find-Element 'No call paths match that exact symbol in either recording.'
+    }
+    $query.GetCurrentPattern($valuePattern).SetValue('lookup')
+    Click-GraphButton 'Compare exact symbol'
+    $null = Wait-Until 'caller changes include the removed path, ranked first' {
+        $row = Find-Element "-23.53 pp${dot}app${arrow}parse${arrow}lookup" $listItem
+        $beforeButton = Find-Element 'Inspect before flame graph' $button
+        $afterButton = Find-Element 'Inspect after flame graph' $button
+        $row -and $row.GetCurrentPattern($selectionItem).Current.IsSelected -and
+            (Find-Element "33 of 34 caller paths changed${dot}Page 1 of 3") -and
+            $beforeButton -and $beforeButton.Current.IsEnabled -and $afterButton -and !$afterButton.Current.IsEnabled
+    }
+    $addedPath = Wait-Until 'new serve path can be selected' {
+        Find-Element "+21.57 pp${dot}app${arrow}serve${arrow}lookup" $listItem
+    }
+    $addedPath.GetCurrentPattern($selectionItem).Select()
+    $null = Wait-Until 'selecting a new path enables inspection on its existing side' {
+        $beforeButton = Find-Element 'Inspect before flame graph' $button
+        $afterButton = Find-Element 'Inspect after flame graph' $button
+        $beforeButton -and !$beforeButton.Current.IsEnabled -and $afterButton -and $afterButton.Current.IsEnabled
+    }
+    Click-GraphButton 'Rank by inclusive change'
+    $null = Wait-Until 'caller-path ranking switches to inclusive sample share' {
+        $rank = Find-Element 'Rank by self change' $button
+        $rank -and $rank.Current.IsEnabled
+    }
+    Click-GraphButton 'Next page'
+    Click-GraphButton 'Next page'
+    $null = Wait-Until 'the last page selects the shared render branch and enables both sides' {
+        $row = Find-Element "+1.96 pp${dot}app${arrow}render${arrow}lookup" $listItem
+        $row -and $row.GetCurrentPattern($selectionItem).Current.IsSelected -and
+            (Find-Element "33 of 34 caller paths changed${dot}Page 3 of 3") -and
+            (Find-Element "Self${dot}Before 3 samples (5.88%)${dot}After 4 samples (7.84%)${dot}+1.96 pp")
+    }
+    foreach ($side in @('Before','After')) {
+        Click-GraphButton "Inspect $($side.ToLowerInvariant()) flame graph"
+        $samples = if ($side -eq 'Before') { '3 samples' } else { '4 samples' }
+        $share = if ($side -eq 'Before') { '5.9%' } else { '7.8%' }
+        $null = Wait-Until "the shared render path opens in the $side recording" {
+            (Find-Element "$side profile") -and (Find-Element 'Zoomed to lookup') -and
+                (Find-Element 'Caller render') -and (Find-Element "lookup${dot}$samples${dot}$share of capture")
+        }
+        Click-GraphButton 'Back to comparison'
+    }
+    $null = Wait-Until 'inspection preserves the caller page' {
+        Find-Element "33 of 34 caller paths changed${dot}Page 3 of 3"
+    }
+    $callerExport = Join-Path $State 'windows CPU caller comparison.json'
+    Click-GraphButton ('Export comparison' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save CPU profile comparison'
+    $null = Wait-Until 'enter the caller comparison destination' {
+        [FixtureDialog]::SetFilename($dialog, $callerExport, 'cpu-profile-comparison.json')
+    }
+    $null = Wait-Until 'save all changed caller paths' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'caller comparison export has completed' {
+        (Find-Element "Saved CPU profile comparison to $callerExport") -and [IO.File]::Exists($callerExport)
+    }
+    $nativeBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($callerExport))
+    $offline = Join-Path $State 'offline CPU caller comparison.json'
+    $null = & $Cli compare-cpu-symbols $callers $newCallers --sort inclusive --symbol lookup --limit 500 --output-file $offline
+    if ($LASTEXITCODE -ne 0 -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($offline)) -cne $nativeBytes) {
+        throw 'Windows and CLI caller comparison reports differ'
     }
 } finally {
     if ($app) { Close-FixtureApp $app }

@@ -25,7 +25,7 @@ pub struct CallPathComparison {
     changes: Vec<CallPathChange>,
 }
 
-struct CallPathChange {
+pub struct CallPathChange {
     frames: [Option<usize>; 2],
     counts: [[u64; 2]; 2],
     deltas: [ShareDelta; 2],
@@ -80,6 +80,27 @@ impl CallPathComparison {
         })
     }
 
+    pub fn changes(&self) -> &[CallPathChange] {
+        &self.changes
+    }
+
+    pub fn total_call_paths(&self) -> usize {
+        self.total_call_paths
+    }
+
+    pub fn totals(&self) -> [u64; 2] {
+        self.totals
+    }
+
+    pub fn display_path(&self, change: &CallPathChange, max_chars: usize) -> String {
+        let (side, frame) = source_frame(change.frames);
+        self.profiles[side].display_call_path(frame, max_chars)
+    }
+
+    pub fn delta(&self, change: &CallPathChange, metric: HotspotSort) -> String {
+        metric.metric(change.deltas).label(self.totals)
+    }
+
     pub fn write_json(
         &self,
         paths: [&Path; 2],
@@ -109,6 +130,16 @@ impl CallPathComparison {
                 },
             },
         )
+    }
+}
+
+impl CallPathChange {
+    pub fn frame_ids(&self) -> [Option<usize>; 2] {
+        self.frames
+    }
+
+    pub fn counts(&self, metric: HotspotSort) -> [u64; 2] {
+        metric.metric(self.counts)
     }
 }
 

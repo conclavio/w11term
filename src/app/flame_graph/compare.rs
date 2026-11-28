@@ -1,8 +1,9 @@
 use super::*;
 use crate::app::openrouter_assistance::clip;
 use std::fmt::Write as _;
-use w11term::cpu_profile::{Change, Comparison, FilteredComparison};
+use w11term::cpu_profile::{Change, Comparison, FilteredComparison, HotspotSort};
 
+pub(super) mod call_paths;
 mod capture_context;
 pub(super) mod symbol_view;
 
@@ -21,6 +22,7 @@ pub enum Action {
     CaptureSettingsExpanded(bool),
     VerifyReport(ProfileSide),
     Symbols(symbol_view::Action),
+    CallerPaths(call_paths::Action),
 }
 
 pub struct ViewState {
@@ -30,6 +32,7 @@ pub struct ViewState {
     page: usize,
     selected: Option<usize>,
     pub(super) symbols: symbol_view::ViewState,
+    call_paths: Option<call_paths::ViewState>,
 }
 
 impl ViewState {
@@ -47,6 +50,7 @@ impl ViewState {
             capture_context,
             page: 0,
             symbols: symbol_view::ViewState::default(),
+            call_paths: None,
         }
     }
 
@@ -94,7 +98,9 @@ impl ViewState {
     ) -> Option<(Arc<Profile>, PathBuf, usize)> {
         let comparison = self.results.comparison();
         let side = side.index();
-        let frame = if self.symbols.open {
+        let frame = if let Some(paths) = &self.call_paths {
+            paths.selected_frame(side)?
+        } else if self.symbols.open {
             self.symbols.selected_frame(side)?
         } else {
             comparison.changes().get(self.selected?)?.frame_ids()[side]?
@@ -104,6 +110,90 @@ impl ViewState {
             comparison.paths()[side].clone(),
             frame,
         ))
+    }
+
+    pub(super) fn apply_symbols(
+        &mut self,
+        action: symbol_view::Action,
+    ) -> Option<(String, HotspotSort)> {
+        if self.call_paths.is_some() {
+            return None;
+        }
+        self.symbols.apply(action)
+    }
+
+    pub(super) fn apply_caller_paths(
+        &mut self,
+        action: call_paths::Action,
+    ) -> Option<(String, HotspotSort)> {
+        match action {
+            call_paths::Action::Open => {
+                if !self.symbols.open || self.call_paths.is_some() {
+                    return None;
+                }
+                let sort = self
+                    .symbols
+                    .results
+                    .as_ref()
+                    .map(|result| result.sort())
+                    .unwrap_or_default();
+                let symbol = self.symbols.selected_symbol().map(str::to_owned);
+                self.call_paths = Some(call_paths::ViewState::new(
+                    symbol.clone().unwrap_or_default(),
+                    sort,
+                ));
+                symbol.map(|symbol| (symbol, sort))
+            }
+            call_paths::Action::Back => {
+                self.call_paths = None;
+                None
+            }
+            action => self.call_paths.as_mut()?.apply(action),
+        }
+    }
+
+    pub(super) fn set_caller_paths(&mut self, results: call_paths::Results) {
+        if let Some(paths) = &mut self.call_paths {
+            paths.set_results(results);
+        }
+    }
+
+    fn can_export(&self) -> bool {
+        self.call_paths.as_ref().map_or_else(
+            || !self.symbols.open || self.symbols.results.is_some(),
+            |paths| paths.comparison().is_some(),
+        )
+    }
+
+    pub(super) fn export_writer(
+        &self,
+    ) -> Option<impl FnOnce(&mut std::fs::File) -> std::io::Result<()> + Send + 'static> {
+        let snapshot = self.results.clone();
+        let reports = self.capture_reports();
+        let paths = match &self.call_paths {
+            Some(view) => Some(view.comparison()?.clone()),
+            None => None,
+        };
+        let symbols = if paths.is_none() && self.symbols.open {
+            Some(self.symbols.results.as_ref()?.clone())
+        } else {
+            None
+        };
+        Some(move |output: &mut std::fs::File| {
+            let reports = reports.each_ref().map(Option::as_deref);
+            let sources = snapshot
+                .comparison()
+                .paths()
+                .each_ref()
+                .map(PathBuf::as_path);
+            if let Some(paths) = paths {
+                paths.write_json(sources, reports, 0, usize::MAX, output)
+            } else if let Some(symbols) = symbols {
+                symbols.write_json(sources, reports, output)
+            } else {
+                snapshot.write_json_with_capture_reports(output, reports)
+            }
+        })
     }
 
     fn page_rows(&self) -> &[usize] {
@@ -181,6 +271,7 @@ impl ViewState {
         };
         let comparison = self.results.comparison();
         let showing_symbols = self.symbols.open;
+        let showing_paths = self.call_paths.is_some();
         let mut fields = vec![
             KeyedView::new(
                 "compare-back",
@@ -197,14 +288,18 @@ impl ViewState {
                 Button::new()
                     .is_enabled(idle)
                     .on_click(ctx.callback(move |_| {
-                        let action = if showing_symbols {
-                            symbol_view::Action::Back
+                        let action = if showing_paths {
+                            Action::CallerPaths(call_paths::Action::Back)
+                        } else if showing_symbols {
+                            Action::Symbols(symbol_view::Action::Back)
                         } else {
-                            symbol_view::Action::Open
+                            Action::Symbols(symbol_view::Action::Open)
                         };
-                        message(super::Action::Compare(Action::Symbols(action)))
+                        message(super::Action::Compare(action))
                     }))
-                    .content(if self.symbols.open {
+                    .content(if showing_paths {
+                        "Back to symbols"
+                    } else if showing_symbols {
                         "Compare by call stack"
                     } else {
                         "Compare by symbol"
@@ -213,15 +308,16 @@ impl ViewState {
             KeyedView::new(
                 "compare-export",
                 Button::new()
-                    .is_enabled(
-                        idle && export_idle
-                            && (!self.symbols.open || self.symbols.results.is_some()),
-                    )
+                    .is_enabled(idle && export_idle && self.can_export())
                     .on_click(send(|| Action::Export))
                     .content("Export comparison…"),
             ),
         ];
-        if self.symbols.open {
+        if let Some(paths) = &self.call_paths {
+            fields.extend(paths.fields(idle, ctx));
+            return fields;
+        }
+        if showing_symbols {
             fields.extend(self.symbols.fields(idle, ctx));
             return fields;
         }
@@ -461,6 +557,21 @@ fn change_detail(comparison: &Comparison, change: &Change) -> String {
         count(0),
         count(1),
         comparison.delta(change),
+    )
+}
+
+fn metric_detail(
+    [before, after]: [u64; 2],
+    [before_total, after_total]: [u64; 2],
+    delta: String,
+    label: &str,
+) -> String {
+    format!(
+        "{label} · Before {} ({:.2}%) · After {} ({:.2}%) · {delta}",
+        sample_count(before),
+        sample_share(before, before_total),
+        sample_count(after),
+        sample_share(after, after_total),
     )
 }
 

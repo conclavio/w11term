@@ -122,6 +122,11 @@ impl SymbolComparison {
         metric.metric(change.deltas).label(self.totals)
     }
 
+    pub fn symbol(&self, change: &SymbolChange) -> &str {
+        let (side, frame) = change.source_frame();
+        self.profiles[side].symbol(frame)
+    }
+
     pub fn write_json(
         &self,
         paths: [&Path; 2],
@@ -242,9 +247,8 @@ struct SymbolRow<'a> {
 impl<'a> SymbolRow<'a> {
     fn new(comparison: &'a SymbolComparison, change: &SymbolChange) -> Self {
         let [self_delta, inclusive_delta] = change.deltas;
-        let (side, frame) = change.source_frame();
         Self {
-            symbol: comparison.profiles[side].symbol(frame),
+            symbol: comparison.symbol(change),
             self_samples: SampleShareChange::new(change.self_counts, comparison.totals, self_delta),
             inclusive: SampleShareChange::new(
                 change.inclusive_counts,
