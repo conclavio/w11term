@@ -3,11 +3,13 @@ use super::{
     offline,
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::{collections::BTreeMap, io::Write, path, process::ExitCode, sync::Arc};
+use std::{collections::BTreeMap, io::Write, path, path::PathBuf, process::ExitCode, sync::Arc};
 use w11term::{
     control::{Reply, Request, SyscallFilter, SyscallOptions},
     ssh::verify_syscall_capture_report,
-    syscall_trace::{ChangeCheckStatus, Comparison, SummarySort, TimingThresholds, Trace},
+    syscall_trace::{
+        ChangeCheckStatus, Comparison, SummaryComparison, SummarySort, TimingThresholds, Trace,
+    },
 };
 
 pub(super) const HELP: &str = concat!(
@@ -99,23 +101,11 @@ pub(super) fn inspect_files(args: &[String], stdout: &mut dyn Write) -> Result<(
             "--trace" => traces.push(path::absolute(value()?)?),
             "--pid" => {
                 ensure!(pid.is_none(), "specify {flag} only once");
-                pid = Some(
-                    value()?
-                        .parse::<u32>()
-                        .ok()
-                        .filter(|&pid| pid > 0)
-                        .context("--pid requires a positive process ID")?,
-                );
+                pid = Some(parse_summary_pid(flag, value()?)?);
             }
             "--sort" => {
                 ensure!(sort.is_none(), "specify {flag} only once");
-                let choice = value()?;
-                sort = Some(
-                    SummarySort::CHOICES
-                        .iter()
-                        .find_map(|(_, key, sort)| (*key == choice).then_some(*sort))
-                        .context("--sort requires total, slowest, calls or errors")?,
-                );
+                sort = Some(parse_summary_sort(value()?)?);
             }
             "--output-file" => {
                 ensure!(output_file.is_none(), "specify {flag} only once");
@@ -130,6 +120,74 @@ pub(super) fn inspect_files(args: &[String], stdout: &mut dyn Write) -> Result<(
     offline::write_report(stdout, output_file, |dest| {
         summary.write_json(&trace, sort.unwrap_or_default(), dest)
     })
+}
+
+pub(super) const COMPARE_SUMMARIES_VERB: &str = "compare-syscall-summaries";
+pub(super) const COMPARE_SUMMARIES_HELP: &str = concat!(
+    "w11term-cli compare-syscall-summaries --working PATH [--working PATH ...] ",
+    "--failing PATH [--failing PATH ...] [--working-pid PID] [--failing-pid PID] ",
+    "[--filter NAME] [--sort total|slowest|calls|errors] [--output-file PATH]",
+);
+
+pub(super) fn compare_summaries(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let mut args = args.iter();
+    let [mut working, mut failing] = [Vec::new(), Vec::new()];
+    let mut pids = [None; 2];
+    let mut sort = None;
+    let mut filter = None;
+    let mut output_file = None;
+    while let Some(flag) = args.next() {
+        let mut value = || {
+            args.next()
+                .with_context(|| format!("{flag} requires a value"))
+        };
+        match flag.as_str() {
+            "--working" => working.push(path::absolute(value()?)?),
+            "--failing" => failing.push(path::absolute(value()?)?),
+            "--working-pid" | "--failing-pid" => {
+                let pid = &mut pids[usize::from(flag == "--failing-pid")];
+                ensure!(pid.is_none(), "specify {flag} only once");
+                *pid = Some(parse_summary_pid(flag, value()?)?);
+            }
+            "--sort" => {
+                ensure!(sort.is_none(), "specify {flag} only once");
+                sort = Some(parse_summary_sort(value()?)?);
+            }
+            "--filter" | "--output-file" => {
+                let target = if flag == "--filter" {
+                    &mut filter
+                } else {
+                    &mut output_file
+                };
+                ensure!(target.is_none(), "specify {flag} only once");
+                *target = Some(value()?.as_str());
+            }
+            _ => bail!("unknown option {flag} for {COMPARE_SUMMARIES_VERB}"),
+        }
+    }
+    let traces = read_comparison_traces(working, failing)?;
+    let comparison = SummaryComparison::new(
+        traces,
+        pids,
+        sort.unwrap_or_default(),
+        filter.unwrap_or_default(),
+    )?;
+    offline::write_report(stdout, output_file, |dest| comparison.write_json(dest))
+}
+
+fn parse_summary_pid(flag: &str, value: &str) -> Result<u32> {
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|&pid| pid > 0)
+        .with_context(|| format!("{flag} requires a positive process ID"))
+}
+
+fn parse_summary_sort(value: &str) -> Result<SummarySort> {
+    SummarySort::CHOICES
+        .iter()
+        .find_map(|(_, key, sort)| (*key == value).then_some(*sort))
+        .context("--sort requires total, slowest, calls or errors")
 }
 
 pub(super) const COMPARE_VERB: &str = "compare-syscall-traces";
@@ -193,20 +251,11 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
         }
     }
     ensure!(
-        !working.is_empty(),
-        "provide at least one --working trace file"
-    );
-    ensure!(
-        !failing.is_empty(),
-        "provide at least one --failing trace file"
-    );
-    ensure!(
         include_timing || (minimum_ms.is_none() && minimum_percent.is_none()),
         "Timing thresholds require --include-timing"
     );
     let timing = TimingThresholds::parse(minimum_ms, minimum_percent)?;
-    let working = Arc::new(Trace::open(working).context("Reading the working trace")?);
-    let failing = Arc::new(Trace::open(failing).context("Reading the failing trace")?);
+    let [working, failing] = read_comparison_traces(working, failing)?;
     let comparison = Comparison::build_with_timing(working, failing, timing);
     let anchor = anchor
         .map(|sources| {
@@ -232,6 +281,21 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
         }
     })?;
     Ok(exit)
+}
+
+fn read_comparison_traces(working: Vec<PathBuf>, failing: Vec<PathBuf>) -> Result<[Arc<Trace>; 2]> {
+    ensure!(
+        !working.is_empty(),
+        "provide at least one --working trace file"
+    );
+    ensure!(
+        !failing.is_empty(),
+        "provide at least one --failing trace file"
+    );
+    Ok([
+        Arc::new(Trace::open(working).context("Reading the working trace")?),
+        Arc::new(Trace::open(failing).context("Reading the failing trace")?),
+    ])
 }
 
 fn parse_anchor(value: &str) -> Result<[(usize, u32); 2]> {

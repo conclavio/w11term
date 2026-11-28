@@ -28,6 +28,167 @@ fn report(output: &Output) -> Value {
 }
 
 #[test]
+fn compares_syscall_totals_counts_and_slowest_evidence_across_different_pids() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    fs::write(
+        path.join("working trace.21"),
+        concat!(
+            "1700000000.000000 read(3, \"a\", 1) = 1 <0.004000>\n",
+            "1700000000.001000 read(3, \"b\", 1) = 1 <0.005000>\n",
+            "1700000000.002000 write(3, \"x\", 1) = 1 <0.002000>\n",
+            "1700000000.003000 write(3, \"y\", 1) = -1 EIO (Input/output error)\n",
+            "1700000000.004000 poll([], 0, 10) = 0 <0.010000>\n",
+            "1700000000.005000 close(3) = 0\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        path.join("failing trace.77"),
+        concat!(
+            "1800000000.000000 read(17, \"a\", 1) = 1 <0.006000>\n",
+            "1800000000.001000 read(17,  <unfinished ...>\n",
+            "1800000000.002000 <... read resumed>\"b\", 1) = 1 <0.008000>\n",
+            "1800000000.003000 read(17, \"c\", 1) = 1 <0.007000>\n",
+            "1800000000.004000 write(17, \"x\", 1) = 1 <0.004000>\n",
+            "1800000000.005000 openat(AT_FDCWD, \"/missing\", O_RDONLY) = -1 ENOENT (No such file or directory) <0.006000>\n",
+            "1800000000.006000 close(17) = 0 <0.000000>\n",
+        ),
+    ).unwrap();
+    for (path, stamp) in [
+        ("working trace.22", 1_700_000_000),
+        ("failing trace.78", 1_800_000_000),
+    ] {
+        fs::write(
+            directory.path().join(path),
+            format!("{stamp}.100000 nanosleep(NULL, NULL) = 0 <0.050000>\n"),
+        )
+        .unwrap();
+    }
+    let command = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .current_dir(path)
+            .env_remove("LOCALAPPDATA")
+            .args([
+                "compare-syscall-summaries",
+                "--working",
+                "working trace.21",
+                "--working",
+                "working trace.22",
+                "--failing",
+                "failing trace.78",
+                "--failing",
+                "failing trace.77",
+            ])
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    let scope = ["--working-pid", "21", "--failing-pid", "77"];
+    let output = command(&scope);
+    let comparison = report(&output);
+    assert_eq!(comparison["schema_version"], 1);
+    assert_eq!(comparison["working"]["pid"], 21);
+    assert_eq!(comparison["working"]["calls"], 6);
+    assert_eq!(comparison["failing"]["pid"], 77);
+    assert_eq!(
+        comparison["failing"]["file_names"],
+        json!(["failing trace.78", "failing trace.77"])
+    );
+    assert_eq!(comparison["failing"]["timed_calls"], 6);
+    assert_eq!(comparison["sort"], "total");
+    let rows = comparison["syscalls"].as_array().unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row["syscall"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["read", "poll", "openat", "close", "write"],
+    );
+    assert_eq!(rows[0]["working"]["total_duration_ns"], "9000000");
+    assert_eq!(rows[0]["failing"]["total_duration_ns"], "21000000");
+    assert_eq!(rows[0]["total_duration_delta_ns"], "12000000");
+    assert_eq!(rows[0]["max_duration_delta_ns"], "3000000");
+    assert_eq!(rows[0]["call_delta"], 1);
+    assert_eq!(
+        rows[0]["failing"]["slowest"]["sources"],
+        json!([{"file":2,"line":2},{"file":2,"line":3}])
+    );
+    assert!(rows[1]["failing"].is_null());
+    assert_eq!(rows[1]["total_duration_delta_ns"], "-10000000");
+    assert!(rows[1]["max_duration_delta_ns"].is_null());
+    assert!(rows[2]["working"].is_null());
+    assert_eq!(rows[2]["total_duration_delta_ns"], "6000000");
+    assert_eq!(rows[2]["failing"]["slowest"]["errno"], "ENOENT");
+    assert_eq!(rows[3]["failing"]["total_duration_ns"], "0");
+    assert!(rows[3]["total_duration_delta_ns"].is_null());
+    assert_eq!(rows[4]["working"]["timed_calls"], 1);
+    assert_eq!(rows[4]["error_delta"], -1);
+    assert!(rows[4]["total_duration_delta_ns"].is_null());
+    assert!(rows[4]["max_duration_delta_ns"].is_null());
+
+    let filtered = report(&command(
+        &[
+            scope.as_slice(),
+            &["--filter", " READ ", "--sort", "slowest"],
+        ]
+        .concat(),
+    ));
+    assert_eq!(filtered["filter"], "READ");
+    assert_eq!(filtered["sort"], "slowest");
+    assert_eq!(filtered["syscalls"], json!([rows[0]]));
+    let by_errors = report(&command(
+        &[scope.as_slice(), &["--sort", "errors"]].concat(),
+    ));
+    assert_eq!(by_errors["syscalls"][0]["syscall"], "openat");
+    assert_eq!(by_errors["syscalls"][1]["syscall"], "write");
+    let all = report(&command(&["--sort", "calls"]));
+    assert_eq!(all["working"]["calls"], 7);
+    assert!(
+        all["syscalls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["syscall"] == "nanosleep")
+    );
+
+    let destination = "summary comparison.json";
+    let flags = [scope.as_slice(), &["--output-file", destination]].concat();
+    let receipt = report(&command(&flags));
+    assert!(Path::new(receipt["result"]["path"].as_str().unwrap()).ends_with(destination));
+    assert_eq!(fs::read(path.join(destination)).unwrap(), output.stdout);
+    assert!(!command(&flags).status.success());
+    assert_eq!(fs::read(path.join(destination)).unwrap(), output.stdout);
+
+    for (flags, expected) in [
+        (
+            &["--working-pid", "999"][..],
+            "PID 999 was not found in the working trace",
+        ),
+        (
+            &["--failing-pid", "0"],
+            "--failing-pid requires a positive process ID",
+        ),
+        (
+            &["--failing-pid", "77", "--failing-pid", "78"],
+            "specify --failing-pid only once",
+        ),
+        (
+            &["--sort", "delta"],
+            "--sort requires total, slowest, calls or errors",
+        ),
+    ] {
+        let rejected = command(flags);
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        assert!(rejected.stdout.is_empty());
+        let reply: Value = serde_json::from_slice(&rejected.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(expected),
+            "{reply:?}"
+        );
+    }
+}
+
+#[test]
 fn ranks_recorded_durations_offline_and_links_the_resumed_call() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

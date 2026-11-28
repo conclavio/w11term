@@ -19,7 +19,7 @@ pub use comparison::{
     RowMatch as ComparisonMatch, TimingAnchor as ComparisonTimingAnchor, TimingThresholds,
 };
 pub use descriptors::{DescriptorReport, Lifetime, Step};
-pub use summary::{CallStats, Summary, SummarySort, Timing};
+pub use summary::{CallStats, Summary, SummaryComparison, SummarySort, Timing};
 
 pub const MAX_QUERY_CHARS: usize = 256;
 

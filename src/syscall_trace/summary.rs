@@ -2,6 +2,9 @@ use super::*;
 use serde::Serializer;
 use std::io::{self, Write};
 
+mod compare;
+pub use compare::SummaryComparison;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SummarySort {
@@ -197,30 +200,9 @@ impl Serialize for Rows<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_seq(self.order.iter().map(|&index| {
             let row = &self.summary.rows[index];
-            let time = row.timing.as_ref();
             Row {
                 syscall: &row.syscall,
-                calls: row.calls,
-                errors: row.errors,
-                incomplete_calls: row.incomplete_calls,
-                timed_calls: time.map_or(0, |time| time.calls),
-                total_duration_ns: time.map(|time| time.total_ns.to_string()),
-                max_duration_ns: time.map(|time| time.max_ns.to_string()),
-                slowest: time.map(|time| {
-                    let event = &self.trace.events[time.slowest_event];
-                    Evidence {
-                        pid: event.pid,
-                        outcome: event.outcome,
-                        errno: event.error.as_deref(),
-                        sources: event
-                            .originals()
-                            .map(|raw| SourceLine {
-                                file: raw.source_number(),
-                                line: raw.line,
-                            })
-                            .collect(),
-                    }
-                }),
+                stats: ReportStats::new(row, self.trace),
             }
         }))
     }
@@ -229,6 +211,12 @@ impl Serialize for Rows<'_> {
 #[derive(Serialize)]
 struct Row<'a> {
     syscall: &'a str,
+    #[serde(flatten)]
+    stats: ReportStats<'a>,
+}
+
+#[derive(Serialize)]
+struct ReportStats<'a> {
     calls: usize,
     errors: usize,
     incomplete_calls: usize,
@@ -236,6 +224,35 @@ struct Row<'a> {
     total_duration_ns: Option<String>,
     max_duration_ns: Option<String>,
     slowest: Option<Evidence<'a>>,
+}
+
+impl<'a> ReportStats<'a> {
+    fn new(row: &CallStats, trace: &'a Trace) -> Self {
+        let time = row.timing.as_ref();
+        Self {
+            calls: row.calls,
+            errors: row.errors,
+            incomplete_calls: row.incomplete_calls,
+            timed_calls: time.map_or(0, |time| time.calls),
+            total_duration_ns: time.map(|time| time.total_ns.to_string()),
+            max_duration_ns: time.map(|time| time.max_ns.to_string()),
+            slowest: time.map(|time| {
+                let event = &trace.events[time.slowest_event];
+                Evidence {
+                    pid: event.pid,
+                    outcome: event.outcome,
+                    errno: event.error.as_deref(),
+                    sources: event
+                        .originals()
+                        .map(|raw| SourceLine {
+                            file: raw.source_number(),
+                            line: raw.line,
+                        })
+                        .collect(),
+                }
+            }),
+        }
+    }
 }
 
 #[derive(Serialize)]

@@ -69,6 +69,10 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             syscall_capture::INSPECT_HELP,
             syscall_capture::inspect_files,
         ),
+        syscall_capture::COMPARE_SUMMARIES_VERB => (
+            syscall_capture::COMPARE_SUMMARIES_HELP,
+            syscall_capture::compare_summaries,
+        ),
         syscall_capture::SAVE_SETTINGS_VERB => (
             syscall_capture::SAVE_SETTINGS_HELP,
             syscall_capture::save_settings,
