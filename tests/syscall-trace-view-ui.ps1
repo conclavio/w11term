@@ -103,24 +103,46 @@ function Raw-Text($Which = $rawId) {
     if ($raw) { $raw.Current.Name }
 }
 
-function Set-ChangeFilter([string]$Text) {
-    $field = Wait-Until 'syscall comparison filter field' {
-        Find-Element 'Filter syscall changes' $edit
-    }
-    $field.SetFocus()
-    $field = Wait-Until 'syscall comparison filter focused' {
-        $current = Find-Element 'Filter syscall changes' $edit -Visible
-        if ($current -and $current.Current.HasKeyboardFocus) { $current }
-    }
-    $field.GetCurrentPattern($value).SetValue($Text)
-    $null = Wait-Until 'filter text entered' {
-        (Find-Element 'Filter syscall changes' $edit).GetCurrentPattern($value).Current.Value -ceq $Text
+function Set-TraceField([string]$Name, [string]$Text) {
+    $null = Wait-Until "'$Name' accepts '$Text'" {
+        try {
+            $current = Find-Element $Name $edit -Visible
+            if (!$current -or !$current.Current.IsEnabled) { return }
+            if (!$current.Current.HasKeyboardFocus) {
+                $current.SetFocus()
+                return
+            }
+            $provider = $current.GetCurrentPattern($value)
+            if ($provider.Current.Value -ceq $Text) { return $true }
+            $provider.SetValue($Text)
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            # Reacquire the editor after WinUI updates the comparison.
+        }
     }
 }
 
 function Apply-ChangeFilter([string]$Text) {
-    Set-ChangeFilter $Text
+    Set-TraceField 'Filter syscall changes' $Text
     Click 'Apply change filter'
+}
+
+function Apply-TimingThresholds([string]$Milliseconds, [string]$Percent) {
+    $durationName = 'Minimum timing change (ms)'
+    $relativeName = 'Minimum share of slower call (%)'
+    Set-TraceField $durationName $Milliseconds
+    Set-TraceField $relativeName $Percent
+    $null = Wait-Until 'both timing editors contain the values to apply' {
+        try {
+            $duration = Find-Element $durationName $edit -Visible
+            $relative = Find-Element $relativeName $edit -Visible
+            $duration -and $relative -and
+                $duration.GetCurrentPattern($value).Current.Value -ceq $Milliseconds -and
+                $relative.GetCurrentPattern($value).Current.Value -ceq $Percent
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            # Read the current values from the next published comparison view.
+        }
+    }
+    Click 'Apply timing thresholds'
 }
 
 function Save-Comparison([string]$Destination, [switch]$Json) {
@@ -174,12 +196,7 @@ try {
         $raw = Raw-Text $summaryId
         $raw -and $raw.Contains('openat') -and $raw.Contains('Line 2')
     }
-    $summaryPid = Wait-Until 'summary PID filter' { Find-Element 'Summary PID' $edit }
-    $summaryPid.SetFocus()
-    $summaryPid.GetCurrentPattern($value).SetValue('502')
-    $null = Wait-Until 'summary PID text entered' {
-        (Find-Element 'Summary PID' $edit).GetCurrentPattern($value).Current.Value -ceq '502'
-    }
+    Set-TraceField 'Summary PID' '502'
     Click 'Apply summary PID'
     $null = Wait-Until 'only the requested process is summarized' {
         (Find-TraceGroup 'execve*1 calls*1 timed*') -and !(Find-TraceGroup 'read*2 calls*')
@@ -205,12 +222,7 @@ try {
     if (Find-TraceGroup '*read*0.005 ms in calls*') { throw 'A successful read survived error filtering' }
 
     Click 'File descriptors'
-    $field = Wait-Until 'descriptor lifetime search' { Find-Element 'Search descriptor lifetimes' $edit }
-    $field.SetFocus()
-    $field.GetCurrentPattern($value).SetValue('FD 3')
-    $null = Wait-Until 'descriptor filter value applied' {
-        (Find-Element 'Search descriptor lifetimes' $edit).GetCurrentPattern($value).Current.Value -ceq 'FD 3'
-    }
+    Set-TraceField 'Search descriptor lifetimes' 'FD 3'
     Click 'Filter descriptors'
     $secondOpen = Wait-Until 'reused FD 3 appears as two separate closed lifetimes' {
         if ((Find-Element "2 descriptor lifetimes${dot}Page 1 of 1") -and
@@ -356,7 +368,7 @@ try {
     if (!$anchorButton -or $anchorButton.Current.IsEnabled) {
         throw 'A repeat count mismatch was offered as a timing reference'
     }
-    Set-ChangeFilter '/unapplied/draft'
+    Set-TraceField 'Filter syscall changes' '/unapplied/draft'
     $report = Join-Path $State 'comparison report.txt'
     Save-Comparison $report
     $null = Wait-Until 'text report is atomically published' { [IO.File]::Exists($report) }
@@ -444,24 +456,18 @@ try {
             !(Find-TraceGroup 'Changed count*read*')
     }
     Click 'Use selected pair as time zero'
-    $minTime = Wait-Until 'minimum duration field' { Find-Element 'Minimum timing change (ms)' $edit }
-    $relative = Wait-Until 'minimum share field' { Find-Element 'Minimum share of slower call (%)' $edit }
-    $minTime.GetCurrentPattern($value).SetValue('5')
-    Click 'Apply timing thresholds'
+    Apply-TimingThresholds '5' ''
     $null = Wait-Until 'the higher threshold hides the close change and retains its timing anchor' {
         (Find-Element "Applied timing thresholds${dot}5 ms and 25% of the slower call") -and
             (Find-Element 'No changes match the filter.') -and
             (Find-Element "Timing reference${dot}close${dot}Working working diag.strace line 7${dot}Failing failing diag.strace line 5")
     }
-    $minTime.GetCurrentPattern($value).SetValue('4')
-    $relative.GetCurrentPattern($value).SetValue('100')
-    Click 'Apply timing thresholds'
+    Apply-TimingThresholds '4' '100'
     $null = Wait-Until 'the relative threshold can hide an otherwise qualifying duration' {
         (Find-Element "Applied timing thresholds${dot}4 ms and 100% of the slower call") -and
             (Find-Element 'No changes match the filter.')
     }
-    $relative.GetCurrentPattern($value).SetValue('75')
-    Click 'Apply timing thresholds'
+    Apply-TimingThresholds '4' '75'
     $null = Wait-Until 'an exactly matching minimum restores the timing change' {
         (Find-Element "Applied timing thresholds${dot}4 ms and 75% of the slower call") -and
             (Find-Element 'Selected call duration delta +4.000 ms') -and
@@ -614,8 +620,7 @@ try {
     Click 'Compare summaries'
     foreach ($scope in @(@('Working summary PID','21'), @('Failing summary PID','77'),
                          @('Filter syscall summary comparison',' READ '))) {
-        $entry = Wait-Until "'$($scope[0])' field" { Find-Element $scope[0] $edit }
-        $entry.GetCurrentPattern($value).SetValue($scope[1])
+        Set-TraceField $scope[0] $scope[1]
     }
     Click 'Apply summary filters'
     $null = Wait-Until 'the aggregate view applies both PIDs and the syscall filter' {
@@ -647,8 +652,7 @@ try {
             Find-Element 'Total duration delta +12.000 ms'
         }
     }
-    $aggregateFilter = Find-Element 'Filter syscall summary comparison' $edit
-    $aggregateFilter.GetCurrentPattern($value).SetValue('openat')
+    Set-TraceField 'Filter syscall summary comparison' 'openat'
     Click 'Apply summary filters'
     $null = Wait-Until 'errno counts change without changing the total error count' {
         (Find-Element "Call delta +0${dot}Error delta +0${dot}Incomplete call delta +0") -and
@@ -700,8 +704,7 @@ try {
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($summaryExport))) {
         throw 'Native and CLI aggregate syscall comparisons differ'
     }
-    $aggregateFilter = Find-Element 'Filter syscall summary comparison' $edit
-    $aggregateFilter.GetCurrentPattern($value).SetValue('write')
+    Set-TraceField 'Filter syscall summary comparison' 'write'
     Click 'Apply summary filters'
     $null = Wait-Until 'incomplete timing coverage leaves the delta unavailable' {
         (Find-Element 'Total duration delta unavailable') -and
