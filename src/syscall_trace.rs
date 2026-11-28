@@ -330,6 +330,34 @@ struct Source {
     bytes: Vec<u8>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TraceInput {
+    pub paths: Vec<PathBuf>,
+    pub capture_report: Option<PathBuf>,
+}
+
+impl From<Vec<PathBuf>> for TraceInput {
+    fn from(paths: Vec<PathBuf>) -> Self {
+        Self {
+            paths,
+            capture_report: None,
+        }
+    }
+}
+
+impl TraceInput {
+    pub fn open(self) -> Result<Trace> {
+        let Some(report) = self.capture_report else {
+            return Trace::open(self.paths);
+        };
+        let [path]: [PathBuf; 1] = self
+            .paths
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("A capture report requires a single trace file"))?;
+        Trace::open_with_capture_report(path, &report)
+    }
+}
+
 pub struct Trace {
     sources: Vec<Source>,
     events: Vec<Event>,
@@ -421,21 +449,24 @@ impl Trace {
         Self::parse(Self::read_sources(paths)?)
     }
 
-    pub fn open_with_capture_report(path: PathBuf, report: &Path) -> Result<Self> {
-        let report = SyscallCaptureReport::read(report)?;
-        Self::open_with_outcome(path, &report)
+    pub fn open_with_capture_report(path: PathBuf, report_path: &Path) -> Result<Self> {
+        let report = SyscallCaptureReport::read(report_path)?;
+        let mut trace = Self::open_verified_capture(path, &report)?;
+        trace.verified_report = RwLock::new(Some((report_path.to_path_buf(), Arc::new(report))));
+        Ok(trace)
     }
 
     pub fn open_capture(capture: &SyscallCapture) -> Result<Self> {
-        Self::open_with_outcome(capture.path.clone(), &capture.report()?)
+        let report = capture.report()?;
+        let mut trace = Self::open_verified_capture(capture.path.clone(), &report)?;
+        trace.capture_outcome = Some((&report).into());
+        Ok(trace)
     }
 
-    fn open_with_outcome(path: PathBuf, report: &SyscallCaptureReport) -> Result<Self> {
+    fn open_verified_capture(path: PathBuf, report: &SyscallCaptureReport) -> Result<Self> {
         let sources = Self::read_sources(vec![path])?;
         report.verify_bytes(&sources[0].bytes)?;
-        let mut trace = Self::parse(sources)?;
-        trace.capture_outcome = Some(report.into());
-        Ok(trace)
+        Self::parse(sources)
     }
 
     pub fn prepare_capture_report(

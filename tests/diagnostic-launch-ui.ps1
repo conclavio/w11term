@@ -27,6 +27,35 @@ $failingTrace = @'
 [IO.File]::WriteAllText((Join-Path $State 'failing trace.700'), $failingTrace + "`n")
 [IO.File]::WriteAllText((Join-Path $State 'working trace.601'), '1700000000.002000 execve("/bin/helper", ["helper"], NULL) = 0' + "`n")
 [IO.File]::WriteAllText((Join-Path $State 'failing trace.701'), '1800000000.002000 execve("/bin/helper", ["helper"], NULL) = 0' + "`n")
+$baselineTraceFile = Join-Path $State 'working trace.600'
+$comparisonTraceFile = Join-Path $State 'failing trace.700'
+$baselineReport = Join-Path $State 'working capture report.json'
+$comparisonReport = Join-Path $State 'failing capture report.json'
+$badReport = Join-Path $State 'wrong checksum report.json'
+function Save-SyscallReport([string]$TracePath, [string]$ReportPath, [string]$Preset, [switch]$BadChecksum) {
+    $bytes = [IO.File]::ReadAllBytes($TracePath)
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { $digest = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '') }
+    finally { $hash.Dispose() }
+    if ($BadChecksum) { $digest = '0' * 64 }
+    $filter = if ($Preset -ceq 'files') { '%file,%desc,%process' } else { 'all' }
+    $capture = @{
+        schema_version = 1; kind = 'syscall-capture'; file_name = [IO.Path]::GetFileName($TracePath)
+        bytes = $bytes.Length; sha256 = $digest
+        stop_reason = 'command-exited'; command_exit_status = 0
+        reviewed = @{
+            host = 'lab.example'; user = 'user'; port = 22; host_key_fingerprint = 'SHA256:fixture'
+            program = '/bin/diag'; directory = '/tmp'; strace_arguments = @('-e',"trace=$filter",'--','/bin/diag')
+            options = @{ program = 'diag'; arguments = @(); directory = '/tmp'; seconds = 15; max_mib = 1
+                         string_size = 128; filter = $Preset }
+        }
+    }
+    [IO.File]::WriteAllText($ReportPath, ($capture | ConvertTo-Json -Depth 8))
+}
+Save-SyscallReport $baselineTraceFile $baselineReport 'all'
+Save-SyscallReport $comparisonTraceFile $comparisonReport 'files'
+Save-SyscallReport $comparisonTraceFile $badReport 'files' -BadChecksum
+$presetMismatch = "Different capture presets${dot}Working All calls${dot}Failing Files and descriptors"
 [IO.File]::Copy((Join-Path $State 'working trace.600'), (Join-Path $State 'picker working.710'))
 [IO.File]::Copy((Join-Path $State 'working trace.601'), (Join-Path $State 'picker working.711'))
 [IO.File]::Copy((Join-Path $State 'failing trace.700'), (Join-Path $State 'picker failing.810'))
@@ -290,6 +319,14 @@ try {
     }
     Close-Artifact
 
+    Open-Artifact @('--open-syscall-trace','"working trace.600"','--working-report','"working capture report.json"',
+        '--compare-with','"failing trace.700"','--failing-report','"failing capture report.json"') 'Syscall trace viewer'
+    $null = Wait-Until 'startup attaches both syscall capture reports' {
+        (Find-Element $presetMismatch) -and (Find-Element "Working${dot}working trace.600") -and
+            (Find-Element "Failing${dot}failing trace.700")
+    }
+    Close-Artifact
+
     Open-Artifact @('--open-cpu-profile','"empty CPU.folded"') 'CPU flame graph'
     $null = Wait-Until 'a malformed artifact is reported in its viewer' { Find-Element 'The folded stacks file has no samples' }
 
@@ -358,7 +395,28 @@ try {
             (Find-Element "Working${dot}working trace.600") -and (Find-Element "Failing${dot}failing trace.700")
         }
         if ($foreground -ne $window -and [FixtureMessages]::GetForegroundWindow() -eq $window) {
-            throw 'Opening a syscall viewer activated the target window'
+            throw 'Opening the split syscall comparison activated the target window'
+        }
+        $single = $open + @('--kind','syscall-trace','--file',$baselineTraceFile,'--working-report',$baselineReport)
+        $paired = $single + @('--compare-with',$comparisonTraceFile,'--failing-report')
+        $details = Control ($paired + @($comparisonReport))
+        if (!$details.comparison) { throw 'Expected a completed comparison with both capture reports' }
+        $null = Wait-Until 'control opens the two verified capture reports in the comparison' { Find-Element $presetMismatch }
+        $invalid = & $Cli --pid $app.Id @paired $badReport | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 1 -or $invalid.ok -or $invalid.error -notmatch 'Trace SHA-256 differs from the syscall capture report') {
+            throw 'Control did not return the capture report verification failure'
+        }
+        $standalone = Control $single
+        if ($standalone.comparison -or $standalone.kind -cne 'syscall-trace') { throw 'Expected a standalone verified syscall trace' }
+        $null = Wait-Until 'a standalone control launch attaches the capture outcome' {
+            Find-Element "Capture coverage${dot}Complete${dot}Command exit status 0"
+        }
+        if ($foreground -ne $window -and [FixtureMessages]::GetForegroundWindow() -eq $window) {
+            throw 'Opening a syscall viewer with capture reports activated the target window'
+        }
+        Set-NativeExpansion 'Syscall capture report' $true
+        $null = Wait-Until 'the opened report retains its descriptive settings' {
+            (Find-Element 'Executable /bin/diag') -and (Find-Element ('Repeat capture' + [char]0x2026))
         }
         if ((Control @('list')).sessions.Count -ne 0) { throw 'A diagnostic control request opened a terminal session' }
     } finally {

@@ -324,6 +324,10 @@ pub enum Request {
         artifact: Artifact,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         compare_with: Vec<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        working_report: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failing_report: Option<PathBuf>,
     },
     ReorderTabs {
         window_id: WindowId,
@@ -1949,8 +1953,14 @@ impl Registry {
                 window_id,
                 artifact,
                 compare_with,
+                working_report,
+                failing_report,
             } => {
-                let launch = DiagnosticLaunch::from_paths(artifact, compare_with)?;
+                let launch = DiagnosticLaunch::from_paths(
+                    artifact,
+                    compare_with,
+                    [working_report, failing_report],
+                )?;
                 let ui = self.window_ui(window_id)?;
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::OpenDiagnostic { launch, reply });

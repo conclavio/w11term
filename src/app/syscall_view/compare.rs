@@ -98,8 +98,8 @@ enum Input {
         owner: usize,
     },
     Saved {
-        before: Vec<PathBuf>,
-        after: Vec<PathBuf>,
+        before: TraceInput,
+        after: TraceInput,
     },
     Loaded {
         working: Arc<Trace>,
@@ -110,8 +110,8 @@ enum Input {
 impl TerminalApp {
     pub(in crate::app) fn compare_saved_syscall_traces(
         &mut self,
-        before: Vec<PathBuf>,
-        after: Vec<PathBuf>,
+        before: TraceInput,
+        after: TraceInput,
         ctx: &ComponentContext<Self>,
     ) {
         let tab = self.new_syscall_viewer(Box::default(), ctx);
@@ -532,28 +532,31 @@ impl TerminalApp {
                     if scope.is_cancelled() {
                         return Ok(None);
                     }
-                    let (working, files) = match input {
+                    let (working, failing_input) = match input {
                         Input::Picker { working, owner } => {
                             let initial = working.first_path().to_owned();
                             let files = file_picker::pick_paths(
                                 owner,
                                 file_picker::Purpose::OpenSyscallTrace(initial),
                             )?;
-                            (working, files)
+                            (working, files.into())
                         }
                         Input::Saved { before, after } => (
-                            Arc::new(Trace::open(before).context("Opening the baseline trace")?),
+                            Arc::new(before.open().context("Opening the baseline trace")?),
                             after,
                         ),
                         Input::Loaded { working, failing } => {
                             return Ok(Some(Arc::new(Comparison::build(working, failing))));
                         }
                     };
-                    if files.is_empty() || scope.is_cancelled() {
+                    if failing_input.paths.is_empty() || scope.is_cancelled() {
                         return Ok(None);
                     }
-                    let failing =
-                        Arc::new(Trace::open(files).context("Opening the comparison trace")?);
+                    let failing = Arc::new(
+                        failing_input
+                            .open()
+                            .context("Opening the comparison trace")?,
+                    );
                     Ok(Some(Arc::new(Comparison::build(working, failing))))
                 })()
                 .map_err(|error| format!("{error:#}"));

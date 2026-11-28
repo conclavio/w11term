@@ -1,5 +1,5 @@
 use super::{
-    diagnostics::{CaptureFlags, read_capture_flags},
+    diagnostics::{CaptureFlags, capture_report_arg, read_capture_flags},
     offline,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -9,7 +9,7 @@ use w11term::{
     ssh::verify_syscall_capture_report,
     syscall_trace::{
         ChangeCheckStatus, Comparison, SummaryBudget, SummaryBudgetMetric, SummaryBudgetStatus,
-        SummaryComparison, SummarySort, TimingThresholds, Trace, milliseconds_to_ns,
+        SummaryComparison, SummarySort, TimingThresholds, Trace, TraceInput, milliseconds_to_ns,
     },
 };
 
@@ -355,13 +355,6 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
     Ok(exit)
 }
 
-fn capture_report_arg(flag: &str, value: &str, reports: &mut [Option<PathBuf>; 2]) -> Result<()> {
-    let path = &mut reports[usize::from(flag == "--failing-report")];
-    ensure!(path.is_none(), "specify {flag} only once");
-    *path = Some(path::absolute(value)?);
-    Ok(())
-}
-
 fn read_comparison_traces(
     working: Vec<PathBuf>,
     failing: Vec<PathBuf>,
@@ -381,12 +374,13 @@ fn read_comparison_traces(
         );
     }
     let [working_report, failing_report] = reports;
-    let open = |mut files: Vec<PathBuf>, report: Option<PathBuf>| {
-        let trace = match report {
-            Some(report) => Trace::open_with_capture_report(files.remove(0), &report),
-            None => Trace::open(files),
-        };
-        trace.map(Arc::new)
+    let open = |paths, capture_report| {
+        TraceInput {
+            paths,
+            capture_report,
+        }
+        .open()
+        .map(Arc::new)
     };
     Ok([
         open(working, working_report).context("Reading the working trace")?,

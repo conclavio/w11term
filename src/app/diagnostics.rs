@@ -348,11 +348,8 @@ impl TerminalApp {
         if reply.is_closed() {
             return;
         }
-        let (before, after) = match launch {
-            DiagnosticLaunch::Open(artifact) => (artifact, None),
-            DiagnosticLaunch::Compare { before, after } => (before, Some(after)),
-        };
-        let kind = before.kind;
+        let kind = launch.kind();
+        let comparison = launch.is_comparison();
         let busy = self
             .diagnostic_control
             .0
@@ -365,11 +362,7 @@ impl TerminalApp {
             ));
             return;
         }
-        if let Some(after) = &after {
-            self.compare_saved_diagnostics(&before, after, ctx);
-        } else {
-            self.open_diagnostic_artifact(&before, ctx);
-        }
+        self.launch_diagnostic(launch, ctx);
         let Some(ticket) = self.diagnostic_ticket(kind) else {
             let _ = reply.send(Err("The diagnostic viewer did not start loading".into()));
             return;
@@ -379,10 +372,31 @@ impl TerminalApp {
             receipt: serde_json::json!({
                 "window_id": self.registry.window_id(),
                 "kind": kind,
-                "comparison": after.is_some(),
+                "comparison": comparison,
             }),
             reply,
         });
+    }
+
+    pub(super) fn launch_diagnostic(
+        &mut self,
+        launch: DiagnosticLaunch,
+        ctx: &ComponentContext<Self>,
+    ) {
+        match launch {
+            DiagnosticLaunch::Open(artifact) => self.open_diagnostic_artifact(&artifact, ctx),
+            DiagnosticLaunch::Compare { before, after } => {
+                self.compare_saved_diagnostics(&before, &after, ctx)
+            }
+            DiagnosticLaunch::SyscallWithReports {
+                before,
+                after: None,
+            } => self.open_saved_syscall_trace(before, ctx),
+            DiagnosticLaunch::SyscallWithReports {
+                before,
+                after: Some(after),
+            } => self.compare_saved_syscall_traces(before, after, ctx),
+        }
     }
 
     fn diagnostic_ticket(&self, kind: Kind) -> Option<Arc<()>> {
@@ -604,7 +618,11 @@ impl TerminalApp {
                 self.compare_saved_packet_captures(before.clone(), after.clone(), ctx)
             }
             (Kind::SyscallTrace, before, after) => {
-                self.compare_saved_syscall_traces(before.to_vec(), after.to_vec(), ctx);
+                self.compare_saved_syscall_traces(
+                    before.to_vec().into(),
+                    after.to_vec().into(),
+                    ctx,
+                );
                 true
             }
             _ => return,

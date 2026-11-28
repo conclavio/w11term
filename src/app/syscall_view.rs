@@ -1,7 +1,7 @@
 use super::*;
 use diagnostics::safe_text;
 use std::{fmt::Write as _, path::PathBuf};
-use w11term::syscall_trace::{self as trace, Filter, Group, Raw, Trace};
+use w11term::syscall_trace::{self as trace, Filter, Group, Raw, Trace, TraceInput};
 
 mod capture;
 mod compare;
@@ -92,10 +92,7 @@ impl TerminalApp {
                 }
             }
             Action::Open(id) => self.open_syscall_trace(id, None, ctx),
-            Action::OpenRecent(paths) => {
-                let tab = self.new_syscall_viewer(Box::default(), ctx);
-                self.open_syscall_trace(tab, Some(paths), ctx);
-            }
+            Action::OpenRecent(paths) => self.open_saved_syscall_trace(paths.into(), ctx),
             Action::Apply(id) => self.filter_syscall_trace(id, ctx),
             Action::Opened(id, ticket, result) => {
                 if let Some(AppTab {
@@ -203,10 +200,19 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn open_saved_syscall_trace(
+        &mut self,
+        input: TraceInput,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let tab = self.new_syscall_viewer(Box::default(), ctx);
+        self.open_syscall_trace(tab, Some(input), ctx);
+    }
+
     fn open_syscall_trace(
         &mut self,
         id: TabId,
-        recent: Option<Vec<PathBuf>>,
+        saved: Option<TraceInput>,
         ctx: &ComponentContext<Self>,
     ) {
         if self.tabs.active_id() != Some(id) {
@@ -232,18 +238,19 @@ impl TerminalApp {
         ctx.spawn_background_with_rejection(
             move |scope| {
                 let result = (|| -> anyhow::Result<_> {
-                    let files = if let Some(paths) = recent {
-                        paths
+                    let input = if let Some(input) = saved {
+                        input
                     } else {
                         file_picker::pick_paths(
                             owner,
                             file_picker::Purpose::OpenSyscallTrace(path),
                         )?
+                        .into()
                     };
-                    if files.is_empty() || scope.is_cancelled() {
+                    if input.paths.is_empty() || scope.is_cancelled() {
                         return Ok(None);
                     }
-                    Ok(Some(Arc::new(Trace::open(files)?)))
+                    Ok(Some(Arc::new(input.open()?)))
                 })()
                 .map_err(|error| format!("{error:#}"));
                 Message::SyscallView(Action::Opened(id, ticket, result))

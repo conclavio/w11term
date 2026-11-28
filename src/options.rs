@@ -1,4 +1,7 @@
-use crate::diagnostic_history::{Artifact, Kind as DiagnosticKind};
+use crate::{
+    diagnostic_history::{Artifact, Kind as DiagnosticKind},
+    syscall_trace::TraceInput,
+};
 use anyhow::{Context, Result, bail, ensure};
 use russh::keys::{HashAlg, PublicKey, ssh_key::Fingerprint};
 use serde::{Deserialize, Serialize};
@@ -1190,29 +1193,86 @@ impl Source {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiagnosticLaunch {
     Open(Artifact),
-    Compare { before: Artifact, after: Artifact },
+    Compare {
+        before: Artifact,
+        after: Artifact,
+    },
+    SyscallWithReports {
+        before: TraceInput,
+        after: Option<TraceInput>,
+    },
 }
 
 impl DiagnosticLaunch {
-    pub(crate) fn from_paths(before: Artifact, comparison_paths: Vec<PathBuf>) -> Result<Self> {
+    pub(crate) fn from_paths(
+        before: Artifact,
+        comparison_paths: Vec<PathBuf>,
+        [working_report, failing_report]: [Option<PathBuf>; 2],
+    ) -> Result<Self> {
         ensure!(
             before.valid(),
             "Supply absolute paths for a saved diagnostic"
         );
-        if comparison_paths.is_empty() {
-            return Ok(Self::Open(before));
-        }
         let kind = before.kind;
-        let after = Artifact {
+        let after = (!comparison_paths.is_empty()).then_some(Artifact {
             kind,
             paths: comparison_paths,
-        };
+        });
         ensure!(
-            after.valid(),
+            after.as_ref().is_none_or(Artifact::valid),
             "Supply up to {} absolute comparison paths for this diagnostic",
             kind.max_paths()
         );
-        Ok(Self::Compare { before, after })
+        if working_report.is_some() || failing_report.is_some() {
+            ensure!(
+                kind == DiagnosticKind::SyscallTrace,
+                "Capture reports require a syscall trace"
+            );
+            ensure!(
+                [&working_report, &failing_report]
+                    .into_iter()
+                    .flatten()
+                    .all(|path| path.is_absolute()),
+                "Supply absolute syscall capture report paths"
+            );
+            ensure!(
+                working_report.is_none() || before.paths.len() == 1,
+                "--working-report requires exactly one working trace file"
+            );
+            ensure!(
+                failing_report.is_none()
+                    || after.as_ref().is_some_and(|after| after.paths.len() == 1),
+                "--failing-report requires exactly one --compare-with trace file"
+            );
+            return Ok(Self::SyscallWithReports {
+                before: TraceInput {
+                    paths: before.paths,
+                    capture_report: working_report,
+                },
+                after: after.map(|after| TraceInput {
+                    paths: after.paths,
+                    capture_report: failing_report,
+                }),
+            });
+        }
+        Ok(match after {
+            Some(after) => Self::Compare { before, after },
+            None => Self::Open(before),
+        })
+    }
+
+    pub fn kind(&self) -> DiagnosticKind {
+        match self {
+            Self::Open(before) | Self::Compare { before, .. } => before.kind,
+            Self::SyscallWithReports { .. } => DiagnosticKind::SyscallTrace,
+        }
+    }
+
+    pub fn is_comparison(&self) -> bool {
+        matches!(
+            self,
+            Self::Compare { .. } | Self::SyscallWithReports { after: Some(_), .. }
+        )
     }
 }
 
@@ -1242,6 +1302,7 @@ impl Options {
         let mut source = Source::Demo;
         let mut diagnostic = None;
         let mut comparison_paths = Vec::new();
+        let mut capture_reports = [None, None];
         let mut profile = None;
         let mut workspace_name = None;
         let mut switch_workspace = false;
@@ -1293,7 +1354,7 @@ impl Options {
             match arg.as_str() {
                 "--help" | "-h" => {
                     println!(
-                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-packet-capture PATH [--compare-with PATH]\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
+                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-packet-capture PATH [--compare-with PATH]\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
                     );
                     return Ok(None);
                 }
@@ -1315,6 +1376,11 @@ impl Options {
                         "Too many --compare-with paths"
                     );
                     comparison_paths.push(diagnostic_path(&mut args, &arg)?);
+                }
+                "--working-report" | "--failing-report" => {
+                    let report = &mut capture_reports[usize::from(arg == "--failing-report")];
+                    ensure!(report.is_none(), "Specify {arg} only once");
+                    *report = Some(diagnostic_path(&mut args, &arg)?);
                 }
                 "--profile" => profile = Some(value(&mut args, &arg)?),
                 "--workspace" | "--switch-workspace" => {
@@ -1391,8 +1457,12 @@ impl Options {
             diagnostic.is_some() || comparison_paths.is_empty(),
             "--compare-with requires a saved baseline from an --open-* option"
         );
+        ensure!(
+            diagnostic.is_some() || capture_reports.iter().all(Option::is_none),
+            "--working-report and --failing-report require --open-syscall-trace"
+        );
         let diagnostic = diagnostic
-            .map(|before| DiagnosticLaunch::from_paths(before, comparison_paths))
+            .map(|before| DiagnosticLaunch::from_paths(before, comparison_paths, capture_reports))
             .transpose()?;
         ensure!(
             diagnostic.is_none()
@@ -2117,6 +2187,105 @@ mod tests {
         }
         let oversized = [flag, "run.32"].repeat(DiagnosticKind::SyscallTrace.max_paths() + 1);
         assert!(parse(&oversized).is_err());
+    }
+
+    #[test]
+    fn startup_diagnostics_pair_capture_reports_with_their_trace() {
+        let open = "--open-syscall-trace";
+        let parse = |args: &[&str]| {
+            Options::parse_from(
+                ["--profiles", "profiles.json"]
+                    .into_iter()
+                    .chain(args.iter().copied())
+                    .map(str::to_owned),
+            )
+        };
+        let launch = parse(&[
+            open,
+            "before.strace",
+            "--working-report",
+            "before report.json",
+            "--compare-with",
+            "after.strace",
+            "--failing-report",
+            "after report.json",
+        ])
+        .unwrap()
+        .unwrap();
+        let Some(DiagnosticLaunch::SyscallWithReports {
+            before,
+            after: Some(after),
+        }) = launch.diagnostic
+        else {
+            panic!("Expected a syscall comparison with capture reports");
+        };
+        assert_eq!(
+            before.paths,
+            [std::path::absolute("before.strace").unwrap()]
+        );
+        assert_eq!(
+            before.capture_report,
+            Some(std::path::absolute("before report.json").unwrap())
+        );
+        assert_eq!(after.paths, [std::path::absolute("after.strace").unwrap()]);
+        assert_eq!(
+            after.capture_report,
+            Some(std::path::absolute("after report.json").unwrap())
+        );
+        let standalone = parse(&[open, "before.strace", "--working-report", "before.json"])
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            standalone.diagnostic,
+            Some(DiagnosticLaunch::SyscallWithReports { after: None, .. })
+        ));
+
+        for args in [
+            &["--working-report", "before.json"][..],
+            &[
+                "--open-cpu-profile",
+                "before.folded",
+                "--working-report",
+                "before.json",
+            ],
+            &[open, "before.strace", "--failing-report", "after.json"],
+            &[
+                open,
+                "before.strace",
+                open,
+                "another.strace",
+                "--working-report",
+                "before.json",
+            ],
+            &[
+                open,
+                "before.strace",
+                "--compare-with",
+                "after.strace",
+                "--compare-with",
+                "another.strace",
+                "--failing-report",
+                "after.json",
+            ],
+            &[
+                open,
+                "before.strace",
+                "--working-report",
+                "before.json",
+                "--working-report",
+                "another.json",
+            ],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+        let raw = Artifact {
+            kind: DiagnosticKind::SyscallTrace,
+            paths: before.paths,
+        };
+        assert!(
+            DiagnosticLaunch::from_paths(raw, Vec::new(), [Some("relative.json".into()), None])
+                .is_err()
+        );
     }
 
     #[test]

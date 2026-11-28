@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
-use std::{collections::BTreeMap, path};
+use std::{collections::BTreeMap, path, path::PathBuf};
 use w11term::{
     control::Request,
     diagnostic_history::{Artifact, Kind},
@@ -8,7 +8,8 @@ use w11term::{
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] open-diagnostic --window ID ",
     "--kind cpu-profile|triage-report|syscall-trace|packet-capture ",
-    "--file PATH [--file PATH ...] [--compare-with PATH ...]",
+    "--file PATH [--file PATH ...] [--compare-with PATH ...]\n",
+    "Syscall capture reports: [--working-report PATH] [--failing-report PATH]",
 );
 
 pub(super) struct CaptureFlags {
@@ -45,6 +46,7 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
     let mut kind = None;
     let mut paths = Vec::new();
     let mut compare_with = Vec::new();
+    let mut reports = [None, None];
     while let Some(flag) = args.next() {
         let mut value = || {
             args.next()
@@ -71,10 +73,14 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
             }
             "--file" => paths.push(path::absolute(value()?)?),
             "--compare-with" => compare_with.push(path::absolute(value()?)?),
+            "--working-report" | "--failing-report" => {
+                capture_report_arg(&flag, &value()?, &mut reports)?
+            }
             _ => bail!("Unknown open-diagnostic option {flag}"),
         }
     }
     ensure!(!paths.is_empty(), "Provide at least one --file PATH");
+    let [working_report, failing_report] = reports;
     Ok(Request::OpenDiagnostic {
         window_id: window.context("Provide --window ID from list-windows")?,
         artifact: Artifact {
@@ -82,12 +88,57 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
             paths,
         },
         compare_with,
+        working_report,
+        failing_report,
     })
+}
+
+pub(super) fn capture_report_arg(
+    flag: &str,
+    value: &str,
+    reports: &mut [Option<PathBuf>; 2],
+) -> Result<()> {
+    let report = &mut reports[usize::from(flag == "--failing-report")];
+    ensure!(report.is_none(), "specify {flag} only once");
+    *report = Some(path::absolute(value)?);
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serializes_report_paths_for_the_requested_syscall_comparison() {
+        let request = parse(
+            [
+                "--window",
+                "7",
+                "--kind",
+                "syscall-trace",
+                "--file",
+                "working.strace",
+                "--working-report",
+                "working report.json",
+                "--compare-with",
+                "failing.strace",
+                "--failing-report",
+                "failing report.json",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .unwrap();
+        let wire = serde_json::to_value(request).unwrap();
+        assert_eq!(
+            wire["working_report"],
+            serde_json::json!(path::absolute("working report.json").unwrap())
+        );
+        assert_eq!(
+            wire["failing_report"],
+            serde_json::json!(path::absolute("failing report.json").unwrap())
+        );
+    }
 
     #[test]
     fn preserves_split_trace_paths_and_targets_a_specific_window() {
@@ -115,6 +166,8 @@ mod tests {
             window_id,
             artifact,
             compare_with,
+            working_report: None,
+            failing_report: None,
         } = invocation.request
         else {
             panic!("Expected an open-diagnostic request");
