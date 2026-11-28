@@ -18,7 +18,6 @@ pub enum Action {
     Show,
     Resume(TabId),
     Open(TabId),
-    OpenRecent(Vec<PathBuf>),
     Opened(TabId, Arc<()>, Result<Option<Arc<Trace>>, String>),
     Query(TabId, String),
     Filter(TabId, usize),
@@ -92,7 +91,6 @@ impl TerminalApp {
                 }
             }
             Action::Open(id) => self.open_syscall_trace(id, None, ctx),
-            Action::OpenRecent(paths) => self.open_saved_syscall_trace(paths.into(), ctx),
             Action::Apply(id) => self.filter_syscall_trace(id, ctx),
             Action::Opened(id, ticket, result) => {
                 if let Some(AppTab {
@@ -104,14 +102,9 @@ impl TerminalApp {
                     self.diagnostic_control.finish(&ticket, &result);
                     match result {
                         Ok(Some(trace)) => {
-                            let paths = trace.paths();
                             page.capture.activity = None;
-                            page.load(trace);
-                            self.remember_diagnostic(
-                                w11term::diagnostic_history::Kind::SyscallTrace,
-                                paths,
-                                ctx,
-                            );
+                            page.load(trace.clone());
+                            self.remember_syscall_trace(&trace, None, ctx);
                         }
                         Ok(None) => (),
                         Err(error) => page.status = Some(error),
@@ -430,7 +423,12 @@ impl PageState {
         if !self.comparison.open
             && let Some(coverage) = report::coverage_label(trace, "Capture coverage")
         {
-            header.push(KeyedView::new("coverage", TextBlock::new().text(coverage)));
+            header.push(KeyedView::new(
+                "coverage",
+                TextBlock::new()
+                    .text(coverage)
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
         }
         if self.timing.open {
             header.push(self.timing.switch(id, idle, ctx));

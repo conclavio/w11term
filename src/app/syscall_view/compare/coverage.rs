@@ -43,6 +43,15 @@ impl TerminalApp {
                                 SIDES[side],
                                 report.attach()
                             ));
+                            if let Some(trace) = page
+                                .comparison
+                                .compare
+                                .as_ref()
+                                .and_then(|compare| compare.traces().get(side))
+                                .cloned()
+                            {
+                                self.remember_syscall_trace(&trace, None, ctx);
+                            }
                         }
                         Ok(None) => {}
                         Err(error) => page.status = Some(error),

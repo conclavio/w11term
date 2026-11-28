@@ -1,6 +1,6 @@
 use super::{
-    CallStats, CaptureCoverage, CaptureOutcome, CapturePresetMismatch, ErrorStats, Evidence,
-    ReportStats, Summary, SummarySort, Trace,
+    CallStats, CaptureCoverage, CapturePresetMismatch, ErrorStats, Evidence, ReportStats,
+    SourceCapture, Summary, SummarySort, Trace,
 };
 use anyhow::{Result, ensure};
 use serde::{Serialize, Serializer};
@@ -187,7 +187,7 @@ impl SummaryComparison {
         budget_check: Option<BudgetReport<'_>>,
         output: impl Write,
     ) -> io::Result<()> {
-        let [working, failing] = coverage.outcomes;
+        let [working, failing] = coverage.sources;
         let mut output = BufWriter::new(output);
         serde_json::to_writer(
             &mut output,
@@ -299,12 +299,12 @@ struct Source<'a> {
     other_events: usize,
     timed_calls: usize,
     total_duration_ns: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    capture_outcome: Option<CaptureOutcome>,
+    #[serde(flatten)]
+    capture: SourceCapture,
 }
 
 impl<'a> Source<'a> {
-    fn new(trace: &'a Trace, summary: &Summary, capture_outcome: Option<CaptureOutcome>) -> Self {
+    fn new(trace: &'a Trace, summary: &Summary, capture: SourceCapture) -> Self {
         Self {
             file_names: trace
                 .sources
@@ -324,7 +324,7 @@ impl<'a> Source<'a> {
             other_events: summary.other_events,
             timed_calls: summary.timed_calls,
             total_duration_ns: (summary.timed_calls != 0).then(|| summary.total_ns.to_string()),
-            capture_outcome,
+            capture,
         }
     }
 }

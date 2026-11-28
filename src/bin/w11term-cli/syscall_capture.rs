@@ -374,14 +374,7 @@ fn read_comparison_traces(
         );
     }
     let [working_report, failing_report] = reports;
-    let open = |paths, capture_report| {
-        TraceInput {
-            paths,
-            capture_report,
-        }
-        .open()
-        .map(Arc::new)
-    };
+    let open = |paths, capture_report| TraceInput::new(paths, capture_report).open().map(Arc::new);
     Ok([
         open(working, working_report).context("Reading the working trace")?,
         open(failing, failing_report).context("Reading the failing trace")?,

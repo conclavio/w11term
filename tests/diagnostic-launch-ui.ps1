@@ -27,8 +27,10 @@ $failingTrace = @'
 [IO.File]::WriteAllText((Join-Path $State 'failing trace.700'), $failingTrace + "`n")
 [IO.File]::WriteAllText((Join-Path $State 'working trace.601'), '1700000000.002000 execve("/bin/helper", ["helper"], NULL) = 0' + "`n")
 [IO.File]::WriteAllText((Join-Path $State 'failing trace.701'), '1800000000.002000 execve("/bin/helper", ["helper"], NULL) = 0' + "`n")
-$baselineTraceFile = Join-Path $State 'working trace.600'
-$comparisonTraceFile = Join-Path $State 'failing trace.700'
+$baselineTraceFile = Join-Path $State 'reported working.strace'
+$comparisonTraceFile = Join-Path $State 'reported failing.strace'
+[IO.File]::Copy((Join-Path $State 'working trace.600'), $baselineTraceFile)
+[IO.File]::Copy((Join-Path $State 'failing trace.700'), $comparisonTraceFile)
 $baselineReport = Join-Path $State 'working capture report.json'
 $comparisonReport = Join-Path $State 'failing capture report.json'
 $badReport = Join-Path $State 'wrong checksum report.json'
@@ -149,6 +151,10 @@ function Wait-PacketComparison {
             (Find-Element "Capture change${dot}+1 packets${dot}+20 captured bytes${dot}+0 truncated${dot}+20 original bytes") -and
             (Find-Element 'IP conversation changes 1')
     }
+}
+
+function Open-DiagnosticHistory {
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Diagnostics overview' -Submenu 'Diagnostics')
 }
 
 try {
@@ -319,11 +325,11 @@ try {
     }
     Close-Artifact
 
-    Open-Artifact @('--open-syscall-trace','"working trace.600"','--working-report','"working capture report.json"',
-        '--compare-with','"failing trace.700"','--failing-report','"failing capture report.json"') 'Syscall trace viewer'
+    Open-Artifact @('--open-syscall-trace','"reported working.strace"','--working-report','"working capture report.json"',
+        '--compare-with','"reported failing.strace"','--failing-report','"failing capture report.json"') 'Syscall trace viewer'
     $null = Wait-Until 'startup attaches both syscall capture reports' {
-        (Find-Element $presetMismatch) -and (Find-Element "Working${dot}working trace.600") -and
-            (Find-Element "Failing${dot}failing trace.700")
+        (Find-Element $presetMismatch) -and (Find-Element "Working${dot}reported working.strace") -and
+            (Find-Element "Failing${dot}reported failing.strace")
     }
     Close-Artifact
 
@@ -422,6 +428,45 @@ try {
     } finally {
         Close-FixtureApp $other
     }
+    $null = Wait-Until 'history remembers both verified report paths' {
+        $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
+        $working = Find-RecentArtifact $recent.entries @('reported working.strace')
+        $failing = Find-RecentArtifact $recent.entries @('reported failing.strace')
+        $working.capture_report -and $failing.capture_report -and
+            [FixtureDialog]::SameFile($working.capture_report, $baselineReport) -and
+            [FixtureDialog]::SameFile($failing.capture_report, $comparisonReport)
+    }
+    Close-Artifact
+
+    Open-Artifact @('--open-cpu-profile','"saved CPU.folded"') 'CPU flame graph'
+    Invoke-Button (Wait-Until 'return to diagnostics after restart' { Find-Element 'Return to diagnostics overview' $button })
+    Invoke-Button (Wait-Until 'remembered working trace on restart' { Find-Element 'Reopen reported working.strace' $button })
+    $null = Wait-Until 'reopening history restores its verified report' {
+        Find-Element "Capture coverage${dot}Complete${dot}Command exit status 0"
+    }
+    Open-DiagnosticHistory
+    Choose-DiagnosticFileAction 'reported working.strace' 'Use as baseline'
+    Choose-DiagnosticFileAction 'reported failing.strace' 'Compare with baseline'
+    $null = Wait-Until 'comparing from history restores both verified presets' { Find-Element $presetMismatch }
+
+    $validReport = [IO.File]::ReadAllBytes($comparisonReport)
+    try {
+        [IO.File]::Copy($badReport, $comparisonReport, $true)
+        Open-DiagnosticHistory
+        Choose-DiagnosticFileAction 'reported failing.strace' 'Compare with baseline'
+        $null = Wait-Until 'a stale report warns on its side and keeps the comparison' {
+            (Find-Element "Working capture${dot}Complete${dot}Command exit status 0") -and
+                (Find-Element "Failing${dot}reported failing.strace") -and !(Find-Element $presetMismatch) -and
+                @(Get-NativeTextLabels | Where-Object {
+                    $_.StartsWith("Failing capture${dot}Saved capture report could not be verified") -and $_.Contains('SHA-256 differs')
+                }).Count -gt 0
+        }
+    } finally {
+        [IO.File]::WriteAllBytes($comparisonReport, $validReport)
+    }
+    Open-DiagnosticHistory
+    Choose-DiagnosticFileAction 'reported failing.strace' 'Compare with baseline'
+    $null = Wait-Until 'the retained association recovers after restoring the report' { Find-Element $presetMismatch }
 } finally {
     Close-Artifact
 }

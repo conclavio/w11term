@@ -1,6 +1,6 @@
 use super::{Comparison, Kind, Row, RowMatch, TimingAnchor, TimingThresholds};
 use crate::syscall_trace::{
-    CaptureCoverage, CaptureOutcome, CapturePresetMismatch, MAX_QUERY_CHARS, MergeOrder, Outcome,
+    CaptureCoverage, CapturePresetMismatch, MAX_QUERY_CHARS, MergeOrder, Outcome, SourceCapture,
     Trace, duration_delta_ms,
 };
 use serde::{Serialize, Serializer, ser::SerializeSeq};
@@ -130,7 +130,7 @@ impl Comparison {
                 "Invalid syscall comparison row or evidence index",
             ));
         }
-        let [working, failing] = coverage.outcomes;
+        let [working, failing] = coverage.sources;
         let report = Report {
             schema_version: 1,
             working: source(&self.traces[0], working),
@@ -244,11 +244,11 @@ struct Source<'a> {
     file_names: Vec<Cow<'a, str>>,
     events: usize,
     merge_order: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    capture_outcome: Option<CaptureOutcome>,
+    #[serde(flatten)]
+    capture: SourceCapture,
 }
 
-fn source(trace: &Trace, capture_outcome: Option<CaptureOutcome>) -> Source<'_> {
+fn source(trace: &Trace, capture: SourceCapture) -> Source<'_> {
     Source {
         file_names: trace
             .sources
@@ -261,7 +261,7 @@ fn source(trace: &Trace, capture_outcome: Option<CaptureOutcome>) -> Source<'_> 
             MergeOrder::Epoch => "epoch",
             MergeOrder::Clock { .. } => "clock",
         },
-        capture_outcome,
+        capture,
     }
 }
 

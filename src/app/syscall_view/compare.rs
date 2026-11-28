@@ -167,13 +167,13 @@ impl TerminalApp {
                     self.diagnostic_control.finish(&ticket, &result);
                     match result {
                         Ok(Some(comparison)) => {
+                            let [working, failing] = comparison.traces().clone();
                             let before = if page.loaded.is_none() {
-                                page.load(comparison.traces()[0].clone());
-                                Some(comparison.traces()[0].paths())
+                                page.load(working.clone());
+                                Some(working)
                             } else {
                                 None
                             };
-                            let paths = comparison.traces()[1].paths();
                             let state = &mut page.comparison;
                             *state = ViewState {
                                 open: true,
@@ -182,17 +182,9 @@ impl TerminalApp {
                             };
                             state.filter(false);
                             if let Some(before) = before {
-                                self.remember_diagnostic(
-                                    w11term::diagnostic_history::Kind::SyscallTrace,
-                                    before,
-                                    ctx,
-                                );
+                                self.remember_syscall_trace(&before, None, ctx);
                             }
-                            self.remember_diagnostic(
-                                w11term::diagnostic_history::Kind::SyscallTrace,
-                                paths,
-                                ctx,
-                            );
+                            self.remember_syscall_trace(&failing, None, ctx);
                         }
                         Ok(None) => (),
                         Err(error) => page.status = Some(error),

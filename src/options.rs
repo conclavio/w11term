@@ -1245,14 +1245,8 @@ impl DiagnosticLaunch {
                 "--failing-report requires exactly one --compare-with trace file"
             );
             return Ok(Self::SyscallWithReports {
-                before: TraceInput {
-                    paths: before.paths,
-                    capture_report: working_report,
-                },
-                after: after.map(|after| TraceInput {
-                    paths: after.paths,
-                    capture_report: failing_report,
-                }),
+                before: TraceInput::new(before.paths, working_report),
+                after: after.map(|after| TraceInput::new(after.paths, failing_report)),
             });
         }
         Ok(match after {
@@ -2224,13 +2218,18 @@ mod tests {
             [std::path::absolute("before.strace").unwrap()]
         );
         assert_eq!(
-            before.capture_report,
-            Some(std::path::absolute("before report.json").unwrap())
+            before,
+            TraceInput::new(
+                vec![std::path::absolute("before.strace").unwrap()],
+                Some(std::path::absolute("before report.json").unwrap()),
+            )
         );
-        assert_eq!(after.paths, [std::path::absolute("after.strace").unwrap()]);
         assert_eq!(
-            after.capture_report,
-            Some(std::path::absolute("after report.json").unwrap())
+            after,
+            TraceInput::new(
+                vec![std::path::absolute("after.strace").unwrap()],
+                Some(std::path::absolute("after report.json").unwrap()),
+            )
         );
         let standalone = parse(&[open, "before.strace", "--working-report", "before.json"])
             .unwrap()

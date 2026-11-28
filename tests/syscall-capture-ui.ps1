@@ -261,6 +261,13 @@ try {
         $notice = Find-TraceText $prefix
         $notice -and [FixtureDialog]::SameFile($captureReport, $notice.Current.Name.Substring($prefix.Length))
     }
+    $captureHistory = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
+    $null = Wait-Until 'the report saved by the capture viewer enters history' {
+        $entries = ([IO.File]::ReadAllText($captureHistory) | ConvertFrom-Json).entries
+        $entries | Where-Object { $_.paths.Count -eq 1 -and $_.capture_report -and
+            [FixtureDialog]::SameFile($_.paths[0], $destination) -and
+            [FixtureDialog]::SameFile($_.capture_report, $captureReport) }
+    }
     $reportSettings = Join-Path $State 'verified syscall settings.json'
     $verified = & $Cli verify-syscall-capture-report $destination $captureReport --save-settings $reportSettings | ConvertFrom-Json
     $report = $verified.result.report
@@ -289,6 +296,12 @@ try {
             (Find-Element 'Working directory /home/test') -and
             (Find-TraceText 'Recorded SSH ') -and
             (Find-Element "SHA-256 $($report.sha256)")
+    }
+    $null = Wait-Until 'verifying the report remembers it under the renamed trace' {
+        $entries = ([IO.File]::ReadAllText($captureHistory) | ConvertFrom-Json).entries
+        $entries | Where-Object { $_.paths.Count -eq 1 -and $_.capture_report -and
+            [FixtureDialog]::SameFile($_.paths[0], $renamed) -and
+            [FixtureDialog]::SameFile($_.capture_report, $captureReport) }
     }
     Click $repeatLabel
     Wait-RepeatDraft

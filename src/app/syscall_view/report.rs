@@ -66,12 +66,18 @@ impl TerminalApp {
                             "Saved syscall capture report · {}",
                             safe_text(&path.display().to_string())
                         ));
+                        if let Some(trace) = page.loaded.clone() {
+                            self.remember_syscall_trace(&trace, Some(path), ctx);
+                        }
                     }
                     Ok(Some(Outcome::Verified(report))) => {
                         page.status = Some(format!(
                             "Trace file matches report · {} bytes verified",
                             report.attach()
                         ));
+                        if let Some(trace) = page.loaded.clone() {
+                            self.remember_syscall_trace(&trace, None, ctx);
+                        }
                     }
                     Ok(None) => {}
                     Err(error) => page.status = Some(error),
@@ -233,7 +239,14 @@ pub(super) fn report_picker(trace: &Trace, save: bool) -> file_picker::Purpose {
 }
 
 pub(super) fn coverage_label(trace: &Trace, label: &str) -> Option<String> {
-    let outcome = trace.capture_outcome()?;
+    let Some(outcome) = trace.capture_outcome() else {
+        return trace.capture_report_warning().map(|warning| {
+            format!(
+                "{label} · Saved capture report could not be verified · {}",
+                preview(&warning, 512)
+            )
+        });
+    };
     let coverage = if outcome.command_exit_status.is_some() {
         "Complete"
     } else {

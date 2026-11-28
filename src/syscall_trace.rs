@@ -333,28 +333,76 @@ struct Source {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TraceInput {
     pub paths: Vec<PathBuf>,
-    pub capture_report: Option<PathBuf>,
+    report: Option<InputReport>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InputReport {
+    Required(PathBuf),
+    Remembered(PathBuf),
 }
 
 impl From<Vec<PathBuf>> for TraceInput {
     fn from(paths: Vec<PathBuf>) -> Self {
-        Self {
-            paths,
-            capture_report: None,
-        }
+        Self::new(paths, None)
     }
 }
 
 impl TraceInput {
+    pub fn new(paths: Vec<PathBuf>, report: Option<PathBuf>) -> Self {
+        Self {
+            paths,
+            report: report.map(InputReport::Required),
+        }
+    }
+
+    pub fn remembered(paths: Vec<PathBuf>, report: Option<PathBuf>) -> Self {
+        Self {
+            paths,
+            report: report.map(InputReport::Remembered),
+        }
+    }
+
     pub fn open(self) -> Result<Trace> {
-        let Some(report) = self.capture_report else {
+        let Some(report) = self.report else {
             return Trace::open(self.paths);
         };
-        let [path]: [PathBuf; 1] = self
-            .paths
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("A capture report requires a single trace file"))?;
-        Trace::open_with_capture_report(path, &report)
+        ensure!(
+            self.paths.len() == 1,
+            "A capture report requires a single trace file"
+        );
+        let sources = Trace::read_sources(self.paths)?;
+        let (path, required) = match report {
+            InputReport::Required(path) => (path, true),
+            InputReport::Remembered(path) => (path, false),
+        };
+        let report = SyscallCaptureReport::read(&path).and_then(|report| {
+            report.verify_bytes(&sources[0].bytes)?;
+            Ok(report)
+        });
+        let (verified, warning) = match report {
+            Ok(report) => (
+                Some(VerifiedReport {
+                    path,
+                    report: Arc::new(report),
+                    explicit: required,
+                }),
+                None,
+            ),
+            Err(error) if required => return Err(error),
+            Err(error) => {
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                let warning = format!("{name} · {error:#}").chars().take(1024).collect();
+                (None, Some(warning))
+            }
+        };
+        let mut trace = Trace::parse(sources)?;
+        trace.verified_report = RwLock::new(verified);
+        trace.remembered_report_error = warning;
+        Ok(trace)
     }
 }
 
@@ -364,9 +412,16 @@ pub struct Trace {
     groups: Vec<Group>,
     merge_order: MergeOrder,
     capture_outcome: Option<CaptureOutcome>,
-    verified_report: RwLock<Option<(PathBuf, Arc<SyscallCaptureReport>)>>,
+    verified_report: RwLock<Option<VerifiedReport>>,
+    remembered_report_error: Option<String>,
     pub incomplete: usize,
     pub errors: usize,
+}
+
+struct VerifiedReport {
+    path: PathBuf,
+    report: Arc<SyscallCaptureReport>,
+    explicit: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -397,32 +452,42 @@ pub struct CapturePresetMismatch {
 }
 
 struct CaptureCoverage {
-    outcomes: [Option<CaptureOutcome>; 2],
+    sources: [SourceCapture; 2],
     preset_mismatch: Option<CapturePresetMismatch>,
+}
+
+#[derive(Serialize)]
+struct SourceCapture {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture_outcome: Option<CaptureOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture_report_warning: Option<String>,
 }
 
 impl CaptureCoverage {
     fn new(traces: &[Arc<Trace>; 2]) -> Self {
-        let outcomes = traces.each_ref().map(|trace| trace.capture_outcome());
-        let [working, failing] = outcomes
+        let sources = traces.each_ref().map(|trace| trace.capture_source());
+        let [working, failing] = sources
             .each_ref()
-            .map(|side| side.as_ref().map(|outcome| outcome.preset));
+            .map(|side| side.capture_outcome.as_ref().map(|outcome| outcome.preset));
         let preset_mismatch = working.zip(failing).and_then(|(working, failing)| {
             (working != failing).then_some(CapturePresetMismatch { working, failing })
         });
         Self {
-            outcomes,
+            sources,
             preset_mismatch,
         }
     }
 
     fn inconclusive(&self) -> bool {
         self.preset_mismatch.is_some()
-            || self
-                .outcomes
-                .iter()
-                .flatten()
-                .any(|outcome| outcome.command_exit_status.is_none())
+            || self.sources.iter().any(|side| {
+                side.capture_report_warning.is_some()
+                    || side
+                        .capture_outcome
+                        .as_ref()
+                        .is_some_and(|outcome| outcome.command_exit_status.is_none())
+            })
     }
 }
 
@@ -439,7 +504,11 @@ impl CaptureReportAttachment {
             .trace
             .verified_report
             .write()
-            .expect("trace report lock") = Some((self.path, self.report));
+            .expect("trace report lock") = Some(VerifiedReport {
+            path: self.path,
+            report: self.report,
+            explicit: true,
+        });
         bytes
     }
 }
@@ -450,10 +519,7 @@ impl Trace {
     }
 
     pub fn open_with_capture_report(path: PathBuf, report_path: &Path) -> Result<Self> {
-        let report = SyscallCaptureReport::read(report_path)?;
-        let mut trace = Self::open_verified_capture(path, &report)?;
-        trace.verified_report = RwLock::new(Some((report_path.to_path_buf(), Arc::new(report))));
-        Ok(trace)
+        TraceInput::new(vec![path], Some(report_path.to_path_buf())).open()
     }
 
     pub fn open_capture(capture: &SyscallCapture) -> Result<Self> {
@@ -491,7 +557,15 @@ impl Trace {
         self.verified_report
             .read()
             .expect("trace report lock")
-            .clone()
+            .as_ref()
+            .map(|verified| (verified.path.clone(), verified.report.clone()))
+    }
+
+    pub fn take_report_path_to_remember(&self) -> Option<PathBuf> {
+        // A background reopen may finish after another window has linked a new report.
+        let mut verified = self.verified_report.write().expect("trace report lock");
+        let verified = verified.as_mut()?;
+        std::mem::take(&mut verified.explicit).then(|| verified.path.clone())
     }
 
     pub fn clear_verified_capture_report(&self) {
@@ -499,10 +573,28 @@ impl Trace {
     }
 
     pub fn capture_outcome(&self) -> Option<CaptureOutcome> {
-        self.capture_outcome.clone().or_else(|| {
-            let verified = self.verified_report.read().expect("trace report lock");
-            verified.as_ref().map(|(_, report)| report.as_ref().into())
-        })
+        self.capture_source().capture_outcome
+    }
+
+    pub fn capture_report_warning(&self) -> Option<String> {
+        self.capture_source().capture_report_warning
+    }
+
+    fn capture_source(&self) -> SourceCapture {
+        let verified = self.verified_report.read().expect("trace report lock");
+        let capture_outcome = self.capture_outcome.clone().or_else(|| {
+            verified
+                .as_ref()
+                .map(|verified| verified.report.as_ref().into())
+        });
+        let capture_report_warning = capture_outcome
+            .is_none()
+            .then(|| self.remembered_report_error.clone())
+            .flatten();
+        SourceCapture {
+            capture_outcome,
+            capture_report_warning,
+        }
     }
 
     fn read_sources(paths: Vec<PathBuf>) -> Result<Vec<Source>> {
@@ -657,6 +749,7 @@ impl Trace {
             merge_order,
             capture_outcome: None,
             verified_report: RwLock::default(),
+            remembered_report_error: None,
             incomplete,
             errors,
         })

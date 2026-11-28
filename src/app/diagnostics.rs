@@ -2,6 +2,7 @@ use super::*;
 use std::{cell::RefCell, collections::VecDeque};
 use w11term::diagnostic_history::{Artifact, Entry, Kind, Store};
 use w11term::options::DiagnosticLaunch;
+use w11term::syscall_trace::{Trace, TraceInput};
 
 mod files;
 
@@ -49,9 +50,13 @@ pub enum RecentAction {
 
 enum Edit {
     Load,
-    Remember(Artifact),
+    Remember(Artifact, Option<std::path::PathBuf>),
     Pin(Arc<Entry>, bool),
     Forget(Arc<Entry>),
+}
+
+fn remembered_trace(entry: &Entry) -> TraceInput {
+    TraceInput::remembered(entry.artifact.paths.clone(), entry.capture_report.clone())
 }
 
 #[derive(Default)]
@@ -434,15 +439,20 @@ impl TerminalApp {
                 self.close_empty_diagnostics_window(ctx);
             }
             Action::Files(action) => self.diagnostic_files_action(action, ctx),
-            Action::Recent(entry, action)
-                if self.diagnostics_open
-                    && self
-                        .diagnostics_recent
-                        .entries
-                        .iter()
-                        .any(|current| current.entry.artifact == entry.artifact) =>
-            {
+            Action::Recent(entry, action) if self.diagnostics_open => {
+                let Some(entry) = self
+                    .diagnostics_recent
+                    .entries
+                    .iter()
+                    .find(|row| row.entry.artifact == entry.artifact)
+                    .map(|row| row.entry.clone())
+                else {
+                    return;
+                };
                 match action {
+                    RecentAction::Open if entry.artifact.kind == Kind::SyscallTrace => {
+                        self.open_saved_syscall_trace(remembered_trace(&entry), ctx);
+                    }
                     RecentAction::Open => self.open_diagnostic_artifact(&entry.artifact, ctx),
                     RecentAction::Pin(pinned) => {
                         self.edit_diagnostics_recent(Edit::Pin(entry, pinned), ctx)
@@ -461,11 +471,25 @@ impl TerminalApp {
                     {
                         self.diagnostics_recent.baseline = None;
                     }
-                    RecentAction::Compare(before)
-                        if matches!(self.diagnostics_recent.baseline_menu(&entry), BaselineMenu::Compare(current)
-                            if current.artifact == before.artifact) =>
-                    {
-                        self.compare_saved_diagnostics(&before.artifact, &entry.artifact, ctx);
+                    RecentAction::Compare(before) => {
+                        if let BaselineMenu::Compare(current) =
+                            self.diagnostics_recent.baseline_menu(&entry)
+                            && current.artifact == before.artifact
+                        {
+                            if current.artifact.kind == Kind::SyscallTrace {
+                                self.compare_saved_syscall_traces(
+                                    remembered_trace(&current),
+                                    remembered_trace(&entry),
+                                    ctx,
+                                );
+                            } else {
+                                self.compare_saved_diagnostics(
+                                    &current.artifact,
+                                    &entry.artifact,
+                                    ctx,
+                                );
+                            }
+                        }
                     }
                     _ => (),
                 }
@@ -491,11 +515,12 @@ impl TerminalApp {
                                 }
                             })
                             .collect();
-                        recent.baseline = recent.baseline.take().filter(|before| {
+                        recent.baseline = recent.baseline.take().and_then(|before| {
                             recent
                                 .entries
                                 .iter()
-                                .any(|row| row.entry.artifact == before.artifact)
+                                .find(|row| row.entry.artifact == before.artifact)
+                                .map(|row| row.entry.clone())
                         });
                         recent.status = None;
                     }
@@ -514,10 +539,32 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         self.edit_diagnostics_recent(
-            Edit::Remember(Artifact {
-                kind,
-                paths: paths.into_iter().collect(),
-            }),
+            Edit::Remember(
+                Artifact {
+                    kind,
+                    paths: paths.into_iter().collect(),
+                },
+                None,
+            ),
+            ctx,
+        );
+    }
+
+    pub(super) fn remember_syscall_trace(
+        &mut self,
+        trace: &Trace,
+        saved_report: Option<std::path::PathBuf>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let report = saved_report.or_else(|| trace.take_report_path_to_remember());
+        self.edit_diagnostics_recent(
+            Edit::Remember(
+                Artifact {
+                    kind: Kind::SyscallTrace,
+                    paths: trace.paths(),
+                },
+                report,
+            ),
             ctx,
         );
     }
@@ -542,7 +589,9 @@ impl TerminalApp {
                     let store = Store::user()?;
                     match edit {
                         Edit::Load => store.list(),
-                        Edit::Remember(artifact) => store.remember(&artifact),
+                        Edit::Remember(artifact, report) => {
+                            store.remember_with_report(&artifact, report.as_deref())
+                        }
                         Edit::Pin(entry, pinned) => store.set_pinned(&entry.artifact, pinned),
                         Edit::Forget(entry) => store.forget(&entry.artifact),
                     }
@@ -578,7 +627,7 @@ impl TerminalApp {
                 );
             }
             (Kind::SyscallTrace, paths) => {
-                self.syscall_view_action(syscall_view::Action::OpenRecent(paths.to_vec()), ctx);
+                self.open_saved_syscall_trace(paths.to_vec().into(), ctx);
             }
             _ => (),
         }
@@ -818,7 +867,9 @@ impl TerminalApp {
                 Kind::SyscallTrace => "Syscall trace",
             };
             let count = artifact.paths.len();
-            let scope = if count > 1 {
+            let scope = if entry.capture_report.is_some() {
+                " · Capture report".to_owned()
+            } else if count > 1 {
                 format!(" · {count} files")
             } else {
                 String::new()

@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 use w11term::control::{SyscallFilter, SyscallOptions};
-use w11term::syscall_trace::Trace;
+use w11term::syscall_trace::{ChangeCheckStatus, Comparison, Trace, TraceInput};
 
 fn checksum(trace: &[u8]) -> String {
     Sha256::digest(trace)
@@ -27,6 +27,79 @@ fn capture_report(trace: &[u8], stop: &str, exit: Option<u8>) -> Value {
                         "max_mib": 1, "string_size": 128, "filter": "all"}
         }
     })
+}
+
+#[test]
+fn reopening_a_stale_report_keeps_the_trace_and_records_a_warning() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("capture.strace");
+    let report = root.path().join("capture.json");
+    let bytes = b"21 close(3) = 0\n";
+    fs::write(&path, bytes).unwrap();
+    let remembered = || {
+        TraceInput::remembered(vec![path.clone()], Some(report.clone()))
+            .open()
+            .unwrap()
+    };
+    let absent = remembered();
+    assert_eq!(absent.events().len(), 1);
+    assert!(
+        absent
+            .capture_report_warning()
+            .unwrap()
+            .contains("Opening the syscall capture report")
+    );
+
+    let wrong = capture_report(b"21 close(4) = 0\n", "command-exited", Some(0));
+    fs::write(&report, wrong.to_string()).unwrap();
+    assert!(
+        TraceInput::new(vec![path.clone()], Some(report.clone()))
+            .open()
+            .is_err()
+    );
+    let failing = Arc::new(remembered());
+    assert!(failing.capture_outcome().is_none());
+    assert!(
+        failing
+            .capture_report_warning()
+            .unwrap()
+            .contains("SHA-256 differs")
+    );
+    let comparison = Comparison::build(
+        Arc::new(Trace::open(vec![path.clone()]).unwrap()),
+        failing.clone(),
+    );
+    let mut output = Vec::new();
+    let checked = comparison
+        .write_json_with_change_check("", false, None, &mut output)
+        .unwrap();
+    assert!(matches!(checked, ChangeCheckStatus::Inconclusive));
+    let report_json: Value = serde_json::from_slice(&output).unwrap();
+    assert!(
+        report_json["failing"]["capture_report_warning"]
+            .as_str()
+            .unwrap()
+            .contains("SHA-256 differs")
+    );
+
+    fs::write(
+        &report,
+        capture_report(bytes, "command-exited", Some(0)).to_string(),
+    )
+    .unwrap();
+    failing
+        .prepare_capture_report(report.clone())
+        .unwrap()
+        .attach();
+    assert!(failing.capture_report_warning().is_none());
+    assert_eq!(
+        failing.take_report_path_to_remember().as_ref(),
+        Some(&report)
+    );
+    assert!(failing.take_report_path_to_remember().is_none());
+    let reopened = remembered();
+    assert!(reopened.take_report_path_to_remember().is_none());
+    assert_eq!(reopened.verified_capture_report().unwrap().0, report);
 }
 
 #[test]

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs::{File, TryLockError},
     io::{ErrorKind, Read},
-    path::PathBuf,
+    path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
@@ -61,6 +61,28 @@ pub struct Entry {
     pub artifact: Artifact,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_report: Option<PathBuf>,
+}
+
+impl Entry {
+    fn valid(&self) -> bool {
+        self.artifact.valid()
+            && self.capture_report.as_ref().is_none_or(|path| {
+                path.is_absolute()
+                    && self.artifact.kind == Kind::SyscallTrace
+                    && self.artifact.paths.len() == 1
+            })
+    }
+
+    fn size(&self) -> Result<usize> {
+        let bytes = if self.capture_report.is_some() {
+            serde_json::to_vec_pretty(self)?
+        } else {
+            serde_json::to_vec_pretty(&self.artifact)?
+        };
+        Ok(bytes.len())
+    }
 }
 
 fn pinned_count(entries: &[Entry]) -> usize {
@@ -104,12 +126,12 @@ impl Store {
                 && pinned <= MAX_PINNED
                 && recent.len() <= MAX_RECENT
                 && recent.iter().all(|entry| !entry.pinned)
-                && catalog.entries.iter().all(|entry| entry.artifact.valid()),
+                && catalog.entries.iter().all(Entry::valid),
             "Recent diagnostics file has invalid entries",
         );
         for entry in &catalog.entries {
             ensure!(
-                serde_json::to_vec_pretty(&entry.artifact)?.len() <= MAX_ENTRY_BYTES,
+                entry.size()? <= MAX_ENTRY_BYTES,
                 "Recent diagnostics file has an oversized entry",
             );
         }
@@ -121,29 +143,45 @@ impl Store {
     }
 
     pub fn remember(&self, artifact: &Artifact) -> Result<Vec<Entry>> {
+        self.remember_with_report(artifact, None)
+    }
+
+    pub fn remember_with_report(
+        &self,
+        artifact: &Artifact,
+        capture_report: Option<&Path>,
+    ) -> Result<Vec<Entry>> {
         ensure!(
             artifact.valid(),
             "Recent diagnostics requires absolute artifact paths"
         );
-        ensure!(
-            serde_json::to_vec_pretty(artifact)?.len() <= MAX_ENTRY_BYTES,
-            "The artifact has too many path bytes to remember",
-        );
         self.update(|entries| {
-            if let Some(index) = entries.iter().position(|entry| entry.artifact == *artifact) {
-                if entries[index].pinned {
+            let index = entries.iter().position(|entry| entry.artifact == *artifact);
+            let previous = index.map(|index| &entries[index]);
+            let entry = Entry {
+                artifact: artifact.clone(),
+                pinned: previous.is_some_and(|entry| entry.pinned),
+                capture_report: capture_report
+                    .map(Path::to_path_buf)
+                    .or_else(|| previous.and_then(|entry| entry.capture_report.clone())),
+            };
+            ensure!(
+                entry.valid(),
+                "A remembered capture report requires an absolute path and a single syscall trace"
+            );
+            ensure!(
+                entry.size()? <= MAX_ENTRY_BYTES,
+                "The artifact has too many path bytes to remember"
+            );
+            if let Some(index) = index {
+                if entry.pinned {
+                    entries[index] = entry;
                     return Ok(());
                 }
                 entries.remove(index);
             }
             let pinned = pinned_count(entries);
-            entries.insert(
-                pinned,
-                Entry {
-                    artifact: artifact.clone(),
-                    pinned: false,
-                },
-            );
+            entries.insert(pinned, entry);
             entries.truncate(pinned + MAX_RECENT);
             Ok(())
         })
@@ -164,6 +202,10 @@ impl Store {
             );
             let mut entry = entries.remove(index);
             entry.pinned = pin;
+            ensure!(
+                entry.size()? <= MAX_ENTRY_BYTES,
+                "The artifact has too many path bytes to pin"
+            );
             let index = if pin { 0 } else { pinned_count(entries) };
             entries.insert(index, entry);
             entries.truncate(pinned_count(entries) + MAX_RECENT);
@@ -230,6 +272,48 @@ mod tests {
         open().forget(&artifact).unwrap();
         assert!(open().list().unwrap().is_empty());
         assert_eq!(std::fs::read(first).unwrap(), b"trace");
+    }
+
+    #[test]
+    fn remembers_new_report_paths_without_moving_a_pinned_trace() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("history.json");
+        let store = Store {
+            path: history.clone(),
+        };
+        let trace = Artifact {
+            kind: Kind::SyscallTrace,
+            paths: vec![dir.path().join("work.strace")],
+        };
+        let report = dir.path().join("work.json");
+        let replacement = dir.path().join("verified again.json");
+        store.remember_with_report(&trace, Some(&report)).unwrap();
+        store.set_pinned(&trace, true).unwrap();
+        store
+            .remember_with_report(&trace, Some(&replacement))
+            .unwrap();
+        store.remember(&trace).unwrap();
+        let entries = (Store { path: history }).list().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].artifact, trace);
+        assert!(entries[0].pinned);
+        assert_eq!(entries[0].capture_report, Some(replacement));
+
+        let split = Artifact {
+            kind: Kind::SyscallTrace,
+            paths: vec![report.clone(), dir.path().join("other.2")],
+        };
+        let packet = Artifact {
+            kind: Kind::PacketCapture,
+            paths: vec![dir.path().join("run.pcap")],
+        };
+        assert!(store.remember_with_report(&split, Some(&report)).is_err());
+        assert!(store.remember_with_report(&packet, Some(&report)).is_err());
+        assert!(
+            store
+                .remember_with_report(&trace, Some(Path::new("relative.json")))
+                .is_err()
+        );
     }
 
     #[test]
