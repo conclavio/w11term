@@ -1,10 +1,12 @@
-//! Shared parsing, comparison and JSON export for saved folded CPU stacks.
+//! Shared parsing, summaries, comparison and export for saved folded CPU stacks.
 
 mod compare;
 pub mod flame_graph;
+mod hotspots;
 mod profile;
 
 pub use compare::{Change, Comparison, FilteredComparison};
+pub use hotspots::{HotspotSort, HotspotSummary};
 pub(crate) use profile::MAX_FILE_BYTES;
 pub use profile::{Frame, Profile, Search};
 

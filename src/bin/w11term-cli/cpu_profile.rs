@@ -14,7 +14,7 @@ use std::{
 use w11term::{
     control::{CpuCallGraph, CpuProfileOptions, Reply, Request},
     cpu_profile::{
-        Comparison, Profile,
+        Comparison, HotspotSort, Profile,
         flame_graph::{Differential, ProfileSide, write_svg},
     },
     ssh::{CpuCaptureSettings, verify_cpu_profile_report},
@@ -45,6 +45,47 @@ pub(super) const COMPARE_HELP: &str = concat!(
     "[--before-report PATH] [--after-report PATH] [--max-stack-increase-pp POINTS] [--output-file PATH]\n",
     "w11term-cli compare-cpu-profiles BEFORE AFTER --format svg [--widths before|after] [--output-file PATH]",
 );
+
+pub(super) const INSPECT_VERB: &str = "inspect-cpu-profile";
+pub(super) const INSPECT_HELP: &str = concat!(
+    "w11term-cli inspect-cpu-profile PROFILE ",
+    "[--sort self|inclusive] [--filter TEXT] [--limit 1..500] [--output-file PATH]",
+);
+
+pub(super) fn inspect_file(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let [input, rest @ ..] = args else {
+        bail!("Provide the folded profile path");
+    };
+    let CaptureFlags { flags, .. } =
+        read_capture_flags(INSPECT_VERB, rest.iter().cloned(), |flag| {
+            matches!(flag, "--sort" | "--filter" | "--limit" | "--output-file")
+        })?;
+    let sort = match flags.get("--sort").map(String::as_str) {
+        None | Some("self") => HotspotSort::SelfSamples,
+        Some("inclusive") => HotspotSort::Inclusive,
+        Some(_) => bail!("--sort requires self or inclusive"),
+    };
+    let limit = flags
+        .get("--limit")
+        .map_or("20", String::as_str)
+        .parse::<usize>()
+        .ok()
+        .filter(|limit| (1..=500).contains(limit))
+        .context("--limit requires an integer from 1 to 500")?;
+    let input = Path::new(input);
+    let profile = Profile::open(input)
+        .with_context(|| format!("Reading the CPU profile {}", input.display()))?;
+    let summary = profile.hotspots(
+        flags.get("--filter").map_or("", String::as_str),
+        sort,
+        limit,
+    );
+    offline::write_report(
+        stdout,
+        flags.get("--output-file").map(String::as_str),
+        |dest| summary.write_json(input, dest),
+    )
+}
 
 pub(super) const EXPORT_VERB: &str = "export-cpu-flame-graph";
 pub(super) const EXPORT_HELP: &str =

@@ -2057,6 +2057,14 @@ Open **CPU flame graph** from **More** or the command palette, then choose **Ope
 
 Width represents samples. Callers are below their callees. Hover for the sample count and share of the full capture, or click a frame to zoom. Use **Up** to return to its caller and **Reset zoom** for the full capture. **Shallower** and **Deeper** move through stacks taller than the panel. Search highlights symbols and counts each matching sample once, even when multiple frames in that stack match. Use **Previous** and **Next** to zoom to matches by sample count. **Export SVG** saves the current branch at every depth to a new file. [CPU flame graphs](https://www.brendangregg.com/FlameGraphs/cpuflamegraphs.html)
 
+`inspect-cpu-profile` ranks symbols in a saved folded profile offline. Self samples end at the symbol. Inclusive samples also cover its callees and count each sample once per symbol, including recursive calls. Percentages use the total for the full capture. The default order is self samples. Use `--sort inclusive` to rank by inclusive samples. Equal counts are ordered by original symbol name.
+
+The version-1 JSON includes the capture's total samples and distinct stacks. Use `--filter` for a case-insensitive literal symbol search. The report's `matching_samples` counts each sample once across all matching symbols, and `matching_symbols` reports the number of symbols before the row limit. Use `--limit` to show 1 to 500 rows, with 20 by default. Use `--output-file` to save the JSON to a new file and return its absolute path in the CLI reply.
+
+```powershell
+& $ctl inspect-cpu-profile '.\cpu.folded' --sort inclusive --filter 'parse' --limit 10
+```
+
 `export-cpu-flame-graph` exports a single folded profile without launching w11term or opening an SSH connection. It sends SVG to stdout by default. With `--output-file`, it saves to a new file and returns its absolute path in `result.path`. Use `--stack` with the exact, case-sensitive path from the outermost caller to zoom in. Quote the path so the shell preserves its semicolons. Frame tooltips still show sample share of the entire capture.
 
 ```powershell

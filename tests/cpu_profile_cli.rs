@@ -545,6 +545,132 @@ fn invalid_inputs_fail_before_creating_a_report() {
 }
 
 #[test]
+fn inspects_self_and_inclusive_hotspots_across_recursive_and_disjoint_branches() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let source = "single profile.folded";
+    fs::write(
+        path.join(source),
+        concat!(
+            "main;work;work;workleaf 25\nmain;work 10\nmain;work;workleaf 5\n",
+            "main;ready 20\nother;work;otherleaf 20\n[unknown] 15\nmain 5\n",
+        ),
+    )
+    .unwrap();
+    let read = |options: &[&str]| -> Value {
+        let output = run_offline(path, &["inspect-cpu-profile", source], options);
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let default = read(&[]);
+    assert_eq!(default["schema_version"], 1);
+    assert_eq!(default["file_name"], source);
+    assert_eq!(default["total_samples"], 100);
+    assert_eq!(default["matching_samples"], 100);
+    assert_eq!(default["distinct_stacks"], 7);
+    assert_eq!(default["matching_symbols"], 7);
+    assert_eq!(default["sort"], "self");
+    let rows = default["hotspots"].as_array().unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row["symbol"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "workleaf",
+            "otherleaf",
+            "ready",
+            "[unknown]",
+            "work",
+            "main",
+            "other"
+        ]
+    );
+    assert_eq!(rows[0]["self_samples"], 30);
+    assert_eq!(rows[0]["inclusive_samples"], 30);
+    assert_eq!(rows[3]["self_percent"], 15.0);
+
+    let inclusive = read(&["--sort", "inclusive", "--limit", "2"]);
+    assert_eq!(inclusive["sort"], "inclusive");
+    assert_eq!(inclusive["matching_symbols"], 7);
+    let rows = inclusive["hotspots"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["symbol"], "main");
+    assert_eq!(rows[0]["inclusive_samples"], 65);
+    assert_eq!(
+        rows[1],
+        json!({
+            "symbol": "work",
+            "self_samples": 10,
+            "self_percent": 10.0,
+            "inclusive_samples": 60,
+            "inclusive_percent": 60.0
+        })
+    );
+
+    let filtered = read(&["--filter", " WoRK ", "--limit", "1"]);
+    assert_eq!(filtered["filter"], "WoRK");
+    assert_eq!(filtered["matching_symbols"], 2);
+    assert_eq!(filtered["matching_samples"], 60);
+    assert_eq!(filtered["matching_percent"], 60.0);
+    let profile = Profile::open(&path.join(source)).unwrap();
+    assert_eq!(filtered["matching_samples"], profile.search("work").samples);
+    assert_eq!(filtered["hotspots"][0]["symbol"], "workleaf");
+    assert_eq!(filtered["hotspots"].as_array().unwrap().len(), 1);
+
+    let no_match = read(&["--filter", "work.*"]);
+    assert_eq!(no_match["matching_samples"], 0);
+    assert_eq!(no_match["matching_symbols"], 0);
+    assert_eq!(no_match["hotspots"], json!([]));
+}
+
+#[test]
+fn saves_the_same_hotspot_report_and_preserves_original_symbol_identity() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let source = "profile.folded";
+    fs::write(
+        path.join(source),
+        "root;foo\u{202e}bar 3\nroot;foo\\u{202e}bar 4\n",
+    )
+    .unwrap();
+    let inspect = |options: &[&str]| run_offline(path, &["inspect-cpu-profile", source], options);
+    let filter = ["--filter", "foo\\u{202e}bar"];
+    let expected = inspect(&filter);
+    assert!(expected.status.success(), "{expected:?}");
+    let report: Value = serde_json::from_slice(&expected.stdout).unwrap();
+    assert_eq!(report["matching_symbols"], 2);
+    assert_eq!(report["matching_samples"], 7);
+    assert_eq!(report["hotspots"][0]["symbol"], "foo\\u{202e}bar");
+    assert_eq!(report["hotspots"][0]["self_samples"], 4);
+    assert_eq!(report["hotspots"][1]["symbol"], "foo\u{202e}bar");
+    assert_eq!(report["hotspots"][1]["self_samples"], 3);
+
+    let target = "CPU hotspot report.json";
+    let save = [filter[0], filter[1], "--output-file", target];
+    let saved = inspect(&save);
+    assert!(saved.status.success(), "{saved:?}");
+    let reply: Value = serde_json::from_slice(&saved.stdout).unwrap();
+    let reported = Path::new(reply["result"]["path"].as_str().unwrap());
+    assert!(reported.is_absolute() && reported.ends_with(target));
+    assert_eq!(fs::read(path.join(target)).unwrap(), expected.stdout);
+    assert!(!inspect(&save).status.success());
+    assert_eq!(fs::read(path.join(target)).unwrap(), expected.stdout);
+
+    for limit in ["0", "501", "many"] {
+        assert_rejected(
+            inspect(&["--limit", limit, "--output-file", "invalid.json"]),
+            "--limit requires an integer from 1 to 500",
+        );
+    }
+    assert_rejected(
+        inspect(&["--sort", "bad"]),
+        "--sort requires self or inclusive",
+    );
+    assert!(!path.join("invalid.json").exists());
+}
+
+#[test]
 fn exports_a_single_flame_graph_and_preserves_capture_shares_when_zoomed() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

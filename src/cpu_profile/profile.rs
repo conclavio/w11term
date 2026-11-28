@@ -33,6 +33,14 @@ impl Frame {
     pub fn end(&self) -> u64 {
         self.start + self.samples
     }
+
+    /// Returns newly covered samples while visiting frames in start order.
+    pub(super) fn add_coverage(&self, covered_end: &mut u64) -> u64 {
+        let end = self.end();
+        let uncovered = end.saturating_sub((*covered_end).max(self.start));
+        *covered_end = (*covered_end).max(end);
+        uncovered
+    }
 }
 
 pub struct Profile {
@@ -230,8 +238,7 @@ impl Profile {
             if needle.is_match(&frame.name) {
                 result.matches.push(id);
                 result.highlighted[id] = true;
-                result.samples += frame.end().saturating_sub(covered_end.max(frame.start));
-                covered_end = covered_end.max(frame.end());
+                result.samples += frame.add_coverage(&mut covered_end);
             }
         }
         result
