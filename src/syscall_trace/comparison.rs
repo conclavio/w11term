@@ -81,7 +81,8 @@ impl TimingAnchor {
 pub struct Comparison {
     traces: [Arc<Trace>; 2],
     rows: Vec<Row>,
-    pub limited: bool,
+    limited: bool,
+    timing_limited: bool,
     timing_thresholds: TimingThresholds,
     orders: [Vec<usize>; 2],
     paired_events: Vec<Option<NonZeroU32>>,
@@ -106,10 +107,12 @@ impl Comparison {
             traces: traces.clone(),
             rows: Vec::new(),
             limited: normalized.iter().any(|side| side.limited),
+            timing_limited: false,
             timing_thresholds,
             orders: Default::default(),
             paired_events: vec![None; traces[0].events.len()],
         };
+        let mut timing_rows = Vec::new();
         for pair in pairs {
             let runs = [0, 1].map(|side| match pair.index[side] {
                 Some(index) => normalized[side].runs(&processes[side].entries[index].events),
@@ -123,8 +126,8 @@ impl Comparison {
                     index.and_then(|index| processes[side].entries[index].image.clone())
                 })
                 .unwrap_or_else(|| "Executable unavailable".into());
-            comparison.compare_process(&runs, image, pair.uncertain);
-            if comparison.rows.len() == MAX_ROWS {
+            comparison.compare_process(&runs, image, pair.uncertain, &mut timing_rows);
+            if comparison.non_timing_full(&timing_rows) {
                 comparison.limited = true;
                 break;
             }
@@ -143,7 +146,10 @@ impl Comparison {
                     time = Some(time.map_or(elapsed, |current: u64| current.min(elapsed)));
                 }
             }
-            time.unwrap_or(u64::MAX)
+            // Preserve insertion order for equal or missing times, including
+            // when a non-timing row reused a slot from an earlier timing row.
+            let insertion_order = row.spans[0].start + row.spans[1].start;
+            (time.unwrap_or(u64::MAX), insertion_order)
         });
         comparison
     }
@@ -158,6 +164,14 @@ impl Comparison {
 
     pub fn timing_thresholds(&self) -> TimingThresholds {
         self.timing_thresholds
+    }
+
+    pub fn limited_for(&self, include_timing: bool) -> bool {
+        self.limited || (include_timing && self.timing_limited)
+    }
+
+    pub fn timing_limited(&self) -> bool {
+        self.timing_limited
     }
 
     /// Locate the row and evidence index for an event in the same source trace.
@@ -269,12 +283,22 @@ impl Comparison {
             .collect()
     }
 
-    fn compare_process(&mut self, runs: &[Vec<Run>; 2], image: Arc<str>, uncertain: bool) {
+    fn non_timing_full(&self, timing_rows: &[usize]) -> bool {
+        self.rows.len() == MAX_ROWS && timing_rows.is_empty()
+    }
+
+    fn compare_process(
+        &mut self,
+        runs: &[Vec<Run>; 2],
+        image: Arc<str>,
+        uncertain: bool,
+        timing_rows: &mut Vec<usize>,
+    ) {
         let positions = runs.each_ref().map(|runs| positions(runs));
         let mut at = [0, 0];
         let mut ambiguous_anchor = false;
         while at[0] < runs[0].len() || at[1] < runs[1].len() {
-            if self.rows.len() == MAX_ROWS {
+            if self.non_timing_full(timing_rows) {
                 break;
             }
             let before = runs[0].get(at[0]);
@@ -301,6 +325,7 @@ impl Comparison {
                             difference,
                             image.clone(),
                             uncertain || ambiguous_anchor,
+                            timing_rows,
                         );
                     }
                     ambiguous_anchor = false;
@@ -313,6 +338,7 @@ impl Comparison {
                         Difference::new(Kind::Missing),
                         image.clone(),
                         uncertain,
+                        timing_rows,
                     );
                     at[0] += 1;
                 }
@@ -322,6 +348,7 @@ impl Comparison {
                         Difference::new(Kind::Added),
                         image.clone(),
                         uncertain,
+                        timing_rows,
                     );
                     at[1] += 1;
                 }
@@ -329,7 +356,7 @@ impl Comparison {
                     if let Some(anchor) = next_anchor(runs, &positions, at) {
                         ambiguous_anchor = anchor.ambiguous;
                         for side in 0..2 {
-                            while at[side] < anchor[side] && self.rows.len() < MAX_ROWS {
+                            while at[side] < anchor[side] && !self.non_timing_full(timing_rows) {
                                 let mut found = [None; 2];
                                 found[side] = runs[side].get(at[side]);
                                 let kind = if side == 0 {
@@ -342,6 +369,7 @@ impl Comparison {
                                     Difference::new(kind),
                                     image.clone(),
                                     uncertain || anchor.ambiguous,
+                                    timing_rows,
                                 );
                                 at[side] += 1;
                             }
@@ -352,6 +380,7 @@ impl Comparison {
                             Difference::new(Kind::Unaligned),
                             image.clone(),
                             true,
+                            timing_rows,
                         );
                         at[0] += 1;
                         at[1] += 1;
@@ -368,7 +397,25 @@ impl Comparison {
         difference: Difference,
         process: Arc<str>,
         uncertain: bool,
+        timing_rows: &mut Vec<usize>,
     ) {
+        let is_timing = difference.kind == Kind::Timing;
+        let replace = if self.rows.len() == MAX_ROWS {
+            if is_timing {
+                self.timing_limited = true;
+                return;
+            }
+            // Keep the earliest collected timing rows when a later behavioral
+            // change needs a slot. Continue through runs while one can be reused.
+            let Some(index) = timing_rows.pop() else {
+                self.limited = true;
+                return;
+            };
+            self.timing_limited = true;
+            Some(index)
+        } else {
+            None
+        };
         let key = &runs.into_iter().flatten().next().unwrap().key;
         let (call, resource) = if let [Some(left), Some(right)] = runs
             && difference.kind == Kind::Unaligned
@@ -395,7 +442,7 @@ impl Comparison {
                 .map(|call| call.result.clone())
         });
         let durations = runs.map(|run| run.and_then(|run| run.duration));
-        self.rows.push(Row {
+        let row = Row {
             kind: difference.kind,
             call,
             resource,
@@ -406,7 +453,15 @@ impl Comparison {
             durations,
             uncertain: uncertain || runs.iter().flatten().any(|run| run.uncertain),
             result_changes: difference.changes,
-        });
+        };
+        if let Some(index) = replace {
+            self.rows[index] = row;
+        } else {
+            if is_timing {
+                timing_rows.push(self.rows.len());
+            }
+            self.rows.push(row);
+        }
     }
 }
 

@@ -335,6 +335,67 @@ fn change_check_cannot_pass_a_filtered_comparison_that_hit_its_row_limit() {
 }
 
 #[test]
+fn timing_rows_cannot_displace_later_call_changes_or_make_hidden_timing_inconclusive() {
+    use std::fmt::Write as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut working = String::from(
+        "5 1700000000.000000 execve(\"/bin/diag\", [\"diag\"], NULL) = 0 <0.001000>\n",
+    );
+    let mut failing = working.clone();
+    for index in 1..=20_010 {
+        let line = format!("5 1700000000.{index:06} access(\"/jitter/{index}\", F_OK) = 0");
+        writeln!(working, "{line} <0.001000>").unwrap();
+        writeln!(failing, "{line} <0.005000>").unwrap();
+    }
+    for (time, name) in [(20_011, "z-first"), (20_012, "a-second")] {
+        let call = format!("5 1700000000.{time:06} access(\"/late/{name}\", F_OK)");
+        writeln!(working, "{call} = 0 <0.001000>").unwrap();
+        writeln!(failing, "{call} = -1 EACCES (Permission denied) <0.001000>").unwrap();
+    }
+    failing.push_str("5 1700000000.020013 access(\"/late/added\", F_OK) = 0 <0.001000>\n");
+    fs::write(path.join("working.strace"), working).unwrap();
+    fs::write(path.join("failing.strace"), failing).unwrap();
+    let files = [
+        "--working",
+        "working.strace",
+        "--failing",
+        "failing.strace",
+        "--fail-on-change",
+    ];
+    let check = |flags: &[&str], exit| {
+        report_with_code(&compare(path, &[files.as_slice(), flags].concat()), exit)
+    };
+
+    let changes = check(&["--anchor", "1:20012,1:20012"], 2);
+    assert_eq!(changes["total_changes"], 20_000);
+    assert_eq!(changes["limited"], false);
+    assert_eq!(changes["timing_limited"], true);
+    assert_eq!(changes["change_check"]["confirmed_changes"], 3);
+    let rows = changes["changes"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["resource"], "\"/late/z-first\"");
+    assert_eq!(rows[0]["first_divergence"], true);
+    assert_eq!(rows[0]["failing_evidence"]["errno"], "EACCES");
+    assert_eq!(rows[1]["resource"], "\"/late/a-second\"");
+    assert_eq!(rows[2]["kind"], "added");
+    assert_eq!(changes["timing_anchor"]["working"]["line"], 20_012);
+    assert_eq!(rows[0]["working_evidence"]["offset_from_anchor_ns"], 0);
+
+    let no_behavioral_changes = check(&["--filter", "absent-resource"], 0);
+    assert_eq!(no_behavioral_changes["change_check"]["status"], "unchanged");
+    let omitted_timing = check(&["--include-timing", "--filter", "/jitter/20010"], 1);
+    assert_eq!(omitted_timing["limited"], true);
+    assert_eq!(omitted_timing["timing_limited"], true);
+    assert_eq!(omitted_timing["changes"], json!([]));
+    assert_eq!(omitted_timing["change_check"]["status"], "inconclusive");
+    let both = check(&["--include-timing", "--filter", "/late"], 2);
+    assert_eq!(both["limited"], true);
+    assert_eq!(both["change_check"]["confirmed_changes"], 3);
+}
+
+#[test]
 fn uses_even_an_unchanged_call_as_a_timing_reference() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

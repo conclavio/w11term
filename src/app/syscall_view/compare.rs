@@ -8,8 +8,15 @@ mod report;
 mod timing;
 
 const ROWS: usize = 40;
-const COMPARISON_LIMIT: &str =
-    "Comparison reached its descriptor or change limit. Some evidence may be missing.";
+fn limit_notice(compare: &Comparison, include_timing: bool) -> Option<&'static str> {
+    if compare.limited_for(false) {
+        Some("Comparison reached its descriptor or change limit. Some evidence may be missing.")
+    } else if include_timing && compare.timing_limited() {
+        Some("Comparison reached its timing-only change limit. Some timing evidence is omitted.")
+    } else {
+        None
+    }
+}
 
 pub enum Action {
     Open(TabId),
@@ -723,11 +730,11 @@ impl ViewState {
                         .content("Export comparison…"),
                 )),
         ));
-        if comparison.limited {
+        if let Some(notice) = limit_notice(comparison, self.timing) {
             header.push(KeyedView::new(
                 "comparison-limit",
                 TextBlock::new()
-                    .text(COMPARISON_LIMIT)
+                    .text(notice)
                     .text_wrapping(TextWrapping::Wrap),
             ));
         }

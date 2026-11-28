@@ -1907,6 +1907,8 @@ Open the working capture and choose **Compare with failing trace…**. The compa
 
 With timing-only changes enabled, edit **Minimum timing change (ms)** and **Minimum share of slower call (%)**, then choose **Apply timing thresholds**. A matched call must meet both minima. Leave either field blank to use its default. Changing these values keeps the applied filter and any timing reference that still resolves. Added calls, missing calls, changed counts, and changed results are independent of these cutoffs.
 
+The comparison keeps up to 20,000 change rows. It gives added, missing, result, count, and uncertain rows priority over timing-only rows so that many small timing changes leave room for later differences in behavior. The viewer reports when it omitted timing evidence and timing-only changes are visible.
+
 Choose **Open working evidence** or **Open failing evidence** to open that run in a separate trace tab at the group and raw-record page containing the selected call. The viewer marks the call in its original records. Close the source tab to return to the comparison with its filter, timing reference, and selected evidence in place.
 
 Choose **Swap runs** to make the other trace the working baseline. The viewer realigns the loaded records, recalculates the deltas, and reapplies the active filter. It selects the first visible divergence and keeps your timing reference when the same calls still align. **Choose another failing trace…** and **Back to working trace** use the new baseline.
@@ -1932,6 +1934,8 @@ $report.changes
 The schema-version-1 JSON includes the source file names, merge order, comparison limit status, and all matching changes. Each change contains counts, timing when available, alignment confidence, and the file and line references for the representative evidence pair or the pair matched by the filter. The `representative_working_result` and `representative_failing_result` fields describe the group. Read `working_evidence` and `failing_evidence` for the exact call that matched an errno filter and its `elapsed_ns` from the start of that run. A timing reference adds a top-level `timing_anchor` with the source of each call and a signed `offset_from_anchor_ns` to evidence with usable times. With `--output-file`, the command writes a new report file and returns its path at `result.path`. Errors return a nonzero exit code and a JSON reply on stderr.
 
 Add `--fail-on-change` to check the rows selected by the applied filter and timing setting in CI. The command writes the full comparison report even when the check fails. `change_check.status` is `changed` (exit 2) when at least one matching change has a reliable alignment. It is `inconclusive` (exit 1) when no reliable change matched and the report has matching uncertain rows, incomplete or unrecognized records, or a comparison limit. Otherwise it is `unchanged` (exit 0). The check includes counts for reliable and uncertain changes and incomplete records on each side.
+
+JSON includes `timing_limited: true` when the row limit omitted timing-only changes. That omission affects `limited` and the CI check when `--include-timing` is active. Descriptor and behavioral limits affect both modes.
 
 ```powershell
 $json = & $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --filter 'openat EACCES' --fail-on-change

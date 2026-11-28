@@ -40,7 +40,7 @@ impl Comparison {
             self.traces.each_ref().map(|trace| trace.incomplete);
         let status = if confirmed_changes != 0 {
             ChangeCheckStatus::Changed
-        } else if self.limited
+        } else if self.limited_for(include_timing)
             || uncertain_changes != 0
             || working_incomplete_records != 0
             || failing_incomplete_records != 0
@@ -117,7 +117,8 @@ impl Comparison {
             filter,
             include_timing,
             timing_thresholds: self.timing_thresholds.custom(),
-            limited: self.limited,
+            limited: self.limited_for(include_timing),
+            timing_limited: self.timing_limited.then_some(true),
             total_changes: self.rows.len(),
             timing_anchor: anchor.map(|anchor| AnchorReport::from_comparison(self, anchor)),
             change_check,
@@ -169,6 +170,8 @@ struct Report<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     timing_thresholds: Option<TimingThresholds>,
     limited: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timing_limited: Option<bool>,
     total_changes: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     timing_anchor: Option<AnchorReport<'a>>,

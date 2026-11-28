@@ -551,6 +551,39 @@ try {
     $null = Wait-Until 'syscall viewer returns to the swapped working trace' {
         (Find-TraceGroup '*PID 77*openat*"/tmp/settings"*ENOENT*') -and !(Raw-Text $workingId)
     }
+
+    $manyBefore = Join-Path $State 'many timings before.strace'
+    $manyAfter = Join-Path $State 'many timings after.strace'
+    $enter = '5 execve("/bin/diag", ["diag"], NULL) = 0'
+    $earlier = [Text.StringBuilder]::new()
+    $later = [Text.StringBuilder]::new()
+    $null = $earlier.AppendLine($enter)
+    $null = $later.AppendLine($enter)
+    for ($index = 0; $index -le 20000; $index++) {
+        $call = '5 access("/jitter/' + $index + '", F_OK) = 0'
+        $null = $earlier.AppendLine("$call <0.001000>")
+        $null = $later.AppendLine("$call <0.005000>")
+    }
+    $null = $earlier.AppendLine('5 access("/late/settings", F_OK) = 0')
+    $null = $later.AppendLine('5 access("/late/settings", F_OK) = -1 EACCES (Permission denied)')
+    [IO.File]::WriteAllText($manyBefore, $earlier.ToString())
+    [IO.File]::WriteAllText($manyAfter, $later.ToString())
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','syscall-trace',
+        '--file',$manyBefore,'--compare-with',$manyAfter)
+    $notice = 'Comparison reached its timing-only change limit. Some timing evidence is omitted.'
+    $null = Wait-Until 'a late result remains visible without a timing limit warning' {
+        (Find-TraceGroup 'First divergence*Changed result*access*"/late/settings"*') -and
+            (Find-Element "1 change row${dot}Page 1 of 1") -and !(Find-Element $notice)
+    }
+    $timing = Wait-Until 'timing toggle for the large comparison' {
+        Find-Element 'Include timing-only changes' ([System.Windows.Automation.ControlType]::CheckBox)
+    }
+    $timing.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    $null = Wait-Until 'showing timing explains its limit and keeps the behavioral result selected' {
+        $raw = Raw-Text $failingId
+        (Find-Element $notice) -and $raw -and $raw.Contains('EACCES')
+    }
 } finally {
     Close-FixtureApp $app
 }

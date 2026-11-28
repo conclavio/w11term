@@ -1,6 +1,6 @@
 use super::{
-    COMPARISON_LIMIT, Comparison, ComparisonRow, ComparisonTimingAnchor, ViewState, delta,
-    evidence_text, safe_text, timing_text,
+    Comparison, ComparisonRow, ComparisonTimingAnchor, ViewState, delta, evidence_text,
+    limit_notice, safe_text, timing_text,
 };
 use crate::app::openrouter_assistance::clip;
 use std::{
@@ -46,8 +46,8 @@ impl ViewState {
                 comparison.timing_thresholds()
             );
         }
-        if comparison.limited {
-            let _ = writeln!(preview, "{COMPARISON_LIMIT}");
+        if let Some(notice) = limit_notice(comparison, self.timing) {
+            let _ = writeln!(preview, "{notice}");
         }
         preview.push_str("\nSelected change\n");
         review_row(&mut preview, row, first == Some(selected));
@@ -240,8 +240,8 @@ impl Snapshot {
             self.rows.len(),
             compare.rows().len()
         )?;
-        if compare.limited {
-            writeln!(output, "{COMPARISON_LIMIT}")?;
+        if let Some(notice) = limit_notice(compare, self.timing) {
+            writeln!(output, "{notice}")?;
         }
         let first = compare.first_divergence();
         for (offset, &(index, sample)) in self.rows.iter().enumerate() {
