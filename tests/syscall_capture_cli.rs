@@ -3,8 +3,10 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     process::{Command, Output},
+    sync::Arc,
 };
 use w11term::control::{SyscallFilter, SyscallOptions};
+use w11term::syscall_trace::Trace;
 
 fn checksum(trace: &[u8]) -> String {
     Sha256::digest(trace)
@@ -25,6 +27,40 @@ fn capture_report(trace: &[u8], stop: &str, exit: Option<u8>) -> Value {
                         "max_mib": 1, "string_size": 128, "filter": "all"}
         }
     })
+}
+
+#[test]
+fn attaching_a_report_requires_the_bytes_already_loaded_in_the_viewer() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("capture.strace");
+    let report = root.path().join("capture.json");
+    let original = b"21 close(3) = 0\n";
+    let replacement = b"21 close(4) = 0\n";
+    fs::write(&path, original).unwrap();
+    let loaded = Arc::new(Trace::open(vec![path.clone()]).unwrap());
+
+    let write_report = |bytes: &[u8]| {
+        fs::write(&path, bytes).unwrap();
+        fs::write(
+            &report,
+            capture_report(bytes, "time-limit", None).to_string(),
+        )
+        .unwrap();
+    };
+    write_report(replacement);
+    let error = match loaded.prepare_capture_report(report.clone()) {
+        Ok(_) => panic!("The on-disk report unexpectedly matched the loaded capture"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("The loaded trace differs"));
+    assert!(loaded.capture_outcome().is_none());
+
+    write_report(original);
+    let attachment = loaded.prepare_capture_report(report.clone()).unwrap();
+    assert!(loaded.capture_outcome().is_none());
+    assert_eq!(attachment.attach(), original.len() as u64);
+    assert_eq!(loaded.capture_outcome().unwrap().stop_reason, "time-limit");
+    assert_eq!(loaded.verified_capture_report().unwrap().0, report);
 }
 
 #[test]

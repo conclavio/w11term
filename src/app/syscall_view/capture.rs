@@ -504,7 +504,7 @@ impl TerminalApp {
         ));
         run(ctx, tab, ticket, move || {
             let capture = target.save_syscall_capture_blocking(source.pane, plan, path, stop)?;
-            let trace = Trace::open(vec![capture.path.clone()])
+            let trace = Trace::open_capture(&capture)
                 .map(Arc::new)
                 .map_err(|error| format!("{error:#}"));
             Ok(Some(Outcome::Saved(capture, trace)))

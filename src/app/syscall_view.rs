@@ -420,6 +420,11 @@ impl PageState {
             };
             header.push(KeyedView::new("order", TextBlock::new().text(order)));
         }
+        if !self.comparison.open
+            && let Some(coverage) = report::coverage_label(trace, "Capture coverage")
+        {
+            header.push(KeyedView::new("coverage", TextBlock::new().text(coverage)));
+        }
         if self.timing.open {
             header.push(self.timing.switch(id, idle, ctx));
             return self.timing.view(id, trace, header, idle, ctx);
@@ -428,7 +433,7 @@ impl PageState {
             return self.comparison.view(id, header, idle, ctx);
         }
         if trace.file_count() == 1 {
-            header.push(self.report.view(id, idle, ctx));
+            header.push(self.report.view(id, trace, idle, ctx));
         }
         header.push(
             self.comparison

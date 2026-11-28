@@ -297,7 +297,7 @@ struct Source<'a> {
     timed_calls: usize,
     total_duration_ns: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    capture_outcome: Option<&'a CaptureOutcome>,
+    capture_outcome: Option<CaptureOutcome>,
 }
 
 impl<'a> Source<'a> {
@@ -321,7 +321,7 @@ impl<'a> Source<'a> {
             other_events: summary.other_events,
             timed_calls: summary.timed_calls,
             total_duration_ns: (summary.timed_calls != 0).then(|| summary.total_ns.to_string()),
-            capture_outcome: trace.capture_outcome.as_ref(),
+            capture_outcome: trace.capture_outcome(),
         }
     }
 }

@@ -59,8 +59,8 @@ pub struct SyscallCaptureReport {
 }
 
 impl Capture {
-    pub fn save_report(&self, path: &Path) -> Result<()> {
-        let report = SyscallCaptureReport {
+    pub(crate) fn report(&self) -> Result<SyscallCaptureReport> {
+        Ok(SyscallCaptureReport {
             schema_version: SCHEMA_VERSION,
             kind: ReportKind::SyscallCapture,
             file_name: self
@@ -74,7 +74,11 @@ impl Capture {
             stop_reason: self.stop_reason.into(),
             command_exit_status: self.command_exit_status,
             reviewed: (*self.reviewed).clone(),
-        };
+        })
+    }
+
+    pub fn save_report(&self, path: &Path) -> Result<()> {
+        let report = self.report()?;
         crate::transcript::save_with(path, false, |file| {
             serde_json::to_writer_pretty(&mut *file, &report)?;
             file.write_all(b"\n")

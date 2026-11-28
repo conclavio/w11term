@@ -215,6 +215,11 @@ impl Snapshot {
                 file_name(trace.first_path()),
                 trace.events().len(),
             )?;
+            if let Some(coverage) =
+                super::super::report::coverage_label(trace, &format!("{label} capture"))
+            {
+                writeln!(output, "{coverage}")?;
+            }
         }
         if let Some(query) = &self.query {
             writeln!(output, "Applied filter · {}", field(query))?;

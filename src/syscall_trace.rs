@@ -1,6 +1,6 @@
 //! Saved strace parsing, descriptor lifetimes and comparison for the viewer and CLI.
 
-use crate::ssh::SyscallCaptureReport;
+use crate::ssh::{SyscallCapture, SyscallCaptureReport, verify_syscall_capture_report};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{
@@ -9,7 +9,7 @@ use std::{
     io::Read,
     ops::Range,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, RwLock},
 };
 
 mod comparison;
@@ -333,16 +333,46 @@ pub struct Trace {
     groups: Vec<Group>,
     merge_order: MergeOrder,
     capture_outcome: Option<CaptureOutcome>,
+    verified_report: RwLock<Option<(PathBuf, Arc<SyscallCaptureReport>)>>,
     pub incomplete: usize,
     pub errors: usize,
 }
 
-#[derive(Serialize)]
-struct CaptureOutcome {
-    stop_reason: String,
-    command_exit_status: Option<u8>,
+#[derive(Clone, Serialize)]
+pub struct CaptureOutcome {
+    pub stop_reason: String,
+    pub command_exit_status: Option<u8>,
     bytes: u64,
     sha256: String,
+}
+
+impl From<&SyscallCaptureReport> for CaptureOutcome {
+    fn from(report: &SyscallCaptureReport) -> Self {
+        Self {
+            stop_reason: report.stop_reason.clone(),
+            command_exit_status: report.command_exit_status,
+            bytes: report.bytes,
+            sha256: report.sha256.clone(),
+        }
+    }
+}
+
+pub struct CaptureReportAttachment {
+    trace: Arc<Trace>,
+    path: PathBuf,
+    report: Arc<SyscallCaptureReport>,
+}
+
+impl CaptureReportAttachment {
+    pub fn attach(self) -> u64 {
+        let bytes = self.report.bytes;
+        *self
+            .trace
+            .verified_report
+            .write()
+            .expect("trace report lock") = Some((self.path, self.report));
+        bytes
+    }
 }
 
 impl Trace {
@@ -352,21 +382,59 @@ impl Trace {
 
     pub fn open_with_capture_report(path: PathBuf, report: &Path) -> Result<Self> {
         let report = SyscallCaptureReport::read(report)?;
+        Self::open_with_outcome(path, &report)
+    }
+
+    pub fn open_capture(capture: &SyscallCapture) -> Result<Self> {
+        Self::open_with_outcome(capture.path.clone(), &capture.report()?)
+    }
+
+    fn open_with_outcome(path: PathBuf, report: &SyscallCaptureReport) -> Result<Self> {
         let sources = Self::read_sources(vec![path])?;
         report.verify_bytes(&sources[0].bytes)?;
         let mut trace = Self::parse(sources)?;
-        trace.capture_outcome = Some(CaptureOutcome {
-            stop_reason: report.stop_reason,
-            command_exit_status: report.command_exit_status,
-            bytes: report.bytes,
-            sha256: report.sha256,
-        });
+        trace.capture_outcome = Some(report.into());
         Ok(trace)
     }
 
+    pub fn prepare_capture_report(
+        self: &Arc<Self>,
+        path: PathBuf,
+    ) -> Result<CaptureReportAttachment> {
+        let [source] = self.sources.as_slice() else {
+            anyhow::bail!("A capture report requires a single trace file");
+        };
+        let report = verify_syscall_capture_report(&source.path, &path)?;
+        report.verify_bytes(&source.bytes).context(
+            "The loaded trace differs from the file on disk. Reopen it to attach the capture report.",
+        )?;
+        Ok(CaptureReportAttachment {
+            trace: self.clone(),
+            path,
+            report: Arc::new(report),
+        })
+    }
+
+    pub fn verified_capture_report(&self) -> Option<(PathBuf, Arc<SyscallCaptureReport>)> {
+        self.verified_report
+            .read()
+            .expect("trace report lock")
+            .clone()
+    }
+
+    pub fn clear_verified_capture_report(&self) {
+        *self.verified_report.write().expect("trace report lock") = None;
+    }
+
+    pub fn capture_outcome(&self) -> Option<CaptureOutcome> {
+        self.capture_outcome.clone().or_else(|| {
+            let verified = self.verified_report.read().expect("trace report lock");
+            verified.as_ref().map(|(_, report)| report.as_ref().into())
+        })
+    }
+
     fn capture_was_partial(&self) -> bool {
-        self.capture_outcome
-            .as_ref()
+        self.capture_outcome()
             .is_some_and(|outcome| outcome.command_exit_status.is_none())
     }
 
@@ -521,6 +589,7 @@ impl Trace {
             groups,
             merge_order,
             capture_outcome: None,
+            verified_report: RwLock::default(),
             incomplete,
             errors,
         })

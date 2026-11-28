@@ -5,6 +5,7 @@ use trace::{
 };
 
 mod aggregate;
+mod coverage;
 mod report;
 mod timing;
 
@@ -41,6 +42,7 @@ pub enum Action {
     Export(TabId),
     OpenRouter(TabId),
     Aggregate(aggregate::Action),
+    Coverage(coverage::Action),
 }
 
 pub struct AppliedFilter {
@@ -83,6 +85,7 @@ pub(super) struct ViewState {
     sample: usize,
     anchor: Option<ComparisonTimingAnchor>,
     aggregate: aggregate::ViewState,
+    coverage_expanded: bool,
 }
 
 fn message(action: Action) -> Message {
@@ -124,6 +127,7 @@ impl TerminalApp {
                 self.rebuild_syscall_comparison(tab, Rebuild::Timing, ctx)
             }
             Action::Aggregate(action) => self.syscall_aggregate_action(action, ctx),
+            Action::Coverage(action) => self.syscall_coverage_action(action, ctx),
             Action::Rebuilt(tab, ticket, result) => {
                 if let Some(page) = self.syscall_page(tab)
                     && page.finish(&ticket)
@@ -672,15 +676,16 @@ impl ViewState {
         idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        if self.aggregate.open {
-            return self.aggregate.view(tab, header, idle, ctx);
-        }
         let Some(comparison) = &self.compare else {
             return StackPanel::new()
                 .spacing(8.0)
                 .margin(12.0)
                 .keyed_children(header);
         };
+        header.extend(coverage::notices(comparison));
+        if self.aggregate.open {
+            return self.aggregate.view(tab, header, idle, ctx);
+        }
         header.push(KeyedView::new(
             "compare-actions",
             StackPanel::new()
@@ -763,6 +768,7 @@ impl ViewState {
                     .text_wrapping(TextWrapping::Wrap),
             ));
         }
+        header.extend(self.capture_reports(tab, comparison, idle, ctx));
         Grid::new()
             .rows([GridLength::Auto, GridLength::Star(1.0)])
             .row_spacing(12.0)

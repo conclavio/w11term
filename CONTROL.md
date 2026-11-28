@@ -1883,6 +1883,8 @@ Use `--save-settings PATH` to write the original capture options to a new settin
 
 In the Windows syscall viewer, expand **Capture report** after a capture to save its report. Open a single trace file and choose **Verify capture report…** to check the file on disk and view the recorded command, limits, SSH endpoint, and outcome. The viewer accepts the same reports as the CLI.
 
+The viewer shows whether the command ran to completion or the capture stopped early. When comparing saved runs, expand **Capture reports** to verify a report for either side. The report must match the file on disk and the loaded trace. Coverage follows each run when you swap sides, compare summaries, or export the comparison. A just-completed capture carries its outcome automatically.
+
 Choose **Repeat capture…** on a completed capture or verified report to prefill a new capture tab with the original inputs. The original trace stays open. Select a live SSH pane and review the command and limits again. w11term resolves the executable and working directory on the selected host before you choose a new output file and start the capture.
 
 After the repeated capture finishes, **Compare with original trace** opens both runs in a comparison tab. The original appears under **Working** and the repeat under **Failing**. The comparison uses the records already loaded in the viewer, and both trace tabs stay open.

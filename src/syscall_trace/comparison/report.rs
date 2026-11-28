@@ -225,7 +225,7 @@ struct Source<'a> {
     events: usize,
     merge_order: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    capture_outcome: Option<&'a CaptureOutcome>,
+    capture_outcome: Option<CaptureOutcome>,
 }
 
 fn source(trace: &Trace) -> Source<'_> {
@@ -241,7 +241,7 @@ fn source(trace: &Trace) -> Source<'_> {
             MergeOrder::Epoch => "epoch",
             MergeOrder::Clock { .. } => "clock",
         },
-        capture_outcome: trace.capture_outcome.as_ref(),
+        capture_outcome: trace.capture_outcome(),
     }
 }
 
