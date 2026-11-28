@@ -60,6 +60,7 @@ pub enum Outcome {
     Report(report::Outcome),
     Settings(capture::settings::Outcome),
     Hotspots(Arc<()>, hotspots::Results),
+    HotspotPaths(Arc<()>, hotspots::paths::ViewState),
 }
 
 pub struct CapturedProfile {
@@ -1145,6 +1146,11 @@ impl TerminalApp {
                     Ok(Some(Outcome::Hotspots(source, results))) => {
                         if let Some(graph) = panel.graph_source(&source) {
                             graph.hotspots.set_results(results);
+                        }
+                    }
+                    Ok(Some(Outcome::HotspotPaths(source, paths))) => {
+                        if let Some(graph) = panel.graph_source(&source) {
+                            graph.hotspots.set_paths(paths);
                         }
                     }
                     Ok(None) => (),

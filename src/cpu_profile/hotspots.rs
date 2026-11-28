@@ -28,6 +28,13 @@ impl HotspotSort {
             Self::Inclusive => inclusive,
         }
     }
+
+    fn frame_score(self, own: u64, inclusive: u64) -> [u64; 2] {
+        match self {
+            Self::SelfSamples => [own, inclusive],
+            Self::Inclusive => [inclusive, own],
+        }
+    }
 }
 
 #[derive(Default)]
@@ -78,7 +85,43 @@ pub struct Hotspot<'a> {
     pub representative_frame: usize,
 }
 
+pub struct SymbolCallPath {
+    pub frame: usize,
+    pub self_samples: u64,
+    pub inclusive_samples: u64,
+}
+
 impl Profile {
+    /// Enumerates every call path for the representative frame's original symbol.
+    pub fn symbol_call_paths(
+        &self,
+        representative: usize,
+        sort: HotspotSort,
+    ) -> Vec<SymbolCallPath> {
+        if representative == 0 || !self.has_frame(representative) {
+            return Vec::new();
+        }
+        let symbol = self.symbol(representative);
+        let mut paths: Vec<_> = (1..self.frame_count())
+            .filter(|&id| self.symbol(id) == symbol)
+            .map(|id| {
+                let frame = self.frame(id);
+                SymbolCallPath {
+                    frame: id,
+                    self_samples: frame.own_samples,
+                    inclusive_samples: frame.samples,
+                }
+            })
+            .collect();
+        paths.sort_unstable_by_key(|path| {
+            (
+                Reverse(sort.frame_score(path.self_samples, path.inclusive_samples)),
+                path.frame,
+            )
+        });
+        paths
+    }
+
     pub fn hotspots(&self, query: &str, sort: HotspotSort, limit: usize) -> HotspotSummary<'_> {
         let filter = symbol_query(query).to_owned();
         let pattern = symbol_pattern(&filter);
@@ -134,10 +177,7 @@ impl Profile {
             counts.self_samples += frame.own_samples;
             counts.inclusive_samples += frame.add_coverage(&mut counts.covered_end);
             matching_samples += frame.add_coverage(&mut matching_end);
-            let score = match sort {
-                HotspotSort::SelfSamples => [frame.own_samples, frame.samples],
-                HotspotSort::Inclusive => [frame.samples, frame.own_samples],
-            };
+            let score = sort.frame_score(frame.own_samples, frame.samples);
             if score > counts.representative_score {
                 counts.representative_frame = id;
                 counts.representative_score = score;
@@ -184,5 +224,51 @@ mod tests {
         let frame = |summary: HotspotSummary<'_>| Some(summary.hotspots[0].representative_frame);
         assert_eq!(frame(by_self), profile.stack_frame("right;lookup"));
         assert_eq!(frame(by_inclusive), profile.stack_frame("left;lookup"));
+    }
+
+    #[test]
+    fn lists_separate_call_paths_and_recursive_occurrences_in_rank_order() {
+        let profile = Profile::parse(concat!(
+            "app;parse;lookup 12\napp;render;lookup 3\n",
+            "app;load;lookup;lookup;leaf 20\napp;load;lookup 1\n",
+        ))
+        .unwrap();
+        let representative = profile.stack_frame("app;parse;lookup").unwrap();
+        let paths = |sort| {
+            profile
+                .symbol_call_paths(representative, sort)
+                .into_iter()
+                .map(|path| {
+                    (
+                        profile.display_call_path(path.frame, 256),
+                        path.self_samples,
+                        path.inclusive_samples,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            paths(HotspotSort::SelfSamples),
+            [
+                ("app → parse → lookup".into(), 12, 12),
+                ("app → render → lookup".into(), 3, 3),
+                ("app → load → lookup".into(), 1, 21),
+                ("app → load → lookup → lookup".into(), 0, 20),
+            ]
+        );
+        let inclusive = paths(HotspotSort::Inclusive);
+        assert_eq!(inclusive[0].0, "app → load → lookup");
+        assert_eq!(inclusive[1].0, "app → load → lookup → lookup");
+        assert_eq!(profile.display_call_path(representative, 7), "app → p…");
+    }
+
+    #[test]
+    fn keeps_original_symbols_distinct_in_the_call_path_list() {
+        let profile = Profile::parse("root;foo\u{202e}bar 3\nroot;foo\\u{202e}bar 4").unwrap();
+        let frame = profile.stack_frame("root;foo\u{202e}bar").unwrap();
+        let paths = profile.symbol_call_paths(frame, HotspotSort::SelfSamples);
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0].frame, frame);
+        assert_eq!(paths[0].self_samples, 3);
     }
 }

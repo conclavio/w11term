@@ -2059,6 +2059,8 @@ Width represents samples. Callers are below their callees. Hover for the sample 
 
 Choose **Hotspots** in the flame graph to rank symbols by self or inclusive samples. The view shows up to 100 symbols. Apply a literal symbol filter to narrow the results. **Show on flame graph** zooms to the selected symbol's call path with the most samples under the active ranking. **Back to flame graph** keeps the graph's prior zoom and search.
 
+Choose **View call paths** to see every occurrence of the selected symbol, ranked by the same metric. Each row shows its distinct chain of callers and the self and inclusive counts for that occurrence. Recursive occurrences appear on separate rows. Use **Show call path on flame graph** to zoom to a specific row, or **Back to hotspots** to keep the hotspot filter and selection.
+
 `inspect-cpu-profile` ranks symbols in a saved folded profile offline. Self samples end at the symbol. Inclusive samples also cover its callees and count each sample once per symbol, including recursive calls. Percentages use the total for the full capture. The default order is self samples. Use `--sort inclusive` to rank by inclusive samples. Equal counts are ordered by original symbol name.
 
 The version-1 JSON includes the capture's total samples and distinct stacks. Use `--filter` for a case-insensitive literal symbol search. The report's `matching_samples` counts each sample once across all matching symbols, and `matching_symbols` reports the number of symbols before the row limit. Use `--limit` to show 1 to 500 rows, with 20 by default. Use `--output-file` to save the JSON to a new file and return its absolute path in the CLI reply.

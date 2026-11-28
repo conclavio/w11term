@@ -191,6 +191,33 @@ impl Profile {
         id < self.frames.len()
     }
 
+    pub(super) fn call_path(&self, mut id: usize) -> Vec<usize> {
+        let mut frames = Vec::with_capacity(self.frame(id).depth);
+        while id != 0 {
+            frames.push(id);
+            id = self.frame(id).parent;
+        }
+        frames.reverse();
+        frames
+    }
+
+    /// Displays the call path from its outermost caller, with a character limit.
+    pub fn display_call_path(&self, id: usize, max_chars: usize) -> String {
+        let mut characters =
+            self.call_path(id)
+                .into_iter()
+                .enumerate()
+                .flat_map(|(index, frame)| {
+                    let separator = if index == 0 { "" } else { " → " };
+                    separator.chars().chain(self.frame(frame).name.chars())
+                });
+        let mut path: String = characters.by_ref().take(max_chars).collect();
+        if characters.next().is_some() {
+            path.push('…');
+        }
+        path
+    }
+
     pub(super) fn frame_count(&self) -> usize {
         self.frames.len()
     }

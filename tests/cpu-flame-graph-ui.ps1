@@ -411,6 +411,60 @@ try {
         $history = [IO.File]::ReadAllText($catalog) | ConvertFrom-Json
         ($history.entries.Count -eq 1) -and [IO.File]::Exists($after)
     }
+
+    $callers = Join-Path $State 'symbol callers.folded'
+    $rows = @('app;parse;lookup 12', 'app;render;lookup 3', 'app;load;lookup;child 20', 'app;load;lookup 1')
+    $rows += @(0..14 | ForEach-Object { 'app;extra{0:D2};lookup 1' -f $_ })
+    [IO.File]::WriteAllLines($callers, [string[]]$rows)
+    $target = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $null = Control @('open-diagnostic','--window',"$target",'--kind','cpu-profile','--file',$callers)
+    $null = Wait-Until 'multi-caller profile is visible' { Find-Element '51 samples' }
+    Click-GraphButton 'Hotspots'
+    $filter = Wait-Until 'find the symbol with several callers' { Find-Element 'Filter hotspot symbols' $editType }
+    $filter.GetCurrentPattern($valuePattern).SetValue('LOOKUP')
+    Click-GraphButton 'Apply hotspot filter'
+    $null = Wait-Until 'lookup row shows aggregate capture coverage' {
+        Find-Element "1 of 1 symbols${dot}51 samples (100.0% of capture)"
+    }
+    Click-GraphButton 'View call paths'
+    $null = Wait-Until 'self ranking selects the heaviest path and lists two pages' {
+        $path = Find-Element "app${arrow}parse${arrow}lookup${dot}Self 12${dot}Inclusive 12" $listItem
+        $path -and $path.GetCurrentPattern($selectionItem).Current.IsSelected -and
+            (Find-Element "18 call paths${dot}Page 1 of 2")
+    }
+    Click-GraphButton 'Next page'
+    $null = Wait-Until 'the last page includes the remaining callers' {
+        (Find-Element "18 call paths${dot}Page 2 of 2") -and
+        (Find-Element "app${arrow}extra14${arrow}lookup${dot}Self 1${dot}Inclusive 1" $listItem)
+    }
+    Click-GraphButton 'Back to hotspots'
+    $null = Wait-Until 'the hotspot filter survives returning from call paths' {
+        $filter = Find-Element 'Filter hotspot symbols' $editType
+        $filter -and $filter.GetCurrentPattern($valuePattern).Current.Value -ceq 'LOOKUP' -and
+            (Find-Element "1 of 1 symbols${dot}51 samples (100.0% of capture)")
+    }
+    Click-GraphButton 'Rank by inclusive samples'
+    $null = Wait-Until 'the inclusive hotspot rank is applied' {
+        $rank = Find-Element 'Rank by self samples' $button
+        $rank -and $rank.Current.IsEnabled
+    }
+    Click-GraphButton 'View call paths'
+    $null = Wait-Until 'inclusive ranking selects the path with descendants' {
+        $path = Find-Element "app${arrow}load${arrow}lookup${dot}Self 1${dot}Inclusive 21" $listItem
+        $path -and $path.GetCurrentPattern($selectionItem).Current.IsSelected
+    }
+    $render = Wait-Until 'another path to lookup can be selected' {
+        Find-Element "app${arrow}render${arrow}lookup${dot}Self 3${dot}Inclusive 3" $listItem
+    }
+    $render.GetCurrentPattern($selectionItem).Select()
+    $null = Wait-Until 'the selected call path displays its own sample share' {
+        Find-Element "Self 3 (5.9%)${dot}Inclusive 3 (5.9%) of capture"
+    }
+    Click-GraphButton 'Show call path on flame graph'
+    $null = Wait-Until 'the flame graph opens the selected render caller' {
+        (Find-Element 'Zoomed to lookup') -and (Find-Element 'Caller render') -and
+            (Find-Element "lookup${dot}3 samples${dot}5.9% of capture")
+    }
 } finally {
     if ($app) { Close-FixtureApp $app }
 }

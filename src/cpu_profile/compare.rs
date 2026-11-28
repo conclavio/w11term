@@ -216,28 +216,13 @@ impl Change {
     }
 
     fn stack_frames<'a>(&self, comparison: &'a Comparison) -> (&'a Profile, Vec<usize>) {
-        let (profile, mut id) = self.stack_end(comparison);
-        let mut ids = Vec::with_capacity(profile.frame(id).depth);
-        while id != 0 {
-            ids.push(id);
-            id = profile.frame(id).parent;
-        }
-        ids.reverse();
-        (profile, ids)
+        let (profile, id) = self.stack_end(comparison);
+        (profile, profile.call_path(id))
     }
 
     pub fn stack(&self, comparison: &Comparison) -> String {
-        let (profile, ids) = self.stack_frames(comparison);
-        let mut path = ids
-            .into_iter()
-            .map(|id| profile.frame(id).name.as_str())
-            .collect::<Vec<_>>()
-            .join(" → ");
-        if let Some((end, _)) = path.char_indices().nth(32768) {
-            path.truncate(end);
-            path.push('…');
-        }
-        path
+        let (profile, id) = self.stack_end(comparison);
+        profile.display_call_path(id, 32768)
     }
 }
 

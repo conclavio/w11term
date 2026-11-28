@@ -2,6 +2,8 @@ use super::{Action as ViewerAction, Loaded, Outcome, Panel, message, sample_coun
 use crate::app::*;
 use w11term::cpu_profile::HotspotSort;
 
+pub(super) mod paths;
+
 const MAX_ROWS: usize = 100;
 
 pub enum Action {
@@ -12,6 +14,8 @@ pub enum Action {
     Sort(HotspotSort),
     Select(u64, usize),
     Inspect(u64, usize),
+    ViewPaths(u64, usize),
+    Path(paths::Action),
 }
 
 struct Row {
@@ -38,6 +42,7 @@ pub(super) struct ViewState {
     results: Option<Results>,
     selected: Option<usize>,
     revision: u64,
+    paths: Option<paths::ViewState>,
 }
 
 impl ViewState {
@@ -47,12 +52,19 @@ impl ViewState {
         self.results = Some(results);
     }
 
+    pub(super) fn set_paths(&mut self, paths: paths::ViewState) {
+        self.paths = Some(paths);
+    }
+
     pub(super) fn fields(
         &self,
         graph: &Loaded,
         idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
+        if let Some(paths) = &self.paths {
+            return paths.fields(graph, idle, ctx);
+        }
         let source = graph.ticket.clone();
         let event = move |action| message(ViewerAction::Hotspots(source.clone(), action));
         let send = |make_action: fn() -> Action| {
@@ -187,16 +199,30 @@ impl ViewState {
                 ),
         ));
         let selected_frame = self.selected;
+        let path_event = event.clone();
         fields.push(KeyedView::new(
-            "hotspot-inspect",
-            Button::new()
-                .is_enabled(idle && selected.is_some())
-                .on_click(ctx.callback(move |_| {
-                    selected_frame.map_or(Message::ControlIdle, |frame| {
-                        event(Action::Inspect(revision, frame))
-                    })
-                }))
-                .content("Show on flame graph"),
+            "hotspot-actions",
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children((
+                    Button::new()
+                        .is_enabled(idle && selected.is_some())
+                        .on_click(ctx.callback(move |_| {
+                            selected_frame.map_or(Message::ControlIdle, |frame| {
+                                event(Action::Inspect(revision, frame))
+                            })
+                        }))
+                        .content("Show on flame graph"),
+                    Button::new()
+                        .is_enabled(idle && selected.is_some())
+                        .on_click(ctx.callback(move |_| {
+                            selected_frame.map_or(Message::ControlIdle, |frame| {
+                                path_event(Action::ViewPaths(revision, frame))
+                            })
+                        }))
+                        .content("View call paths"),
+                )),
         ));
         fields
     }
@@ -218,14 +244,32 @@ pub(super) fn update(
     if !view.open && !matches!(action, Action::Open) {
         return;
     }
-    let (sort, query) = match action {
+    if let Some(paths) = &mut view.paths {
+        match action {
+            Action::Path(paths::Action::Back) => view.paths = None,
+            Action::Path(action) => {
+                if let Some(frame) = paths.apply(action) {
+                    view.paths = None;
+                    view.open = false;
+                    graph.zoom(frame);
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
+    enum Work {
+        Rank(HotspotSort, String),
+        Paths { frame: usize, sort: HotspotSort },
+    }
+    let work = match action {
         Action::Open => {
             view.open = true;
             graph.hovered = None;
             if view.results.is_some() {
                 return;
             }
-            (HotspotSort::default(), view.query.clone())
+            Work::Rank(HotspotSort::default(), view.query.clone())
         }
         Action::Back => {
             view.open = false;
@@ -241,13 +285,13 @@ pub(super) fn update(
                 .as_ref()
                 .map(|results| results.sort)
                 .unwrap_or_default();
-            (sort, view.query.clone())
+            Work::Rank(sort, view.query.clone())
         }
         Action::Sort(sort) => {
             let Some(results) = view.results.as_ref().filter(|results| results.sort != sort) else {
                 return;
             };
-            (sort, results.query.clone())
+            Work::Rank(sort, results.query.clone())
         }
         Action::Select(revision, frame) => {
             if revision == view.revision
@@ -267,36 +311,55 @@ pub(super) fn update(
             }
             return;
         }
+        Action::ViewPaths(revision, frame)
+            if revision == view.revision && view.selected == Some(frame) =>
+        {
+            let Some(results) = &view.results else { return };
+            Work::Paths {
+                frame,
+                sort: results.sort,
+            }
+        }
+        Action::ViewPaths(..) | Action::Path(_) => return,
     };
     let profile = graph.profile.clone();
-    let ticket = panel.begin("Ranking CPU hotspots…");
+    let ticket = panel.begin(match &work {
+        Work::Rank(..) => "Ranking CPU hotspots…",
+        Work::Paths { .. } => "Finding CPU call paths…",
+    });
     let rejected = message(ViewerAction::Finished(
         ticket.clone(),
         Err("CPU hotspot worker unavailable".into()),
     ));
     ctx.spawn_background_with_rejection(
         move |scope| {
-            let outcome = (!scope.is_cancelled()).then(|| {
-                let summary = profile.hotspots(&query, sort, MAX_ROWS);
-                let results = Results {
-                    query,
-                    sort,
-                    matching_symbols: summary.matching_symbols,
-                    matching_samples: summary.matching_samples,
-                    matching_percent: summary.matching_percent,
-                    rows: summary
-                        .hotspots
-                        .into_iter()
-                        .map(|row| Row {
-                            frame: row.representative_frame,
-                            self_samples: row.self_samples,
-                            self_percent: row.self_percent,
-                            inclusive_samples: row.inclusive_samples,
-                            inclusive_percent: row.inclusive_percent,
-                        })
-                        .collect(),
-                };
-                Outcome::Hotspots(source, results)
+            let outcome = (!scope.is_cancelled()).then(|| match work {
+                Work::Rank(sort, query) => {
+                    let summary = profile.hotspots(&query, sort, MAX_ROWS);
+                    let results = Results {
+                        query,
+                        sort,
+                        matching_symbols: summary.matching_symbols,
+                        matching_samples: summary.matching_samples,
+                        matching_percent: summary.matching_percent,
+                        rows: summary
+                            .hotspots
+                            .into_iter()
+                            .map(|row| Row {
+                                frame: row.representative_frame,
+                                self_samples: row.self_samples,
+                                self_percent: row.self_percent,
+                                inclusive_samples: row.inclusive_samples,
+                                inclusive_percent: row.inclusive_percent,
+                            })
+                            .collect(),
+                    };
+                    Outcome::Hotspots(source, results)
+                }
+                Work::Paths { frame, sort } => Outcome::HotspotPaths(
+                    source,
+                    paths::ViewState::new(frame, profile.symbol_call_paths(frame, sort)),
+                ),
             });
             message(ViewerAction::Finished(ticket, Ok(outcome)))
         },
