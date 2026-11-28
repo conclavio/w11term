@@ -10,29 +10,29 @@ use std::{
 
 pub struct SummaryComparison {
     traces: [Arc<Trace>; 2],
-    summaries: [Summary; 2],
+    summaries: [Arc<Summary>; 2],
     sort: SummarySort,
     filter: String,
-    rows: Vec<Change>,
+    rows: Vec<SummaryChange>,
 }
 
-struct Change {
-    syscall: Arc<str>,
+pub struct SummaryChange {
+    pub syscall: Arc<str>,
     sides: [Option<usize>; 2],
     counts: CountDeltas,
     timing: TimingDeltas,
 }
 
 #[derive(Serialize)]
-struct CountDeltas {
-    call_delta: i64,
-    error_delta: i64,
-    incomplete_call_delta: i64,
+pub struct CountDeltas {
+    pub call_delta: i64,
+    pub error_delta: i64,
+    pub incomplete_call_delta: i64,
 }
 
-struct TimingDeltas {
-    total_ns: Option<i128>,
-    max_ns: Option<i128>,
+pub struct TimingDeltas {
+    pub total_ns: Option<i128>,
+    pub max_ns: Option<i128>,
 }
 
 impl SummaryComparison {
@@ -42,7 +42,28 @@ impl SummaryComparison {
         sort: SummarySort,
         filter: &str,
     ) -> Result<Self> {
-        let summaries = std::array::from_fn(|side| traces[side].summarize(pids[side]));
+        let summaries = std::array::from_fn(|side| Arc::new(traces[side].summarize(pids[side])));
+        Self::rank(traces, summaries, sort, filter)
+    }
+
+    pub fn update(&self, pids: [Option<u32>; 2], sort: SummarySort, filter: &str) -> Result<Self> {
+        let summaries = std::array::from_fn(|side| {
+            let summary = &self.summaries[side];
+            if summary.pid == pids[side] {
+                summary.clone()
+            } else {
+                Arc::new(self.traces[side].summarize(pids[side]))
+            }
+        });
+        Self::rank(self.traces.clone(), summaries, sort, filter)
+    }
+
+    fn rank(
+        traces: [Arc<Trace>; 2],
+        summaries: [Arc<Summary>; 2],
+        sort: SummarySort,
+        filter: &str,
+    ) -> Result<Self> {
         for (summary, label) in summaries.iter().zip(["working", "failing"]) {
             if let Some(pid) = summary.pid {
                 ensure!(
@@ -56,7 +77,7 @@ impl SummaryComparison {
         let mut by_name = HashMap::<Arc<str>, [Option<usize>; 2]>::new();
         for (side, summary) in summaries.iter().enumerate() {
             for (index, row) in summary.rows.iter().enumerate() {
-                if row.syscall.to_ascii_lowercase().contains(&needle) {
+                if needle.is_empty() || row.syscall.to_ascii_lowercase().contains(&needle) {
                     by_name.entry(row.syscall.clone()).or_default()[side] = Some(index);
                 }
             }
@@ -71,7 +92,7 @@ impl SummaryComparison {
                     let [working, failing] = stats.map(|row| row.map_or(0, field));
                     failing as i64 - working as i64
                 };
-                Change {
+                SummaryChange {
                     syscall,
                     sides,
                     counts: CountDeltas {
@@ -98,6 +119,31 @@ impl SummaryComparison {
         })
     }
 
+    pub fn pids(&self) -> [Option<u32>; 2] {
+        self.summaries.each_ref().map(|summary| summary.pid)
+    }
+
+    pub fn sort(&self) -> SummarySort {
+        self.sort
+    }
+
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    pub fn rows(&self) -> &[SummaryChange] {
+        &self.rows
+    }
+
+    pub fn source(&self, side: usize) -> (&Arc<Trace>, &Summary) {
+        (&self.traces[side], &self.summaries[side])
+    }
+
+    pub fn stats(&self, row: usize, side: usize) -> Option<&CallStats> {
+        let index = self.rows.get(row)?.sides.get(side).copied().flatten()?;
+        self.summaries[side].rows.get(index)
+    }
+
     pub fn write_json(&self, output: impl Write) -> io::Result<()> {
         let [working, failing] =
             std::array::from_fn(|side| Source::new(&self.traces[side], &self.summaries[side]));
@@ -118,7 +164,15 @@ impl SummaryComparison {
     }
 }
 
-impl Change {
+impl SummaryChange {
+    pub fn counts(&self) -> &CountDeltas {
+        &self.counts
+    }
+
+    pub fn timing(&self) -> &TimingDeltas {
+        &self.timing
+    }
+
     fn rank(&self, sort: SummarySort) -> Option<u128> {
         match sort {
             SummarySort::Total => self.timing.total_ns.map(i128::unsigned_abs),

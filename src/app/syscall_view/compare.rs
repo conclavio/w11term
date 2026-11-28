@@ -4,6 +4,7 @@ use trace::{
     TimingThresholds, duration_delta_ms as delta,
 };
 
+mod aggregate;
 mod report;
 mod timing;
 
@@ -39,6 +40,7 @@ pub enum Action {
     Filtered(TabId, Arc<()>, Result<AppliedFilter, String>),
     Export(TabId),
     OpenRouter(TabId),
+    Aggregate(aggregate::Action),
 }
 
 pub struct AppliedFilter {
@@ -58,6 +60,7 @@ pub struct RebuiltComparison {
     applied: Option<AppliedFilter>,
     anchor: Option<ComparisonTimingAnchor>,
     selection: Option<(usize, usize)>,
+    swapped: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -79,6 +82,7 @@ pub(super) struct ViewState {
     selected: Option<usize>,
     sample: usize,
     anchor: Option<ComparisonTimingAnchor>,
+    aggregate: aggregate::ViewState,
 }
 
 fn message(action: Action) -> Message {
@@ -119,6 +123,7 @@ impl TerminalApp {
             Action::ApplyTimingThresholds(tab) => {
                 self.rebuild_syscall_comparison(tab, Rebuild::Timing, ctx)
             }
+            Action::Aggregate(action) => self.syscall_aggregate_action(action, ctx),
             Action::Rebuilt(tab, ticket, result) => {
                 if let Some(page) = self.syscall_page(tab)
                     && page.finish(&ticket)
@@ -135,6 +140,9 @@ impl TerminalApp {
                             state.compare = Some(rebuilt.compare);
                             state.applied = rebuilt.applied;
                             state.anchor = rebuilt.anchor;
+                            if rebuilt.swapped {
+                                state.aggregate = Default::default();
+                            }
                             state.select(rebuilt.selection.map(|(row, _)| row));
                             if let Some((_, sample)) = rebuilt.selection {
                                 state.sample = sample;
@@ -309,7 +317,8 @@ impl TerminalApp {
 
     fn comparison_input(&mut self, tab: TabId) -> Option<&mut ViewState> {
         let page = self.syscall_page(tab)?;
-        (page.comparison.open && page.pending.is_none()).then_some(&mut page.comparison)
+        (page.comparison.open && !page.comparison.aggregate.open && page.pending.is_none())
+            .then_some(&mut page.comparison)
     }
 
     fn rebuild_syscall_comparison(
@@ -400,6 +409,7 @@ impl TerminalApp {
                         applied,
                         anchor,
                         selection,
+                        swapped: swapping,
                     })
                 };
                 message(Action::Rebuilt(tab, ticket, result))
@@ -662,6 +672,9 @@ impl ViewState {
         idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        if self.aggregate.open {
+            return self.aggregate.view(tab, header, idle, ctx);
+        }
         let Some(comparison) = &self.compare else {
             return StackPanel::new()
                 .spacing(8.0)
@@ -705,7 +718,12 @@ impl ViewState {
         header.push(KeyedView::new(
             "compare-filter",
             Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
+                .columns([
+                    GridLength::Star(1.0),
+                    GridLength::Auto,
+                    GridLength::Auto,
+                    GridLength::Auto,
+                ])
                 .column_spacing(8.0)
                 .children((
                     TextBox::new()
@@ -728,6 +746,13 @@ impl ViewState {
                         .is_enabled(idle)
                         .on_click(ctx.callback(move |_| message(Action::Export(tab))))
                         .content("Export comparison…"),
+                    Button::new()
+                        .grid_column(3)
+                        .is_enabled(idle)
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::Aggregate(aggregate::Action::Open(tab)))
+                        }))
+                        .content("Compare summaries"),
                 )),
         ));
         if let Some(notice) = limit_notice(comparison, self.timing) {

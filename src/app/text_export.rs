@@ -60,6 +60,7 @@ pub enum Subject {
     },
     FolderComparison(FolderComparisonTarget),
     SyscallComparison,
+    SyscallSummaryComparison,
     CpuComparison,
     TriageComparison,
     PacketComparison,
@@ -93,6 +94,7 @@ impl Subject {
             Self::HostGroupRunComparison { .. } => "SSH group run comparison".into(),
             Self::FolderComparison(_) => "folder comparison".into(),
             Self::SyscallComparison => "syscall comparison".into(),
+            Self::SyscallSummaryComparison => "syscall summary comparison".into(),
             Self::CpuComparison => "CPU profile comparison".into(),
             Self::TriageComparison => "Linux triage comparison".into(),
             Self::PacketComparison => "packet capture comparison".into(),
@@ -160,6 +162,7 @@ impl Subject {
             }
             Self::FolderComparison(_) => file_picker::Purpose::FolderComparison,
             Self::SyscallComparison => file_picker::Purpose::SyscallComparison,
+            Self::SyscallSummaryComparison => file_picker::Purpose::SyscallSummaryComparison,
             Self::CpuComparison => file_picker::Purpose::CpuComparison,
             Self::TriageComparison => file_picker::Purpose::TriageComparison,
             Self::PacketComparison => file_picker::Purpose::PacketComparison,

@@ -1903,6 +1903,8 @@ Use `inspect-syscall-trace` for the same summary offline. Repeat `--trace` for t
 
 Run `compare-syscall-summaries` to compare aggregate counts and recorded durations by syscall. Each row shows the two summaries and signed deltas from working to failing. It ranks by the absolute change in total recorded duration by default. Choose `--sort slowest|calls|errors` to rank by the change in maximum duration, call count, or error count. Use `--filter NAME` for a case-insensitive substring. Repeat `--working` or `--failing` for split traces and use `--working-pid` and `--failing-pid` to scope runs with different PIDs.
 
+In the Windows syscall comparison, choose **Compare summaries** for the same view. Enter either PID or a syscall name, then choose **Apply summary filters**. Select a syscall to see counts, timing coverage, and deltas. **Open working slowest call** and **Open failing slowest call** open the original records in a separate tab. Close the evidence tab to return to the selected summary row. **Export summary comparison…** saves the same JSON as the CLI. **Back to call comparison** restores the detailed comparison.
+
 Duration deltas use decimal nanosecond strings and are null when any recorded call in the row lacks timing. A syscall absent from one side has zero recorded total duration for that comparison and no maximum. Each side retains the timed-call count and original file and line positions for its slowest recorded call. Total duration can overlap across threads. The command runs offline and accepts `--output-file` to save a new JSON report.
 
 ```powershell

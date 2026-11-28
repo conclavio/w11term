@@ -99,6 +99,7 @@ pub(super) enum Purpose {
     OpenSyscallTrace(PathBuf),
     SaveSyscallTrace(PathBuf),
     SyscallComparison,
+    SyscallSummaryComparison,
     CpuComparison,
     TriageComparison,
     PacketComparison,
@@ -924,6 +925,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::GroupRunComparison(_)
             | Purpose::FolderComparison
             | Purpose::SyscallComparison
+            | Purpose::SyscallSummaryComparison
             | Purpose::CpuComparison
             | Purpose::TriageComparison
             | Purpose::PacketComparison
@@ -985,6 +987,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Save syscall comparison"),
                         "syscall-comparison.txt",
                         w!("txt"),
+                    ),
+                    Purpose::SyscallSummaryComparison => (
+                        w!("Save syscall summary comparison"),
+                        "syscall-summary-comparison.json",
+                        w!("json"),
                     ),
                     Purpose::CpuComparison => (
                         w!("Save CPU profile comparison"),
@@ -1051,7 +1058,12 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 dialog.SetDefaultExtension(extension)?;
                 // The atomic writer creates its own sibling file and reports any write errors.
                 options |= FOS_NOTESTFILECREATE;
-                if comparison_formats || matches!(purpose, Purpose::CpuComparison) {
+                if comparison_formats
+                    || matches!(
+                        purpose,
+                        Purpose::CpuComparison | Purpose::SyscallSummaryComparison
+                    )
+                {
                     options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                     options &= !FOS_OVERWRITEPROMPT;
                     None

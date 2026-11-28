@@ -3,7 +3,7 @@ use serde::Serializer;
 use std::io::{self, Write};
 
 mod compare;
-pub use compare::SummaryComparison;
+pub use compare::{CountDeltas, SummaryChange, SummaryComparison, TimingDeltas};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

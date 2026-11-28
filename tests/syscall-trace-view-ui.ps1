@@ -584,6 +584,98 @@ try {
         $raw = Raw-Text $failingId
         (Find-Element $notice) -and $raw -and $raw.Contains('EACCES')
     }
+
+    $summaryBefore = Join-Path $State 'summary working.strace'
+    $summaryAfter = Join-Path $State 'summary failing.strace'
+    [IO.File]::WriteAllText($summaryBefore, @'
+21 execve("/bin/summary", ["summary"], NULL) = 0 <0.001000>
+21 read(3, "ordinary", 8) = 8 <0.002000>
+21 read(3, "working slowest", 15) = 15 <0.004000>
+21 write(3, "failed", 6) = -1 EIO (Input/output error) <0.001000>
+21 poll([], 0, 9) = 0 <0.009000>
+22 read(8, "other working PID", 17) = 17 <0.050000>
+'@ + [char]10)
+    [IO.File]::WriteAllText($summaryAfter, @'
+77 execve("/bin/summary", ["summary"], NULL) = 0 <0.001000>
+77 read(17, "ordinary", 8) = 8 <0.004000>
+77 read(17, "middle", 6) = 6 <0.006000>
+77 read(17, "failing slowest", 15) = 15 <0.008000>
+77 write(17, "sent", 4) = 4
+77 openat(AT_FDCWD, "/absent", O_RDONLY) = -1 ENOENT (No such file or directory) <0.003000>
+78 read(2, "other failing PID", 17) = 17 <0.100000>
+'@ + [char]10)
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','syscall-trace',
+        '--file',$summaryBefore,'--compare-with',$summaryAfter)
+    Click 'Compare summaries'
+    foreach ($scope in @(@('Working summary PID','21'), @('Failing summary PID','77'),
+                         @('Filter syscall summary comparison',' READ '))) {
+        $entry = Wait-Until "'$($scope[0])' field" { Find-Element $scope[0] $edit }
+        $entry.GetCurrentPattern($value).SetValue($scope[1])
+    }
+    Click 'Apply summary filters'
+    $null = Wait-Until 'the aggregate view applies both PIDs and the syscall filter' {
+        (Find-Element "1 syscall${dot}Page 1 of 1") -and
+            (Find-Element "Working${dot}summary working.strace${dot}PID 21${dot}5 calls${dot}5 timed") -and
+            (Find-Element "Failing${dot}summary failing.strace${dot}PID 77${dot}6 calls${dot}5 timed") -and
+            (Find-Element "read${dot}Total duration +12.000 ms" $listItem) -and
+            (Find-Element "Call delta +1${dot}Error delta +0${dot}Incomplete call delta +0") -and
+            (Find-Element 'Slowest call delta +4.000 ms')
+    }
+    Select-NativeComboItem 'Syscall summary comparison sort' 'Change in slowest call'
+    $null = Wait-Until 'changing rank keeps the selected syscall and scopes' {
+        $row = Find-Element "read${dot}Slowest call +4.000 ms" $listItem
+        $row -and $row.GetCurrentPattern($select).Current.IsSelected -and
+            (Find-Element 'Total duration delta +12.000 ms')
+    }
+    foreach ($label in @('Working','Failing')) {
+        Click "Open $($label.ToLowerInvariant()) slowest call"
+        $line = if ($label -eq 'Working') { 3 } else { 4 }
+        $null = Wait-Until "the $label slowest call opens at its original line" {
+            $raw = Raw-Text
+            $side = $label.ToLowerInvariant()
+            $raw -and $raw.Contains('Comparison evidence') -and
+                $raw.Contains("summary $side.strace${dot}Line $line") -and
+                $raw.Contains("$side slowest")
+        }
+        Press-Key 0x79 # F10 closes the evidence tab.
+        $null = Wait-Until 'closing evidence restores the aggregate selection' {
+            Find-Element 'Total duration delta +12.000 ms'
+        }
+    }
+    $summaryExport = Join-Path $State 'native summary comparison.json'
+    Click ('Export summary comparison' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save syscall summary comparison'
+    $null = Wait-Until 'choose the summary comparison destination' {
+        [FixtureDialog]::SetFilename($dialog, $summaryExport, 'syscall-summary-comparison.json')
+    }
+    $null = Wait-Until 'confirm summary comparison export' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'summary comparison export completed' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $element = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $exportStatus)
+        $element -and $element.Current.Name.StartsWith('Saved syscall summary comparison to ') -and
+            [IO.File]::Exists($summaryExport)
+    }
+    $summaryCli = Join-Path $State 'offline summary comparison.json'
+    $scope = @('--working',$summaryBefore,'--failing',$summaryAfter,'--working-pid','21',
+        '--failing-pid','77','--filter','READ','--sort','slowest','--output-file',$summaryCli)
+    $null = & $Cli compare-syscall-summaries @scope
+    if ($LASTEXITCODE -ne 0 -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($summaryCli)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($summaryExport))) {
+        throw 'Native and CLI aggregate syscall comparisons differ'
+    }
+    $aggregateFilter = Find-Element 'Filter syscall summary comparison' $edit
+    $aggregateFilter.GetCurrentPattern($value).SetValue('write')
+    Click 'Apply summary filters'
+    $null = Wait-Until 'incomplete timing coverage leaves the delta unavailable' {
+        (Find-Element 'Total duration delta unavailable') -and
+            (Find-Element "Call delta +0${dot}Error delta -1${dot}Incomplete call delta +0")
+    }
+    Click 'Back to call comparison'
+    $null = Wait-Until 'the detailed call comparison returns to the same traces' {
+        (Find-Element "Working${dot}summary working.strace") -and
+            (Find-Element "Failing${dot}summary failing.strace") -and
+            (Find-Element 'Filter syscall changes' $edit)
+    }
 } finally {
     Close-FixtureApp $app
 }
