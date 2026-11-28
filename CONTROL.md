@@ -1907,6 +1907,8 @@ In the Windows syscall comparison, choose **Compare summaries** for the same vie
 
 Duration deltas use decimal nanosecond strings and are null when any recorded call in the row lacks timing. A syscall absent from one side has zero recorded total duration for that comparison and no maximum. Each side retains the timed-call count and original file and line positions for its slowest recorded call. Total duration can overlap across threads. The command runs offline and accepts `--output-file` to save a new JSON report.
 
+Syscalls with recorded error codes include `errno_changes`, ranked by the absolute count change for each errno. Each side gives the count and the file and line positions for the first record with that code. The `later_successes` count shows how many missing-path errors had a later matching success for the same syscall, absolute path, and process. The Windows **Errno breakdown** lets you select an error code and open its first original record on either side where it occurred. The aggregate `--max-error-increase` limit still checks the total error count per syscall.
+
 ```powershell
 & $ctl compare-syscall-summaries --working '.\working.strace' --failing '.\failing.strace' --filter 'read' --sort total
 ```

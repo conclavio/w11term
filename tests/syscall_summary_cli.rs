@@ -114,6 +114,7 @@ fn compares_syscall_totals_counts_and_slowest_evidence_across_different_pids() {
     assert_eq!(rows[0]["total_duration_delta_ns"], "12000000");
     assert_eq!(rows[0]["max_duration_delta_ns"], "3000000");
     assert_eq!(rows[0]["call_delta"], 1);
+    assert!(rows[0].get("errno_changes").is_none());
     assert_eq!(
         rows[0]["failing"]["slowest"]["sources"],
         json!([{"file":2,"line":2},{"file":2,"line":3}])
@@ -296,6 +297,80 @@ fn compares_syscall_totals_counts_and_slowest_evidence_across_different_pids() {
             "{reply:?}"
         );
     }
+}
+
+#[test]
+fn compares_errno_frequencies_when_total_errors_are_unchanged() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    fs::write(
+        path.join("before.21"),
+        concat!(
+            "openat(AT_FDCWD, \"/appeared\", O_RDONLY) = -1 ENOENT (No such file or directory)\n",
+            "openat(AT_FDCWD, \"/appeared\", O_RDONLY) = 3\n",
+            "openat(AT_FDCWD, \"/missing\", O_RDONLY) = -1 ENOENT (No such file or directory)\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        path.join("after.77"),
+        concat!(
+            "openat(AT_FDCWD, \"/appeared\", O_RDONLY <unfinished ...>\n",
+            "<... openat resumed>) = -1 EACCES (Permission denied)\n",
+            "openat(AT_FDCWD, \"/missing\", O_RDONLY) = -1 EACCES (Permission denied)\n",
+            "openat(AT_FDCWD, \"/existing\", O_RDONLY) = 4\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        path.join("after.78"),
+        "openat(AT_FDCWD, \"/other\", O_RDONLY) = -1 ENOTDIR (Not a directory)\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+        .current_dir(path)
+        .env_remove("LOCALAPPDATA")
+        .args([
+            "compare-syscall-summaries",
+            "--working",
+            "before.21",
+            "--failing",
+            "after.78",
+            "--failing",
+            "after.77",
+            "--working-pid",
+            "21",
+            "--failing-pid",
+            "77",
+            "--max-error-increase",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let comparison = report(&output);
+    let row = &comparison["syscalls"][0];
+    assert_eq!(row["syscall"], "openat");
+    assert_eq!(row["error_delta"], 0);
+    assert_eq!(comparison["budget_check"]["status"], "passed");
+    assert_eq!(
+        row["errno_changes"],
+        json!([
+            {
+                "errno": "EACCES", "count_delta": 2, "working": null,
+                "failing": {"count": 2, "later_successes": 0, "first": {
+                    "pid": 77, "outcome": "error", "errno": "EACCES",
+                    "sources": [{"file": 2, "line": 1}, {"file": 2, "line": 2}]
+                }}
+            },
+            {
+                "errno": "ENOENT", "count_delta": -2, "failing": null,
+                "working": {"count": 2, "later_successes": 1, "first": {
+                    "pid": 21, "outcome": "error", "errno": "ENOENT",
+                    "sources": [{"file": 1, "line": 1}]
+                }}
+            }
+        ]),
+    );
 }
 
 #[test]

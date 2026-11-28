@@ -2,6 +2,8 @@ use super::*;
 use crate::app::syscall_view::summary::millis;
 use trace::{SummaryChange, SummaryComparison, SummarySort};
 
+mod errnos;
+
 const PAGE_SIZE: usize = 32;
 const SIDES: [&str; 2] = ["Working", "Failing"];
 
@@ -15,8 +17,21 @@ pub enum Action {
     Ready(TabId, Arc<()>, Result<Arc<SummaryComparison>, String>),
     Page(TabId, bool),
     Select(TabId, Arc<SummaryComparison>, usize),
-    Jump(TabId, usize),
+    ErrnoPage(TabId, bool),
+    ErrnoSelect {
+        tab: TabId,
+        revision: u64,
+        syscall: usize,
+        page: usize,
+        index: usize,
+    },
+    Jump(TabId, usize, EvidenceKind),
     Export(TabId),
+}
+
+pub enum EvidenceKind {
+    Slowest,
+    FirstError,
 }
 
 #[derive(Default)]
@@ -27,6 +42,7 @@ pub(super) struct ViewState {
     result: Option<Arc<SummaryComparison>>,
     page: usize,
     selected: usize,
+    selected_errno: usize,
     revision: u64,
 }
 
@@ -134,6 +150,7 @@ impl TerminalApp {
                     if page != state.page {
                         state.page = page;
                         state.selected = page * PAGE_SIZE;
+                        state.selected_errno = 0;
                     }
                 }
             }
@@ -145,23 +162,41 @@ impl TerminalApp {
                         .as_ref()
                         .is_some_and(|active| Arc::ptr_eq(active, &snapshot))
                         && state.page_rows().contains(&index)
+                        && state.selected != index
                     {
                         state.selected = index;
+                        state.selected_errno = 0;
                     }
                 }
             }
-            Action::Jump(tab, side) => {
+            Action::ErrnoPage(tab, next) => {
+                if let Some(page) = self.aggregate_input(tab) {
+                    page.comparison.aggregate.page_errnos(next);
+                }
+            }
+            Action::ErrnoSelect {
+                tab,
+                revision,
+                syscall,
+                page: errno_page,
+                index,
+            } => {
+                if let Some(page) = self.aggregate_input(tab) {
+                    page.comparison
+                        .aggregate
+                        .select_errno(revision, syscall, errno_page, index);
+                }
+            }
+            Action::Jump(tab, side, kind) => {
                 if self.tabs.active_id() == Some(tab)
                     && let Some(page) = self.aggregate_input(tab)
                     && let state = &page.comparison.aggregate
                     && let Some(result) = &state.result
-                    && let Some(time) = result
-                        .stats(state.selected, side)
-                        .and_then(|row| row.timing.as_ref())
+                    && let Some(index) = state.evidence_event(result, side, kind)
                 {
                     let mut evidence = Box::<PageState>::default();
                     if evidence
-                        .load_evidence(result.source(side).0.clone(), time.slowest_event)
+                        .load_evidence(result.source(side).0.clone(), index)
                         .is_some()
                     {
                         self.new_syscall_viewer(evidence, ctx);
@@ -248,6 +283,7 @@ impl ViewState {
             })
             .unwrap_or_default();
         self.page = self.selected / PAGE_SIZE;
+        self.selected_errno = 0;
         self.result = Some(result);
         self.revision = self.revision.wrapping_add(1);
     }
@@ -262,6 +298,28 @@ impl ViewState {
         let start = self.page * PAGE_SIZE;
         let count = self.result.as_ref().map_or(0, |result| result.rows().len());
         start..(start + PAGE_SIZE).min(count)
+    }
+
+    fn evidence_event(
+        &self,
+        result: &SummaryComparison,
+        side: usize,
+        kind: EvidenceKind,
+    ) -> Option<usize> {
+        match kind {
+            EvidenceKind::Slowest => {
+                let timing = result.stats(self.selected, side)?.timing.as_ref()?;
+                Some(timing.slowest_event)
+            }
+            EvidenceKind::FirstError => {
+                let errno = result
+                    .rows()
+                    .get(self.selected)?
+                    .errnos()
+                    .get(self.selected_errno)?;
+                Some(errno.sides[side]?.first_event)
+            }
+        }
     }
 
     pub(super) fn view(
@@ -495,6 +553,7 @@ impl ViewState {
                 format!("Slowest call delta {}", signed_millis(timing.max_ns)),
             ),
         ];
+        fields.extend(self.errno_details(tab, row.errnos(), idle, ctx));
         for (side, label) in SIDES.into_iter().enumerate() {
             let stats = result.stats(self.selected, side);
             let clock = stats.and_then(|stats| stats.timing.as_ref());
@@ -524,7 +583,9 @@ impl ViewState {
                     format!("jump-{side}"),
                     Button::new()
                         .is_enabled(idle)
-                        .on_click(ctx.callback(move |_| event(Action::Jump(tab, side))))
+                        .on_click(ctx.callback(move |_| {
+                            event(Action::Jump(tab, side, EvidenceKind::Slowest))
+                        }))
                         .content(if side == 0 {
                             "Open working slowest call"
                         } else {

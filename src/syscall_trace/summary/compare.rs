@@ -1,4 +1,4 @@
-use super::{CallStats, ReportStats, Summary, SummarySort, Trace};
+use super::{CallStats, ErrorStats, Evidence, ReportStats, Summary, SummarySort, Trace};
 use anyhow::{Result, ensure};
 use serde::{Serialize, Serializer};
 use std::{
@@ -25,6 +25,7 @@ pub struct SummaryChange {
     sides: [Option<usize>; 2],
     counts: CountDeltas,
     timing: TimingDeltas,
+    errnos: Vec<ErrnoChange>,
 }
 
 #[derive(Serialize)]
@@ -37,6 +38,11 @@ pub struct CountDeltas {
 pub struct TimingDeltas {
     pub total_ns: Option<i128>,
     pub max_ns: Option<i128>,
+}
+
+pub struct ErrnoChange {
+    pub errno: Arc<str>,
+    pub sides: [Option<ErrorStats>; 2],
 }
 
 impl SummaryComparison {
@@ -105,6 +111,7 @@ impl SummaryComparison {
                         incomplete_call_delta: count_delta(|row| row.incomplete_calls),
                     },
                     timing: TimingDeltas::new(stats),
+                    errnos: ErrnoChange::compare(stats),
                 }
             })
             .collect();
@@ -197,6 +204,10 @@ impl SummaryChange {
         &self.timing
     }
 
+    pub fn errnos(&self) -> &[ErrnoChange] {
+        &self.errnos
+    }
+
     fn rank(&self, sort: SummarySort) -> Option<u128> {
         self.delta(sort).map(i128::unsigned_abs)
     }
@@ -208,6 +219,36 @@ impl SummaryChange {
             SummarySort::Calls => Some(i128::from(self.counts.call_delta)),
             SummarySort::Errors => Some(i128::from(self.counts.error_delta)),
         }
+    }
+}
+
+impl ErrnoChange {
+    fn compare(stats: [Option<&CallStats>; 2]) -> Vec<Self> {
+        let mut by_errno = HashMap::<Arc<str>, [Option<ErrorStats>; 2]>::new();
+        for (side, row) in stats.into_iter().enumerate() {
+            if let Some(row) = row {
+                for (errno, stats) in &row.errnos {
+                    by_errno.entry(errno.clone()).or_default()[side] = Some(*stats);
+                }
+            }
+        }
+        let mut errnos: Vec<_> = by_errno
+            .into_iter()
+            .map(|(errno, sides)| Self { errno, sides })
+            .collect();
+        errnos.sort_unstable_by(|left, right| {
+            right
+                .delta()
+                .unsigned_abs()
+                .cmp(&left.delta().unsigned_abs())
+                .then_with(|| left.errno.cmp(&right.errno))
+        });
+        errnos
+    }
+
+    pub fn delta(&self) -> i64 {
+        let [working, failing] = self.sides.map(|stats| stats.map_or(0, |stats| stats.count));
+        failing as i64 - working as i64
     }
 }
 
@@ -307,6 +348,10 @@ impl Serialize for Rows<'_> {
                 counts: &change.counts,
                 total_duration_delta_ns: change.timing.total_ns.map(|value| value.to_string()),
                 max_duration_delta_ns: change.timing.max_ns.map(|value| value.to_string()),
+                errno_changes: Errnos {
+                    rows: change.errnos(),
+                    traces: &comparison.traces,
+                },
             }
         }))
     }
@@ -321,4 +366,52 @@ struct Row<'a> {
     counts: &'a CountDeltas,
     total_duration_delta_ns: Option<String>,
     max_duration_delta_ns: Option<String>,
+    #[serde(skip_serializing_if = "Errnos::is_empty")]
+    errno_changes: Errnos<'a>,
+}
+
+struct Errnos<'a> {
+    rows: &'a [ErrnoChange],
+    traces: &'a [Arc<Trace>; 2],
+}
+
+impl Errnos<'_> {
+    fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
+impl Serialize for Errnos<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.rows.iter().map(|row| {
+            let [working, failing] = std::array::from_fn(|side| {
+                row.sides[side].map(|stats| ErrnoStats {
+                    count: stats.count,
+                    later_successes: stats.later_successes,
+                    first: Evidence::new(&self.traces[side], stats.first_event),
+                })
+            });
+            ErrnoRow {
+                errno: &row.errno,
+                count_delta: row.delta(),
+                working,
+                failing,
+            }
+        }))
+    }
+}
+
+#[derive(Serialize)]
+struct ErrnoRow<'a> {
+    errno: &'a str,
+    count_delta: i64,
+    working: Option<ErrnoStats<'a>>,
+    failing: Option<ErrnoStats<'a>>,
+}
+
+#[derive(Serialize)]
+struct ErrnoStats<'a> {
+    count: usize,
+    later_successes: usize,
+    first: Evidence<'a>,
 }

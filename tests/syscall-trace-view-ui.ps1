@@ -593,6 +593,9 @@ try {
 21 read(3, "working slowest", 15) = 15 <0.004000>
 21 write(3, "failed", 6) = -1 EIO (Input/output error) <0.001000>
 21 poll([], 0, 9) = 0 <0.009000>
+21 openat(AT_FDCWD, "/appeared", O_RDONLY) = -1 ENOENT (No such file or directory) <0.003000>
+21 openat(AT_FDCWD, "/appeared", O_RDONLY) = 4 <0.003000>
+21 openat(AT_FDCWD, "/absent", O_RDONLY) = -1 ENOENT (No such file or directory) <0.003000>
 22 read(8, "other working PID", 17) = 17 <0.050000>
 '@ + [char]10)
     [IO.File]::WriteAllText($summaryAfter, @'
@@ -601,7 +604,9 @@ try {
 77 read(17, "middle", 6) = 6 <0.006000>
 77 read(17, "failing slowest", 15) = 15 <0.008000>
 77 write(17, "sent", 4) = 4
-77 openat(AT_FDCWD, "/absent", O_RDONLY) = -1 ENOENT (No such file or directory) <0.003000>
+77 openat(AT_FDCWD, "/existing", O_RDONLY) = 4 <0.003000>
+77 openat(AT_FDCWD, "/blocked", O_RDONLY) = -1 EACCES (Permission denied) <0.003000>
+77 openat(AT_FDCWD, "/absent", O_RDONLY) = -1 EACCES (Permission denied) <0.003000>
 78 read(2, "other failing PID", 17) = 17 <0.100000>
 '@ + [char]10)
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','syscall-trace',
@@ -615,8 +620,8 @@ try {
     Click 'Apply summary filters'
     $null = Wait-Until 'the aggregate view applies both PIDs and the syscall filter' {
         (Find-Element "1 syscall${dot}Page 1 of 1") -and
-            (Find-Element "Working${dot}summary working.strace${dot}PID 21${dot}5 calls${dot}5 timed") -and
-            (Find-Element "Failing${dot}summary failing.strace${dot}PID 77${dot}6 calls${dot}5 timed") -and
+            (Find-Element "Working${dot}summary working.strace${dot}PID 21${dot}8 calls${dot}8 timed") -and
+            (Find-Element "Failing${dot}summary failing.strace${dot}PID 77${dot}8 calls${dot}7 timed") -and
             (Find-Element "read${dot}Total duration +12.000 ms" $listItem) -and
             (Find-Element "Call delta +1${dot}Error delta +0${dot}Incomplete call delta +0") -and
             (Find-Element 'Slowest call delta +4.000 ms')
@@ -642,6 +647,38 @@ try {
             Find-Element 'Total duration delta +12.000 ms'
         }
     }
+    $aggregateFilter = Find-Element 'Filter syscall summary comparison' $edit
+    $aggregateFilter.GetCurrentPattern($value).SetValue('openat')
+    Click 'Apply summary filters'
+    $null = Wait-Until 'errno counts change without changing the total error count' {
+        (Find-Element "Call delta +0${dot}Error delta +0${dot}Incomplete call delta +0") -and
+            (Find-Element "EACCES${dot}Working 0${dot}Failing 2")
+    }
+    Click 'Open first failing error'
+    $null = Wait-Until 'the failing EACCES opens at its first original line' {
+        $raw = Raw-Text
+        $raw -and $raw.Contains("summary failing.strace${dot}Line 7") -and
+            $raw.Contains('"/blocked"') -and $raw.Contains('EACCES')
+    }
+    Press-Key 0x79
+    $null = Wait-Until 'closing failing evidence returns to the errno breakdown' {
+        Find-Element "EACCES${dot}Working 0${dot}Failing 2"
+    }
+    Select-NativeComboItem 'Syscall error code' "ENOENT${dot}-2"
+    $null = Wait-Until 'the working ENOENT has a matching later success' {
+        (Find-Element "ENOENT${dot}Working 2${dot}Failing 0") -and
+            (Find-Element "With a later matching success${dot}Working 1${dot}Failing 0")
+    }
+    Click 'Open first working error'
+    $null = Wait-Until 'the working ENOENT opens at its first original line' {
+        $raw = Raw-Text
+        $raw -and $raw.Contains("summary working.strace${dot}Line 6") -and
+            $raw.Contains('"/appeared"') -and $raw.Contains('ENOENT')
+    }
+    Press-Key 0x79
+    $null = Wait-Until 'closing working evidence keeps the selected errno' {
+        Find-Element "ENOENT${dot}Working 2${dot}Failing 0"
+    }
     $summaryExport = Join-Path $State 'native summary comparison.json'
     Click ('Export summary comparison' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Save syscall summary comparison'
@@ -657,7 +694,7 @@ try {
     }
     $summaryCli = Join-Path $State 'offline summary comparison.json'
     $scope = @('--working',$summaryBefore,'--failing',$summaryAfter,'--working-pid','21',
-        '--failing-pid','77','--filter','READ','--sort','slowest','--output-file',$summaryCli)
+        '--failing-pid','77','--filter','openat','--sort','slowest','--output-file',$summaryCli)
     $null = & $Cli compare-syscall-summaries @scope
     if ($LASTEXITCODE -ne 0 -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($summaryCli)) -cne
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($summaryExport))) {
