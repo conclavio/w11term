@@ -1,6 +1,6 @@
 use super::{
     ShareDelta,
-    export::{ReportSources, SampleShareChange, write_json},
+    export::{IncreaseCheck, ReportSources, SampleShareChange, write_json},
     paired_frames,
 };
 use crate::{
@@ -109,6 +109,45 @@ impl CallPathComparison {
         limit: usize,
         output: impl Write,
     ) -> io::Result<()> {
+        self.write_report(paths, reports, offset, limit, None, output)
+    }
+
+    /// Writes the requested page and checks the whole selection for increases in
+    /// the active metric. The limit is in hundredths of a percentage point.
+    pub fn write_json_with_path_increase_limit(
+        &self,
+        paths: [&Path; 2],
+        reports: [Option<&CpuProfileCaptureReport>; 2],
+        offset: usize,
+        page_limit: usize,
+        limit_hundredths: u16,
+        output: impl Write,
+    ) -> io::Result<bool> {
+        if limit_hundredths > 10_000 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The call path increase limit must be from 0 to 100 percentage points",
+            ));
+        }
+        let largest = self.changes.iter().find_map(|change| {
+            let delta = self.sort.metric(change.deltas);
+            delta.increased.then(|| (delta, PathRow::new(self, change)))
+        });
+        let check = IncreaseCheck::new(limit_hundredths, self.totals, largest);
+        let passed = check.passed;
+        self.write_report(paths, reports, offset, page_limit, Some(check), output)?;
+        Ok(passed)
+    }
+
+    fn write_report(
+        &self,
+        paths: [&Path; 2],
+        reports: [Option<&CpuProfileCaptureReport>; 2],
+        offset: usize,
+        limit: usize,
+        call_path_increase_check: Option<IncreaseCheck<PathRow<'_>>>,
+        output: impl Write,
+    ) -> io::Result<()> {
         let start = offset.min(self.changes.len());
         let end = start + limit.min(self.changes.len() - start);
         let sources =
@@ -128,6 +167,7 @@ impl CallPathComparison {
                     comparison: self,
                     rows: &self.changes[start..end],
                 },
+                call_path_increase_check,
             },
         )
     }
@@ -179,6 +219,8 @@ struct Report<'a> {
     changed_call_paths: usize,
     offset: usize,
     changes: Changes<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    call_path_increase_check: Option<IncreaseCheck<PathRow<'a>>>,
 }
 
 struct Changes<'a> {
@@ -188,26 +230,32 @@ struct Changes<'a> {
 
 impl Serialize for Changes<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Row<'a> {
-            stack: Vec<&'a str>,
-            #[serde(flatten)]
-            samples: Metrics,
-        }
-
         let mut rows = serializer.serialize_seq(Some(self.rows.len()))?;
         for change in self.rows {
-            let (side, frame) = source_frame(change.frames);
-            let profile = &self.comparison.profiles[side];
-            rows.serialize_element(&Row {
-                stack: profile
-                    .call_path(frame)
-                    .into_iter()
-                    .map(|id| profile.symbol(id))
-                    .collect(),
-                samples: Metrics::new(change.counts, self.comparison.totals),
-            })?;
+            rows.serialize_element(&PathRow::new(self.comparison, change))?;
         }
         rows.end()
+    }
+}
+
+#[derive(Serialize)]
+struct PathRow<'a> {
+    stack: Vec<&'a str>,
+    #[serde(flatten)]
+    samples: Metrics,
+}
+
+impl<'a> PathRow<'a> {
+    fn new(comparison: &'a CallPathComparison, change: &CallPathChange) -> Self {
+        let (side, frame) = source_frame(change.frames);
+        let profile = &comparison.profiles[side];
+        Self {
+            stack: profile
+                .call_path(frame)
+                .into_iter()
+                .map(|id| profile.symbol(id))
+                .collect(),
+            samples: Metrics::new(change.counts, comparison.totals),
+        }
     }
 }

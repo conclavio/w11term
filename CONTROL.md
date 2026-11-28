@@ -2128,6 +2128,12 @@ Add `--max-symbol-increase-pp POINTS` to check the largest symbol increase in th
 
 The check returns exit code 0 when it meets the limit, 2 when it exceeds the limit, and 1 for an input or output error. Exit code 2 still writes the report to stdout or the requested file. The JSON includes `symbol_increase_check.passed` and `symbol_increase_check.largest_increase`, which is null when no selected symbol gained share in the chosen metric.
 
+For an exact symbol, add `--max-call-path-increase-pp POINTS` to check the largest individual caller-path increase, including new paths. It uses the metric selected by `--sort` and checks every path, including those outside the requested page. The limit is inclusive and accepts 0 to 100 percentage points with up to two decimal places. It uses the same exit codes as the aggregate check and adds `call_path_increase_check` with the result and the full row for the largest increase, or null in `largest_increase` when no path gained share.
+
+```powershell
+& $ctl compare-cpu-symbols '.\before.folded' '.\after.folded' --symbol 'lookup' --sort inclusive --max-call-path-increase-pp 2.50
+```
+
 Use `--max-stack-increase-pp POINTS` to check a JSON comparison in CI. The check finds the largest increase in exact-stack sample share among the selected stacks, including new stacks. The limit is inclusive and accepts values from 0 to 100 with up to two decimal places. A nonempty `--filter` must match a stack in at least one profile, even if its sample share stayed the same.
 
 ```powershell

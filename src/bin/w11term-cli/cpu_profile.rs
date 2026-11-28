@@ -129,7 +129,8 @@ pub(super) const COMPARE_SYMBOLS_HELP: &str = concat!(
     "w11term-cli compare-cpu-symbols BEFORE AFTER [--sort self|inclusive] [--filter TEXT] ",
     "[--max-symbol-increase-pp POINTS] [--before-report PATH] [--after-report PATH] [--output-file PATH]\n",
     "w11term-cli compare-cpu-symbols BEFORE AFTER --symbol NAME [--sort self|inclusive] ",
-    "[--offset N] [--limit 1..500] [--before-report PATH] [--after-report PATH] [--output-file PATH]",
+    "[--offset N] [--limit 1..500] [--max-call-path-increase-pp POINTS] ",
+    "[--before-report PATH] [--after-report PATH] [--output-file PATH]",
 );
 
 pub(super) fn compare_symbols(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
@@ -149,6 +150,7 @@ pub(super) fn compare_symbols(args: &[String], stdout: &mut dyn Write) -> Result
                     | "--after-report"
                     | "--output-file"
                     | "--max-symbol-increase-pp"
+                    | "--max-call-path-increase-pp"
             )
         })?;
     let symbol = flags.get("--symbol");
@@ -166,12 +168,21 @@ pub(super) fn compare_symbols(args: &[String], stdout: &mut dyn Write) -> Result
         symbol.is_none() || !flags.contains_key("--max-symbol-increase-pp"),
         "--max-symbol-increase-pp applies to aggregate symbol comparisons"
     );
+    ensure!(
+        symbol.is_some() || !flags.contains_key("--max-call-path-increase-pp"),
+        "--max-call-path-increase-pp requires --symbol"
+    );
     let offset = parse_report_offset(offset)?;
     let page_limit = parse_report_limit(page_limit)?;
     let sort = parse_hotspot_sort(flags.get("--sort").map(String::as_str))?;
+    let limit_flag = if symbol.is_some() {
+        "--max-call-path-increase-pp"
+    } else {
+        "--max-symbol-increase-pp"
+    };
     let limit = flags
-        .get("--max-symbol-increase-pp")
-        .map(|value| parse_increase_limit("--max-symbol-increase-pp", value))
+        .get(limit_flag)
+        .map(|value| parse_increase_limit(limit_flag, value))
         .transpose()?;
     let paths = [PathBuf::from(before), PathBuf::from(after)];
     let profiles = read_comparison_profiles(&paths)?.map(Arc::new);
@@ -182,21 +193,28 @@ pub(super) fn compare_symbols(args: &[String], stdout: &mut dyn Write) -> Result
     let paths = paths.each_ref().map(PathBuf::as_path);
     let reports = reports.each_ref().map(Option::as_ref);
     let output_file = flags.get("--output-file").map(String::as_str);
+    let mut passed = true;
     if let Some(symbol) = symbol {
         let comparison = CallPathComparison::new(profiles, symbol, sort).with_context(|| {
             format!("No call paths for exact symbol {symbol:?} in either profile")
         })?;
         offline::write_report(stdout, output_file, |dest| {
-            comparison.write_json(paths, reports, offset, page_limit, dest)
+            if let Some(limit) = limit {
+                passed = comparison.write_json_with_path_increase_limit(
+                    paths, reports, offset, page_limit, limit, dest,
+                )?;
+                Ok(())
+            } else {
+                comparison.write_json(paths, reports, offset, page_limit, dest)
+            }
         })?;
-        return Ok(ExitCode::SUCCESS);
+        return Ok(comparison_exit_code(passed));
     }
     let comparison = SymbolComparison::new(
         profiles,
         flags.get("--filter").map_or("", String::as_str),
         sort,
     );
-    let mut passed = true;
     offline::write_report(stdout, output_file, |dest| {
         if let Some(limit) = limit {
             passed =

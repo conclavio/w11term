@@ -812,6 +812,180 @@ fn checks_symbol_limits_at_extreme_totals_and_rejects_missing_evidence() {
 }
 
 #[test]
+fn checks_the_largest_call_path_increase_even_outside_the_requested_page() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let [before, after] = ["before.folded", "after.folded"];
+    fs::write(
+        path.join(before),
+        concat!(
+            "root;a;lookup;work 30\nroot;a;lookup 20\n",
+            "root;b;lookup;work 10\nroot;b;lookup 20\nidle 20\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        path.join(after),
+        concat!(
+            "root;a;lookup;work 20\nroot;a;lookup 30\n",
+            "root;b;lookup;work 60\nroot;b;lookup 40\nroot;c;lookup 10\nidle 40\n",
+        ),
+    )
+    .unwrap();
+    let compare =
+        |flags: &[&str]| run_offline(path, &["compare-cpu-symbols", before, after], flags);
+    let read = |output: Output, code: i32| -> Value {
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let flag = "--max-call-path-increase-pp";
+    let at_limit = read(
+        compare(&["--symbol", "lookup", flag, "5", "--limit", "1"]),
+        0,
+    );
+    assert_eq!(
+        at_limit["symbol_samples"]["self"]["delta_percentage_points"],
+        0.0
+    );
+    assert_eq!(
+        at_limit["symbol_samples"]["inclusive"]["delta_percentage_points"],
+        0.0
+    );
+    assert_eq!(
+        at_limit["changes"][0]["stack"],
+        json!(["root", "a", "lookup"])
+    );
+    let result = &at_limit["call_path_increase_check"];
+    assert_eq!(result["passed"], true);
+    assert_eq!(result["limit_percentage_points"], 5.0);
+    assert_eq!(
+        result["largest_increase"]["stack"],
+        json!(["root", "c", "lookup"])
+    );
+    assert_eq!(result["largest_increase"]["self"]["before_samples"], 0);
+    assert_eq!(
+        result["largest_increase"]["self"]["delta_percentage_points"],
+        5.0
+    );
+
+    let file = "call path regression.json";
+    let save = read(
+        compare(&[
+            "--symbol",
+            "lookup",
+            flag,
+            "4.99",
+            "--offset",
+            "2",
+            "--limit",
+            "1",
+            "--output-file",
+            file,
+        ]),
+        2,
+    );
+    assert!(Path::new(save["result"]["path"].as_str().unwrap()).ends_with(file));
+    let saved: Value = serde_json::from_slice(&fs::read(path.join(file)).unwrap()).unwrap();
+    assert_eq!(saved["offset"], 2);
+    assert_eq!(saved["changes"][0]["stack"], json!(["root", "b", "lookup"]));
+    assert_eq!(saved["call_path_increase_check"]["passed"], false);
+    assert_eq!(
+        saved["call_path_increase_check"]["largest_increase"],
+        result["largest_increase"]
+    );
+
+    let inclusive = read(
+        compare(&[
+            "--symbol",
+            "lookup",
+            "--sort",
+            "inclusive",
+            flag,
+            "20",
+            "--offset",
+            "4",
+        ]),
+        0,
+    );
+    assert_eq!(inclusive["changes"], json!([]));
+    let check = &inclusive["call_path_increase_check"];
+    assert_eq!(
+        check["largest_increase"]["stack"],
+        json!(["root", "b", "lookup"])
+    );
+    assert_eq!(
+        check["largest_increase"]["inclusive"]["delta_percentage_points"],
+        20.0
+    );
+    let failed = read(
+        compare(&["--symbol", "lookup", "--sort", "inclusive", flag, "19.99"]),
+        2,
+    );
+    assert_eq!(failed["call_path_increase_check"]["passed"], false);
+    assert_eq!(
+        failed["changes"][0]["inclusive"]["delta_percentage_points"],
+        -25.0
+    );
+    assert_eq!(
+        failed["call_path_increase_check"]["largest_increase"],
+        failed["changes"][1]
+    );
+
+    for symbol in ["a", "idle"] {
+        let pass = read(
+            compare(&["--symbol", symbol, "--sort", "inclusive", flag, "0"]),
+            0,
+        );
+        assert_eq!(pass["call_path_increase_check"]["passed"], true);
+        assert!(pass["call_path_increase_check"]["largest_increase"].is_null());
+    }
+}
+
+#[test]
+fn checks_call_path_limits_at_extreme_totals_and_rejects_invalid_requests() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let [before, after] = ["before.folded", "after.folded"];
+    fs::write(path.join(before), format!("idle {}\n", u64::MAX)).unwrap();
+    fs::write(path.join(after), format!("root;work {}\n", u64::MAX)).unwrap();
+    let compare =
+        |flags: &[&str]| run_offline(path, &["compare-cpu-symbols", before, after], flags);
+    let flag = "--max-call-path-increase-pp";
+    assert_eq!(
+        compare(&["--symbol", "work", flag, "100"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        compare(&["--symbol", "work", flag, "99.99"]).status.code(),
+        Some(2)
+    );
+    for invalid in ["100.01", "-1", "NaN", "3.141"] {
+        let rejected = compare(&["--symbol", "work", flag, invalid]);
+        assert_eq!(rejected.status.code(), Some(1));
+        assert_rejected(
+            rejected,
+            "--max-call-path-increase-pp requires a number from 0 to 100",
+        );
+    }
+    assert_rejected(
+        compare(&[flag, "0"]),
+        "--max-call-path-increase-pp requires --symbol",
+    );
+    let missing = compare(&[
+        "--symbol",
+        "absent",
+        flag,
+        "0",
+        "--output-file",
+        "missing.json",
+    ]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert_rejected(missing, "No call paths for exact symbol");
+    assert!(!path.join("missing.json").exists());
+}
+
+#[test]
 fn checks_only_selected_stack_increases_and_keeps_the_report_on_failure() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
