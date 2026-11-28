@@ -2069,6 +2069,12 @@ The version-1 JSON includes the capture's total samples and distinct stacks. Use
 & $ctl inspect-cpu-profile '.\cpu.folded' --sort inclusive --filter 'parse' --limit 10
 ```
 
+Use `--symbol NAME` to inspect one exact, case-sensitive symbol. The JSON includes its aggregate `symbol_samples`, `total_call_paths`, and a page of `paths` ranked the same way as the Windows call-path list. Each path has an array of original frame names and its own self and inclusive counts and shares. The aggregate counts recursive samples once per symbol. Use `--offset N` to skip the first N paths and `--limit` to select a page size. Join a path's `stack` with semicolons to use it with `export-cpu-flame-graph --stack`.
+
+```powershell
+& $ctl inspect-cpu-profile '.\cpu.folded' --symbol 'lookup' --sort inclusive --offset 20 --limit 20
+```
+
 `export-cpu-flame-graph` exports a single folded profile without launching w11term or opening an SSH connection. It sends SVG to stdout by default. With `--output-file`, it saves to a new file and returns its absolute path in `result.path`. Use `--stack` with the exact, case-sensitive path from the outermost caller to zoom in. Quote the path so the shell preserves its semicolons. Frame tooltips still show sample share of the entire capture.
 
 ```powershell

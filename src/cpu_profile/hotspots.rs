@@ -12,6 +12,9 @@ use std::{
     path::Path,
 };
 
+mod call_paths;
+pub use call_paths::{SymbolCallPath, SymbolCallPaths};
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HotspotSort {
@@ -85,43 +88,7 @@ pub struct Hotspot<'a> {
     pub representative_frame: usize,
 }
 
-pub struct SymbolCallPath {
-    pub frame: usize,
-    pub self_samples: u64,
-    pub inclusive_samples: u64,
-}
-
 impl Profile {
-    /// Enumerates every call path for the representative frame's original symbol.
-    pub fn symbol_call_paths(
-        &self,
-        representative: usize,
-        sort: HotspotSort,
-    ) -> Vec<SymbolCallPath> {
-        if representative == 0 || !self.has_frame(representative) {
-            return Vec::new();
-        }
-        let symbol = self.symbol(representative);
-        let mut paths: Vec<_> = (1..self.frame_count())
-            .filter(|&id| self.symbol(id) == symbol)
-            .map(|id| {
-                let frame = self.frame(id);
-                SymbolCallPath {
-                    frame: id,
-                    self_samples: frame.own_samples,
-                    inclusive_samples: frame.samples,
-                }
-            })
-            .collect();
-        paths.sort_unstable_by_key(|path| {
-            (
-                Reverse(sort.frame_score(path.self_samples, path.inclusive_samples)),
-                path.frame,
-            )
-        });
-        paths
-    }
-
     pub fn hotspots(&self, query: &str, sort: HotspotSort, limit: usize) -> HotspotSummary<'_> {
         let filter = symbol_query(query).to_owned();
         let pattern = symbol_pattern(&filter);
@@ -205,11 +172,15 @@ impl HotspotSummary<'_> {
             file_name: input.file_name().map(|name| name.to_string_lossy()),
             summary: self,
         };
-        let mut writer = BufWriter::new(output);
-        serde_json::to_writer(&mut writer, &report).map_err(io::Error::other)?;
-        writer.write_all(b"\n")?;
-        writer.flush()
+        write_json_report(output, &report)
     }
+}
+
+fn write_json_report(output: impl Write, report: &impl Serialize) -> io::Result<()> {
+    let mut writer = BufWriter::new(output);
+    serde_json::to_writer(&mut writer, report).map_err(io::Error::other)?;
+    writer.write_all(b"\n")?;
+    writer.flush()
 }
 
 #[cfg(test)]

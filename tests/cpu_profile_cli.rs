@@ -866,6 +866,146 @@ fn inspects_self_and_inclusive_hotspots_across_recursive_and_disjoint_branches()
 }
 
 #[test]
+fn inspects_exact_call_paths_with_rank_order_and_capture_wide_counts() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let source = "callers profile.folded";
+    fs::write(
+        path.join(source),
+        concat!(
+            "app;parse;lookup 12\napp;render;lookup 3\n",
+            "app;load;lookup;lookup;child 20\napp;load;lookup 1\napp;idle 4\n",
+        ),
+    )
+    .unwrap();
+    let command = ["inspect-cpu-profile", source, "--symbol", "lookup"];
+    let inspect = |options: &[&str]| run_offline(path, &command, options);
+    let json_output = |output: &Output| -> Value {
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let first = json_output(&inspect(&["--limit", "2"]));
+    assert_eq!(first["schema_version"], 1);
+    assert_eq!(first["file_name"], source);
+    assert_eq!(first["total_samples"], 40);
+    assert_eq!(first["symbol"], "lookup");
+    assert_eq!(first["sort"], "self");
+    assert_eq!(first["offset"], 0);
+    assert_eq!(first["total_call_paths"], 4);
+    assert_eq!(
+        first["symbol_samples"],
+        json!({
+            "self_samples": 16,
+            "self_percent": 40.0,
+            "inclusive_samples": 36,
+            "inclusive_percent": 90.0,
+        })
+    );
+    assert_eq!(
+        first["paths"][0],
+        json!({
+            "stack": ["app", "parse", "lookup"],
+            "self_samples": 12,
+            "self_percent": 30.0,
+            "inclusive_samples": 12,
+            "inclusive_percent": 30.0,
+        })
+    );
+    assert_eq!(
+        first["paths"][1]["stack"],
+        json!(["app", "render", "lookup"])
+    );
+    assert_eq!(first["paths"].as_array().unwrap().len(), 2);
+
+    let next = json_output(&inspect(&["--offset", "2", "--limit", "2"]));
+    assert_eq!(next["offset"], 2);
+    assert_eq!(next["symbol_samples"], first["symbol_samples"]);
+    assert_eq!(next["paths"][0]["inclusive_samples"], 21);
+    assert_eq!(
+        next["paths"][1]["stack"],
+        json!(["app", "load", "lookup", "lookup"])
+    );
+    assert_eq!(next["paths"][1]["self_samples"], 0);
+    assert_eq!(next["paths"][1]["inclusive_samples"], 20);
+    let empty = json_output(&inspect(&["--offset", &usize::MAX.to_string()]));
+    assert_eq!(empty["total_call_paths"], 4);
+    assert_eq!(empty["paths"], json!([]));
+
+    let flags = ["--sort", "inclusive", "--limit", "1"];
+    let inclusive = inspect(&flags);
+    let summary = json_output(&inclusive);
+    assert_eq!(summary["sort"], "inclusive");
+    assert_eq!(
+        summary["paths"][0]["stack"],
+        json!(["app", "load", "lookup"])
+    );
+
+    let destination = "call path report.json";
+    let save = [flags.as_slice(), &["--output-file", destination]].concat();
+    let reply = json_output(&inspect(&save));
+    assert!(Path::new(reply["result"]["path"].as_str().unwrap()).ends_with(destination));
+    assert_eq!(fs::read(path.join(destination)).unwrap(), inclusive.stdout);
+    assert!(!inspect(&save).status.success());
+    assert_eq!(fs::read(path.join(destination)).unwrap(), inclusive.stdout);
+
+    let path_stack = first["paths"][1]["stack"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|symbol| symbol.as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join(";");
+    let flame_graph = run_offline(
+        path,
+        &["export-cpu-flame-graph", source],
+        &["--stack", &path_stack],
+    );
+    assert!(flame_graph.status.success(), "{flame_graph:?}");
+    let svg = std::str::from_utf8(&flame_graph.stdout).unwrap();
+    assert!(svg.contains("lookup — 3 samples (7.5% of capture)"));
+}
+
+#[test]
+fn call_path_reports_require_an_exact_original_symbol_and_valid_paging() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let source = "profile.folded";
+    fs::write(
+        path.join(source),
+        "root;foo\u{202e}bar 3\nroot;foo\\u{202e}bar 4\n",
+    )
+    .unwrap();
+    let command = ["inspect-cpu-profile", source];
+    let inspect = |options: &[&str]| run_offline(path, &command, options);
+    let symbol = "foo\u{202e}bar";
+    let result = inspect(&["--symbol", symbol]);
+    assert!(result.status.success(), "{result:?}");
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["symbol"], symbol);
+    assert_eq!(report["total_call_paths"], 1);
+    assert_eq!(report["paths"][0]["stack"], json!(["root", symbol]));
+    assert_eq!(report["paths"][0]["self_samples"], 3);
+
+    assert_rejected(
+        inspect(&["--symbol", "Foo\u{202e}bar", "--output-file", "absent.json"]),
+        "No call paths for exact symbol",
+    );
+    assert!(!path.join("absent.json").exists());
+    assert_rejected(
+        inspect(&["--symbol", symbol, "--filter", "foo"]),
+        "Choose --symbol or --filter",
+    );
+    assert_rejected(inspect(&["--offset", "1"]), "--offset requires --symbol");
+    assert_rejected(
+        inspect(&["--symbol", symbol, "--offset", "-1"]),
+        "--offset requires a nonnegative integer",
+    );
+}
+
+#[test]
 fn saves_the_same_hotspot_report_and_preserves_original_symbol_identity() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

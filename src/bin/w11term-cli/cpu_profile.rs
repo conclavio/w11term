@@ -49,7 +49,8 @@ pub(super) const COMPARE_HELP: &str = concat!(
 pub(super) const INSPECT_VERB: &str = "inspect-cpu-profile";
 pub(super) const INSPECT_HELP: &str = concat!(
     "w11term-cli inspect-cpu-profile PROFILE ",
-    "[--sort self|inclusive] [--filter TEXT] [--limit 1..500] [--output-file PATH]",
+    "[--filter TEXT | --symbol NAME [--offset N]] ",
+    "[--sort self|inclusive] [--limit 1..500] [--output-file PATH]",
 );
 
 pub(super) fn inspect_file(args: &[String], stdout: &mut dyn Write) -> Result<()> {
@@ -58,8 +59,26 @@ pub(super) fn inspect_file(args: &[String], stdout: &mut dyn Write) -> Result<()
     };
     let CaptureFlags { flags, .. } =
         read_capture_flags(INSPECT_VERB, rest.iter().cloned(), |flag| {
-            matches!(flag, "--sort" | "--filter" | "--limit" | "--output-file")
+            matches!(
+                flag,
+                "--sort" | "--filter" | "--symbol" | "--offset" | "--limit" | "--output-file"
+            )
         })?;
+    let symbol = flags.get("--symbol");
+    ensure!(
+        symbol.is_none() || !flags.contains_key("--filter"),
+        "Choose --symbol or --filter"
+    );
+    let offset = flags.get("--offset");
+    ensure!(
+        symbol.is_some() || offset.is_none(),
+        "--offset requires --symbol"
+    );
+    let offset = offset
+        .map(|value| value.parse::<usize>())
+        .transpose()
+        .context("--offset requires a nonnegative integer")?
+        .unwrap_or_default();
     let sort = parse_hotspot_sort(flags.get("--sort").map(String::as_str))?;
     let limit = flags
         .get("--limit")
@@ -71,16 +90,21 @@ pub(super) fn inspect_file(args: &[String], stdout: &mut dyn Write) -> Result<()
     let input = Path::new(input);
     let profile = Profile::open(input)
         .with_context(|| format!("Reading the CPU profile {}", input.display()))?;
+    let output_file = flags.get("--output-file").map(String::as_str);
+    if let Some(symbol) = symbol {
+        let paths = profile
+            .find_symbol_call_paths(symbol, sort)
+            .with_context(|| format!("No call paths for exact symbol {symbol:?}"))?;
+        return offline::write_report(stdout, output_file, |dest| {
+            paths.write_json(input, offset, limit, dest)
+        });
+    }
     let summary = profile.hotspots(
         flags.get("--filter").map_or("", String::as_str),
         sort,
         limit,
     );
-    offline::write_report(
-        stdout,
-        flags.get("--output-file").map(String::as_str),
-        |dest| summary.write_json(input, dest),
-    )
+    offline::write_report(stdout, output_file, |dest| summary.write_json(input, dest))
 }
 
 pub(super) const EXPORT_VERB: &str = "export-cpu-flame-graph";
