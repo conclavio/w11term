@@ -511,6 +511,139 @@ fn compares_normalized_symbol_shares_across_callers_and_recursive_frames() {
 }
 
 #[test]
+fn checks_symbol_increase_across_callers_in_the_selected_metric() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let after = "after capture.folded";
+    fs::write(
+        path.join("before capture.folded"),
+        "main;job 8\nother;job 2\nmain;job;leaf 5\nother;job;leaf 5\nmain;job_stable 2\nidle 78\n",
+    )
+    .unwrap();
+    fs::write(
+        path.join(after),
+        "main;job 20\nother;job 10\nmain;job;leaf 13\nother;job;leaf 9\nmain;job_stable 4\nidle 144\n",
+    )
+    .unwrap();
+    let command = ["compare-cpu-symbols", "before capture.folded", after];
+    let symbols = |flags: &[&str]| run_offline(path, &command, flags);
+    let check = |output: Output, code: i32| -> Value {
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let per_stack = compare(
+        path,
+        after,
+        &["--filter", "job", "--max-stack-increase-pp", "4.99"],
+    );
+    assert!(per_stack.status.success(), "{per_stack:?}");
+
+    let at_limit = check(symbols(&["--max-symbol-increase-pp", "5"]), 0);
+    assert_eq!(at_limit["sort"], "self");
+    assert_eq!(at_limit["changes"][0]["symbol"], "idle");
+    let increase = &at_limit["symbol_increase_check"];
+    assert_eq!(increase["passed"], true);
+    assert_eq!(increase["limit_percentage_points"], 5.0);
+    assert_eq!(increase["largest_increase"]["symbol"], "job");
+    assert_eq!(
+        increase["largest_increase"]["self"]["delta_percentage_points"],
+        5.0
+    );
+    assert_eq!(
+        increase["largest_increase"]["inclusive"]["delta_percentage_points"],
+        6.0
+    );
+
+    let destination = "symbol regression.json";
+    let failed = check(
+        symbols(&[
+            "--filter",
+            "JOB",
+            "--max-symbol-increase-pp",
+            "4.99",
+            "--output-file",
+            destination,
+        ]),
+        2,
+    );
+    assert!(Path::new(failed["result"]["path"].as_str().unwrap()).ends_with(destination));
+    let saved: Value = serde_json::from_slice(&fs::read(path.join(destination)).unwrap()).unwrap();
+    assert_eq!(saved["filter"], "JOB");
+    assert_eq!(saved["symbol_increase_check"]["passed"], false);
+    assert_eq!(
+        saved["symbol_increase_check"]["largest_increase"],
+        saved["changes"][0]
+    );
+
+    let inclusive = check(
+        symbols(&[
+            "--sort",
+            "inclusive",
+            "--filter",
+            "job",
+            "--max-symbol-increase-pp",
+            "5.00",
+        ]),
+        2,
+    );
+    assert_eq!(inclusive["sort"], "inclusive");
+    assert_eq!(inclusive["symbol_increase_check"]["passed"], false);
+    assert_eq!(
+        inclusive["symbol_increase_check"]["largest_increase"]["symbol"],
+        "job"
+    );
+
+    let stable = check(
+        symbols(&["--filter", "job_stable", "--max-symbol-increase-pp", "0"]),
+        0,
+    );
+    assert_eq!(stable["changes"], json!([]));
+    assert_eq!(stable["symbol_increase_check"]["passed"], true);
+    assert!(stable["symbol_increase_check"]["largest_increase"].is_null());
+}
+
+#[test]
+fn checks_symbol_limits_at_extreme_totals_and_rejects_missing_evidence() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let after = "after capture.folded";
+    fs::write(
+        path.join("before capture.folded"),
+        format!("idle {}\n", u64::MAX),
+    )
+    .unwrap();
+    fs::write(path.join(after), format!("root;job {}\n", u64::MAX)).unwrap();
+    let command = ["compare-cpu-symbols", "before capture.folded", after];
+    let symbols = |flags: &[&str]| run_offline(path, &command, flags);
+
+    let at_limit = symbols(&["--max-symbol-increase-pp", "100"]);
+    assert!(at_limit.status.success(), "{at_limit:?}");
+    let below_limit = symbols(&["--max-symbol-increase-pp", "99.99"]);
+    assert_eq!(below_limit.status.code(), Some(2), "{below_limit:?}");
+
+    for invalid in ["100.01", "-1", "NaN", "3.141"] {
+        let rejected = symbols(&["--max-symbol-increase-pp", invalid]);
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        assert_rejected(
+            rejected,
+            "--max-symbol-increase-pp requires a number from 0 to 100",
+        );
+    }
+    let missing = symbols(&[
+        "--filter",
+        "absent",
+        "--max-symbol-increase-pp",
+        "10",
+        "--output-file",
+        "missing.json",
+    ]);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert_rejected(missing, "matched no symbol in either profile");
+    assert!(!path.join("missing.json").exists());
+}
+
+#[test]
 fn checks_only_selected_stack_increases_and_keeps_the_report_on_failure() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

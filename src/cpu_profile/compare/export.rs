@@ -45,24 +45,13 @@ impl FilteredComparison {
             .iter()
             .map(|&index| &comparison.changes[index])
             .find(|change| change.delta.increased);
-        let passed = largest.is_none_or(|change| {
-            let [before, after] = comparison.totals.map(u128::from);
-            let denominator = before * after;
-            let limit = u128::from(limit_hundredths);
-            // Compute floor(denominator * limit / 10_000) without overflowing
-            // even when both source profiles have u64::MAX total samples.
-            let allowed = (denominator / 10_000) * limit + (denominator % 10_000) * limit / 10_000;
-            change.delta.magnitude <= allowed
-        });
-        self.write_report(
-            output,
-            capture_reports,
-            Some(StackIncreaseCheck {
-                limit_percentage_points: f64::from(limit_hundredths) / 100.0,
-                passed,
-                largest_increase: largest.map(|change| StackChange::new(comparison, change)),
-            }),
-        )?;
+        let check = IncreaseCheck::new(
+            limit_hundredths,
+            comparison.totals,
+            largest.map(|change| (change.delta, StackChange::new(comparison, change))),
+        );
+        let passed = check.passed;
+        self.write_report(output, capture_reports, Some(check))?;
         Ok(passed)
     }
 
@@ -70,7 +59,7 @@ impl FilteredComparison {
         &self,
         output: impl Write,
         capture_reports: [Option<&CpuProfileCaptureReport>; 2],
-        stack_increase_check: Option<StackIncreaseCheck<'_>>,
+        stack_increase_check: Option<IncreaseCheck<StackChange<'_>>>,
     ) -> io::Result<()> {
         let comparison = &self.comparison;
         let sources = ReportSources::new(
@@ -154,14 +143,37 @@ struct Report<'a> {
     total_changed_stacks: usize,
     changes: Changes<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    stack_increase_check: Option<StackIncreaseCheck<'a>>,
+    stack_increase_check: Option<IncreaseCheck<StackChange<'a>>>,
 }
 
 #[derive(Serialize)]
-struct StackIncreaseCheck<'a> {
+pub(super) struct IncreaseCheck<Row> {
     limit_percentage_points: f64,
-    passed: bool,
-    largest_increase: Option<StackChange<'a>>,
+    pub(super) passed: bool,
+    largest_increase: Option<Row>,
+}
+
+impl<Row> IncreaseCheck<Row> {
+    pub(super) fn new(
+        limit_hundredths: u16,
+        totals: [u64; 2],
+        largest: Option<(ShareDelta, Row)>,
+    ) -> Self {
+        let passed = largest.as_ref().is_none_or(|(delta, _)| {
+            let [before, after] = totals.map(u128::from);
+            let denominator = before * after;
+            let limit = u128::from(limit_hundredths);
+            // Compute floor(denominator * limit / 10_000) without overflowing
+            // even when both source profiles have u64::MAX total samples.
+            let allowed = (denominator / 10_000) * limit + (denominator % 10_000) * limit / 10_000;
+            delta.magnitude <= allowed
+        });
+        Self {
+            limit_percentage_points: f64::from(limit_hundredths) / 100.0,
+            passed,
+            largest_increase: largest.map(|(_, row)| row),
+        }
+    }
 }
 
 struct Changes<'a>(&'a FilteredComparison);

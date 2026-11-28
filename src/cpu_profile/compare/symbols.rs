@@ -1,6 +1,6 @@
 use super::{
     ShareDelta,
-    export::{ReportSources, SampleShareChange, write_json},
+    export::{IncreaseCheck, ReportSources, SampleShareChange, write_json},
 };
 use crate::{
     cpu_profile::{
@@ -23,6 +23,7 @@ pub struct SymbolComparison {
     totals: [u64; 2],
     sort: HotspotSort,
     filter: String,
+    matches_symbols: bool,
     changes: Vec<SymbolChange>,
 }
 
@@ -54,6 +55,7 @@ impl SymbolComparison {
                 });
             }
         }
+        let matches_symbols = !by_symbol.is_empty();
         let mut changes: Vec<_> = by_symbol
             .into_values()
             .filter_map(|sides| {
@@ -86,6 +88,7 @@ impl SymbolComparison {
             totals,
             sort,
             filter,
+            matches_symbols,
             changes,
         }
     }
@@ -125,6 +128,49 @@ impl SymbolComparison {
         reports: [Option<&CpuProfileCaptureReport>; 2],
         output: impl Write,
     ) -> io::Result<()> {
+        self.write_report(paths, reports, None, output)
+    }
+
+    /// Writes the full comparison and returns whether the largest selected symbol
+    /// increase in the active metric stays within the limit.
+    pub fn write_json_with_symbol_increase_limit(
+        &self,
+        paths: [&Path; 2],
+        reports: [Option<&CpuProfileCaptureReport>; 2],
+        limit_hundredths: u16,
+        output: impl Write,
+    ) -> io::Result<bool> {
+        if limit_hundredths > 10_000 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The symbol increase limit must be from 0 to 100 percentage points",
+            ));
+        }
+        if !self.matches_symbols {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The regression filter matched no symbol in either profile",
+            ));
+        }
+        let largest = self.changes.iter().find_map(|change| {
+            let delta = self.sort.metric(change.deltas);
+            delta
+                .increased
+                .then(|| (delta, SymbolRow::new(self, change)))
+        });
+        let check = IncreaseCheck::new(limit_hundredths, self.totals, largest);
+        let passed = check.passed;
+        self.write_report(paths, reports, Some(check), output)?;
+        Ok(passed)
+    }
+
+    fn write_report(
+        &self,
+        paths: [&Path; 2],
+        reports: [Option<&CpuProfileCaptureReport>; 2],
+        symbol_increase_check: Option<IncreaseCheck<SymbolRow<'_>>>,
+        output: impl Write,
+    ) -> io::Result<()> {
         let report = Report {
             schema_version: 1,
             sources: ReportSources::new(self.profiles.each_ref().map(Arc::as_ref), paths, reports)?,
@@ -132,6 +178,7 @@ impl SymbolComparison {
             sort: self.sort,
             changed_symbols: self.changes.len(),
             changes: Changes(self),
+            symbol_increase_check,
         };
         write_json(output, &report)
     }
@@ -167,6 +214,8 @@ struct Report<'a> {
     sort: HotspotSort,
     changed_symbols: usize,
     changes: Changes<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    symbol_increase_check: Option<IncreaseCheck<SymbolRow<'a>>>,
 }
 
 struct Changes<'a>(&'a SymbolComparison);
@@ -176,21 +225,7 @@ impl Serialize for Changes<'_> {
         let comparison = self.0;
         let mut rows = serializer.serialize_seq(Some(comparison.changes.len()))?;
         for change in &comparison.changes {
-            let [self_delta, inclusive_delta] = change.deltas;
-            let (side, frame) = change.source_frame();
-            rows.serialize_element(&SymbolRow {
-                symbol: comparison.profiles[side].symbol(frame),
-                self_samples: SampleShareChange::new(
-                    change.self_counts,
-                    comparison.totals,
-                    self_delta,
-                ),
-                inclusive: SampleShareChange::new(
-                    change.inclusive_counts,
-                    comparison.totals,
-                    inclusive_delta,
-                ),
-            })?;
+            rows.serialize_element(&SymbolRow::new(comparison, change))?;
         }
         rows.end()
     }
@@ -202,6 +237,22 @@ struct SymbolRow<'a> {
     #[serde(rename = "self")]
     self_samples: SampleShareChange,
     inclusive: SampleShareChange,
+}
+
+impl<'a> SymbolRow<'a> {
+    fn new(comparison: &'a SymbolComparison, change: &SymbolChange) -> Self {
+        let [self_delta, inclusive_delta] = change.deltas;
+        let (side, frame) = change.source_frame();
+        Self {
+            symbol: comparison.profiles[side].symbol(frame),
+            self_samples: SampleShareChange::new(change.self_counts, comparison.totals, self_delta),
+            inclusive: SampleShareChange::new(
+                change.inclusive_counts,
+                comparison.totals,
+                inclusive_delta,
+            ),
+        }
+    }
 }
 
 #[cfg(test)]

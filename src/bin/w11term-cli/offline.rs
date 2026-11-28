@@ -28,6 +28,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             cpu_profile::compare_files,
         ));
     }
+    if verb == cpu_profile::COMPARE_SYMBOLS_VERB {
+        return Some(run_command(
+            args,
+            cpu_profile::COMPARE_SYMBOLS_HELP,
+            cpu_profile::compare_symbols,
+        ));
+    }
     let (help, command): (&str, OfflineCommand) = match verb.as_str() {
         command_reference::VERB => (command_reference::HELP, command_reference::lookup),
         dotfiles::VERB => (dotfiles::HELP, dotfiles::save),
@@ -43,10 +50,6 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         tool_bundles::AUDIT_VERB => (tool_bundles::AUDIT_HELP, tool_bundles::audit),
         tool_bundles::ROLLOUT_VERB => (tool_bundles::ROLLOUT_HELP, tool_bundles::rollout),
         tool_bundles::ROLLBACK_VERB => (tool_bundles::ROLLBACK_HELP, tool_bundles::rollback),
-        cpu_profile::COMPARE_SYMBOLS_VERB => (
-            cpu_profile::COMPARE_SYMBOLS_HELP,
-            cpu_profile::compare_symbols,
-        ),
         cpu_profile::INSPECT_VERB => (cpu_profile::INSPECT_HELP, cpu_profile::inspect_file),
         cpu_profile::EXPORT_VERB => (cpu_profile::EXPORT_HELP, cpu_profile::export_flame_graph),
         cpu_profile::VERIFY_REPORT_VERB => {

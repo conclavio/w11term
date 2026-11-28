@@ -113,10 +113,10 @@ pub(super) fn export_flame_graph(args: &[String], stdout: &mut dyn Write) -> Res
 pub(super) const COMPARE_SYMBOLS_VERB: &str = "compare-cpu-symbols";
 pub(super) const COMPARE_SYMBOLS_HELP: &str = concat!(
     "w11term-cli compare-cpu-symbols BEFORE AFTER [--sort self|inclusive] [--filter TEXT] ",
-    "[--before-report PATH] [--after-report PATH] [--output-file PATH]",
+    "[--before-report PATH] [--after-report PATH] [--max-symbol-increase-pp POINTS] [--output-file PATH]",
 );
 
-pub(super) fn compare_symbols(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+pub(super) fn compare_symbols(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
     let [before, after, rest @ ..] = args else {
         bail!("Provide the Before and After folded profile paths");
     };
@@ -124,10 +124,19 @@ pub(super) fn compare_symbols(args: &[String], stdout: &mut dyn Write) -> Result
         read_capture_flags(COMPARE_SYMBOLS_VERB, rest.iter().cloned(), |flag| {
             matches!(
                 flag,
-                "--sort" | "--filter" | "--before-report" | "--after-report" | "--output-file"
+                "--sort"
+                    | "--filter"
+                    | "--before-report"
+                    | "--after-report"
+                    | "--output-file"
+                    | "--max-symbol-increase-pp"
             )
         })?;
     let sort = parse_hotspot_sort(flags.get("--sort").map(String::as_str))?;
+    let limit = flags
+        .get("--max-symbol-increase-pp")
+        .map(|value| parse_increase_limit("--max-symbol-increase-pp", value))
+        .transpose()?;
     let paths = [PathBuf::from(before), PathBuf::from(after)];
     let profiles = read_comparison_profiles(&paths)?;
     let reports = verify_comparison_reports(
@@ -139,17 +148,23 @@ pub(super) fn compare_symbols(args: &[String], stdout: &mut dyn Write) -> Result
         flags.get("--filter").map_or("", String::as_str),
         sort,
     );
+    let mut passed = true;
     offline::write_report(
         stdout,
         flags.get("--output-file").map(String::as_str),
         |dest| {
-            comparison.write_json(
-                paths.each_ref().map(PathBuf::as_path),
-                reports.each_ref().map(Option::as_ref),
-                dest,
-            )
+            let paths = paths.each_ref().map(PathBuf::as_path);
+            let reports = reports.each_ref().map(Option::as_ref);
+            if let Some(limit) = limit {
+                passed = comparison
+                    .write_json_with_symbol_increase_limit(paths, reports, limit, dest)?;
+                Ok(())
+            } else {
+                comparison.write_json(paths, reports, dest)
+            }
         },
-    )
+    )?;
+    Ok(comparison_exit_code(passed))
 }
 
 fn parse_hotspot_sort(value: Option<&str>) -> Result<HotspotSort> {
@@ -254,8 +269,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
         Some(_) => bail!("--format requires json or svg"),
     };
     let increase_limit = increase_limit
-        .map(String::as_str)
-        .map(parse_increase_limit)
+        .map(|value| parse_increase_limit("--max-stack-increase-pp", value))
         .transpose()?;
     let paths = [PathBuf::from(before), PathBuf::from(after)];
     let profiles = read_comparison_profiles(&paths)?.map(Arc::new);
@@ -283,11 +297,15 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
             })
         }
     }?;
-    Ok(if passed {
+    Ok(comparison_exit_code(passed))
+}
+
+fn comparison_exit_code(passed: bool) -> ExitCode {
+    if passed {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(2)
-    })
+    }
 }
 
 fn read_comparison_profiles(paths: &[PathBuf; 2]) -> Result<[Profile; 2]> {
@@ -314,12 +332,9 @@ fn verify_comparison_reports(
     Ok([verify(0, "Before", before)?, verify(1, "After", after)?])
 }
 
-fn parse_increase_limit(value: &str) -> Result<u16> {
-    let invalid = || {
-        anyhow!(
-            "--max-stack-increase-pp requires a number from 0 to 100 with up to two decimal places"
-        )
-    };
+fn parse_increase_limit(flag: &str, value: &str) -> Result<u16> {
+    let invalid =
+        || anyhow!("{flag} requires a number from 0 to 100 with up to two decimal places");
     let (whole, fraction) = value
         .split_once('.')
         .map_or((value, ""), |(whole, fraction)| (whole, fraction));
