@@ -20,14 +20,32 @@ pub use comparison::{
 };
 pub use descriptors::{DescriptorReport, Lifetime, Step};
 pub use summary::{
-    CallStats, CountDeltas, Summary, SummaryChange, SummaryComparison, SummarySort, Timing,
-    TimingDeltas,
+    CallStats, CountDeltas, Summary, SummaryBudget, SummaryBudgetStatus, SummaryChange,
+    SummaryComparison, SummarySort, Timing, TimingDeltas,
 };
 
 pub const MAX_QUERY_CHARS: usize = 256;
 
 pub fn duration_delta_ms(working_ns: u64, failing_ns: u64) -> f64 {
     (i128::from(failing_ns) - i128::from(working_ns)) as f64 / 1_000_000.0
+}
+
+/// Parse nonnegative fractional milliseconds exactly to nanosecond precision.
+pub fn milliseconds_to_ns(text: &str) -> Option<u64> {
+    let (whole, fractional) = text.split_once('.').unwrap_or((text, ""));
+    if whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || (text.contains('.') && fractional.is_empty())
+        || fractional.len() > 6
+        || !fractional.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole = whole.parse::<u64>().ok()?;
+    let fraction = fractional.parse::<u64>().unwrap_or(0);
+    whole
+        .checked_mul(1_000_000)?
+        .checked_add(fraction * 10_u64.pow(6 - fractional.len() as u32))
 }
 
 const MAX_BYTES: usize = 64 * 1024 * 1024;

@@ -22,7 +22,11 @@ fn inspect(directory: &Path, options: &[&str]) -> Output {
 }
 
 fn report(output: &Output) -> Value {
-    assert!(output.status.success(), "{output:?}");
+    report_with_code(output, 0)
+}
+
+fn report_with_code(output: &Output, code: i32) -> Value {
+    assert_eq!(output.status.code(), Some(code), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
     serde_json::from_slice(&output.stdout).unwrap()
 }
@@ -88,6 +92,7 @@ fn compares_syscall_totals_counts_and_slowest_evidence_across_different_pids() {
     let output = command(&scope);
     let comparison = report(&output);
     assert_eq!(comparison["schema_version"], 1);
+    assert!(comparison.get("budget_check").is_none());
     assert_eq!(comparison["working"]["pid"], 21);
     assert_eq!(comparison["working"]["calls"], 6);
     assert_eq!(comparison["failing"]["pid"], 77);
@@ -159,6 +164,99 @@ fn compares_syscall_totals_counts_and_slowest_evidence_across_different_pids() {
     assert!(!command(&flags).status.success());
     assert_eq!(fs::read(path.join(destination)).unwrap(), output.stdout);
 
+    let check = |flags: &[&str], code| {
+        report_with_code(&command(&[scope.as_slice(), flags].concat()), code)
+    };
+    let exact = check(
+        &[
+            "--filter",
+            "read",
+            "--max-total-increase-ms",
+            "12.000000",
+            "--max-slowest-increase-ms",
+            "3",
+            "--max-call-increase",
+            "1",
+            "--max-error-increase",
+            "0",
+        ],
+        0,
+    );
+    let budget = &exact["budget_check"];
+    assert_eq!(budget["status"], "passed");
+    assert_eq!(budget["selected_syscalls"], 1);
+    let limits = budget["limits"].as_array().unwrap();
+    assert_eq!(limits.len(), 4);
+    assert!(limits.iter().all(|limit| limit["status"] == "passed"));
+    assert_eq!(limits[0]["maximum"], "12000000");
+    assert_eq!(
+        limits[0]["largest_increase"],
+        json!({"syscall":"read","delta":"12000000"})
+    );
+    assert_eq!(
+        limits[1]["largest_increase"],
+        json!({"syscall":"read","delta":"3000000"})
+    );
+    assert_eq!(
+        limits[2]["largest_increase"],
+        json!({"syscall":"read","delta":1})
+    );
+    assert!(limits[3]["largest_increase"].is_null());
+    assert_eq!(
+        check(&["--filter", "read", "--max-call-increase", "0"], 2)["budget_check"]["status"],
+        "exceeded"
+    );
+
+    let budget_file = "summary regression.json";
+    let receipt = check(
+        &[
+            "--sort",
+            "errors",
+            "--max-total-increase-ms",
+            "11.999999",
+            "--max-slowest-increase-ms",
+            "3",
+            "--max-error-increase",
+            "0",
+            "--output-file",
+            budget_file,
+        ],
+        2,
+    );
+    assert!(Path::new(receipt["result"]["path"].as_str().unwrap()).ends_with(budget_file));
+    let saved: Value = serde_json::from_slice(&fs::read(path.join(budget_file)).unwrap()).unwrap();
+    assert_eq!(saved["budget_check"]["status"], "exceeded");
+    let limits = saved["budget_check"]["limits"].as_array().unwrap();
+    assert_eq!(limits[0]["maximum"], "11999999");
+    assert_eq!(limits[0]["largest_increase"]["syscall"], "read");
+    assert_eq!(limits[0]["status"], "exceeded");
+    assert_eq!(limits[1]["status"], "inconclusive");
+    assert_eq!(limits[2]["status"], "exceeded");
+    assert_eq!(
+        limits[2]["largest_increase"],
+        json!({"syscall":"openat","delta":1})
+    );
+    assert_eq!(saved["syscalls"], by_errors["syscalls"]);
+
+    let partial = check(
+        &[
+            "--filter",
+            "write",
+            "--max-total-increase-ms",
+            "1",
+            "--max-error-increase",
+            "0",
+        ],
+        1,
+    );
+    let budget = &partial["budget_check"];
+    assert_eq!(budget["status"], "inconclusive");
+    assert_eq!(budget["limits"][0]["unavailable_syscalls"], 1);
+    assert_eq!(budget["limits"][1]["status"], "passed");
+    let absent = check(&["--filter", "unknown", "--max-call-increase", "0"], 1);
+    assert_eq!(absent["budget_check"]["selected_syscalls"], 0);
+    assert_eq!(absent["budget_check"]["status"], "inconclusive");
+
     for (flags, expected) in [
         (
             &["--working-pid", "999"][..],
@@ -176,6 +274,18 @@ fn compares_syscall_totals_counts_and_slowest_evidence_across_different_pids() {
             &["--sort", "delta"],
             "--sort requires total, slowest, calls or errors",
         ),
+        (
+            &["--max-call-increase", "-1"],
+            "requires a nonnegative whole number",
+        ),
+        (
+            &["--max-slowest-increase-ms", "0.0000001"],
+            "up to six decimal places",
+        ),
+        (
+            &["--max-error-increase", "0", "--max-error-increase", "1"],
+            "specify --max-error-increase only once",
+        ),
     ] {
         let rejected = command(flags);
         assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
@@ -186,6 +296,46 @@ fn compares_syscall_totals_counts_and_slowest_evidence_across_different_pids() {
             "{reply:?}"
         );
     }
+}
+
+#[test]
+fn only_incomplete_records_in_the_selected_process_scope_block_a_pass() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let working = path.join("working.strace");
+    let failing = path.join("failing.strace");
+    fs::write(&working, "21 getpid() = 21\n22 read(3,  <unfinished ...>\n").unwrap();
+    fs::write(&failing, "77 getpid() = 77\n").unwrap();
+    let run = |flags: &[&str], code| {
+        let output = Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .current_dir(path)
+            .env_remove("LOCALAPPDATA")
+            .args([
+                "compare-syscall-summaries",
+                "--working",
+                "working.strace",
+                "--failing",
+                "failing.strace",
+                "--filter",
+                "getpid",
+                "--max-call-increase",
+                "0",
+            ])
+            .args(flags)
+            .output()
+            .unwrap();
+        report_with_code(&output, code)
+    };
+    let all = run(&[], 1);
+    assert_eq!(all["budget_check"]["working_incomplete_records"], 1);
+    assert_eq!(all["budget_check"]["status"], "inconclusive");
+    let scope = ["--working-pid", "21", "--failing-pid", "77"];
+    let scoped = run(&scope, 0);
+    assert_eq!(scoped["budget_check"]["working_incomplete_records"], 0);
+    fs::write(&working, "21 getpid() = 21\nunknown truncated record\n").unwrap();
+    let unknown = run(&scope, 1);
+    assert_eq!(unknown["budget_check"]["working_incomplete_records"], 1);
+    assert_eq!(unknown["budget_check"]["status"], "inconclusive");
 }
 
 #[test]

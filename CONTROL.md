@@ -1911,6 +1911,14 @@ Duration deltas use decimal nanosecond strings and are null when any recorded ca
 & $ctl compare-syscall-summaries --working '.\working.strace' --failing '.\failing.strace' --filter 'read' --sort total
 ```
 
+Add `--max-total-increase-ms`, `--max-slowest-increase-ms`, `--max-call-increase`, or `--max-error-increase` to check per-syscall increases in CI. Each limit is inclusive and applies to every selected syscall. Duration limits accept nonnegative milliseconds with up to six decimal places. Call and error limits accept nonnegative whole counts.
+
+The command writes its report for every outcome. An observed increase over any limit exits with code 2. If no limit is exceeded, missing matched syscalls, unavailable timing for a checked metric, or incomplete records in the selected process scope make the check inconclusive with exit code 1. Otherwise the check exits with code 0. `budget_check` includes the outcome for each limit and the syscall with the largest increase. Duration limits and increases are decimal nanosecond strings in JSON.
+
+```powershell
+& $ctl compare-syscall-summaries --working '.\working.strace' --failing '.\failing.strace' --filter 'read' --max-total-increase-ms 1.25 --max-error-increase 0
+```
+
 Choose **File descriptors** to follow open files, sockets and pipes. Search by path, `PID 123`, or `FD 4`. Reuse of the same descriptor number produces separate lifetimes. **Show related lifetimes** follows duplicates and inherited copies of the same open file description. Select a lifetime for the original calls that established, used, or closed it, including observed sharing of a descriptor table and close-on-exec. A lifetime first seen after open or still active when the available records end is labelled with the evidence available. Use the all-calls capture preset and retain timestamps when tracing several processes to capture more of these transitions. [Linux clone(2)](https://man7.org/linux/man-pages/man2/clone.2.html) · [Linux close(2)](https://man7.org/linux/man-pages/man2/close.2.html)
 
 Open the working capture and choose **Compare with failing trace…**. The comparison pairs processes by the executable and observed ancestry, then aligns syscall sequences by name and resource. It uses recorded descriptor lifetimes and process relationships to interpret numbers that differ between runs. Select a change to see both original records, the result or count delta, and available timing relative to each run's start. Turn on **Include timing-only changes** to include calls that differ by at least 1 ms and by at least a quarter of the slower duration. Some alignments are marked uncertain when evidence is incomplete or several sequences could match. Use the evidence arrows to see each record inside a repeated group.

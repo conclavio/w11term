@@ -8,6 +8,10 @@ use std::{
     sync::Arc,
 };
 
+mod budgets;
+use budgets::BudgetReport;
+pub use budgets::{SummaryBudget, SummaryBudgetStatus};
+
 pub struct SummaryComparison {
     traces: [Arc<Trace>; 2],
     summaries: [Arc<Summary>; 2],
@@ -145,6 +149,25 @@ impl SummaryComparison {
     }
 
     pub fn write_json(&self, output: impl Write) -> io::Result<()> {
+        self.write_report(None, output)
+    }
+
+    pub fn write_json_with_budgets(
+        &self,
+        budgets: &[SummaryBudget],
+        output: impl Write,
+    ) -> io::Result<SummaryBudgetStatus> {
+        let report = BudgetReport::evaluate(self, budgets);
+        let status = report.status;
+        self.write_report(Some(report), output)?;
+        Ok(status)
+    }
+
+    fn write_report(
+        &self,
+        budget_check: Option<BudgetReport<'_>>,
+        output: impl Write,
+    ) -> io::Result<()> {
         let [working, failing] =
             std::array::from_fn(|side| Source::new(&self.traces[side], &self.summaries[side]));
         let mut output = BufWriter::new(output);
@@ -156,6 +179,7 @@ impl SummaryComparison {
                 failing,
                 sort: self.sort,
                 filter: &self.filter,
+                budget_check,
                 syscalls: Rows(self),
             },
         )?;
@@ -174,11 +198,15 @@ impl SummaryChange {
     }
 
     fn rank(&self, sort: SummarySort) -> Option<u128> {
+        self.delta(sort).map(i128::unsigned_abs)
+    }
+
+    fn delta(&self, sort: SummarySort) -> Option<i128> {
         match sort {
-            SummarySort::Total => self.timing.total_ns.map(i128::unsigned_abs),
-            SummarySort::Slowest => self.timing.max_ns.map(i128::unsigned_abs),
-            SummarySort::Calls => Some(u128::from(self.counts.call_delta.unsigned_abs())),
-            SummarySort::Errors => Some(u128::from(self.counts.error_delta.unsigned_abs())),
+            SummarySort::Total => self.timing.total_ns,
+            SummarySort::Slowest => self.timing.max_ns,
+            SummarySort::Calls => Some(i128::from(self.counts.call_delta)),
+            SummarySort::Errors => Some(i128::from(self.counts.error_delta)),
         }
     }
 }
@@ -253,6 +281,8 @@ struct Report<'a> {
     failing: Source<'a>,
     sort: SummarySort,
     filter: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    budget_check: Option<BudgetReport<'a>>,
     syscalls: Rows<'a>,
 }
 

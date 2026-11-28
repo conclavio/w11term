@@ -8,7 +8,8 @@ use w11term::{
     control::{Reply, Request, SyscallFilter, SyscallOptions},
     ssh::verify_syscall_capture_report,
     syscall_trace::{
-        ChangeCheckStatus, Comparison, SummaryComparison, SummarySort, TimingThresholds, Trace,
+        ChangeCheckStatus, Comparison, SummaryBudget, SummaryBudgetStatus, SummaryComparison,
+        SummarySort, TimingThresholds, Trace, milliseconds_to_ns,
     },
 };
 
@@ -126,16 +127,19 @@ pub(super) const COMPARE_SUMMARIES_VERB: &str = "compare-syscall-summaries";
 pub(super) const COMPARE_SUMMARIES_HELP: &str = concat!(
     "w11term-cli compare-syscall-summaries --working PATH [--working PATH ...] ",
     "--failing PATH [--failing PATH ...] [--working-pid PID] [--failing-pid PID] ",
-    "[--filter NAME] [--sort total|slowest|calls|errors] [--output-file PATH]",
+    "[--filter NAME] [--sort total|slowest|calls|errors] [--output-file PATH]\n",
+    "BUDGET OPTIONS: [--max-total-increase-ms MS] [--max-slowest-increase-ms MS] ",
+    "[--max-call-increase N] [--max-error-increase N]",
 );
 
-pub(super) fn compare_summaries(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+pub(super) fn compare_summaries(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
     let mut args = args.iter();
     let [mut working, mut failing] = [Vec::new(), Vec::new()];
     let mut pids = [None; 2];
     let mut sort = None;
     let mut filter = None;
     let mut output_file = None;
+    let mut budgets: Vec<SummaryBudget> = Vec::new();
     while let Some(flag) = args.next() {
         let mut value = || {
             args.next()
@@ -152,6 +156,29 @@ pub(super) fn compare_summaries(args: &[String], stdout: &mut dyn Write) -> Resu
             "--sort" => {
                 ensure!(sort.is_none(), "specify {flag} only once");
                 sort = Some(parse_summary_sort(value()?)?);
+            }
+            "--max-total-increase-ms"
+            | "--max-slowest-increase-ms"
+            | "--max-call-increase"
+            | "--max-error-increase" => {
+                let metric = match flag.as_str() {
+                    "--max-total-increase-ms" => SummarySort::Total,
+                    "--max-slowest-increase-ms" => SummarySort::Slowest,
+                    "--max-call-increase" => SummarySort::Calls,
+                    _ => SummarySort::Errors,
+                };
+                ensure!(
+                    budgets.iter().all(|budget| budget.metric != metric),
+                    "specify {flag} only once"
+                );
+                let value = value()?.trim();
+                let maximum = match metric {
+                    SummarySort::Total | SummarySort::Slowest => milliseconds_to_ns(value)
+                        .with_context(|| format!("{flag} requires nonnegative milliseconds with up to six decimal places"))?,
+                    SummarySort::Calls | SummarySort::Errors => value.parse::<u64>()
+                        .with_context(|| format!("{flag} requires a nonnegative whole number"))?,
+                };
+                budgets.push(SummaryBudget { metric, maximum });
             }
             "--filter" | "--output-file" => {
                 let target = if flag == "--filter" {
@@ -172,7 +199,20 @@ pub(super) fn compare_summaries(args: &[String], stdout: &mut dyn Write) -> Resu
         sort.unwrap_or_default(),
         filter.unwrap_or_default(),
     )?;
-    offline::write_report(stdout, output_file, |dest| comparison.write_json(dest))
+    let mut status = SummaryBudgetStatus::Passed;
+    offline::write_report(stdout, output_file, |dest| {
+        if budgets.is_empty() {
+            comparison.write_json(dest)
+        } else {
+            status = comparison.write_json_with_budgets(&budgets, dest)?;
+            Ok(())
+        }
+    })?;
+    Ok(match status {
+        SummaryBudgetStatus::Passed => ExitCode::SUCCESS,
+        SummaryBudgetStatus::Exceeded => ExitCode::from(2),
+        SummaryBudgetStatus::Inconclusive => ExitCode::FAILURE,
+    })
 }
 
 fn parse_summary_pid(flag: &str, value: &str) -> Result<u32> {

@@ -42,6 +42,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             syscall_capture::compare_files,
         ));
     }
+    if verb == syscall_capture::COMPARE_SUMMARIES_VERB {
+        return Some(run_command(
+            args,
+            syscall_capture::COMPARE_SUMMARIES_HELP,
+            syscall_capture::compare_summaries,
+        ));
+    }
     let (help, command): (&str, OfflineCommand) = match verb.as_str() {
         command_reference::VERB => (command_reference::HELP, command_reference::lookup),
         dotfiles::VERB => (dotfiles::HELP, dotfiles::save),
@@ -68,10 +75,6 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         syscall_capture::INSPECT_VERB => (
             syscall_capture::INSPECT_HELP,
             syscall_capture::inspect_files,
-        ),
-        syscall_capture::COMPARE_SUMMARIES_VERB => (
-            syscall_capture::COMPARE_SUMMARIES_HELP,
-            syscall_capture::compare_summaries,
         ),
         syscall_capture::SAVE_SETTINGS_VERB => (
             syscall_capture::SAVE_SETTINGS_HELP,

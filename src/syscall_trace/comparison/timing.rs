@@ -1,4 +1,5 @@
-use anyhow::{Context, Result, ensure};
+use crate::syscall_trace::milliseconds_to_ns;
+use anyhow::{Context, Result};
 use serde::Serialize;
 use std::fmt;
 
@@ -24,7 +25,8 @@ impl TimingThresholds {
     pub fn parse(milliseconds: Option<&str>, percent: Option<&str>) -> Result<Self> {
         let mut thresholds = Self::default();
         if let Some(milliseconds) = milliseconds {
-            thresholds.minimum_delta_ns = parse_milliseconds(milliseconds.trim())?;
+            thresholds.minimum_delta_ns = milliseconds_to_ns(milliseconds.trim())
+                .context("The absolute timing threshold must be nonnegative milliseconds with up to six decimal places")?;
         }
         if let Some(percent) = percent {
             thresholds.minimum_slower_percent = percent
@@ -49,25 +51,6 @@ impl TimingThresholds {
     pub(super) fn custom(self) -> Option<Self> {
         (self != Self::default()).then_some(self)
     }
-}
-
-fn parse_milliseconds(text: &str) -> Result<u64> {
-    const MESSAGE: &str = "The absolute timing threshold must be nonnegative milliseconds with up to six decimal places";
-    let (whole, fractional) = text.split_once('.').unwrap_or((text, ""));
-    ensure!(
-        !whole.is_empty()
-            && whole.bytes().all(|byte| byte.is_ascii_digit())
-            && (!text.contains('.') || !fractional.is_empty())
-            && fractional.len() <= 6
-            && fractional.bytes().all(|byte| byte.is_ascii_digit()),
-        MESSAGE
-    );
-    let whole = whole.parse::<u64>().context(MESSAGE)?;
-    let fraction = fractional.parse::<u64>().unwrap_or(0);
-    whole
-        .checked_mul(NS_PER_MS)
-        .and_then(|ns| ns.checked_add(fraction * 10_u64.pow(6 - fractional.len() as u32)))
-        .context(MESSAGE)
 }
 
 impl fmt::Display for TimingThresholds {
