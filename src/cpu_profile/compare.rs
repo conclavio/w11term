@@ -114,14 +114,15 @@ impl Comparison {
 
     pub fn filter(self: &Arc<Self>, query: &str) -> FilteredComparison {
         let filter = symbol_query(query).to_owned();
-        let indices: Arc<[usize]> = match symbol_pattern(&filter) {
-            None => (0..self.changes.len()).collect(),
+        let (indices, matches_stacks) = match symbol_pattern(&filter) {
+            None => ((0..self.changes.len()).collect(), true),
             Some(needle) => {
                 let paths = self
                     .profiles
                     .each_ref()
                     .map(|profile| profile.matching_paths(&needle));
-                self.changes
+                let indices: Arc<[usize]> = self
+                    .changes
                     .iter()
                     .enumerate()
                     .filter_map(|(index, change)| {
@@ -132,13 +133,17 @@ impl Comparison {
                             .any(|(side, id)| id.is_some_and(|id| paths[side][id]))
                             .then_some(index)
                     })
-                    .collect()
+                    .collect();
+                let matches_stacks =
+                    !indices.is_empty() || paths.iter().any(|matched| matched.contains(&true));
+                (indices, matches_stacks)
             }
         };
         FilteredComparison {
             comparison: self.clone(),
             indices,
             filter,
+            matches_stacks,
         }
     }
 
@@ -212,6 +217,7 @@ pub struct FilteredComparison {
     comparison: Arc<Comparison>,
     indices: Arc<[usize]>,
     filter: String,
+    matches_stacks: bool,
 }
 
 impl FilteredComparison {

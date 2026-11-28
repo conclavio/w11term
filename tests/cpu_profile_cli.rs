@@ -395,6 +395,130 @@ fn compares_offline_and_writes_the_same_report_to_a_new_file() {
 }
 
 #[test]
+fn checks_only_selected_stack_increases_and_keeps_the_report_on_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let after = "after capture.folded";
+    fs::write(
+        path.join("before capture.folded"),
+        "main;hot 20\nmain;warm 4\nmain;stable 4\nidle 52\n",
+    )
+    .unwrap();
+    fs::write(
+        path.join(after),
+        "main;hot 44\nmain;warm 9\nmain;stable 8\nother 99\n",
+    )
+    .unwrap();
+
+    let at_limit = compare(
+        path,
+        after,
+        &["--filter", " MAIN ", "--max-stack-increase-pp", "2.50"],
+    );
+    assert!(at_limit.status.success(), "{at_limit:?}");
+    let report: Value = serde_json::from_slice(&at_limit.stdout).unwrap();
+    assert_eq!(report["changes"].as_array().unwrap().len(), 2);
+    let check = &report["stack_increase_check"];
+    assert_eq!(check["passed"], true);
+    assert_eq!(check["limit_percentage_points"], 2.5);
+    assert_eq!(check["largest_increase"], report["changes"][0]);
+    assert_eq!(check["largest_increase"]["stack"], json!(["main", "hot"]));
+    assert_eq!(check["largest_increase"]["delta_percentage_points"], 2.5);
+
+    let over_limit = compare(path, after, &["--max-stack-increase-pp", "60"]);
+    assert_eq!(over_limit.status.code(), Some(2), "{over_limit:?}");
+    assert!(over_limit.stderr.is_empty(), "{over_limit:?}");
+    let report: Value = serde_json::from_slice(&over_limit.stdout).unwrap();
+    assert_eq!(report["changes"][0]["stack"], json!(["idle"]));
+    assert_eq!(
+        report["stack_increase_check"]["largest_increase"]["stack"],
+        json!(["other"])
+    );
+
+    let destination = "regression check.json";
+    let saved = compare(
+        path,
+        after,
+        &[
+            "--filter",
+            "main",
+            "--max-stack-increase-pp",
+            "2.49",
+            "--output-file",
+            destination,
+        ],
+    );
+    assert_eq!(saved.status.code(), Some(2), "{saved:?}");
+    assert!(saved.stderr.is_empty(), "{saved:?}");
+    let reply: Value = serde_json::from_slice(&saved.stdout).unwrap();
+    assert!(Path::new(reply["result"]["path"].as_str().unwrap()).ends_with(destination));
+    let report: Value = serde_json::from_slice(&fs::read(path.join(destination)).unwrap()).unwrap();
+    assert_eq!(report["stack_increase_check"]["passed"], false);
+    assert_eq!(
+        report["stack_increase_check"]["limit_percentage_points"],
+        2.49
+    );
+
+    let stable = compare(
+        path,
+        after,
+        &["--filter", "stable", "--max-stack-increase-pp", "0"],
+    );
+    assert!(stable.status.success(), "{stable:?}");
+    let report: Value = serde_json::from_slice(&stable.stdout).unwrap();
+    assert_eq!(report["changes"], json!([]));
+    assert_eq!(report["stack_increase_check"]["passed"], true);
+    assert!(report["stack_increase_check"]["largest_increase"].is_null());
+}
+
+#[test]
+fn checks_extreme_sample_totals_and_rejects_invalid_regression_checks() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let after = "after capture.folded";
+    fs::write(
+        path.join("before capture.folded"),
+        format!("idle {}\n", u64::MAX),
+    )
+    .unwrap();
+    fs::write(path.join(after), format!("work {}\n", u64::MAX)).unwrap();
+
+    let at_limit = compare(path, after, &["--max-stack-increase-pp", "100"]);
+    assert!(at_limit.status.success(), "{at_limit:?}");
+    let above_limit = compare(path, after, &["--max-stack-increase-pp", "99.99"]);
+    assert_eq!(above_limit.status.code(), Some(2), "{above_limit:?}");
+    for invalid in ["100.01", "2.001", "2.", "-1", "NaN", "inf", "1e1"] {
+        assert_rejected(
+            compare(path, after, &["--max-stack-increase-pp", invalid]),
+            "requires a number from 0 to 100",
+        );
+    }
+    assert_rejected(
+        compare(
+            path,
+            after,
+            &["--format", "svg", "--max-stack-increase-pp", "20"],
+        ),
+        "applies to JSON comparisons",
+    );
+    let missing = compare(
+        path,
+        after,
+        &[
+            "--filter",
+            "unknown",
+            "--max-stack-increase-pp",
+            "10.1",
+            "--output-file",
+            "missing.json",
+        ],
+    );
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert_rejected(missing, "matched no stack in either profile");
+    assert!(!path.join("missing.json").exists());
+}
+
+#[test]
 fn invalid_inputs_fail_before_creating_a_report() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

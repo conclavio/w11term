@@ -2077,6 +2077,16 @@ $report.changes
 & $ctl compare-cpu-profiles '.\before.folded' '.\after.folded' --output-file '.\comparison.json'
 ```
 
+Use `--max-stack-increase-pp POINTS` to check a JSON comparison in CI. The check finds the largest increase in exact-stack sample share among the selected stacks, including new stacks. The limit is inclusive and accepts values from 0 to 100 with up to two decimal places. A nonempty `--filter` must match a stack in at least one profile, even if its sample share stayed the same.
+
+```powershell
+$json = & $ctl compare-cpu-profiles '.\before.folded' '.\after.folded' --filter 'worker' --max-stack-increase-pp 2.50
+$comparisonExit = $LASTEXITCODE
+($json | ConvertFrom-Json).stack_increase_check
+```
+
+Exit code 0 means the comparison met the limit, 2 means it exceeded the limit, and 1 means the command failed. When a comparison exceeds the limit, it still writes the report to stdout or to the requested file. The report includes `stack_increase_check.passed` and `stack_increase_check.largest_increase`, which is null when no selected stack gained share.
+
 Use `--before-report PATH` or `--after-report PATH` to verify and embed either report in a CLI JSON comparison. The command rejects a report whose digest differs from its folded file.
 
 ```powershell

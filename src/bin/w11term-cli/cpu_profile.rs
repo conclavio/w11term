@@ -2,12 +2,13 @@ use super::{
     diagnostics::{CaptureFlags, read_capture_flags},
     offline,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::{
     collections::BTreeMap,
     io::Write,
     num::NonZeroU64,
     path::{self, PathBuf},
+    process::ExitCode,
     sync::Arc,
 };
 use w11term::{
@@ -41,7 +42,7 @@ pub(super) const HELP: &str = concat!(
 pub(super) const COMPARE_VERB: &str = "compare-cpu-profiles";
 pub(super) const COMPARE_HELP: &str = concat!(
     "w11term-cli compare-cpu-profiles BEFORE AFTER [--format json] [--filter TEXT] ",
-    "[--before-report PATH] [--after-report PATH] [--output-file PATH]\n",
+    "[--before-report PATH] [--after-report PATH] [--max-stack-increase-pp POINTS] [--output-file PATH]\n",
     "w11term-cli compare-cpu-profiles BEFORE AFTER --format svg [--widths before|after] [--output-file PATH]",
 );
 
@@ -83,7 +84,7 @@ pub(super) fn verify_report(args: &[String], stdout: &mut dyn Write) -> Result<(
     Ok(())
 }
 
-pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
     let mut args = args.iter();
     let before = args.next().context("provide the BEFORE folded profile")?;
     let after = args.next().context("provide the AFTER folded profile")?;
@@ -93,6 +94,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
     let mut widths = None;
     let mut before_report = None;
     let mut after_report = None;
+    let mut increase_limit = None;
     while let Some(flag) = args.next() {
         let target = match flag.as_str() {
             "--filter" => &mut filter,
@@ -101,6 +103,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
             "--widths" => &mut widths,
             "--before-report" => &mut before_report,
             "--after-report" => &mut after_report,
+            "--max-stack-increase-pp" => &mut increase_limit,
             _ => bail!("unknown option {flag} for {COMPARE_VERB}"),
         };
         ensure!(target.is_none(), "specify {flag} only once");
@@ -124,6 +127,10 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
                 before_report.is_none() && after_report.is_none(),
                 "--before-report and --after-report apply to JSON comparisons"
             );
+            ensure!(
+                increase_limit.is_none(),
+                "--max-stack-increase-pp applies to JSON comparisons"
+            );
             Some(match widths {
                 None | Some("after") => ProfileSide::After,
                 Some("before") => ProfileSide::Before,
@@ -132,6 +139,10 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
         }
         Some(_) => bail!("--format requires json or svg"),
     };
+    let increase_limit = increase_limit
+        .map(String::as_str)
+        .map(parse_increase_limit)
+        .transpose()?;
     let paths = [PathBuf::from(before), PathBuf::from(after)];
     let open = |side: usize, name: &str| {
         Profile::open(&paths[side])
@@ -141,6 +152,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
     let profiles = [open(0, "before")?, open(1, "after")?];
     let comparison = Arc::new(Comparison::new(profiles, paths));
     let output_file = output_file.map(String::as_str);
+    let mut passed = true;
     match svg_side {
         Some(side) => offline::write_report(stdout, output_file, |dest| {
             Differential { comparison, side }.write_svg(0, dest)
@@ -161,10 +173,50 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
             ];
             let report = comparison.filter(filter.map_or("", String::as_str));
             offline::write_report(stdout, output_file, |dest| {
-                report.write_json_with_capture_reports(dest, reports.each_ref().map(Option::as_ref))
+                let reports = reports.each_ref().map(Option::as_ref);
+                if let Some(limit) = increase_limit {
+                    passed = report.write_json_with_stack_increase_limit(dest, reports, limit)?;
+                    Ok(())
+                } else {
+                    report.write_json_with_capture_reports(dest, reports)
+                }
             })
         }
+    }?;
+    Ok(if passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    })
+}
+
+fn parse_increase_limit(value: &str) -> Result<u16> {
+    let invalid = || {
+        anyhow!(
+            "--max-stack-increase-pp requires a number from 0 to 100 with up to two decimal places"
+        )
+    };
+    let (whole, fraction) = value
+        .split_once('.')
+        .map_or((value, ""), |(whole, fraction)| (whole, fraction));
+    let decimal_places = fraction.len();
+    if whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || decimal_places > 2
+        || (decimal_places == 0 && value.contains('.'))
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err(invalid());
     }
+    let whole = whole.parse::<u8>().map_err(|_| invalid())?;
+    let hundredths = match decimal_places {
+        0 => 0,
+        1 => fraction.parse::<u16>()? * 10,
+        _ => fraction.parse::<u16>()?,
+    };
+    let hundredths = u16::from(whole) * 100 + hundredths;
+    ensure!(hundredths <= 10_000, invalid());
+    Ok(hundredths)
 }
 
 pub(super) fn parse(
