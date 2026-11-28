@@ -511,6 +511,174 @@ fn compares_normalized_symbol_shares_across_callers_and_recursive_frames() {
 }
 
 #[test]
+fn compares_changed_caller_paths_with_capture_wide_shares_and_paging() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let [before, after] = ["before caller paths.folded", "after caller paths.folded"];
+    fs::write(
+        path.join(before),
+        concat!(
+            "app;old;lookup 20\napp;steady;lookup 10\napp;walk;lookup 10\n",
+            "app;walk;lookup;lookup;leaf 10\napp;idle 50\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        path.join(after),
+        concat!(
+            "app;new;lookup 40\napp;steady;lookup 20\napp;walk;lookup 20\n",
+            "app;walk;lookup;lookup;leaf 80\napp;idle 40\n",
+        ),
+    )
+    .unwrap();
+    let compare =
+        |flags: &[&str]| run_offline(path, &["compare-cpu-symbols", before, after], flags);
+    let read = |output: Output| -> Value {
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let by_self = read(compare(&["--symbol", "lookup", "--limit", "2"]));
+    assert_eq!(by_self["schema_version"], 1);
+    assert_eq!(by_self["before"]["file_name"], before);
+    assert_eq!(by_self["before"]["total_samples"], 100);
+    assert_eq!(by_self["after"]["total_samples"], 200);
+    assert_eq!(by_self["symbol"], "lookup");
+    assert_eq!(by_self["sort"], "self");
+    assert_eq!(by_self["total_call_paths"], 5);
+    assert_eq!(by_self["changed_call_paths"], 4);
+    assert_eq!(by_self["offset"], 0);
+    assert_eq!(by_self["changes"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        by_self["symbol_samples"]["self"]["delta_percentage_points"],
+        0.0
+    );
+    assert_eq!(
+        by_self["symbol_samples"]["inclusive"],
+        json!({
+            "before_samples": 50, "after_samples": 160,
+            "before_percent": 50.0, "after_percent": 80.0,
+            "delta_percentage_points": 30.0,
+        }),
+    );
+    let [added, removed] = [&by_self["changes"][0], &by_self["changes"][1]];
+    assert_eq!(added["stack"], json!(["app", "new", "lookup"]));
+    assert_eq!(added["self"]["before_samples"], 0);
+    assert_eq!(added["self"]["delta_percentage_points"], 20.0);
+    assert_eq!(removed["stack"], json!(["app", "old", "lookup"]));
+    assert_eq!(removed["self"]["after_samples"], 0);
+    assert_eq!(removed["self"]["delta_percentage_points"], -20.0);
+
+    let by_inclusive = read(compare(&["--symbol", "lookup", "--sort", "inclusive"]));
+    let [outer, inner] = [&by_inclusive["changes"][0], &by_inclusive["changes"][1]];
+    assert_eq!(outer["stack"], json!(["app", "walk", "lookup"]));
+    assert_eq!(outer["self"]["delta_percentage_points"], 0.0);
+    assert_eq!(outer["inclusive"]["delta_percentage_points"], 30.0);
+    assert_eq!(inner["stack"], json!(["app", "walk", "lookup", "lookup"]));
+    assert_eq!(inner["self"]["after_samples"], 0);
+    assert_eq!(inner["inclusive"]["delta_percentage_points"], 30.0);
+    let next = read(compare(&[
+        "--symbol",
+        "lookup",
+        "--sort",
+        "inclusive",
+        "--offset",
+        "2",
+        "--limit",
+        "2",
+    ]));
+    assert_eq!(next["offset"], 2);
+    assert_eq!(next["changes"], json!([added, removed]));
+    assert_eq!(next["symbol_samples"], by_inclusive["symbol_samples"]);
+    let empty = read(compare(&[
+        "--symbol",
+        "lookup",
+        "--offset",
+        &usize::MAX.to_string(),
+    ]));
+    assert_eq!(empty["changed_call_paths"], 4);
+    assert_eq!(empty["changes"], json!([]));
+    let unchanged = read(compare(&["--symbol", "steady"]));
+    assert_eq!(unchanged["total_call_paths"], 1);
+    assert_eq!(unchanged["changed_call_paths"], 0);
+    assert_eq!(unchanged["changes"], json!([]));
+}
+
+#[test]
+fn compares_original_call_paths_with_verified_reports_and_preserves_output_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let [before, after] = ["before.folded", "after.folded"];
+    let symbol = "foo\u{202e}bar";
+    let old = format!("root;{symbol} 3\n");
+    let new = "root;foo\\u{202e}bar 5\n";
+    fs::write(path.join(before), &old).unwrap();
+    fs::write(path.join(after), new).unwrap();
+    fs::write(
+        path.join("before report.json"),
+        process_report(before, old.as_bytes(), 3).to_string(),
+    )
+    .unwrap();
+    let invoke =
+        |options: &[&str]| run_offline(path, &["compare-cpu-symbols", before, after], options);
+    let flags = ["--symbol", symbol, "--before-report", "before report.json"];
+    let output = invoke(&flags);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["total_call_paths"], 1);
+    assert_eq!(report["symbol_samples"]["inclusive"]["after_samples"], 0);
+    assert_eq!(report["changes"][0]["stack"], json!(["root", symbol]));
+    assert_eq!(
+        report["changes"][0]["inclusive"]["delta_percentage_points"],
+        -100.0
+    );
+    assert_eq!(report["before"]["capture_report"]["samples"], 3);
+
+    let file = "call path comparison.json";
+    let save = [flags.as_slice(), &["--output-file", file]].concat();
+    let reply = invoke(&save);
+    assert!(reply.status.success(), "{reply:?}");
+    let reply: Value = serde_json::from_slice(&reply.stdout).unwrap();
+    assert!(Path::new(reply["result"]["path"].as_str().unwrap()).ends_with(file));
+    assert_eq!(fs::read(path.join(file)).unwrap(), output.stdout);
+    assert!(!invoke(&save).status.success());
+    assert_eq!(fs::read(path.join(file)).unwrap(), output.stdout);
+
+    for (options, expected) in [
+        (
+            &["--symbol", "FOO", "--output-file", "absent.json"][..],
+            "No call paths for exact symbol",
+        ),
+        (
+            &["--symbol", symbol, "--filter", "foo"],
+            "Choose --symbol or --filter",
+        ),
+        (
+            &["--symbol", symbol, "--max-symbol-increase-pp", "5"],
+            "applies to aggregate symbol",
+        ),
+        (
+            &["--symbol", symbol, "--offset", "-1"],
+            "nonnegative integer",
+        ),
+        (
+            &["--symbol", symbol, "--limit", "501"],
+            "integer from 1 to 500",
+        ),
+        (&["--limit", "1"], "require --symbol"),
+    ] {
+        assert_rejected(invoke(options), expected);
+    }
+    assert!(!path.join("absent.json").exists());
+    assert_rejected(
+        invoke(&["--symbol", symbol, "--after-report", "before report.json"]),
+        "Verifying the After capture report",
+    );
+}
+
+#[test]
 fn checks_symbol_increase_across_callers_in_the_selected_metric() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

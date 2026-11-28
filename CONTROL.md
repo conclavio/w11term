@@ -2110,6 +2110,14 @@ Use `compare-cpu-symbols` to compare a symbol's total samples across callers. It
 & $ctl compare-cpu-symbols '.\before.folded' '.\after.folded' --sort inclusive --filter 'worker'
 ```
 
+Use `--symbol NAME` to compare the caller paths ending at one exact, case-sensitive symbol. The JSON includes the aggregate `symbol_samples` and the number of distinct paths across both captures in `total_call_paths`. The `changes` array contains paths where self or inclusive share changed, ranked by the absolute change in the selected metric. Added and removed paths have zero samples on the missing side. Recursive occurrences get separate rows, while each sample counts once toward the aggregate inclusive share.
+
+Use `--offset N` and `--limit N` to page through `changed_call_paths` rows. The default page holds 20 rows, with a maximum of 500. A symbol present in either profile can be compared even if its aggregate share stayed the same. A symbol missing from both is an error. `--filter` and `--max-symbol-increase-pp` apply to the aggregate symbol report.
+
+```powershell
+& $ctl compare-cpu-symbols '.\before.folded' '.\after.folded' --symbol 'lookup' --sort inclusive --limit 10
+```
+
 Add `--max-symbol-increase-pp POINTS` to check the largest symbol increase in the metric selected by `--sort`. The default is self sample share. The inclusive limit accepts 0 to 100 percentage points with up to two decimal places. A nonempty filter must match a symbol in either profile. An unchanged symbol meets the limit.
 
 ```powershell

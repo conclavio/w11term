@@ -7,8 +7,10 @@ use std::{
     sync::Arc,
 };
 
+mod call_paths;
 mod export;
 mod symbols;
+pub use call_paths::CallPathComparison;
 pub use symbols::{SymbolChange, SymbolComparison};
 
 pub struct Comparison {
@@ -68,11 +70,9 @@ impl ShareDelta {
 
 impl Comparison {
     pub fn new(profiles: [Arc<Profile>; 2], paths: [PathBuf; 2]) -> Self {
-        let [before, after] = &profiles;
-        let totals = [before.frame(0).samples, after.frame(0).samples];
+        let totals = profiles.each_ref().map(|profile| profile.frame(0).samples);
         let mut changes = Vec::new();
-        let mut pending = vec![[Some(0), Some(0)]];
-        while let Some(frames) = pending.pop() {
+        for frames in paired_frames(profiles.each_ref().map(Arc::as_ref)) {
             let counts = std::array::from_fn(|side| {
                 frames[side].map_or(0, |id| profiles[side].frame(id).own_samples)
             });
@@ -83,29 +83,6 @@ impl Comparison {
                     counts,
                     delta,
                 });
-            }
-
-            let [mut left, mut right] = std::array::from_fn(|side| {
-                frames[side]
-                    .map_or(&[][..], |id| profiles[side].row(id, 1))
-                    .iter()
-                    .copied()
-                    .peekable()
-            });
-            loop {
-                // Siblings are in original symbol order. Only pair equal
-                // symbols under the same chain of callers.
-                let pair = match (left.peek(), right.peek()) {
-                    (Some(&a), Some(&b)) => match before.symbol(a).cmp(after.symbol(b)) {
-                        Ordering::Less => [left.next(), None],
-                        Ordering::Equal => [left.next(), right.next()],
-                        Ordering::Greater => [None, right.next()],
-                    },
-                    (Some(_), None) => [left.next(), None],
-                    (None, Some(_)) => [None, right.next()],
-                    (None, None) => break,
-                };
-                pending.push(pair);
             }
         }
         changes.sort_unstable_by_key(|change| (Reverse(change.delta.magnitude), change.frames));
@@ -192,6 +169,38 @@ impl Comparison {
     pub fn delta(&self, change: &Change) -> String {
         change.delta.label(self.totals)
     }
+}
+
+/// Visits the union of caller paths in depth-first order, matching original names.
+fn paired_frames(profiles: [&Profile; 2]) -> impl Iterator<Item = [Option<usize>; 2]> {
+    let [before, after] = profiles;
+    let mut pending = vec![[Some(0), Some(0)]];
+    std::iter::from_fn(move || {
+        let frames: [Option<usize>; 2] = pending.pop()?;
+        let [mut left, mut right] = std::array::from_fn(|side| {
+            frames[side]
+                .map_or(&[][..], |id| profiles[side].row(id, 1))
+                .iter()
+                .rev()
+                .copied()
+                .peekable()
+        });
+        loop {
+            // Push in reverse so each profile is visited in sample start order.
+            let pair = match (left.peek(), right.peek()) {
+                (Some(&a), Some(&b)) => match before.symbol(a).cmp(after.symbol(b)) {
+                    Ordering::Greater => [left.next(), None],
+                    Ordering::Equal => [left.next(), right.next()],
+                    Ordering::Less => [None, right.next()],
+                },
+                (Some(_), None) => [left.next(), None],
+                (None, Some(_)) => [None, right.next()],
+                (None, None) => break,
+            };
+            pending.push(pair);
+        }
+        Some(frames)
+    })
 }
 
 impl Change {

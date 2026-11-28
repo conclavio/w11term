@@ -14,7 +14,7 @@ use std::{
 use w11term::{
     control::{CpuCallGraph, CpuProfileOptions, Reply, Request},
     cpu_profile::{
-        Comparison, HotspotSort, Profile, SymbolComparison,
+        CallPathComparison, Comparison, HotspotSort, Profile, SymbolComparison,
         flame_graph::{Differential, ProfileSide, write_svg},
     },
     ssh::{CpuCaptureSettings, CpuProfileCaptureReport, verify_cpu_profile_report},
@@ -74,19 +74,9 @@ pub(super) fn inspect_file(args: &[String], stdout: &mut dyn Write) -> Result<()
         symbol.is_some() || offset.is_none(),
         "--offset requires --symbol"
     );
-    let offset = offset
-        .map(|value| value.parse::<usize>())
-        .transpose()
-        .context("--offset requires a nonnegative integer")?
-        .unwrap_or_default();
+    let offset = parse_report_offset(offset)?;
     let sort = parse_hotspot_sort(flags.get("--sort").map(String::as_str))?;
-    let limit = flags
-        .get("--limit")
-        .map_or("20", String::as_str)
-        .parse::<usize>()
-        .ok()
-        .filter(|limit| (1..=500).contains(limit))
-        .context("--limit requires an integer from 1 to 500")?;
+    let limit = parse_report_limit(flags.get("--limit"))?;
     let input = Path::new(input);
     let profile = Profile::open(input)
         .with_context(|| format!("Reading the CPU profile {}", input.display()))?;
@@ -137,7 +127,9 @@ pub(super) fn export_flame_graph(args: &[String], stdout: &mut dyn Write) -> Res
 pub(super) const COMPARE_SYMBOLS_VERB: &str = "compare-cpu-symbols";
 pub(super) const COMPARE_SYMBOLS_HELP: &str = concat!(
     "w11term-cli compare-cpu-symbols BEFORE AFTER [--sort self|inclusive] [--filter TEXT] ",
-    "[--before-report PATH] [--after-report PATH] [--max-symbol-increase-pp POINTS] [--output-file PATH]",
+    "[--max-symbol-increase-pp POINTS] [--before-report PATH] [--after-report PATH] [--output-file PATH]\n",
+    "w11term-cli compare-cpu-symbols BEFORE AFTER --symbol NAME [--sort self|inclusive] ",
+    "[--offset N] [--limit 1..500] [--before-report PATH] [--after-report PATH] [--output-file PATH]",
 );
 
 pub(super) fn compare_symbols(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
@@ -150,45 +142,88 @@ pub(super) fn compare_symbols(args: &[String], stdout: &mut dyn Write) -> Result
                 flag,
                 "--sort"
                     | "--filter"
+                    | "--symbol"
+                    | "--offset"
+                    | "--limit"
                     | "--before-report"
                     | "--after-report"
                     | "--output-file"
                     | "--max-symbol-increase-pp"
             )
         })?;
+    let symbol = flags.get("--symbol");
+    let offset = flags.get("--offset");
+    let page_limit = flags.get("--limit");
+    ensure!(
+        symbol.is_some() || (offset.is_none() && page_limit.is_none()),
+        "--offset and --limit require --symbol for {COMPARE_SYMBOLS_VERB}"
+    );
+    ensure!(
+        symbol.is_none() || !flags.contains_key("--filter"),
+        "Choose --symbol or --filter"
+    );
+    ensure!(
+        symbol.is_none() || !flags.contains_key("--max-symbol-increase-pp"),
+        "--max-symbol-increase-pp applies to aggregate symbol comparisons"
+    );
+    let offset = parse_report_offset(offset)?;
+    let page_limit = parse_report_limit(page_limit)?;
     let sort = parse_hotspot_sort(flags.get("--sort").map(String::as_str))?;
     let limit = flags
         .get("--max-symbol-increase-pp")
         .map(|value| parse_increase_limit("--max-symbol-increase-pp", value))
         .transpose()?;
     let paths = [PathBuf::from(before), PathBuf::from(after)];
-    let profiles = read_comparison_profiles(&paths)?;
+    let profiles = read_comparison_profiles(&paths)?.map(Arc::new);
     let reports = verify_comparison_reports(
         &paths,
         [flags.get("--before-report"), flags.get("--after-report")],
     )?;
+    let paths = paths.each_ref().map(PathBuf::as_path);
+    let reports = reports.each_ref().map(Option::as_ref);
+    let output_file = flags.get("--output-file").map(String::as_str);
+    if let Some(symbol) = symbol {
+        let comparison = CallPathComparison::new(profiles, symbol, sort).with_context(|| {
+            format!("No call paths for exact symbol {symbol:?} in either profile")
+        })?;
+        offline::write_report(stdout, output_file, |dest| {
+            comparison.write_json(paths, reports, offset, page_limit, dest)
+        })?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let comparison = SymbolComparison::new(
-        profiles.map(Arc::new),
+        profiles,
         flags.get("--filter").map_or("", String::as_str),
         sort,
     );
     let mut passed = true;
-    offline::write_report(
-        stdout,
-        flags.get("--output-file").map(String::as_str),
-        |dest| {
-            let paths = paths.each_ref().map(PathBuf::as_path);
-            let reports = reports.each_ref().map(Option::as_ref);
-            if let Some(limit) = limit {
-                passed = comparison
-                    .write_json_with_symbol_increase_limit(paths, reports, limit, dest)?;
-                Ok(())
-            } else {
-                comparison.write_json(paths, reports, dest)
-            }
-        },
-    )?;
+    offline::write_report(stdout, output_file, |dest| {
+        if let Some(limit) = limit {
+            passed =
+                comparison.write_json_with_symbol_increase_limit(paths, reports, limit, dest)?;
+            Ok(())
+        } else {
+            comparison.write_json(paths, reports, dest)
+        }
+    })?;
     Ok(comparison_exit_code(passed))
+}
+
+fn parse_report_offset(value: Option<&String>) -> Result<usize> {
+    Ok(value
+        .map(|value| value.parse::<usize>())
+        .transpose()
+        .context("--offset requires a nonnegative integer")?
+        .unwrap_or_default())
+}
+
+fn parse_report_limit(value: Option<&String>) -> Result<usize> {
+    value
+        .map_or("20", String::as_str)
+        .parse::<usize>()
+        .ok()
+        .filter(|limit| (1..=500).contains(limit))
+        .context("--limit requires an integer from 1 to 500")
 }
 
 fn parse_hotspot_sort(value: Option<&str>) -> Result<HotspotSort> {
