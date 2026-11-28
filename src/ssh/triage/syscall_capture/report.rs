@@ -1,6 +1,7 @@
 use super::{Capture, Plan, SyscallOptions};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{Read, Write},
@@ -82,48 +83,70 @@ impl Capture {
     }
 }
 
+impl SyscallCaptureReport {
+    pub(crate) fn read(path: &Path) -> Result<Self> {
+        let file = File::open(path).context("Opening the syscall capture report")?;
+        ensure!(
+            file.metadata()?.is_file(),
+            "Choose a syscall capture report file"
+        );
+        let mut bytes = Vec::new();
+        file.take(MAX_REPORT_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .context("Reading the syscall capture report")?;
+        ensure!(
+            bytes.len() as u64 <= MAX_REPORT_BYTES,
+            "Syscall capture report exceeds 256 KiB"
+        );
+        let mut report: Self =
+            serde_json::from_slice(&bytes).context("Reading the syscall capture report JSON")?;
+        ensure!(
+            report.schema_version == SCHEMA_VERSION,
+            "Unsupported syscall capture report version {}",
+            report.schema_version
+        );
+        let maximum = report.reviewed.options.clone().validate()?.max_bytes();
+        ensure!(
+            (1..=maximum).contains(&report.bytes),
+            "Syscall capture report has an invalid byte count"
+        );
+        match (report.stop_reason.as_str(), report.command_exit_status) {
+            ("command-exited", Some(_)) | ("stopped" | "time-limit", None) => {}
+            ("byte-budget", None) if report.bytes == maximum => {}
+            _ => anyhow::bail!("Syscall capture report has an invalid capture outcome"),
+        }
+        report.sha256 = crate::sftp::normalize_sha256(&report.sha256)
+            .context("Invalid syscall capture report SHA-256")?;
+        Ok(report)
+    }
+
+    pub(crate) fn verify_bytes(&self, bytes: &[u8]) -> Result<()> {
+        ensure!(
+            bytes.len() as u64 == self.bytes,
+            "Trace byte count differs from the syscall capture report (expected {}, found {})",
+            self.bytes,
+            bytes.len()
+        );
+        self.check_digest(&crate::sftp::digest_hex(Sha256::new_with_prefix(bytes)))
+    }
+
+    fn check_digest(&self, digest: &str) -> Result<()> {
+        ensure!(
+            self.sha256 == digest,
+            "Trace SHA-256 differs from the syscall capture report"
+        );
+        Ok(())
+    }
+}
+
 /// Verify that the selected trace contains the bytes named in the report.
 pub fn verify_syscall_capture_report(trace: &Path, report: &Path) -> Result<SyscallCaptureReport> {
-    let file = File::open(report).context("Opening the syscall capture report")?;
-    ensure!(
-        file.metadata()?.is_file(),
-        "Choose a syscall capture report file"
-    );
-    let mut bytes = Vec::new();
-    file.take(MAX_REPORT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .context("Reading the syscall capture report")?;
-    ensure!(
-        bytes.len() as u64 <= MAX_REPORT_BYTES,
-        "Syscall capture report exceeds 256 KiB"
-    );
-    let mut report: SyscallCaptureReport =
-        serde_json::from_slice(&bytes).context("Reading the syscall capture report JSON")?;
-    ensure!(
-        report.schema_version == SCHEMA_VERSION,
-        "Unsupported syscall capture report version {}",
-        report.schema_version
-    );
-    let maximum = report.reviewed.options.clone().validate()?.max_bytes();
-    ensure!(
-        (1..=maximum).contains(&report.bytes),
-        "Syscall capture report has an invalid byte count"
-    );
-    match (report.stop_reason.as_str(), report.command_exit_status) {
-        ("command-exited", Some(_)) | ("stopped" | "time-limit", None) => {}
-        ("byte-budget", None) if report.bytes == maximum => {}
-        _ => anyhow::bail!("Syscall capture report has an invalid capture outcome"),
-    }
-    let expected = crate::sftp::normalize_sha256(&report.sha256)
-        .context("Invalid syscall capture report SHA-256")?;
-    report.sha256 = crate::sftp::local_sha256_with_size(
+    let report = SyscallCaptureReport::read(report)?;
+    let actual = crate::sftp::local_sha256_with_size(
         trace,
         Some(report.bytes),
         &crate::sftp::TransferCancel::default(),
     )?;
-    ensure!(
-        report.sha256 == expected,
-        "Trace SHA-256 differs from the syscall capture report"
-    );
+    report.check_digest(&actual)?;
     Ok(report)
 }

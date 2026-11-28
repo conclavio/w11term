@@ -100,6 +100,10 @@ impl<'a> BudgetReport<'a> {
                 incomplete_records(&comparison.traces[side], comparison.summaries[side].pid)
             });
         let incomplete = working_incomplete_records != 0 || failing_incomplete_records != 0;
+        let partial_capture = comparison
+            .traces
+            .iter()
+            .any(|trace| trace.capture_was_partial());
         let limits: Vec<_> = budgets
             .iter()
             .map(|budget| {
@@ -116,10 +120,14 @@ impl<'a> BudgetReport<'a> {
                         unavailable_syscalls += 1;
                     }
                 }
-                let status = if largest.is_some_and(|(value, _)| value > u128::from(budget.maximum))
-                {
+                let exceeded = largest.is_some_and(|(value, _)| value > u128::from(budget.maximum));
+                let status = if exceeded && !partial_capture {
                     SummaryBudgetStatus::Exceeded
-                } else if comparison.rows.is_empty() || incomplete || unavailable_syscalls != 0 {
+                } else if partial_capture
+                    || comparison.rows.is_empty()
+                    || incomplete
+                    || unavailable_syscalls != 0
+                {
                     SummaryBudgetStatus::Inconclusive
                 } else {
                     SummaryBudgetStatus::Passed

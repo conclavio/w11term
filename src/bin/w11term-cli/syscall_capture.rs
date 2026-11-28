@@ -127,6 +127,7 @@ pub(super) const COMPARE_SUMMARIES_VERB: &str = "compare-syscall-summaries";
 pub(super) const COMPARE_SUMMARIES_HELP: &str = concat!(
     "w11term-cli compare-syscall-summaries --working PATH [--working PATH ...] ",
     "--failing PATH [--failing PATH ...] [--working-pid PID] [--failing-pid PID] ",
+    "[--working-report PATH] [--failing-report PATH] ",
     "[--filter NAME] [--sort total|slowest|calls|errors] [--output-file PATH]\n",
     "BUDGET OPTIONS: [--max-total-increase-ms MS] [--max-slowest-increase-ms MS] ",
     "[--max-call-increase N] [--max-error-increase N] ",
@@ -136,6 +137,7 @@ pub(super) const COMPARE_SUMMARIES_HELP: &str = concat!(
 pub(super) fn compare_summaries(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
     let mut args = args.iter();
     let [mut working, mut failing] = [Vec::new(), Vec::new()];
+    let mut reports = [None, None];
     let mut pids = [None; 2];
     let mut sort = None;
     let mut filter = None;
@@ -149,6 +151,9 @@ pub(super) fn compare_summaries(args: &[String], stdout: &mut dyn Write) -> Resu
         match flag.as_str() {
             "--working" => working.push(path::absolute(value()?)?),
             "--failing" => failing.push(path::absolute(value()?)?),
+            "--working-report" | "--failing-report" => {
+                capture_report_arg(flag, value()?, &mut reports)?;
+            }
             "--working-pid" | "--failing-pid" => {
                 let pid = &mut pids[usize::from(flag == "--failing-pid")];
                 ensure!(pid.is_none(), "specify {flag} only once");
@@ -214,7 +219,7 @@ pub(super) fn compare_summaries(args: &[String], stdout: &mut dyn Write) -> Resu
             _ => bail!("unknown option {flag} for {COMPARE_SUMMARIES_VERB}"),
         }
     }
-    let traces = read_comparison_traces(working, failing)?;
+    let traces = read_comparison_traces(working, failing, reports)?;
     let comparison = SummaryComparison::new(
         traces,
         pids,
@@ -256,6 +261,7 @@ pub(super) const COMPARE_VERB: &str = "compare-syscall-traces";
 pub(super) const COMPARE_HELP: &str = concat!(
     "w11term-cli compare-syscall-traces --working PATH [--working PATH ...] ",
     "--failing PATH [--failing PATH ...] [--filter TEXT] [--include-timing] ",
+    "[--working-report PATH] [--failing-report PATH] ",
     "[--min-timing-ms MS] [--min-timing-percent PERCENT] ",
     "[--anchor WORKING_FILE:LINE,FAILING_FILE:LINE] [--fail-on-change] [--output-file PATH]",
 );
@@ -264,6 +270,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
     let mut args = args.iter();
     let mut working = Vec::new();
     let mut failing = Vec::new();
+    let mut reports = [None, None];
     let mut filter = None;
     let mut output_file = None;
     let mut include_timing = false;
@@ -279,6 +286,9 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
         match flag.as_str() {
             "--working" => working.push(path::absolute(value()?)?),
             "--failing" => failing.push(path::absolute(value()?)?),
+            "--working-report" | "--failing-report" => {
+                capture_report_arg(flag, value()?, &mut reports)?;
+            }
             "--include-timing" => {
                 ensure!(!include_timing, "specify {flag} only once");
                 include_timing = true;
@@ -317,7 +327,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
         "Timing thresholds require --include-timing"
     );
     let timing = TimingThresholds::parse(minimum_ms, minimum_percent)?;
-    let [working, failing] = read_comparison_traces(working, failing)?;
+    let [working, failing] = read_comparison_traces(working, failing, reports)?;
     let comparison = Comparison::build_with_timing(working, failing, timing);
     let anchor = anchor
         .map(|sources| {
@@ -345,18 +355,42 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
     Ok(exit)
 }
 
-fn read_comparison_traces(working: Vec<PathBuf>, failing: Vec<PathBuf>) -> Result<[Arc<Trace>; 2]> {
-    ensure!(
-        !working.is_empty(),
-        "provide at least one --working trace file"
-    );
-    ensure!(
-        !failing.is_empty(),
-        "provide at least one --failing trace file"
-    );
+fn capture_report_arg(flag: &str, value: &str, reports: &mut [Option<PathBuf>; 2]) -> Result<()> {
+    let path = &mut reports[usize::from(flag == "--failing-report")];
+    ensure!(path.is_none(), "specify {flag} only once");
+    *path = Some(path::absolute(value)?);
+    Ok(())
+}
+
+fn read_comparison_traces(
+    working: Vec<PathBuf>,
+    failing: Vec<PathBuf>,
+    reports: [Option<PathBuf>; 2],
+) -> Result<[Arc<Trace>; 2]> {
+    for (side, files, report) in [
+        ("working", &working, &reports[0]),
+        ("failing", &failing, &reports[1]),
+    ] {
+        ensure!(
+            !files.is_empty(),
+            "provide at least one --{side} trace file"
+        );
+        ensure!(
+            report.is_none() || files.len() == 1,
+            "--{side}-report requires exactly one --{side} trace file"
+        );
+    }
+    let [working_report, failing_report] = reports;
+    let open = |mut files: Vec<PathBuf>, report: Option<PathBuf>| {
+        let trace = match report {
+            Some(report) => Trace::open_with_capture_report(files.remove(0), &report),
+            None => Trace::open(files),
+        };
+        trace.map(Arc::new)
+    };
     Ok([
-        Arc::new(Trace::open(working).context("Reading the working trace")?),
-        Arc::new(Trace::open(failing).context("Reading the failing trace")?),
+        open(working, working_report).context("Reading the working trace")?,
+        open(failing, failing_report).context("Reading the failing trace")?,
     ])
 }
 

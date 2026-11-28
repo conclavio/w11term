@@ -1,5 +1,6 @@
 //! Saved strace parsing, descriptor lifetimes and comparison for the viewer and CLI.
 
+use crate::ssh::SyscallCaptureReport;
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{
@@ -331,12 +332,45 @@ pub struct Trace {
     events: Vec<Event>,
     groups: Vec<Group>,
     merge_order: MergeOrder,
+    capture_outcome: Option<CaptureOutcome>,
     pub incomplete: usize,
     pub errors: usize,
 }
 
+#[derive(Serialize)]
+struct CaptureOutcome {
+    stop_reason: String,
+    command_exit_status: Option<u8>,
+    bytes: u64,
+    sha256: String,
+}
+
 impl Trace {
     pub fn open(paths: Vec<PathBuf>) -> Result<Self> {
+        Self::parse(Self::read_sources(paths)?)
+    }
+
+    pub fn open_with_capture_report(path: PathBuf, report: &Path) -> Result<Self> {
+        let report = SyscallCaptureReport::read(report)?;
+        let sources = Self::read_sources(vec![path])?;
+        report.verify_bytes(&sources[0].bytes)?;
+        let mut trace = Self::parse(sources)?;
+        trace.capture_outcome = Some(CaptureOutcome {
+            stop_reason: report.stop_reason,
+            command_exit_status: report.command_exit_status,
+            bytes: report.bytes,
+            sha256: report.sha256,
+        });
+        Ok(trace)
+    }
+
+    fn capture_was_partial(&self) -> bool {
+        self.capture_outcome
+            .as_ref()
+            .is_some_and(|outcome| outcome.command_exit_status.is_none())
+    }
+
+    fn read_sources(paths: Vec<PathBuf>) -> Result<Vec<Source>> {
         let hints = file_pids(&paths)?;
         let mut sources = Vec::new();
         let mut remaining = MAX_BYTES;
@@ -354,7 +388,7 @@ impl Trace {
             remaining -= bytes.len();
             sources.push(Source { path, pid, bytes });
         }
-        Self::parse(sources)
+        Ok(sources)
     }
 
     fn parse(sources: Vec<Source>) -> Result<Self> {
@@ -486,6 +520,7 @@ impl Trace {
             events,
             groups,
             merge_order,
+            capture_outcome: None,
             incomplete,
             errors,
         })

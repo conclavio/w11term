@@ -1,5 +1,7 @@
 use super::{Comparison, Kind, Row, RowMatch, TimingAnchor, TimingThresholds};
-use crate::syscall_trace::{MAX_QUERY_CHARS, MergeOrder, Outcome, Trace, duration_delta_ms};
+use crate::syscall_trace::{
+    CaptureOutcome, MAX_QUERY_CHARS, MergeOrder, Outcome, Trace, duration_delta_ms,
+};
 use serde::{Serialize, Serializer, ser::SerializeSeq};
 use std::{
     borrow::Cow,
@@ -38,12 +40,14 @@ impl Comparison {
         let confirmed_changes = rows.len() - uncertain_changes;
         let [working_incomplete_records, failing_incomplete_records] =
             self.traces.each_ref().map(|trace| trace.incomplete);
-        let status = if confirmed_changes != 0 {
+        let partial_capture = self.traces.iter().any(|trace| trace.capture_was_partial());
+        let status = if confirmed_changes != 0 && !partial_capture {
             ChangeCheckStatus::Changed
         } else if self.limited_for(include_timing)
             || uncertain_changes != 0
             || working_incomplete_records != 0
             || failing_incomplete_records != 0
+            || partial_capture
         {
             ChangeCheckStatus::Inconclusive
         } else {
@@ -220,6 +224,8 @@ struct Source<'a> {
     file_names: Vec<Cow<'a, str>>,
     events: usize,
     merge_order: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture_outcome: Option<&'a CaptureOutcome>,
 }
 
 fn source(trace: &Trace) -> Source<'_> {
@@ -235,6 +241,7 @@ fn source(trace: &Trace) -> Source<'_> {
             MergeOrder::Epoch => "epoch",
             MergeOrder::Clock { .. } => "clock",
         },
+        capture_outcome: trace.capture_outcome.as_ref(),
     }
 }
 
