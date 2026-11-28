@@ -94,16 +94,13 @@ impl<'a> BudgetReport<'a> {
     pub(super) fn evaluate(
         comparison: &'a SummaryComparison,
         budgets: &'a [SummaryBudget],
+        capture_inconclusive: bool,
     ) -> Self {
         let [working_incomplete_records, failing_incomplete_records] =
             std::array::from_fn(|side| {
                 incomplete_records(&comparison.traces[side], comparison.summaries[side].pid)
             });
         let incomplete = working_incomplete_records != 0 || failing_incomplete_records != 0;
-        let partial_capture = comparison
-            .traces
-            .iter()
-            .any(|trace| trace.capture_was_partial());
         let limits: Vec<_> = budgets
             .iter()
             .map(|budget| {
@@ -121,9 +118,9 @@ impl<'a> BudgetReport<'a> {
                     }
                 }
                 let exceeded = largest.is_some_and(|(value, _)| value > u128::from(budget.maximum));
-                let status = if exceeded && !partial_capture {
+                let status = if exceeded && !capture_inconclusive {
                     SummaryBudgetStatus::Exceeded
-                } else if partial_capture
+                } else if capture_inconclusive
                     || comparison.rows.is_empty()
                     || incomplete
                     || unavailable_syscalls != 0

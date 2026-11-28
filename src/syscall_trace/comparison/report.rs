@@ -1,6 +1,7 @@
 use super::{Comparison, Kind, Row, RowMatch, TimingAnchor, TimingThresholds};
 use crate::syscall_trace::{
-    CaptureOutcome, MAX_QUERY_CHARS, MergeOrder, Outcome, Trace, duration_delta_ms,
+    CaptureCoverage, CaptureOutcome, CapturePresetMismatch, MAX_QUERY_CHARS, MergeOrder, Outcome,
+    Trace, duration_delta_ms,
 };
 use serde::{Serialize, Serializer, ser::SerializeSeq};
 use std::{
@@ -40,14 +41,15 @@ impl Comparison {
         let confirmed_changes = rows.len() - uncertain_changes;
         let [working_incomplete_records, failing_incomplete_records] =
             self.traces.each_ref().map(|trace| trace.incomplete);
-        let partial_capture = self.traces.iter().any(|trace| trace.capture_was_partial());
-        let status = if confirmed_changes != 0 && !partial_capture {
+        let coverage = CaptureCoverage::new(&self.traces);
+        let capture_inconclusive = coverage.inconclusive();
+        let status = if confirmed_changes != 0 && !capture_inconclusive {
             ChangeCheckStatus::Changed
         } else if self.limited_for(include_timing)
             || uncertain_changes != 0
             || working_incomplete_records != 0
             || failing_incomplete_records != 0
-            || partial_capture
+            || capture_inconclusive
         {
             ChangeCheckStatus::Inconclusive
         } else {
@@ -60,7 +62,14 @@ impl Comparison {
             working_incomplete_records,
             failing_incomplete_records,
         };
-        self.write_report(filter, include_timing, &rows, anchor, Some(check), output)?;
+        self.write_report(
+            filter,
+            include_timing,
+            &rows,
+            anchor,
+            (coverage, Some(check)),
+            output,
+        )?;
         Ok(status)
     }
 
@@ -94,7 +103,14 @@ impl Comparison {
         anchor: Option<TimingAnchor>,
         output: impl Write,
     ) -> io::Result<()> {
-        self.write_report(filter, include_timing, rows, anchor, None, output)
+        self.write_report(
+            filter,
+            include_timing,
+            rows,
+            anchor,
+            (CaptureCoverage::new(&self.traces), None),
+            output,
+        )
     }
 
     fn write_report(
@@ -103,7 +119,7 @@ impl Comparison {
         include_timing: bool,
         rows: &[(usize, usize)],
         anchor: Option<TimingAnchor>,
-        change_check: Option<ChangeCheck>,
+        (coverage, change_check): (CaptureCoverage, Option<ChangeCheck>),
         output: impl Write,
     ) -> io::Result<()> {
         if rows.iter().any(|&(index, sample)| {
@@ -114,10 +130,11 @@ impl Comparison {
                 "Invalid syscall comparison row or evidence index",
             ));
         }
+        let [working, failing] = coverage.outcomes;
         let report = Report {
             schema_version: 1,
-            working: source(&self.traces[0]),
-            failing: source(&self.traces[1]),
+            working: source(&self.traces[0], working),
+            failing: source(&self.traces[1], failing),
             filter,
             include_timing,
             timing_thresholds: self.timing_thresholds.custom(),
@@ -125,6 +142,7 @@ impl Comparison {
             timing_limited: self.timing_limited.then_some(true),
             total_changes: self.rows.len(),
             timing_anchor: anchor.map(|anchor| AnchorReport::from_comparison(self, anchor)),
+            capture_preset_mismatch: coverage.preset_mismatch,
             change_check,
             changes: Changes {
                 comparison: self,
@@ -180,6 +198,8 @@ struct Report<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     timing_anchor: Option<AnchorReport<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    capture_preset_mismatch: Option<CapturePresetMismatch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     change_check: Option<ChangeCheck>,
     changes: Changes<'a>,
 }
@@ -228,7 +248,7 @@ struct Source<'a> {
     capture_outcome: Option<CaptureOutcome>,
 }
 
-fn source(trace: &Trace) -> Source<'_> {
+fn source(trace: &Trace, capture_outcome: Option<CaptureOutcome>) -> Source<'_> {
     Source {
         file_names: trace
             .sources
@@ -241,7 +261,7 @@ fn source(trace: &Trace) -> Source<'_> {
             MergeOrder::Epoch => "epoch",
             MergeOrder::Clock { .. } => "clock",
         },
-        capture_outcome: trace.capture_outcome(),
+        capture_outcome,
     }
 }
 

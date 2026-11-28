@@ -129,6 +129,15 @@ pub(super) fn notices(compare: &Comparison) -> Option<KeyedView> {
     })
 }
 
+pub(super) fn preset_notice(compare: &Comparison) -> Option<String> {
+    let mismatch = compare.capture_preset_mismatch()?;
+    Some(format!(
+        "Different capture presets · Working {} · Failing {}",
+        mismatch.working.label(),
+        mismatch.failing.label(),
+    ))
+}
+
 impl ViewState {
     pub(super) fn capture_reports(
         &self,

@@ -27,6 +27,9 @@ impl ViewState {
                 trace.events().len(),
             );
         }
+        if let Some(notice) = super::coverage::preset_notice(comparison) {
+            let _ = writeln!(preview, "{notice}");
+        }
         let scope = if self.applied.is_some() {
             "match the applied filter"
         } else {
@@ -220,6 +223,9 @@ impl Snapshot {
             {
                 writeln!(output, "{coverage}")?;
             }
+        }
+        if let Some(notice) = super::coverage::preset_notice(compare) {
+            writeln!(output, "{notice}")?;
         }
         if let Some(query) = &self.query {
             writeln!(output, "Applied filter · {}", field(query))?;

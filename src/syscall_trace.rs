@@ -1,6 +1,9 @@
 //! Saved strace parsing, descriptor lifetimes and comparison for the viewer and CLI.
 
-use crate::ssh::{SyscallCapture, SyscallCaptureReport, verify_syscall_capture_report};
+use crate::{
+    control::SyscallFilter,
+    ssh::{SyscallCapture, SyscallCaptureReport, verify_syscall_capture_report},
+};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{
@@ -344,6 +347,7 @@ pub struct CaptureOutcome {
     pub command_exit_status: Option<u8>,
     bytes: u64,
     sha256: String,
+    pub preset: SyscallFilter,
 }
 
 impl From<&SyscallCaptureReport> for CaptureOutcome {
@@ -353,7 +357,44 @@ impl From<&SyscallCaptureReport> for CaptureOutcome {
             command_exit_status: report.command_exit_status,
             bytes: report.bytes,
             sha256: report.sha256.clone(),
+            preset: report.reviewed.options.filter,
         }
+    }
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub struct CapturePresetMismatch {
+    pub working: SyscallFilter,
+    pub failing: SyscallFilter,
+}
+
+struct CaptureCoverage {
+    outcomes: [Option<CaptureOutcome>; 2],
+    preset_mismatch: Option<CapturePresetMismatch>,
+}
+
+impl CaptureCoverage {
+    fn new(traces: &[Arc<Trace>; 2]) -> Self {
+        let outcomes = traces.each_ref().map(|trace| trace.capture_outcome());
+        let [working, failing] = outcomes
+            .each_ref()
+            .map(|side| side.as_ref().map(|outcome| outcome.preset));
+        let preset_mismatch = working.zip(failing).and_then(|(working, failing)| {
+            (working != failing).then_some(CapturePresetMismatch { working, failing })
+        });
+        Self {
+            outcomes,
+            preset_mismatch,
+        }
+    }
+
+    fn inconclusive(&self) -> bool {
+        self.preset_mismatch.is_some()
+            || self
+                .outcomes
+                .iter()
+                .flatten()
+                .any(|outcome| outcome.command_exit_status.is_none())
     }
 }
 
@@ -431,11 +472,6 @@ impl Trace {
             let verified = self.verified_report.read().expect("trace report lock");
             verified.as_ref().map(|(_, report)| report.as_ref().into())
         })
-    }
-
-    fn capture_was_partial(&self) -> bool {
-        self.capture_outcome()
-            .is_some_and(|outcome| outcome.command_exit_status.is_none())
     }
 
     fn read_sources(paths: Vec<PathBuf>) -> Result<Vec<Source>> {

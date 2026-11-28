@@ -1,4 +1,4 @@
-use super::{Outcome, Trace, argument_values};
+use super::{CaptureCoverage, CapturePresetMismatch, Outcome, Trace, argument_values};
 use serde::Serialize;
 use std::{
     collections::{HashMap, VecDeque},
@@ -156,6 +156,10 @@ impl Comparison {
 
     pub fn traces(&self) -> &[Arc<Trace>; 2] {
         &self.traces
+    }
+
+    pub fn capture_preset_mismatch(&self) -> Option<CapturePresetMismatch> {
+        CaptureCoverage::new(&self.traces).preset_mismatch
     }
 
     pub fn rows(&self) -> &[Row] {

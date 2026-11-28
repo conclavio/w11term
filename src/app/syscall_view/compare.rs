@@ -683,6 +683,14 @@ impl ViewState {
                 .keyed_children(header);
         };
         header.extend(coverage::notices(comparison));
+        if let Some(notice) = coverage::preset_notice(comparison) {
+            header.push(KeyedView::new(
+                "capture-preset-mismatch",
+                TextBlock::new()
+                    .text_wrapping(TextWrapping::Wrap)
+                    .text(notice),
+            ));
+        }
         if self.aggregate.open {
             return self.aggregate.view(tab, header, idle, ctx);
         }

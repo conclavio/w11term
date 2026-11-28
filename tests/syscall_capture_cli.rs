@@ -169,6 +169,12 @@ fn checks_comparison_coverage_against_the_actual_trace_bytes() {
         let report = capture_report(bytes, stop, exit);
         fs::write(root.join(format!("{side}.report.json")), report.to_string()).unwrap();
     };
+    let set_preset = |side: &str, preset: &str| {
+        let path = root.join(format!("{side}.report.json"));
+        let mut report: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        report["reviewed"]["options"]["filter"] = json!(preset);
+        fs::write(path, report.to_string()).unwrap();
+    };
     let run = |verb: &str, flags: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
             .current_dir(root)
@@ -216,12 +222,32 @@ fn checks_comparison_coverage_against_the_actual_trace_bytes() {
         save("failing", working.as_bytes(), "command-exited", Some(0));
         let complete = parse(run(verb, &checked), 0);
         assert_eq!(complete[check]["status"], passed);
+        assert!(complete.get("capture_preset_mismatch").is_none());
         assert_eq!(
             complete["working"]["capture_outcome"]["command_exit_status"],
             7
         );
         let imported = parse(run(verb, gate), 0);
         assert!(imported["working"].get("capture_outcome").is_none());
+
+        set_preset("failing", "files");
+        let mismatched = parse(run(verb, &checked), 1);
+        assert_eq!(mismatched[check]["status"], "inconclusive");
+        assert_eq!(
+            mismatched["capture_preset_mismatch"],
+            json!({"working":"all", "failing":"files"})
+        );
+        assert_eq!(mismatched["working"]["capture_outcome"]["preset"], "all");
+        assert_eq!(mismatched["failing"]["capture_outcome"]["preset"], "files");
+        let only_failing = parse(run(verb, &[&reports[2..], gate].concat()), 0);
+        assert_eq!(only_failing[check]["status"], passed);
+        assert!(only_failing.get("capture_preset_mismatch").is_none());
+        let evidence_only = parse(run(verb, &reports), 0);
+        assert!(evidence_only.get(check).is_none());
+        assert_eq!(
+            evidence_only["capture_preset_mismatch"],
+            mismatched["capture_preset_mismatch"]
+        );
 
         save("failing", working.as_bytes(), "time-limit", None);
         let limited = parse(run(verb, &[&reports[2..], gate].concat()), 1);
@@ -232,7 +258,7 @@ fn checks_comparison_coverage_against_the_actual_trace_bytes() {
             limited["failing"]["capture_outcome"],
             json!({
                 "stop_reason": "time-limit", "command_exit_status": null,
-                "bytes": working.len(), "sha256": checksum(working.as_bytes())
+                "bytes": working.len(), "sha256": checksum(working.as_bytes()), "preset": "all"
             })
         );
         let report_only = parse(run(verb, &reports), 0);
@@ -245,6 +271,20 @@ fn checks_comparison_coverage_against_the_actual_trace_bytes() {
         save("failing", changed.as_bytes(), "command-exited", Some(0));
         let complete_change = parse(run(verb, &checked), 2);
         assert_eq!(complete_change[check]["status"], exceeded);
+        set_preset("working", "files");
+        let scope_change = parse(run(verb, &checked), 1);
+        assert_eq!(scope_change[check]["status"], "inconclusive");
+        assert_eq!(
+            scope_change["capture_preset_mismatch"],
+            json!({"working":"files", "failing":"all"})
+        );
+        let evidence = if check == "change_check" {
+            "changes"
+        } else {
+            "syscalls"
+        };
+        assert_eq!(scope_change[evidence], complete_change[evidence]);
+
         save("working", working.as_bytes(), "stopped", None);
         let partial_change = parse(run(verb, &checked), 1);
         assert_eq!(partial_change[check]["status"], "inconclusive");

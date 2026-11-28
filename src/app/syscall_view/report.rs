@@ -281,6 +281,10 @@ fn details(path: &Path, report: &SyscallCaptureReport) -> Vec<KeyedView> {
             ),
         ),
         text(
+            "preset",
+            format!("Capture preset {}", options.filter.label()),
+        ),
+        text(
             "outcome",
             capture::outcome_label(&report.stop_reason, report.command_exit_status),
         ),

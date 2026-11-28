@@ -1,5 +1,6 @@
 use super::{
-    CallStats, CaptureOutcome, ErrorStats, Evidence, ReportStats, Summary, SummarySort, Trace,
+    CallStats, CaptureCoverage, CaptureOutcome, CapturePresetMismatch, ErrorStats, Evidence,
+    ReportStats, Summary, SummarySort, Trace,
 };
 use anyhow::{Result, ensure};
 use serde::{Serialize, Serializer};
@@ -165,7 +166,7 @@ impl SummaryComparison {
     }
 
     pub fn write_json(&self, output: impl Write) -> io::Result<()> {
-        self.write_report(None, output)
+        self.write_report(CaptureCoverage::new(&self.traces), None, output)
     }
 
     pub fn write_json_with_budgets(
@@ -173,28 +174,30 @@ impl SummaryComparison {
         budgets: &[SummaryBudget],
         output: impl Write,
     ) -> io::Result<SummaryBudgetStatus> {
-        let report = BudgetReport::evaluate(self, budgets);
+        let coverage = CaptureCoverage::new(&self.traces);
+        let report = BudgetReport::evaluate(self, budgets, coverage.inconclusive());
         let status = report.status;
-        self.write_report(Some(report), output)?;
+        self.write_report(coverage, Some(report), output)?;
         Ok(status)
     }
 
     fn write_report(
         &self,
+        coverage: CaptureCoverage,
         budget_check: Option<BudgetReport<'_>>,
         output: impl Write,
     ) -> io::Result<()> {
-        let [working, failing] =
-            std::array::from_fn(|side| Source::new(&self.traces[side], &self.summaries[side]));
+        let [working, failing] = coverage.outcomes;
         let mut output = BufWriter::new(output);
         serde_json::to_writer(
             &mut output,
             &Report {
                 schema_version: 1,
-                working,
-                failing,
+                working: Source::new(&self.traces[0], &self.summaries[0], working),
+                failing: Source::new(&self.traces[1], &self.summaries[1], failing),
                 sort: self.sort,
                 filter: &self.filter,
+                capture_preset_mismatch: coverage.preset_mismatch,
                 budget_check,
                 syscalls: Rows(self),
             },
@@ -301,7 +304,7 @@ struct Source<'a> {
 }
 
 impl<'a> Source<'a> {
-    fn new(trace: &'a Trace, summary: &Summary) -> Self {
+    fn new(trace: &'a Trace, summary: &Summary, capture_outcome: Option<CaptureOutcome>) -> Self {
         Self {
             file_names: trace
                 .sources
@@ -321,7 +324,7 @@ impl<'a> Source<'a> {
             other_events: summary.other_events,
             timed_calls: summary.timed_calls,
             total_duration_ns: (summary.timed_calls != 0).then(|| summary.total_ns.to_string()),
-            capture_outcome: trace.capture_outcome(),
+            capture_outcome,
         }
     }
 }
@@ -333,6 +336,8 @@ struct Report<'a> {
     failing: Source<'a>,
     sort: SummarySort,
     filter: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture_preset_mismatch: Option<CapturePresetMismatch>,
     #[serde(skip_serializing_if = "Option::is_none")]
     budget_check: Option<BudgetReport<'a>>,
     syscalls: Rows<'a>,
