@@ -23,6 +23,50 @@ function Click-GraphButton([string]$Name) {
     })
 }
 
+function Get-ExportStatus {
+    $byId = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'text-export-status')
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $byId)
+    if ($item) { $item.Current.Name }
+}
+
+function Save-CpuComparison([string]$Path) {
+    Click-GraphButton ('Export comparison' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save CPU profile comparison'
+    $null = Wait-Until 'the previous export status clears' { !(Get-ExportStatus) }
+    $null = Wait-Until 'enter the CPU comparison destination' {
+        [FixtureDialog]::SetFilename($dialog, $Path, 'cpu-profile-comparison.json')
+    }
+    $null = Wait-Until 'save the CPU comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $savedPrefix = 'Saved CPU profile comparison to '
+    try {
+        $reported = Wait-Until 'CPU comparison export completed' {
+            $message = Get-ExportStatus
+            if ($message -like 'Could not save CPU profile comparison.*') { throw $message }
+            if ($message -and $message.StartsWith($savedPrefix, [StringComparison]::Ordinal)) {
+                $message.Substring($savedPrefix.Length)
+            }
+        }
+    } catch {
+        $message = if (!$app.HasExited) { Get-ExportStatus }
+        throw "$($_.Exception.Message) Expected destination '$Path'. Export status '$message'."
+    }
+
+    $export = Wait-Until "read the completed CPU comparison at '$Path'" {
+        try {
+            if (![FixtureDialog]::SameFile($Path, $reported)) {
+                throw "The CPU comparison reported '$reported'. Expected the same file as '$Path'."
+            }
+            [pscustomobject]@{ Bytes = [IO.File]::ReadAllBytes($Path) }
+        } catch [IO.IOException] {
+            $code = $_.Exception.GetBaseException().HResult -band 0xffff
+            if ($code -notin 32,33) { throw }
+        }
+    }
+    return ,$export.Bytes
+}
+
 function Export-DifferentialSvg([string]$Path) {
     Click-GraphButton 'Export SVG'
     $dialog = Wait-Until 'owned differential graph export dialog' { Find-OwnedDialog 'Export CPU flame graph' }
@@ -207,14 +251,9 @@ try {
             (Find-Element 'Zoomed to hot_loop') -and (Find-Element "hot_loop${dot}3 samples${dot}75.0% of capture")
     }
     Click-GraphButton 'Back to comparison'
-    Click-GraphButton ('Export comparison' + [char]0x2026)
-    $dialog = Wait-Until 'owned comparison save dialog' { Find-OwnedDialog 'Save CPU profile comparison' }
-    $null = Wait-Until 'enter the comparison destination' {
-        [FixtureDialog]::SetFilename($dialog, $comparisonPath, 'cpu-profile-comparison.json')
-    }
-    $null = Wait-Until 'save the applied comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'comparison JSON published' { [IO.File]::Exists($comparisonPath) }
-    $exported = [IO.File]::ReadAllText($comparisonPath) | ConvertFrom-Json
+    $comparisonBytes = Save-CpuComparison $comparisonPath
+    $exportedText = [Text.Encoding]::UTF8.GetString($comparisonBytes)
+    $exported = $exportedText | ConvertFrom-Json
     $row = $exported.changes[0]
     if ($exported.schema_version -ne 1 -or $exported.filter -cne 'MAIN' -or
         $exported.before.file_name -cne 'worker profile.folded' -or $exported.before.total_samples -ne 4 -or
@@ -223,12 +262,12 @@ try {
         ($row.stack -join ';') -cne 'worker;main;hot_loop' -or
         $row.before_samples -ne 3 -or $row.after_samples -ne 5 -or
         $row.before_percent -ne 75 -or $row.after_percent -ne 25 -or $row.delta_percentage_points -ne -50) {
-        throw "The export does not describe the applied CPU comparison. $([IO.File]::ReadAllText($comparisonPath))"
+        throw "The export does not describe the applied CPU comparison. $exportedText"
     }
     $cliPath = Join-Path $State 'offline CPU comparison.json'
     $null = & $Cli compare-cpu-profiles $folded $after --filter MAIN --output-file $cliPath
     if ($LASTEXITCODE -ne 0 -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliPath)) -cne
-        [Convert]::ToBase64String([IO.File]::ReadAllBytes($comparisonPath))) {
+        [Convert]::ToBase64String($comparisonBytes)) {
         throw 'CLI comparison differs from the GUI export with the same profiles and filter'
     }
 
@@ -267,17 +306,11 @@ try {
     }
     Click-GraphButton 'Back to comparison'
     $symbolPath = Join-Path $State 'windows CPU symbol comparison.json'
-    Click-GraphButton ('Export comparison' + [char]0x2026)
-    $dialog = Wait-OwnedDialog 'Save CPU profile comparison'
-    $null = Wait-Until 'enter the symbol comparison destination' {
-        [FixtureDialog]::SetFilename($dialog, $symbolPath, 'cpu-profile-comparison.json')
-    }
-    $null = Wait-Until 'save the filtered symbol comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'symbol comparison JSON published' { [IO.File]::Exists($symbolPath) }
+    $symbolBytes = Save-CpuComparison $symbolPath
     $symbolCli = Join-Path $State 'offline CPU symbol comparison.json'
     $null = & $Cli compare-cpu-symbols $folded $after --sort inclusive --filter HOT_LOOP --output-file $symbolCli
     if ($LASTEXITCODE -ne 0 -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($symbolCli)) -cne
-        [Convert]::ToBase64String([IO.File]::ReadAllBytes($symbolPath))) {
+        [Convert]::ToBase64String($symbolBytes)) {
         throw 'Windows and CLI symbol comparison reports differ for the same sort and filter'
     }
     Click-GraphButton 'Compare caller paths'
@@ -541,17 +574,9 @@ try {
     $null = Wait-Until 'inspection preserves the caller page' {
         Find-Element "33 of 34 caller paths changed${dot}Page 3 of 3"
     }
-    $callerExport = Join-Path $State 'windows CPU caller comparison.json'
-    Click-GraphButton ('Export comparison' + [char]0x2026)
-    $dialog = Wait-OwnedDialog 'Save CPU profile comparison'
-    $null = Wait-Until 'enter the caller comparison destination' {
-        [FixtureDialog]::SetFilename($dialog, $callerExport, 'cpu-profile-comparison.json')
-    }
-    $null = Wait-Until 'save all changed caller paths' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'caller comparison export has completed' {
-        (Find-Element "Saved CPU profile comparison to $callerExport") -and [IO.File]::Exists($callerExport)
-    }
-    $nativeBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($callerExport))
+    # The Shell reports a normalized destination even when we type a dot segment.
+    $callerExport = "$State\.\windows CPU caller comparison.json"
+    $nativeBytes = [Convert]::ToBase64String((Save-CpuComparison $callerExport))
     $offline = Join-Path $State 'offline CPU caller comparison.json'
     $null = & $Cli compare-cpu-symbols $callers $newCallers --sort inclusive --symbol lookup --limit 500 --output-file $offline
     if ($LASTEXITCODE -ne 0 -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($offline)) -cne $nativeBytes) {

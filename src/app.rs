@@ -8682,6 +8682,7 @@ impl Component for TerminalApp {
                 "text-export-status",
                 Button::new()
                     .grid_row(1)
+                    .automation_id("text-export-status")
                     .automation_name(message)
                     .horizontal_alignment(HorizontalAlignment::Right)
                     .vertical_alignment(VerticalAlignment::Bottom)
