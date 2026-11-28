@@ -189,6 +189,8 @@ fn compares_syscall_totals_counts_and_slowest_evidence_across_different_pids() {
     let limits = budget["limits"].as_array().unwrap();
     assert_eq!(limits.len(), 4);
     assert!(limits.iter().all(|limit| limit["status"] == "passed"));
+    assert_eq!(limits[0]["metric"], "total");
+    assert!(limits[0].get("errno").is_none());
     assert_eq!(limits[0]["maximum"], "12000000");
     assert_eq!(
         limits[0]["largest_increase"],
@@ -309,6 +311,8 @@ fn compares_errno_frequencies_when_total_errors_are_unchanged() {
             "openat(AT_FDCWD, \"/appeared\", O_RDONLY) = -1 ENOENT (No such file or directory)\n",
             "openat(AT_FDCWD, \"/appeared\", O_RDONLY) = 3\n",
             "openat(AT_FDCWD, \"/missing\", O_RDONLY) = -1 ENOENT (No such file or directory)\n",
+            "stat(\"/secret\", {}) = -1 EACCES (Permission denied)\n",
+            "stat(\"/secret\", {}) = -1 EACCES (Permission denied)\n",
         ),
     )
     .unwrap();
@@ -319,6 +323,7 @@ fn compares_errno_frequencies_when_total_errors_are_unchanged() {
             "<... openat resumed>) = -1 EACCES (Permission denied)\n",
             "openat(AT_FDCWD, \"/missing\", O_RDONLY) = -1 EACCES (Permission denied)\n",
             "openat(AT_FDCWD, \"/existing\", O_RDONLY) = 4\n",
+            "stat(\"/secret\", {}) = 0\n",
         ),
     )
     .unwrap();
@@ -327,27 +332,30 @@ fn compares_errno_frequencies_when_total_errors_are_unchanged() {
         "openat(AT_FDCWD, \"/other\", O_RDONLY) = -1 ENOTDIR (Not a directory)\n",
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
-        .current_dir(path)
-        .env_remove("LOCALAPPDATA")
-        .args([
-            "compare-syscall-summaries",
-            "--working",
-            "before.21",
-            "--failing",
-            "after.78",
-            "--failing",
-            "after.77",
-            "--working-pid",
-            "21",
-            "--failing-pid",
-            "77",
-            "--max-error-increase",
-            "0",
-        ])
-        .output()
-        .unwrap();
-    let comparison = report(&output);
+    let run = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .current_dir(path)
+            .env_remove("LOCALAPPDATA")
+            .args([
+                "compare-syscall-summaries",
+                "--working",
+                "before.21",
+                "--failing",
+                "after.78",
+                "--failing",
+                "after.77",
+                "--working-pid",
+                "21",
+                "--failing-pid",
+                "77",
+                "--max-error-increase",
+                "0",
+            ])
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    let comparison = report(&run(&[]));
     let row = &comparison["syscalls"][0];
     assert_eq!(row["syscall"], "openat");
     assert_eq!(row["error_delta"], 0);
@@ -371,6 +379,96 @@ fn compares_errno_frequencies_when_total_errors_are_unchanged() {
             }
         ]),
     );
+
+    let budget_comparison = report_with_code(
+        &run(&[
+            "--filter",
+            "openat",
+            "--max-errno-increase",
+            "EACCES=1",
+            "--max-errno-increase",
+            "ENOENT=0",
+            "--max-errno-increase",
+            "ENOTDIR=0",
+        ]),
+        2,
+    );
+    let budget = &budget_comparison["budget_check"];
+    assert_eq!(budget["status"], "exceeded");
+    assert_eq!(budget["selected_syscalls"], 1);
+    let limits = budget["limits"].as_array().unwrap();
+    assert_eq!(limits.len(), 4);
+    assert_eq!(limits[0]["status"], "passed");
+    assert_eq!(
+        limits[1],
+        json!({
+            "metric": "errno", "errno": "EACCES", "maximum": 1, "status": "exceeded",
+            "unavailable_syscalls": 0, "largest_increase": {"syscall": "openat", "delta": 2}
+        })
+    );
+    assert_eq!(limits[2]["status"], "passed");
+    assert_eq!(limits[3]["status"], "passed");
+    assert!(limits[2]["largest_increase"].is_null());
+    assert!(limits[3]["largest_increase"].is_null());
+    assert_eq!(budget_comparison["syscalls"][0], *row);
+
+    let per_call = report_with_code(&run(&["--max-errno-increase", "EACCES=0"]), 2);
+    assert_eq!(per_call["budget_check"]["selected_syscalls"], 2);
+    assert_eq!(
+        per_call["budget_check"]["limits"][1]["largest_increase"]["syscall"],
+        "openat"
+    );
+    let filtered = report(&run(&[
+        "--filter",
+        "stat",
+        "--max-errno-increase",
+        "EACCES=0",
+    ]));
+    assert!(filtered["budget_check"]["limits"][1]["largest_increase"].is_null());
+    let at_limit = report(&run(&["--max-errno-increase", "EACCES=2"]));
+    assert_eq!(at_limit["budget_check"]["status"], "passed");
+    assert_eq!(
+        at_limit["budget_check"]["limits"][1]["largest_increase"]["delta"],
+        2
+    );
+    let absent = report_with_code(
+        &run(&["--filter", "close", "--max-errno-increase", "EACCES=0"]),
+        1,
+    );
+    assert_eq!(
+        absent["budget_check"]["limits"][1]["status"],
+        "inconclusive"
+    );
+
+    for (flags, message) in [
+        (&["--max-errno-increase", "EACCES"][..], "requires ERRNO=N"),
+        (
+            &["--max-errno-increase", "eacces=0"],
+            "requires an uppercase errno",
+        ),
+        (
+            &["--max-errno-increase", "EACCES=-1"],
+            "requires a nonnegative whole number",
+        ),
+        (
+            &[
+                "--max-errno-increase",
+                "EACCES=1",
+                "--max-errno-increase",
+                "EACCES=2",
+            ],
+            "only once per errno (EACCES)",
+        ),
+    ] {
+        let rejected = run(flags);
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        assert!(rejected.stdout.is_empty());
+        let reply: Value = serde_json::from_slice(&rejected.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply:?}"
+        );
+    }
 }
 
 #[test]
@@ -395,6 +493,8 @@ fn only_incomplete_records_in_the_selected_process_scope_block_a_pass() {
                 "getpid",
                 "--max-call-increase",
                 "0",
+                "--max-errno-increase",
+                "EACCES=0",
             ])
             .args(flags)
             .output()
@@ -404,9 +504,11 @@ fn only_incomplete_records_in_the_selected_process_scope_block_a_pass() {
     let all = run(&[], 1);
     assert_eq!(all["budget_check"]["working_incomplete_records"], 1);
     assert_eq!(all["budget_check"]["status"], "inconclusive");
+    assert_eq!(all["budget_check"]["limits"][1]["status"], "inconclusive");
     let scope = ["--working-pid", "21", "--failing-pid", "77"];
     let scoped = run(&scope, 0);
     assert_eq!(scoped["budget_check"]["working_incomplete_records"], 0);
+    assert_eq!(scoped["budget_check"]["limits"][1]["status"], "passed");
     fs::write(&working, "21 getpid() = 21\nunknown truncated record\n").unwrap();
     let unknown = run(&scope, 1);
     assert_eq!(unknown["budget_check"]["working_incomplete_records"], 1);

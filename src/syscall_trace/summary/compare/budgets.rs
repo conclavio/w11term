@@ -1,12 +1,43 @@
-use super::{SummaryComparison, SummarySort};
-use crate::syscall_trace::{Filter, Trace};
+use super::{SummaryChange, SummaryComparison, SummarySort};
+use crate::syscall_trace::{Filter, Trace, errno};
 use serde::Serialize;
 use std::cmp::Reverse;
 
 pub struct SummaryBudget {
-    pub metric: SummarySort,
+    pub metric: SummaryBudgetMetric,
     /// The largest allowed increase per syscall, in nanoseconds or calls.
     pub maximum: u64,
+}
+
+#[derive(PartialEq, Eq, Serialize)]
+#[serde(tag = "metric", content = "errno", rename_all = "snake_case")]
+pub enum SummaryBudgetMetric {
+    Total,
+    Slowest,
+    Calls,
+    Errors,
+    Errno(String),
+}
+
+impl SummaryBudgetMetric {
+    pub fn for_errno(code: &str) -> Option<Self> {
+        errno(code).then(|| Self::Errno(code.to_owned()))
+    }
+
+    pub fn is_duration(&self) -> bool {
+        matches!(self, Self::Total | Self::Slowest)
+    }
+
+    fn delta(&self, comparison: &SummaryComparison, row: &SummaryChange) -> Option<i128> {
+        let sort = match self {
+            Self::Total => SummarySort::Total,
+            Self::Slowest => SummarySort::Slowest,
+            Self::Calls => SummarySort::Calls,
+            Self::Errors => SummarySort::Errors,
+            Self::Errno(code) => return Some(i128::from(comparison.errno_delta(row, code))),
+        };
+        row.delta(sort)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -28,7 +59,8 @@ pub(super) struct BudgetReport<'a> {
 
 #[derive(Serialize)]
 struct Limit<'a> {
-    metric: SummarySort,
+    #[serde(flatten)]
+    metric: &'a SummaryBudgetMetric,
     maximum: Amount,
     status: SummaryBudgetStatus,
     unavailable_syscalls: usize,
@@ -43,10 +75,11 @@ enum Amount {
 }
 
 impl Amount {
-    fn new(metric: SummarySort, value: u128) -> Self {
-        match metric {
-            SummarySort::Total | SummarySort::Slowest => Self::Nanoseconds(value.to_string()),
-            SummarySort::Calls | SummarySort::Errors => Self::Count(value),
+    fn new(metric: &SummaryBudgetMetric, value: u128) -> Self {
+        if metric.is_duration() {
+            Self::Nanoseconds(value.to_string())
+        } else {
+            Self::Count(value)
         }
     }
 }
@@ -58,7 +91,10 @@ struct Increase<'a> {
 }
 
 impl<'a> BudgetReport<'a> {
-    pub(super) fn evaluate(comparison: &'a SummaryComparison, budgets: &[SummaryBudget]) -> Self {
+    pub(super) fn evaluate(
+        comparison: &'a SummaryComparison,
+        budgets: &'a [SummaryBudget],
+    ) -> Self {
         let [working_incomplete_records, failing_incomplete_records] =
             std::array::from_fn(|side| {
                 incomplete_records(&comparison.traces[side], comparison.summaries[side].pid)
@@ -67,11 +103,11 @@ impl<'a> BudgetReport<'a> {
         let limits: Vec<_> = budgets
             .iter()
             .map(|budget| {
-                let metric = budget.metric;
+                let metric = &budget.metric;
                 let mut unavailable_syscalls = 0;
                 let mut largest = None;
                 for row in &comparison.rows {
-                    if let Some(value) = row.delta(metric) {
+                    if let Some(value) = metric.delta(comparison, row) {
                         if value > 0 {
                             let candidate = (value as u128, Reverse(row.syscall.as_ref()));
                             largest = Some(largest.map_or(candidate, |prior| candidate.max(prior)));

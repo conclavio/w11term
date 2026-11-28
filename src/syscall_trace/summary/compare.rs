@@ -10,7 +10,7 @@ use std::{
 
 mod budgets;
 use budgets::BudgetReport;
-pub use budgets::{SummaryBudget, SummaryBudgetStatus};
+pub use budgets::{SummaryBudget, SummaryBudgetMetric, SummaryBudgetStatus};
 
 pub struct SummaryComparison {
     traces: [Arc<Trace>; 2],
@@ -155,6 +155,13 @@ impl SummaryComparison {
         self.summaries[side].rows.get(index)
     }
 
+    fn errno_delta(&self, row: &SummaryChange, errno: &str) -> i64 {
+        ErrorStats::delta(std::array::from_fn(|side| {
+            let index = row.sides[side]?;
+            self.summaries[side].rows[index].errnos.get(errno).copied()
+        }))
+    }
+
     pub fn write_json(&self, output: impl Write) -> io::Result<()> {
         self.write_report(None, output)
     }
@@ -247,8 +254,7 @@ impl ErrnoChange {
     }
 
     pub fn delta(&self) -> i64 {
-        let [working, failing] = self.sides.map(|stats| stats.map_or(0, |stats| stats.count));
-        failing as i64 - working as i64
+        ErrorStats::delta(self.sides)
     }
 }
 

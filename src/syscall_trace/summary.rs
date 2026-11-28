@@ -5,8 +5,8 @@ use std::io::{self, Write};
 
 mod compare;
 pub use compare::{
-    CountDeltas, ErrnoChange, SummaryBudget, SummaryBudgetStatus, SummaryChange, SummaryComparison,
-    TimingDeltas,
+    CountDeltas, ErrnoChange, SummaryBudget, SummaryBudgetMetric, SummaryBudgetStatus,
+    SummaryChange, SummaryComparison, TimingDeltas,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -49,6 +49,13 @@ pub struct ErrorStats {
     pub count: usize,
     pub later_successes: usize,
     pub first_event: usize,
+}
+
+impl ErrorStats {
+    fn delta(sides: [Option<Self>; 2]) -> i64 {
+        let [working, failing] = sides.map(|stats| stats.map_or(0, |stats| stats.count));
+        failing as i64 - working as i64
+    }
 }
 
 pub struct Summary {

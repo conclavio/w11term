@@ -1915,10 +1915,13 @@ Syscalls with recorded error codes include `errno_changes`, ranked by the absolu
 
 Add `--max-total-increase-ms`, `--max-slowest-increase-ms`, `--max-call-increase`, or `--max-error-increase` to check per-syscall increases in CI. Each limit is inclusive and applies to every selected syscall. Duration limits accept nonnegative milliseconds with up to six decimal places. Call and error limits accept nonnegative whole counts.
 
+Use `--max-errno-increase ERRNO=N` to check one error code per syscall. Repeat the option for different uppercase error codes. A selected syscall with no occurrences of that code on one side has a count of zero for that side. The report identifies each limit with `metric: "errno"` and its `errno` field. Combine these limits with the aggregate error limit and the same syscall and PID filters.
+
 The command writes its report for every outcome. An observed increase over any limit exits with code 2. If no limit is exceeded, missing matched syscalls, unavailable timing for a checked metric, or incomplete records in the selected process scope make the check inconclusive with exit code 1. Otherwise the check exits with code 0. `budget_check` includes the outcome for each limit and the syscall with the largest increase. Duration limits and increases are decimal nanosecond strings in JSON.
 
 ```powershell
 & $ctl compare-syscall-summaries --working '.\working.strace' --failing '.\failing.strace' --filter 'read' --max-total-increase-ms 1.25 --max-error-increase 0
+& $ctl compare-syscall-summaries --working '.\working.strace' --failing '.\failing.strace' --filter 'openat' --max-errno-increase EACCES=0 --max-errno-increase EIO=1
 ```
 
 Choose **File descriptors** to follow open files, sockets and pipes. Search by path, `PID 123`, or `FD 4`. Reuse of the same descriptor number produces separate lifetimes. **Show related lifetimes** follows duplicates and inherited copies of the same open file description. Select a lifetime for the original calls that established, used, or closed it, including observed sharing of a descriptor table and close-on-exec. A lifetime first seen after open or still active when the available records end is labelled with the evidence available. Use the all-calls capture preset and retain timestamps when tracing several processes to capture more of these transitions. [Linux clone(2)](https://man7.org/linux/man-pages/man2/clone.2.html) · [Linux close(2)](https://man7.org/linux/man-pages/man2/close.2.html)

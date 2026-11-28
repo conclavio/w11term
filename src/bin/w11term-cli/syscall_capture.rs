@@ -8,8 +8,8 @@ use w11term::{
     control::{Reply, Request, SyscallFilter, SyscallOptions},
     ssh::verify_syscall_capture_report,
     syscall_trace::{
-        ChangeCheckStatus, Comparison, SummaryBudget, SummaryBudgetStatus, SummaryComparison,
-        SummarySort, TimingThresholds, Trace, milliseconds_to_ns,
+        ChangeCheckStatus, Comparison, SummaryBudget, SummaryBudgetMetric, SummaryBudgetStatus,
+        SummaryComparison, SummarySort, TimingThresholds, Trace, milliseconds_to_ns,
     },
 };
 
@@ -129,7 +129,8 @@ pub(super) const COMPARE_SUMMARIES_HELP: &str = concat!(
     "--failing PATH [--failing PATH ...] [--working-pid PID] [--failing-pid PID] ",
     "[--filter NAME] [--sort total|slowest|calls|errors] [--output-file PATH]\n",
     "BUDGET OPTIONS: [--max-total-increase-ms MS] [--max-slowest-increase-ms MS] ",
-    "[--max-call-increase N] [--max-error-increase N]",
+    "[--max-call-increase N] [--max-error-increase N] ",
+    "[--max-errno-increase ERRNO=N ...]",
 );
 
 pub(super) fn compare_summaries(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
@@ -162,22 +163,43 @@ pub(super) fn compare_summaries(args: &[String], stdout: &mut dyn Write) -> Resu
             | "--max-call-increase"
             | "--max-error-increase" => {
                 let metric = match flag.as_str() {
-                    "--max-total-increase-ms" => SummarySort::Total,
-                    "--max-slowest-increase-ms" => SummarySort::Slowest,
-                    "--max-call-increase" => SummarySort::Calls,
-                    _ => SummarySort::Errors,
+                    "--max-total-increase-ms" => SummaryBudgetMetric::Total,
+                    "--max-slowest-increase-ms" => SummaryBudgetMetric::Slowest,
+                    "--max-call-increase" => SummaryBudgetMetric::Calls,
+                    _ => SummaryBudgetMetric::Errors,
                 };
                 ensure!(
                     budgets.iter().all(|budget| budget.metric != metric),
                     "specify {flag} only once"
                 );
                 let value = value()?.trim();
-                let maximum = match metric {
-                    SummarySort::Total | SummarySort::Slowest => milliseconds_to_ns(value)
-                        .with_context(|| format!("{flag} requires nonnegative milliseconds with up to six decimal places"))?,
-                    SummarySort::Calls | SummarySort::Errors => value.parse::<u64>()
-                        .with_context(|| format!("{flag} requires a nonnegative whole number"))?,
+                let maximum = if metric.is_duration() {
+                    milliseconds_to_ns(value).with_context(|| {
+                        format!(
+                            "{flag} requires nonnegative milliseconds with up to six decimal places"
+                        )
+                    })?
+                } else {
+                    value
+                        .parse::<u64>()
+                        .with_context(|| format!("{flag} requires a nonnegative whole number"))?
                 };
+                budgets.push(SummaryBudget { metric, maximum });
+            }
+            "--max-errno-increase" => {
+                let (code, maximum) = value()?
+                    .trim()
+                    .split_once('=')
+                    .context("--max-errno-increase requires ERRNO=N")?;
+                let metric = SummaryBudgetMetric::for_errno(code)
+                    .context("--max-errno-increase requires an uppercase errno such as EACCES")?;
+                let maximum = maximum.parse::<u64>().context(
+                    "--max-errno-increase requires a nonnegative whole number after '='",
+                )?;
+                ensure!(
+                    budgets.iter().all(|budget| budget.metric != metric),
+                    "specify --max-errno-increase only once per errno ({code})"
+                );
                 budgets.push(SummaryBudget { metric, maximum });
             }
             "--filter" | "--output-file" => {

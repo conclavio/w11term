@@ -20,8 +20,8 @@ pub use comparison::{
 };
 pub use descriptors::{DescriptorReport, Lifetime, Step};
 pub use summary::{
-    CallStats, CountDeltas, ErrnoChange, ErrorStats, Summary, SummaryBudget, SummaryBudgetStatus,
-    SummaryChange, SummaryComparison, SummarySort, Timing, TimingDeltas,
+    CallStats, CountDeltas, ErrnoChange, ErrorStats, Summary, SummaryBudget, SummaryBudgetMetric,
+    SummaryBudgetStatus, SummaryChange, SummaryComparison, SummarySort, Timing, TimingDeltas,
 };
 
 pub const MAX_QUERY_CHARS: usize = 256;
