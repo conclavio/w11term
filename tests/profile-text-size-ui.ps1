@@ -29,14 +29,36 @@ function Edit-TextSize([string]$Name, [string]$EditButton, [string]$SaveButton, 
     if ($field.GetCurrentPattern($valuePattern).Current.Value -cne '') {
         throw "Profile '$Name' should inherit text size before the edit"
     }
-    $field.SetFocus()
-    $null = Wait-Until "text size focused for '$Name'" { $field.Current.HasKeyboardFocus }
-    $field.GetCurrentPattern($valuePattern).SetValue([string]$Size)
-    (Find-Element 'Profile name' $edit).SetFocus()
+    $confirmation = "New panes will use text size $Size after saving."
+    $null = Wait-Until "'$Name' draft accepts text size $Size" {
+        try {
+            $entry = Find-Element 'Terminal text size' $edit
+            if (!$entry -or !$entry.Current.IsEnabled) { return }
+            if (!$entry.Current.HasKeyboardFocus) {
+                $entry.SetFocus()
+                return
+            }
+            $provider = $entry.GetCurrentPattern($valuePattern)
+            if ($provider.Current.Value -cne [string]$Size) {
+                $provider.SetValue([string]$Size)
+                return
+            }
+            Find-Element $confirmation
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            # Read the editor again after the profile view updates.
+        }
+    }
+    $null = Wait-Until "profile name focused for '$Name'" {
+        $profile = Find-Element 'Profile name' $edit
+        if (!$profile -or !$profile.Current.IsEnabled) { return }
+        if ($profile.Current.HasKeyboardFocus) { return $true }
+        $profile.SetFocus()
+    }
     $null = Wait-Until "text size '$Size' retained after leaving the field" {
         $entry = Find-Element 'Terminal text size' $edit
         $entry -and !$entry.Current.HasKeyboardFocus -and
-            $entry.GetCurrentPattern($valuePattern).Current.Value -ceq [string]$Size
+            $entry.GetCurrentPattern($valuePattern).Current.Value -ceq [string]$Size -and
+            (Find-Element $confirmation)
     }
     Click $SaveButton
     if ($SaveButton -eq 'Save profile changes') {

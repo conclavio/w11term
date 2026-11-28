@@ -979,7 +979,8 @@ fn profile_font_size(value: &str) -> anyhow::Result<Option<ProfileTextSize>> {
 fn profile_font_size_editor(value: &str, on_change: Callback<String>) -> View {
     let hint = TextBlock::new().text_wrapping(TextWrapping::Wrap);
     let hint = match profile_font_size(value) {
-        Ok(_) => hint.text(format!(
+        Ok(Some(size)) => hint.text(format!("New panes will use text size {size} after saving.")),
+        Ok(None) => hint.text(format!(
             "Choose {} to {} for new panes. Leave blank to use the window's text size.",
             ProfileTextSize::MIN,
             ProfileTextSize::MAX
