@@ -1,6 +1,6 @@
 use super::{
-    CpuCallGraph, CpuProfileCaptureReport, launch::CpuLaunchOptions, report::Target,
-    validate_sampling,
+    CpuCallGraph, CpuProfileCaptureReport, CpuProfileOptions, launch::CpuLaunchOptions,
+    report::Target, validate_sampling,
 };
 use crate::ssh::triage::capture_settings;
 use anyhow::{Context, Result};
@@ -50,12 +50,18 @@ impl CpuCaptureSettings {
 impl From<&CpuProfileCaptureReport> for CpuCaptureSettings {
     fn from(report: &CpuProfileCaptureReport) -> Self {
         match &report.reviewed.target {
-            Target::Process { options, .. } => Self::Process {
-                seconds: options.seconds,
-                frequency: options.frequency,
-                call_graph: options.call_graph,
-            },
+            Target::Process { options, .. } => (*options).into(),
             Target::Command { options, .. } => Self::Command(options.clone()),
+        }
+    }
+}
+
+impl From<CpuProfileOptions> for CpuCaptureSettings {
+    fn from(options: CpuProfileOptions) -> Self {
+        Self::Process {
+            seconds: options.seconds,
+            frequency: options.frequency,
+            call_graph: options.call_graph,
         }
     }
 }

@@ -2034,6 +2034,8 @@ To finish early from a second CLI invocation, run `stop-cpu-command --pane ID --
 
 Use `save-cpu-capture-settings` to save portable inputs offline. Process settings record sampling duration, frequency, and unwind mode. Command settings also record the executable input, working directory, and literal arguments. Supply `--settings-file PATH` to the matching preview and capture commands in place of those input flags. Pass the current PID for a process capture, review the target on the current SSH connection, and choose new output paths for each capture.
 
+In the Windows capture form, **Save settings…** writes the same JSON and **Load settings…** restores the draft for its capture mode. A loaded process draft asks for a current PID, and every loaded draft requires a new review. To recover the inputs from an earlier run, verify its capture report and choose **Save settings…** under **Capture report**.
+
 ```powershell
 & $ctl save-cpu-capture-settings --mode process --seconds 5 --frequency 99 --call-graph fp --output-file '.\sampling.json'
 & $ctl --pid 12345 preview-cpu-profile --pane $pane --target-pid 4102 --settings-file '.\sampling.json'

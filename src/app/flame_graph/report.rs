@@ -211,15 +211,28 @@ pub(super) fn fields(
             .content("Verify capture report…"),
     ));
     if let Some(verified) = &loaded.verified_report {
-        let mut content = vec![KeyedView::new(
-            "repeat-from-report",
-            Button::new()
-                .is_enabled(idle)
-                .on_click(
-                    ctx.callback(|_| message(ViewerAction::Capture(capture::Action::RepeatReport))),
-                )
-                .content("Repeat from report…"),
-        )];
+        let mut content = vec![
+            KeyedView::new(
+                "repeat-from-report",
+                Button::new()
+                    .is_enabled(idle)
+                    .on_click(ctx.callback(|_| {
+                        message(ViewerAction::Capture(capture::Action::RepeatReport))
+                    }))
+                    .content("Repeat from report…"),
+            ),
+            KeyedView::new(
+                "save-report-settings",
+                Button::new()
+                    .is_enabled(idle)
+                    .on_click(ctx.callback(|_| {
+                        message(ViewerAction::Capture(capture::Action::Settings(
+                            capture::settings::Choice::SaveReport,
+                        )))
+                    }))
+                    .content("Save settings…"),
+            ),
+        ];
         if verified.report.raw_perf_data.is_some() {
             content.push(KeyedView::new(
                 "verify-raw",

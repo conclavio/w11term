@@ -55,6 +55,7 @@ pub enum Outcome {
     Captured(Arc<Profile>, PathBuf, Box<CapturedProfile>),
     Exported,
     Report(report::Outcome),
+    Settings(capture::settings::Outcome),
 }
 
 pub struct CapturedProfile {
@@ -1065,6 +1066,7 @@ impl TerminalApp {
                         panel.status = Some("Saved flame graph SVG".into())
                     }
                     Ok(Some(Outcome::Report(result))) => report::finish(panel, result),
+                    Ok(Some(Outcome::Settings(result))) => capture::settings::finish(panel, result),
                     Ok(None) => (),
                     Err(error) => panel.status = Some(error),
                 }

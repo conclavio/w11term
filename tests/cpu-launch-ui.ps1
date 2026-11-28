@@ -7,6 +7,7 @@ Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $folded = Join-Path $State 'launched workload.folded'
 $raw = [IO.Path]::ChangeExtension($folded, 'perf.data')
 $reportPath = "$folded.json"
+$draftSettings = Join-Path $State 'CPU command settings.json'
 $repeated = Join-Path $State 'repeated workload.folded'
 $repeatedReport = "$repeated.json"
 $compareOriginal = 'Compare with original profile'
@@ -62,6 +63,18 @@ function Save-LaunchedReport([string]$Path) {
     }
     $null = Wait-Until 'confirm the command capture report destination' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'command capture report is saved' { Find-Element 'Saved CPU profile report' }
+}
+
+function Save-CpuSettings([string]$Path) {
+    Click-LaunchButton ('Save settings' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save CPU capture settings'
+    $null = Wait-Until 'choose the CPU settings destination' {
+        [FixtureDialog]::SetFilename($dialog, $Path, 'cpu-capture-settings.json')
+    }
+    $null = Wait-Until 'confirm the CPU settings destination' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'CPU settings saved' {
+        (Find-Element 'Saved CPU capture settings') -and [IO.File]::Exists($Path)
+    }
 }
 
 function Find-SamplingComparison {
@@ -140,6 +153,20 @@ try {
     $rawOption.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     $null = Wait-Until 'raw perf recording transfer acknowledged' {
         Find-Element 'Saves a .perf.data file next to the folded profile. The transfer can take up to 60 additional seconds.'
+    }
+    Save-CpuSettings $draftSettings
+    Click-LaunchButton ('Load settings' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Open CPU capture settings'
+    $null = Wait-Until 'select the saved command settings' {
+        [FixtureDialog]::SetFilename($dialog, $draftSettings, '')
+    }
+    $null = Wait-Until 'load the saved command settings' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'command settings loaded' { Find-Element 'Loaded CPU capture settings' }
+    Wait-LaunchedDraft
+    Click-LaunchButton 'Review CPU profile'
+    $null = Wait-Until 'fresh review restores recording approval and keeps the raw choice' {
+        (Find-Element 'Record CPU profile' $button) -and
+            (Find-Element 'Saves a .perf.data file next to the folded profile. The transfer can take up to 60 additional seconds.')
     }
     Click-LaunchButton 'Record CPU profile'
     $dialog = Wait-Until 'owned CPU profile destination dialog' { Find-OwnedDialog 'Save CPU profile' }
@@ -265,6 +292,15 @@ try {
         (Find-Element $foldedVerified) -and
             (Find-Element 'Executable /tmp/work space/cpu worker') -and
             (Find-Element ('2 seconds' + $dot + '73 Hz' + $dot + 'Frame pointers' + $dot + 'cpu-clock:u'))
+    }
+    $reportSettings = Join-Path $State 'CPU settings from report.json'
+    Save-CpuSettings $reportSettings
+    $cliSettings = Join-Path $State 'CPU settings from CLI.json'
+    $null = & $Cli verify-cpu-profile-report $folded $reportPath --save-settings $cliSettings
+    $saved = [Convert]::ToBase64String([IO.File]::ReadAllBytes($draftSettings))
+    if ($LASTEXITCODE -ne 0 -or $saved -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes($reportSettings)) -or
+        $saved -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliSettings))) {
+        throw 'Draft, verified report, and CLI settings should contain the same inputs'
     }
 
     Click-LaunchButton 'Compare profiles'

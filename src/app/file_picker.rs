@@ -116,6 +116,7 @@ pub(super) enum RolloutReceiptKind {
 pub(super) enum CaptureFileKind {
     Packet,
     Syscall,
+    Cpu,
 }
 
 pub(super) enum CaptureReportKind {
@@ -438,6 +439,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     pszName: match kind {
                         CaptureFileKind::Packet => w!("Packet capture settings"),
                         CaptureFileKind::Syscall => w!("Syscall capture settings"),
+                        CaptureFileKind::Cpu => w!("CPU capture settings"),
                     },
                     pszSpec: w!("*.json"),
                 }])?;
@@ -447,12 +449,15 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     (CaptureFileKind::Packet, false) => w!("Open packet capture settings"),
                     (CaptureFileKind::Syscall, true) => w!("Save syscall capture settings"),
                     (CaptureFileKind::Syscall, false) => w!("Open syscall capture settings"),
+                    (CaptureFileKind::Cpu, true) => w!("Save CPU capture settings"),
+                    (CaptureFileKind::Cpu, false) => w!("Open CPU capture settings"),
                 })?;
                 if save {
                     dialog.SetDefaultExtension(w!("json"))?;
                     dialog.SetFileName(match kind {
                         CaptureFileKind::Packet => w!("packet-capture-settings.json"),
                         CaptureFileKind::Syscall => w!("syscall-capture-settings.json"),
+                        CaptureFileKind::Cpu => w!("cpu-capture-settings.json"),
                     })?;
                     options &= !FOS_OVERWRITEPROMPT;
                     options |= FOS_NOTESTFILECREATE;

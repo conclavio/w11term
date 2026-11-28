@@ -7,10 +7,12 @@ use std::path::PathBuf;
 use w11term::{
     control::{CpuCallGraph, CpuProfileOptions},
     ssh::{
-        CaptureStop, CpuLaunchOptions, CpuLaunchPlan, CpuProfileCaptureReport, CpuProfilePlan,
-        CpuProfileReportTarget, TriageTarget,
+        CaptureStop, CpuCaptureSettings, CpuLaunchOptions, CpuLaunchPlan, CpuProfileCaptureReport,
+        CpuProfilePlan, TriageTarget,
     },
 };
+
+pub(super) mod settings;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Connection {
@@ -22,6 +24,7 @@ pub enum Action {
     Open,
     Repeat,
     RepeatReport,
+    Settings(settings::Choice),
     Back,
     Edit(Field, String),
     Mode(usize),
@@ -115,22 +118,29 @@ impl Form {
         }
     }
 
-    fn repeat(
-        original: ProfileSource,
-        options: Options,
-        keep_raw: bool,
-        expected_process: Option<(Connection, u64)>,
-    ) -> Self {
-        let (target, seconds, frequency, mode) = match options {
-            Options::Process(options) => (
-                TargetInput::Process(
-                    expected_process.map_or_else(String::new, |_| options.target_pid.to_string()),
-                ),
-                options.seconds,
-                options.frequency,
-                options.call_graph,
+    fn repeat(original: ProfileSource, settings: CpuCaptureSettings, keep_raw: bool) -> Self {
+        let mut form = Self {
+            keep_raw,
+            original: Some(original),
+            ..Self::new()
+        };
+        form.load_settings(settings);
+        form
+    }
+
+    fn load_settings(&mut self, settings: CpuCaptureSettings) {
+        let (target, seconds, frequency, mode) = match settings {
+            CpuCaptureSettings::Process {
+                seconds,
+                frequency,
+                call_graph,
+            } => (
+                TargetInput::Process(String::new()),
+                seconds,
+                frequency,
+                call_graph,
             ),
-            Options::Command(options) => (
+            CpuCaptureSettings::Command(options) => (
                 TargetInput::Command {
                     program: options.program,
                     arguments: serde_json::json!(options.arguments).to_string(),
@@ -141,29 +151,20 @@ impl Form {
                 options.call_graph,
             ),
         };
-        Self {
-            target,
-            seconds: seconds.to_string(),
-            frequency: frequency.to_string(),
-            mode,
-            keep_raw,
-            source: None,
-            expected_process,
-            original: Some(original),
-            review: None,
-        }
+        self.target = target;
+        self.seconds = seconds.to_string();
+        self.frequency = frequency.to_string();
+        self.mode = mode;
+        self.source = None;
+        self.expected_process = None;
+        self.review = None;
     }
 
     fn from_report(report: &CpuProfileCaptureReport, original: ProfileSource) -> Self {
-        let options = match &report.reviewed.target {
-            CpuProfileReportTarget::Process { options, .. } => Options::Process(*options),
-            CpuProfileReportTarget::Command { options, .. } => Options::Command(options.clone()),
-        };
         Self::repeat(
             original,
-            options,
+            report.into(),
             report.reviewed.raw_perf_data_requested,
-            None,
         )
     }
 
@@ -171,7 +172,7 @@ impl Form {
         matches!(self.target, TargetInput::Command { .. })
     }
 
-    fn options(&self) -> anyhow::Result<Options> {
+    fn sampling(&self) -> anyhow::Result<(u8, u8, CpuCallGraph)> {
         let seconds = self
             .seconds
             .trim()
@@ -182,39 +183,74 @@ impl Form {
             .trim()
             .parse()
             .context("Enter a frequency from 1 to 199 Hz")?;
-        let call_graph = self.mode;
+        Ok((seconds, frequency, self.mode))
+    }
+
+    fn command_options(
+        &self,
+        program: &str,
+        arguments: &str,
+        directory: &str,
+    ) -> anyhow::Result<CpuLaunchOptions> {
+        let (seconds, frequency, call_graph) = self.sampling()?;
+        let arguments = if arguments.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(arguments).context("Arguments must be a JSON array of strings")?
+        };
+        let options = CpuLaunchOptions {
+            program: program.to_owned(),
+            directory: directory.to_owned(),
+            arguments,
+            seconds,
+            frequency,
+            call_graph,
+        };
+        options.validate()?;
+        Ok(options)
+    }
+
+    fn portable_settings(&self) -> anyhow::Result<CpuCaptureSettings> {
         match &self.target {
-            TargetInput::Process(pid) => Ok(Options::Process(
-                CpuProfileOptions {
-                    target_pid: pid.trim().parse().context("Enter a positive Linux PID")?,
+            TargetInput::Process(_) => {
+                let (seconds, frequency, call_graph) = self.sampling()?;
+                Ok(CpuCaptureSettings::Process {
                     seconds,
                     frequency,
                     call_graph,
-                }
-                .validate()?,
-            )),
+                })
+            }
             TargetInput::Command {
                 program,
                 arguments,
                 directory,
-            } => {
-                let arguments = if arguments.trim().is_empty() {
-                    Vec::new()
-                } else {
-                    serde_json::from_str(arguments)
-                        .context("Arguments must be a JSON array of strings")?
-                };
-                let options = CpuLaunchOptions {
-                    program: program.clone(),
-                    directory: directory.clone(),
-                    arguments,
-                    seconds,
-                    frequency,
-                    call_graph,
-                };
-                options.validate()?;
-                Ok(Options::Command(options))
+            } => self
+                .command_options(program, arguments, directory)
+                .map(CpuCaptureSettings::Command),
+        }
+    }
+
+    fn options(&self) -> anyhow::Result<Options> {
+        match &self.target {
+            TargetInput::Process(pid) => {
+                let (seconds, frequency, call_graph) = self.sampling()?;
+                Ok(Options::Process(
+                    CpuProfileOptions {
+                        target_pid: pid.trim().parse().context("Enter a positive Linux PID")?,
+                        seconds,
+                        frequency,
+                        call_graph,
+                    }
+                    .validate()?,
+                ))
             }
+            TargetInput::Command {
+                program,
+                arguments,
+                directory,
+            } => self
+                .command_options(program, arguments, directory)
+                .map(Options::Command),
         }
     }
 
@@ -253,6 +289,7 @@ impl Form {
                 .on_click(ctx.callback(|_| send(Action::Back)))
                 .content("Back to flame graph"),
         )];
+        fields.push(settings::controls(idle, ctx));
         if self.source.is_none() {
             fields.push(KeyedView::new(
                 "target-mode",
@@ -388,15 +425,18 @@ impl Form {
 
 impl Repeat {
     fn draft(&self, active: Option<Connection>, original: ProfileSource) -> Form {
-        let (options, expected_process) = match &self.review.plan {
-            ReviewedTarget::Process(plan) => (
-                Options::Process(plan.options),
-                (active == Some(self.review.connection))
-                    .then_some((self.review.connection, plan.process_start_ticks)),
-            ),
-            ReviewedTarget::Command(plan) => (Options::Command(plan.options.clone()), None),
+        let settings = match &self.review.plan {
+            ReviewedTarget::Process(plan) => plan.options.into(),
+            ReviewedTarget::Command(plan) => CpuCaptureSettings::Command(plan.options.clone()),
         };
-        Form::repeat(original, options, self.keep_raw, expected_process)
+        let mut form = Form::repeat(original, settings, self.keep_raw);
+        if active == Some(self.review.connection)
+            && let ReviewedTarget::Process(plan) = &self.review.plan
+        {
+            form.target = TargetInput::Process(plan.options.target_pid.to_string());
+            form.expected_process = Some((self.review.connection, plan.process_start_ticks));
+        }
+        form
     }
 }
 
@@ -532,6 +572,7 @@ impl TerminalApp {
                     panel.status = None;
                 }
             }
+            Action::Settings(choice) => self.choose_cpu_settings(choice, ctx),
             Action::Back => {
                 self.flame_graph.status = None;
                 self.flame_graph.capture = None;

@@ -235,7 +235,7 @@ async fn native_cpu_launch_reviews_literal_arguments_and_saves_the_stopped_profi
     drive_mixed_gui("cpu-launch-ui.ps1", &ssh, state.path());
     assert!(marker.exists());
     assert_eq!(transports.load(Ordering::Relaxed), 1);
-    assert_eq!(channels.load(Ordering::Relaxed), 5);
+    assert_eq!(channels.load(Ordering::Relaxed), 6);
     server.abort();
 }
 
