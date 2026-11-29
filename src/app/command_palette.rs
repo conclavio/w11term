@@ -130,6 +130,7 @@ pub enum CommandId {
     BroadcastTyping(pane_broadcast::Action),
     RenamePane(Option<(u64, TabId)>),
     SaveLiveProfile(Option<clipboard_paste::Origin>),
+    QuickConnectSelection(Option<clipboard_paste::Origin>),
     FocusPreviousPane(Option<previous_pane::Target>),
     SaveScrollback(Option<u64>),
     CopyPaneText(Option<u64>),
@@ -593,6 +594,9 @@ impl TerminalApp {
             if matches!(&row.id, CommandId::Menu(label) if label == live_profile::SAVE) {
                 row.id = CommandId::SaveLiveProfile(self.saveable_ssh_origin());
             }
+            if matches!(&row.id, CommandId::Menu(label) if label == quick_connect::FROM_SELECTION) {
+                row.id = CommandId::QuickConnectSelection(origin);
+            }
             if matches!(&row.id, CommandId::Menu(label) if label == directory_split::OPEN_EXPLORER)
             {
                 row.id = CommandId::OpenExplorer(directory_split.clone());
@@ -1052,6 +1056,9 @@ impl TerminalApp {
             }
             CommandId::RenamePane(target) => tab_title::show_pane(target),
             CommandId::SaveLiveProfile(origin) => live_profile::open(origin),
+            CommandId::QuickConnectSelection(origin) => {
+                Message::QuickConnect(quick_connect::Action::FromSelection(origin))
+            }
             CommandId::ReopenClosedTab(group) => Message::ReopenClosedTab(group),
             CommandId::ReopenTabFromHistory(group) => return self.reopen_closed_tab(group, ctx),
             CommandId::ReopenClosedPane(id) => Message::ReopenClosedPane(id),

@@ -2227,6 +2227,23 @@ impl TerminalApp {
             .as_ref()
             .is_some_and(|selection| selection.can_copy(&frame))
     }
+
+    fn terminal_selection(
+        &self,
+        tab: &LiveTab,
+        frame: &w11term::terminal::Snapshot,
+    ) -> Option<Selection> {
+        self.copy_mode
+            .borrow()
+            .as_ref()
+            .and_then(|mode| {
+                (Some(mode.pane) == self.tabs.active_id() && mode.state.valid(frame))
+                    .then(|| mode.state.selection())
+                    .flatten()
+            })
+            .or_else(|| tab.selection.borrow().clone())
+            .filter(|selection| selection.can_copy(frame))
+    }
     fn clear_selection(&mut self) {
         if let Some(AppTab {
             page: Page::Terminal(tab),
@@ -4137,6 +4154,9 @@ impl TerminalApp {
             command_reference::SELECTION => {
                 Message::CommandReference(command_reference::Action::Selection(paste))
             }
+            quick_connect::FROM_SELECTION => {
+                Message::QuickConnect(quick_connect::Action::FromSelection(paste))
+            }
             openrouter_assistance::EXPLAIN_VIEWPORT => {
                 paste.map_or(Message::ControlIdle, |origin| {
                     Message::OpenRouter(openrouter_assistance::Action::ExplainViewport(origin))
@@ -4675,6 +4695,11 @@ impl TerminalApp {
             command_menu_item(
                 "command-reference-selection",
                 command_reference::SELECTION,
+                self.active_selection(),
+            ),
+            command_menu_item(
+                "quick-connect-selection",
+                quick_connect::FROM_SELECTION,
                 self.active_selection(),
             ),
             MenuItem::item(

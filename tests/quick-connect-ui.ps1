@@ -17,7 +17,9 @@ $before = [IO.File]::ReadAllText($profiles)
 $peer = ($before | ConvertFrom-Json).profiles.'palette-ssh'
 $endpoint = "$($peer.user)@$($peer.host):$($peer.port)"
 $recentHistory = Join-Path $env:W11TERM_DATA_DIR 'recent-ssh-addresses.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'selection-clipboard.txt'
 $label = 'Quick connect' + [char]0x2026
+$selectionAction = 'Quick connect from selected address'
 $menu = [System.Windows.Automation.ControlType]::MenuItem
 $edit = [System.Windows.Automation.ControlType]::Edit
 $combo = [System.Windows.Automation.ControlType]::ComboBox
@@ -63,6 +65,22 @@ function Wait-Connected {
     }
     Wait-Text $id 'ready'
     Send-Remote $id 'quick-connect-echo'
+}
+function Select-TerminalText([string]$Text) {
+    $document = [System.Windows.Automation.ControlType]::Document
+    $textPattern = [System.Windows.Automation.TextPattern]::Pattern
+    $title = 'Terminal ' + [char]0xb7 + " $endpoint"
+    $range = Wait-Until "terminal range for '$Text'" {
+        $surface = Find-Element $title $document
+        if ($surface) { $surface.GetCurrentPattern($textPattern).DocumentRange.FindText($Text, $false, $false) }
+    }
+    $range.Select()
+    $null = Wait-Until 'the terminal selection matches the address' {
+        $surface = Find-Element $title $document
+        if ($surface) {
+            (@($surface.GetCurrentPattern($textPattern).GetSelection() | ForEach-Object { $_.GetText(-1) }) -join '') -ceq $Text
+        }
+    }
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--demo','--profiles',('"' + $profiles + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -143,6 +161,34 @@ try {
             !$(([IO.File]::ReadAllText($recentHistory) | ConvertFrom-Json).addresses.Count)
     }
     if ((Address).Current.Value -cne "ssh://$endpoint") { throw 'Clearing history changed the current destination' }
+    $manualDraft = 'other@manual-draft.test'
+    (Address).SetValue($manualDraft)
+    $remote = (Sessions | Where-Object label -ceq $endpoint).id
+    Press-Key 0x77 # The original command-line SSH pane.
+    Wait-Focus $remote
+    $invalid = 'https://docs.example.test/'
+    $selected = 'ssh://fixture@[2001:db8::1]:2222'
+    Send-Remote $remote $invalid
+    Send-Remote $remote $selected
+    Run-Palette 'Enable read-only pane input'
+    $null = Wait-Until 'the source pane is read-only' { (Sessions | Where-Object id -eq $remote).read_only }
+    Select-TerminalText $invalid
+    Invoke-NativeMenuAction 'Tab menu' $selectionAction
+    Click ('Select one SSH address with a username. Use an ssh:// address  ' + [char]0xb7 + '  Dismiss')
+    Wait-Focus $remote
+    Select-TerminalText $selected
+    Run-Palette $selectionAction
+    if ((Address).Current.Value -cne $selected) { throw 'The picker did not fill the selected SSH address' }
+    $selectedTab = 'Quick connect review'
+    if (!(Find-Element $selectedTab $tab) -or @((Sessions)).Count -ne 1 -or
+        ([IO.File]::ReadAllText($recentHistory) | ConvertFrom-Json).addresses.Count -or
+        [IO.File]::Exists($env:W11TERM_TEST_COPY_FILE)) {
+        throw 'Opening an address from a selection wrote to the clipboard or started a connection'
+    }
+    Click 'Cancel'
+    $null = Wait-Until 'the prefilled draft closes independently' { !(Find-Element $selectedTab $tab) }
+    Run-Palette $label
+    if ((Address).Current.Value -cne $manualDraft) { throw 'Quick Connect replaced the older draft' }
     if ([IO.File]::ReadAllText($profiles) -cne $before) { throw 'The direct SSH launch changed the profiles catalog' }
 } finally {
     Stop-Fixture

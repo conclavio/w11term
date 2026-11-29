@@ -787,6 +787,8 @@ For a shorter route, choose **+ → Quick connect…** or search for it in the c
 
 **Recent addresses** lists the last 12 distinct destinations submitted through Quick Connect. Choose one to fill the editable destination field, then select **Connect** when ready. The history survives restarts and stores addresses only. Use **Clear recent addresses** to empty it.
 
+Select a full `user@host[:port]` address or `ssh://` URL in a terminal and choose **Quick connect from selected address** from More or the command palette. It opens a separate Quick Connect draft with the selected destination. Review the address and authentication before choosing **Connect**.
+
 Once a one-off SSH pane is connected, choose **Save SSH connection as profile…** from the More menu or command palette. Enter a new name to add the connection to the profile list and bind it to the current pane. The SSH session and its scrollback stay in place. The profile records the authentication method and any key file path. Passwords and keyboard-interactive answers stay in the session.
 
 The same destinations work with `w11term ssh`. The optional `--port` flag takes precedence over a port in the address.

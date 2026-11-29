@@ -30,6 +30,7 @@ impl Row {
             CommandId::MovePaneToNewWindow(_) => "move_pane_to_new_window",
             CommandId::RenamePane(_) => "rename_pane",
             CommandId::SaveLiveProfile(_) => "save_ssh_profile",
+            CommandId::QuickConnectSelection(_) => "quick_connect_selection",
             CommandId::FocusPreviousPane(_) => "focus_previous_pane",
             CommandId::SaveScrollback(_) => "save_scrollback",
             CommandId::CopyPaneText(_) => "copy_pane_text",

@@ -2,7 +2,9 @@ use super::*;
 use w11term::quick_connect_history::Store;
 
 pub(super) const LABEL: &str = "Quick connect…";
+pub(super) const FROM_SELECTION: &str = "Quick connect from selected address";
 const CLEAR_RECENT: &str = "Clear recent addresses";
+const MAX_ADDRESS_BYTES: usize = 2048;
 
 #[derive(Default)]
 pub(super) struct Draft {
@@ -19,6 +21,7 @@ pub(super) struct Draft {
 }
 
 pub enum Action {
+    FromSelection(Option<clipboard_paste::Origin>),
     Focus(TabId, u8),
     Address(TabId, String),
     Recent(TabId, String),
@@ -32,21 +35,80 @@ pub enum Action {
 
 impl TerminalApp {
     pub(super) fn open_quick_connect(&mut self, context: &ComponentContext<Self>) {
-        let existing = self
-            .tabs
-            .entries()
-            .iter()
-            .find(|entry| matches!(entry.value.page, Page::QuickConnect(_)))
-            .map(|entry| entry.id);
+        self.show_quick_connect(None, context);
+    }
+
+    fn quick_connect_selection(
+        &mut self,
+        origin: Option<clipboard_paste::Origin>,
+        context: &ComponentContext<Self>,
+    ) {
+        let Some(origin) = origin.filter(|origin| self.paste_origin() == Some(*origin)) else {
+            return;
+        };
+        let Some(Page::Terminal(tab)) = self.tabs.active().map(|tab| &tab.page) else {
+            return;
+        };
+        let frame = tab.session.frames.load();
+        if frame.connection_generation != origin.connection {
+            return;
+        }
+        let Some(selection) = self.terminal_selection(tab, &frame) else {
+            return;
+        };
+        let Ok(text) = selection.text_bounded(&frame, true, MAX_ADDRESS_BYTES) else {
+            self.window_error = Some("The selected SSH address is too long".into());
+            return;
+        };
+        let destination = text.trim();
+        if let Err(error) = SshOptions::from_destination(destination) {
+            self.window_error = Some(format!("Select one SSH address with a username. {error}"));
+            return;
+        }
+        self.show_quick_connect(Some(destination.to_owned()), context);
+    }
+
+    fn show_quick_connect(
+        &mut self,
+        destination: Option<String>,
+        context: &ComponentContext<Self>,
+    ) {
+        let existing = if destination.is_none() {
+            self.tabs
+                .active_id()
+                .filter(|id| {
+                    matches!(
+                        self.tabs.get(*id).map(|tab| &tab.page),
+                        Some(Page::QuickConnect(_))
+                    )
+                })
+                .or_else(|| {
+                    self.tabs
+                        .entries()
+                        .iter()
+                        .find(|entry| matches!(entry.value.page, Page::QuickConnect(_)))
+                        .map(|entry| entry.id)
+                })
+        } else {
+            None
+        };
         let id = match existing {
             Some(id) => {
                 self.tabs.select(id);
                 id
             }
             None => {
+                let label = if destination.is_some() {
+                    "Quick connect review"
+                } else {
+                    "Quick connect"
+                };
                 let id = self.tabs.insert(AppTab {
-                    label: "Quick connect".into(),
-                    page: Page::QuickConnect(Draft::default()),
+                    label: label.into(),
+                    page: Page::QuickConnect(Draft {
+                        destination: destination.unwrap_or_default(),
+                        ..Default::default()
+                    }),
                 });
                 self.sync_selection(context);
                 id
@@ -96,6 +158,7 @@ impl TerminalApp {
 
     pub(super) fn edit_quick_connect(&mut self, action: Action, context: &ComponentContext<Self>) {
         let id = match &action {
+            Action::FromSelection(origin) => return self.quick_connect_selection(*origin, context),
             Action::Focus(id, attempt) => return self.focus_quick_connect(*id, *attempt, context),
             Action::Address(id, _)
             | Action::Recent(id, _)

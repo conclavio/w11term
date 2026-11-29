@@ -950,19 +950,7 @@ impl TerminalApp {
     pub(super) fn pane_selection_text(&self, origin: clipboard_paste::Origin) -> Option<String> {
         let tab = self.pane_paste_target(self.tabs.active_id()?, origin)?;
         let frame = tab.session.frames.load();
-        let selection = self
-            .copy_mode
-            .borrow()
-            .as_ref()
-            .and_then(|mode| {
-                (Some(mode.pane) == self.tabs.active_id() && mode.state.valid(&frame))
-                    .then(|| mode.state.selection())
-                    .flatten()
-            })
-            .or_else(|| tab.selection.borrow().clone())?;
-        if !selection.can_copy(&frame) {
-            return None;
-        }
+        let selection = self.terminal_selection(tab, &frame)?;
         Some(selection.text(&frame, true))
     }
 
