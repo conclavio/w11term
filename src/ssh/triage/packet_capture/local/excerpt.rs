@@ -23,6 +23,7 @@ pub struct CaptureExcerptPlan {
     endpoints: Option<ConversationEndpoints>,
 }
 
+#[derive(Clone)]
 enum ExcerptTime {
     Elapsed(Range<i128>),
     Absolute(Range<i128>),
@@ -45,8 +46,10 @@ pub struct CaptureExcerpt {
 pub struct CaptureExcerptPairPlan {
     plans: [CaptureExcerptPlan; 2],
     origins: [Option<i128>; 2],
+    manifest: Option<manifest::Manifest>,
 }
 
+#[derive(Serialize)]
 pub struct CaptureExcerptPair {
     pub folder: PathBuf,
     pub excerpts: [CaptureExcerpt; 2],
@@ -128,7 +131,46 @@ fn find_excerpt(folder: &Path, side: &str) -> Result<PathBuf> {
 
 impl CaptureExcerptPairPlan {
     pub(super) fn new(plans: [CaptureExcerptPlan; 2], origins: [Option<i128>; 2]) -> Self {
-        Self { plans, origins }
+        Self {
+            plans,
+            origins,
+            manifest: None,
+        }
+    }
+
+    /// Clip two captures on their own elapsed clocks, using a shared window or conversation.
+    pub fn from_captures(
+        [before, after]: [PathBuf; 2],
+        endpoints: Option<ConversationEndpoints>,
+        elapsed: Option<Range<i128>>,
+    ) -> Result<Self> {
+        ensure!(
+            endpoints.is_some() || elapsed.is_some(),
+            "Provide an elapsed interval or a conversation pair"
+        );
+        let time = elapsed.map(ExcerptTime::Elapsed);
+        Ok(Self::new(
+            [
+                CaptureExcerptPlan::prepare(before, time.clone(), endpoints, None)
+                    .context("Preparing the Before excerpt")?,
+                CaptureExcerptPlan::prepare(after, time, endpoints, None)
+                    .context("Preparing the After excerpt")?,
+            ],
+            [None; 2],
+        ))
+    }
+
+    /// Clip a portable pair, verifying its files and keeping its recorded clocks.
+    pub fn from_folder(
+        folder: &Path,
+        endpoints: Option<ConversationEndpoints>,
+        elapsed: Option<Range<i128>>,
+    ) -> Result<Self> {
+        let paths = CaptureExcerptPair::paths_in(folder)?;
+        let mut plan = Self::from_captures(paths, endpoints, elapsed)?;
+        plan.manifest =
+            manifest::Manifest::read(folder).context("Reading the packet excerpt manifest")?;
+        Ok(plan)
     }
 
     pub fn before_source(&self) -> &Path {
@@ -150,14 +192,31 @@ impl CaptureExcerptPairPlan {
             format!("{}.{}", PAIR_SIDES[index], self.plans[index].extension())
         });
         let [before, after] = self.plans;
-        let mut before = before
-            .save_with_empty(stage.path().join(&names[0]), true)
+        let [before_file, after_file] = self
+            .manifest
+            .map_or([None, None], |manifest| manifest.into_files().map(Some));
+        let (mut before, before_origin) = before
+            .save_with_empty(
+                stage.path().join(&names[0]),
+                true,
+                self.origins[0],
+                before_file,
+            )
             .context("Saving the Before excerpt")?;
-        let mut after = after
-            .save_with_empty(stage.path().join(&names[1]), true)
+        let (mut after, after_origin) = after
+            .save_with_empty(
+                stage.path().join(&names[1]),
+                true,
+                self.origins[1],
+                after_file,
+            )
             .context("Saving the After excerpt")?;
-        manifest::Manifest::save(stage.path(), [&before.path, &after.path], self.origins)
-            .context("Saving the packet excerpt manifest")?;
+        manifest::Manifest::save(
+            stage.path(),
+            [&before.path, &after.path],
+            [before_origin, after_origin],
+        )
+        .context("Saving the packet excerpt manifest")?;
         crate::local_files::publish_new_directory(stage.path(), &folder)
             .with_context(|| format!("Publishing paired excerpts in {}", folder.display()))?;
         // The old staging name is free after the move. Disarm its cleanup.
@@ -253,33 +312,47 @@ impl CaptureExcerptPlan {
     }
 
     pub fn save(self, destination: PathBuf) -> Result<CaptureExcerpt> {
-        self.save_with_empty(destination, false)
+        self.save_with_empty(destination, false, None, None)
+            .map(|(excerpt, _)| excerpt)
     }
 
-    fn save_with_empty(self, destination: PathBuf, allow_empty: bool) -> Result<CaptureExcerpt> {
+    fn save_with_empty(
+        self,
+        destination: PathBuf,
+        allow_empty: bool,
+        known_origin: Option<i128>,
+        verified: Option<manifest::CaptureFile>,
+    ) -> Result<(CaptureExcerpt, Option<i128>)> {
         ensure!(
             destination.is_absolute() && destination.file_name().is_some(),
             "Choose an absolute excerpt file path"
         );
-        let (mut source, _) = open_source(&self.source, Some(self.stamp))?;
+        let (mut source, mut origin) = if let Some(verified) = verified {
+            let (file, origin) = verified.open(&self.source)?;
+            ensure!(
+                self.stamp == SourceStamp::from(&file.metadata()?),
+                "The source capture changed while preparing the excerpt"
+            );
+            (BufReader::with_capacity(64 * 1024, file), origin)
+        } else {
+            (open_source(&self.source, Some(self.stamp))?.0, known_origin)
+        };
         let mut staged = tempfile::NamedTempFile::new_in(
             destination
                 .parent()
                 .context("Choose an excerpt directory")?,
         )?;
         let mut output = BufWriter::new(staged.as_file_mut());
-        let mut origin = None;
         let selected = |timestamp: Option<i128>, packet: Option<&ip::Packet>| {
-            // The elapsed clock starts at the first timestamped record in the
-            // file, even when that record belongs to another conversation.
-            self.time.as_ref().is_none_or(|time| {
-                timestamp.is_some_and(|timestamp| {
-                    let coordinate = match time {
-                        ExcerptTime::Absolute(_) => timestamp,
-                        ExcerptTime::Elapsed(_) => timestamp - *origin.get_or_insert(timestamp),
-                    };
-                    time.bounds().contains(&coordinate)
-                })
+            // Record the origin before any filtering, including conversation-only exports.
+            let elapsed = timestamp.map(|timestamp| timestamp - *origin.get_or_insert(timestamp));
+            self.time.as_ref().is_none_or(|time| match time {
+                ExcerptTime::Absolute(bounds) => {
+                    timestamp.is_some_and(|timestamp| bounds.contains(&timestamp))
+                }
+                ExcerptTime::Elapsed(bounds) => {
+                    elapsed.is_some_and(|elapsed| bounds.contains(&elapsed))
+                }
             }) && self.endpoints.is_none_or(|endpoints| {
                 packet.is_some_and(|packet| matches_pair(endpoints, packet))
             })
@@ -301,6 +374,12 @@ impl CaptureExcerptPlan {
             ),
         }
         .context("Reading source packets for the excerpt")?;
+        if allow_empty && matches!(self.time, Some(ExcerptTime::Elapsed(_))) {
+            ensure!(
+                origin.is_some(),
+                "The capture needs a clock for an elapsed interval"
+            );
+        }
         ensure!(
             allow_empty || packets != 0,
             if self.endpoints.is_some() {
@@ -320,10 +399,13 @@ impl CaptureExcerptPlan {
             .persist_noclobber(&destination)
             .map_err(|error| error.error)
             .with_context(|| format!("Saving {}", destination.display()))?;
-        Ok(CaptureExcerpt {
-            path: destination,
-            packets,
-        })
+        Ok((
+            CaptureExcerpt {
+                path: destination,
+                packets,
+            },
+            origin,
+        ))
     }
 }
 

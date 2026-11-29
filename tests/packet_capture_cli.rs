@@ -50,6 +50,137 @@ fn clip_with(directory: &Path, input: &str, destination: &str, options: &[&str])
         .unwrap()
 }
 
+fn clip_pair(directory: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+        .current_dir(directory)
+        .env_remove("LOCALAPPDATA")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn offline_pair_clip_keeps_original_clocks_and_checks_an_existing_pair() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let other = raw_transport_packet(17, 50001, false);
+    let forward = raw_transport_packet(17, 50000, false);
+    let reverse = raw_transport_packet(17, 50000, true);
+    fs::write(
+        root.join("before source.pcap"),
+        raw_capture_at([(10, 0, &other), (11, 0, &forward), (12, 0, &reverse)]),
+    )
+    .unwrap();
+    fs::write(
+        root.join("after source.pcap"),
+        raw_capture_at([(40, 0, &other), (41, 0, &other), (43, 0, &forward)]),
+    )
+    .unwrap();
+    fs::create_dir(root.join("exports")).unwrap();
+    let run = clip_pair(
+        root,
+        &[
+            "clip-packet-captures",
+            "before source.pcap",
+            "after source.pcap",
+            "--udp-pair",
+            "192.0.2.1:50000,192.0.2.2:443",
+            "--elapsed-ns",
+            "500000000:2500000000",
+            "--output-dir",
+            "exports",
+        ],
+    );
+    assert!(run.status.success(), "{run:?}");
+    let receipt: Value = serde_json::from_slice(&run.stdout).unwrap();
+    let result = &receipt["result"];
+    assert_eq!(result["excerpts"][0]["packets"], 2);
+    assert_eq!(result["excerpts"][1]["packets"], 0);
+    let folder = result["folder"].as_str().unwrap();
+    assert_eq!(
+        fs::read(Path::new(folder).join("before.pcap")).unwrap(),
+        raw_capture_at([(11, 0, &forward), (12, 0, &reverse)])
+    );
+    let report = compare_excerpts(root, folder, &[]);
+    assert!(report.status.success(), "{report:?}");
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(report["timeline"]["before_origin_unix_ns"], "10000000000");
+    assert_eq!(report["timeline"]["after_origin_unix_ns"], "40000000000");
+
+    let narrower = [
+        "clip-packet-excerpts",
+        folder,
+        "--elapsed-ns",
+        "1000000000:2000000000",
+        "--output-dir",
+        "exports",
+    ];
+    let run = clip_pair(root, &narrower);
+    assert!(run.status.success(), "{run:?}");
+    let receipt: Value = serde_json::from_slice(&run.stdout).unwrap();
+    let result = &receipt["result"];
+    assert_eq!(result["excerpts"][0]["packets"], 1);
+    assert_eq!(result["excerpts"][1]["packets"], 0);
+    let narrower_before = Path::new(result["excerpts"][0]["path"].as_str().unwrap());
+    assert_eq!(
+        fs::read(narrower_before).unwrap(),
+        raw_capture_at([(11, 0, &forward)])
+    );
+
+    let before = Path::new(result["folder"].as_str().unwrap()).join("w11term-packet-excerpts.json");
+    let manifest: Value = serde_json::from_slice(&fs::read(before).unwrap()).unwrap();
+    assert_eq!(manifest["before"]["origin_unix_ns"], "10000000000");
+    assert_eq!(manifest["after"]["origin_unix_ns"], "40000000000");
+
+    let source = Path::new(folder).join("before.pcap");
+    let mut tampered = fs::read(&source).unwrap();
+    *tampered.last_mut().unwrap() ^= 1;
+    fs::write(source, tampered).unwrap();
+    let failed = clip_pair(root, &narrower);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("File SHA-256 differs"));
+    assert_eq!(fs::read_dir(root.join("exports")).unwrap().count(), 2);
+}
+
+#[test]
+fn offline_pair_clip_leaves_no_output_when_one_source_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let valid = raw_capture_at([(10, 0, [0])]);
+    fs::write(root.join("before.pcap"), &valid).unwrap();
+    let mut damaged = valid;
+    damaged.push(1);
+    let after = root.join("after.pcap");
+    fs::write(&after, damaged).unwrap();
+    fs::create_dir(root.join("exports")).unwrap();
+    let args = [
+        "clip-packet-captures",
+        "before.pcap",
+        "after.pcap",
+        "--elapsed-ns",
+        "0:1000000000",
+        "--output-dir",
+        "exports",
+    ];
+    let failed = clip_pair(root, &args);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("Saving the After excerpt"));
+    assert_eq!(fs::read_dir(root.join("exports")).unwrap().count(), 0);
+
+    fs::write(
+        after,
+        raw_capture_at(std::iter::empty::<(u32, u32, [u8; 1])>()),
+    )
+    .unwrap();
+    let missing_clock = clip_pair(root, &args);
+    assert!(!missing_clock.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing_clock.stderr)
+            .contains("The capture needs a clock for an elapsed interval")
+    );
+    assert_eq!(fs::read_dir(root.join("exports")).unwrap().count(), 0);
+}
+
 fn raw_ip_capture(pairs: impl IntoIterator<Item = (u32, u32)>) -> Vec<u8> {
     raw_capture(pairs.into_iter().map(|(a, b)| {
         let mut packet = [0_u8; 20];

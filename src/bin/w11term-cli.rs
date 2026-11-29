@@ -369,12 +369,14 @@ async fn main() -> ExitCode {
             cpu_profile::SAVE_SETTINGS_HELP,
         );
         println!(
-            "\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             packet_capture::HELP,
             packet_capture::INSPECT_HELP,
             packet_capture::COMPARE_HELP,
             packet_capture::COMPARE_EXCERPTS_HELP,
             packet_capture::CLIP_HELP,
+            packet_capture::CLIP_CAPTURES_HELP,
+            packet_capture::CLIP_EXCERPTS_HELP,
             packet_capture::SAVE_SETTINGS_HELP,
             packet_capture::VERIFY_REPORT_HELP
         );

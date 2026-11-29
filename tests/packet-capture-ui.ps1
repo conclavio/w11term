@@ -568,6 +568,14 @@ try {
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($expectedBefore))) {
         throw 'The paired Before conversation differed from the individual clip'
     }
+    $cliPair = & $Cli clip-packet-captures $conversationCapture $olderCapture --ip-pair '192.0.2.1,192.0.2.2' --output-dir $State | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$cliPair.ok) { throw 'The CLI could not save both excerpts' }
+    foreach ($name in @('before.pcap', 'after.pcapng', 'w11term-packet-excerpts.json')) {
+        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $paired $name))) -cne
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $cliPair.result.folder $name)))) {
+            throw "The CLI and viewer produced different files for $name"
+        }
+    }
     $pairLabel = "Before + After${dot}" + [IO.Path]::GetFileName($paired)
     $pairCatalogPath = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
     Click 'Return to diagnostics overview'

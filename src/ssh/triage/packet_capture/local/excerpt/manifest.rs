@@ -22,7 +22,7 @@ pub(super) struct Manifest {
 }
 
 #[derive(Serialize, Deserialize)]
-struct CaptureFile {
+pub(super) struct CaptureFile {
     bytes: u64,
     sha256: String,
     origin_unix_ns: Option<String>,
@@ -78,6 +78,10 @@ impl Manifest {
                 .context("Opening the after capture")?,
         ])
     }
+
+    pub(super) fn into_files(self) -> [CaptureFile; 2] {
+        [self.before, self.after]
+    }
 }
 
 impl CaptureFile {
@@ -93,14 +97,18 @@ impl CaptureFile {
     }
 
     fn scan(self, path: PathBuf, offsets: Option<Range<i128>>) -> Result<LocalCapture> {
+        let (file, origin) = self.open(&path)?;
+        LocalCapture::scan_file(path, file, offsets, None, origin)
+    }
+
+    pub(super) fn open(self, path: &Path) -> Result<(File, Option<i128>)> {
         let origin = self
             .origin_unix_ns
             .as_deref()
             .map(parse_origin)
             .transpose()?;
         let sha256 = normalize_sha256(&self.sha256)?;
-        let file = open_local_verified(&path, self.bytes, &sha256)?;
-        LocalCapture::scan_file(path, file, offsets, None, origin)
+        Ok((open_local_verified(path, self.bytes, &sha256)?, origin))
     }
 }
 
