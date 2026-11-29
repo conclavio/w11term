@@ -14,6 +14,8 @@ use std::{
 };
 
 mod manifest;
+mod selection;
+pub use selection::ExcerptSelection;
 
 pub struct CaptureExcerptPlan {
     source: PathBuf,
@@ -47,6 +49,7 @@ pub struct CaptureExcerptPairPlan {
     plans: [CaptureExcerptPlan; 2],
     origins: [Option<i128>; 2],
     manifest: Option<manifest::Manifest>,
+    clip_history: Vec<ExcerptSelection>,
 }
 
 #[derive(Serialize)]
@@ -130,11 +133,16 @@ fn find_excerpt(folder: &Path, side: &str) -> Result<PathBuf> {
 }
 
 impl CaptureExcerptPairPlan {
-    pub(super) fn new(plans: [CaptureExcerptPlan; 2], origins: [Option<i128>; 2]) -> Self {
+    pub(super) fn new(
+        plans: [CaptureExcerptPlan; 2],
+        origins: [Option<i128>; 2],
+        clip_history: Vec<ExcerptSelection>,
+    ) -> Self {
         Self {
             plans,
             origins,
             manifest: None,
+            clip_history,
         }
     }
 
@@ -157,6 +165,7 @@ impl CaptureExcerptPairPlan {
                     .context("Preparing the After excerpt")?,
             ],
             [None; 2],
+            Vec::new(),
         ))
     }
 
@@ -192,9 +201,15 @@ impl CaptureExcerptPairPlan {
             format!("{}.{}", PAIR_SIDES[index], self.plans[index].extension())
         });
         let [before, after] = self.plans;
-        let [before_file, after_file] = self
-            .manifest
-            .map_or([None, None], |manifest| manifest.into_files().map(Some));
+        let conversation = before.endpoints;
+        let times = [before.time.clone(), after.time.clone()];
+        let ([before_file, after_file], mut clip_history) = match self.manifest {
+            Some(manifest) => {
+                let (files, history) = manifest.into_parts();
+                (files.map(Some), history)
+            }
+            None => ([None, None], self.clip_history),
+        };
         let (mut before, before_origin) = before
             .save_with_empty(
                 stage.path().join(&names[0]),
@@ -211,10 +226,13 @@ impl CaptureExcerptPairPlan {
                 after_file,
             )
             .context("Saving the After excerpt")?;
+        let origins = [before_origin, after_origin];
+        clip_history.push(ExcerptSelection::new(conversation, times, origins));
         manifest::Manifest::save(
             stage.path(),
             [&before.path, &after.path],
-            [before_origin, after_origin],
+            origins,
+            clip_history,
         )
         .context("Saving the packet excerpt manifest")?;
         crate::local_files::publish_new_directory(stage.path(), &folder)

@@ -1,4 +1,4 @@
-use super::LocalCapture;
+use super::{ExcerptSelection, LocalCapture};
 use crate::sftp::{TransferCancel, hash_local_handle, normalize_sha256, open_local_verified};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -7,6 +7,7 @@ use std::{
     io::{ErrorKind, Read, Write},
     ops::Range,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 const FILE_NAME: &str = "w11term-packet-excerpts.json";
@@ -19,6 +20,8 @@ pub(super) struct Manifest {
     schema_version: u8,
     before: CaptureFile,
     after: CaptureFile,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    clip_history: Vec<ExcerptSelection>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -29,16 +32,27 @@ pub(super) struct CaptureFile {
 }
 
 impl Manifest {
-    pub(super) fn save(folder: &Path, paths: [&Path; 2], origins: [Option<i128>; 2]) -> Result<()> {
+    pub(super) fn save(
+        folder: &Path,
+        paths: [&Path; 2],
+        origins: [Option<i128>; 2],
+        clip_history: Vec<ExcerptSelection>,
+    ) -> Result<()> {
         let manifest = Self {
             schema_version: 1,
             before: CaptureFile::from_file(paths[0], origins[0])
                 .context("Hashing the Before excerpt")?,
             after: CaptureFile::from_file(paths[1], origins[1])
                 .context("Hashing the After excerpt")?,
+            clip_history,
         };
+        let bytes = serde_json::to_vec_pretty(&manifest)?;
+        ensure!(
+            (bytes.len() as u64) < MAX_BYTES,
+            "The packet excerpt manifest exceeds 16 KiB"
+        );
         let mut file = File::create_new(folder.join(FILE_NAME))?;
-        serde_json::to_writer_pretty(&mut file, &manifest)?;
+        file.write_all(&bytes)?;
         file.write_all(b"\n")?;
         file.sync_all()?;
         Ok(())
@@ -61,6 +75,10 @@ impl Manifest {
             manifest.schema_version == 1,
             "Unsupported packet excerpt manifest version"
         );
+        for clip in &manifest.clip_history {
+            clip.validate()
+                .context("Reading packet excerpt clip criteria")?;
+        }
         Ok(Some(manifest))
     }
 
@@ -69,18 +87,24 @@ impl Manifest {
         [before, after]: [PathBuf; 2],
         offsets: Option<Range<i128>>,
     ) -> Result<[LocalCapture; 2]> {
-        Ok([
-            self.before
-                .scan(before, offsets.clone())
-                .context("Opening the before capture")?,
-            self.after
-                .scan(after, offsets)
-                .context("Opening the after capture")?,
-        ])
+        let mut before = self
+            .before
+            .scan(before, offsets.clone())
+            .context("Opening the before capture")?;
+        let mut after = self
+            .after
+            .scan(after, offsets)
+            .context("Opening the after capture")?;
+        if !self.clip_history.is_empty() {
+            let history = Arc::from(self.clip_history);
+            before.clip_history = Some(Arc::clone(&history));
+            after.clip_history = Some(history);
+        }
+        Ok([before, after])
     }
 
-    pub(super) fn into_files(self) -> [CaptureFile; 2] {
-        [self.before, self.after]
+    pub(super) fn into_parts(self) -> ([CaptureFile; 2], Vec<ExcerptSelection>) {
+        ([self.before, self.after], self.clip_history)
     }
 }
 

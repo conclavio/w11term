@@ -501,6 +501,28 @@ impl Comparison {
         if let Some(status) = status {
             fields.push(text("status", status));
         }
+        if !model.clip_history.is_empty() {
+            fields.push(KeyedView::new(
+                "clip-history",
+                Expander::new()
+                    .automation_name("Exported clip criteria")
+                    .automation_id("comparison-packet-clip-history")
+                    .slots([
+                        SlotView::new(
+                            ExpanderSlot::Header,
+                            TextBlock::new().text("Exported clip criteria"),
+                        ),
+                        SlotView::new(
+                            ExpanderSlot::Content,
+                            StackPanel::new().spacing(4.0).keyed_children(
+                                model.clip_history.iter().enumerate().map(|(index, clip)| {
+                                    text(&index.to_string(), clip.to_string())
+                                }),
+                            ),
+                        ),
+                    ]),
+            ));
+        }
         if let Some(window) = &model.window {
             let label = timeline::interval_label(window.start_offset_ns..window.end_offset_ns);
             fields.extend([

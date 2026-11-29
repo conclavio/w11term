@@ -8,6 +8,7 @@ use std::{
     io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     ops::Range,
     path::{Path, PathBuf},
+    sync::Arc,
     time::SystemTime,
 };
 
@@ -31,6 +32,7 @@ pub struct LocalCapture {
     pub summary: Summary,
     source_stamp: SourceStamp,
     comparison_origin: Option<i128>,
+    clip_history: Option<Arc<[excerpt::ExcerptSelection]>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -200,6 +202,7 @@ impl LocalCapture {
             summary,
             source_stamp,
             comparison_origin,
+            clip_history: None,
         })
     }
 

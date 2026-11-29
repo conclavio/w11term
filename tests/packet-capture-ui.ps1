@@ -1437,6 +1437,10 @@ try {
             (Find-Element "After${dot}after.pcapng${dot}PCAPNG") -and
             (Find-Element "Capture change${dot}-3 packets${dot}-146 captured bytes${dot}+0 truncated${dot}-146 original bytes")
     }
+    $null = Open-PacketSection 'comparison-packet-clip-history'
+    $null = Wait-Until 'the reopened pair shows the original conversation filter' {
+        Find-Element "Conversation${dot}192.0.2.1 $bothDirections 192.0.2.2"
+    }
     $null = Open-PacketSection 'comparison-packet-timeline'
     $null = Wait-Until 'the exported pair retains its original clock even for the empty side' {
         $openBoth = Find-Element 'Open both intervals in Wireshark' $button

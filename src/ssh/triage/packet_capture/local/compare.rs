@@ -1,10 +1,10 @@
 use super::{
-    CaptureExcerptPair, CaptureExcerptPlan, LocalCapture, SourceStamp, ip_protocol_label,
-    summary::Traffic,
+    CaptureExcerptPair, CaptureExcerptPlan, LocalCapture, SourceStamp, excerpt::ExcerptSelection,
+    ip_protocol_label, summary::Traffic,
 };
 use crate::prompts::sanitize_single_line;
 use anyhow::{Context, Result, ensure};
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use std::{
     cmp::Reverse,
     collections::BTreeMap,
@@ -35,6 +35,8 @@ pub struct CaptureComparison {
     pub timeline: Option<TimelineComparison>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<ComparedWindow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub clip_history: Vec<ExcerptSelection>,
     pub protocol_changes: Vec<ProtocolChange>,
     pub tcp_flag_comparison: Option<TcpFlagComparison>,
     pub conversation_changes: Vec<ConversationChange>,
@@ -91,8 +93,8 @@ pub struct ConversationChange {
     pub average_rates: Option<AverageRateComparison>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(untagged)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum ConversationEndpoints {
     Ip {
         a: IpAddr,
@@ -214,16 +216,19 @@ impl CaptureComparison {
                 prepare(1, after, after_bounds).context("Preparing the After excerpt")?,
             ],
             self.clock_origins,
+            self.clip_history.clone(),
         ))
     }
 
     pub fn rescan_elapsed(&self, paths: [PathBuf; 2], offsets: Range<i128>) -> Result<Self> {
-        Self::scan_elapsed(
+        let mut comparison = Self::scan_elapsed(
             paths,
             offsets,
             self.source_stamps.map(Some),
             self.clock_origins,
-        )
+        )?;
+        comparison.clip_history.clone_from(&self.clip_history);
+        Ok(comparison)
     }
 
     fn scan_elapsed(
@@ -251,6 +256,10 @@ impl CaptureComparison {
 
     fn from_scans(sources: [&LocalCapture; 2], window: Option<ComparedWindow>) -> Self {
         let [before, after] = sources.map(CaptureSide::from);
+        let clip_history = match sources.map(|source| source.clip_history.as_ref()) {
+            [Some(before), Some(after)] if std::sync::Arc::ptr_eq(before, after) => before.to_vec(),
+            _ => Vec::new(),
+        };
         let sides = [&before, &after];
         let scan_complete = sides.map(|side| side.complete);
         let comparable = window.as_ref().map_or(scan_complete, |window| {
@@ -349,6 +358,7 @@ impl CaptureComparison {
             average_rates,
             timeline,
             window,
+            clip_history,
             protocol_changes,
             tcp_flag_comparison,
             conversation_changes,
@@ -385,6 +395,12 @@ impl CaptureComparison {
                 "Elapsed interval · {:+} to {:+} ns",
                 window.start_offset_ns, window.end_offset_ns
             )?;
+        }
+        if !self.clip_history.is_empty() {
+            writeln!(output, "\nExported clip criteria")?;
+            for clip in &self.clip_history {
+                writeln!(output, "{clip}")?;
+            }
         }
         for (index, (role, side)) in [("Before", &self.before), ("After", &self.after)]
             .into_iter()

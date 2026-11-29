@@ -106,6 +106,13 @@ fn offline_pair_clip_keeps_original_clocks_and_checks_an_existing_pair() {
     let report: Value = serde_json::from_slice(&report.stdout).unwrap();
     assert_eq!(report["timeline"]["before_origin_unix_ns"], "10000000000");
     assert_eq!(report["timeline"]["after_origin_unix_ns"], "40000000000");
+    let first_window = json!({"clock":"elapsed", "start_ns":"500000000", "end_ns":"2500000000"});
+    let first_clip = json!({
+        "conversation": {"protocol":17, "a":"192.0.2.1:50000", "b":"192.0.2.2:443"},
+        "before": first_window,
+        "after": first_window,
+    });
+    assert_eq!(report["clip_history"], json!([first_clip]));
 
     let narrower = [
         "clip-packet-excerpts",
@@ -131,6 +138,45 @@ fn offline_pair_clip_keeps_original_clocks_and_checks_an_existing_pair() {
     let manifest: Value = serde_json::from_slice(&fs::read(before).unwrap()).unwrap();
     assert_eq!(manifest["before"]["origin_unix_ns"], "10000000000");
     assert_eq!(manifest["after"]["origin_unix_ns"], "40000000000");
+    let next_window = json!({"clock":"elapsed", "start_ns":"1000000000", "end_ns":"2000000000"});
+    let history = json!([first_clip, {"before":next_window, "after":next_window}]);
+    assert_eq!(manifest["clip_history"], history);
+    let narrower_folder = result["folder"].as_str().unwrap();
+    let report = compare_excerpts(
+        root,
+        narrower_folder,
+        &["--elapsed-ns", "1000000000:2000000000"],
+    );
+    assert!(report.status.success(), "{report:?}");
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(report["clip_history"], history);
+    let text = compare_excerpts(root, narrower_folder, &["--format", "text"]);
+    assert!(text.status.success(), "{text:?}");
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("Exported clip criteria"));
+    assert!(text.contains("UDP · 192.0.2.1:50000"));
+    assert!(text.contains("Elapsed +1000000000 to +2000000000 ns"));
+
+    let metadata = Path::new(folder).join("w11term-packet-excerpts.json");
+    let saved = fs::read(&metadata).unwrap();
+    let mut edited: Value = serde_json::from_slice(&saved).unwrap();
+    edited["clip_history"][0]["before"]["end_ns"] = json!("0");
+    fs::write(&metadata, serde_json::to_vec(&edited).unwrap()).unwrap();
+    let rejected = compare_excerpts(root, folder, &[]);
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr)
+            .contains("An excerpt clip interval must have a start before its end")
+    );
+
+    edited.as_object_mut().unwrap().remove("clip_history");
+    fs::write(&metadata, serde_json::to_vec(&edited).unwrap()).unwrap();
+    let old = compare_excerpts(root, folder, &[]);
+    assert!(old.status.success(), "{old:?}");
+    let old: Value = serde_json::from_slice(&old.stdout).unwrap();
+    assert!(old.get("clip_history").is_none());
+    assert_eq!(old["timeline"]["before_origin_unix_ns"], "10000000000");
+    fs::write(metadata, saved).unwrap();
 
     let source = Path::new(folder).join("before.pcap");
     let mut tampered = fs::read(&source).unwrap();
@@ -322,6 +368,15 @@ fn moved_excerpts_preserve_original_clocks_and_verify_both_captures() {
         PacketCaptureExcerptPair::open(nested.excerpts.map(|excerpt| excerpt.path)).unwrap();
     let nested = PacketCaptureComparison::new(&before, &after);
     assert_eq!(nested.after.packets, 0);
+    assert_eq!(nested.clip_history.len(), 2);
+    assert_eq!(
+        nested.clip_history[0].to_string(),
+        "Elapsed +1000000000 to +5000000000 ns"
+    );
+    assert_eq!(
+        nested.clip_history[1].to_string(),
+        "Elapsed +1500000000 to +2500000000 ns"
+    );
     let timeline = nested.timeline.unwrap();
     assert_eq!(timeline.after_origin_unix_ns, Some(40_500_000_000));
     assert!(timeline.buckets.iter().all(|bucket| bucket.after.is_none()));
