@@ -14,6 +14,17 @@ function Search-Command($Field, [string]$Query, [string]$Expected) {
     }
 }
 
+function Get-CommandPageEnd([int]$First) {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $text = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Text)
+    $range = '^' + $First + [char]0x2013 + '(\d+) of \d+$'
+    foreach ($label in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $text)) {
+        if ($label.Current.Name -match $range) { return [int]$Matches[1] }
+    }
+}
+
 function Wait-PowerShellTerminal([uint64]$Pane) {
     $null = Wait-Until "PowerShell terminal document for pane $Pane" {
         $doc = Find-Element ('Terminal ' + [char]0xb7 + ' Palette PowerShell') ([System.Windows.Automation.ControlType]::Document)
@@ -37,6 +48,14 @@ try {
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','ready')
     $field = Open-Palette 'Move pane to existing tab'
     if (Find-Element 'Recent actions') { throw 'A new window should have no recent palette actions' }
+    $firstPageEnd = Wait-Until 'initial command page' { Get-CommandPageEnd 1 }
+    Press-Key 0x22 # Page Down
+    $null = Wait-Until 'Page Down advances by the visible page size' {
+        Get-CommandPageEnd ($firstPageEnd + 1)
+    }
+    Press-Key 0x21 # Page Up
+    $null = Wait-Until 'Page Up returns to the original page' { (Get-CommandPageEnd 1) -eq $firstPageEnd }
+    $field = Wait-PickerEditor 'Search commands' 'paging through search results'
     $moveAction = 'Move pane to existing tab' + [char]0x2026
     $disabled = Search-Command $field 'move existing' $moveAction
     if ($disabled.Current.IsEnabled) { throw 'Move needs a second terminal tab' }

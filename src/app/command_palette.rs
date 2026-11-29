@@ -1510,15 +1510,21 @@ pub(super) fn search_guide(height: f64, heading: &str, tips: [&str; 5]) -> View 
         .content(StackPanel::new().spacing(3.0).keyed_children(children))
 }
 
-pub(super) fn view(
+pub(super) struct PageLayout<'a> {
+    pub(super) page_size: usize,
+    help_height: f64,
+    pinned_count: usize,
+    recent_count: usize,
+    pin_error: Option<&'a str>,
+    workspace_status: Option<&'a str>,
+}
+
+pub(super) fn page_layout<'a>(
     rows: &[Row],
-    selected: usize,
     query: &str,
-    input: &ElementRef<TextBox>,
     mode: Search,
-    app: &TerminalApp,
-    ctx: &ViewContext<TerminalApp>,
-) -> View {
+    app: &'a TerminalApp,
+) -> PageLayout<'a> {
     let narrow_history = app.width < 520.0;
     let running = app
         .picker
@@ -1573,8 +1579,41 @@ pub(super) fn view(
         } else {
             0.0
         };
-    let page = ((app.window_height - search_height - header_height - help_height) / 40.0)
+    let page_size = ((app.window_height - search_height - header_height - help_height) / 40.0)
         .clamp(1.0, 10.0) as usize;
+    PageLayout {
+        page_size,
+        help_height,
+        pinned_count,
+        recent_count,
+        pin_error,
+        workspace_status,
+    }
+}
+
+pub(super) fn view(
+    rows: &[Row],
+    selected: usize,
+    query: &str,
+    input: &ElementRef<TextBox>,
+    mode: Search,
+    app: &TerminalApp,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let PageLayout {
+        page_size: page,
+        help_height,
+        pinned_count,
+        recent_count,
+        pin_error,
+        workspace_status,
+    } = page_layout(rows, query, mode, app);
+    let show_help = help_height > 0.0;
+    let narrow_history = app.width < 520.0;
+    let running = app
+        .picker
+        .as_ref()
+        .filter(|_| mode == Search::RunningCommands);
     let first = selected / page * page;
     let search_label = mode.placeholder();
     let split_details = matches!(
@@ -1822,10 +1861,9 @@ pub(super) fn view(
                             _ => "Previous commands",
                         })
                         .is_enabled(first > 0)
-                        .on_click(ctx.callback(move |_| {
-                            Message::Shortcut(Shortcut::PickerMove(-(page as isize)))
-                        }))
-                        .content(TextBlock::new().text("‹")),
+                        .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerPage(-1))))
+                        .content(TextBlock::new().text("‹"))
+                        .tooltip_with(title_tools::below("Previous page · Page Up")),
                     TextBlock::new()
                         .vertical_alignment(VerticalAlignment::Center)
                         .text(format!("{}–{last} of {}", first + 1, rows.len())),
@@ -1839,10 +1877,9 @@ pub(super) fn view(
                             _ => "Next commands",
                         })
                         .is_enabled(last < rows.len())
-                        .on_click(ctx.callback(move |_| {
-                            Message::Shortcut(Shortcut::PickerMove(page as isize))
-                        }))
-                        .content(TextBlock::new().text("›")),
+                        .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerPage(1))))
+                        .content(TextBlock::new().text("›"))
+                        .tooltip_with(title_tools::below("Next page · Page Down")),
                 )),
         ));
     }

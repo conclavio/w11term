@@ -259,6 +259,7 @@ pub enum Shortcut {
     FindCommandHistory,
     FindAllPanes,
     PickerMove(isize),
+    PickerPage(isize),
     PickerAccept,
     PickerSearchHelp,
     PickerPinAction,
@@ -1759,6 +1760,11 @@ impl State {
                         | PickerStage::FuzzyCommands,
                         0x28,
                     ) => Shortcut::PickerMove(1),
+                    (_, 0x21 | 0x22)
+                        if stage != PickerStage::Placement && modifiers().is_empty() =>
+                    {
+                        Shortcut::PickerPage(if vk == 0x21 { -1 } else { 1 })
+                    }
                     (PickerStage::CommandHistory, 0x75) if modifiers().is_empty() => {
                         Shortcut::PickerHistoryOption(HistoryPickerOption::Fuzzy)
                     }
@@ -1803,7 +1809,7 @@ impl State {
                     }
                     _ => return false,
                 };
-                if matches!(action, Shortcut::PickerMove(_)) {
+                if matches!(action, Shortcut::PickerMove(_) | Shortcut::PickerPage(_)) {
                     self.swallowed.insert(slot);
                     (self.shortcut)(action);
                 } else {
@@ -3073,7 +3079,7 @@ mod tests {
             wParam: WPARAM(vk),
             ..Default::default()
         };
-        for vk in [0x76, 0x70, 0x09, 0x28, 0x26] {
+        for vk in [0x76, 0x70, 0x09, 0x28, 0x26, 0x22, 0x21] {
             assert!(state.handle(&key(WM_KEYDOWN, vk)));
             assert!(state.handle(&key(WM_KEYUP, vk)));
         }
@@ -3090,6 +3096,8 @@ mod tests {
                 Shortcut::PickerMove(1),
                 Shortcut::PickerMove(1),
                 Shortcut::PickerMove(-1),
+                Shortcut::PickerPage(1),
+                Shortcut::PickerPage(-1),
                 Shortcut::PickerAccept
             ]
         );

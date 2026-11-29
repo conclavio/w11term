@@ -7673,8 +7673,15 @@ impl Component for TerminalApp {
                 Shortcut::PickerConfirmRunningInterrupt => {
                     self.confirm_selected_running_interrupt(context)
                 }
-                Shortcut::PickerMove(delta) => {
-                    if let Some(picker) = &mut self.picker {
+                Shortcut::PickerMove(amount) | Shortcut::PickerPage(amount) => {
+                    let delta = match shortcut {
+                        Shortcut::PickerPage(_) => self
+                            .picker
+                            .as_ref()
+                            .and_then(|picker| picker.page_delta(amount, self)),
+                        _ => Some(amount),
+                    };
+                    if let (Some(picker), Some(delta)) = (&mut self.picker, delta) {
                         picker.move_by(delta);
                         self.refresh_running_command_output(false);
                         self.sync_picker_preview(context);

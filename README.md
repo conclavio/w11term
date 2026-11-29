@@ -79,6 +79,8 @@ Highlight an action and choose **Pin selected action**, or press **Ctrl+Enter**,
 
 Matching letters appear in bold in the command name or keyboard shortcut, so you can see which parts of each result matched your query.
 
+Press **Page Up** or **Page Down** to move through a full page of results in the command palette, its dedicated pickers, the pane picker, or **Find in all panes**. The page size follows the current window and the space used by help or previews. The search box keeps keyboard focus.
+
 Choose **?** or press **F1** inside the command palette to see search examples while keeping your current query and results.
 
 Use `'raw` for a literal substring, `'tab'` for a whole word, `^open` for a prefix, and `F8$` for a suffix. Put `!` before a term to exclude it, as in `^open !recent`. A standalone `|` joins adjacent alternatives, so `^open tab$ | pane$` looks for names starting with **Open** and ending in **tab** or **pane**. Use a backslash to include a space or operator in a term, as in `^rename\ tab$`. [fzf search syntax](https://github.com/junegunn/fzf#search-syntax)

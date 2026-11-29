@@ -350,6 +350,13 @@ struct PaneQuery {
     terms: Option<command_palette::query::Query>,
 }
 
+struct PaneSearchLayout {
+    wide: bool,
+    help_height: f64,
+    preview_height: f64,
+    page_size: usize,
+}
+
 impl PaneQuery {
     fn new(mode: Mode, text: &str) -> Option<Self> {
         let (window, needle, terms) = match mode {
@@ -547,17 +554,35 @@ impl Picker {
         if self.placement().is_some() || self.text.revealing {
             return;
         }
-        let count = if self.mode.has_commands() {
-            self.commands.len()
-        } else if self.mode == Mode::Text {
-            self.text.rows.len()
-        } else {
-            self.matches.len()
-        };
         self.selected = self
             .selected
             .saturating_add_signed(amount)
-            .min(count.saturating_sub(1));
+            .min(self.result_count().saturating_sub(1));
+    }
+
+    fn result_count(&self) -> usize {
+        match self.mode {
+            Mode::Commands(_) => self.commands.len(),
+            Mode::Text => self.text.rows.len(),
+            _ => self.matches.len(),
+        }
+    }
+
+    pub(super) fn page_delta(&self, pages: isize, app: &TerminalApp) -> Option<isize> {
+        if self.text.revealing {
+            return None;
+        }
+        let page_size = match self.mode {
+            Mode::Placement { .. } => return None,
+            Mode::Commands(search) => {
+                command_palette::page_layout(&self.commands, &self.query, search, app).page_size
+            }
+            Mode::Text => Self::text_page_size(app.window_height),
+            _ => self.search_layout(app).page_size,
+        };
+        let current_page = self.selected / page_size;
+        let target_page = current_page.checked_add_signed(pages)?;
+        (target_page < self.result_count().div_ceil(page_size)).then(|| pages * page_size as isize)
     }
 
     pub(super) fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
@@ -630,9 +655,7 @@ impl Picker {
         Self::overlay(content, (width - 32.0).clamp(1.0, 500.0))
     }
 
-    fn search_view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
-        let moving = matches!(self.mode, Mode::Destination { .. });
-        let roster = matches!(self.mode, Mode::HostRoster(_));
+    fn search_layout(&self, app: &TerminalApp) -> PaneSearchLayout {
         let wide = app.width >= 800.0;
         let help_height = if self.palette_search_help {
             ((app.window_height - 232.0) * 0.55).clamp(60.0, 156.0)
@@ -652,6 +675,23 @@ impl Picker {
         };
         let page_size =
             ((available_height - 145.0 - preview_space) / 42.0).clamp(1.0, 8.0) as usize;
+        PaneSearchLayout {
+            wide,
+            help_height,
+            preview_height,
+            page_size,
+        }
+    }
+
+    fn search_view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+        let moving = matches!(self.mode, Mode::Destination { .. });
+        let roster = matches!(self.mode, Mode::HostRoster(_));
+        let PaneSearchLayout {
+            wide,
+            help_height,
+            preview_height,
+            page_size,
+        } = self.search_layout(app);
         let first = self.selected / page_size * page_size;
         let (topic, heading, scope) = if roster {
             (
@@ -749,20 +789,18 @@ impl Picker {
                         Button::new()
                             .is_enabled(first > 0)
                             .automation_name("Previous pane results")
-                            .on_click(ctx.callback(move |_| {
-                                Message::Shortcut(Shortcut::PickerMove(-(page_size as isize)))
-                            }))
-                            .content(TextBlock::new().text("‹")),
+                            .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerPage(-1))))
+                            .content(TextBlock::new().text("‹"))
+                            .tooltip_with(title_tools::below("Previous page · Page Up")),
                         TextBlock::new()
                             .vertical_alignment(VerticalAlignment::Center)
                             .text(format!("{}–{last} of {}", first + 1, self.matches.len())),
                         Button::new()
                             .is_enabled(last < self.matches.len())
                             .automation_name("Next pane results")
-                            .on_click(ctx.callback(move |_| {
-                                Message::Shortcut(Shortcut::PickerMove(page_size as isize))
-                            }))
-                            .content(TextBlock::new().text("›")),
+                            .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerPage(1))))
+                            .content(TextBlock::new().text("›"))
+                            .tooltip_with(title_tools::below("Next page · Page Down")),
                     )),
             ));
         }
