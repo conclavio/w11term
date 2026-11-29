@@ -77,45 +77,35 @@ impl Review {
         let cancel = self.clone();
         let action = self.action.label();
         let command = format!("Confirm {action}");
-        StackPanel::new()
-            .spacing(6.0)
-            .children((
-                TextBlock::new()
-                    .text(format!("Review {action} service"))
-                    .font_weight(FontWeight::SEMI_BOLD),
-                caption(&format!("SSH {}", self.endpoint)).is_text_selection_enabled(true),
-                caption(&format!("{} {}", action, self.unit.name()))
-                    .is_text_selection_enabled(true),
-                caption(match self.action {
-                    ServiceAction::Start => {
-                        "Starting this service may also start its dependencies."
-                    }
-                    ServiceAction::Stop => {
-                        "Stopping this service may interrupt clients and dependent services."
-                    }
-                    ServiceAction::Restart => {
-                        "Restarting this service may interrupt clients and dependent services."
-                    }
-                }),
-                StackPanel::new()
-                    .spacing(6.0)
-                    .orientation(Orientation::Horizontal)
-                    .children((
-                        Button::new()
-                            .is_enabled(enabled)
-                            .on_click(
-                                ctx.callback(move |_| message(Action::Confirm(confirm.clone()))),
-                            )
-                            .content(command),
-                        Button::new()
-                            .style(ButtonStyle::Subtle)
-                            .on_click(
-                                ctx.callback(move |_| message(Action::Cancel(cancel.clone()))),
-                            )
-                            .content("Cancel"),
-                    )),
-            ))
-            .into()
+        StackPanel::new().spacing(6.0).children((
+            TextBlock::new()
+                .text(format!("Review {action} service"))
+                .font_weight(FontWeight::SEMI_BOLD),
+            caption(&format!("SSH {}", self.endpoint)).is_text_selection_enabled(true),
+            caption(&format!("{} {}", action, self.unit.name())).is_text_selection_enabled(true),
+            caption(match self.action {
+                ServiceAction::Start => "Starting this service may also start its dependencies.",
+                ServiceAction::Stop => {
+                    "Stopping this service may interrupt clients and dependent services."
+                }
+                ServiceAction::Restart => {
+                    "Restarting this service may interrupt clients and dependent services."
+                }
+            }),
+            StackPanel::new()
+                .spacing(6.0)
+                .orientation(Orientation::Horizontal)
+                .children((
+                    Button::new()
+                        .is_enabled(enabled)
+                        .on_click(ctx.callback(move |_| message(Action::Confirm(confirm.clone()))))
+                        .content(command),
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .on_click(ctx.callback(move |_| message(Action::Cancel(cancel.clone()))))
+                        .content("Cancel"),
+                )),
+        ))
     }
 }
 
@@ -142,7 +132,6 @@ pub(super) fn buttons(
         .orientation(Orientation::Horizontal)
         .spacing(6.0)
         .children(buttons)
-        .into()
 }
 
 impl TerminalApp {
