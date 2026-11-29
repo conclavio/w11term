@@ -727,6 +727,8 @@ In **Manage…**, choose **Duplicate…** to save the recipe under another name.
 
 Choose **Manage… → Export workspace…** to save one workspace as a JSON file. Use **Import workspace…** on the Workspaces page to review its pane sources, startup commands and local executables, then save it under a new name. Under **SSH profiles**, keep each saved name or choose a compatible profile from the current catalog. Each choice updates all panes that refer to that name. Use **Refresh SSH profiles** if you edit a profile during review. You can keep missing references for later and repair them from Workspaces. Local executable and recording paths may need adjustment on another installation. Open the imported layout separately when you want to start its panes.
 
+Run `w11term --import-workspace "shared desk.json"` to open the same review directly. Add `--profiles PATH` to pick the profile catalog used by the review. The new window starts on Workspaces, and saving adds the reviewed layout to the catalog for a separate launch.
+
 If an SSH profile was renamed or removed, choose **Manage… → Repair SSH profiles…**. Choose a saved profile for each missing name you want to replace. A choice applies to every pane that refers to that name. Startup commands and durable sessions still require compatible SSH accounts. The repaired layout takes effect the next time you open it.
 
 Existing catalogs load automatically. Saving or editing a workspace writes catalog version 2, which requires a build with workspace management support.

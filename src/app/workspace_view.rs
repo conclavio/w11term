@@ -15,6 +15,17 @@ pub(super) use duplicate::{ClosedPane, ClosedTab, ClosedTabWindow, PreparedTabLa
 pub(super) use save::Action as SaveWorkspaceAction;
 
 impl TerminalApp {
+    pub(super) fn review_workspace_file(
+        &mut self,
+        path: std::path::PathBuf,
+        context: &ComponentContext<Self>,
+    ) {
+        self.workspace_action(WorkspaceAction::Show, context);
+        if let Some(id) = self.tabs.active_id() {
+            self.workspace_transfer(id, transfer::Action::ImportFile(path), context);
+        }
+    }
+
     pub(super) fn control_repair_workspace(
         &mut self,
         name: &str,

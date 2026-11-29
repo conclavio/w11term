@@ -852,6 +852,53 @@ async fn native_command_palette_opens_powershell_and_restores_ssh_input() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews a portable workspace on startup without opening its panes or the default workspace"]
+async fn native_workspace_file_opens_directly_into_import_review() {
+    use w11term::{
+        pane_layout::Layout,
+        workspace::{SavedSource, Workspace, WorkspaceFile, WorkspaceStore},
+    };
+
+    let transports = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), _remote, _sessions, server) =
+        fixture_counting_accepts(false, 2, transports.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    let layout = |profile: &str| {
+        Workspace::capture([(&Layout::Leaf(1), 1)], 0, |_| {
+            Ok(SavedSource::SavedProfile(profile.into()))
+        })
+        .unwrap()
+    };
+    let store = WorkspaceStore::new(state.path().join("data").join("workspaces.json"));
+    store.save("Startup desk", &layout("Test SSH")).unwrap();
+    let startup = store.entry("Startup desk").unwrap().identity;
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({
+            "profiles": {"Test SSH": ssh},
+            "startup_profile": "Test SSH",
+            "startup_workspace": startup,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    WorkspaceFile::new("Portable cockpit".into(), layout("Old SSH"))
+        .export(&state.path().join("shared cockpit.json"))
+        .unwrap();
+
+    drive_gui("workspace-file-launch-ui.ps1", state.path());
+    assert_eq!(transports.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        store.entry("Reviewed cockpit").unwrap().layout,
+        layout("Test SSH")
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "searches bookmarked SSH history using the native Windows command palette and UIA"]
 async fn native_bookmark_search_reveals_the_selected_history_and_restores_input() {
     let mut history = String::from("Deploy Alpha checkpoint\r\nDeploy Omega checkpoint\r\n");

@@ -48,6 +48,7 @@ impl ImportDraft {
 
 pub enum Action {
     Import,
+    ImportFile(PathBuf),
     Export,
     CreateShortcut,
     Name(String),
@@ -74,6 +75,11 @@ enum Transfer {
     },
 }
 
+enum Location {
+    Provided(PathBuf),
+    Dialog(usize, file_picker::Purpose),
+}
+
 impl TerminalApp {
     pub(super) fn workspace_transfer(
         &mut self,
@@ -86,7 +92,7 @@ impl TerminalApp {
         let Some(page) = self.workspace_page_mut(id) else {
             return;
         };
-        let action = match action {
+        let (action, path) = match action {
             Action::Name(name) => {
                 if let Some(draft) = &mut page.transfer.review {
                     draft.name = name;
@@ -170,12 +176,13 @@ impl TerminalApp {
                 }
                 return;
             }
-            Action::Import => Transfer::Import(profiles),
+            Action::Import => (Transfer::Import(profiles), None),
+            Action::ImportFile(path) => (Transfer::Import(profiles), Some(path)),
             Action::Export => {
                 let Some(file) = page.editor.as_ref().and_then(manage::Editor::export_file) else {
                     return;
                 };
-                Transfer::Export(file)
+                (Transfer::Export(file), None)
             }
             Action::CreateShortcut => {
                 let Some((name, identity)) = page
@@ -185,30 +192,38 @@ impl TerminalApp {
                 else {
                     return;
                 };
-                Transfer::Shortcut {
-                    filename: shortcut::filename(name),
-                    profiles,
-                    identity: identity.clone(),
-                }
+                (
+                    Transfer::Shortcut {
+                        filename: shortcut::filename(name),
+                        profiles,
+                        identity: identity.clone(),
+                    },
+                    None,
+                )
             }
         };
-        let Some(owner) = owner else { return };
         if page.transfer.pending() || page.switching || page.transfer.review.is_some() {
             return;
         }
-        let (purpose, status) = match &action {
-            Transfer::Import(_) => (
-                file_picker::Purpose::WorkspaceFile { save: false },
-                "Choosing a workspace file…",
-            ),
-            Transfer::Export(_) => (
-                file_picker::Purpose::WorkspaceFile { save: true },
-                "Choosing a workspace destination…",
-            ),
-            Transfer::Shortcut { filename, .. } => (
-                file_picker::Purpose::WorkspaceShortcut(filename.clone()),
-                "Choosing where to save the Windows shortcut…",
-            ),
+        let (location, status) = if let Some(path) = path {
+            (Location::Provided(path), "Reading workspace file…")
+        } else {
+            let Some(owner) = owner else { return };
+            let (purpose, status) = match &action {
+                Transfer::Import(_) => (
+                    file_picker::Purpose::WorkspaceFile { save: false },
+                    "Choosing a workspace file…",
+                ),
+                Transfer::Export(_) => (
+                    file_picker::Purpose::WorkspaceFile { save: true },
+                    "Choosing a workspace destination…",
+                ),
+                Transfer::Shortcut { filename, .. } => (
+                    file_picker::Purpose::WorkspaceShortcut(filename.clone()),
+                    "Choosing where to save the Windows shortcut…",
+                ),
+            };
+            (Location::Dialog(owner, purpose), status)
         };
         let ticket = Arc::new(());
         page.transfer.pending = Some(ticket.clone());
@@ -223,13 +238,18 @@ impl TerminalApp {
         context.spawn_background_with_rejection(
             move |scope| {
                 let result = (|| -> anyhow::Result<_> {
-                    let Some(selection) = file_picker::pick(owner, purpose)? else {
-                        return Ok(None);
+                    let path = match location {
+                        Location::Provided(path) => path,
+                        Location::Dialog(owner, purpose) => {
+                            let Some(selection) = file_picker::pick(owner, purpose)? else {
+                                return Ok(None);
+                            };
+                            selection.path
+                        }
                     };
                     if scope.is_cancelled() {
                         return Ok(None);
                     }
-                    let path = selection.path;
                     Ok(Some(match action {
                         Transfer::Import(profiles_path) => {
                             let WorkspaceFile { name, layout, .. } = WorkspaceFile::open(&path)?;

@@ -5714,6 +5714,7 @@ impl Component for TerminalApp {
             _ => (&options.source, None),
         };
         let child_window = moving || child.is_some();
+        let workspace_import = options.workspace_import.as_ref().filter(|_| !child_window);
         let sender = context.sender();
         let clipboard = clipboard_paste::State::default();
         let paste_origin = clipboard.input_origin.clone();
@@ -5866,7 +5867,7 @@ impl Component for TerminalApp {
                 osc52,
             )
         } else {
-            if !child_window && options.diagnostic.is_none() {
+            if !child_window && options.diagnostic.is_none() && workspace_import.is_none() {
                 tabs.insert(
                     live_tab_sized(
                         label.clone(),
@@ -6083,7 +6084,13 @@ impl Component for TerminalApp {
                 }
                 app.activate(context);
             }
-            None => app.activate(context),
+            None => {
+                if let Some(path) = workspace_import {
+                    app.review_workspace_file(path.clone(), context);
+                } else {
+                    app.activate(context);
+                }
+            }
         }
         app.watch_control(context);
         if child.is_none() || opening.is_some() {

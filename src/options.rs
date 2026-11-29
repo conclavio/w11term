@@ -1363,6 +1363,7 @@ pub struct Options {
     pub source: Source,
     pub diagnostic: Option<DiagnosticLaunch>,
     pub workspace: Option<String>,
+    pub workspace_import: Option<PathBuf>,
     pub switch_workspace: bool,
     pub workspace_shortcut: Option<crate::workspace::WorkspaceIdentity>,
     pub startup_workspace: Option<crate::workspace::WorkspaceIdentity>,
@@ -1389,6 +1390,7 @@ impl Options {
         let mut capture_reports = DiagnosticReports::default();
         let mut profile = None;
         let mut workspace_name = None;
+        let mut workspace_import = None;
         let mut switch_workspace = false;
         let mut workspace_shortcut = None;
         let mut expected_workspace_key = None;
@@ -1429,7 +1431,7 @@ impl Options {
                     "Too many {arg} paths (maximum {})",
                     kind.max_paths()
                 );
-                artifact.paths.push(diagnostic_path(&mut args, &arg)?);
+                artifact.paths.push(launch_file_path(&mut args, &arg)?);
                 continue;
             }
             explicit_source |= matches!(
@@ -1439,7 +1441,7 @@ impl Options {
             match arg.as_str() {
                 "--help" | "-h" => {
                     println!(
-                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
+                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
                     );
                     return Ok(None);
                 }
@@ -1460,20 +1462,24 @@ impl Options {
                         comparison_paths.len() < DiagnosticKind::SyscallTrace.max_paths(),
                         "Too many --compare-with paths"
                     );
-                    comparison_paths.push(diagnostic_path(&mut args, &arg)?);
+                    comparison_paths.push(launch_file_path(&mut args, &arg)?);
                 }
                 "--working-report" | "--failing-report" => {
                     let report =
                         &mut capture_reports.syscall[usize::from(arg == "--failing-report")];
                     ensure!(report.is_none(), "Specify {arg} only once");
-                    *report = Some(diagnostic_path(&mut args, &arg)?);
+                    *report = Some(launch_file_path(&mut args, &arg)?);
                 }
                 "--before-report" | "--after-report" => {
                     let report = &mut capture_reports.capture[usize::from(arg == "--after-report")];
                     ensure!(report.is_none(), "Specify {arg} only once");
-                    *report = Some(diagnostic_path(&mut args, &arg)?);
+                    *report = Some(launch_file_path(&mut args, &arg)?);
                 }
                 "--profile" => profile = Some(value(&mut args, &arg)?),
+                "--import-workspace" => {
+                    ensure!(workspace_import.is_none(), "Specify {arg} only once");
+                    workspace_import = Some(launch_file_path(&mut args, &arg)?);
+                }
                 "--workspace" | "--switch-workspace" => {
                     ensure!(
                         workspace_name.is_none() && workspace_shortcut.is_none(),
@@ -1573,7 +1579,12 @@ impl Options {
         let diagnostic = diagnostic
             .map(|before| DiagnosticLaunch::from_paths(before, comparison_paths, capture_reports))
             .transpose()?;
-        let workspace_requested = workspace_name.is_some() || workspace_shortcut.is_some();
+        let workspace_launch = workspace_name.is_some() || workspace_shortcut.is_some();
+        ensure!(
+            !workspace_launch || workspace_import.is_none(),
+            "Choose a saved workspace or a workspace file to review"
+        );
+        let workspace_requested = workspace_launch || workspace_import.is_some();
         ensure!(
             diagnostic.is_none()
                 || !(explicit_source || workspace_requested || list_profiles || benchmark),
@@ -1581,7 +1592,12 @@ impl Options {
         );
         ensure!(
             !workspace_requested || !(explicit_source || list_profiles || benchmark),
-            "--workspace cannot be combined with a terminal source, --tab, --list-profiles or --benchmark"
+            "{} cannot be combined with a terminal source, --tab, --list-profiles or --benchmark",
+            if workspace_import.is_some() {
+                "--import-workspace"
+            } else {
+                "--workspace"
+            }
         );
         ensure!(
             !paused
@@ -1746,6 +1762,7 @@ impl Options {
             source,
             diagnostic,
             workspace: workspace_name,
+            workspace_import,
             switch_workspace,
             workspace_shortcut,
             startup_workspace,
@@ -1761,7 +1778,7 @@ impl Options {
     }
 }
 
-fn diagnostic_path(args: &mut impl Iterator<Item = String>, option: &str) -> Result<PathBuf> {
+fn launch_file_path(args: &mut impl Iterator<Item = String>, option: &str) -> Result<PathBuf> {
     let path = value(args, option)?;
     std::path::absolute(Path::new(&path))
         .with_context(|| format!("Resolving the {option} file path"))
@@ -2230,6 +2247,7 @@ mod tests {
             &["--demo"][..],
             &["--tab", "Local"],
             &["--workspace", "desk"],
+            &["--import-workspace", "shared desk.json"],
             &["--smoke-seconds", "1"],
             &["--benchmark"],
         ] {
@@ -2656,6 +2674,46 @@ mod tests {
             vec![flag, id, "--list-profiles"],
             vec![flag, id, "--benchmark"],
         ] {
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn direct_workspace_review_resolves_a_path_and_rejects_other_launch_sources() {
+        let parse = |args: &[&str]| {
+            Options::parse_from(
+                ["--profiles", "fixture-profiles.json"]
+                    .into_iter()
+                    .chain(args.iter().copied())
+                    .map(str::to_owned),
+            )
+        };
+        let options = parse(&["--import-workspace", "shared desk.json"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            options.workspace_import,
+            Some(std::path::absolute("shared desk.json").unwrap())
+        );
+        assert_eq!(options.source, Source::Demo);
+        assert!(options.initial_profile.is_none());
+        assert!(parse(&["--import-workspace"]).is_err());
+        for args in [
+            &["--workspace", "named"][..],
+            &["--switch-workspace", "named"],
+            &["--switch-workspace-id", "legacy:named"],
+            &["--import-workspace", "another.json"],
+            &["--open-cpu-profile", "capture.folded"],
+            &["--profile", "Default"],
+            &["--replay", "capture.vt"],
+            &["--tab", "Default"],
+            &["--list-profiles"],
+            &["--benchmark"],
+        ] {
+            let args: Vec<_> = ["--import-workspace", "shared desk.json"]
+                .into_iter()
+                .chain(args.iter().copied())
+                .collect();
             assert!(parse(&args).is_err(), "{args:?}");
         }
     }
