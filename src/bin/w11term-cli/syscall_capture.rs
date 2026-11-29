@@ -3,14 +3,23 @@ use super::{
     offline,
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::{collections::BTreeMap, io::Write, path, path::PathBuf, process::ExitCode, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{BufReader, Write},
+    path,
+    path::PathBuf,
+    process::ExitCode,
+    sync::Arc,
+};
 use w11term::{
     control::{Reply, Request, SyscallFilter, SyscallOptions},
     ssh::verify_syscall_capture_report,
     syscall_trace::{
-        ChangeCheckStatus, Comparison, ComparisonAlignment, ComparisonKind, ComparisonScope,
-        ComparisonTimeWindow, SummaryBudget, SummaryBudgetMetric, SummaryBudgetStatus,
-        SummaryComparison, SummarySort, TimingThresholds, Trace, TraceInput, milliseconds_to_ns,
+        ChangeCheckStatus, Comparison, ComparisonAlignment, ComparisonKind, ComparisonOptions,
+        ComparisonScope, ComparisonTimeWindow, SummaryBudget, SummaryBudgetMetric,
+        SummaryBudgetStatus, SummaryComparison, SummarySort, TimingThresholds, Trace, TraceInput,
+        milliseconds_to_ns,
     },
 };
 
@@ -261,13 +270,14 @@ fn parse_summary_sort(value: &str) -> Result<SummarySort> {
 pub(super) const COMPARE_VERB: &str = "compare-syscall-traces";
 pub(super) const COMPARE_HELP: &str = concat!(
     "w11term-cli compare-syscall-traces --working PATH [--working PATH ...] ",
-    "--failing PATH [--failing PATH ...] [--filter TEXT] [--include-timing] ",
+    "--failing PATH [--failing PATH ...] ",
+    "[--options-from-report PATH | [--filter TEXT] [--include-timing] ",
     "[--change-kind result|added|missing|count|unaligned|timing] ",
     "[--alignment reliable|uncertain] ",
-    "[--working-report PATH] [--failing-report PATH] ",
     "[--min-timing-ms MS] [--min-timing-percent PERCENT] ",
     "[--time-from-ms MS] [--time-through-ms MS] ",
-    "[--anchor WORKING_FILE:LINE,FAILING_FILE:LINE] [--fail-on-change] [--output-file PATH]",
+    "[--anchor WORKING_FILE:LINE,FAILING_FILE:LINE]] ",
+    "[--working-report PATH] [--failing-report PATH] [--fail-on-change] [--output-file PATH]",
 );
 
 pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
@@ -279,6 +289,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
     let mut change_kind = None;
     let mut alignment = None;
     let mut output_file = None;
+    let mut options_file = None;
     let mut include_timing = false;
     let mut minimum_ms = None;
     let mut minimum_percent = None;
@@ -327,7 +338,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
             }
             "--anchor" => {
                 ensure!(anchor.is_none(), "specify {flag} only once");
-                anchor = Some(parse_anchor(value()?)?);
+                anchor = Some(value()?.as_str());
             }
             "--time-from-ms" | "--time-through-ms" => {
                 let target = if flag == "--time-from-ms" {
@@ -347,11 +358,14 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
                 ensure!(target.is_none(), "specify {flag} only once");
                 *target = Some(value()?.as_str());
             }
-            "--filter" | "--output-file" => {
-                let target = if flag == "--filter" {
-                    &mut filter
-                } else {
-                    &mut output_file
+            "--filter" => {
+                ensure!(filter.is_none(), "specify {flag} only once");
+                filter = Some(value()?.as_str());
+            }
+            "--output-file" | "--options-from-report" => {
+                let target = match flag.as_str() {
+                    "--output-file" => &mut output_file,
+                    _ => &mut options_file,
                 };
                 ensure!(target.is_none(), "specify {flag} only once");
                 *target = Some(value()?.as_str());
@@ -359,29 +373,58 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
             _ => bail!("unknown option {flag} for {COMPARE_VERB}"),
         }
     }
-    let window = ComparisonTimeWindow::parse(time_from, time_through)?;
-    let scope = ComparisonScope::new(include_timing, change_kind)
-        .with_alignment(alignment)
-        .with_time_window(window);
-    ensure!(
-        scope.include_timing() || (minimum_ms.is_none() && minimum_percent.is_none()),
-        "Timing thresholds require --include-timing or --change-kind timing"
-    );
-    let timing = TimingThresholds::parse(minimum_ms, minimum_percent)?;
+    let ComparisonOptions {
+        filter,
+        scope,
+        timing,
+        anchor,
+    } = if let Some(file) = options_file {
+        ensure!(
+            !include_timing
+                && change_kind.is_none()
+                && alignment.is_none()
+                && filter.is_none()
+                && anchor.is_none()
+                && minimum_ms.is_none()
+                && minimum_percent.is_none()
+                && time_from.is_none()
+                && time_through.is_none(),
+            "--options-from-report cannot be combined with explicit comparison options"
+        );
+        let input = BufReader::new(
+            File::open(file).with_context(|| format!("Opening comparison report {file}"))?,
+        );
+        ComparisonOptions::read_report(input)?
+    } else {
+        let window = ComparisonTimeWindow::parse(time_from, time_through)?;
+        let scope = ComparisonScope::new(include_timing, change_kind)
+            .with_alignment(alignment)
+            .with_time_window(window);
+        ensure!(
+            scope.include_timing() || (minimum_ms.is_none() && minimum_percent.is_none()),
+            "Timing thresholds require --include-timing or --change-kind timing"
+        );
+        ComparisonOptions {
+            filter: filter.unwrap_or_default().to_owned(),
+            scope,
+            timing: TimingThresholds::parse(minimum_ms, minimum_percent)?,
+            anchor: anchor.map(parse_anchor).transpose()?,
+        }
+    };
     let [working, failing] = read_comparison_traces(working, failing, reports)?;
     let comparison = Comparison::build_with_timing(working, failing, timing);
     let anchor = anchor
         .map(|sources| {
-            comparison.timing_anchor_for_sources(sources).context(
-                "--anchor must identify a reliably aligned call with a usable time in each trace",
-            )
+            comparison.timing_anchor_for_sources(sources).with_context(|| {
+                let origin = if options_file.is_some() { "The report's timing reference" } else { "--anchor" };
+                format!("{origin} must identify a reliably aligned call with a usable time in each trace")
+            })
         })
         .transpose()?;
-    let filter = filter.unwrap_or_default();
     let mut exit = ExitCode::SUCCESS;
     offline::write_report(stdout, output_file, |dest| {
         if fail_on_change {
-            let status = comparison.write_scoped_change_check(filter, scope, anchor, dest)?;
+            let status = comparison.write_scoped_change_check(&filter, scope, anchor, dest)?;
             exit = match status {
                 ChangeCheckStatus::Unchanged => ExitCode::SUCCESS,
                 ChangeCheckStatus::Changed => ExitCode::from(2),
@@ -389,7 +432,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
             };
             Ok(())
         } else {
-            comparison.write_scoped_json(filter, scope, anchor, dest)
+            comparison.write_scoped_json(&filter, scope, anchor, dest)
         }
     })?;
     Ok(exit)

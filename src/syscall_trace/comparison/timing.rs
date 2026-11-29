@@ -1,12 +1,12 @@
 use crate::syscall_trace::milliseconds_to_ns;
 use anyhow::{Context, Result, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 const NS_PER_MS: u64 = 1_000_000;
 
 /// An inclusive interval relative to each run's start or an aligned call pair.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct TimeWindow {
     #[serde(skip_serializing_if = "Option::is_none")]
     from_ns: Option<i128>,
@@ -37,6 +37,18 @@ impl TimeWindow {
 
     pub(super) fn can_include_run_elapsed(self) -> bool {
         self.through_ns.is_none_or(|through| through >= 0)
+    }
+
+    pub(super) fn valid_report_window(self) -> bool {
+        (self.from_ns.is_some() || self.through_ns.is_some())
+            && self
+                .from_ns
+                .zip(self.through_ns)
+                .is_none_or(|(from, through)| from <= through)
+            && [self.from_ns, self.through_ns]
+                .into_iter()
+                .flatten()
+                .all(|bound| bound.unsigned_abs() <= u128::from(u64::MAX))
     }
 }
 
@@ -90,7 +102,7 @@ fn write_milliseconds(output: &mut fmt::Formatter<'_>, ns: i128) -> fmt::Result 
 }
 
 /// A matched call must meet both thresholds to count as a timing-only change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct TimingThresholds {
     minimum_delta_ns: u64,
     minimum_slower_percent: u8,
@@ -134,6 +146,10 @@ impl TimingThresholds {
 
     pub(super) fn custom(self) -> Option<Self> {
         (self != Self::default()).then_some(self)
+    }
+
+    pub(super) fn valid_report_thresholds(self) -> bool {
+        self.minimum_slower_percent <= 100
     }
 }
 

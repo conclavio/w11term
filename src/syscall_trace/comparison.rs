@@ -1,5 +1,5 @@
 use super::{CaptureCoverage, CapturePresetMismatch, Event, Outcome, Trace, argument_values};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
     num::NonZeroU32,
@@ -9,13 +9,13 @@ use std::{
 
 mod report;
 mod timing;
-pub use report::ChangeCheckStatus;
+pub use report::{ChangeCheckStatus, Options};
 pub use timing::{TimeWindow, TimingThresholds};
 
 const MAX_ROWS: usize = 20_000;
 const LOOKAHEAD: usize = 48;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Result,
@@ -59,7 +59,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Alignment {
     Reliable,

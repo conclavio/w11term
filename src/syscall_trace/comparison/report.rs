@@ -3,12 +3,99 @@ use crate::syscall_trace::{
     CaptureCoverage, CapturePresetMismatch, MAX_QUERY_CHARS, MergeOrder, Outcome, SourceCapture,
     Trace, duration_delta_ms,
 };
-use serde::{Serialize, Serializer, ser::SerializeSeq};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeSeq};
 use std::{
     borrow::Cow,
-    io::{self, BufWriter, Write},
+    io::{self, BufWriter, Read, Write},
     path::Path,
 };
+
+const SCHEMA_VERSION: u8 = 1;
+
+/// Applied comparison options that can be carried forward to a new pair of traces.
+pub struct Options {
+    pub filter: String,
+    pub scope: Scope,
+    pub timing: TimingThresholds,
+    pub anchor: Option<[(usize, u32); 2]>,
+}
+
+impl Options {
+    /// Read only the options. Source names, change rows and prior check results are ignored.
+    pub fn read_report(input: impl Read) -> Result<Self> {
+        let report: SavedOptions =
+            serde_json::from_reader(input).context("Reading syscall comparison JSON options")?;
+        ensure!(
+            report.schema_version == SCHEMA_VERSION,
+            "Unsupported syscall comparison report schema version {}",
+            report.schema_version
+        );
+        ensure!(
+            report.filter.chars().count() <= MAX_QUERY_CHARS,
+            "The report's comparison filter exceeds {MAX_QUERY_CHARS} characters"
+        );
+        ensure!(
+            report
+                .time_window
+                .is_none_or(TimeWindow::valid_report_window),
+            "Invalid time window bounds in the syscall comparison report"
+        );
+        let timing = report.timing_thresholds.unwrap_or_default();
+        ensure!(
+            timing.valid_report_thresholds(),
+            "The report's relative timing threshold must be from 0 to 100"
+        );
+        let anchor = report
+            .timing_anchor
+            .map(|anchor| {
+                let positions = [anchor.working, anchor.failing];
+                ensure!(
+                    positions
+                        .iter()
+                        .all(|position| position.file_number != 0 && position.line != 0),
+                    "The report's timing reference requires one-based file and line positions"
+                );
+                Ok(positions.map(|position| (position.file_number, position.line)))
+            })
+            .transpose()?;
+        let scope = Scope::new(report.include_timing, report.change_kind)
+            .with_alignment(report.alignment_filter)
+            .with_time_window(report.time_window);
+        Ok(Self {
+            filter: report.filter,
+            scope,
+            timing,
+            anchor,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct SavedOptions {
+    schema_version: u8,
+    filter: String,
+    include_timing: bool,
+    change_kind: Option<Kind>,
+    alignment_filter: Option<Alignment>,
+    time_window: Option<TimeWindow>,
+    timing_thresholds: Option<TimingThresholds>,
+    timing_anchor: Option<SavedAnchor>,
+    #[serde(rename = "changes")]
+    _changes: serde::de::IgnoredAny,
+}
+
+#[derive(Deserialize)]
+struct SavedAnchor {
+    working: SavedPosition,
+    failing: SavedPosition,
+}
+
+#[derive(Deserialize)]
+struct SavedPosition {
+    file_number: usize,
+    line: u32,
+}
 
 impl Comparison {
     /// Write a versioned report of the visible changes with the same matching evidence as the viewer.
@@ -206,7 +293,7 @@ impl Comparison {
         }
         let [working, failing] = coverage.sources;
         let report = Report {
-            schema_version: 1,
+            schema_version: SCHEMA_VERSION,
             working: source(&self.traces[0], working),
             failing: source(&self.traces[1], failing),
             filter,

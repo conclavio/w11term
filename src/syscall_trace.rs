@@ -20,9 +20,9 @@ mod descriptors;
 mod summary;
 pub use comparison::{
     Alignment as ComparisonAlignment, ChangeCheckStatus, Comparison, Kind as ComparisonKind,
-    Row as ComparisonRow, RowMatch as ComparisonMatch, Scope as ComparisonScope,
-    SearchResults as ComparisonSearchResults, TimeWindow as ComparisonTimeWindow,
-    TimingAnchor as ComparisonTimingAnchor, TimingThresholds,
+    Options as ComparisonOptions, Row as ComparisonRow, RowMatch as ComparisonMatch,
+    Scope as ComparisonScope, SearchResults as ComparisonSearchResults,
+    TimeWindow as ComparisonTimeWindow, TimingAnchor as ComparisonTimingAnchor, TimingThresholds,
 };
 pub use descriptors::{DescriptorReport, Lifetime, Step};
 pub use summary::{

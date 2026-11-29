@@ -2018,12 +2018,15 @@ JSON records the bounds in `time_window.from_ns` and `time_window.through_ns`. W
 
 Use `--min-timing-ms` and `--min-timing-percent` with `--include-timing`. Milliseconds can have up to six decimal places. The percentage is a whole number from 0 to 100. A zero disables that minimum, and identical durations stay out of timing-only results. Custom minima appear in the JSON `timing_thresholds` object as nanoseconds and percent.
 
+Use `--options-from-report PATH` to repeat the applied settings from a JSON syscall comparison exported by the viewer or CLI. It restores the text filter, change type, alignment confidence, timing thresholds, time window, and timing reference. Supply the working and failing files explicitly and in the original order for split traces. Any saved timing reference must still resolve to a reliably aligned pair at those source positions. You can add verified capture reports, `--fail-on-change`, and `--output-file` to the new run. The command computes fresh results from the supplied traces.
+
 ```powershell
 $report = & $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --filter 'openat ENOENT' | ConvertFrom-Json
 $report.changes
 & $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --anchor '1:12,1:15'
 & $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --anchor '1:12,1:15' --time-from-ms -2 --time-through-ms 8.75
 & $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --include-timing --min-timing-ms 0.2 --min-timing-percent 15
+& $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --options-from-report '.\reviewed-comparison.json' --fail-on-change
 & $ctl compare-syscall-traces --working '.\working.21' --working '.\working.22' --failing '.\failing.77' --failing '.\failing.78' --include-timing --output-file '.\syscall-comparison.json'
 ```
 

@@ -836,6 +836,13 @@ try {
         $report.changes[0].failing_evidence.errno -cne 'EACCES') {
         throw 'The viewer exported evidence outside the applied time window'
     }
+    $replayed = & $Cli compare-syscall-traces --working $windowBefore --failing $windowAfter --options-from-report $windowReport |
+        ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $replayed.time_window.from_ns -ne 3000000 -or
+        $replayed.unplaced_time_changes -ne 1 -or $replayed.changes.Count -ne 1 -or
+        $replayed.changes[0].failing_evidence.errno -cne 'EACCES') {
+        throw 'Replaying a viewer export did not restore its applied time window'
+    }
     $windowText = Join-Path $State 'time window comparison.txt'
     Save-Comparison $windowText
     $null = Wait-Until 'time window text export' { [IO.File]::Exists($windowText) }

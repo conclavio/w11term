@@ -806,6 +806,156 @@ fn time_window_uses_extra_calls_for_count_changes_and_thresholds_for_timing() {
 }
 
 #[test]
+fn replays_applied_options_from_a_comparison_report_with_explicit_inputs() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    for (file, epoch, duration) in [
+        ("working trace.strace", 1700000000, "0.002000"),
+        ("failing trace.strace", 1800000000, "0.005000"),
+    ] {
+        fs::write(
+            path.join(file),
+            format!(
+                "{epoch}.000000 execve(\"/bin/diag\", [\"diag\"], NULL) = 0\n\
+                 {epoch}.002500 clock_nanosleep(0, 0, 0x0, NULL) = 0 <{duration}>\n\
+                 {epoch}.004000 access(\"/tmp/phase\", R_OK) = 0\n"
+            ),
+        )
+        .unwrap();
+    }
+    let inputs = [
+        "--working",
+        "working trace.strace",
+        "--failing",
+        "failing trace.strace",
+    ];
+    let exact_options = [
+        "--filter",
+        "clock_nanosleep",
+        "--change-kind",
+        "timing",
+        "--alignment",
+        "reliable",
+        "--min-timing-ms",
+        "0.200001",
+        "--min-timing-percent",
+        "15",
+        "--time-from-ms",
+        "-1.500001",
+        "--time-through-ms",
+        "-1.5",
+        "--anchor",
+        "1:3,1:3",
+        "--fail-on-change",
+    ];
+    let direct = report_with_code(&compare(path, &[&inputs[..], &exact_options].concat()), 2);
+    assert_eq!(direct["changes"].as_array().unwrap().len(), 1);
+    let mut saved = direct.clone();
+    saved["changes"] = json!([]);
+    saved["working"]["file_names"] = json!(["unavailable original trace.strace"]);
+    saved["failing"]["file_names"] = json!(["different original trace.strace"]);
+    saved["change_check"]["status"] = json!("unchanged");
+    let file = "saved comparison.json";
+    fs::write(path.join(file), serde_json::to_vec(&saved).unwrap()).unwrap();
+    let replay = [&inputs[..], &["--options-from-report", file]].concat();
+    let without_check = report(&compare(path, &replay));
+    let mut expected = direct.clone();
+    expected.as_object_mut().unwrap().remove("change_check");
+    assert_eq!(without_check, expected);
+    assert_eq!(
+        report_with_code(
+            &compare(path, &[&replay[..], &["--fail-on-change"]].concat()),
+            2,
+        ),
+        direct
+    );
+    let missing_inputs = compare(path, &["--options-from-report", file]);
+    assert_eq!(missing_inputs.status.code(), Some(1));
+    let failure: Value = serde_json::from_slice(&missing_inputs.stderr).unwrap();
+    assert!(
+        failure["error"]
+            .as_str()
+            .unwrap()
+            .contains("provide at least one --working")
+    );
+
+    for options in [
+        &["--filter", "getpid"][..],
+        &["--include-timing"],
+        &["--change-kind", "added"],
+        &["--alignment", "uncertain"],
+        &["--min-timing-ms", "1"],
+        &["--min-timing-percent", "25"],
+        &["--time-from-ms", "0"],
+        &["--time-through-ms", "1"],
+        &["--anchor", "1:1,1:1"],
+    ] {
+        let rejected = compare(path, &[&replay[..], options].concat());
+        assert_eq!(rejected.status.code(), Some(1), "{options:?}");
+        assert!(rejected.stdout.is_empty(), "{options:?}");
+        let error: Value = serde_json::from_slice(&rejected.stderr).unwrap();
+        assert!(
+            error["error"]
+                .as_str()
+                .unwrap()
+                .contains("explicit comparison options")
+        );
+    }
+
+    for (field, value, message) in [
+        (
+            "schema_version",
+            json!(5),
+            "Unsupported syscall comparison report schema version",
+        ),
+        (
+            "time_window",
+            json!({"from_ns": 1, "through_ns": -1}),
+            "Invalid time window bounds",
+        ),
+        ("time_window", json!({}), "Invalid time window bounds"),
+        (
+            "timing_thresholds",
+            json!({"minimum_delta_ns": 1, "minimum_slower_percent": 101}),
+            "threshold must be from 0 to 100",
+        ),
+        (
+            "timing_anchor",
+            json!({"working": {"file_number": 0, "line": 3}, "failing": {"file_number": 1, "line": 3}}),
+            "requires one-based file and line positions",
+        ),
+        (
+            "timing_anchor",
+            json!({"working": {"file_number": 2, "line": 3}, "failing": {"file_number": 1, "line": 3}}),
+            "The report's timing reference must identify a reliably aligned call",
+        ),
+    ] {
+        let mut invalid = saved.clone();
+        invalid[field] = value;
+        fs::write(path.join(file), serde_json::to_vec(&invalid).unwrap()).unwrap();
+        let rejected = compare(path, &replay);
+        assert_eq!(rejected.status.code(), Some(1), "{field}");
+        assert!(rejected.stdout.is_empty(), "{field}");
+        let error: Value = serde_json::from_slice(&rejected.stderr).unwrap();
+        assert!(
+            error["error"].as_str().unwrap().contains(message),
+            "{error}"
+        );
+    }
+
+    fs::write(
+        path.join(file),
+        r#"{"schema_version":1,"filter":"clock_nanosleep","include_timing":false,"changes":[]}"#,
+    )
+    .unwrap();
+    let old = report(&compare(path, &replay));
+    assert_eq!(old["filter"], "clock_nanosleep");
+    assert_eq!(old["include_timing"], false);
+    assert_eq!(old["changes"], json!([]));
+    assert!(old.get("time_window").is_none());
+}
+
+#[test]
 fn compares_split_runs_and_rejects_mismatched_input_sets() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
