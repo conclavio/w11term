@@ -47,6 +47,7 @@ pub enum Action {
     Processes(process_list::Action),
     CaptureInterface(flame_graph::Connection, String),
     SaveSnapshot(flame_graph::Connection),
+    ExportSavedComparison(Arc<()>),
     SavedExpanded(Arc<()>, usize, bool),
     SavedLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
     Resize(u64, width::Action),
@@ -533,6 +534,9 @@ impl TerminalApp {
             Action::Processes(action) if self.health.open => self.health.process_action(action),
             Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
             Action::SaveSnapshot(source) => self.save_health_snapshot(source, ctx),
+            Action::ExportSavedComparison(visit) => {
+                self.export_saved_health_comparison(&visit, ctx)
+            }
             Action::SavedExpanded(visit, index, open) => {
                 if let Some(saved::ViewState::Ready {
                     visit: current,
@@ -652,7 +656,7 @@ impl TerminalApp {
     fn health_view(&self, ctx: &ViewContext<Self>) -> View {
         let health = &self.health;
         if let Some(saved) = &health.saved {
-            return saved.view(ctx);
+            return saved.view(self.export.pending.is_none(), ctx);
         }
         let inventory = health.inventory.as_ref();
         let processes = health.processes.as_ref();

@@ -148,6 +148,41 @@ try {
     $null = Wait-Until 'the file pickers reopen both Health snapshots together' {
         (Find-Element "Before${dot}Sampled $winter") -and (Find-Element "After${dot}Stale${dot}Sampled $summer")
     }
+
+    $exportTitle = 'Export SSH Health comparison as Markdown'
+    $exportButton = 'Export comparison as Markdown' + [char]0x2026
+    $markdownPath = Join-Path $State 'reviewed-health.md'
+    Click-HealthSnapshot $exportButton
+    $exportDialog = Wait-OwnedDialog $exportTitle
+    $null = Wait-Until 'cancel Markdown export' { [FixtureDialog]::ClickButton($exportDialog, 2) }
+    if ([IO.File]::Exists((Join-Path $State 'ssh-health-comparison.md'))) { throw 'Cancelled Markdown export left a report' }
+    Click-HealthSnapshot $exportButton
+    $exportDialog = Wait-OwnedDialog $exportTitle
+    $null = Wait-Until 'choose the Markdown export path' {
+        [FixtureDialog]::SetFilename($exportDialog, $markdownPath, 'ssh-health-comparison.md')
+    }
+    $original = [IO.File]::ReadAllBytes($winterFile)
+    try {
+        [IO.File]::WriteAllText($winterFile, '{"kind":"modified after viewing"}')
+        $null = Wait-Until 'save the frozen Markdown comparison' { [FixtureDialog]::ClickButton($exportDialog, 1) }
+        $null = Wait-Until 'the Markdown report was saved' { [IO.File]::Exists($markdownPath) }
+    } finally {
+        [IO.File]::WriteAllBytes($winterFile, $original)
+    }
+    $markdown = [IO.File]::ReadAllText($markdownPath)
+    foreach ($line in @(
+        '# SSH Health snapshot comparison',
+        ('- Snapshot ` winter-health.json `'),
+        "- Sampled $winter",
+        "- Sampled $summer (stale)",
+        "- Previous sample $previous",
+        "Available${dot}Before 6.0 MiB${dot}After 8.0 MiB${dot}Change +2.0 MiB",
+        "RX${dot}Before 2.0 KiB/s${dot}After Unavailable",
+        '## Processes'
+    )) {
+        if (!$markdown.Contains($line)) { throw "Missing comparison report text '$line'" }
+    }
+    if ($markdown.Contains($State)) { throw 'Markdown report exposed the absolute local source path' }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

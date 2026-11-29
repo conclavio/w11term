@@ -5,6 +5,7 @@ use serde::Deserialize;
 use std::{fs::File, io::Read, path::Path, sync::Arc};
 
 mod compare;
+mod markdown;
 
 const KIND: &str = "w11term-ssh-health";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;

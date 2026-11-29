@@ -68,6 +68,7 @@ pub(super) enum Purpose {
     SshLoginReport(String),
     SshLogSnapshot,
     SshHealthSnapshot,
+    SshHealthComparison,
     GroupJsonReport(String),
     GroupRunComparison(String),
     FolderComparison,
@@ -1054,6 +1055,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLoginReport(_)
             | Purpose::SshLogSnapshot
             | Purpose::SshHealthSnapshot
+            | Purpose::SshHealthComparison
             | Purpose::GroupJsonReport(_)
             | Purpose::GroupRunComparison(_)
             | Purpose::FolderComparison
@@ -1110,6 +1112,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Save SSH Health snapshot"),
                         "ssh-health.json",
                         w!("json"),
+                    ),
+                    Purpose::SshHealthComparison => (
+                        w!("Export SSH Health comparison as Markdown"),
+                        "ssh-health-comparison.md",
+                        w!("md"),
                     ),
                     Purpose::GroupJsonReport(suggestion) => (
                         w!("Save SSH group results as JSON"),
@@ -1175,7 +1182,10 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     _ => (w!("Save scrollback as text"), "terminal.txt", w!("txt")),
                 };
                 dialog.SetTitle(title)?;
-                if matches!(purpose, Purpose::SavePrivatePageMarkdown(_)) {
+                if matches!(
+                    purpose,
+                    Purpose::SavePrivatePageMarkdown(_) | Purpose::SshHealthComparison
+                ) {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                     dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
                         pszName: w!("Markdown (*.md)"),

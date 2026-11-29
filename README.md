@@ -956,7 +956,7 @@ Choose **Save SSH Health snapshot…** in the Health header to export the last s
 
 Reopen the JSON from **Diagnostics overview → Open saved diagnostic…** or find it through **Find saved diagnostic…**. The read-only view displays sample times in the time zone of the Windows machine viewing the file, with the offset in effect at each sample. To launch directly into a snapshot without opening a terminal session, run `w11term --open-health-snapshot PATH`.
 
-Choose **Compare saved diagnostics…** to open two snapshots together, or run `w11term --open-health-snapshot BEFORE --compare-with AFTER`. The viewer shows both readings and calculates changes where both values are available. It groups processes by command name and shows network errors and drops per sample. Reopen a comparison from recent diagnostics.
+Choose **Compare saved diagnostics…** to open two snapshots together, or run `w11term --open-health-snapshot BEFORE --compare-with AFTER`. The viewer shows both readings and calculates changes where both values are available. It groups processes by command name and shows network errors and drops per sample. Reopen a comparison from recent diagnostics. Use **Export comparison as Markdown…** in the header to save the full comparison, including collapsed sections and the two source filenames, for sharing.
 
 ## Inspect systemd services
 

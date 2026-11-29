@@ -1,5 +1,5 @@
 use super::*;
-use std::path::PathBuf;
+use std::{io::BufWriter, path::PathBuf};
 use w11term::diagnostic_history::Kind;
 
 mod document;
@@ -7,6 +7,7 @@ pub(in crate::app) use document::recognizes;
 
 const TITLE: &str = "Saved SSH Health snapshot";
 const COMPARISON_TITLE: &str = "SSH Health snapshot comparison";
+const EXPORT: &str = "Export comparison as Markdown…";
 
 enum Source {
     Snapshot(PathBuf),
@@ -15,7 +16,7 @@ enum Source {
 
 pub struct Loaded {
     source: Source,
-    document: document::Document,
+    document: Arc<document::Document>,
 }
 
 pub(super) enum ViewState {
@@ -50,7 +51,8 @@ impl ViewState {
         if comparison { COMPARISON_TITLE } else { TITLE }
     }
 
-    pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        let mut action = None;
         let body = match self {
             Self::Loading { .. } => caption("Opening saved SSH Health data…").into(),
             Self::Failed { error, .. } => caption(&document::display(error)).into(),
@@ -67,6 +69,23 @@ impl ViewState {
                         metadata(&document.header, path, "", true),
                     )),
                     Source::Comparison([before, after]) => {
+                        let export_visit = visit.clone();
+                        action = Some(
+                            title_tools::button(EXPORT)
+                                .width(32.0)
+                                .height(32.0)
+                                .is_enabled(export_idle)
+                                .on_click(ctx.callback(move |_| {
+                                    Message::Health(Action::ExportSavedComparison(
+                                        export_visit.clone(),
+                                    ))
+                                }))
+                                .content(
+                                    FontIcon::new()
+                                        .glyph("\u{e74e}")
+                                        .tooltip_with(title_tools::below(EXPORT)),
+                                ),
+                        );
                         let comparison = document.after.as_ref().expect("comparison header");
                         rows.extend([
                             KeyedView::new(
@@ -138,16 +157,19 @@ impl ViewState {
         Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
             .children((
-                Border::new().margin(10.0).content(diagnostics::header(
-                    self.title(),
-                    if self.title() == COMPARISON_TITLE {
-                        "Close SSH Health snapshot comparison"
-                    } else {
-                        "Close saved SSH Health snapshot"
-                    },
-                    ctx.callback(|_| Message::Health(Action::Close)),
-                    ctx,
-                )),
+                Border::new()
+                    .margin(10.0)
+                    .content(diagnostics::header_with_action(
+                        self.title(),
+                        if self.title() == COMPARISON_TITLE {
+                            "Close SSH Health snapshot comparison"
+                        } else {
+                            "Close saved SSH Health snapshot"
+                        },
+                        ctx.callback(|_| Message::Health(Action::Close)),
+                        action,
+                        ctx,
+                    )),
                 Border::new()
                     .grid_row(1)
                     .padding(Thickness::new(10.0, 0.0, 10.0, 10.0))
@@ -234,7 +256,12 @@ impl TerminalApp {
                         }
                     };
                     document
-                        .map(|document| Some(Box::new(Loaded { source, document })))
+                        .map(|document| {
+                            Some(Box::new(Loaded {
+                                source,
+                                document: Arc::new(document),
+                            }))
+                        })
                         .map_err(|error| format!("{error:#}"))
                 };
                 Message::Health(Action::SavedLoaded(ticket, result))
@@ -291,5 +318,42 @@ impl TerminalApp {
             },
             Err(error) => ViewState::Failed { error, comparison },
         });
+    }
+
+    pub(super) fn export_saved_health_comparison(
+        &mut self,
+        visit: &Arc<()>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(ViewState::Ready {
+            visit: current,
+            loaded,
+            ..
+        }) = &self.health.saved
+        else {
+            return;
+        };
+        if !self.health.open || !Arc::ptr_eq(current, visit) {
+            return;
+        }
+        let Source::Comparison(paths) = &loaded.source else {
+            return;
+        };
+        let document = loaded.document.clone();
+        let names = paths.each_ref().map(|path| {
+            path.file_name()
+                .map(|name| document::display(&name.to_string_lossy()))
+                .unwrap_or_else(|| "Unnamed snapshot".into())
+        });
+        self.begin_text_export(
+            text_export::Subject::SshHealthComparison,
+            move |file| {
+                document.write_comparison_markdown(
+                    names.each_ref().map(String::as_str),
+                    BufWriter::new(file),
+                )
+            },
+            ctx,
+        );
     }
 }

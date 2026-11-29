@@ -506,6 +506,26 @@ pub(super) fn header(
     close: Callback<()>,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
+    header_with_action(title, close_name, close, None, ctx)
+}
+
+pub(super) fn header_with_action(
+    title: &str,
+    close_name: &str,
+    close: Callback<()>,
+    action: Option<View>,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let close = Button::new().automation_name(close_name).on_click(close);
+    let actions = if let Some(action) = action {
+        StackPanel::new()
+            .grid_column(2)
+            .orientation(Orientation::Horizontal)
+            .spacing(4.0)
+            .children((action, close.content("Close")))
+    } else {
+        close.grid_column(2).content("Close")
+    };
     Grid::new()
         .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
         .column_spacing(8.0)
@@ -520,11 +540,7 @@ pub(super) fn header(
                 .text(title)
                 .font_size(18.0)
                 .text_wrapping(TextWrapping::Wrap),
-            Button::new()
-                .grid_column(2)
-                .automation_name(close_name)
-                .on_click(close)
-                .content("Close"),
+            actions,
         ))
 }
 
