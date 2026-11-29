@@ -304,6 +304,7 @@ pub fn parse(
                 modified_dates: ModifiedDateRange {
                     from: opts.remove("--modified-from").unwrap_or_default(),
                     through: opts.remove("--modified-through").unwrap_or_default(),
+                    local_time: false,
                 },
                 content_query: opts.remove("--contains").unwrap_or_default(),
             };

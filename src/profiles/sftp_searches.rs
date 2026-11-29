@@ -201,6 +201,7 @@ mod tests {
                 modified_dates: ModifiedDateRange {
                     from: "2025-01-01".into(),
                     through: "2025-12-31".into(),
+                    ..Default::default()
                 },
                 content_query: "request [id]".into(),
             },

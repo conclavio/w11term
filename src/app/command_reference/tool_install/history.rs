@@ -286,9 +286,10 @@ impl Panel {
                 .modified
                 .and_then(|time| chrono::DateTime::from_timestamp(i64::from(time), 0))
             {
+                let local = time.with_timezone(&chrono::Local);
                 fields.push(detail(
                     "modified",
-                    format!("Modified {}", time.format("%Y-%m-%d %H:%M UTC")),
+                    format!("Modified {}", local.format("%Y-%m-%d %H:%M %:z")),
                 ));
             }
             if !selected.active {

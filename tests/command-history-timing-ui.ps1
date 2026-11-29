@@ -65,15 +65,15 @@ try {
     $timingId = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'command-timing')
     $invariant = [Globalization.CultureInfo]::InvariantCulture
-    $start = [DateTimeOffset]::FromUnixTimeMilliseconds($slow.started_unix_ms).UtcDateTime.ToString('yyyy-MM-dd HH:mm:ss', $invariant)
-    $finish = [DateTimeOffset]::FromUnixTimeMilliseconds($slow.finished_unix_ms).UtcDateTime.ToString('yyyy-MM-dd HH:mm:ss', $invariant)
+    $start = [DateTimeOffset]::FromUnixTimeMilliseconds($slow.started_unix_ms).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+    $finish = [DateTimeOffset]::FromUnixTimeMilliseconds($slow.finished_unix_ms).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
     $ms = [uint64]$slow.duration_ms
     $elapsed = if ($ms -lt 1000) { "$ms ms" } elseif ($ms -lt 60000) {
         '{0}.{1:000} s' -f [int][Math]::Floor($ms / 1000), ($ms % 1000)
     } else {
         '{0}m {1:00}s' -f [int][Math]::Floor($ms / 60000), [int][Math]::Floor(($ms % 60000) / 1000)
     }
-    $expected = "Started $start UTC${dot}Finished $finish UTC${dot}Elapsed $elapsed"
+    $expected = "Started $start${dot}Finished $finish${dot}Elapsed $elapsed"
     $null = Wait-Until 'the selected command shows its timestamps and elapsed time' {
         $detail = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $timingId)
         $detail -and $detail.Current.Name -ceq $expected

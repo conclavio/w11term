@@ -563,7 +563,7 @@ Choose **Open full log…** from the file actions, search results, or a paused t
 
 Choose **Follow log** to jump to the end and read appended bytes as the log grows. **Pause follow** keeps your current position while checks for new output continue. Paging or searching also pauses follow. A shorter file or a changed byte sample at the saved boundaries marks a log change. Resuming follow after such a change opens the current file and restarts line numbering. The viewer uses a temporary local file and supports up to 256 MiB. Very long lines are shortened for display, and lines over 64 KiB are skipped during search. The lightweight **Follow tail** view continues to work for larger files.
 
-Choose **Properties…** on a file, folder or symbolic link to read its current metadata. The dialog shows the remote path, entry type, size in bytes, octal permissions, numeric owner and group, and modification and access times in UTC. Unreported fields are marked **Not reported**. For a symbolic link, the dialog shows the link’s own attributes and asks the server for its target path. This also works for a dangling link.
+Choose **Properties…** on a file, folder or symbolic link to read its current metadata. The dialog shows the remote path, entry type, size in bytes, octal permissions, numeric owner and group, and modification and access times in the Windows time zone. Unreported fields are marked **Not reported**. For a symbolic link, the dialog shows the link’s own attributes and asks the server for its target path. This also works for a dangling link.
 
 Choose **Open link target** in a symbolic link’s Properties to let the SFTP server resolve it. A directory opens in the drawer. A regular file is selected in its containing folder. If the server cannot resolve the link or list the destination, the drawer keeps the link’s Properties open and shows the error. If opening the target changes folders, **Back** returns to the source folder. **Back to search results** restores the search if you opened Properties from a result. [SFTP path resolution](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-02#section-6.11)
 
@@ -641,7 +641,7 @@ Open **More filters** to edit folder exclusions, file sizes, and modification da
 
 Use **Min size** or **Max size** to find regular files within inclusive size limits. Enter whole bytes or binary units such as `16 MiB`. Leave either bound blank for an open-ended range. Size filters apply before the result cap, and files whose size the server cannot report are omitted. The CLI offers `--min-size` and `--max-size`, and saved searches retain both limits.
 
-Use **Modified from** or **Modified through** with `YYYY-MM-DD` dates to filter by modification time. Both dates are inclusive UTC days. To search a single day, enter it in both fields. Date filters apply before the result cap, and entries whose modification time the server cannot report are omitted. Use `--modified-from` and `--modified-through` in the CLI. Saved searches retain these dates.
+Use **Modified from** or **Modified through** with `YYYY-MM-DD` dates to filter by modification time. Both dates are inclusive calendar days in the Windows time zone. To search a single day, enter it in both fields. Date filters apply before the result cap, and entries whose modification time the server cannot report are omitted. Saved searches use the Windows calendar dates when you run them. The CLI flags `--modified-from` and `--modified-through` use UTC days.
 
 Sort retained results by containing folder, filename, modification time, or file size. Sorting starts on page one, keeps marked downloads, and uses the scan’s existing metadata. Results without a reported modification time or regular file size sort last for that column. **Copy all paths** follows the displayed order across pages.
 
@@ -1125,7 +1125,7 @@ Choose **Show output in pane** to return to the source pane and scroll to where 
 
 When the shell reports a working directory, history shows the path captured at the command’s start. **Open command directory** opens an SSH path in the original pane’s file drawer while its connection is available, or opens a supported local path in File Explorer. A later directory change leaves the saved path intact.
 
-Command history shows the selected capture’s timestamps in UTC and the elapsed time observed between shell markers. Choose **Slowest first** under **Command order** to compare commands with measured durations. Captures without a start marker show their finish time and sort after timed commands.
+Command history shows the selected capture’s timestamps in the Windows time zone and the elapsed time observed between shell markers. Choose **Slowest first** under **Command order** to compare commands with measured durations. Captures without a start marker show their finish time and sort after timed commands.
 
 Choose **Insert command** to return to the source pane and paste the selected command for editing. Press Enter in the shell when you are ready to submit it. The action requires a live, writable shell on the same connection. Commands containing line breaks or tabs require bracketed paste.
 

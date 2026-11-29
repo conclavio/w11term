@@ -83,8 +83,8 @@ function Select-RetainedDotfile([int]$Pane, [string]$Id) {
     $label = $Id.Substring(0,12)
     if ($report.active_bundle_sha256 -ceq $Id) { $label += "${dot}Active" }
     if ($null -ne $version.modified) {
-        $time = [DateTimeOffset]::FromUnixTimeSeconds($version.modified).UtcDateTime
-        $label += $dot + $time.ToString("yyyy-MM-dd HH:mm 'UTC'", [Globalization.CultureInfo]::InvariantCulture)
+        $time = [DateTimeOffset]::FromUnixTimeSeconds($version.modified).ToLocalTime()
+        $label += $dot + $time.ToString('yyyy-MM-dd HH:mm zzz', [Globalization.CultureInfo]::InvariantCulture)
     }
     $comboType = [System.Windows.Automation.ControlType]::ComboBox
     $itemType = [System.Windows.Automation.ControlType]::ListItem

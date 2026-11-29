@@ -20,8 +20,8 @@ impl Version {
         self.time.map_or_else(
             || self.folder.to_string_lossy().into_owned(),
             |time| {
-                chrono::DateTime::<chrono::Utc>::from(time)
-                    .format("%Y-%m-%d %H:%M:%S%.3f UTC")
+                chrono::DateTime::<chrono::Local>::from(time)
+                    .format("%Y-%m-%d %H:%M:%S%.3f %:z")
                     .to_string()
             },
         )

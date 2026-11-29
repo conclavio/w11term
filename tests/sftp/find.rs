@@ -150,6 +150,7 @@ async fn modification_dates_include_the_whole_utc_day_before_the_result_cap() {
         modified_dates: ModifiedDateRange {
             from: from.into(),
             through: through.into(),
+            ..Default::default()
         },
         content_query: String::new(),
     };
