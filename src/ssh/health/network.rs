@@ -15,6 +15,33 @@ struct Interface {
     index: u32,
     received: u64,
     transmitted: u64,
+    problems: Option<PacketProblems>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PacketProblems {
+    pub receive_errors: u64,
+    pub receive_drops: u64,
+    pub transmit_errors: u64,
+    pub transmit_drops: u64,
+}
+
+impl PacketProblems {
+    fn since(self, previous: Self) -> Option<Self> {
+        Some(Self {
+            receive_errors: self.receive_errors.checked_sub(previous.receive_errors)?,
+            receive_drops: self.receive_drops.checked_sub(previous.receive_drops)?,
+            transmit_errors: self.transmit_errors.checked_sub(previous.transmit_errors)?,
+            transmit_drops: self.transmit_drops.checked_sub(previous.transmit_drops)?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PacketProblemReading {
+    Unavailable,
+    Measuring,
+    Counted(PacketProblems),
 }
 
 impl NetworkSample {
@@ -24,15 +51,7 @@ impl NetworkSample {
 
     /// Receive and transmit byte rates, averaged over the comparable interval.
     pub fn rates(&self, previous: &Self, name: &[u8]) -> Option<(u64, u64)> {
-        let elapsed = self.uptime.checked_sub(previous.uptime)?;
-        if elapsed.is_zero() || elapsed > MAX_INTERVAL {
-            return None;
-        }
-        let current = self.interfaces.get(name)?;
-        let before = previous.interfaces.get(name)?;
-        if current.index != before.index {
-            return None;
-        }
+        let (elapsed, current, before) = self.comparable(previous, name)?;
         let rate = |current: u64, before| {
             let delta = u128::from(current.checked_sub(before)?);
             u64::try_from(delta * 1_000_000_000 / elapsed.as_nanos()).ok()
@@ -41,6 +60,37 @@ impl NetworkSample {
             rate(current.received, before.received)?,
             rate(current.transmitted, before.transmitted)?,
         ))
+    }
+
+    /// Kernel interface error and drop counter increases over the comparable interval.
+    pub fn packet_problems(&self, previous: Option<&Self>, name: &[u8]) -> PacketProblemReading {
+        let Some(problems) = self.interfaces.get(name).and_then(|link| link.problems) else {
+            return PacketProblemReading::Unavailable;
+        };
+        previous
+            .and_then(|before| self.comparable(before, name))
+            .filter(|(_, current, before)| {
+                current.received >= before.received && current.transmitted >= before.transmitted
+            })
+            .and_then(|(_, _, before)| problems.since(before.problems?))
+            .map_or(
+                PacketProblemReading::Measuring,
+                PacketProblemReading::Counted,
+            )
+    }
+
+    fn comparable<'a>(
+        &'a self,
+        previous: &'a Self,
+        name: &[u8],
+    ) -> Option<(Duration, &'a Interface, &'a Interface)> {
+        let elapsed = self.uptime.checked_sub(previous.uptime)?;
+        if elapsed.is_zero() || elapsed > MAX_INTERVAL {
+            return None;
+        }
+        let current = self.interfaces.get(name)?;
+        let before = previous.interfaces.get(name)?;
+        (current.index == before.index).then_some((elapsed, current, before))
     }
 }
 
@@ -87,17 +137,28 @@ impl Decoder {
             return None;
         }
         let index = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
-        let received = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
-        let transmitted = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
-        if fields.next().is_some() {
-            return None;
-        }
+        let received = counter(fields.next()?)?;
+        let transmitted = counter(fields.next()?)?;
+        let problems = fields.next().and_then(|receive_errors| {
+            let problems = (|| {
+                let problems = PacketProblems {
+                    receive_errors: counter(receive_errors)?,
+                    receive_drops: counter(fields.next()?)?,
+                    transmit_errors: counter(fields.next()?)?,
+                    transmit_drops: counter(fields.next()?)?,
+                };
+                fields.next().is_none().then_some(problems)
+            })();
+            self.partial |= problems.is_none();
+            problems
+        });
         self.interfaces.insert(
             name.to_vec(),
             Interface {
                 index,
                 received,
                 transmitted,
+                problems,
             },
         );
         Some(())
@@ -111,6 +172,10 @@ impl Decoder {
             partial: partial || self.partial,
         })
     }
+}
+
+fn counter(value: &[u8]) -> Option<u64> {
+    std::str::from_utf8(value).ok()?.parse().ok()
 }
 
 #[cfg(test)]
@@ -149,6 +214,76 @@ mod tests {
         ] {
             assert_eq!(decode(records).unwrap().rates(&before, b"eth0"), None);
         }
+    }
+
+    #[test]
+    fn counts_receive_and_transmit_errors_and_drops_over_the_sample_interval() {
+        let before =
+            decode(b"network\teth0\t2\t100\t200\t80\t7\t20\t30\nnetwork-end\t100.25\tcomplete")
+                .unwrap();
+        let current =
+            decode(b"network\teth0\t2\t200\t400\t82\t14\t20\t33\nnetwork-end\t105.50\tcomplete")
+                .unwrap();
+        assert_eq!(
+            current.packet_problems(Some(&before), b"eth0"),
+            PacketProblemReading::Counted(PacketProblems {
+                receive_errors: 2,
+                receive_drops: 7,
+                transmit_errors: 0,
+                transmit_drops: 3,
+            })
+        );
+        let quiet =
+            decode(b"network\teth0\t2\t300\t600\t82\t14\t20\t33\nnetwork-end\t110.25\tcomplete")
+                .unwrap();
+        assert_eq!(
+            quiet.packet_problems(Some(&current), b"eth0"),
+            PacketProblemReading::Counted(PacketProblems::default())
+        );
+    }
+
+    #[test]
+    fn distinguishes_unavailable_counters_from_an_incomparable_interval() {
+        let before =
+            decode(b"network\teth0\t2\t100\t200\t80\t7\t20\t30\nnetwork-end\t100.25\tcomplete")
+                .unwrap();
+        assert_eq!(
+            before.packet_problems(None, b"eth0"),
+            PacketProblemReading::Measuring
+        );
+        for records in [
+            b"network\teth0\t3\t110\t250\t80\t9\t20\t31\nnetwork-end\t105.25\tcomplete".as_slice(),
+            b"network\teth0\t2\t90\t250\t80\t9\t20\t31\nnetwork-end\t105.25\tcomplete",
+            b"network\teth0\t2\t110\t250\t79\t9\t20\t31\nnetwork-end\t105.25\tcomplete",
+            b"network\teth0\t2\t110\t250\t80\t9\t20\t31\nnetwork-end\t99.25\tcomplete",
+            b"network\teth0\t2\t110\t250\t80\t9\t20\t31\nnetwork-end\t145.25\tcomplete",
+        ] {
+            let sample = decode(records).unwrap();
+            assert_eq!(
+                sample.packet_problems(Some(&before), b"eth0"),
+                PacketProblemReading::Measuring
+            );
+        }
+        let short = decode(b"network\teth0\t2\t110\t250\nnetwork-end\t105.25\tcomplete").unwrap();
+        assert!(!short.partial);
+        let malformed =
+            decode(b"network\teth0\t2\t110\t250\t8\tbad\t9\t10\nnetwork-end\t105.25\tcomplete")
+                .unwrap();
+        assert!(malformed.partial);
+        for sample in [&short, &malformed] {
+            assert_eq!(
+                sample.packet_problems(Some(&before), b"eth0"),
+                PacketProblemReading::Unavailable
+            );
+            assert_eq!(sample.rates(&before, b"eth0"), Some((2, 10)));
+        }
+        let after_short =
+            decode(b"network\teth0\t2\t130\t260\t80\t9\t20\t31\nnetwork-end\t110.25\tcomplete")
+                .unwrap();
+        assert_eq!(
+            after_short.packet_problems(Some(&short), b"eth0"),
+            PacketProblemReading::Measuring
+        );
     }
 
     #[test]

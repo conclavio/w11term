@@ -19,14 +19,17 @@ awk 'function network(    path, line, scan, row, separator, name, counters, inde
              sub(/^[[:blank:]]+/, "", line)
              if (separator == 0 || name == "" || name ~ /[\/[:space:]]/ || length(name) > 15 ||
                  split(line, counters, /[[:blank:]]+/) < 16 ||
-                 counters[1] !~ /^[0-9]+$/ || counters[9] !~ /^[0-9]+$/) {
+                 counters[1] !~ /^[0-9]+$/ || counters[9] !~ /^[0-9]+$/ ||
+                 counters[3] !~ /^[0-9]+$/ || counters[4] !~ /^[0-9]+$/ ||
+                 counters[11] !~ /^[0-9]+$/ || counters[12] !~ /^[0-9]+$/) {
                  status = "partial"
                  continue
              }
              index_path = "/sys/class/net/" name "/ifindex"
              if ((getline ifindex < index_path) <= 0 || ifindex !~ /^[0-9]+$/) ifindex = 0
              close(index_path)
-             printf "network\t%s\t%s\t%s\t%s\n", name, ifindex, counters[1], counters[9]
+             printf "network\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+                 name, ifindex, counters[1], counters[9], counters[3], counters[4], counters[11], counters[12]
          }
          close(path)
          printf "network-end\t%s\t%s\n", uptime, scan < 0 ? "partial" : status

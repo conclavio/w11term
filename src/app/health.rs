@@ -841,7 +841,7 @@ fn health_resources(
         expand(
             Resource::Network,
             "Network",
-            network::summary(snapshot.network.as_ref()),
+            network::summary(reading),
             &|| network::view(reading, health.connection, capture_idle, ctx.sender()),
         ),
         KeyedView::new(

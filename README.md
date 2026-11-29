@@ -936,7 +936,7 @@ Open **Pressure stalls** in SSH Health to see how often workloads waited on CPU,
 
 ## Inspect Linux network traffic
 
-Open **Network** to see average receive and transmit rates for each interface since the previous Health sample. New interfaces and reset counters show **Measuring traffic…** until there are comparable readings. The probe reports up to 512 interfaces and flags a partial sample. [Linux interface statistics](https://docs.kernel.org/6.14/networking/statistics.html)
+Open **Network** to see average receive and transmit rates and the number of interface errors and drops since the previous Health sample. The collapsed header shows how many interfaces reported an increase in errors or drops. New interfaces and reset counters need two comparable readings. The probe reports up to 512 interfaces and flags a partial sample. Linux includes receive packets missed by the device in the receive drop counter. [Linux interface statistics](https://docs.kernel.org/6.14/networking/statistics.html)
 
 Choose **Capture packets on** beside an interface to open a fresh capture draft for it. **Review packet capture** checks the draft against the SSH connection that supplied the interface. To use another connection, choose an interface there and review again. **Capture and save…** starts the reviewed capture after you choose a destination.
 

@@ -1,30 +1,42 @@
 use super::*;
-use w11term::{control::PacketCaptureOptions, ssh::health::NetworkSample};
+use w11term::{
+    control::PacketCaptureOptions,
+    ssh::health::{NetworkSample, PacketProblemReading, PacketProblems},
+};
 
-pub(super) fn summary(sample: Option<&NetworkSample>) -> String {
-    let Some(sample) = sample else {
+pub(super) fn summary(reading: &Reading) -> String {
+    let (Some(sample), Some(rows)) = (&reading.snapshot.network, &reading.network) else {
         return "Network counters unavailable".into();
     };
-    let count = sample.names().len();
+    let count = rows.data.len();
     let label = if count == 1 {
         "interface"
     } else {
         "interfaces"
     };
     let coverage = if sample.partial { " · Partial" } else { "" };
-    format!("{count} {label}{coverage}")
+    if rows.with_problems != 0 {
+        format!(
+            "{count} {label}{coverage} · {} with errors or drops",
+            rows.with_problems
+        )
+    } else {
+        format!("{count} {label}{coverage}")
+    }
 }
 
 struct Row {
     key: String,
     name: String,
     rates: String,
+    problems: PacketProblemReading,
     capture_name: Option<String>,
 }
 
 pub(super) struct Rows {
     revision: u64,
     data: Rc<[Row]>,
+    with_problems: usize,
 }
 
 impl Rows {
@@ -36,7 +48,7 @@ impl Rows {
                 let changed = prior_sample.is_none_or(|prior| prior.names().ne(sample.names()));
                 rows.revision.wrapping_add(u64::from(changed))
             });
-        let data = sample
+        let data: Rc<[Row]> = sample
             .names()
             .map(|raw_name| {
                 let name = diagnostics::safe_text(&String::from_utf8_lossy(raw_name));
@@ -52,6 +64,7 @@ impl Rows {
                     key: format!("{raw_name:?}"),
                     name,
                     rates,
+                    problems: sample.packet_problems(prior_sample, raw_name),
                     capture_name: std::str::from_utf8(raw_name)
                         .ok()
                         .filter(|name| is_named_interface(name))
@@ -59,7 +72,20 @@ impl Rows {
                 }
             })
             .collect();
-        Self { revision, data }
+        let with_problems = data
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.problems,
+                    PacketProblemReading::Counted(counts) if counts != PacketProblems::default()
+                )
+            })
+            .count();
+        Self {
+            revision,
+            data,
+            with_problems,
+        }
     }
 
     fn source(
@@ -86,9 +112,24 @@ impl Row {
         capture_idle: bool,
         sender: &LocalSender<Message>,
     ) -> View {
+        let problems = match self.problems {
+            PacketProblemReading::Unavailable => "Packet counters unavailable".into(),
+            PacketProblemReading::Measuring => "Measuring errors and drops…".into(),
+            PacketProblemReading::Counted(counts) if counts == PacketProblems::default() => {
+                "No errors or drops".into()
+            }
+            PacketProblemReading::Counted(counts) => format!(
+                "RX errors {}, drops {} · TX errors {}, drops {}",
+                counts.receive_errors,
+                counts.receive_drops,
+                counts.transmit_errors,
+                counts.transmit_drops
+            ),
+        };
         let summary = StackPanel::new().spacing(2.0).children((
             caption(&self.name),
             caption(&self.rates).automation_name(format!("{} · {}", self.name, self.rates)),
+            caption(&problems).automation_name(format!("{} · {problems}", self.name)),
         ));
         let Some(name) = self.capture_name.clone() else {
             return summary;
@@ -137,7 +178,7 @@ pub(super) fn view(
     }
     let source = flame_graph::Connection { pane, generation };
     StackPanel::new().spacing(5.0).children((
-        caption("Receive and transmit rates since the previous sample"),
+        caption("Traffic rates and packet counts since the previous sample"),
         ItemsRepeater::new().virtual_source(rows.source(source, capture_idle, sender)),
     ))
 }

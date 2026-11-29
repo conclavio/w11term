@@ -84,7 +84,7 @@ class HealthProbe(unittest.TestCase):
                 [b"pressure\tcpu\t" + cpu],
             )
 
-    def test_network_rows_use_the_receive_and_transmit_byte_fields(self):
+    def test_network_rows_use_the_receive_and_transmit_byte_error_and_drop_fields(self):
         with tempfile.TemporaryDirectory(prefix="w11term-network-") as directory:
             device = Path(directory) / "net-dev"
             device.write_bytes(
@@ -98,7 +98,9 @@ class HealthProbe(unittest.TestCase):
                 ["/bin/sh"], input=probe, capture_output=True, check=True, timeout=7
             ).stdout.splitlines()
         index = Path("/sys/class/net/lo/ifindex").read_bytes().strip()
-        self.assertIn(b"network\tlo\t" + index + b"\t18446744073709551615\t2048", lines)
+        self.assertIn(
+            b"network\tlo\t" + index + b"\t18446744073709551615\t2048\t8\t9\t4\t5", lines
+        )
         uptime = next(line.split(b"\t")[1] for line in lines if line.startswith(b"uptime\t"))
         self.assertIn(b"network-end\t" + uptime + b"\tcomplete", lines)
 

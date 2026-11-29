@@ -47,10 +47,14 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled) {
         $loRx = if ($Second) { 0 } else { 100 }
         $vethIndex = if ($Second) { 11 } else { 10 }
         $vethRx = if ($Second) { 200 } else { 100 }
+        $ethErrors = if ($Second) { 82 } else { 80 }
+        $ethDrops = if ($Second) { 14 } else { 7 }
+        $ethTxDrops = if ($Second) { 33 } else { 30 }
         $lines += @(
-            "network${tick}eth0${tick}2${tick}${ethRx}${tick}2048",
-            "network${tick}lo${tick}1${tick}${loRx}${tick}100",
-            "network${tick}veth0${tick}${vethIndex}${tick}${vethRx}${tick}100",
+            "network${tick}eth0${tick}2${tick}${ethRx}${tick}2048${tick}${ethErrors}${tick}${ethDrops}${tick}20${tick}${ethTxDrops}",
+            "network${tick}lo${tick}1${tick}${loRx}${tick}100${tick}3${tick}6${tick}0${tick}0",
+            "network${tick}veth0${tick}${vethIndex}${tick}${vethRx}${tick}100${tick}0${tick}0${tick}0${tick}0",
+            "network${tick}quiet0${tick}4${tick}100${tick}200${tick}10${tick}20${tick}30${tick}40",
             "network-end${tick}${netTime}${tick}complete"
         )
     }
@@ -127,9 +131,11 @@ try {
     }
     $dot = ' ' + [char]0xb7 + ' '
     $measuring = 'Measuring traffic' + [char]0x2026
+    $measuringProblems = 'Measuring errors and drops' + [char]0x2026
     Set-NativeExpansion 'Network' $true
     $null = Wait-Until 'first network sample discovers interfaces without inventing rates' {
-        (Find-Element '3 interfaces') -and (Find-Element "eth0${dot}$measuring")
+        (Find-Element '4 interfaces') -and (Find-Element "eth0${dot}$measuring") -and
+            (Find-Element "eth0${dot}$measuringProblems")
     }
     Write-Snapshot -Second
     Click-Health 'Refresh SSH Health'
@@ -137,6 +143,12 @@ try {
     $null = Wait-Until 'per-interface traffic distinguishes zero from reset and replacement' {
         (Find-Element "eth0${dot}RX 2.0 KiB/s${dot}TX 0 B/s") -and
             (Find-Element "lo${dot}$measuring") -and (Find-Element "veth0${dot}$measuring")
+    }
+    $null = Wait-Until 'packet counts show interval increases, a quiet link, and a reset link' {
+        (Find-Element "4 interfaces${dot}1 with errors or drops") -and
+            (Find-Element "eth0${dot}RX errors 2, drops 7${dot}TX errors 0, drops 3") -and
+            (Find-Element "quiet0${dot}No errors or drops") -and (Find-Element "lo${dot}$measuringProblems") -and
+            (Find-Element "veth0${dot}$measuringProblems")
     }
     Set-NativeExpansion 'Network' $false
     $null = Wait-Until 'the pressure summary names all three resources' {
