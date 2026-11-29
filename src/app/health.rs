@@ -10,6 +10,7 @@ mod inventory_control;
 mod network;
 mod pressure;
 mod process_list;
+mod report;
 mod width;
 
 pub(super) const LABEL: &str = "SSH Health";
@@ -43,6 +44,7 @@ pub enum Action {
     Control(inventory_control::Action),
     Processes(process_list::Action),
     CaptureInterface(flame_graph::Connection, String),
+    SaveSnapshot(flame_graph::Connection),
     Resize(u64, width::Action),
 }
 
@@ -53,15 +55,18 @@ struct Pending {
 }
 
 struct Reading {
-    snapshot: Snapshot,
+    snapshot: Arc<Snapshot>,
+    previous_snapshot: Option<Arc<Snapshot>>,
+    previous_timestamp: Option<chrono::DateTime<chrono::FixedOffset>>,
     cpu: Option<u8>,
+    core_usage: Arc<[(u32, Option<u8>)]>,
     cpu_window: cpu_history::Window,
     cores: VirtualSource,
     mounts: disk::MountRows,
     network: Option<network::Rows>,
     block_io: Option<block_io::Rows>,
     rankings: Option<Rankings>,
-    timestamp: String,
+    timestamp: chrono::DateTime<chrono::FixedOffset>,
 }
 
 struct Rankings {
@@ -241,10 +246,12 @@ impl Panel {
                 let sample = self.cpu_history.observe(
                     now,
                     &snapshot,
-                    self.reading.as_ref().map(|reading| &reading.snapshot),
+                    self.reading
+                        .as_ref()
+                        .map(|reading| reading.snapshot.as_ref()),
                 );
                 self.reading = Some(Reading::new(
-                    *snapshot,
+                    Arc::from(snapshot),
                     sample,
                     self.reading.as_ref(),
                     connection,
@@ -271,14 +278,14 @@ impl Panel {
 
 impl Reading {
     fn new(
-        snapshot: Snapshot,
+        snapshot: Arc<Snapshot>,
         sample: cpu_history::Sample,
         previous: Option<&Self>,
         connection: Connection,
         sender: LocalSender<Message>,
     ) -> Self {
         let before = previous.map(|reading| &reading.snapshot);
-        let cores = cpu_history::core_rows(sample.cores, sample.window.clone(), previous);
+        let cores = cpu_history::core_rows(sample.cores.clone(), sample.window.clone(), previous);
         let network = snapshot
             .network
             .as_ref()
@@ -338,14 +345,17 @@ impl Reading {
         };
         Self {
             snapshot,
+            previous_snapshot: previous.map(|before| before.snapshot.clone()),
+            previous_timestamp: previous.map(|before| before.timestamp),
             cpu: sample.total,
+            core_usage: sample.cores,
             cpu_window: sample.window,
             cores,
             mounts,
             network,
             block_io,
             rankings,
-            timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+            timestamp: chrono::Local::now().fixed_offset(),
         }
     }
 }
@@ -487,6 +497,7 @@ impl TerminalApp {
             }
             Action::Processes(action) if self.health.open => self.health.process_action(action),
             Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
+            Action::SaveSnapshot(source) => self.save_health_snapshot(source, ctx),
             Action::Resize(epoch, action) => self.resize_health(epoch, action),
             Action::Sample(ticket, result)
                 if self
@@ -705,7 +716,10 @@ impl TerminalApp {
                                 .font_size(18.0),
                             caption(&triage::display_output(endpoint)),
                         )),
-                        inventory.map_or_else(View::empty, |view| view.follow_button(ctx)),
+                        inventory.map_or_else(
+                            || report::save_button(health, self.export.pending.is_none(), ctx),
+                            |view| view.follow_button(ctx),
+                        ),
                         title_tools::button(refresh)
                             .grid_column(2)
                             .is_enabled(
@@ -766,7 +780,10 @@ fn sampling_label(health: &Panel) -> Option<KeyedView> {
     };
     Some(KeyedView::new(
         "last-sampled",
-        caption(&format!("{status} {}", reading.timestamp)),
+        caption(&format!(
+            "{status} {}",
+            reading.timestamp.format("%H:%M:%S")
+        )),
     ))
 }
 

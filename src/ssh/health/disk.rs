@@ -54,7 +54,7 @@ impl RemotePath {
         Self::new(bytes)
     }
 
-    pub(super) fn as_bytes(&self) -> &[u8] {
+    pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
 

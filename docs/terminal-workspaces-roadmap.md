@@ -350,7 +350,7 @@ Windows Reactor already exposes native Expander, TreeView, ItemsRepeater and Web
 
 ### Ship order
 
-1. **Health and resource breakdowns.** Ship the read-only overview with expandable CPU, memory, and mountpoints. Show the last successful refresh and distinguish a stale sample from a current one. Add on-demand process rankings and directory size drill-downs next, with separate collection limits.
+1. **Health and resource breakdowns.** Ship the read-only overview with expandable CPU, memory, and mountpoints. Show the last successful refresh and distinguish a stale sample from a current one. Add on-demand process rankings and directory size drill-downs next, with separate collection limits. Export the current sample as a versioned JSON report with its SSH endpoint, local sample time, and coverage.
 2. **Searchable logs.** Add the document view with follow controls, then link exact log sources from read-only systemd and Docker views. Add service or container changes later, with the exact target and action shown before submission.
 3. **Remote files.** Add inline listing metadata and Markdown Source and Preview modes. Build desktop VS Code handoff on the SFTP drawer’s existing remote editor. Let the operator review and upload changes, check for remote conflicts and preserve file encoding and line endings. [Existing SFTP save logic](../src/sftp/editor.rs) · [Cyberdog editor workflow](https://github.com/pickywawa/cyberdog#built-in-editor)
 4. **Vault references in SSH profiles.** Store references in profiles and resolve them when connecting. Start with Windows credential storage and add an external provider after the authentication flow is established. [Cyberdog vault integrations](https://github.com/pickywawa/cyberdog#secret-vault-integrations)

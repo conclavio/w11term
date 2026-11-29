@@ -950,6 +950,10 @@ Use **Browse mountpoints** beside a device to see filesystems with that device n
 
 Open **SSH Health** from the tab menu. Drag the divider along the sidebar’s left edge, or use **SSH Health sidebar width** in its header to narrow, widen, or reset it with the keyboard. w11term remembers the width between launches and fits it to smaller windows so the terminal stays visible.
 
+## Save an SSH Health snapshot
+
+Choose **Save SSH Health snapshot…** in the Health header to export the last sample as JSON. The file holds the SSH endpoint, Windows-local sample time and offset, CPU, memory, pressure, mounts, device activity, network, and any process readings already collected. The snapshot is fixed when the Save dialog opens. It marks stale or partial data and preserves missing values separately from zero. Linux paths and device names that contain invalid UTF-8 also include their original bytes in base64.
+
 ## Inspect systemd services
 
 Open **SSH Health** from the tab menu, then choose **Systemd services**. The view combines installed service files and loaded units with failed services first. Filter by unit name, state, or description. Choose a service to read up to 200 recent journal entries, then use **Back to services** to return to the same filter.

@@ -29,7 +29,7 @@ pub(super) struct Window {
 
 pub(super) struct Sample {
     pub(super) total: Option<u8>,
-    pub(super) cores: Vec<(u32, Option<u8>)>,
+    pub(super) cores: Arc<[(u32, Option<u8>)]>,
     pub(super) window: Window,
 }
 
@@ -101,7 +101,7 @@ impl History {
         let consecutive = self.advance(at, snapshot.uptime_seconds);
         let previous = previous.filter(|_| consecutive);
         let total = previous.and_then(|before| snapshot.cpu.utilization(before.cpu));
-        let cores: Vec<_> = snapshot
+        let cores: Arc<[_]> = snapshot
             .cores
             .iter()
             .map(|(&id, &ticks)| {
@@ -189,7 +189,7 @@ impl Window {
 }
 
 pub(super) fn core_rows(
-    data: Vec<(u32, Option<u8>)>,
+    data: Arc<[(u32, Option<u8>)]>,
     window: Window,
     previous: Option<&Reading>,
 ) -> VirtualSource {

@@ -67,6 +67,7 @@ pub(super) enum Purpose {
     GroupReport(String),
     SshLoginReport(String),
     SshLogSnapshot,
+    SshHealthSnapshot,
     GroupJsonReport(String),
     GroupRunComparison(String),
     FolderComparison,
@@ -1045,6 +1046,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::GroupReport(_)
             | Purpose::SshLoginReport(_)
             | Purpose::SshLogSnapshot
+            | Purpose::SshHealthSnapshot
             | Purpose::GroupJsonReport(_)
             | Purpose::GroupRunComparison(_)
             | Purpose::FolderComparison
@@ -1096,6 +1098,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Save SSH log snapshot"),
                         "ssh-log-snapshot.txt",
                         w!("txt"),
+                    ),
+                    Purpose::SshHealthSnapshot => (
+                        w!("Save SSH Health snapshot"),
+                        "ssh-health.json",
+                        w!("json"),
                     ),
                     Purpose::GroupJsonReport(suggestion) => (
                         w!("Save SSH group results as JSON"),

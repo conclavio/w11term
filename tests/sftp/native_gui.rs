@@ -422,6 +422,126 @@ async fn native_ssh_health_opens_packet_capture_on_the_selected_connection() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "exports a frozen and a stale SSH Health reading through the native JSON save dialog"]
+async fn native_ssh_health_snapshot_freezes_the_current_measurements() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let start = concat!(
+        "w11term-health-v1\nuptime\t100.25\nload\t1.0\t0.5\t0.1\n",
+        "cpu\tcpu\t50\t0\t0\t150\ncpu\tcpu0\t50\t0\t0\t150\n",
+        "memory\tMemTotal\t8192\nmemory\tMemFree\t4096\nmemory\tMemAvailable\t6144\n",
+        "network\teth0\t2\t1024\t2048\t1\t3\t5\t7\nnetwork-end\t100.25\tcomplete\n",
+        "block-io\t259\t0\tnvme0n1\t15\t100\t200\t8000\t7\nblock-io-end\t100.25\tcomplete\n",
+        "end\n"
+    );
+    let selected = [
+        concat!(
+            "w11term-health-v1\nuptime\t105.50\nload\t1.5\t0.5\t0.1\n",
+            "cpu\tcpu\t100\t0\t0\t200\ncpu\tcpu0\t100\t0\t0\t200\n",
+            "memory\tMemTotal\t8192\nmemory\tMemFree\t4096\nmemory\tMemAvailable\t6144\n",
+            "pressure\tio\tsome avg10=2.50 avg60=1.00 avg300=0.25\n",
+            "mount\t22\t/data\\040archive\txfs\t259:0\n",
+            "mount\t24\t/backup"
+        )
+        .as_bytes(),
+        b"\xff\text4\t8:0\n",
+        concat!(
+            "space\t10240\t5120\t5120\t/data archive\n",
+            "network\teth0\t2\t11776\t2048\t3\t10\t5\t10\nnetwork-end\t105.50\tcomplete\n",
+            "block-io\t259\t0\tnvme0n1\t15\t121\t242\t11150\t2\nblock-io-end\t105.50\tcomplete\n",
+            "end\n"
+        )
+        .as_bytes(),
+    ]
+    .concat();
+    let next = concat!(
+        "w11term-health-v1\nuptime\t110.75\nload\t4.0\t2.0\t0.1\n",
+        "cpu\tcpu\t130\t0\t0\t300\nmemory\tMemTotal\t16384\nmemory\tMemFree\t8192\nend\n"
+    );
+    for (name, data) in [
+        ("health-mode", b"sample".as_slice()),
+        ("health-trace", b"".as_slice()),
+        ("health-sample", start.as_bytes()),
+        ("health-sample-selected", selected.as_slice()),
+        ("health-sample-next", next.as_bytes()),
+        ("health-process-sample", b"process-units\t100.25\t100\t4096\nprocess\t42\t7\t20\t10\t256\tworker\nprocess-end\tcomplete\n"),
+        ("health-process-sample-selected", b"process-units\t105.50\t100\t4096\nprocess\t42\t7\t860\t10\t512\tworker\nprocess-end\tpartial\n"),
+        ("health-process-sample-next", b"process-units\t110.75\t100\t4096\nprocess\t42\t11\t30\t10\t768\treplacement worker\nprocess-end\tcomplete\n"),
+    ] {
+        fs::write(root.join(name), data).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-snapshot-ui.ps1", &ssh, state.path());
+    let read = |file: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(state.path().join(file)).unwrap()).unwrap()
+    };
+    let report = read("selected-health.json");
+    assert_eq!(report["kind"], "w11term-ssh-health");
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["endpoint"]["host"], ssh.host);
+    assert_eq!(report["endpoint"]["port"], ssh.port);
+    assert_eq!(report["endpoint"]["user"], ssh.user);
+    let time =
+        chrono::DateTime::parse_from_rfc3339(report["sampled_at"].as_str().unwrap()).unwrap();
+    assert_eq!(time.offset(), time.with_timezone(&chrono::Local).offset());
+    assert!(report["previous_sampled_at"].as_str().is_some());
+    assert_eq!(report["stale"], false);
+    assert_eq!(report["uptime_seconds"], 105);
+    assert_eq!(report["load_average"]["one_minute"], 1.5);
+    assert_eq!(report["cpu"]["total_percent"], 50);
+    assert_eq!(
+        report["cpu"]["logical_cpus"][0],
+        json!({"id": 0, "percent": 50})
+    );
+    assert_eq!(report["memory"]["total_bytes"], 8 * 1024 * 1024);
+    assert_eq!(
+        report["pressure"]["io_some_percent"],
+        json!([2.5, 1.0, 0.25])
+    );
+    assert_eq!(report["mounts"][0]["path_bytes_base64"], "L2JhY2t1cP8=");
+    assert_eq!(report["mounts"][1]["path"], "/data archive");
+    assert_eq!(report["mounts"][1]["device_number"], "259:0");
+    assert_eq!(report["mounts"][1]["space"]["available_bytes"], 5120);
+    let disk = &report["block_io"]["devices"][0];
+    assert_eq!(disk["in_flight"], 2);
+    assert_eq!(
+        disk["interval"],
+        json!({
+            "read_bytes_per_second": 2048,
+            "write_bytes_per_second": 4096,
+            "busy_percent": 60
+        })
+    );
+    let network = &report["network"]["interfaces"][0];
+    assert_eq!(network["receive_bytes_per_second"], 2048);
+    assert_eq!(network["transmit_bytes_per_second"], 0);
+    assert_eq!(network["packet_problems"]["receive_drops"], 7);
+    assert_eq!(report["processes"]["state"], "partial");
+    assert_eq!(
+        report["processes"]["entries"][0]["cpu_tenths_percent"],
+        1600
+    );
+
+    let stale = read("stale-health.json");
+    assert_eq!(stale["stale"], true);
+    assert_eq!(stale["uptime_seconds"], 110);
+    assert_eq!(stale["block_io"], serde_json::Value::Null);
+    assert_eq!(stale["network"], serde_json::Value::Null);
+    assert_eq!(
+        stale["processes"]["entries"][0]["name"],
+        "replacement worker"
+    );
+    assert_eq!(
+        stale["processes"]["entries"][0]["cpu_tenths_percent"],
+        serde_json::Value::Null
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "browses, refreshes, and reviews a process for CPU profiling from SSH Health"]
 async fn native_ssh_health_processes_filter_rank_and_refresh() {
     let accepted = Arc::new(AtomicUsize::new(0));
