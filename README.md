@@ -922,6 +922,10 @@ The OpenSSH importer reads `HostKeyAlias` independently for the destination
 and each jump. Profiles store it in the optional `host_key_alias` field.
 [OpenSSH HostKeyAlias](https://man.openbsd.org/ssh_config#HostKeyAlias)
 
+## Resize SSH Health
+
+Open **SSH Health** from the tab menu. Drag the divider along the sidebar’s left edge, or use **SSH Health sidebar width** in its header to narrow, widen, or reset it with the keyboard. w11term remembers the width between launches and fits it to smaller windows so the terminal stays visible.
+
 ## Inspect systemd services
 
 Open **SSH Health** from the tab menu, then choose **Systemd services**. The view combines installed service files and loaded units with failed services first. Filter by unit name, state, or description. Choose a service to read up to 200 recent journal entries, then use **Back to services** to return to the same filter.

@@ -5,6 +5,7 @@ use w11term::ssh::health::{Process, Processes, Snapshot};
 mod disk;
 mod inventory;
 mod inventory_control;
+mod width;
 
 pub(super) const LABEL: &str = "SSH Health";
 const POLL: Duration = Duration::from_secs(5);
@@ -32,6 +33,7 @@ pub enum Action {
     Disk(disk::Action),
     Inventory(inventory::Action),
     Control(inventory_control::Action),
+    Resize(u64, width::Action),
 }
 
 struct Pending {
@@ -72,6 +74,7 @@ pub(super) struct Panel {
     disk_revision: u64,
     inventory: Option<inventory::Browser>,
     inventory_control: inventory_control::Operations,
+    resize: width::Resize,
 }
 
 impl Panel {
@@ -85,6 +88,7 @@ impl Panel {
 
     pub(super) fn close(&mut self) {
         self.open = false;
+        self.resize.close();
         self.timer = None;
         self.inventory = None;
         self.select(None, None);
@@ -387,6 +391,7 @@ impl TerminalApp {
             }
             Action::Inventory(action) => self.health_inventory_action(action, ctx),
             Action::Control(action) => self.health_control_action(action, ctx),
+            Action::Resize(epoch, action) => self.resize_health(epoch, action),
             Action::Sample(ticket, result)
                 if self
                     .health
@@ -486,11 +491,6 @@ impl TerminalApp {
         );
     }
 
-    pub(super) fn with_health(&self, content: View, ctx: &ViewContext<Self>) -> View {
-        let width = (self.width * 0.34).clamp(272.0, 420.0);
-        self.diagnostics_layout(content, "ssh-health", self.health_view(ctx), width)
-    }
-
     fn health_view(&self, ctx: &ViewContext<Self>) -> View {
         let health = &self.health;
         let inventory = health.inventory.as_ref();
@@ -564,6 +564,7 @@ impl TerminalApp {
                         GridLength::Auto,
                         GridLength::Auto,
                         GridLength::Auto,
+                        GridLength::Auto,
                     ])
                     .children((
                         StackPanel::new().spacing(3.0).children((
@@ -598,8 +599,17 @@ impl TerminalApp {
                                     .glyph("\u{e72c}")
                                     .tooltip_with(title_tools::below(refresh)),
                             ),
+                        if self.diagnostics_window_is_empty() {
+                            View::empty()
+                        } else {
+                            health.resize.menu(
+                                self.width,
+                                self.appearance.read().unwrap().ssh_health_width,
+                                ctx,
+                            )
+                        },
                         title_tools::button(close)
-                            .grid_column(3)
+                            .grid_column(4)
                             .on_click(ctx.callback(|_| Message::Health(Action::Close)))
                             .content(
                                 FontIcon::new()

@@ -6246,6 +6246,21 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "drags the native SSH Health sidebar and restores its width after restart"]
+async fn native_ssh_health_sidebar_width_persists_and_fits_the_window() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), _remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("ssh-health-sidebar-width-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "reads bounded historical Docker and systemd log ranges in the Windows time zone"]
 async fn native_ssh_log_history_uses_absolute_ranges_and_bounds_output() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {

@@ -1048,7 +1048,7 @@ impl TerminalApp {
         .find_map(|(open, label)| open.then_some(label))
     }
 
-    fn diagnostics_window_is_empty(&self) -> bool {
+    pub(super) fn diagnostics_window_is_empty(&self) -> bool {
         self.tabs.active_id().is_none() && self.incoming.is_none() && self.outgoing.is_none()
     }
 
@@ -1065,16 +1065,37 @@ impl TerminalApp {
         panel: View,
         width: f64,
     ) -> View {
+        self.sidebar_layout(content, key, panel, width, None)
+    }
+
+    pub(super) fn sidebar_layout(
+        &self,
+        content: View,
+        key: &'static str,
+        panel: View,
+        width: f64,
+        divider: Option<(f64, View)>,
+    ) -> View {
         let frame = Border::new().background(Color::rgb(35, 35, 35));
         if self.diagnostics_window_is_empty() {
             return frame.content(panel);
         }
-        Grid::new()
-            .columns([GridLength::Star(1.0), GridLength::Pixel(width)])
-            .keyed_children([
-                KeyedView::new("terminal", Border::new().content(content)),
-                KeyedView::new(key, frame.grid_column(1).content(panel)),
-            ])
+        let mut columns = vec![GridLength::Star(1.0)];
+        let mut children = vec![KeyedView::new("terminal", Border::new().content(content))];
+        if let Some((thickness, view)) = divider {
+            columns.push(GridLength::Pixel(thickness));
+            children.push(KeyedView::new(
+                "sidebar-divider",
+                Border::new().grid_column(1).content(view),
+            ));
+        }
+        let panel_column = columns.len();
+        columns.push(GridLength::Pixel(width));
+        children.push(KeyedView::new(
+            key,
+            frame.grid_column(panel_column as i32).content(panel),
+        ));
+        Grid::new().columns(columns).keyed_children(children)
     }
 
     fn diagnostics_view(&self, ctx: &ViewContext<Self>) -> View {

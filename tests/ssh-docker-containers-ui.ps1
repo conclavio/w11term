@@ -24,11 +24,19 @@ function Assert-LiveShell([string]$Marker) {
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3',$Marker)
 }
 
-function Get-ContainerLog {
-    $result = Find-Element 'Container logs'
-    if ($result) {
-        $result.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+function Get-ContainerLogDocument {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $id = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'ssh-inventory-log')
+    $element = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
+    $pattern = $null
+    if ($element -and $element.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
+        @{ Element = $element; Text = $pattern.DocumentRange.GetText(-1) }
     }
+}
+
+function Get-ContainerLog {
+    (Get-ContainerLogDocument).Text
 }
 
 function Has-BothStreams {
@@ -128,11 +136,10 @@ try {
     [IO.File]::AppendAllText($followOutput, "$burst`n")
     Assert-LiveShell 'shell-during-docker-follow/'
     $null = Wait-Until 'bounded live viewer scrolls to the newest lines' {
-        $log = Find-Element 'Container logs'
+        $log = Get-ContainerLogDocument
         if ($log -and (Find-Element 'Older lines dropped from the live buffer')) {
-            $text = $log.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
-            $scroll = Find-NativeVerticalScroll $log
-            $text.Contains('docker volume line 2200') -and $scroll -and $scroll.Current.VerticalScrollPercent -ge 99.5
+            $scroll = Find-NativeVerticalScroll $log.Element
+            $log.Text.Contains('docker volume line 2200') -and $scroll -and $scroll.Current.VerticalScrollPercent -ge 99.5
         }
     }
     $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
