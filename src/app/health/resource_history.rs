@@ -1,6 +1,8 @@
 use super::*;
 use std::collections::{BTreeSet, VecDeque};
-use w11term::ssh::health::{BlockIoUsage, MAX_BLOCK_DEVICES, MAX_INTERFACES, Memory};
+use w11term::ssh::health::{
+    BlockIoUsage, MAX_BLOCK_DEVICES, MAX_INTERFACES, Memory, PressureStalls,
+};
 
 const SLOTS: usize = 24;
 const LONG_INTERVAL: Duration = Duration::from_secs(12);
@@ -23,9 +25,20 @@ struct Slot {
     memory: MemoryUsage,
     network: BTreeMap<network::InterfaceId, (u64, u64)>,
     block: BTreeMap<disk::Device, BlockIoUsage>,
+    pressure: [Option<u16>; pressure::METRICS.len()],
 }
 
 impl Slot {
+    fn add_pressure(&mut self, sample: &PressureStalls) {
+        for (peak, value) in self
+            .pressure
+            .iter_mut()
+            .zip(pressure::ten_second_basis_points(sample))
+        {
+            *peak = (*peak).max(value);
+        }
+    }
+
     fn add_network<'a>(
         &mut self,
         rates: impl Iterator<Item = (&'a network::InterfaceId, (u64, u64))> + Clone,
@@ -162,6 +175,7 @@ impl History {
                 memory,
                 network: BTreeMap::new(),
                 block: BTreeMap::new(),
+                pressure: [None; pressure::METRICS.len()],
             }));
             return;
         }
@@ -209,12 +223,15 @@ impl History {
                 .filter_map(|&(id, usage)| usage.map(|usage| (id, usage))),
             MemoryUsage::new(&snapshot.memory),
         );
-        if consecutive && let Some(slot) = self.current_slot() {
-            if let Some(network) = network {
-                slot.add_network(network.measurements());
-            }
-            if let Some(block) = block {
-                slot.add_block(block.measurements());
+        if let Some(slot) = self.current_slot() {
+            slot.add_pressure(&snapshot.pressure);
+            if consecutive {
+                if let Some(network) = network {
+                    slot.add_network(network.measurements());
+                }
+                if let Some(block) = block {
+                    slot.add_block(block.measurements());
+                }
             }
         }
         Sample {
@@ -269,6 +286,40 @@ impl Window {
             row("RAM used", self.series(|slot| slot.memory.ram)),
             row("Swap used", self.series(|slot| slot.memory.swap)),
         ))
+    }
+
+    fn pressure_series(&self, metric: usize) -> [Option<u16>; SLOTS] {
+        self.series(|slot| slot.pressure[metric])
+    }
+
+    pub(super) fn pressure_overview(&self) -> Option<View> {
+        let series: [_; pressure::METRICS.len()] =
+            std::array::from_fn(|metric| self.pressure_series(metric));
+        let scale = u64::from(series.iter().flatten().copied().flatten().max()?).max(100);
+        let format =
+            |basis_points: u64| format!("{}.{:02}%", basis_points / 100, basis_points % 100);
+        let rows = pressure::METRICS
+            .into_iter()
+            .zip(series)
+            .filter_map(|(name, points)| {
+                let plot = chart(
+                    name,
+                    points.map(|point| point.map(u64::from)),
+                    scale,
+                    12.0,
+                    format,
+                )?;
+                Some(KeyedView::new(name, chart_row(name, plot)))
+            });
+        let caption = caption(&format!(
+            "Last 2 minutes · 10 s averages · Scale 0–{}",
+            format(scale)
+        ));
+        Some(
+            StackPanel::new()
+                .spacing(3.0)
+                .keyed_children(std::iter::once(KeyedView::new("scale", caption)).chain(rows)),
+        )
     }
 
     fn network_series(&self, id: &network::InterfaceId) -> [Option<(u64, u64)>; SLOTS] {
@@ -605,6 +656,63 @@ mod tests {
             frozen.network_series(&original)[SLOTS - 1],
             Some((u64::MAX, 0))
         );
+    }
+
+    #[test]
+    fn pressure_keeps_exact_ten_second_peaks_without_filling_missing_metrics() {
+        use w11term::ssh::health::ResourceStalls;
+
+        let mut history = History::default();
+        let start = Instant::now();
+        let memory = MemoryUsage {
+            ram: Some(1),
+            swap: None,
+        };
+        let mut reading = PressureStalls {
+            cpu_some: Some([0.01, 40.0, 80.0]),
+            memory: ResourceStalls {
+                some: None,
+                full: Some([0.0, 20.0, 30.0]),
+            },
+            ..Default::default()
+        };
+
+        history.advance(start, 300);
+        history.add(None, std::iter::empty(), memory);
+        history.current_slot().unwrap().add_pressure(&reading);
+
+        reading.cpu_some = Some([0.09, 12.0, 35.0]);
+        history.current_slot().unwrap().add_pressure(&reading);
+        history
+            .current_slot()
+            .unwrap()
+            .add_pressure(&PressureStalls::default());
+
+        history.advance(start + POLL, 305);
+        history.add(None, std::iter::empty(), memory);
+        history
+            .current_slot()
+            .unwrap()
+            .add_pressure(&PressureStalls::default());
+
+        history.advance(start + POLL * 2, 310);
+        history.add(None, std::iter::empty(), memory);
+        reading.cpu_some = Some([0.0, 10.0, 10.0]);
+        history.current_slot().unwrap().add_pressure(&reading);
+        let window = history.window();
+        assert_eq!(
+            &window.pressure_series(0)[SLOTS - 3..],
+            &[Some(9), None, Some(0)]
+        );
+        assert_eq!(
+            &window.pressure_series(2)[SLOTS - 3..],
+            &[Some(0), None, Some(0)]
+        );
+        assert_eq!(window.pressure_series(1), [None; SLOTS]);
+        assert_eq!(window.pressure_series(4), [None; SLOTS]);
+
+        history.advance(start + POLL * 3, 1);
+        assert_eq!(history.window().pressure_series(0), [None; SLOTS]);
     }
 
     #[test]

@@ -1009,7 +1009,7 @@ fn health_resources(
             Resource::Pressure,
             "Pressure stalls",
             pressure::summary(&snapshot.pressure),
-            &|| pressure::view(&snapshot.pressure),
+            &|| pressure::view(&snapshot.pressure, &reading.history),
         ),
         expand(
             Resource::Network,

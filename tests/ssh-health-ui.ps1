@@ -34,9 +34,10 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced) {
         "mount${tick}23${tick}/archive-bind${tick}xfs${tick}259:0", "mount${tick}42${tick}/net${tick}nfs4${tick}0:50",
         "space${tick}10000000000${tick}2100000000${tick}7900000000${tick}/"
     )
-    if ($Second -or $Cooled) {
+    if (($Second -or $Cooled) -and !$Replaced) {
+        $cpuPressure = if ($Cooled) { '1.25' } else { '15.25' }
         $lines += @(
-            "pressure${tick}cpu${tick}some avg10=15.25 avg60=5.00 avg300=3.00 total=550000",
+            "pressure${tick}cpu${tick}some avg10=$cpuPressure avg60=5.00 avg300=3.00 total=550000",
             "pressure${tick}cpu${tick}full avg10=99.99 avg60=90.00 avg300=80.00 total=900000",
             "pressure${tick}memory${tick}some avg10=2.50 avg60=1.20 avg300=0.60 total=51000",
             "pressure${tick}memory${tick}full avg10=0.00 avg60=0.05 avg300=0.02 total=2500",
@@ -214,6 +215,14 @@ try {
             (Find-Element "I/O full${dot}10 s${dot}unavailable") -and
             !(Find-Element 'CPU full') -and !(Find-Element '99.99%')
     }
+    $pressurePeak = "CPU some history${dot}Peak 15.25%"
+    $null = Wait-Until 'pressure history plots measured zero and skips unavailable metrics' {
+        (Find-Element "Last 2 minutes${dot}10 s averages${dot}Scale 0$([char]0x2013)15.25%") -and
+            (Find-Element $pressurePeak) -and (Find-Element "Memory full history${dot}Peak 0.00%") -and
+            (Find-Element "I/O some history${dot}Peak 7.25%") -and
+            !(Find-Element "I/O full history${dot}Peak 0.00%") -and
+            !(Find-Element "CPU full history${dot}Peak 99.99%")
+    }
     Set-NativeExpansion 'Pressure stalls' $false
     if (Get-ProcessProbes) { throw 'Health requested process data while CPU and Memory were collapsed' }
 
@@ -260,6 +269,11 @@ try {
             (Find-Element 'Resident memory includes shared pages')
     }
     Set-NativeExpansion 'Memory' $false
+    Set-NativeExpansion 'Pressure stalls' $true
+    $null = Wait-Until 'pressure history retains the burst as the current reading falls' {
+        (Find-Element "CPU some${dot}10 s${dot}1.25%") -and (Find-Element $pressurePeak)
+    }
+    Set-NativeExpansion 'Pressure stalls' $false
     $processCount = @(Get-ProcessProbes).Count
     $probeCount = @(Get-Probes).Count
     Click-Health 'Refresh SSH Health'
@@ -335,6 +349,11 @@ try {
         (Find-Element $waitingForDisk) -and !(Find-Element $diskPeak)
     }
     Set-NativeExpansion 'Disk I/O' $false
+    Set-NativeExpansion 'Pressure stalls' $true
+    $null = Wait-Until 'recent pressure history stays available when the current sample omits it' {
+        (Find-Element 'This Linux host did not report pressure stall data.') -and (Find-Element $pressurePeak)
+    }
+    Set-NativeExpansion 'Pressure stalls' $false
 
     [IO.File]::WriteAllText($mode, 'reject')
     Click-Health 'Refresh SSH Health'

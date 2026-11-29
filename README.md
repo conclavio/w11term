@@ -936,6 +936,8 @@ Open **Processes** in SSH Health to browse the latest process sample. Filter by 
 
 Open **Pressure stalls** in SSH Health to see how often workloads waited on CPU, memory, or I/O. The table shows the kernel’s 10-second, 1-minute, and 5-minute averages. **Some** measures time when at least one task stalled. **Full** measures time when all non-idle tasks stalled and is shown for memory and I/O. A dash marks a reading the host did not report. These metrics share the existing Health refresh. [Linux pressure stall information](https://docs.kernel.org/accounting/psi.html)
 
+The charts beneath the table show two minutes of 10-second averages on a shared scale. Each position shows the highest reading in its five-second interval. Dots mark missing readings and underscores mark measured zero pressure. Recent peaks stay visible when a later sample omits pressure readings.
+
 ## Inspect Linux network traffic
 
 Open **Network** to see average receive and transmit rates and the number of interface errors and drops since the previous Health sample. The collapsed header shows how many interfaces reported an increase in errors or drops. New interfaces and reset counters need two comparable readings. The probe reports up to 512 interfaces and flags a partial sample. Linux includes receive packets missed by the device in the receive drop counter. [Linux interface statistics](https://docs.kernel.org/6.14/networking/statistics.html)

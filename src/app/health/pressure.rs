@@ -3,6 +3,27 @@ use w11term::ssh::health::PressureStalls;
 
 const WINDOWS: [&str; 3] = ["10 s", "1 min", "5 min"];
 const UNAVAILABLE: &str = "Pressure data unavailable";
+pub(super) const METRICS: [&str; 5] = [
+    "CPU some",
+    "Memory some",
+    "Memory full",
+    "I/O some",
+    "I/O full",
+];
+
+fn readings(pressure: &PressureStalls) -> [Option<[f64; 3]>; METRICS.len()] {
+    [
+        pressure.cpu_some,
+        pressure.memory.some,
+        pressure.memory.full,
+        pressure.io.some,
+        pressure.io.full,
+    ]
+}
+
+pub(super) fn ten_second_basis_points(pressure: &PressureStalls) -> [Option<u16>; METRICS.len()] {
+    readings(pressure).map(|reading| reading.map(|[short, ..]| (short * 100.0).round() as u16))
+}
 
 pub(super) fn summary(pressure: &PressureStalls) -> String {
     if !pressure.available() {
@@ -17,7 +38,15 @@ pub(super) fn summary(pressure: &PressureStalls) -> String {
     )
 }
 
-pub(super) fn view(pressure: &PressureStalls) -> View {
+pub(super) fn view(pressure: &PressureStalls, history: &resource_history::Window) -> View {
+    let current = table(pressure);
+    match history.pressure_overview() {
+        Some(history) => StackPanel::new().spacing(8.0).children((current, history)),
+        None => current,
+    }
+}
+
+fn table(pressure: &PressureStalls) -> View {
     let legend = "Some · at least one task stalled\nFull · all non-idle tasks stalled";
     if !pressure.available() {
         return caption("This Linux host did not report pressure stall data.").into();
@@ -31,16 +60,7 @@ pub(super) fn view(pressure: &PressureStalls) -> View {
                 .horizontal_alignment(HorizontalAlignment::Right),
         ));
     }
-    for (row, (name, reading)) in [
-        ("CPU some", pressure.cpu_some),
-        ("Memory some", pressure.memory.some),
-        ("Memory full", pressure.memory.full),
-        ("I/O some", pressure.io.some),
-        ("I/O full", pressure.io.full),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (row, (name, reading)) in METRICS.into_iter().zip(readings(pressure)).enumerate() {
         let row = row as i32 + 1;
         cells.push(KeyedView::new(name, caption(name).grid_row(row)));
         for (column, window) in WINDOWS.iter().enumerate() {
