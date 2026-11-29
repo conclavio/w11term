@@ -266,19 +266,37 @@ impl Selection {
             && self.survives_scrollback_clear(frame)
     }
     pub fn text(&self, frame: &Snapshot, trim_block: bool) -> String {
+        self.text_bounded(frame, trim_block, usize::MAX)
+            .expect("unlimited selection")
+    }
+
+    pub fn text_bounded(
+        &self,
+        frame: &Snapshot,
+        trim_block: bool,
+        limit: usize,
+    ) -> Result<String, &'static str> {
         if !self.can_copy(frame) {
-            return String::new();
+            return Ok(String::new());
         }
-        let mut lines = self.lines.clone();
+        let first = self.anchor.row.min(self.end.row);
+        let last = self.anchor.row.max(self.end.row);
+        let mut lines: BTreeMap<_, _> = self
+            .lines
+            .range(first..=last)
+            .map(|(&row, line)| (row, line))
+            .collect();
         for (i, line) in frame.rows.iter().enumerate() {
-            lines.insert(frame.first_stable_row + i as isize, line.clone());
+            let row = frame.first_stable_row + i as isize;
+            if (first..=last).contains(&row) {
+                lines.insert(row, line);
+            }
         }
         self.text_from_rows(
-            lines.iter().map(|(row, line)| (*row, &**line)),
+            lines.into_iter().map(|(row, line)| (row, &**line)),
             trim_block,
-            usize::MAX,
+            limit,
         )
-        .expect("unlimited selection")
     }
 
     pub(crate) fn text_from_rows<'a>(
@@ -632,7 +650,17 @@ mod tests {
     fn copying_joins_soft_wraps_trims_hard_lines_and_uses_plain_graphemes() {
         let frame = screen(b"\x1b[31m1234567890abc\x1b[0m\r\nnext   ", 10);
         let selected = selection(&frame, (0, 0), (2, 8), false);
-        assert_eq!(selected.text(&frame, true), "1234567890abc\r\nnext");
+        let expected = "1234567890abc\r\nnext";
+        assert_eq!(selected.text(&frame, true), expected);
+        assert_eq!(
+            selected.text_bounded(&frame, true, expected.len()),
+            Ok(expected.into())
+        );
+        assert!(
+            selected
+                .text_bounded(&frame, true, expected.len() - 1)
+                .is_err()
+        );
         let frame = screen("a界e\u{301}z".as_bytes(), 20);
         assert_eq!(
             selection(&frame, (0, 2), (0, 3), false).text(&frame, true),

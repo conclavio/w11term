@@ -12,9 +12,14 @@ pub enum HistoryDirection {
 pub(super) struct FolderHistory {
     directories: VecDeque<String>,
     current: usize,
+    visited: VecDeque<String>,
 }
 
 impl FolderHistory {
+    pub(super) fn visited(&self) -> impl Iterator<Item = &str> {
+        self.visited.iter().map(String::as_str)
+    }
+
     fn neighbor(&self, direction: HistoryDirection) -> Option<usize> {
         match direction {
             HistoryDirection::Back => self.current.checked_sub(1),
@@ -31,6 +36,13 @@ impl FolderHistory {
 
     /// Only call after REALPATH, READDIR and parsing have all succeeded.
     pub(super) fn listed(&mut self, path: &str, direction: Option<HistoryDirection>) {
+        if let Some(path) = w11term::profiles::bookmark_directory(path) {
+            if let Some(index) = self.visited.iter().position(|entry| entry == path) {
+                self.visited.remove(index);
+            }
+            self.visited.push_front(path.to_owned());
+            self.visited.truncate(HISTORY_LIMIT);
+        }
         if let Some(index) = direction.and_then(|d| self.neighbor(d)) {
             self.current = index;
             if self.directories[index] != path {
@@ -61,11 +73,31 @@ mod tests {
     use super::{FolderHistory, HISTORY_LIMIT, HistoryDirection::*};
 
     #[test]
+    fn visits_stay_recent_and_unique_across_history_branches() {
+        let mut history = FolderHistory::default();
+        history.listed("/first", None);
+        history.listed("/second", None);
+        history.listed("/first", Some(Back));
+        history.listed("/third", None);
+        assert_eq!(history.target(Forward), None);
+        assert_eq!(
+            history.visited().collect::<Vec<_>>(),
+            ["/third", "/first", "/second"]
+        );
+        history.listed("/second", None);
+        assert_eq!(history.target(Back), Some("/third"));
+        assert_eq!(history.visited().count(), 3);
+        assert_eq!(history.visited().next(), Some("/second"));
+    }
+
+    #[test]
     fn history_evicts_oldest_and_collapses_adjacent_redirects() {
         let mut history = FolderHistory::default();
         for i in 0..=HISTORY_LIMIT {
             history.listed(&format!("/{i}"), None);
         }
+        assert_eq!(history.visited().count(), HISTORY_LIMIT);
+        assert!(history.visited().all(|path| path != "/0"));
         for i in (1..HISTORY_LIMIT).rev() {
             let older = format!("/{i}");
             assert_eq!(history.target(Back), Some(older.as_str()));

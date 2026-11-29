@@ -1,4 +1,7 @@
 use super::*;
+use command_palette::{CommandResults, Search};
+use file_drawer::find::saved::PickerEntries as SftpSearchEntries;
+use file_drawer::folder_picker::{Folders as SftpFolders, Scope as SftpFolderScope};
 use tab_windows::{PaneDestination, SearchScope, SearchTarget};
 use w11term::terminal::{BookmarkEntry, BookmarkScreen, FrameStore, Snapshot};
 mod running_commands;
@@ -7,10 +10,12 @@ pub(in crate::app) use running_interrupt::Action as RunningInterruptAction;
 pub(in crate::app) use running_interrupt::Pending as PendingRunningInterrupt;
 mod text_search;
 mod window_history;
+mod workspace_search;
 pub use text_search::Action as TextAction;
 pub use text_search::RemoteReveal;
 pub use window_history::Action as WindowHistoryAction;
 pub(super) use window_history::WindowHistoryReturn;
+pub(super) use workspace_search::Action as WorkspaceSearchAction;
 pub(super) const FIND_TEXT_LABEL: &str = "Find in all panes…";
 
 struct Preview {
@@ -184,21 +189,26 @@ struct Choice {
 }
 
 impl Choice {
+    fn name_fields(&self) -> [&str; 6] {
+        [
+            &self.title,
+            &self.label,
+            self.pane_name.as_deref().unwrap_or_default(),
+            self.profile.as_deref().unwrap_or_default(),
+            self.tab_title.as_deref().unwrap_or_default(),
+            self.window_name
+                .as_ref()
+                .map_or("", w11term::tabs::TabTitle::as_str),
+        ]
+    }
+
     fn rank(&self, query: &str) -> Option<u8> {
         if query.is_empty() {
             return Some(0);
         }
-        [&self.title, &self.label, &self.destination]
+        self.name_fields()
             .into_iter()
-            .chain(self.pane_name.iter())
-            .chain(self.profile.iter())
-            .chain(self.tab_title.iter())
-            .map(String::as_str)
-            .chain(
-                self.window_name
-                    .as_ref()
-                    .map(w11term::tabs::TabTitle::as_str),
-            )
+            .chain(std::iter::once(self.destination.as_str()))
             .filter_map(|field| {
                 let field = field.to_lowercase();
                 if field == query {
@@ -319,6 +329,13 @@ impl Mode {
         matches!(self, Self::Commands(_))
     }
 
+    fn supports_search_syntax(self) -> bool {
+        matches!(
+            self,
+            Self::Focus | Self::Destination { .. } | Self::HostRoster(_)
+        ) || matches!(self, Self::Commands(search) if search.supports_search_syntax())
+    }
+
     fn window_search(self) -> Option<SearchScope> {
         match self {
             Self::Commands(command_palette::Search::Tabs | command_palette::Search::Windows) => {
@@ -330,6 +347,46 @@ impl Mode {
     }
 }
 
+struct PaneQuery {
+    window: Option<u64>,
+    needle: String,
+    terms: Option<command_palette::query::Query>,
+}
+
+struct PaneSearchLayout {
+    wide: bool,
+    help_height: f64,
+    preview_height: f64,
+    page_size: usize,
+}
+
+impl PaneQuery {
+    fn new(mode: Mode, text: &str) -> Option<Self> {
+        let (window, needle, terms) = match mode {
+            Mode::Focus | Mode::Destination { .. } => {
+                let (window, needle, terms) = command_palette::query::Query::within_window(text)?;
+                let needle = if window.is_some() {
+                    needle
+                } else {
+                    text.trim().to_lowercase()
+                };
+                (window, needle, Some(terms))
+            }
+            Mode::HostRoster(_) => (
+                None,
+                text.trim().to_lowercase(),
+                Some(command_palette::query::Query::names_and_details(text)),
+            ),
+            _ => (None, text.trim().to_lowercase(), None),
+        };
+        Some(Self {
+            window,
+            needle,
+            terms,
+        })
+    }
+}
+
 pub(super) struct Picker {
     mode: Mode,
     query: String,
@@ -337,24 +394,85 @@ pub(super) struct Picker {
     input: ElementRef<TextBox>,
     default_side: ElementRef<Button>,
     matches: Vec<Choice>,
-    commands: Vec<command_palette::Row>,
+    commands: CommandResults,
+    palette_pin: std::cell::OnceCell<Callback<()>>,
+    pub(super) palette_search_help: bool,
     bookmarks: Option<Result<Vec<BookmarkEntry>, &'static str>>,
+    sftp_folders: Option<Result<SftpFolders, String>>,
+    saved_sftp_searches: Option<Result<SftpSearchEntries, String>>,
     saved_manuals: Option<Result<command_reference::SavedManualLookup, String>>,
+    diagnostic_baseline: Option<Arc<w11term::diagnostic_history::Entry>>,
+    workspaces: workspace_search::State,
     text: text_search::Results,
     window_history: window_history::Search,
     selected: usize,
     preview: Option<Preview>,
+    fuzzy_search: bool,
     running_output: Option<running_commands::OutputPreview>,
     running_interrupt: running_interrupt::State,
     _running_timer: Option<crate::ui_timer::RetryTimer>,
 }
 
 impl Picker {
+    pub(super) fn diagnostic_baseline(&self) -> Option<&w11term::diagnostic_history::Entry> {
+        self.diagnostic_baseline.as_deref()
+    }
+
+    fn fuzzy_search_label(&self) -> Option<&'static str> {
+        let Mode::Commands(search) = self.mode else {
+            return None;
+        };
+        if self.reviewing_running_interrupt() {
+            return None;
+        }
+        search.fuzzy_search_label()
+    }
+
+    pub(super) fn fuzzy_search_control(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        let Some(label) = self.fuzzy_search_label() else {
+            return View::empty();
+        };
+        let launch = self.launch.clone();
+        CheckBox::new()
+            .automation_name(label)
+            .is_checked(self.fuzzy_search)
+            .on_is_checked_changed(
+                ctx.callback(move |checked| Message::PickerFuzzy(launch.clone(), checked)),
+            )
+            .content("Fuzzy search")
+            .tooltip_with(title_tools::below("Fuzzy search · F6"))
+    }
+
+    pub(super) fn palette_pin_callback(&self, ctx: &ViewContext<TerminalApp>) -> Callback<()> {
+        self.palette_pin
+            .get_or_init(|| {
+                let launch = self.launch.clone();
+                ctx.callback(move |_| Message::PaletteTogglePin(launch.clone()))
+            })
+            .clone()
+    }
+
+    pub(super) fn palette_availability_control(
+        &self,
+        checked: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let launch = self.launch.clone();
+        CheckBox::new()
+            .automation_name("Available actions only")
+            .is_checked(checked)
+            .on_is_checked_changed(
+                ctx.callback(move |checked| Message::PaletteAvailable(launch.clone(), checked)),
+            )
+            .content("Available actions only")
+            .tooltip_with(title_tools::below("Available actions only · F6"))
+    }
+
     pub(super) fn selected_closed_tab(&self) -> Option<TabId> {
         if self.mode != Mode::Commands(command_palette::Search::ClosedTabs) {
             return None;
         }
-        let entry = self.commands.get(self.selected)?;
+        let entry = self.commands.rows.get(self.selected)?;
         match entry.id {
             command_palette::CommandId::ReopenTabFromHistory(group) if entry.enabled => Some(group),
             _ => None,
@@ -365,9 +483,9 @@ impl Picker {
         let Mode::Commands(command_palette::Search::Bookmarks(_, screen)) = self.mode else {
             return false;
         };
-        !self.commands.is_empty()
+        !self.commands.rows.is_empty()
             && (frame.bookmark_screen() != Some(screen)
-                || self.commands.iter().any(|choice| {
+                || self.commands.rows.iter().any(|choice| {
                     matches!(
                         choice.id,
                         command_palette::CommandId::OpenScrollbackBookmark(_, _, row)
@@ -390,6 +508,34 @@ impl Picker {
         }
     }
 
+    pub(super) fn sftp_folder_error(&self, app: &TerminalApp) -> Option<&str> {
+        let Mode::Commands(Search::SftpFolders(origin, scope)) = self.mode else {
+            return None;
+        };
+        if app.sftp_folder_origin(scope) != Some(origin) {
+            return Some("The SSH connection or SFTP folder list changed. Reopen the search.");
+        }
+        self.sftp_folders
+            .as_ref()?
+            .as_ref()
+            .err()
+            .map(String::as_str)
+    }
+
+    pub(super) fn saved_sftp_search_error(&self, app: &TerminalApp) -> Option<&str> {
+        let Mode::Commands(Search::SavedSftpSearches(origin)) = self.mode else {
+            return None;
+        };
+        if app.sftp_saved_search_origin() != Some(origin) {
+            return Some("The SSH connection or saved profile changed. Reopen the picker.");
+        }
+        self.saved_sftp_searches
+            .as_ref()?
+            .as_ref()
+            .err()
+            .map(String::as_str)
+    }
+
     pub(super) fn saved_manual_status(&self) -> Option<&str> {
         if self.mode != Mode::Commands(command_palette::Search::SavedManuals) {
             return None;
@@ -407,11 +553,43 @@ impl Picker {
         }
     }
 
-    fn filter(choices: Vec<Choice>, query: &str) -> Vec<Choice> {
-        let needle = query.trim().to_lowercase();
+    fn filter(choices: Vec<Choice>, query: &PaneQuery) -> Vec<Choice> {
         let mut matches: Vec<_> = choices
             .into_iter()
-            .filter_map(|choice| Some((choice.rank(&needle)?, choice)))
+            .filter_map(|choice| {
+                let literal = choice.rank(&query.needle);
+                let rank =
+                    if let Some(terms) = query.terms.as_ref().filter(|terms| !terms.is_empty()) {
+                        let names = choice.name_fields();
+                        let [title, label, pane, profile, tab, window] = names;
+                        let tab_number = format!("Tab {}", choice.tab_number);
+                        let pane_number = format!("Pane {}", choice.pane_number);
+                        let fields = [
+                            title,
+                            label,
+                            pane,
+                            profile,
+                            tab,
+                            window,
+                            &choice.destination,
+                            &tab_number,
+                            &pane_number,
+                        ];
+                        let folded = fields.map(str::to_lowercase);
+                        let rank = terms.rank_fields(std::array::from_fn::<_, 9, _>(|index| {
+                            let field = fields[index];
+                            (
+                                field,
+                                folded[index].as_str(),
+                                index < names.len() && field != choice.destination,
+                            )
+                        }))?;
+                        (literal.unwrap_or(3), rank)
+                    } else {
+                        (literal?, Default::default())
+                    };
+                Some((rank, choice))
+            })
             .collect();
         matches.sort_by_key(|(rank, _)| *rank);
         matches.into_iter().map(|(_, choice)| choice).collect()
@@ -430,17 +608,35 @@ impl Picker {
         if self.placement().is_some() || self.text.revealing {
             return;
         }
-        let count = if self.mode.has_commands() {
-            self.commands.len()
-        } else if self.mode == Mode::Text {
-            self.text.rows.len()
-        } else {
-            self.matches.len()
-        };
         self.selected = self
             .selected
             .saturating_add_signed(amount)
-            .min(count.saturating_sub(1));
+            .min(self.result_count().saturating_sub(1));
+    }
+
+    fn result_count(&self) -> usize {
+        match self.mode {
+            Mode::Commands(_) => self.commands.rows.len(),
+            Mode::Text => self.text.rows.len(),
+            _ => self.matches.len(),
+        }
+    }
+
+    pub(super) fn page_delta(&self, pages: isize, app: &TerminalApp) -> Option<isize> {
+        if self.text.revealing {
+            return None;
+        }
+        let page_size = match self.mode {
+            Mode::Placement { .. } => return None,
+            Mode::Commands(search) => {
+                command_palette::page_layout(&self.commands, search, app).page_size
+            }
+            Mode::Text => Self::text_page_size(app.window_height),
+            _ => self.search_layout(app).page_size,
+        };
+        let current_page = self.selected / page_size;
+        let target_page = current_page.checked_add_signed(pages)?;
+        (target_page < self.result_count().div_ceil(page_size)).then(|| pages * page_size as isize)
     }
 
     pub(super) fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
@@ -513,14 +709,18 @@ impl Picker {
         Self::overlay(content, (width - 32.0).clamp(1.0, 500.0))
     }
 
-    fn search_view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
-        let moving = matches!(self.mode, Mode::Destination { .. });
-        let roster = matches!(self.mode, Mode::HostRoster(_));
+    fn search_layout(&self, app: &TerminalApp) -> PaneSearchLayout {
         let wide = app.width >= 800.0;
-        let preview_height = if wide {
-            (app.window_height - 160.0).clamp(0.0, 300.0)
+        let help_height = if self.palette_search_help {
+            ((app.window_height - 232.0) * 0.55).clamp(60.0, 156.0)
         } else {
-            ((app.window_height - 240.0) * 0.45).clamp(0.0, 170.0)
+            0.0
+        };
+        let available_height = app.window_height - help_height;
+        let preview_height = if wide {
+            (available_height - 160.0).clamp(0.0, 300.0)
+        } else {
+            ((available_height - 240.0) * 0.45).clamp(0.0, 170.0)
         };
         let preview_space = if wide || self.preview.is_none() {
             0.0
@@ -528,10 +728,52 @@ impl Picker {
             preview_height + 30.0
         };
         let page_size =
-            ((app.window_height - 145.0 - preview_space) / 42.0).clamp(1.0, 8.0) as usize;
+            ((available_height - 145.0 - preview_space) / 42.0).clamp(1.0, 8.0) as usize;
+        PaneSearchLayout {
+            wide,
+            help_height,
+            preview_height,
+            page_size,
+        }
+    }
+
+    fn search_view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+        let moving = matches!(self.mode, Mode::Destination { .. });
+        let roster = matches!(self.mode, Mode::HostRoster(_));
+        let PaneSearchLayout {
+            wide,
+            help_height,
+            preview_height,
+            page_size,
+        } = self.search_layout(app);
         let first = self.selected / page_size * page_size;
+        let (topic, heading, scope) = if roster {
+            (
+                "SSH host",
+                "SSH host search syntax",
+                "Only shown hosts in the current roster are searched. Combine a name with an SSH address.",
+            )
+        } else if moving {
+            (
+                "destination pane",
+                "Destination pane search syntax",
+                "Add Window 2 to limit the search. Enter selects a destination before choosing a side.",
+            )
+        } else {
+            (
+                "pane",
+                "Pane search syntax",
+                "Combine names with an SSH address or add Window 2 to limit the search.",
+            )
+        };
+        let help_button = command_palette::search_help_button(
+            topic,
+            self.palette_search_help,
+            true,
+            ctx.callback(|_| Message::Shortcut(Shortcut::PickerSearchHelp)),
+        );
         let search = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .children((
                 TextBox::new()
                     .element_ref(&self.input)
@@ -551,8 +793,9 @@ impl Picker {
                         "Find pane"
                     })
                     .on_text_changed(ctx.callback(Message::PickerQuery)),
+                help_button,
                 Button::new()
-                    .grid_column(1)
+                    .grid_column(2)
                     .style(ButtonStyle::Subtle)
                     .automation_name("Close pane picker")
                     .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerCancel)))
@@ -600,20 +843,18 @@ impl Picker {
                         Button::new()
                             .is_enabled(first > 0)
                             .automation_name("Previous pane results")
-                            .on_click(ctx.callback(move |_| {
-                                Message::Shortcut(Shortcut::PickerMove(-(page_size as isize)))
-                            }))
-                            .content(TextBlock::new().text("‹")),
+                            .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerPage(-1))))
+                            .content(TextBlock::new().text("‹"))
+                            .tooltip_with(title_tools::below("Previous page · Page Up")),
                         TextBlock::new()
                             .vertical_alignment(VerticalAlignment::Center)
                             .text(format!("{}–{last} of {}", first + 1, self.matches.len())),
                         Button::new()
                             .is_enabled(last < self.matches.len())
                             .automation_name("Next pane results")
-                            .on_click(ctx.callback(move |_| {
-                                Message::Shortcut(Shortcut::PickerMove(page_size as isize))
-                            }))
-                            .content(TextBlock::new().text("›")),
+                            .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerPage(1))))
+                            .content(TextBlock::new().text("›"))
+                            .tooltip_with(title_tools::below("Next page · Page Down")),
                     )),
             ));
         }
@@ -651,8 +892,25 @@ impl Picker {
             }
             _ => results,
         };
+        let help = if self.palette_search_help {
+            command_palette::search_guide(
+                help_height,
+                heading,
+                [
+                    "bldout matches Build output by letters in order.",
+                    "'build matches a literal substring. 'ops' matches a whole word.",
+                    r"^build matches the start of a name. ^pane\ 2$ matches the second pane of a tab.",
+                    "!staging excludes a term. logs | build matches either term.",
+                    scope,
+                ],
+            )
+        } else {
+            View::empty()
+        };
         Self::overlay(
-            StackPanel::new().spacing(6.0).children((search, body)),
+            StackPanel::new()
+                .spacing(6.0)
+                .children((search, help, body)),
             (app.width - 32.0).clamp(1.0, if wide { 1060.0 } else { 660.0 }),
         )
     }
@@ -745,24 +1003,19 @@ impl TerminalApp {
     }
 
     fn picker_choices(&self, mode: Mode, query: &str) -> Vec<Choice> {
+        let Some(query) = PaneQuery::new(mode, query) else {
+            return Vec::new();
+        };
         if matches!(mode, Mode::HostRoster(_)) {
             let choices = self
                 .local_pane_search_entries(mode)
                 .iter()
                 .map(|entry| entry.row(None, None))
                 .collect();
-            return Picker::filter(choices, query);
+            return Picker::filter(choices, &query);
         }
-        let (window_filter, stripped) = if matches!(mode, Mode::Focus | Mode::Destination { .. }) {
-            let Some(parsed) = tab_windows::window_query(query) else {
-                return Vec::new();
-            };
-            parsed
-        } else {
-            (None, String::new())
-        };
         let local = self.registry.window_id();
-        let allowed = |window| window_filter.is_none_or(|filter| filter == window);
+        let allowed = |window| query.window.is_none_or(|filter| filter == window);
         let mut choices = Vec::new();
         if allowed(local) {
             choices.extend(
@@ -785,7 +1038,7 @@ impl TerminalApp {
                 );
             }
         }
-        Picker::filter(choices, window_filter.map_or(query, |_| stripped.as_str()))
+        Picker::filter(choices, &query)
     }
 
     pub(super) fn open_command_palette(&mut self, ctx: &ComponentContext<Self>) {
@@ -799,13 +1052,13 @@ impl TerminalApp {
         self.start_picker(Mode::Commands(command_palette::Search::Window), ctx);
     }
 
-    pub(super) fn open_group_command_library(
+    pub(super) fn open_saved_command_library(
         &mut self,
-        group: TabId,
+        target: command_palette::SavedCommandTarget,
         ctx: &ComponentContext<Self>,
     ) {
         self.start_picker(
-            Mode::Commands(command_palette::Search::GroupLibrary(group)),
+            Mode::Commands(command_palette::Search::SavedCommands(target)),
             ctx,
         );
     }
@@ -939,6 +1192,81 @@ impl TerminalApp {
         );
     }
 
+    pub(super) fn open_saved_diagnostics_picker(
+        &mut self,
+        search: Search,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.reload_diagnostics_history(ctx);
+        self.start_picker(Mode::Commands(search), ctx);
+    }
+
+    pub(super) fn choose_diagnostic_baseline(
+        &mut self,
+        baseline: Arc<w11term::diagnostic_history::Entry>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(picker) = self.picker.as_mut().filter(|picker| {
+            picker.mode == Mode::Commands(Search::CompareDiagnosticHistory)
+                && picker.diagnostic_baseline.is_none()
+        }) else {
+            return;
+        };
+        picker.diagnostic_baseline = Some(baseline);
+        picker.query.clear();
+        picker.selected = 0;
+        self.refresh_open_commands();
+        self.focus_picker_input(0, ctx);
+    }
+
+    pub(super) fn refresh_saved_diagnostics_picker(&mut self) {
+        if self.picker.as_ref().is_some_and(|picker| {
+            matches!(
+                picker.mode,
+                Mode::Commands(Search::SavedDiagnostics | Search::CompareDiagnosticHistory)
+            )
+        }) {
+            self.refresh_open_commands();
+        }
+    }
+
+    pub(super) fn open_sftp_folder_search(
+        &mut self,
+        origin: clipboard_paste::Origin,
+        scope: SftpFolderScope,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.picker.is_some() || self.sftp_folder_origin(scope) != Some(origin) {
+            return;
+        }
+        let folders = self
+            .sftp_picker_folders(origin, scope)
+            .map_err(|error| format!("{error:#}"));
+        self.start_picker(Mode::Commands(Search::SftpFolders(origin, scope)), ctx);
+        if let Some(picker) = &mut self.picker {
+            picker.sftp_folders = Some(folders);
+            self.refresh_open_commands();
+        }
+    }
+
+    pub(super) fn open_saved_sftp_search_picker(
+        &mut self,
+        origin: clipboard_paste::Origin,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.picker.is_some() || self.sftp_saved_search_origin() != Some(origin) {
+            return;
+        }
+        let searches = self
+            .sftp_saved_searches(origin)
+            .map_err(|error| format!("{error:#}"));
+        self.start_picker(Mode::Commands(Search::SavedSftpSearches(origin)), ctx);
+        if let Some(picker) = &mut self.picker {
+            picker.saved_sftp_searches = Some(searches);
+            self.refresh_open_commands();
+        }
+    }
+
     pub(super) fn saved_manuals_read(
         &mut self,
         launch: &Arc<()>,
@@ -1031,11 +1359,11 @@ impl TerminalApp {
         else {
             return Vec::new();
         };
-        let query = query.trim().to_lowercase();
+        let pattern = command_palette::query::Query::names_and_details(query);
         let live = frame
             .first_stable_row
             .saturating_add_unsigned(frame.scroll_offset);
-        entries
+        let mut matches: Vec<_> = entries
             .iter()
             .rev()
             .filter(|entry| frame.scrollback_bookmarks.binary_search(&entry.row).is_ok())
@@ -1050,20 +1378,25 @@ impl TerminalApp {
                 } else {
                     format!("Screen row {}", live.abs_diff(entry.row) + 1)
                 };
-                let text = format!("{label} {chord}").to_lowercase();
-                query
-                    .split_whitespace()
-                    .all(|word| text.contains(word))
-                    .then(|| command_palette::Row {
+                let rank = pattern.rank_fields([
+                    (label, &label.to_lowercase(), true),
+                    (&chord, &chord.to_lowercase(), false),
+                ])?;
+                Some((
+                    rank,
+                    command_palette::Row {
                         id: command_palette::CommandId::OpenScrollbackBookmark(
                             origin, screen, entry.row,
                         ),
                         label: label.to_owned(),
                         chord,
                         enabled: true,
-                    })
+                    },
+                ))
             })
-            .collect()
+            .collect();
+        matches.sort_by_key(|(rank, _)| *rank);
+        matches.into_iter().map(|(_, row)| row).collect()
     }
 
     pub(super) fn open_group_recent_commands(
@@ -1105,13 +1438,17 @@ impl TerminalApp {
         })
     }
 
-    fn picker_command_rows(&self, mode: Mode, query: &str) -> Vec<command_palette::Row> {
-        match mode {
+    fn picker_command_rows(&self, mode: Mode, query: &str) -> CommandResults {
+        let fuzzy = self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.mode == mode && picker.fuzzy_search);
+        let rows = match mode {
             Mode::Commands(command_palette::Search::Tabs) => self.tab_search_rows(query),
             Mode::Commands(command_palette::Search::Windows) => self.window_search_rows(query),
             Mode::Commands(command_palette::Search::ClosedTabs) => self.closed_tab_rows(query),
             Mode::Commands(command_palette::Search::RunningCommands) => {
-                self.running_command_rows(query)
+                self.running_command_rows(query, fuzzy)
             }
             Mode::Commands(command_palette::Search::CommandHistory) => {
                 let options = self
@@ -1132,6 +1469,20 @@ impl TerminalApp {
             Mode::Commands(command_palette::Search::Bookmarks(origin, screen)) => {
                 self.bookmark_rows(origin, screen, query)
             }
+            Mode::Commands(Search::SftpFolders(origin, scope)) => self
+                .picker
+                .as_ref()
+                .filter(|_| self.sftp_folder_origin(scope) == Some(origin))
+                .and_then(|picker| picker.sftp_folders.as_ref()?.as_ref().ok())
+                .map(|folders| folders.search_rows(origin, query))
+                .unwrap_or_default(),
+            Mode::Commands(Search::SavedSftpSearches(origin)) => self
+                .picker
+                .as_ref()
+                .filter(|_| self.sftp_saved_search_origin() == Some(origin))
+                .and_then(|picker| picker.saved_sftp_searches.as_ref()?.as_ref().ok())
+                .map(|searches| searches.search_rows(origin, query))
+                .unwrap_or_default(),
             Mode::Commands(command_palette::Search::SavedManuals) => self
                 .picker
                 .as_ref()
@@ -1139,38 +1490,134 @@ impl TerminalApp {
                 .and_then(|picker| picker.saved_manuals.as_ref()?.as_ref().ok())
                 .map(|lookup| lookup.rows(query))
                 .unwrap_or_default(),
-            Mode::Commands(command_palette::Search::GroupLibrary(group)) => {
-                self.group_saved_command_rows(group, query)
+            Mode::Commands(Search::SavedDiagnostics) => {
+                self.saved_diagnostic_rows(query, diagnostics::HistorySearch::Open)
+            }
+            Mode::Commands(Search::CompareDiagnosticHistory) => {
+                let baseline = self
+                    .picker
+                    .as_ref()
+                    .filter(|picker| picker.mode == mode)
+                    .and_then(|picker| picker.diagnostic_baseline.as_ref());
+                let scope = baseline.map_or(
+                    diagnostics::HistorySearch::Baseline,
+                    diagnostics::HistorySearch::Candidate,
+                );
+                self.saved_diagnostic_rows(query, scope)
+            }
+            Mode::Commands(command_palette::Search::Workspaces) => self
+                .picker
+                .as_ref()
+                .filter(|picker| picker.mode == mode)
+                .map(|picker| picker.workspaces.rows(&self.catalog, query))
+                .unwrap_or_default(),
+            Mode::Commands(command_palette::Search::SavedCommands(target)) => {
+                self.saved_library_rows(target, query)
             }
             Mode::Commands(command_palette::Search::GroupRecent(group)) => {
-                self.group_recent_command_rows(group, query)
+                self.group_recent_command_rows(group, query, fuzzy)
             }
             Mode::Commands(command_palette::Search::GroupRuns(group)) => {
-                self.group_run_rows(group, query)
+                self.group_run_rows(group, query, fuzzy)
             }
             Mode::Commands(command_palette::Search::WindowGroupRuns(scope)) => {
-                self.window_group_run_rows(scope, query)
+                self.window_group_run_rows(scope, query, fuzzy)
             }
-            _ => self.command_rows(query),
-        }
+            _ => return self.command_rows(query),
+        };
+        rows.into()
     }
 
     pub(super) fn refresh_open_commands(&mut self) {
         let Some(picker) = self.picker.as_ref().filter(|p| p.mode.has_commands()) else {
             return;
         };
-        if picker.uses_history_output() {
+        if picker.uses_history_worker() {
             return;
         }
         let commands = self.picker_command_rows(picker.mode, &picker.query);
         let selected = picker
             .commands
+            .rows
             .get(picker.selected)
-            .and_then(|previous| commands.iter().position(|row| row.id == previous.id))
-            .unwrap_or_else(|| picker.selected.min(commands.len().saturating_sub(1)));
+            .and_then(|previous| commands.rows.iter().position(|row| row.id == previous.id))
+            .unwrap_or_else(|| picker.selected.min(commands.rows.len().saturating_sub(1)));
         let picker = self.picker.as_mut().unwrap();
         picker.commands = commands;
         picker.selected = selected;
+    }
+
+    pub(super) fn toggle_palette_search_help(&mut self, ctx: &ComponentContext<Self>) {
+        if let Some(picker) = self
+            .picker
+            .as_mut()
+            .filter(|picker| picker.mode.supports_search_syntax())
+        {
+            picker.palette_search_help = !picker.palette_search_help;
+            self.focus_picker_input(0, ctx);
+        }
+    }
+
+    pub(super) fn toggle_picker_fuzzy(&mut self, ctx: &ComponentContext<Self>) {
+        if let Some(picker) = &self.picker {
+            let launch = picker.launch.clone();
+            self.set_picker_fuzzy(&launch, !picker.fuzzy_search, ctx);
+        }
+    }
+
+    pub(super) fn set_picker_fuzzy(
+        &mut self,
+        launch: &Arc<()>,
+        enabled: bool,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(picker) = self.picker.as_mut().filter(|picker| {
+            Arc::ptr_eq(&picker.launch, launch)
+                && picker.fuzzy_search_label().is_some()
+                && picker.fuzzy_search != enabled
+        }) else {
+            return;
+        };
+        picker.fuzzy_search = enabled;
+        self.refresh_open_commands();
+        self.refresh_running_command_output(false);
+        self.focus_picker_input(0, ctx);
+    }
+
+    pub(super) fn toggle_palette_pin(
+        &mut self,
+        launch: Option<&Arc<()>>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(picker) = self.picker.as_ref().filter(|picker| {
+            picker.mode == Mode::Commands(command_palette::Search::Window)
+                && launch.is_none_or(|launch| Arc::ptr_eq(&picker.launch, launch))
+        }) else {
+            return;
+        };
+        if let Some(row) = picker.commands.rows.get(picker.selected) {
+            self.pinned_palette_actions.toggle(row);
+            self.refresh_open_commands();
+            self.focus_picker_input(0, ctx);
+        }
+    }
+
+    pub(super) fn set_palette_available(
+        &mut self,
+        launch: Option<&Arc<()>>,
+        enabled: bool,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.palette_available_only != enabled
+            && self.picker.as_ref().is_some_and(|picker| {
+                picker.mode == Mode::Commands(Search::Window)
+                    && launch.is_none_or(|launch| Arc::ptr_eq(&picker.launch, launch))
+            })
+        {
+            self.palette_available_only = enabled;
+            self.refresh_open_commands();
+            self.focus_picker_input(0, ctx);
+        }
     }
 
     pub(super) fn choose_command(
@@ -1179,7 +1626,9 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         let Some(picker) = &self.picker else { return };
-        if !picker.mode.has_commands() || !picker.commands.iter().any(|r| r.id == id && r.enabled) {
+        if !picker.mode.has_commands()
+            || !picker.commands.rows.iter().any(|r| r.id == id && r.enabled)
+        {
             return;
         }
         // A profile, pane, selection, or remote connection can change while the palette is open.
@@ -1187,7 +1636,7 @@ impl TerminalApp {
             self.refresh_profiles();
         }
         let Some(picker) = &self.picker else { return };
-        if picker.uses_history_output() {
+        if picker.uses_history_worker() {
             if let command_palette::CommandId::OpenWindowCommand(pane, link, _) = &id
                 && self
                     .history_frame(*pane)
@@ -1199,11 +1648,14 @@ impl TerminalApp {
             }
             return;
         }
-        let rows = self.picker_command_rows(picker.mode, &picker.query);
-        if rows.iter().any(|r| r.id == id && r.enabled) {
+        let commands = self.picker_command_rows(picker.mode, &picker.query);
+        if let Some(row) = commands.rows.iter().find(|row| row.id == id && row.enabled) {
+            if picker.mode == Mode::Commands(command_palette::Search::Window) {
+                self.recent_palette_actions.record(row);
+            }
             self.run_palette_command(id, ctx);
         } else if let Some(picker) = &mut self.picker {
-            picker.commands = rows;
+            picker.commands = commands;
             picker.move_by(0);
         }
     }
@@ -1311,13 +1763,18 @@ impl TerminalApp {
         if self.switcher.is_some() {
             self.finish_switcher(false, ctx);
         }
+        if mode == Mode::Commands(command_palette::Search::Window) {
+            self.pinned_palette_actions.reload();
+        }
         let (matches, commands) = if previous.is_some() {
-            (vec![], vec![])
+            (vec![], CommandResults::default())
         } else if mode.has_commands() {
             if matches!(
                 mode,
                 Mode::Commands(
-                    command_palette::Search::Window | command_palette::Search::Profiles(_)
+                    command_palette::Search::Window
+                        | command_palette::Search::Profiles(_)
+                        | command_palette::Search::Workspaces
                 )
             ) {
                 self.refresh_profiles();
@@ -1325,23 +1782,23 @@ impl TerminalApp {
             if matches!(
                 mode,
                 Mode::Commands(
-                    command_palette::Search::Window | command_palette::Search::GroupLibrary(_)
+                    command_palette::Search::Window | command_palette::Search::SavedCommands(_)
                 )
             ) {
                 self.reload_saved_commands();
             }
             (vec![], self.picker_command_rows(mode, ""))
         } else if mode == Mode::Text {
-            (vec![], vec![])
+            (vec![], CommandResults::default())
         } else {
-            (self.picker_choices(mode, ""), vec![])
+            (self.picker_choices(mode, ""), CommandResults::default())
         };
         let active = self.tabs.active().and_then(AppTab::pane_id);
         let selected_tab = (mode == Mode::Commands(command_palette::Search::Tabs))
             .then(|| self.tabs.active_group_id())
             .flatten()
             .and_then(|group| {
-                commands.iter().position(|row| {
+                commands.rows.iter().position(|row| {
                     row.id == command_palette::CommandId::FocusTab(self.registry.window_id(), group)
                 })
             });
@@ -1371,12 +1828,19 @@ impl TerminalApp {
             query: String::new(),
             matches,
             commands,
+            palette_pin: std::cell::OnceCell::new(),
+            palette_search_help: false,
             bookmarks: None,
+            sftp_folders: None,
+            saved_sftp_searches: None,
             saved_manuals: None,
+            diagnostic_baseline: None,
+            workspaces: workspace_search::State::default(),
             text: text_search::Results::default(),
             window_history: window_history::Search::default(),
             selected,
             preview: None,
+            fuzzy_search: false,
             running_output: None,
             running_interrupt: Default::default(),
             _running_timer: running_timer,
@@ -1389,11 +1853,17 @@ impl TerminalApp {
         }
         self.sync_picker_preview(ctx);
         self.keyboard.set_picker(Some(match mode {
+            Mode::Commands(command_palette::Search::Window) => PickerStage::Palette,
+            Mode::Focus | Mode::Destination { .. } | Mode::HostRoster(_) => PickerStage::PaneSearch,
             Mode::Commands(command_palette::Search::ClosedTabs) => PickerStage::ClosedTabs,
             Mode::Commands(command_palette::Search::CommandHistory) => PickerStage::CommandHistory,
             Mode::Commands(command_palette::Search::RunningCommands) => {
                 PickerStage::RunningCommands
             }
+            Mode::Commands(search) if search.fuzzy_search_label().is_some() => {
+                PickerStage::FuzzyCommands
+            }
+            _ if mode.supports_search_syntax() => PickerStage::SearchSyntax,
             Mode::Commands(_) => PickerStage::Commands,
             _ => PickerStage::Search,
         }));
@@ -1536,7 +2006,7 @@ impl TerminalApp {
         if let Some(picker) = &self.picker
             && picker.mode.has_commands()
         {
-            if let Some(row) = picker.commands.get(picker.selected) {
+            if let Some(row) = picker.commands.rows.get(picker.selected) {
                 self.choose_command(row.id.clone(), ctx);
             }
             return;
@@ -1722,7 +2192,7 @@ mod tests {
             ]
         };
         let ids = |query| {
-            Picker::filter(choices(), query)
+            Picker::filter(choices(), &PaneQuery::new(Mode::Focus, query).unwrap())
                 .into_iter()
                 .map(|row| row.pane)
                 .collect::<Vec<_>>()
@@ -1731,6 +2201,49 @@ mod tests {
         assert_eq!(ids(" üIlD "), [2]);
         assert_eq!(ids("PILOT@game"), [2, 3]);
         assert!(ids("missing").is_empty());
+    }
+
+    #[test]
+    fn focus_search_combines_name_abbreviations_with_literal_endpoint_terms() {
+        let choices = || {
+            vec![
+                row(1, "Logs", "dev1", "pilot@game:6789"),
+                row(2, "Build output", "dev2", "pilot@game:6792"),
+                row(3, "bldout index", "tools", "user@server:22"),
+            ]
+        };
+        let ids = |query, mode| {
+            Picker::filter(choices(), &PaneQuery::new(mode, query).unwrap())
+                .into_iter()
+                .map(|choice| choice.pane)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("bldout", Mode::Focus), [3, 2]);
+        assert_eq!(ids("BldOut PILOT@game 6792", Mode::Focus), [2]);
+        assert_eq!(ids("dev2 pilot@game", Mode::Focus), [2]);
+        assert!(ids("pltgm", Mode::Focus).is_empty());
+        assert_eq!(ids("^build 6792$ !logs", Mode::Focus), [2]);
+        assert_eq!(ids("'logs' | ^build !6789", Mode::Focus), [2]);
+        assert_eq!(ids(r"^pane\ 1$ 'pilot@game !logs", Mode::Focus), [2]);
+        assert!(PaneQuery::new(Mode::Focus, "Window 1 Window 2").is_none());
+        assert_eq!(ids("bldout", Mode::Destination { source: 1 }), [3, 2]);
+        assert_eq!(ids("bldout", Mode::HostRoster(3)), [3, 2]);
+        assert_eq!(
+            ids(
+                "Window 2 bldout :6792$ !logs",
+                Mode::Destination { source: 1 }
+            ),
+            [2]
+        );
+        let search = PaneQuery::new(Mode::Destination { source: 1 }, "Window 2").unwrap();
+        assert_eq!(search.window, Some(2));
+        assert_eq!(ids("bldout :6792$ !logs", Mode::HostRoster(3)), [2]);
+        assert!(
+            PaneQuery::new(Mode::HostRoster(3), "Window 2")
+                .unwrap()
+                .window
+                .is_none()
+        );
     }
 
     #[test]
@@ -1758,7 +2271,14 @@ mod tests {
                 assert_eq!(choice.rank(query), Some(0));
             }
         }
-        assert_eq!(Picker::filter(vec![second, first], "DÉPLOY")[0].pane, 7);
+        assert_eq!(
+            Picker::filter(
+                vec![second, first],
+                &PaneQuery::new(Mode::Focus, "DÉPLOY").unwrap(),
+            )[0]
+            .pane,
+            7
+        );
 
         let mut choice = row(9, "Logs", "Logs", "user@host");
         choice.pane_name = Some("Logs".into());

@@ -1,7 +1,8 @@
 use super::capture::text;
 use super::*;
+use trace::CaptureReportAttachment;
 use w11term::control::SyscallOptions;
-use w11term::ssh::{SyscallCapture, SyscallCaptureReport, verify_syscall_capture_report};
+use w11term::ssh::{SyscallCapture, SyscallCaptureReport};
 
 pub enum Action {
     Expanded(TabId, bool),
@@ -13,14 +14,13 @@ pub enum Action {
 
 pub enum Outcome {
     Saved(PathBuf),
-    Verified(PathBuf, Box<SyscallCaptureReport>),
+    Verified(CaptureReportAttachment),
 }
 
 #[derive(Default)]
 pub(super) struct ViewState {
     pub(super) capture: Option<Arc<SyscallCapture>>,
     pub(super) repeat_source: Option<Arc<Trace>>,
-    verified: Option<(PathBuf, Box<SyscallCaptureReport>)>,
     expanded: bool,
 }
 
@@ -41,7 +41,11 @@ impl TerminalApp {
                 let source = self
                     .syscall_page(id)
                     .filter(|page| page.pending.is_none() && !page.capture.open)
-                    .and_then(|page| page.loaded.clone().zip(page.report.options().cloned()));
+                    .and_then(|page| {
+                        let trace = page.loaded.clone()?;
+                        let options = page.report.options(&trace)?;
+                        Some((trace, options))
+                    });
                 if let Some((original, options)) = source
                     && let Err(error) = self.repeat_syscall_capture(original, options, ctx)
                     && let Some(page) = self.syscall_page(id)
@@ -62,13 +66,18 @@ impl TerminalApp {
                             "Saved syscall capture report · {}",
                             safe_text(&path.display().to_string())
                         ));
+                        if let Some(trace) = page.loaded.clone() {
+                            self.remember_syscall_trace(&trace, Some(path), ctx);
+                        }
                     }
-                    Ok(Some(Outcome::Verified(path, report))) => {
+                    Ok(Some(Outcome::Verified(report))) => {
                         page.status = Some(format!(
                             "Trace file matches report · {} bytes verified",
-                            report.bytes
+                            report.attach()
                         ));
-                        page.report.verified = Some((path, report));
+                        if let Some(trace) = page.loaded.clone() {
+                            self.remember_syscall_trace(&trace, None, ctx);
+                        }
                     }
                     Ok(None) => {}
                     Err(error) => page.status = Some(error),
@@ -93,21 +102,17 @@ impl TerminalApp {
         let Some(trace) = page.loaded.as_ref().filter(|trace| trace.file_count() == 1) else {
             return;
         };
-        let trace = trace.first_path().to_owned();
+        let trace = trace.clone();
         let capture = if save {
             let Some(capture) = page.report.capture.as_ref() else {
                 return;
             };
             Some(capture.clone())
         } else {
-            page.report.verified = None;
+            trace.clear_verified_capture_report();
             None
         };
-        let purpose = file_picker::Purpose::CaptureReport {
-            capture: trace.clone(),
-            kind: file_picker::CaptureFileKind::Syscall,
-            save,
-        };
+        let purpose = report_picker(&trace, save);
         let ticket = page.begin("Choosing a syscall capture report file…");
         let rejected = send(super::Action::Report(Action::Finished(
             id,
@@ -127,8 +132,7 @@ impl TerminalApp {
                         capture.save_report(&file.path)?;
                         Outcome::Saved(file.path)
                     } else {
-                        let report = verify_syscall_capture_report(&trace, &file.path)?;
-                        Outcome::Verified(file.path, Box::new(report))
+                        Outcome::Verified(trace.prepare_capture_report(file.path)?)
                     }))
                 })()
                 .map_err(|error| format!("{error:#}"));
@@ -140,18 +144,25 @@ impl TerminalApp {
 }
 
 impl ViewState {
-    fn options(&self) -> Option<&SyscallOptions> {
+    fn options(&self, trace: &Trace) -> Option<SyscallOptions> {
         self.capture
             .as_deref()
-            .map(SyscallCapture::options)
+            .map(|capture| capture.options().clone())
             .or_else(|| {
-                self.verified
-                    .as_ref()
-                    .map(|(_, report)| &report.reviewed.options)
+                trace
+                    .verified_capture_report()
+                    .map(|(_, report)| report.reviewed.options.clone())
             })
     }
 
-    pub(super) fn view(&self, id: TabId, idle: bool, ctx: &ViewContext<TerminalApp>) -> KeyedView {
+    pub(super) fn view(
+        &self,
+        id: TabId,
+        trace: &Trace,
+        idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> KeyedView {
+        let verified = trace.verified_capture_report();
         let mut buttons = Vec::new();
         if self.capture.is_some() {
             buttons.push(KeyedView::new(
@@ -169,7 +180,7 @@ impl ViewState {
                 .on_click(ctx.callback(move |_| send(super::Action::Report(Action::Verify(id)))))
                 .content("Verify capture report…"),
         ));
-        if self.options().is_some() {
+        if self.capture.is_some() || verified.is_some() {
             buttons.push(KeyedView::new(
                 "repeat",
                 Button::new()
@@ -187,7 +198,7 @@ impl ViewState {
                 .spacing(8.0)
                 .keyed_children(buttons),
         )];
-        if let Some((path, verified)) = &self.verified {
+        if let Some((path, verified)) = &verified {
             fields.push(KeyedView::new(
                 "details",
                 ScrollViewer::new().max_height(176.0).content(
@@ -217,6 +228,32 @@ impl ViewState {
                 ]),
         )
     }
+}
+
+pub(super) fn report_picker(trace: &Trace, save: bool) -> file_picker::Purpose {
+    file_picker::Purpose::CaptureReport {
+        capture: trace.first_path().to_owned(),
+        kind: file_picker::CaptureReportKind::Syscall,
+        save,
+    }
+}
+
+pub(super) fn coverage_label(trace: &Trace, label: &str) -> Option<String> {
+    let Some(outcome) = trace.capture_outcome() else {
+        return trace.capture_report_warning().map(|warning| {
+            format!(
+                "{label} · Saved capture report could not be verified · {}",
+                preview(&warning, 512)
+            )
+        });
+    };
+    let coverage = if outcome.command_exit_status.is_some() {
+        "Complete"
+    } else {
+        "Partial"
+    };
+    let reason = capture::outcome_label(&outcome.stop_reason, outcome.command_exit_status);
+    Some(format!("{label} · {coverage} · {reason}"))
 }
 
 fn details(path: &Path, report: &SyscallCaptureReport) -> Vec<KeyedView> {
@@ -255,6 +292,10 @@ fn details(path: &Path, report: &SyscallCaptureReport) -> Vec<KeyedView> {
                 "{} seconds · {} MiB · {} bytes per string",
                 options.seconds, options.max_mib, options.string_size
             ),
+        ),
+        text(
+            "preset",
+            format!("Capture preset {}", options.filter.label()),
         ),
         text(
             "outcome",

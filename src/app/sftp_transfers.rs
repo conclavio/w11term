@@ -18,6 +18,7 @@ mod report;
 
 pub(super) const LABEL: &str = "SFTP transfers";
 const SAVE_HISTORY: &str = "Save recent transfers as JSON…";
+const CLOSED_PANE: &str = "The original SSH pane is closed.";
 
 pub enum Action {
     Open,
@@ -31,13 +32,89 @@ pub enum Action {
 }
 
 struct Recent<'a> {
-    label: &'a str,
-    ssh: &'a SshOptions,
-    pane: &'a LiveTab,
+    origin: TransferOrigin<'a>,
+    pane: Option<&'a LiveTab>,
     result: RecentSftpTransfer,
 }
 
+#[derive(Clone, Copy)]
+struct TransferOrigin<'a> {
+    label: &'a str,
+    host: &'a str,
+    user: &'a str,
+    port: u16,
+}
+
+impl<'a> TransferOrigin<'a> {
+    fn from_ssh(label: &'a str, ssh: &'a SshOptions) -> Self {
+        Self {
+            label,
+            host: &ssh.host,
+            user: &ssh.user,
+            port: ssh.port,
+        }
+    }
+
+    fn caption(self, pane: u64) -> String {
+        let Self {
+            label,
+            host,
+            user,
+            port,
+        } = self;
+        format!("{label} · Pane {pane} · {user}@{host}:{port}")
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ClosedTransfers(Vec<report::Row>);
+
+impl ClosedTransfers {
+    fn record(&mut self, origin: TransferOrigin<'_>, results: Vec<RecentSftpTransfer>) {
+        self.0.extend(
+            results
+                .into_iter()
+                .map(|result| report::Row::capture(origin, result)),
+        );
+        self.0
+            .sort_unstable_by_key(|row| Reverse((row.result.finished_at, row.result.id)));
+        self.0.truncate(RECENT_SFTP_TRANSFER_LIMIT);
+    }
+
+    fn get(&self, id: TransferId) -> Option<RecentSftpTransfer> {
+        self.0
+            .iter()
+            .find(|row| row.result.id == id)
+            .map(|row| row.result.clone())
+    }
+
+    fn history(&self) -> impl Iterator<Item = Recent<'_>> {
+        self.0.iter().map(|row| Recent {
+            origin: row.origin(),
+            pane: None,
+            result: row.result.clone(),
+        })
+    }
+}
+
 impl TerminalApp {
+    pub(in crate::app) fn remember_closed_sftp_transfers(&mut self, id: TabId) {
+        let Some(entry) = self.tabs.get(id) else {
+            return;
+        };
+        let Page::Terminal(tab) = &entry.page else {
+            return;
+        };
+        let Source::Ssh(ssh) = &tab.source else {
+            return;
+        };
+        let history = tab.session.events.recent_sftp_transfers();
+        if !history.is_empty() {
+            self.closed_sftp_transfers
+                .record(TransferOrigin::from_ssh(&entry.label, ssh), history);
+        }
+    }
+
     pub(super) fn handle_sftp_transfers(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         if !matches!(action, Action::Open)
             && !matches!(
@@ -94,14 +171,14 @@ impl TerminalApp {
                 }
             }
             Action::ShowDownload(id) => {
-                if let Some((_, _, result)) = self.retained_sftp_transfer(id)
+                if let Some(result) = self.sftp_transfer_result(id)
                     && let Some(saved) = result.saved_download
                 {
                     explorer::show_download(saved, ctx);
                 }
             }
             Action::ShowDownloadedItem(id, index) => {
-                if let Some((_, _, result)) = self.retained_sftp_transfer(id)
+                if let Some(result) = self.sftp_transfer_result(id)
                     && matches!(result.saved_download, Some(SavedDownload::BatchFolder(_)))
                     && let Some(item) = completed_item(&result, index)
                     && let Some(saved) = save_location(item)
@@ -111,6 +188,9 @@ impl TerminalApp {
             }
             Action::ShowRemoteItem(id, index) => {
                 let Some((tab_id, tab, result)) = self.retained_sftp_transfer(id) else {
+                    if self.closed_sftp_transfers.get(id).is_some() {
+                        self.window_error = Some(CLOSED_PANE.into());
+                    }
                     return;
                 };
                 let Some((directory, name)) =
@@ -153,7 +233,7 @@ impl TerminalApp {
                 let rows: Vec<_> = self
                     .window_sftp_history()
                     .into_iter()
-                    .map(|row| report::Row::capture(row.label, row.ssh, row.result))
+                    .map(|row| report::Row::capture(row.origin, row.result))
                     .collect();
                 if !rows.is_empty() {
                     self.begin_text_export(
@@ -174,7 +254,11 @@ impl TerminalApp {
         let mut rows: Vec<_> = self
             .window_sftp_transfers()
             .map(|(_, label, ssh, transfer)| {
-                transfer_row(transfer_source(label, ssh, transfer.id.pane), transfer, ctx)
+                transfer_row(
+                    TransferOrigin::from_ssh(label, ssh).caption(transfer.id.pane),
+                    transfer,
+                    ctx,
+                )
             })
             .collect();
         if rows.is_empty() {
@@ -206,17 +290,17 @@ impl TerminalApp {
             rows.extend(recent.into_iter().map(|row| {
                 let show_details = expanded == Some(row.result.id);
                 let remote_blocker = if show_details {
-                    remote_reveal_blocker(row.pane, row.result.id)
+                    row.pane.map_or(Some(CLOSED_PANE), |pane| {
+                        remote_reveal_blocker(pane, row.result.id)
+                    })
                 } else {
                     None
                 };
-                result_row(
-                    transfer_source(row.label, row.ssh, row.result.id.pane),
-                    row.result,
-                    show_details,
-                    remote_blocker,
-                    ctx,
-                )
+                let mut caption = row.origin.caption(row.result.id.pane);
+                if row.pane.is_none() {
+                    caption.push_str(" · Pane closed");
+                }
+                result_row(caption, row.result, show_details, remote_blocker, ctx)
             }));
         }
         Grid::new()
@@ -242,16 +326,22 @@ impl TerminalApp {
                     .recent_sftp_transfers()
                     .into_iter()
                     .map(move |result| Recent {
-                        label,
-                        ssh,
-                        pane,
+                        origin: TransferOrigin::from_ssh(label, ssh),
+                        pane: Some(pane),
                         result,
                     })
             })
+            .chain(self.closed_sftp_transfers.history())
             .collect();
         recent.sort_unstable_by_key(|row| Reverse((row.result.finished_at, row.result.id)));
         recent.truncate(RECENT_SFTP_TRANSFER_LIMIT);
         recent
+    }
+
+    fn sftp_transfer_result(&self, id: TransferId) -> Option<RecentSftpTransfer> {
+        self.retained_sftp_transfer(id)
+            .map(|(_, _, result)| result)
+            .or_else(|| self.closed_sftp_transfers.get(id))
     }
 
     fn retained_sftp_transfer(
@@ -313,13 +403,6 @@ impl TerminalApp {
             })
             .collect()
     }
-}
-
-fn transfer_source(label: &str, ssh: &SshOptions, pane: u64) -> String {
-    format!(
-        "{label} · Pane {pane} · {}@{}:{}",
-        ssh.user, ssh.host, ssh.port
-    )
 }
 
 fn transfer_row(
@@ -634,7 +717,57 @@ fn path_text(label: &str, path: &str) -> TextBlock {
 
 #[cfg(test)]
 mod tests {
-    use super::remote_location;
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn closed_transfers_keep_the_newest_finishes_regardless_of_pane_close_order() {
+        let origin = TransferOrigin {
+            label: "Recent build pane",
+            host: "example.test",
+            user: "ops",
+            port: 2222,
+        };
+        let now = Instant::now();
+        let result = |pane, serial| RecentSftpTransfer {
+            id: TransferId {
+                pane,
+                generation: 1,
+                serial,
+            },
+            finished_at: now + Duration::from_millis(serial),
+            finished_unix_ms: serial,
+            outcome: TransferOutcome::Completed,
+            message: Arc::from("Finished"),
+            background: true,
+            saved_download: None,
+            details: None,
+        };
+        let mut history = ClosedTransfers::default();
+        let limit = RECENT_SFTP_TRANSFER_LIMIT as u64;
+        history.record(
+            origin,
+            (2..=limit + 1).map(|serial| result(2, serial)).collect(),
+        );
+        let older = result(1, 1);
+        history.record(
+            TransferOrigin {
+                label: "Older pane",
+                ..origin
+            },
+            vec![older.clone()],
+        );
+        assert!(history.get(older.id).is_none());
+        assert_eq!(history.history().count(), RECENT_SFTP_TRANSFER_LIMIT);
+        let latest = history.history().next().unwrap();
+        assert_eq!(latest.result.id, result(2, limit + 1).id);
+        assert_eq!(
+            latest.origin.caption(2),
+            "Recent build pane · Pane 2 · ops@example.test:2222"
+        );
+        assert!(latest.pane.is_none());
+        assert_eq!(history.get(latest.result.id).unwrap().id, latest.result.id);
+    }
 
     #[test]
     fn transfer_reveal_keeps_literal_names_and_requires_an_absolute_path() {

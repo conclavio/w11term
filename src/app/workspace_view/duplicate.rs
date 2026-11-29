@@ -70,7 +70,7 @@ fn eligible_pane(tab: &AppTab) -> Result<&LiveTab> {
 pub(in crate::app) struct ClosedTab {
     pub(in crate::app) group: TabId,
     pub(in crate::app) title: String,
-    search_text: String,
+    search_fields: Vec<(String, bool)>,
     layout: w11term::tabs::TabLayoutRecipe<NewShell>,
     opening: Option<Arc<()>>,
 }
@@ -80,16 +80,22 @@ impl ClosedTab {
         self.opening.is_some()
     }
 
-    pub(in crate::app) fn matches(&self, query: &str) -> bool {
-        query
-            .split_whitespace()
-            .all(|word| self.search_text.contains(word))
+    pub(in crate::app) fn search_fields(&self) -> impl Iterator<Item = (&str, bool)> {
+        std::iter::once((self.title.as_str(), true)).chain(
+            self.search_fields
+                .iter()
+                .map(|(text, name)| (text.as_str(), *name)),
+        )
+    }
+
+    pub(in crate::app) fn position(&self) -> String {
+        format!("Tab {}", self.layout.original_index() + 1)
     }
 
     pub(in crate::app) fn detail(&self) -> String {
         let count = self.layout.panes().len();
         let unit = if count == 1 { "pane" } else { "panes" };
-        format!("{count} {unit} · Tab {}", self.layout.original_index() + 1)
+        format!("{count} {unit} · {}", self.position())
     }
 }
 
@@ -267,21 +273,19 @@ impl TerminalApp {
             .interaction
             .application_tab_titles;
         let title = self.tab_label(focused, follow_titles).into_owned();
-        let mut search_text = title.to_lowercase();
+        let mut search_fields = Vec::new();
         for shell in layout.panes() {
-            let destination = source_label(&shell.source);
-            for field in [
-                Some(shell.label.as_str()),
-                shell.pane_name.as_ref().map(TabTitle::as_str),
-                shell.profile.as_deref(),
-                Some(destination.as_str()),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                search_text.push(' ');
-                search_text.push_str(&field.to_lowercase());
-            }
+            search_fields.extend(
+                [
+                    Some(shell.label.as_str()),
+                    shell.pane_name.as_ref().map(TabTitle::as_str),
+                    shell.profile.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .map(|name| (name.to_owned(), true)),
+            );
+            search_fields.push((source_label(&shell.source), false));
         }
         if self.closed_tabs.len() == CLOSED_TAB_LIMIT {
             self.closed_tabs.pop_front();
@@ -289,7 +293,7 @@ impl TerminalApp {
         self.closed_tabs.push_back(ClosedTab {
             group,
             title,
-            search_text,
+            search_fields,
             layout,
             opening: None,
         });

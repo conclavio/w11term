@@ -1,5 +1,5 @@
 use super::*;
-use command_palette::{CommandId, Row};
+use command_palette::{CommandId, MANUAL_SEPARATOR, Row, query::Query, saved_manual_fields};
 use w11term::saved_reference_pages::{Entry, Store};
 
 pub struct Lookup {
@@ -27,8 +27,14 @@ impl Lookup {
                 Some(page) if page.title.eq_ignore_ascii_case(&entry.name) => {
                     (page.title.clone(), platform.to_owned())
                 }
-                Some(page) => (page.title.clone(), format!("{platform} · {}", entry.name)),
-                None => (entry.name.clone(), format!("{platform} · Unavailable")),
+                Some(page) => (
+                    page.title.clone(),
+                    format!("{platform}{MANUAL_SEPARATOR}{}", entry.name),
+                ),
+                None => (
+                    entry.name.clone(),
+                    format!("{platform}{MANUAL_SEPARATOR}Unavailable"),
+                ),
             };
             Row {
                 id: CommandId::OpenSavedManual(entry.clone()),
@@ -37,7 +43,68 @@ impl Lookup {
                 enabled: page.is_some(),
             }
         });
-        command_palette::filter(rows.collect(), query)
+        filter_manuals(rows, query)
+    }
+}
+
+fn filter_manuals(rows: impl Iterator<Item = Row>, query: &str) -> Vec<Row> {
+    let pattern = Query::names_and_details(query);
+    let literal = query.trim().to_lowercase();
+    let mut matches: Vec<_> = rows
+        .filter_map(|row| {
+            let rank = pattern.rank_text_fields(saved_manual_fields(&row).into_iter())?;
+            let label = row.label.to_lowercase();
+            let order = (
+                rank.0 != 0,
+                !row.enabled,
+                label != literal,
+                !label.starts_with(&literal),
+                rank,
+                label,
+            );
+            Some((order, row))
+        })
+        .collect();
+    matches.sort_by(|left, right| left.0.cmp(&right.0));
+    matches.into_iter().map(|(_, row)| row).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn searches_saved_titles_commands_and_platforms_as_distinct_fields() {
+        let row = |name: &str, platform: &str, label: &str, chord: &str, enabled| Row {
+            id: CommandId::OpenSavedManual(Entry {
+                platform: platform.into(),
+                name: name.into(),
+            }),
+            label: label.into(),
+            chord: chord.into(),
+            enabled,
+        };
+        let rows = |query| {
+            filter_manuals(
+                [
+                    row("rg", "common", "rg", "Common", true),
+                    row("rg", "linux", "Team rg notes", "Linux · rg", true),
+                    row("tmrgn", "linux", "tmrgn", "Linux · Unavailable", false),
+                ]
+                .into_iter(),
+                query,
+            )
+        };
+        let result = rows("^linux$ ^rg$ tmrgn");
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].label, "Team rg notes");
+        assert_eq!(rows("^rg$ ^linux$ | ^common$").len(), 2);
+        assert_eq!(rows("^linux$ !unavailable").len(), 1);
+
+        let result = rows("tmrgn ^linux$");
+        assert_eq!(result.len(), 2);
+        assert!(!result[0].enabled);
+        assert!(result[1].enabled);
     }
 }
 

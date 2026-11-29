@@ -2,13 +2,16 @@ use super::*;
 use plot::Plot;
 use std::path::PathBuf;
 use w11term::cpu_profile::flame_graph::{Differential, ProfileSide, ROW_HEIGHT, Range};
-use w11term::cpu_profile::{FilteredComparison, Profile, Search, sample_share};
+use w11term::cpu_profile::{FilteredComparison, Profile, Search, SymbolComparison, sample_share};
 use w11term::diagnostic_history::Kind as ArtifactKind;
-use w11term::ssh::{CaptureStop, CpuProfileSummary};
+use w11term::options::CaptureFiles;
+use w11term::ssh::{CaptureStop, CpuProfileCaptureReport, CpuProfileSummary};
 
 mod capture;
 mod compare;
+mod hotspots;
 mod plot;
+mod report;
 pub(super) use capture::Connection;
 
 pub(super) const LABEL: &str = "CPU flame graph";
@@ -16,7 +19,7 @@ pub(super) const LABEL: &str = "CPU flame graph";
 pub enum Action {
     Open,
     Close,
-    OpenFile(Option<PathBuf>),
+    OpenFile(Option<ProfileInput>),
     CompareFile,
     CompareRepeat,
     Compare(compare::Action),
@@ -24,9 +27,11 @@ pub enum Action {
     DifferentialWidth(ProfileSide, Arc<()>),
     ReturnToComparison,
     Export(Arc<()>),
+    Report(report::Action),
     Capture(capture::Action),
     Stop(Arc<()>),
     Graph(Arc<()>, GraphAction),
+    Hotspots(Arc<()>, hotspots::Action),
     Finished(Arc<()>, Result<Option<Outcome>, String>),
 }
 
@@ -41,16 +46,24 @@ pub enum GraphAction {
 }
 
 pub enum Outcome {
-    Opened(Arc<Profile>, PathBuf),
+    Opened(ProfileSource),
     Compared {
         view: Box<compare::ViewState>,
         install_baseline: bool,
     },
     ComparisonFiltered(FilteredComparison),
+    ComparisonSwapped(Box<compare::ViewState>),
+    ComparisonSymbols(Arc<SymbolComparison>),
+    ComparisonCallPaths(compare::call_paths::Results),
+    ComparisonReport(ProfileSide, report::Verified),
     Reviewed(Box<capture::Review>),
     Destination(Box<capture::Recording>),
     Captured(Arc<Profile>, PathBuf, Box<CapturedProfile>),
     Exported,
+    Report(report::Outcome),
+    Settings(capture::settings::Outcome),
+    Hotspots(Arc<()>, hotspots::Results),
+    HotspotPaths(Arc<()>, hotspots::paths::ViewState),
 }
 
 pub struct CapturedProfile {
@@ -60,9 +73,71 @@ pub struct CapturedProfile {
 }
 
 #[derive(Clone)]
-struct ProfileSource {
+pub struct ProfileInput {
+    files: CaptureFiles,
+    require_report: bool,
+}
+
+impl ProfileInput {
+    pub(super) fn remembered(path: PathBuf, report: Option<PathBuf>) -> Self {
+        Self {
+            files: CaptureFiles { path, report },
+            require_report: false,
+        }
+    }
+}
+
+impl From<CaptureFiles> for ProfileInput {
+    fn from(files: CaptureFiles) -> Self {
+        Self {
+            files,
+            require_report: true,
+        }
+    }
+}
+
+impl From<PathBuf> for ProfileInput {
+    fn from(path: PathBuf) -> Self {
+        Self::remembered(path, None)
+    }
+}
+
+#[derive(Clone)]
+pub struct ProfileSource {
     profile: Arc<Profile>,
     path: PathBuf,
+    report: Option<report::Source>,
+}
+
+impl ProfileSource {
+    fn open(input: ProfileInput) -> anyhow::Result<Self> {
+        let CaptureFiles { path, report } = input.files;
+        let profile = Arc::new(Profile::open(&path)?);
+        let report = report
+            .map(
+                |report| match report::Verified::open(&profile, &path, report) {
+                    Ok(mut verified) => {
+                        verified.remember_on_open = input.require_report;
+                        Ok(report::Source::Verified(verified))
+                    }
+                    Err(error) if !input.require_report => Ok(report::Source::Unavailable(
+                        format!("Saved capture report could not be verified · {error:#}"),
+                    )),
+                    Err(error) => Err(error),
+                },
+            )
+            .transpose()?;
+        Ok(Self {
+            profile,
+            path,
+            report,
+        })
+    }
+
+    fn open_for_comparison(input: ProfileInput) -> anyhow::Result<Self> {
+        let label = format!("Opening CPU profile {}", input.files.path.display());
+        Self::open(input).context(label)
+    }
 }
 
 struct Loaded {
@@ -70,6 +145,7 @@ struct Loaded {
     path: PathBuf,
     plot: Plot,
     capture: Option<Box<CapturedProfile>>,
+    report: Option<report::Source>,
     differential: Option<Differential>,
     ticket: Arc<()>,
     zoom: usize,
@@ -78,6 +154,7 @@ struct Loaded {
     query: String,
     search: Arc<Search>,
     current_match: Option<usize>,
+    hotspots: hotspots::ViewState,
 }
 
 struct Inspection {
@@ -122,6 +199,36 @@ impl Panel {
         self.loaded = Some(Loaded::new(profile, path, capture, 0));
     }
 
+    fn load_saved(&mut self, source: ProfileSource) {
+        let ProfileSource {
+            profile,
+            path,
+            report,
+        } = source;
+        self.load(profile, path, None);
+        if let Some(loaded) = &mut self.loaded {
+            loaded.report = report;
+        }
+    }
+
+    fn back_from_comparison(&mut self) {
+        if let Some(source) = self
+            .comparison
+            .take()
+            .and_then(|view| view.swapped_baseline())
+        {
+            if let Some(loaded) = self.loaded.as_mut().filter(|loaded| {
+                Arc::ptr_eq(&loaded.profile, &source.profile) && loaded.path == source.path
+            }) {
+                loaded.report = source.report;
+            } else {
+                self.activity = None;
+                self.load_saved(source);
+            }
+        }
+        self.status = None;
+    }
+
     fn visible_graph(&self) -> Option<&Loaded> {
         if self.capture.is_some() {
             None
@@ -135,7 +242,14 @@ impl Panel {
     }
 
     fn graph_input(&mut self, ticket: &Arc<()>) -> Option<&mut Loaded> {
-        if !self.open || self.capture.is_some() {
+        if !self.open {
+            return None;
+        }
+        self.graph_source(ticket)
+    }
+
+    fn graph_source(&mut self, ticket: &Arc<()>) -> Option<&mut Loaded> {
+        if self.capture.is_some() {
             return None;
         }
         if let Some(inspection) = &mut self.inspection {
@@ -176,6 +290,8 @@ impl Panel {
         }
         if let Some(capture) = &self.capture {
             fields.extend(capture.fields(active, idle, ctx));
+        } else if let Some(source) = self.visible_graph().filter(|graph| graph.hotspots.open) {
+            fields.extend(source.hotspots.fields(source, idle, ctx));
         } else if let Some(inspection) = &self.inspection {
             let source = inspection.source.ticket.clone();
             fields.extend([
@@ -214,7 +330,9 @@ impl Panel {
                 ]);
             }
             fields.push(text("inspection-side", inspection.side.caption()));
-            inspection.source.graph(window_height, ctx, &mut fields);
+            inspection
+                .source
+                .graph(window_height, idle, ctx, &mut fields);
         } else if let Some(comparison) = &self.comparison {
             fields.extend(comparison.fields(idle, export_idle, ctx));
         } else {
@@ -276,7 +394,8 @@ impl Panel {
                         .on_click(send(|| Action::CompareFile))
                         .content("Compare profiles"),
                 ));
-                loaded.graph(window_height, ctx, &mut fields);
+                report::fields(loaded, idle, ctx, &mut fields);
+                loaded.graph(window_height, idle, ctx, &mut fields);
             } else if self.status.is_none() {
                 fields.push(text(
                     "empty",
@@ -293,10 +412,29 @@ impl Panel {
 }
 
 impl Loaded {
+    fn file_name(&self) -> std::borrow::Cow<'_, str> {
+        self.path
+            .file_name()
+            .unwrap_or(self.path.as_os_str())
+            .to_string_lossy()
+    }
+
     fn source(&self) -> ProfileSource {
         ProfileSource {
             profile: self.profile.clone(),
             path: self.path.clone(),
+            report: self.report.clone().or_else(|| {
+                report::capture_report(self)
+                    .filter(|report| report.matches_profile(&self.profile))
+                    .map(|report| report::Source::Captured(report.clone()))
+            }),
+        }
+    }
+
+    fn verified_report(&self) -> Option<&report::Verified> {
+        match &self.report {
+            Some(report::Source::Verified(verified)) => Some(verified),
+            _ => None,
         }
     }
 
@@ -333,6 +471,7 @@ impl Loaded {
             profile,
             path,
             capture,
+            report: None,
             differential,
             ticket: Arc::new(()),
             zoom,
@@ -341,6 +480,7 @@ impl Loaded {
             query: String::new(),
             search,
             current_match: None,
+            hotspots: hotspots::ViewState::default(),
         }
     }
 
@@ -376,6 +516,7 @@ impl Loaded {
     fn graph(
         &self,
         window_height: f64,
+        idle: bool,
         ctx: &ViewContext<TerminalApp>,
         fields: &mut Vec<KeyedView>,
     ) {
@@ -389,15 +530,10 @@ impl Loaded {
         let (range, depth) = self.range(window_height);
         let root = profile.frame(self.zoom);
         let focus = profile.frame(self.hovered.unwrap_or(self.zoom));
-        let name = self
-            .path
-            .file_name()
-            .unwrap_or(self.path.as_os_str())
-            .to_string_lossy();
         fields.push(KeyedView::new(
             "source",
             TextBlock::new()
-                .text(name)
+                .text(self.file_name())
                 .text_trimming(TextTrimming::CharacterEllipsis),
         ));
         fields.push(text("total", sample_count(total)));
@@ -449,6 +585,7 @@ impl Loaded {
         let shallow_at = range
             .first_depth
             .saturating_sub(Self::visible_rows(window_height));
+        let hotspot_source = self.ticket.clone();
         fields.push(KeyedView::new(
             "navigation",
             StackPanel::new()
@@ -464,6 +601,15 @@ impl Loaded {
                         .is_enabled(self.zoom != 0 || range.first_depth != 0)
                         .on_click(command(GraphAction::Zoom(0)))
                         .content("Reset zoom"),
+                    Button::new()
+                        .is_enabled(idle)
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::Hotspots(
+                                hotspot_source.clone(),
+                                hotspots::Action::Open,
+                            ))
+                        }))
+                        .content("Hotspots"),
                 )),
         ));
         if range.rows != depth {
@@ -645,8 +791,8 @@ fn profile_outcome(summary: &CpuProfileSummary) -> Option<String> {
 impl TerminalApp {
     pub(super) fn compare_saved_profiles(
         &mut self,
-        before: PathBuf,
-        after: PathBuf,
+        before: ProfileInput,
+        after: ProfileInput,
         ctx: &ComponentContext<Self>,
     ) -> bool {
         if self.flame_graph.pending.is_some() {
@@ -664,16 +810,12 @@ impl TerminalApp {
                     if scope.is_cancelled() {
                         return Ok(None);
                     }
-                    let baseline = Profile::open(&before)
-                        .with_context(|| format!("Opening before profile {}", before.display()))?;
-                    let candidate = Profile::open(&after)
-                        .with_context(|| format!("Opening after profile {}", after.display()))?;
+                    let before = ProfileSource::open_for_comparison(before)
+                        .context("Reading Before profile")?;
+                    let after = ProfileSource::open_for_comparison(after)
+                        .context("Reading After profile")?;
                     Ok(Some(Outcome::Compared {
-                        view: Box::new(compare::ViewState::new(
-                            Arc::new(baseline),
-                            Arc::new(candidate),
-                            [before, after],
-                        )),
+                        view: Box::new(compare::ViewState::new(before, after)),
                         install_baseline: true,
                     }))
                 })()
@@ -729,7 +871,7 @@ impl TerminalApp {
                     && panel.capture.is_none()
                     && panel.inspection.is_none() =>
             {
-                if let Some(view) = &panel.comparison {
+                if let Some(view) = panel.comparison.as_ref().filter(|view| !view.symbols.open) {
                     let comparison = view.results.comparison().clone();
                     panel.status = None;
                     panel.inspection = Some(Inspection {
@@ -791,11 +933,7 @@ impl TerminalApp {
                 ctx.spawn_background_with_rejection(
                     move |scope| {
                         let outcome = (!scope.is_cancelled()).then(|| Outcome::Compared {
-                            view: Box::new(compare::ViewState::new(
-                                before.profile,
-                                after.profile,
-                                [before.path, after.path],
-                            )),
+                            view: Box::new(compare::ViewState::new(before, after)),
                             install_baseline: false,
                         });
                         message(Action::Finished(ticket, Ok(outcome)))
@@ -803,11 +941,12 @@ impl TerminalApp {
                     rejected,
                 );
             }
+            Action::Report(action) => self.cpu_report_action(action, ctx),
             Action::OpenFile(_) | Action::CompareFile | Action::Export(_) => {
                 let export = matches!(action, Action::Export(_));
                 let inspecting = export && panel.inspection.is_some();
                 let recent = match &action {
-                    Action::OpenFile(path) => path.clone(),
+                    Action::OpenFile(input) => input.clone(),
                     _ => None,
                 };
                 if panel.pending.is_some()
@@ -830,7 +969,8 @@ impl TerminalApp {
                 }
                 let path =
                     loaded.map_or_else(|| self.store.path().into(), |loaded| loaded.path.clone());
-                let compare_path = matches!(action, Action::CompareFile).then(|| path.clone());
+                let compare = matches!(action, Action::CompareFile);
+                let before = loaded.filter(|_| compare).map(Loaded::source);
                 let profile = loaded.map(|loaded| loaded.profile.clone());
                 let zoom = loaded.map_or(0, |loaded| loaded.zoom);
                 let differential = loaded.and_then(|loaded| loaded.differential.clone());
@@ -838,7 +978,7 @@ impl TerminalApp {
                     "Opening folded stacks…"
                 } else if export {
                     "Choose an SVG destination…"
-                } else if compare_path.is_some() {
+                } else if compare {
                     "Choose the after profile…"
                 } else {
                     "Choose a folded stacks file…"
@@ -850,8 +990,8 @@ impl TerminalApp {
                 ctx.spawn_background_with_rejection(
                     move |scope| {
                         let result = (|| -> anyhow::Result<_> {
-                            let file = if let Some(path) = recent {
-                                path
+                            let input = if let Some(input) = recent {
+                                input
                             } else {
                                 let Some(file) = file_picker::pick(
                                     owner,
@@ -860,7 +1000,7 @@ impl TerminalApp {
                                 else {
                                     return Ok(None);
                                 };
-                                file.path
+                                file.path.into()
                             };
                             if scope.is_cancelled() {
                                 return Ok(None);
@@ -868,21 +1008,22 @@ impl TerminalApp {
                             if export {
                                 let profile =
                                     profile.context("Open folded stacks before exporting")?;
-                                plot::export(&profile, zoom, &file, differential.as_ref())?;
+                                plot::export(
+                                    &profile,
+                                    zoom,
+                                    &input.files.path,
+                                    differential.as_ref(),
+                                )?;
                                 Ok(Some(Outcome::Exported))
-                            } else if let Some(before_path) = compare_path {
-                                let before = profile.context("Open a before profile to compare")?;
-                                let after = Arc::new(Profile::open(&file)?);
+                            } else if compare {
+                                let before = before.context("Open a before profile to compare")?;
+                                let after = ProfileSource::open_for_comparison(input)?;
                                 Ok(Some(Outcome::Compared {
-                                    view: Box::new(compare::ViewState::new(
-                                        before,
-                                        after,
-                                        [before_path, file],
-                                    )),
+                                    view: Box::new(compare::ViewState::new(before, after)),
                                     install_baseline: false,
                                 }))
                             } else {
-                                Ok(Some(Outcome::Opened(Arc::new(Profile::open(&file)?), file)))
+                                Ok(Some(Outcome::Opened(ProfileSource::open(input)?)))
                             }
                         })()
                         .map_err(|error| format!("{error:#}"));
@@ -898,13 +1039,36 @@ impl TerminalApp {
                     return;
                 };
                 match action {
-                    compare::Action::Back => {
-                        panel.comparison = None;
-                        panel.status = None;
+                    compare::Action::Back => panel.back_from_comparison(),
+                    compare::Action::Swap(revision) => {
+                        if !panel.open || !Arc::ptr_eq(view.results.comparison(), &revision) {
+                            return;
+                        }
+                        let snapshot = view.clone();
+                        let ticket = panel.begin("Swapping CPU profiles…");
+                        let rejected = message(Action::Finished(
+                            ticket.clone(),
+                            Err("CPU comparison worker unavailable".into()),
+                        ));
+                        ctx.spawn_background_with_rejection(
+                            move |scope| {
+                                let outcome = (!scope.is_cancelled()).then(|| {
+                                    Outcome::ComparisonSwapped(Box::new(snapshot.swapped()))
+                                });
+                                message(Action::Finished(ticket, Ok(outcome)))
+                            },
+                            rejected,
+                        );
                     }
                     compare::Action::Query(query) => view.query = query,
                     compare::Action::Page(forward) => view.page(forward),
                     compare::Action::Select(comparison, id) => view.select(&comparison, id),
+                    compare::Action::CaptureSettingsExpanded(expanded) => {
+                        view.capture_settings_expanded(expanded);
+                    }
+                    compare::Action::VerifyReport(side) => {
+                        self.choose_cpu_comparison_report(side, ctx)
+                    }
                     compare::Action::Inspect(side) => {
                         if panel.open
                             && let Some((profile, path, frame)) = view.selected_source(side)
@@ -925,15 +1089,12 @@ impl TerminalApp {
                         }
                     }
                     compare::Action::Export => {
-                        let snapshot = view.results.clone();
-                        self.begin_text_export(
-                            text_export::Subject::CpuComparison,
-                            move |output| snapshot.write_json(output),
-                            ctx,
-                        );
+                        if let Some(write) = view.export_writer() {
+                            self.begin_text_export(text_export::Subject::CpuComparison, write, ctx);
+                        }
                     }
                     compare::Action::Filter => {
-                        if view.results.matches_query(&view.query) {
+                        if view.symbols.open || view.results.matches_query(&view.query) {
                             return;
                         }
                         let query = view.query.clone();
@@ -947,6 +1108,58 @@ impl TerminalApp {
                             move |scope| {
                                 let outcome = (!scope.is_cancelled()).then(|| {
                                     Outcome::ComparisonFiltered(comparison.filter(&query))
+                                });
+                                message(Action::Finished(ticket, Ok(outcome)))
+                            },
+                            rejected,
+                        );
+                    }
+                    compare::Action::Symbols(action) => {
+                        if !panel.open {
+                            return;
+                        }
+                        let Some((query, sort)) = view.apply_symbols(action) else {
+                            return;
+                        };
+                        let profiles = view.results.comparison().profiles().clone();
+                        let ticket = panel.begin("Comparing CPU symbols…");
+                        let rejected = message(Action::Finished(
+                            ticket.clone(),
+                            Err("CPU symbol comparison worker unavailable".into()),
+                        ));
+                        ctx.spawn_background_with_rejection(
+                            move |scope| {
+                                let outcome = (!scope.is_cancelled()).then(|| {
+                                    Outcome::ComparisonSymbols(Arc::new(SymbolComparison::new(
+                                        profiles, &query, sort,
+                                    )))
+                                });
+                                message(Action::Finished(ticket, Ok(outcome)))
+                            },
+                            rejected,
+                        );
+                    }
+                    compare::Action::CallerPaths(action) => {
+                        if !panel.open {
+                            return;
+                        }
+                        let Some((symbol, sort)) = view.apply_caller_paths(action) else {
+                            return;
+                        };
+                        let profiles = view.results.comparison().profiles().clone();
+                        let ticket = panel.begin("Comparing CPU caller paths…");
+                        let rejected = message(Action::Finished(
+                            ticket.clone(),
+                            Err("CPU caller-path comparison worker unavailable".into()),
+                        ));
+                        ctx.spawn_background_with_rejection(
+                            move |scope| {
+                                let outcome = (!scope.is_cancelled()).then(|| {
+                                    Outcome::ComparisonCallPaths(
+                                        compare::call_paths::Results::compare(
+                                            profiles, symbol, sort,
+                                        ),
+                                    )
                                 });
                                 message(Action::Finished(ticket, Ok(outcome)))
                             },
@@ -977,21 +1190,34 @@ impl TerminalApp {
                     });
                 }
                 match result {
-                    Ok(Some(Outcome::Opened(profile, path))) => {
+                    Ok(Some(Outcome::Opened(mut source))) => {
                         panel.activity = None;
                         panel.capture = None;
-                        panel.load(profile, path.clone(), None);
-                        self.remember_diagnostic(ArtifactKind::CpuProfile, [path], ctx);
+                        let path = source.path.clone();
+                        let report = source
+                            .report
+                            .as_mut()
+                            .and_then(report::Source::take_history_path);
+                        panel.load_saved(source);
+                        self.remember_diagnostic_file(ArtifactKind::CpuProfile, path, report, ctx);
                     }
                     Ok(Some(Outcome::Compared {
-                        view,
+                        mut view,
                         install_baseline,
                     })) => {
+                        let [before_report, after_report] = view.take_history_report_paths();
+                        let sides = view
+                            .results
+                            .comparison()
+                            .paths()
+                            .clone()
+                            .map(|path| vec![path]);
                         let before = if install_baseline {
-                            let (profile, path) = view.before_source();
+                            let source = view.source(ProfileSide::Before);
+                            let path = source.path.clone();
                             panel.activity = None;
                             panel.capture = None;
-                            panel.load(profile, path.clone(), None);
+                            panel.load_saved(source);
                             Some(path)
                         } else {
                             None
@@ -1003,13 +1229,56 @@ impl TerminalApp {
                             loaded.hovered = None;
                         }
                         if let Some(before) = before {
-                            self.remember_diagnostic(ArtifactKind::CpuProfile, [before], ctx);
+                            self.remember_diagnostic_file(
+                                ArtifactKind::CpuProfile,
+                                before,
+                                before_report,
+                                ctx,
+                            );
                         }
-                        self.remember_diagnostic(ArtifactKind::CpuProfile, [path], ctx);
+                        self.remember_diagnostic_file(
+                            ArtifactKind::CpuProfile,
+                            path,
+                            after_report,
+                            ctx,
+                        );
+                        self.remember_diagnostic_comparison(ArtifactKind::CpuProfile, sides, ctx);
                     }
                     Ok(Some(Outcome::ComparisonFiltered(results))) => {
                         if let Some(comparison) = &mut panel.comparison {
                             comparison.filtered(results);
+                        }
+                    }
+                    Ok(Some(Outcome::ComparisonSwapped(view))) => {
+                        panel.comparison = Some(*view);
+                    }
+                    Ok(Some(Outcome::ComparisonSymbols(results))) => {
+                        if let Some(comparison) = &mut panel.comparison {
+                            comparison.symbols.set_results(results);
+                        }
+                    }
+                    Ok(Some(Outcome::ComparisonCallPaths(results))) => {
+                        if let Some(comparison) = &mut panel.comparison {
+                            comparison.set_caller_paths(results);
+                        }
+                    }
+                    Ok(Some(Outcome::ComparisonReport(side, report))) => {
+                        if let Some(comparison) = &mut panel.comparison {
+                            let source = comparison.source(side);
+                            let report_path = report.path.clone();
+                            if side == ProfileSide::Before
+                                && let Some(loaded) = &mut panel.loaded
+                                && Arc::ptr_eq(&loaded.profile, &source.profile)
+                            {
+                                loaded.report = Some(report::Source::Verified(report.clone()));
+                            }
+                            panel.status = Some(comparison.attach_report(side, report).into());
+                            self.remember_diagnostic_file(
+                                ArtifactKind::CpuProfile,
+                                source.path,
+                                Some(report_path),
+                                ctx,
+                            );
                         }
                     }
                     Ok(Some(Outcome::Reviewed(review))) => {
@@ -1029,15 +1298,40 @@ impl TerminalApp {
                     Ok(Some(Outcome::Exported)) => {
                         panel.status = Some("Saved flame graph SVG".into())
                     }
+                    Ok(Some(Outcome::Report(result))) => {
+                        if let Some((profile, report)) = report::finish(panel, result) {
+                            self.remember_diagnostic_file(
+                                ArtifactKind::CpuProfile,
+                                profile,
+                                Some(report),
+                                ctx,
+                            );
+                        }
+                    }
+                    Ok(Some(Outcome::Settings(result))) => capture::settings::finish(panel, result),
+                    Ok(Some(Outcome::Hotspots(source, results))) => {
+                        if let Some(graph) = panel.graph_source(&source) {
+                            graph.hotspots.set_results(results);
+                        }
+                    }
+                    Ok(Some(Outcome::HotspotPaths(source, paths))) => {
+                        if let Some(graph) = panel.graph_source(&source) {
+                            graph.hotspots.set_paths(paths);
+                        }
+                    }
                     Ok(None) => (),
                     Err(error) => panel.status = Some(error),
                 }
             }
             Action::Graph(ticket, action) => {
-                if let Some(graph) = panel.graph_input(&ticket) {
+                if let Some(graph) = panel
+                    .graph_input(&ticket)
+                    .filter(|graph| !graph.hotspots.open)
+                {
                     graph.apply(action);
                 }
             }
+            Action::Hotspots(ticket, action) => hotspots::update(panel, ticket, action, ctx),
             Action::Capture(action) => self.cpu_capture_action(action, ctx),
         }
     }

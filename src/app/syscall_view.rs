@@ -1,6 +1,7 @@
 use super::*;
+use diagnostics::safe_text;
 use std::{fmt::Write as _, path::PathBuf};
-use w11term::syscall_trace::{self as trace, Filter, Group, Raw, Trace};
+use w11term::syscall_trace::{self as trace, Filter, Group, Raw, Trace, TraceInput};
 
 mod capture;
 mod compare;
@@ -17,7 +18,6 @@ pub enum Action {
     Show,
     Resume(TabId),
     Open(TabId),
-    OpenRecent(Vec<PathBuf>),
     Opened(TabId, Arc<()>, Result<Option<Arc<Trace>>, String>),
     Query(TabId, String),
     Filter(TabId, usize),
@@ -91,10 +91,6 @@ impl TerminalApp {
                 }
             }
             Action::Open(id) => self.open_syscall_trace(id, None, ctx),
-            Action::OpenRecent(paths) => {
-                let tab = self.new_syscall_viewer(Box::default(), ctx);
-                self.open_syscall_trace(tab, Some(paths), ctx);
-            }
             Action::Apply(id) => self.filter_syscall_trace(id, ctx),
             Action::Opened(id, ticket, result) => {
                 if let Some(AppTab {
@@ -106,14 +102,9 @@ impl TerminalApp {
                     self.diagnostic_control.finish(&ticket, &result);
                     match result {
                         Ok(Some(trace)) => {
-                            let paths = trace.paths();
                             page.capture.activity = None;
-                            page.load(trace);
-                            self.remember_diagnostic(
-                                w11term::diagnostic_history::Kind::SyscallTrace,
-                                paths,
-                                ctx,
-                            );
+                            page.load(trace.clone());
+                            self.remember_syscall_trace(&trace, None, ctx);
                         }
                         Ok(None) => (),
                         Err(error) => page.status = Some(error),
@@ -202,10 +193,19 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn open_saved_syscall_trace(
+        &mut self,
+        input: TraceInput,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let tab = self.new_syscall_viewer(Box::default(), ctx);
+        self.open_syscall_trace(tab, Some(input), ctx);
+    }
+
     fn open_syscall_trace(
         &mut self,
         id: TabId,
-        recent: Option<Vec<PathBuf>>,
+        saved: Option<TraceInput>,
         ctx: &ComponentContext<Self>,
     ) {
         if self.tabs.active_id() != Some(id) {
@@ -231,18 +231,19 @@ impl TerminalApp {
         ctx.spawn_background_with_rejection(
             move |scope| {
                 let result = (|| -> anyhow::Result<_> {
-                    let files = if let Some(paths) = recent {
-                        paths
+                    let input = if let Some(input) = saved {
+                        input
                     } else {
                         file_picker::pick_paths(
                             owner,
                             file_picker::Purpose::OpenSyscallTrace(path),
                         )?
+                        .into()
                     };
-                    if files.is_empty() || scope.is_cancelled() {
+                    if input.paths.is_empty() || scope.is_cancelled() {
                         return Ok(None);
                     }
-                    Ok(Some(Arc::new(Trace::open(files)?)))
+                    Ok(Some(Arc::new(input.open()?)))
                 })()
                 .map_err(|error| format!("{error:#}"));
                 Message::SyscallView(Action::Opened(id, ticket, result))
@@ -419,6 +420,16 @@ impl PageState {
             };
             header.push(KeyedView::new("order", TextBlock::new().text(order)));
         }
+        if !self.comparison.open
+            && let Some(coverage) = report::coverage_label(trace, "Capture coverage")
+        {
+            header.push(KeyedView::new(
+                "coverage",
+                TextBlock::new()
+                    .text(coverage)
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        }
         if self.timing.open {
             header.push(self.timing.switch(id, idle, ctx));
             return self.timing.view(id, trace, header, idle, ctx);
@@ -427,7 +438,7 @@ impl PageState {
             return self.comparison.view(id, header, idle, ctx);
         }
         if trace.file_count() == 1 {
-            header.push(self.report.view(id, idle, ctx));
+            header.push(self.report.view(id, trace, idle, ctx));
         }
         header.push(
             self.comparison
@@ -667,20 +678,6 @@ fn navigation(
                 .on_click(go_forward)
                 .content("Next"),
         ))
-}
-
-fn safe_text(text: &str) -> String {
-    let mut safe = String::with_capacity(text.len());
-    for c in text.chars() {
-        if (c.is_control() && c != '\t')
-            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        {
-            safe.extend(c.escape_default());
-        } else {
-            safe.push(c);
-        }
-    }
-    safe
 }
 
 #[cfg(test)]

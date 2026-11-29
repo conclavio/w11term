@@ -56,7 +56,83 @@ function Open-WorkspacePicker {
     Wait-Until 'workspace search box' { Find-Element 'Find workspace' }
 }
 
+function Test-StartupWorkspace {
+    $manager = $null
+    $restored = $null
+    $follower = $null
+    $fallback = $null
+    try {
+        $manager = Start-WorkspaceGui @('--demo') 'startup-manager.err'
+        $app = $manager
+        $window = Wait-InputWindow
+        $null = Open-WorkspacePicker
+        Invoke-Button (Wait-Until 'manage the startup workspace' { Find-Element 'Manage workspace two-tabs' })
+        Invoke-Button (Wait-Until 'choose a startup workspace' { Find-Element 'Start with this workspace' })
+        $null = Wait-Until 'the selected workspace is marked for startup' {
+            (Find-Element 'Stop opening at startup') -and
+                ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).startup_workspace.legacy -ceq 'two-tabs'
+        }
+        $field = Find-Element 'New workspace name'
+        $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Startup desk')
+        Invoke-Button (Wait-Until 'rename is enabled for the selected workspace' {
+            $button = Find-Element 'Rename workspace'
+            if ($button -and $button.Current.IsEnabled) { $button }
+        })
+        $null = Wait-Until 'the startup workspace is renamed' { Find-Element 'Switch to workspace Startup desk' }
+        Stop-WorkspaceGui $manager
+
+        $restored = Start-WorkspaceGui @() 'startup-restore.err'
+        $app = $restored
+        $window = Wait-InputWindow
+        $sessions = Wait-Until 'a normal launch restores the renamed startup workspace' {
+            $reply = & $ctl --pid $restored.Id list 2>$null | ConvertFrom-Json
+            $panes = @($reply.result.sessions)
+            if ($reply.ok -and $panes.Count -eq 3 -and
+                ($panes | Where-Object { $_.active -and $_.tab_title -ceq 'Build console' })) { $panes }
+        }
+        $ids = @($sessions.id | Sort-Object) -join ','
+        $follower = Start-WorkspaceGui @() 'startup-focus.err'
+        if (-not $follower.WaitForExit(20000) -or $follower.ExitCode -ne 0) {
+            throw "A normal launch did not focus the existing startup workspace. See $state\startup-focus.err"
+        }
+        $reply = & $ctl --pid $restored.Id list | ConvertFrom-Json
+        if (-not $reply.ok -or (@($reply.result.sessions.id | Sort-Object) -join ',') -ne $ids) {
+            throw 'Launching again replaced the existing startup workspace panes'
+        }
+        Stop-WorkspaceGui $restored
+
+        $broken = [IO.File]::ReadAllText($catalog) | ConvertFrom-Json -AsHashtable
+        $broken.workspaces['Startup desk'] = $broken.workspaces['missing-profile']
+        [IO.File]::WriteAllText($catalog, ($broken | ConvertTo-Json -Depth 40), $encoding)
+        $fallback = Start-WorkspaceGui @() 'startup-fallback.err'
+        $app = $fallback
+        $window = Wait-InputWindow
+        $warning = 'Could not open the startup workspace. Unknown workspace profile absent-profile  ' + [char]0xb7 + '  Dismiss'
+        $null = Wait-Until 'the fallback profile opens and gives the startup failure reason' {
+            $reply = & $ctl --pid $fallback.Id list 2>$null | ConvertFrom-Json
+            $reply.ok -and @($reply.result.sessions).Count -eq 1 -and
+                $reply.result.sessions[0].label -ceq 'Startup fallback' -and (Find-Element $warning)
+        }
+        Invoke-Button (Find-Element $warning)
+        Run-Palette 'Settings'
+        $null = Wait-Until 'Settings labels the saved startup profile as the fallback' {
+            Find-Element ('Fallback startup profile, Startup fallback ' + [char]0xb7 + ' Local')
+        }
+        Invoke-Button (Wait-Until 'clear the unavailable startup workspace' { Find-Element 'Clear startup workspace' })
+        $null = Wait-Until 'clearing the workspace preserves the startup profile' {
+            $saved = [IO.File]::ReadAllText($profiles) | ConvertFrom-Json
+            -not $saved.startup_workspace -and $saved.startup_profile -ceq 'Startup fallback'
+        }
+    } finally {
+        Stop-WorkspaceGui $fallback
+        Stop-WorkspaceGui $follower
+        Stop-WorkspaceGui $restored
+        Stop-WorkspaceGui $manager
+    }
+}
+
 $terminal = $null
+$quick = $null
 $picker = $null
 $first = $null
 $second = $null
@@ -64,9 +140,9 @@ $duplicate = $null
 try {
     $env:W11TERM_DATA_DIR = $data
     $env:W11TERM_SETTINGS_PATH = Join-Path $state 'settings.json'
-    [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","workspaces":"F8"}}', $encoding)
+    [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","workspaces":"F8","find_workspace":"F9"}}', $encoding)
     Remove-Item -LiteralPath Env:W11TERM_UI_SMOKE, Env:W11TERM_WORKSPACE_SMOKE -ErrorAction SilentlyContinue
-    [IO.File]::WriteAllText($profiles, '{"profiles":{}}', $encoding)
+    [IO.File]::WriteAllText($profiles, '{"startup_profile":"Startup fallback","profiles":{"Build remote":{"host":"build.example.test","port":2290,"user":"ops","auth":"none"},"Startup fallback":{"backend":"local","executable":"cmd.exe","args":["/d","/q"]}}}', $encoding)
     $fixture = @'
 {
   "version": 1,
@@ -75,15 +151,19 @@ try {
       "active_tab": 0,
       "tabs": [
         {"title": "Build console", "focused": 22, "layout": {"type": "split", "axis": "columns", "ratio": 0.3333333333333333,
-          "first":  {"type": "leaf", "slot": 11, "source": {"kind": "demo"}},
+          "first":  {"type": "leaf", "slot": 11, "pane_name": "Log tail", "source": {"kind": "demo"}},
           "second": {"type": "leaf", "slot": 22, "source": {"kind": "demo"}}}},
         {"focused": 33, "layout": {"type": "leaf", "slot": 33, "source": {"kind": "demo"}}}
       ]
     },
     "missing-profile": {
       "active_tab": 0,
-      "tabs": [{"focused": 44, "layout": {"type": "leaf", "slot": 44,
-        "source": {"kind": "saved_profile", "value": "absent-profile"}}}]
+      "tabs": [
+        {"focused": 44, "layout": {"type": "leaf", "slot": 44,
+          "source": {"kind": "saved_profile", "value": "absent-profile"}}},
+        {"focused": 55, "layout": {"type": "leaf", "slot": 55,
+          "source": {"kind": "saved_profile", "value": "Build remote"}}}
+      ]
     }
   }
 }
@@ -119,12 +199,103 @@ try {
     } while ([DateTime]::UtcNow -lt $deadline)
     if (-not $ready) { throw "Workspace layout, focus or grid mismatch. Last list: $($reply | ConvertTo-Json -Depth 5 -Compress). See $state" }
     $ids = @($sessions.id | Sort-Object) -join ','
+    $quick = Start-WorkspaceGui @('--demo') 'quick.err'
+    $app = $quick
+    $window = Wait-InputWindow
+    $origin = Wait-Until 'the workspace finder origin has a terminal pane' {
+        $result = & $ctl --pid $quick.Id list 2>$null | ConvertFrom-Json
+        if ($result.ok -and $result.result.sessions.Count -eq 1) { $result.result.sessions[0].id }
+    }
+    $command = 'Find workspace' + [char]0x2026
+    $field = Open-Palette $command
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('fndwrk')
+    $null = Wait-Until 'the palette lists the workspace finder and its shortcut' {
+        Find-Element "$command    F9" ([System.Windows.Automation.ControlType]::Button) -Visible
+    }
+    Press-Key 13
+    $field = Wait-PickerEditor 'Search workspaces' 'the command palette'
+    $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+    $operatorQuery = '^missing abprof ^ops@ :2290$'
+    $field.GetCurrentPattern($valuePattern).SetValue($operatorQuery)
+    $separator = ' ' + [char]0xb7 + ' '
+    $null = Wait-Until 'the finder matches an address and shows the saved layout size' {
+        (Find-Element "missing-profile    2 tabs$($separator)2 panes") -and
+            -not (Find-Element "two-tabs    2 tabs$($separator)3 panes")
+    }
+    Press-Key 0x70 # F1 opens workspace search syntax.
+    $null = Wait-Until 'the syntax guide keeps the filtered workspace' {
+        (Find-Element 'Workspace search syntax') -and
+            (Find-Element "missing-profile    2 tabs$($separator)2 panes")
+    }
+    Press-Key 0x70
+    $null = Wait-Until 'closing the guide preserves the workspace query' {
+        -not (Find-Element 'Workspace search syntax') -and
+            (Find-Element 'Search workspaces').GetCurrentPattern($valuePattern).Current.Value -ceq $operatorQuery
+    }
+    Press-Key 13
+    $null = Wait-Until 'a launch error stays inside the workspace finder' {
+        (Find-Element 'Unknown workspace profile absent-profile') -and (Find-Element 'Search workspaces')
+    }
+    Press-Key 27
+    $null = Wait-Until 'Escape dismisses the workspace finder' { -not (Find-Element 'Search workspaces') }
+    $reply = & $ctl --pid $quick.Id list | ConvertFrom-Json
+    if (-not $reply.ok -or (@($reply.result.sessions.id) -join ',') -cne "$origin") {
+        throw 'The workspace finder changed the origin pane on Escape'
+    }
+    Press-Key 0x78 # F9 opens the finder directly.
+    $null = Wait-PickerEditor 'Search workspaces' 'the assigned F9 shortcut'
+    $null = Wait-Until 'two saved workspaces are available to the keyboard' {
+        (Find-Element "missing-profile    2 tabs$($separator)2 panes") -and
+            (Find-Element "two-tabs    2 tabs$($separator)3 panes")
+    }
+    Press-Key 0x28 # Down selects the second result.
+    Press-Key 13
+    $null = Wait-Until 'keyboard switching returns to the saved window' {
+        [uint32]$foreground = 0
+        [void][WorkspaceFocus]::GetWindowThreadProcessId([WorkspaceFocus]::GetForegroundWindow(), [ref]$foreground)
+        $foreground -eq $terminal.Id -and -not (Find-Element 'Search workspaces')
+    }
+    $reply = & $ctl --pid $terminal.Id list | ConvertFrom-Json
+    if (-not $reply.ok -or (@($reply.result.sessions.id | Sort-Object) -join ',') -ne $ids) {
+        throw 'The keyboard switch replaced the original workspace panes'
+    }
+    Stop-WorkspaceGui $quick
     $picker = Start-WorkspaceGui @('--demo') 'picker.err'
     $app = $picker
     $window = Wait-Until 'picker window' { $app.Refresh(); if ($app.MainWindowHandle -ne [IntPtr]::Zero) { $app.MainWindowHandle } }
     foreach ($attempt in 1..2) {
         $search = Open-WorkspacePicker
         if ($attempt -eq 1) {
+            $search.GetCurrentPattern($valuePattern).SetValue('^build !^missing')
+            $null = Wait-Until 'the Workspaces filter excludes the layout with the missing profile' {
+                (Find-Element 'Switch to workspace two-tabs') -and
+                    -not (Find-Element 'Switch to workspace missing-profile')
+            }
+            Invoke-Button (Find-Element 'Show saved workspace search syntax')
+            $null = Wait-Until 'the Workspaces page shows its syntax guide and keeps the filter' {
+                (Find-Element 'Workspace search syntax') -and
+                    (Find-Element 'Switch to workspace two-tabs') -and
+                    -not (Find-Element 'Switch to workspace missing-profile')
+            }
+            Invoke-Button (Find-Element 'Hide saved workspace search syntax')
+            $null = Wait-Until 'the Workspaces page dismisses syntax help' {
+                -not (Find-Element 'Workspace search syntax')
+            }
+            $search = Wait-Until 'the Workspaces filter after closing help' { Find-Element 'Find workspace' }
+            $search.GetCurrentPattern($valuePattern).SetValue('absent-profile')
+            $null = Wait-Until 'find a workspace by its saved SSH profile' {
+                (Find-Element 'Switch to workspace missing-profile') -and
+                    -not (Find-Element 'Switch to workspace two-tabs')
+            }
+            $search.GetCurrentPattern($valuePattern).SetValue('^ops@ :2291$ abprof')
+            $null = Wait-Until 'an unmatched SSH port produces no results' {
+                Find-Element 'No matching workspaces'
+            }
+            $search.GetCurrentPattern($valuePattern).SetValue('^ops@ :2290$ abprof')
+            $null = Wait-Until 'find a workspace by its SSH endpoint and profile abbreviation' {
+                (Find-Element 'Switch to workspace missing-profile') -and
+                    -not (Find-Element 'Switch to workspace two-tabs')
+            }
             Invoke-Button (Wait-Until 'broken fixture workspace' { Find-Element 'Switch to workspace missing-profile' })
             $null = Wait-Until 'failed child error in the open picker' { Find-Element 'Unknown workspace profile absent-profile' }
             $terminal.Refresh()
@@ -133,7 +304,8 @@ try {
             $null = Wait-Until 'workspace minimized' { [WorkspaceFocus]::IsIconic($targetWindow) }
             $search = Wait-Until 'search field after failed launch' { Find-Element 'Find workspace' }
         }
-        $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('TWO')
+        $query = if ($attempt -eq 1) { 'TWO' } else { 'bcon lgt' }
+        $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($query)
         $switch = Wait-Until 'filtered switch result' {
             if (-not (Find-Element 'Switch to workspace missing-profile')) { Find-Element 'Switch to workspace two-tabs' }
         }
@@ -190,12 +362,15 @@ try {
     if (-not $saved.'saved-by-smoke' -or -not $saved.'two-tabs' -or -not $saved.'missing-profile') {
         throw "Saving did not preserve all three named workspaces. See $catalog"
     }
+    Remove-Item -LiteralPath Env:W11TERM_UI_SMOKE, Env:W11TERM_WORKSPACE_SMOKE
+    Test-StartupWorkspace
     Write-Output "Workspace smoke passed. Artifacts: $state"
 } finally {
     Stop-WorkspaceGui $duplicate
     Stop-WorkspaceGui $second
     Stop-WorkspaceGui $first
     Stop-WorkspaceGui $picker
+    Stop-WorkspaceGui $quick
     Stop-WorkspaceGui $terminal
     foreach ($name in $variables) {
         if ($null -eq $previous[$name]) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }

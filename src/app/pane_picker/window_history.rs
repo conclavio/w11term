@@ -26,6 +26,7 @@ pub enum Edit {
     Status(CommandStatus),
     Order(HistoryOrder),
     IncludeOutput(bool),
+    Fuzzy(bool),
 }
 
 pub struct Report {
@@ -59,7 +60,11 @@ impl Drop for Search {
 
 impl Picker {
     fn selected_window_command(&self) -> Option<(Selection, Option<Range<usize>>)> {
-        let row = self.commands.get(self.selected).filter(|row| row.enabled)?;
+        let row = self
+            .commands
+            .rows
+            .get(self.selected)
+            .filter(|row| row.enabled)?;
         match &row.id {
             command_palette::CommandId::OpenWindowCommand(pane, link, hit) => {
                 Some(((*pane, *link), hit.clone()))
@@ -84,12 +89,12 @@ impl Picker {
                 })
             })
             .unwrap_or(0);
-        self.commands = rows;
+        self.commands = rows.into();
     }
 
-    pub(super) fn uses_history_output(&self) -> bool {
+    pub(super) fn uses_history_worker(&self) -> bool {
         self.mode == Mode::Commands(command_palette::Search::CommandHistory)
-            && self.window_history.options.include_output
+            && (self.window_history.options.fuzzy || self.window_history.options.searches_output())
             && !self.query.trim().is_empty()
     }
 
@@ -107,19 +112,35 @@ impl Picker {
         let message = move |edit| Message::WindowHistory(Action::Edit(launch.clone(), edit));
         let order = message.clone();
         let status = message.clone();
-        let include = CheckBox::new()
+        let fuzzy = message.clone();
+        let syntax = CheckBox::new()
             .grid_column_span(if narrow { 2 } else { 1 })
             .min_width(0.0)
+            .automation_name("Fuzzy command history search")
+            .is_checked(options.fuzzy)
+            .on_is_checked_changed(ctx.callback(move |checked| fuzzy(Edit::Fuzzy(checked))))
+            .content("Fuzzy search")
+            .tooltip_with(title_tools::below("Fuzzy search · F6"));
+        let include = CheckBox::new()
+            .grid_row(i32::from(narrow))
+            .grid_column(i32::from(!narrow))
+            .grid_column_span(if narrow { 2 } else { 1 })
+            .min_width(0.0)
+            .is_enabled(!options.fuzzy)
             .automation_name("Include retained command output")
             .is_checked(options.include_output)
             .on_is_checked_changed(
                 ctx.callback(move |checked| message(Edit::IncludeOutput(checked))),
             )
             .content("Include command output")
-            .tooltip_with(title_tools::below("Include command output · F9"));
+            .tooltip_with(title_tools::below(if options.fuzzy {
+                "Switch to literal search to include command output"
+            } else {
+                "Include command output · F9"
+            }));
+        let filter_row = 1 + i32::from(narrow);
         let status = ComboBox::new()
-            .grid_row(i32::from(narrow))
-            .grid_column(i32::from(!narrow))
+            .grid_row(filter_row)
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .automation_name("Window command status")
             .items_source(STATUS_OPTIONS.map(|(_, label)| label))
@@ -137,8 +158,8 @@ impl Picker {
             }))
             .tooltip_with(title_tools::below("Command status · F7"));
         let order = ComboBox::new()
-            .grid_row(i32::from(narrow))
-            .grid_column(if narrow { 1 } else { 2 })
+            .grid_row(filter_row)
+            .grid_column(1)
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .automation_name("Window command order")
             .items_source(ORDER_OPTIONS.map(|(_, label)| label))
@@ -156,15 +177,11 @@ impl Picker {
             }))
             .tooltip_with(title_tools::below("Command order · F8"));
         Grid::new()
-            .columns(if narrow {
-                vec![GridLength::STAR; 2]
-            } else {
-                vec![GridLength::STAR, GridLength::Auto, GridLength::Auto]
-            })
-            .rows([GridLength::Auto, GridLength::Auto])
+            .columns([GridLength::STAR; 2])
+            .rows(vec![GridLength::Auto; 2 + usize::from(narrow)])
             .column_spacing(8.0)
-            .row_spacing(if narrow { 4.0 } else { 0.0 })
-            .children((include, status, order))
+            .row_spacing(4.0)
+            .children((syntax, include, status, order))
     }
 
     pub(in crate::app) fn window_history_actions(
@@ -257,7 +274,11 @@ impl TerminalApp {
                 match edit {
                     Edit::Status(status) => options.status = status,
                     Edit::Order(order) => options.order = order,
-                    Edit::IncludeOutput(include) => options.include_output = include,
+                    Edit::IncludeOutput(include) if !options.fuzzy => {
+                        options.include_output = include;
+                    }
+                    Edit::IncludeOutput(_) => {}
+                    Edit::Fuzzy(fuzzy) => options.fuzzy = fuzzy,
                 }
                 if previous != *options {
                     self.search_window_history(None, ctx);
@@ -274,7 +295,7 @@ impl TerminalApp {
                 picker.window_history.task = None;
                 picker.window_history.status = rows
                     .is_none()
-                    .then_some("Could not search command output. Edit the query to try again.");
+                    .then_some("Could not search command history. Edit the query to try again.");
                 if let Some(report) = rows {
                     picker.set_window_history_rows(report.rows, report.selection);
                 }
@@ -334,6 +355,7 @@ impl TerminalApp {
                 HistoryOrder::Slowest => HistoryOrder::Newest,
             }),
             HistoryPickerOption::Output => Edit::IncludeOutput(!options.include_output),
+            HistoryPickerOption::Fuzzy => Edit::Fuzzy(!options.fuzzy),
         };
         self.window_history_action(Action::Edit(picker.launch.clone(), edit), ctx);
     }
@@ -347,31 +369,32 @@ impl TerminalApp {
             return;
         };
         let query = picker.query.trim().to_owned();
-        let search_output = picker.uses_history_output();
+        let use_worker = picker.uses_history_worker();
         let options = picker.window_history.options;
-        let candidates = self.window_command_captures(&query, options);
+        let candidates = self.window_command_captures();
         let picker = self.picker.as_mut().unwrap();
         picker.window_history.cancel();
         picker.selected = 0;
-        if !search_output {
-            let rows =
-                command_history::window_history_rows(candidates, None, options.order, || false);
+        if !use_worker {
+            let rows = command_history::window_history_rows(candidates, &query, options, || false);
             picker.set_window_history_rows(rows, selection);
             return;
         }
-        picker.commands.clear();
+        picker.commands = CommandResults::default();
         let request = Arc::new(());
         let rejected = Message::WindowHistory(Action::Ready(request.clone(), None));
         picker.window_history.request = Some(request.clone());
-        picker.window_history.status = Some("Searching retained command output…");
+        picker.window_history.status = Some(if options.fuzzy {
+            "Searching command history…"
+        } else {
+            "Searching retained command output…"
+        });
         picker.window_history.task = Some(ctx.spawn_background_with_rejection(
             move |cancel| {
-                let rows = command_history::window_history_rows(
-                    candidates,
-                    Some(&query),
-                    options.order,
-                    || cancel.is_cancelled(),
-                );
+                let rows =
+                    command_history::window_history_rows(candidates, &query, options, || {
+                        cancel.is_cancelled()
+                    });
                 Message::WindowHistory(Action::Ready(request, Some(Report { rows, selection })))
             },
             rejected,

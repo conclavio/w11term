@@ -1,4 +1,4 @@
-//! Per-profile normal window placement and reversible borderless fullscreen.
+//! Native window placement, borderless fullscreen and topmost state.
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io::Write};
@@ -150,12 +150,18 @@ pub struct Windows {
     saved_profiles: BTreeMap<String, Placement>,
     pub grid: Option<(usize, usize)>,
     fullscreen: Option<NormalWindow>,
+    focus_mode: bool,
 }
 struct NormalWindow {
     placement: WINDOWPLACEMENT,
     style: isize,
     grid: Option<(usize, usize)>,
 }
+
+fn is_topmost(hwnd: HWND) -> bool {
+    (unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & WS_EX_TOPMOST.0 as isize) != 0
+}
+
 impl Windows {
     pub fn load() -> Self {
         let profiles: BTreeMap<String, Placement> = crate::w11term_data_path()
@@ -167,11 +173,48 @@ impl Windows {
             saved_profiles: profiles.clone(),
             profiles,
             fullscreen: None,
+            focus_mode: false,
             grid: None,
         }
     }
     pub fn fullscreen(&self) -> bool {
         self.fullscreen.is_some()
+    }
+    pub fn focus_mode(&self) -> bool {
+        self.focus_mode
+    }
+    pub fn toggle_focus_mode(&mut self) {
+        self.focus_mode = !self.focus_mode;
+        self.grid = None;
+    }
+    pub fn observe_grid(&mut self, grid: Option<(usize, usize)>) {
+        // A compact viewport is larger than the one used by the next launch.
+        if !self.focus_mode {
+            self.grid = grid;
+        }
+    }
+    pub fn always_on_top(&self) -> Option<bool> {
+        self.scope.hwnd().map(is_topmost)
+    }
+    pub fn toggle_always_on_top(&self) -> Result<()> {
+        let hwnd = self.scope.hwnd().context("Window is not ready")?;
+        let order = if is_topmost(hwnd) {
+            HWND_NOTOPMOST
+        } else {
+            HWND_TOPMOST
+        };
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                Some(order),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER,
+            )?;
+        }
+        Ok(())
     }
     pub fn remember(&mut self, name: &str) -> Result<()> {
         let hwnd = self.scope.hwnd().context("window is not ready")?;
@@ -351,6 +394,22 @@ impl Windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_mode_waits_for_a_normal_viewport_before_saving_grid_cells() {
+        let mut window = Windows::default();
+        window.observe_grid(Some((124, 32)));
+        window.toggle_focus_mode();
+        assert!(window.focus_mode());
+        window.observe_grid(Some((124, 33)));
+        assert_eq!(window.grid, None);
+
+        window.toggle_focus_mode();
+        assert!(!window.focus_mode());
+        assert_eq!(window.grid, None);
+        window.observe_grid(Some((124, 32)));
+        assert_eq!(window.grid, Some((124, 32)));
+    }
 
     #[test]
     fn grid_correction_rejects_minimized_and_invalid_extents() {

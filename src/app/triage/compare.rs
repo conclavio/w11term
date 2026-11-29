@@ -1,26 +1,52 @@
 use super::*;
 use crate::app::openrouter_assistance::clip;
 use std::fmt::Write as _;
-use w11term::triage_comparison::{
-    Change, Comparison as TriageComparison, SIDES, check_complete, check_status, coverage_summary,
-};
+use w11term::triage_comparison::{Change, SIDES, check_complete, check_status, coverage_summary};
 
 pub struct Comparison {
     pub(super) model: Arc<TriageComparison>,
     selected: Option<usize>,
+    swapped: bool,
 }
 
 impl Comparison {
     pub fn new(reports: [Arc<TriageReport>; 2], paths: [Option<PathBuf>; 2]) -> Self {
         let model = Arc::new(TriageComparison::new(reports, paths));
         let selected = (!model.changes().is_empty()).then_some(0);
-        Self { model, selected }
+        Self {
+            model,
+            selected,
+            swapped: false,
+        }
     }
 
-    pub fn select(&mut self, marker: &Arc<TriageReport>, index: usize) {
-        if Arc::ptr_eq(&self.model.reports()[1], marker) && index < self.model.changes().len() {
+    pub fn select(&mut self, marker: &Arc<TriageComparison>, index: usize) {
+        if Arc::ptr_eq(&self.model, marker) && index < self.model.changes().len() {
             self.selected = Some(index);
         }
+    }
+
+    pub(super) fn swap(&mut self, revision: &Arc<TriageComparison>) {
+        if !Arc::ptr_eq(&self.model, revision) {
+            return;
+        }
+        let comparison = self.model.swapped();
+        self.selected = self
+            .selected
+            .and_then(|index| self.model.changes().get(index))
+            .and_then(|change| {
+                comparison
+                    .changes()
+                    .iter()
+                    .position(|other| other.matches_swapped(change))
+            })
+            .or_else(|| (!comparison.changes().is_empty()).then_some(0));
+        self.model = Arc::new(comparison);
+        self.swapped = !self.swapped;
+    }
+
+    pub(super) fn swapped_baseline(&self) -> Option<(Arc<TriageReport>, Option<PathBuf>)> {
+        self.swapped.then(|| self.model.before_source())
     }
 
     fn source(&self, side: usize) -> View {
@@ -159,6 +185,8 @@ impl Comparison {
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
+        let swap_revision = self.model.clone();
+        let swap = ctx.callback(move |_| message(Action::SwapComparison(swap_revision.clone())));
         let mut fields = vec![
             KeyedView::new(
                 "compare-back",
@@ -166,6 +194,13 @@ impl Comparison {
                     .is_enabled(idle)
                     .on_click(ctx.callback(|_| message(Action::BackFromComparison)))
                     .content("Back to report"),
+            ),
+            KeyedView::new(
+                "compare-swap",
+                Button::new()
+                    .is_enabled(idle)
+                    .on_click(swap)
+                    .content("Swap reports"),
             ),
             KeyedView::new(
                 "compare-export",
@@ -190,7 +225,7 @@ impl Comparison {
             ));
             return fields;
         }
-        let marker = self.model.reports()[1].clone();
+        let marker = self.model.clone();
         fields.push(KeyedView::new(
             "compare-changes",
             ListView::new()

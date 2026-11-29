@@ -239,7 +239,7 @@ pub(super) fn resolve(hint: &str, cwd: Option<&Path>) -> Option<PathBuf> {
 fn check_drive(path: &Path) -> Result<()> {
     let (root, _) = path
         .to_str()
-        .and_then(drive_path)
+        .and_then(|value| drive_path(value.strip_prefix(r"\\?\").unwrap_or(value)))
         .context("Expected an absolute Windows drive path")?;
     let drive: Vec<_> = root.as_os_str().encode_wide().chain(Some(0)).collect();
     // Removable, fixed, optical, or RAM disk. A mapped network drive also has a drive letter.

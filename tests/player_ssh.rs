@@ -603,6 +603,82 @@ async fn refused_split_channel_authenticates_independently_without_closing_origi
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn required_shared_split_reports_refusal_and_keeps_the_original_shell() {
+    let key = key();
+    let pin = key.public_key().fingerprint(HashAlg::Sha256).to_string();
+    let (port, mut seen, server) =
+        fixture_with_channel_limit(vec![key], Default::default(), 1, None).await;
+    let mut target = options(port, Authentication::Password, Some(pin));
+    target.player.reconnect = true;
+    let original = Session::start(Source::Ssh(target.clone()));
+    enter_password(&original).await;
+    let child = Session::start_ssh_on_connection(
+        target,
+        Default::default(),
+        false,
+        connection(&original).await,
+    );
+    exit_token(&child, 0).await;
+    let frame = child.frames.load();
+    assert!(
+        frame
+            .status
+            .contains("Could not open another shell on this SSH connection"),
+        "{}",
+        frame.status
+    );
+    assert_eq!(frame.connection_generation, 0);
+    assert!(child.prompts.current().is_none());
+    expect_echo(&original, "only-login-stays-live").await;
+    assert_eq!(
+        std::iter::from_fn(|| seen.try_recv().ok())
+            .filter(|event| *event == Seen::Password)
+            .count(),
+        1
+    );
+    drop((child, original));
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn required_shared_split_ends_after_link_loss_and_can_be_restarted_explicitly() {
+    let key = key();
+    let pin = key.public_key().fingerprint(HashAlg::Sha256).to_string();
+    let (port, mut seen, server) = fixture(vec![key]).await;
+    let mut target = options(port, Authentication::Password, Some(pin));
+    target.player.reconnect = true;
+    let original = Session::start(Source::Ssh(target.clone()));
+    enter_password(&original).await;
+    let child = Session::start_ssh_on_connection(
+        target,
+        Default::default(),
+        false,
+        connection(&original).await,
+    );
+    drop(connection(&child).await);
+    wait_for_generation(&child, 0).await;
+    let generation = child.frames.load().connection_generation;
+    drop(original);
+    expect_echo(&child, "shared-shell-outlives-origin").await;
+    send(&child, "drop").await;
+    let (token, _) = exit_token(&child, 0).await;
+    assert!(child.ssh_connection().is_none());
+    assert!(child.prompts.current().is_none());
+    assert_eq!(
+        std::iter::from_fn(|| seen.try_recv().ok())
+            .filter(|event| *event == Seen::Password)
+            .count(),
+        1
+    );
+    child.restart_exited(token).unwrap();
+    enter_password(&child).await;
+    wait_for_generation(&child, generation).await;
+    expect_echo(&child, "explicitly-restarted-shell").await;
+    drop(child);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn split_with_a_different_host_key_alias_logs_in_again_at_the_same_address() {
     let actual = key();
     let pin = actual.public_key().fingerprint(HashAlg::Sha256).to_string();

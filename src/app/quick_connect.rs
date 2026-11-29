@@ -1,10 +1,16 @@
 use super::*;
+use std::cell::OnceCell;
+use w11term::{options::SshCommand, quick_connect_history::Store, workspace::SshStartup};
 
 pub(super) const LABEL: &str = "Quick connect…";
+pub(super) const FROM_SELECTION: &str = "Quick connect from selected address";
+const CLEAR_RECENT: &str = "Clear recent addresses";
+const MAX_ADDRESS_BYTES: usize = 2048;
 
 #[derive(Default)]
 pub(super) struct Draft {
     destination: String,
+    directory: String,
     pub(super) authentication: usize,
     pub(super) identity: String,
     pub(super) certificate: String,
@@ -12,11 +18,26 @@ pub(super) struct Draft {
     agent_pipe: String,
     pub(super) error: Option<String>,
     input: ElementRef<TextBox>,
+    actions: OnceCell<FormActions>,
+    recent: Vec<String>,
+    recent_callback: OnceCell<Callback<String>>,
+}
+
+struct FormActions {
+    address: Callback<String>,
+    directory: Callback<String>,
+    authentication: Callback<Option<usize>>,
+    review: Callback<()>,
+    connect: Callback<()>,
 }
 
 pub enum Action {
+    FromSelection(Option<clipboard_paste::Origin>),
     Focus(TabId, u8),
     Address(TabId, String),
+    Directory(TabId, String),
+    ReviewSshCommand(TabId),
+    Recent(TabId, String),
     Authentication(TabId, Option<usize>),
     Identity(TabId, String),
     Certificate(TabId, String),
@@ -27,28 +48,100 @@ pub enum Action {
 
 impl TerminalApp {
     pub(super) fn open_quick_connect(&mut self, context: &ComponentContext<Self>) {
-        let existing = self
-            .tabs
-            .entries()
-            .iter()
-            .find(|entry| matches!(entry.value.page, Page::QuickConnect(_)))
-            .map(|entry| entry.id);
+        self.show_quick_connect(None, context);
+    }
+
+    fn quick_connect_selection(
+        &mut self,
+        origin: Option<clipboard_paste::Origin>,
+        context: &ComponentContext<Self>,
+    ) {
+        let Some(origin) = origin.filter(|origin| self.paste_origin() == Some(*origin)) else {
+            return;
+        };
+        let Some(Page::Terminal(tab)) = self.tabs.active().map(|tab| &tab.page) else {
+            return;
+        };
+        let frame = tab.session.frames.load();
+        if frame.connection_generation != origin.connection {
+            return;
+        }
+        let Some(selection) = self.terminal_selection(tab, &frame) else {
+            return;
+        };
+        let Ok(text) = selection.text_bounded(&frame, true, MAX_ADDRESS_BYTES) else {
+            self.window_error = Some("The selected SSH address is too long".into());
+            return;
+        };
+        let destination = text.trim();
+        if let Err(error) = SshOptions::from_destination(destination) {
+            self.window_error = Some(format!("Select one SSH address with a username. {error}"));
+            return;
+        }
+        self.show_quick_connect(Some(destination.to_owned()), context);
+    }
+
+    fn show_quick_connect(
+        &mut self,
+        destination: Option<String>,
+        context: &ComponentContext<Self>,
+    ) {
+        let existing = if destination.is_none() {
+            self.tabs
+                .active_id()
+                .filter(|id| {
+                    matches!(
+                        self.tabs.get(*id).map(|tab| &tab.page),
+                        Some(Page::QuickConnect(_))
+                    )
+                })
+                .or_else(|| {
+                    self.tabs
+                        .entries()
+                        .iter()
+                        .find(|entry| matches!(entry.value.page, Page::QuickConnect(_)))
+                        .map(|entry| entry.id)
+                })
+        } else {
+            None
+        };
         let id = match existing {
             Some(id) => {
                 self.tabs.select(id);
                 id
             }
             None => {
+                let label = if destination.is_some() {
+                    "Quick connect review"
+                } else {
+                    "Quick connect"
+                };
                 let id = self.tabs.insert(AppTab {
-                    label: "Quick connect".into(),
-                    page: Page::QuickConnect(Draft::default()),
+                    label: label.into(),
+                    page: Page::QuickConnect(Draft {
+                        destination: destination.unwrap_or_default(),
+                        ..Default::default()
+                    }),
                 });
                 self.sync_selection(context);
                 id
             }
         };
+        if let Some(Page::QuickConnect(draft)) = self.tabs.get_mut(id).map(|tab| &mut tab.page) {
+            draft.recent = match Store::user().and_then(|store| store.list()) {
+                Ok(addresses) => addresses,
+                Err(error) => {
+                    log::warn!("Could not read recent SSH addresses. {error:#}");
+                    Vec::new()
+                }
+            };
+        }
         self.activate(context);
-        // The new-tab flyout restores focus to its owner when it closes.
+        Self::focus_after_menu(id, context);
+    }
+
+    fn focus_after_menu(id: TabId, context: &ComponentContext<Self>) {
+        // A native menu restores focus to its owner when it closes.
         context.spawn_background(move |_| {
             std::thread::sleep(Duration::from_millis(200));
             Message::QuickConnect(Action::Focus(id, 0))
@@ -78,8 +171,12 @@ impl TerminalApp {
 
     pub(super) fn edit_quick_connect(&mut self, action: Action, context: &ComponentContext<Self>) {
         let id = match &action {
+            Action::FromSelection(origin) => return self.quick_connect_selection(*origin, context),
             Action::Focus(id, attempt) => return self.focus_quick_connect(*id, *attempt, context),
             Action::Address(id, _)
+            | Action::Directory(id, _)
+            | Action::ReviewSshCommand(id)
+            | Action::Recent(id, _)
             | Action::Authentication(id, _)
             | Action::Identity(id, _)
             | Action::Certificate(id, _)
@@ -98,6 +195,43 @@ impl TerminalApp {
             Action::Address(_, value) if draft.destination != value => {
                 draft.destination = value;
                 draft.error = None;
+            }
+            Action::Directory(_, value) if draft.directory != value => {
+                draft.directory = value;
+                draft.error = None;
+            }
+            Action::ReviewSshCommand(_) if active && SshCommand::recognizes(&draft.destination) => {
+                match SshCommand::parse(&draft.destination) {
+                    Ok(command) => {
+                        draft.destination = command.destination;
+                        if let Some(identity) = command.identity {
+                            draft.identity = identity;
+                            draft.certificate.clear();
+                            draft.authentication = PRIVATE_KEY_AUTH;
+                        }
+                        draft.error = None;
+                    }
+                    Err(error) => draft.error = Some(format!("{error:#}")),
+                }
+                self.focus_quick_connect(id, 0, context);
+            }
+            Action::Recent(_, label) if active => {
+                let result = Store::user().and_then(|store| {
+                    if label == CLEAR_RECENT {
+                        store.clear()?;
+                        draft.recent.clear();
+                    } else {
+                        draft.recent = store.list()?;
+                        anyhow::ensure!(
+                            draft.recent.contains(&label),
+                            "That address is no longer in recent history"
+                        );
+                        draft.destination = label;
+                    }
+                    Ok(())
+                });
+                draft.error = result.err().map(|error| format!("{error:#}"));
+                Self::focus_after_menu(id, context);
             }
             Action::Authentication(_, Some(index)) if draft.authentication != index => {
                 draft.authentication = index;
@@ -119,7 +253,7 @@ impl TerminalApp {
                 draft.agent_pipe = value;
                 draft.error = None;
             }
-            Action::Connect(_) if active => {
+            Action::Connect(_) if active && !SshCommand::recognizes(&draft.destination) => {
                 let result =
                     SshOptions::from_destination(&draft.destination).and_then(|mut options| {
                         options.authentication = ssh_authentication(
@@ -131,13 +265,39 @@ impl TerminalApp {
                         options.agent_pipe =
                             ssh_agent_pipe(&options.authentication, &draft.agent_pipe)?;
                         options.prepare_profile_connection(self.store.path())?;
-                        Ok(options)
+                        let startup = (!draft.directory.is_empty())
+                            .then(|| {
+                                SshStartup::new(&options, draft.directory.clone(), String::new())
+                            })
+                            .transpose()?;
+                        Ok((options, startup))
                     });
                 match result {
-                    Ok(options) => {
+                    Ok((options, startup)) => {
+                        if let Err(error) =
+                            Store::user().and_then(|store| store.remember(&draft.destination))
+                        {
+                            log::warn!("Could not remember the SSH destination. {error:#}");
+                        }
                         let policy = self.appearance.read().unwrap().pane_preferences();
-                        let source = Source::Ssh(options);
-                        *tab = live_tab(source_label(&source), source, policy);
+                        *tab = if let Some(startup) = startup {
+                            let session = Session::start_workspace_ssh(
+                                options.clone(),
+                                TerminalSize::default(),
+                                policy,
+                                startup.clone(),
+                            );
+                            let source = Source::Ssh(options);
+                            let mut tab =
+                                live_tab_for_session(source_label(&source), source, session);
+                            if let Page::Terminal(live) = &mut tab.page {
+                                live.startup = Some(Box::new(startup));
+                            }
+                            tab
+                        } else {
+                            let source = Source::Ssh(options);
+                            live_tab(source_label(&source), source, policy)
+                        };
                         self.sync_selection(context);
                         self.activate(context);
                     }
@@ -155,41 +315,98 @@ pub(super) fn view(
     can_browse: bool,
     context: &ViewContext<TerminalApp>,
 ) -> View {
-    let mut fields =
-        vec![
-            KeyedView::new(
-                "title",
-                TextBlock::new().text("Quick connect").font_size(22.0),
-            ),
-            KeyedView::new(
-                "destination",
-                StackPanel::new().spacing(5.0).children((
-                    TextBlock::new().text("SSH destination"),
-                    TextBox::new()
-                        .automation_name("SSH destination")
-                        .element_ref(&draft.input)
-                        .placeholder_text("user@host:port or ssh://user@host:port")
-                        .text(&draft.destination)
-                        .on_text_changed(context.callback(move |value| {
-                            Message::QuickConnect(Action::Address(id, value))
-                        })),
-                )),
-            ),
-            KeyedView::new(
-                "authentication",
-                StackPanel::new().spacing(5.0).children((
-                    TextBlock::new().text("Authentication"),
-                    ComboBox::new()
-                        .automation_name("Authentication")
-                        .items_source(SSH_AUTH_LABELS)
-                        .selected_index(draft.authentication)
-                        .horizontal_alignment(HorizontalAlignment::Stretch)
-                        .on_selection_changed(context.callback(move |value| {
-                            Message::QuickConnect(Action::Authentication(id, value))
-                        })),
-                )),
-            ),
-        ];
+    // Changing either native edit field can republish the form while the other
+    // field's change or a click on Connect is still queued.
+    let actions = draft.actions.get_or_init(|| FormActions {
+        address: context.callback(move |value| Message::QuickConnect(Action::Address(id, value))),
+        directory: context
+            .callback(move |value| Message::QuickConnect(Action::Directory(id, value))),
+        authentication: context
+            .callback(move |value| Message::QuickConnect(Action::Authentication(id, value))),
+        review: context.callback(move |_| Message::QuickConnect(Action::ReviewSshCommand(id))),
+        connect: context.callback(move |_| Message::QuickConnect(Action::Connect(id))),
+    });
+    let has_command = SshCommand::recognizes(&draft.destination);
+    let review = if has_command {
+        Button::new()
+            .on_click(actions.review.clone())
+            .content("Review SSH command")
+    } else {
+        View::empty()
+    };
+    let recent = if draft.recent.is_empty() {
+        View::empty()
+    } else {
+        let mut items: Vec<_> = draft
+            .recent
+            .iter()
+            .enumerate()
+            .map(|(index, address)| MenuItem::item(format!("address-{index}"), address))
+            .collect();
+        items.push(MenuItem::separator("recent-actions"));
+        items.push(MenuItem::item("clear-recent", CLEAR_RECENT));
+        Button::new()
+            .grid_column(1)
+            .content("Recent addresses")
+            .menu(Menu::new(
+                items,
+                draft
+                    .recent_callback
+                    .get_or_init(|| {
+                        context
+                            .callback(move |label| Message::QuickConnect(Action::Recent(id, label)))
+                    })
+                    .clone(),
+            ))
+    };
+    let mut fields = vec![
+        KeyedView::new(
+            "title",
+            TextBlock::new().text("Quick connect").font_size(22.0),
+        ),
+        KeyedView::new(
+            "destination",
+            StackPanel::new().spacing(5.0).children((
+                TextBlock::new().text("SSH destination"),
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(8.0)
+                    .children((
+                        TextBox::new()
+                            .automation_name("SSH destination")
+                            .element_ref(&draft.input)
+                            .placeholder_text("user@host:port, ssh:// URL, or ssh command")
+                            .text(&draft.destination)
+                            .on_text_changed(actions.address.clone()),
+                        recent,
+                    )),
+                review,
+            )),
+        ),
+        KeyedView::new(
+            "directory",
+            StackPanel::new().spacing(5.0).children((
+                TextBlock::new().text("Remote starting directory (optional)"),
+                TextBox::new()
+                    .automation_name("Remote starting directory")
+                    .placeholder_text("/home/me/project")
+                    .text(&draft.directory)
+                    .on_text_changed(actions.directory.clone()),
+            )),
+        ),
+        KeyedView::new(
+            "authentication",
+            StackPanel::new().spacing(5.0).children((
+                TextBlock::new().text("Authentication"),
+                ComboBox::new()
+                    .automation_name("Authentication")
+                    .items_source(SSH_AUTH_LABELS)
+                    .selected_index(draft.authentication)
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .on_selection_changed(actions.authentication.clone()),
+            )),
+        ),
+    ];
     use identity_picker::{Kind, Target};
     if uses_agent_auth(draft.authentication) {
         fields.push(KeyedView::new(
@@ -267,12 +484,18 @@ pub(super) fn view(
             .children((
                 Button::new()
                     .style(ButtonStyle::Accent)
-                    .is_enabled(!draft.destination.trim().is_empty())
-                    .on_click(context.callback(move |_| Message::QuickConnect(Action::Connect(id))))
+                    .is_enabled(!has_command && !draft.destination.trim().is_empty())
+                    .on_click(actions.connect.clone())
                     .content("Connect"),
                 Button::new()
                     .on_click(context.callback(move |_| Message::CloseTab(id.to_string())))
                     .content("Cancel"),
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .on_click(
+                        context.callback(|_| Message::ImportConfig(config_import::Action::Show)),
+                    )
+                    .content("OpenSSH aliases…"),
             )),
     ));
     ScrollViewer::new().content(

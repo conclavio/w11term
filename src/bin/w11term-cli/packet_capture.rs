@@ -8,9 +8,9 @@ use std::{
 };
 use w11term::control::{PacketCaptureOptions, Reply, Request};
 use w11term::ssh::{
-    LocalPacketCapture, PacketCaptureComparison, PacketCaptureExcerptPlan,
-    PacketConversationEndpoints, PacketConversationQuery, open_capture_in_wireshark,
-    verify_packet_capture_report,
+    LocalPacketCapture, PacketCaptureComparison, PacketCaptureExcerptPair,
+    PacketCaptureExcerptPairPlan, PacketCaptureExcerptPlan, PacketConversationEndpoints,
+    PacketConversationQuery, open_capture_in_wireshark, verify_packet_capture_report,
 };
 
 pub(super) const HELP: &str = concat!(
@@ -52,11 +52,33 @@ pub(super) const COMPARE_HELP: &str = concat!(
     "w11term-cli compare-packet-captures BEFORE AFTER [--elapsed-ns START:END] ",
     "[--format json|text] [--output-file PATH]",
 );
+pub(super) const COMPARE_EXCERPTS_VERB: &str = "compare-packet-excerpts";
+pub(super) const COMPARE_EXCERPTS_HELP: &str = concat!(
+    "w11term-cli compare-packet-excerpts FOLDER|ZIP [--elapsed-ns START:END] ",
+    "[--format json|text] [--output-file PATH]",
+);
 pub(super) const CLIP_VERB: &str = "clip-packet-capture";
 pub(super) const CLIP_HELP: &str = concat!(
     "w11term-cli clip-packet-capture FILE [--elapsed-ns START:END] ",
     "[--ip-pair A,B | --tcp-pair A:PORT,B:PORT | --udp-pair A:PORT,B:PORT] --output-file PATH",
 );
+pub(super) const CLIP_CAPTURES_VERB: &str = "clip-packet-captures";
+pub(super) const CLIP_CAPTURES_HELP: &str = concat!(
+    "w11term-cli clip-packet-captures BEFORE AFTER [--elapsed-ns START:END] ",
+    "[--ip-pair A,B | --tcp-pair A:PORT,B:PORT | --udp-pair A:PORT,B:PORT] --output-dir DIR",
+);
+pub(super) const CLIP_EXCERPTS_VERB: &str = "clip-packet-excerpts";
+pub(super) const CLIP_EXCERPTS_HELP: &str = concat!(
+    "w11term-cli clip-packet-excerpts FOLDER|ZIP [--elapsed-ns START:END] ",
+    "[--ip-pair A,B | --tcp-pair A:PORT,B:PORT | --udp-pair A:PORT,B:PORT] --output-dir DIR",
+);
+
+pub(super) const PACK_EXCERPTS_VERB: &str = "pack-packet-excerpts";
+pub(super) const PACK_EXCERPTS_HELP: &str =
+    "w11term-cli pack-packet-excerpts FOLDER --output-file PATH";
+pub(super) const UNPACK_EXCERPTS_VERB: &str = "unpack-packet-excerpts";
+pub(super) const UNPACK_EXCERPTS_HELP: &str =
+    "w11term-cli unpack-packet-excerpts ZIP --output-dir DIR";
 
 pub(super) const VERIFY_REPORT_VERB: &str = "verify-packet-capture-report";
 pub(super) const VERIFY_REPORT_HELP: &str =
@@ -124,22 +146,45 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
     let before = args.next().context("provide the before capture file")?;
     let after = args.next().context("provide the after capture file")?;
     let options = report_options(COMPARE_VERB, args)?;
-    let text = match options.format {
-        None | Some("json") => false,
-        Some("text") => true,
-        Some(_) => bail!("--format requires json or text"),
-    };
-    let paths = [path::absolute(before)?, path::absolute(after)?];
-    let comparison = if let Some(elapsed) = options.elapsed_ns {
-        PacketCaptureComparison::compare_elapsed(paths, parse_elapsed(elapsed)?)?
-    } else {
+    write_comparison(options, stdout, |elapsed| {
+        let paths = [path::absolute(before)?, path::absolute(after)?];
+        if let Some(elapsed) = elapsed {
+            return PacketCaptureComparison::compare_elapsed(paths, elapsed);
+        }
         let [before_path, after_path] = paths;
         let before = LocalPacketCapture::open(before_path)
             .with_context(|| format!("Opening before capture {before}"))?;
         let after = LocalPacketCapture::open(after_path)
             .with_context(|| format!("Opening after capture {after}"))?;
-        PacketCaptureComparison::new(&before, &after)
+        Ok(PacketCaptureComparison::new(&before, &after))
+    })
+}
+
+pub(super) fn compare_excerpts(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let mut args = args.iter();
+    let source = args
+        .next()
+        .context("provide the packet excerpt folder or ZIP")?;
+    let options = report_options(COMPARE_EXCERPTS_VERB, args)?;
+    write_comparison(options, stdout, |elapsed| {
+        PacketCaptureExcerptPair::with_source_folder(&path::absolute(source)?, |folder| {
+            PacketCaptureComparison::compare_excerpt_folder(folder, elapsed)
+        })
+        .with_context(|| format!("Comparing packet excerpts in {source}"))
+    })
+}
+
+fn write_comparison(
+    options: ReportOptions<'_>,
+    stdout: &mut dyn Write,
+    compare: impl FnOnce(Option<Range<i128>>) -> Result<PacketCaptureComparison>,
+) -> Result<()> {
+    let text = match options.format {
+        None | Some("json") => false,
+        Some("text") => true,
+        Some(_) => bail!("--format requires json or text"),
     };
+    let comparison = compare(options.elapsed_ns.map(parse_elapsed).transpose()?)?;
     offline::write_report(stdout, options.output_file, |output| {
         if text {
             comparison.write_report(output)
@@ -164,7 +209,76 @@ pub(super) fn clip_file(args: &[String], stdout: &mut dyn Write) -> Result<()> {
             bounds.context("provide --elapsed-ns START:END or a conversation pair")?,
         )?
     };
-    let excerpt = plan.save(path::absolute(output)?)?;
+    write_excerpt_reply(plan.save(path::absolute(output)?)?, stdout)
+}
+
+pub(super) fn clip_captures(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let mut args = args.iter();
+    let before = args.next().context("provide the before capture file")?;
+    let after = args.next().context("provide the after capture file")?;
+    let options = report_options(CLIP_CAPTURES_VERB, args)?;
+    clip_pair(options, stdout, |endpoints, elapsed, output| {
+        PacketCaptureExcerptPairPlan::from_captures(
+            [path::absolute(before)?, path::absolute(after)?],
+            endpoints,
+            elapsed,
+        )?
+        .save(output)
+    })
+}
+
+pub(super) fn clip_excerpts(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let mut args = args.iter();
+    let source = args
+        .next()
+        .context("provide the packet excerpt folder or ZIP")?;
+    let options = report_options(CLIP_EXCERPTS_VERB, args)?;
+    clip_pair(options, stdout, |endpoints, elapsed, output| {
+        PacketCaptureExcerptPair::with_source_folder(&path::absolute(source)?, |folder| {
+            PacketCaptureExcerptPairPlan::from_folder(folder, endpoints, elapsed)?.save(output)
+        })
+        .with_context(|| format!("Clipping packet excerpts in {source}"))
+    })
+}
+
+pub(super) fn pack_excerpts(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let mut args = args.iter();
+    let folder = args.next().context("provide the packet excerpt folder")?;
+    let options = report_options(PACK_EXCERPTS_VERB, args)?;
+    let destination = path::absolute(options.output_file.context("provide --output-file PATH")?)?;
+    PacketCaptureExcerptPair::pack_folder(&path::absolute(folder)?, &destination)?;
+    write_excerpt_reply(serde_json::json!({"path": destination}), stdout)
+}
+
+pub(super) fn unpack_excerpts(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let mut args = args.iter();
+    let archive = args.next().context("provide the packet excerpt ZIP")?;
+    let options = report_options(UNPACK_EXCERPTS_VERB, args)?;
+    let destination = path::absolute(options.output_dir.context("provide --output-dir DIR")?)?;
+    let pair = PacketCaptureExcerptPair::unpack_archive(&path::absolute(archive)?, &destination)?;
+    write_excerpt_reply(pair, stdout)
+}
+
+fn clip_pair(
+    options: ReportOptions<'_>,
+    stdout: &mut dyn Write,
+    save: impl FnOnce(
+        Option<PacketConversationEndpoints>,
+        Option<Range<i128>>,
+        &Path,
+    ) -> Result<PacketCaptureExcerptPair>,
+) -> Result<()> {
+    let output = path::absolute(options.output_dir.context("provide --output-dir DIR")?)?;
+    let elapsed = options.elapsed_ns.map(parse_elapsed).transpose()?;
+    let endpoints = options
+        .pair
+        .map(|(kind, value)| parse_clip_pair(kind, value))
+        .transpose()?;
+    let pair = save(endpoints, elapsed, &output)?;
+    write_excerpt_reply(pair, stdout)
+}
+
+fn write_excerpt_reply(excerpt: impl serde::Serialize, stdout: &mut dyn Write) -> Result<()> {
     let reply = Reply::from_result(Ok(serde_json::to_value(excerpt)?));
     serde_json::to_writer(&mut *stdout, &reply)?;
     writeln!(stdout)?;
@@ -203,6 +317,7 @@ fn parse_elapsed(value: &str) -> Result<Range<i128>> {
 struct ReportOptions<'a> {
     format: Option<&'a str>,
     output_file: Option<&'a str>,
+    output_dir: Option<&'a str>,
     elapsed_ns: Option<&'a str>,
     pair: Option<(&'a str, &'a str)>,
     all_conversations: bool,
@@ -214,6 +329,9 @@ fn report_options<'a>(
     mut args: impl Iterator<Item = &'a String>,
 ) -> Result<ReportOptions<'a>> {
     let mut options = ReportOptions::default();
+    let paired_clip = matches!(verb, CLIP_CAPTURES_VERB | CLIP_EXCERPTS_VERB);
+    let directory_output = paired_clip || verb == UNPACK_EXCERPTS_VERB;
+    let clip = verb == CLIP_VERB || paired_clip;
     while let Some(flag) = args.next() {
         if verb == INSPECT_VERB && flag == "--all-conversations" {
             ensure!(
@@ -223,7 +341,7 @@ fn report_options<'a>(
             options.all_conversations = true;
             continue;
         }
-        if verb == CLIP_VERB && matches!(flag.as_str(), "--ip-pair" | "--tcp-pair" | "--udp-pair") {
+        if clip && matches!(flag.as_str(), "--ip-pair" | "--tcp-pair" | "--udp-pair") {
             ensure!(options.pair.is_none(), "Specify only one conversation pair");
             let pair = args
                 .next()
@@ -232,10 +350,15 @@ fn report_options<'a>(
             continue;
         }
         let target = match flag.as_str() {
-            "--format" if verb == COMPARE_VERB => &mut options.format,
+            "--format" if matches!(verb, COMPARE_VERB | COMPARE_EXCERPTS_VERB) => {
+                &mut options.format
+            }
             "--filter-conversations" if verb == INSPECT_VERB => &mut options.conversation_filter,
-            "--elapsed-ns" if matches!(verb, COMPARE_VERB | CLIP_VERB) => &mut options.elapsed_ns,
-            "--output-file" => &mut options.output_file,
+            "--elapsed-ns" if clip || matches!(verb, COMPARE_VERB | COMPARE_EXCERPTS_VERB) => {
+                &mut options.elapsed_ns
+            }
+            "--output-file" if !directory_output => &mut options.output_file,
+            "--output-dir" if directory_output => &mut options.output_dir,
             _ => bail!("unknown option {flag} for {verb}"),
         };
         ensure!(target.is_none(), "specify {flag} only once");

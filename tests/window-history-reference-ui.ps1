@@ -92,6 +92,41 @@ try {
     $null = Wait-Until 'Enter opens the same restored capture with no further selection' {
         !(Picker-Search) -and (Find-Element $selected $button)
     }
+
+    Click 'Back to search results'
+    $field = Wait-PickerEditor 'Search commands across panes' 'restored history before enabling fuzzy search'
+    Press-Key 0x75 # F6 toggles fuzzy history search.
+    $null = Wait-CheckBox 'Fuzzy command history search' ([System.Windows.Automation.ToggleState]::On)
+    $fuzzyQuery = "^git glg 'log' !status ^palette-ssh"
+    $field.GetCurrentPattern($value).SetValue($fuzzyQuery)
+    $fuzzyResult = "${source}${dot}exit 5${dot}git log -5"
+    $null = Wait-Until 'fuzzy history uses command and pane fields while output is disabled' {
+        $output = Find-Element 'Include retained command output'
+        (Find-Element $fuzzyResult $button -Visible) -and $output -and !$output.Current.IsEnabled
+    }
+    Press-Key 0x70
+    $null = Wait-Until 'F1 shows history search syntax without changing the result' {
+        (Find-Element 'Command history search syntax') -and (Find-Element $fuzzyResult $button)
+    }
+    Press-Key 0x70
+    $null = Wait-Until 'F1 dismisses history search syntax' { !(Find-Element 'Command history search syntax') }
+    Press-Key 13
+    $null = Wait-Until 'the fuzzy result opens the selected capture' {
+        !(Picker-Search) -and (Find-Element $selected $button)
+    }
+    Click 'Back to search results'
+    $field = Wait-PickerEditor 'Search commands across panes' 'return to the fuzzy search'
+    $null = Wait-CheckBox 'Fuzzy command history search' ([System.Windows.Automation.ToggleState]::On)
+    if ($field.GetCurrentPattern($value).Current.Value -cne $fuzzyQuery) {
+        throw 'Returning to fuzzy search changed the query'
+    }
+    Press-Key 0x75
+    $null = Wait-CheckBox 'Fuzzy command history search' ([System.Windows.Automation.ToggleState]::Off)
+    $null = Wait-Until 'literal search restores the retained-output setting' {
+        $output = Find-Element 'Include retained command output'
+        $output -and $output.Current.IsEnabled -and
+            $output.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'On'
+    }
 } finally {
     Close-FixtureApp $app
 }

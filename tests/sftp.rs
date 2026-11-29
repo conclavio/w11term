@@ -32,6 +32,7 @@ struct Peer {
 }
 
 const PERF_DATA_FIXTURE: &[u8] = b"PERFILE2\0\xff\r\nraw perf fixture\0";
+static CONTROL_PIPE_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const SYSCALL_FIXTURE: &[u8] =
     b"720 1700000000.000001 openat(AT_FDCWD, \"missing\", O_RDONLY) = -1 ENOENT (No such file or directory) <0.000002>\n";
 // Classic little-endian pcap, one captured packet with a four-byte payload.
@@ -457,24 +458,30 @@ impl server::Handler for Peer {
         }
         if let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("/bin/sh -c '# w11term-cpu-profile-v1")
-            && command.contains("w11term-cpu-launch-v1")
+            && command.contains("w11term-cpu-launch-v2")
         {
             use base64::{Engine as _, engine::general_purpose::STANDARD};
             let directory = "/tmp/work space";
             let program = "/tmp/work space/cpu worker";
+            let identity = fs::read_to_string(self.root.join("profile-launch-identity"))
+                .unwrap_or_else(|_| "fixture-executable-identity".into());
             let mut reply = format!(
-                "w11term-cpu-launch-v1\t{}\t{}\n",
+                "w11term-cpu-launch-v2\t{}\t{}\t{}\n",
                 STANDARD.encode(directory),
                 STANDARD.encode(program),
+                STANDARD.encode(&identity),
             );
             let argv = r#"'one arg' 'it'\''s $literal' '' '--child'"#;
-            let inspect = format!(" 2 99 fp 32768 4096 '{directory}' './cpu worker' '' '' {argv}");
-            let launch = format!(
-                " 2 99 fp 32768 4096 '{directory}' './cpu worker' '{directory}' '{program}' {argv}"
-            );
+            let matches_target = |resolved_dir: &str, resolved_program: &str, resolved_id: &str| {
+                [73, 79].into_iter().any(|frequency| {
+                    command.ends_with(&format!(
+                        " 2 {frequency} fp 32768 4096 '{directory}' './cpu worker' '{resolved_dir}' '{resolved_program}' '{resolved_id}' {argv}"
+                    ))
+                })
+            };
             fs::write(self.root.join("profile-launch-wire"), command)?;
             s.channel_success(c)?;
-            if command.ends_with(&launch) {
+            if matches_target(directory, program, &identity) {
                 fs::write(self.root.join("profile-launched"), [])?;
                 let raw = command.contains(" 74 launch-raw ");
                 let outcome = if self.root.join("profile-wait-for-stop").is_file() {
@@ -495,7 +502,7 @@ impl server::Handler for Peer {
                     s.data(c, perf_data_header().into_bytes())?;
                     s.data(c, PERF_DATA_FIXTURE.to_vec())?;
                 }
-            } else if !command.ends_with(&inspect) {
+            } else if !matches_target("", "", "") {
                 let tail = command.chars().rev().take(200).collect::<Vec<_>>();
                 let tail: String = tail.into_iter().rev().collect();
                 s.extended_data(
@@ -2662,6 +2669,312 @@ async fn syscall_capture_requires_review_and_stops_only_the_matching_job() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scripted_cpu_captures_load_settings_and_revalidate_the_review() {
+    use w11term::ssh::CpuCaptureSettings;
+
+    let _pipe = CONTROL_PIPE_FIXTURE.lock().await;
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let local = tempfile::tempdir().unwrap();
+    let discovery = tempfile::tempdir().unwrap();
+    let _control = control::Server::start_in_directory(
+        registry(&pane),
+        |_, _, _| anyhow::bail!("unused"),
+        discovery.path().into(),
+    )
+    .unwrap();
+    let invoke = |verb: &'static str, arguments: Vec<String>| {
+        let local = local.path().to_owned();
+        tokio::task::spawn_blocking(move || {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+                .current_dir(local)
+                .args([
+                    "--pid",
+                    &std::process::id().to_string(),
+                    verb,
+                    "--pane",
+                    "1",
+                ])
+                .args(arguments)
+                .output()
+                .unwrap();
+            let reply: control::Reply =
+                serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+                    panic!("Decoding {verb} reply: {error}. {output:?}");
+                });
+            assert_eq!(output.status.success(), reply.ok, "{output:?}");
+            reply
+        })
+    };
+    let options = |frequency: &str| {
+        [
+            "--program",
+            "./cpu worker",
+            "--directory",
+            "/tmp/work space",
+            "--seconds",
+            "2",
+            "--frequency",
+            frequency,
+            "--arg",
+            "one arg",
+            "--arg",
+            "it's $literal",
+            "--arg",
+            "",
+            "--arg",
+            "--child",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    };
+    let preview = invoke("preview-cpu-command", options("73")).await.unwrap();
+    assert!(preview.ok, "{:?}", preview.error);
+    let plan = &preview.result.unwrap()["plan"];
+    assert_eq!(plan["program"], "/tmp/work space/cpu worker");
+    assert_eq!(
+        plan["options"]["arguments"],
+        json!(["one arg", "it's $literal", "", "--child"])
+    );
+    assert!(plan.get("identity").is_none());
+    let command_settings = "command settings.json";
+    CpuCaptureSettings::Command(serde_json::from_value(plan["options"].clone()).unwrap())
+        .save_settings(&local.path().join(command_settings))
+        .unwrap();
+    let saved_inputs = || {
+        ["--settings-file", command_settings]
+            .map(str::to_owned)
+            .to_vec()
+    };
+    let saved_plan = invoke("preview-cpu-command", saved_inputs()).await.unwrap();
+    assert!(saved_plan.ok, "{:?}", saved_plan.error);
+    assert_eq!(&saved_plan.result.unwrap()["plan"], plan);
+    let generation = plan["connection_generation"].as_u64().unwrap().to_string();
+    let review_id = plan["review_id"].as_str().unwrap();
+    let job = "1234567890abcdef1234567890abcdef";
+    let bound = |job| {
+        [
+            "--connection-generation",
+            generation.as_str(),
+            "--job-id",
+            job,
+        ]
+        .map(str::to_owned)
+    };
+    let capture = |mut args: Vec<String>, report| {
+        args.extend(bound(job));
+        args.extend(
+            [
+                "--review-id",
+                review_id,
+                "--output-file",
+                "command stacks.folded",
+                "--perf-data",
+                "command raw.perf.data",
+                "--report-file",
+                report,
+            ]
+            .map(str::to_owned),
+        );
+        invoke("capture-cpu-command", args)
+    };
+    let marker = remote.path().join("profile-launched");
+    assert!(!marker.exists(), "preview ran the workload");
+    let duplicate = capture(saved_inputs(), "COMMAND RAW.PERF.DATA")
+        .await
+        .unwrap();
+    assert!(!duplicate.ok);
+    assert!(duplicate.error.unwrap().contains("different destinations"));
+    let edited = capture(options("79"), "command report.json").await.unwrap();
+    assert!(!edited.ok);
+    assert!(edited.error.unwrap().contains("Review the command again"));
+    let identity = remote.path().join("profile-launch-identity");
+    fs::write(&identity, "replacement-executable").unwrap();
+    let replaced = capture(saved_inputs(), "command report.json")
+        .await
+        .unwrap();
+    assert!(!replaced.ok);
+    assert!(replaced.error.unwrap().contains("Review the command again"));
+    assert!(!marker.exists(), "an invalid review ran the workload");
+    fs::remove_file(identity).unwrap();
+    fs::write(remote.path().join("profile-wait-for-stop"), []).unwrap();
+
+    let running = capture(saved_inputs(), "command report.json");
+    let stopping = async {
+        while !marker.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let wrong = invoke(
+            "stop-cpu-command",
+            bound("00000000000000000000000000000000").to_vec(),
+        )
+        .await
+        .unwrap();
+        assert!(!wrong.ok);
+        assert!(
+            wrong
+                .error
+                .unwrap()
+                .contains("No matching running CPU command capture")
+        );
+        let stop = invoke("stop-cpu-command", bound(job).to_vec())
+            .await
+            .unwrap();
+        assert!(stop.ok, "{:?}", stop.error);
+        assert_eq!(stop.result.unwrap()["stop_requested"], true);
+    };
+    let (recorded, ()) = tokio::time::timeout(Duration::from_secs(12), async {
+        tokio::join!(running, stopping)
+    })
+    .await
+    .expect("CLI CPU capture and stop timed out");
+    let recorded = recorded.unwrap();
+    assert!(recorded.ok, "{:?}", recorded.error);
+    let result = recorded.result.unwrap();
+    assert_eq!(result["job_id"], job);
+    assert_eq!(result["summary"]["workload"]["status"], "stopped");
+    let folded = local.path().join("command stacks.folded");
+    let raw = local.path().join("command raw.perf.data");
+    let report = local.path().join("command report.json");
+    assert_eq!(result["report_path"], json!(report));
+    assert_eq!(
+        fs::read_to_string(&folded).unwrap(),
+        "cpu worker;child 1\ncpu worker;main 1\n"
+    );
+    assert_eq!(fs::read(&raw).unwrap(), PERF_DATA_FIXTURE);
+    let proof = w11term::ssh::verify_cpu_profile_report(&folded, &report, Some(&raw)).unwrap();
+    let w11term::ssh::CpuProfileReportTarget::Command {
+        program, options, ..
+    } = proof.reviewed.target
+    else {
+        panic!("expected command provenance");
+    };
+    assert_eq!(program, "/tmp/work space/cpu worker");
+    assert_eq!(options.frequency, 73);
+    assert_eq!(
+        options.arguments,
+        ["one arg", "it's $literal", "", "--child"]
+    );
+    let export_dir = local.path().to_owned();
+    let extracted = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .current_dir(export_dir)
+            .args([
+                "verify-cpu-profile-report",
+                "command stacks.folded",
+                "command report.json",
+                "--perf-data",
+                "command raw.perf.data",
+                "--save-settings",
+                "settings from verified command.json",
+            ])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(extracted.status.success(), "{extracted:?}");
+    assert_eq!(
+        fs::read(local.path().join("settings from verified command.json")).unwrap(),
+        fs::read(local.path().join(command_settings)).unwrap(),
+    );
+    assert!(
+        !invoke("stop-cpu-command", bound(job).to_vec())
+            .await
+            .unwrap()
+            .ok
+    );
+    fs::write(
+        remote.path().join("profile-response"),
+        "w11term-cpu-profile-v1\t800\td29ya2Vy\nw11term-cpu-profile-stopped-v1\n 42 22.01: cpu-clock:u: ab hot_loop (worker)\n\nw11term-cpu-profile-end\n",
+    ).unwrap();
+    let process_settings = "process settings.json";
+    CpuCaptureSettings::Process {
+        seconds: 2,
+        frequency: 99,
+        call_graph: control::CpuCallGraph::Fp,
+    }
+    .save_settings(&local.path().join(process_settings))
+    .unwrap();
+    let pid_inputs = ["--target-pid", "42", "--settings-file", process_settings].map(str::to_owned);
+    let preview = invoke("preview-cpu-profile", pid_inputs.to_vec())
+        .await
+        .unwrap();
+    assert!(preview.ok, "{:?}", preview.error);
+    let preview = &preview.result.unwrap()["plan"];
+    assert_eq!(preview["options"]["seconds"], 2);
+    assert_eq!(preview["options"]["target_pid"], 42);
+    assert_eq!(
+        preview["connection_generation"],
+        plan["connection_generation"]
+    );
+    let mut args = pid_inputs.to_vec();
+    args.extend(bound(job));
+    args.extend([
+        "--process-start-ticks".into(),
+        preview["process_start_ticks"].as_u64().unwrap().to_string(),
+        "--output-file".into(),
+        "process stacks.folded".into(),
+        "--perf-data".into(),
+        "process raw.perf.data".into(),
+        "--report-file".into(),
+        "process report.json".into(),
+    ]);
+    let marker = remote.path().join("profile-captured");
+    let running = invoke("capture-cpu-profile", args);
+    let stopping = async {
+        while !marker.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let wrong_kind = invoke("stop-cpu-command", bound(job).to_vec())
+            .await
+            .unwrap();
+        assert!(!wrong_kind.ok);
+        let wrong_job = invoke(
+            "stop-cpu-profile",
+            bound("00000000000000000000000000000000").to_vec(),
+        )
+        .await
+        .unwrap();
+        assert!(!wrong_job.ok);
+        assert!(
+            wrong_job
+                .error
+                .unwrap()
+                .contains("No matching running CPU profile capture")
+        );
+        let stop = invoke("stop-cpu-profile", bound(job).to_vec())
+            .await
+            .unwrap();
+        assert!(stop.ok, "{:?}", stop.error);
+        assert_eq!(stop.result.unwrap()["stop_requested"], true);
+    };
+    let (capture, ()) = tokio::time::timeout(Duration::from_secs(12), async {
+        tokio::join!(running, stopping)
+    })
+    .await
+    .expect("CLI PID capture and stop timed out");
+    let capture = capture.unwrap();
+    assert!(capture.ok, "{:?}", capture.error);
+    let result = capture.result.unwrap();
+    assert_eq!(result["job_id"], job);
+    assert_eq!(result["summary"]["stopped_by_user"], true);
+    let folded = local.path().join("process stacks.folded");
+    let raw = local.path().join("process raw.perf.data");
+    let report = local.path().join("process report.json");
+    assert_eq!(result["report_path"], json!(report));
+    assert_eq!(fs::read_to_string(&folded).unwrap(), "worker;hot_loop 1\n");
+    assert_eq!(fs::read(&raw).unwrap(), PERF_DATA_FIXTURE);
+    w11term::ssh::verify_cpu_profile_report(&folded, &report, Some(&raw)).unwrap();
+    assert!(
+        !invoke("stop-cpu-profile", bound(job).to_vec())
+            .await
+            .unwrap()
+            .ok
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cpu_profile_raw_export_keeps_valid_recording_when_folding_fails() {
     let (pane, _, remote, opens, server) = fixture(false).await;
     let local = tempfile::tempdir().unwrap();
@@ -2682,7 +2995,7 @@ async fn cpu_profile_raw_export_keeps_valid_recording_when_folding_fails() {
         .await
         .unwrap();
     let plan = &preview["plan"];
-    let request = |name, perf_data_file| Request::CaptureCpuProfile {
+    let request = |name, perf_data_file, report_file| Request::CaptureCpuProfile {
         pane: 1,
         options,
         connection_generation: plan["connection_generation"]
@@ -2691,18 +3004,33 @@ async fn cpu_profile_raw_export_keeps_valid_recording_when_folding_fails() {
             .try_into()
             .unwrap(),
         process_start_ticks: plan["process_start_ticks"].as_u64().unwrap(),
+        job_id: None,
         output_file: local.path().join(name),
         perf_data_file: Some(perf_data_file),
+        report_file,
     };
     let before = opens.load(Ordering::SeqCst);
     let same = registry
         .execute(
-            request("run.folded", local.path().join("RUN.FOLDED")),
+            request("run.folded", local.path().join("RUN.FOLDED"), None),
             capture.clone(),
         )
         .await
         .unwrap_err();
     assert!(format!("{same:#}").contains("different destinations"));
+    assert_eq!(opens.load(Ordering::SeqCst), before);
+    let same_report = registry
+        .execute(
+            request(
+                "run.folded",
+                local.path().join("run.perf.data"),
+                Some(local.path().join("RUN.PERF.DATA")),
+            ),
+            capture.clone(),
+        )
+        .await
+        .unwrap_err();
+    assert!(format!("{same_report:#}").contains("different destinations"));
     assert_eq!(opens.load(Ordering::SeqCst), before);
 
     let preserved = local.path().join("preserved.perf.data");
@@ -2712,7 +3040,10 @@ async fn cpu_profile_raw_export_keeps_valid_recording_when_folding_fails() {
     )
     .unwrap();
     let error = registry
-        .execute(request("empty.folded", preserved.clone()), capture.clone())
+        .execute(
+            request("empty.folded", preserved.clone(), None),
+            capture.clone(),
+        )
         .await
         .unwrap_err();
     assert!(format!("{error:#}").contains("Raw perf recording saved"));
@@ -2720,9 +3051,14 @@ async fn cpu_profile_raw_export_keeps_valid_recording_when_folding_fails() {
     assert_eq!(fs::read(preserved).unwrap(), PERF_DATA_FIXTURE);
 
     let raw = local.path().join("run.perf.data");
+    let report = local.path().join("run report.json");
+    let folded = local.path().join("run.folded");
     fs::write(&profile, "w11term-cpu-profile-v1\t800\td29ya2Vy\n 42 22.01: cpu-clock:u: ab hot_loop (worker)\n\nw11term-cpu-profile-end\n").unwrap();
     let captured = registry
-        .execute(request("run.folded", raw.clone()), capture.clone())
+        .execute(
+            request("run.folded", raw.clone(), Some(report.clone())),
+            capture.clone(),
+        )
         .await
         .unwrap();
     assert_eq!(captured["summary"]["perf_data"]["path"], json!(raw));
@@ -2731,14 +3067,39 @@ async fn cpu_profile_raw_export_keeps_valid_recording_when_folding_fails() {
         PERF_DATA_FIXTURE.len()
     );
     assert_eq!(fs::read(&raw).unwrap(), PERF_DATA_FIXTURE);
+    assert_eq!(fs::read_to_string(&folded).unwrap(), "worker;hot_loop 1\n");
+    assert_eq!(captured["report_path"], json!(report));
+    let provenance = w11term::ssh::verify_cpu_profile_report(&folded, &report, Some(&raw)).unwrap();
+    let provenance = serde_json::to_value(provenance).unwrap();
+    assert_eq!(provenance["reviewed"]["host"], plan["host"]);
     assert_eq!(
-        fs::read_to_string(local.path().join("run.folded")).unwrap(),
-        "worker;hot_loop 1\n"
+        provenance["reviewed"]["host_key_fingerprint"],
+        plan["host_key_fingerprint"]
     );
+    assert_eq!(
+        provenance["reviewed"]["target"]["process_name"],
+        plan["process_name"]
+    );
+    assert_eq!(provenance["reviewed"]["raw_perf_data_requested"], true);
     let before = opens.load(Ordering::SeqCst);
+    let saved_report = fs::read(&report).unwrap();
     assert!(
         registry
-            .execute(request("new.folded", raw.clone()), capture)
+            .execute(
+                request(
+                    "new.folded",
+                    local.path().join("new.perf.data"),
+                    Some(report.clone())
+                ),
+                capture.clone(),
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read(report).unwrap(), saved_report);
+    assert!(
+        registry
+            .execute(request("new.folded", raw.clone(), None), capture)
             .await
             .is_err()
     );
@@ -2779,8 +3140,10 @@ async fn cpu_profile_reuses_the_verified_ssh_transport_and_saves_only_complete_s
         options,
         connection_generation: generation.try_into().unwrap(),
         process_start_ticks,
+        job_id: None,
         output_file: destination.clone(),
         perf_data_file: None,
+        report_file: None,
     };
     let prior = opens.load(Ordering::SeqCst);
     assert!(
@@ -3792,6 +4155,7 @@ async fn recorder_events_and_wait_for_text_share_the_terminal_output() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn transfers_handles_and_rejected_subsystem_without_reconnect() {
+    let _pipe = CONTROL_PIPE_FIXTURE.lock().await;
     tokio::time::timeout(Duration::from_secs(30),async {
         let (session,_,root,opens,server)=fixture(false).await;
         let panes=registry(&session);

@@ -260,6 +260,10 @@ impl Picker {
         Some(Action::Choose(self.text.epoch, row.pane))
     }
 
+    pub(super) fn text_page_size(window_height: f64) -> usize {
+        ((window_height - 205.0) / 40.0).clamp(1.0, 8.0) as usize
+    }
+
     pub(super) fn text_view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
         let epoch = self.text.epoch;
         let instance = self.text.instance;
@@ -317,7 +321,7 @@ impl Picker {
                     }))
                     .content("Regex"),
             ));
-        let page = ((app.window_height - 205.0) / 40.0).clamp(1.0, 8.0) as usize;
+        let page = Self::text_page_size(app.window_height);
         let first = self.selected / page * page;
         let mut results = vec![];
         for (i, row) in self.text.rows.iter().enumerate().skip(first).take(page) {
@@ -345,17 +349,15 @@ impl Picker {
                         Button::new()
                             .is_enabled(first > 0)
                             .automation_name("Previous matching panes")
-                            .on_click(ctx.callback(move |_| {
-                                Message::Shortcut(Shortcut::PickerMove(-(page as isize)))
-                            }))
-                            .content("Previous"),
+                            .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerPage(-1))))
+                            .content("Previous")
+                            .tooltip_with(title_tools::below("Previous page · Page Up")),
                         Button::new()
                             .is_enabled(first + page < self.text.rows.len())
                             .automation_name("Next matching panes")
-                            .on_click(ctx.callback(move |_| {
-                                Message::Shortcut(Shortcut::PickerMove(page as isize))
-                            }))
-                            .content("Next"),
+                            .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerPage(1))))
+                            .content("Next")
+                            .tooltip_with(title_tools::below("Next page · Page Down")),
                     )),
             ));
         }

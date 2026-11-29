@@ -1,18 +1,34 @@
 use super::*;
 use w11term::workspace::{
-    SavedLayout, SavedPane, SavedSource, SshStartup, Workspace, WorkspaceLaunch, WorkspaceStore,
+    SavedLayout, SavedPane, SavedSource, SshStartup, Workspace, WorkspaceIdentity, WorkspaceLaunch,
+    WorkspaceStore,
 };
 
 mod duplicate;
+mod import_profiles;
 mod manage;
+mod review;
 mod save;
+pub(super) mod search;
+mod transfer;
 pub(super) use duplicate::{ClosedPane, ClosedTab, ClosedTabWindow, PreparedTabLayout};
 #[cfg(feature = "ui-smoke")]
 pub(super) use save::Action as SaveWorkspaceAction;
 
 impl TerminalApp {
+    pub(super) fn review_workspace_file(
+        &mut self,
+        path: std::path::PathBuf,
+        context: &ComponentContext<Self>,
+    ) {
+        self.workspace_action(WorkspaceAction::Show, context);
+        if let Some(id) = self.tabs.active_id() {
+            self.workspace_transfer(id, transfer::Action::ImportFile(path), context);
+        }
+    }
+
     pub(super) fn control_repair_workspace(
-        &self,
+        &mut self,
         name: &str,
         replacements: &BTreeMap<String, String>,
     ) -> anyhow::Result<serde_json::Value> {
@@ -20,6 +36,17 @@ impl TerminalApp {
         let expected = store.entry(name)?;
         let profiles = self.store.load()?;
         let updated_panes = store.repair_profiles(name, &expected, replacements, &profiles)?;
+        if let Some(page) = self.saved_workspaces_page_mut() {
+            match store.entry(name) {
+                Ok(entry) => {
+                    page.workspaces.insert(
+                        name.to_owned(),
+                        search::Metadata::new(entry.identity, &entry.layout),
+                    );
+                }
+                Err(error) => page.status = format!("{error:#}"),
+            }
+        }
         Ok(serde_json::json!({
             "name": name, "window_id": self.registry.window_id(), "replacements": replacements,
             "updated_panes": updated_panes,
@@ -36,7 +63,7 @@ impl TerminalApp {
         );
         let workspace = self.capture_workspace()?;
         let window_id = self.registry.window_id();
-        crate::workspace_window::save(
+        let identity = crate::workspace_window::save(
             name,
             self.store.path(),
             &workspace,
@@ -44,14 +71,9 @@ impl TerminalApp {
             &self._control,
             window_id,
         )?;
-        let manager = self
-            .tabs
-            .entries()
-            .iter()
-            .find(|tab| matches!(tab.value.page, Page::Workspaces(_)))
-            .map(|tab| tab.id);
-        if let Some(page) = manager.and_then(|id| self.workspace_page_mut(id)) {
-            page.insert_saved_name(name);
+        if let Some(page) = self.saved_workspaces_page_mut() {
+            page.workspaces
+                .insert(name.to_owned(), search::Metadata::new(identity, &workspace));
         }
         Ok(serde_json::json!({
             "name": name,
@@ -141,28 +163,21 @@ impl TerminalApp {
 pub(super) struct WorkspacePage {
     name: String,
     query: String,
+    search_help: bool,
     switching: bool,
-    names: Vec<String>,
+    workspaces: search::Index,
     status: String,
     startup: Option<StartupEditor>,
     editor: Option<manage::Editor>,
     replacement: Option<save::Replacement>,
+    transfer: transfer::State,
 }
 
 impl WorkspacePage {
-    fn insert_saved_name(&mut self, name: &str) {
-        if let Err(index) = self
-            .names
-            .binary_search_by(|saved| saved.as_str().cmp(name))
-        {
-            self.names.insert(index, name.to_owned());
-        }
-    }
-
-    fn reload_names(&mut self) {
-        match WorkspaceStore::open().and_then(|store| store.load()) {
-            Ok(catalog) => {
-                self.names = catalog.into_keys().collect();
+    fn reload_workspaces(&mut self) {
+        match search::load() {
+            Ok(index) => {
+                self.workspaces = index;
                 self.status.clear();
             }
             Err(error) => self.status = format!("{error:#}"),
@@ -221,12 +236,16 @@ pub enum WorkspaceAction {
     CancelStartup(TabId),
     Name(TabId, String),
     Search(TabId, String),
+    ToggleSearchHelp(TabId),
     Switch(TabId, String),
     Switched(TabId, Result<(), String>),
     Save(TabId, save::Action),
     Open(TabId, String),
     OpenInWindow(TabId, String),
     Manage(TabId, manage::Action),
+    SetPin(TabId, WorkspaceIdentity, bool),
+    SetStartup(TabId, bool),
+    Transfer(TabId, transfer::Action),
 }
 
 impl TerminalApp {
@@ -320,6 +339,7 @@ impl TerminalApp {
                 }
             }
             WorkspaceAction::Show => {
+                self.refresh_profiles();
                 let page = self
                     .tabs
                     .entries()
@@ -341,7 +361,8 @@ impl TerminalApp {
                     page.startup = None;
                     page.editor = None;
                     page.replacement = None;
-                    page.reload_names();
+                    page.transfer.review = None;
+                    page.reload_workspaces();
                 }
                 self.activate(context);
             }
@@ -353,6 +374,11 @@ impl TerminalApp {
             WorkspaceAction::Search(id, query) => {
                 if let Some(page) = self.workspace_page_mut(id) {
                     page.query = query;
+                }
+            }
+            WorkspaceAction::ToggleSearchHelp(id) => {
+                if let Some(page) = self.workspace_page_mut(id) {
+                    page.search_help = !page.search_help;
                 }
             }
             WorkspaceAction::Switch(id, name) => {
@@ -438,7 +464,120 @@ impl TerminalApp {
                     page.manage(action, &profiles);
                 }
             }
+            WorkspaceAction::SetPin(id, identity, pinned) => {
+                self.set_workspace_pin_from_page(id, &identity, pinned)
+            }
+            WorkspaceAction::SetStartup(id, enabled) => {
+                self.set_workspace_startup_from_page(id, enabled)
+            }
+            WorkspaceAction::Transfer(id, action) => self.workspace_transfer(id, action, context),
         }
+    }
+
+    fn set_workspace_pin_from_page(
+        &mut self,
+        id: TabId,
+        identity: &WorkspaceIdentity,
+        pinned: bool,
+    ) {
+        let Some(name) = self
+            .workspace_page_mut(id)
+            .and_then(|page| page.editor.as_ref()?.saved_workspace())
+            .filter(|(_, editing)| *editing == identity)
+            .map(|(name, _)| name.to_owned())
+        else {
+            return;
+        };
+        let result = (|| -> anyhow::Result<Profiles> {
+            let entry = WorkspaceStore::open()?.entry(&name)?;
+            anyhow::ensure!(
+                entry.identity == *identity,
+                "Workspace {name} changed. Open its settings again."
+            );
+            self.store.set_workspace_pin(identity, pinned)
+        })();
+        let status = match result {
+            Ok(catalog) => {
+                self.catalog = catalog;
+                self.profile_error = None;
+                self.profile_action_error = None;
+                if pinned {
+                    format!("Pinned workspace {name}")
+                } else {
+                    format!("Unpinned workspace {name}")
+                }
+            }
+            Err(error) => {
+                self.refresh_profiles();
+                format!("{error:#}")
+            }
+        };
+        if let Some(page) = self.workspace_page_mut(id) {
+            page.status = status;
+        }
+    }
+
+    fn set_workspace_startup_from_page(&mut self, id: TabId, enabled: bool) {
+        let Some((name, identity)) = self
+            .workspace_page_mut(id)
+            .and_then(|page| page.editor.as_ref()?.saved_workspace())
+            .map(|(name, identity)| (name.to_owned(), identity.clone()))
+        else {
+            return;
+        };
+        let result = (|| -> anyhow::Result<String> {
+            if enabled {
+                let entry = WorkspaceStore::open()?.entry(&name)?;
+                anyhow::ensure!(
+                    entry.identity == identity,
+                    "Workspace {name} changed. Open its settings again."
+                );
+                WorkspaceLaunch::resolve(entry.layout, self.store.path())?;
+                self.set_startup_workspace_preference(Some(identity))?;
+                Ok(format!("Will open {name} at startup"))
+            } else {
+                anyhow::ensure!(
+                    self.catalog.startup_workspace.as_ref() == Some(&identity),
+                    "The startup workspace changed. Choose again."
+                );
+                self.set_startup_workspace_preference(None)?;
+                Ok(format!("{name} was cleared from startup"))
+            }
+        })();
+        if let Some(page) = self.workspace_page_mut(id) {
+            page.status = result.unwrap_or_else(|error| format!("{error:#}"));
+        }
+    }
+
+    pub(super) fn set_startup_workspace_preference(
+        &mut self,
+        workspace: Option<WorkspaceIdentity>,
+    ) -> anyhow::Result<()> {
+        match self
+            .store
+            .set_startup_workspace(workspace, self.catalog.startup_workspace.as_ref())
+        {
+            Ok(catalog) => {
+                self.catalog = catalog;
+                self.profile_error = None;
+                self.profile_action_error = None;
+                Ok(())
+            }
+            Err(error) => {
+                self.refresh_profiles();
+                Err(error)
+            }
+        }
+    }
+
+    fn saved_workspaces_page_mut(&mut self) -> Option<&mut WorkspacePage> {
+        let id = self
+            .tabs
+            .entries()
+            .iter()
+            .find(|tab| matches!(tab.value.page, Page::Workspaces(_)))?
+            .id;
+        self.workspace_page_mut(id)
     }
 
     fn workspace_page_mut(&mut self, id: TabId) -> Option<&mut WorkspacePage> {
@@ -524,11 +663,14 @@ impl TerminalApp {
         page: &WorkspacePage,
         context: &ViewContext<Self>,
     ) -> View {
+        if let Some(draft) = &page.transfer.review {
+            return transfer::view(id, draft, &page.status, context);
+        }
         if let Some(replacement) = &page.replacement {
             return save::view(id, replacement, context);
         }
         if let Some(editor) = &page.editor {
-            return manage::view(id, page, editor, context);
+            return manage::view(id, page, editor, &self.catalog, context);
         }
         if let Some(editor) = &page.startup {
             let fields = editor.fields.borrow();
@@ -582,7 +724,7 @@ impl TerminalApp {
             return ScrollViewer::new().content(panel);
         }
         let name = page.name.trim();
-        let existing = page.names.iter().any(|entry| entry == name);
+        let existing = page.workspaces.contains_key(name);
         let save_label = if existing {
             "Update saved workspace"
         } else {
@@ -604,61 +746,94 @@ impl TerminalApp {
                 .entries()
                 .iter()
                 .any(|tab| matches!(tab.value.page, Page::Terminal(_)));
-        let mut children =
-            vec![
-                KeyedView::new("title", TextBlock::new().text("Workspaces").font_size(26.0)),
-                KeyedView::new(
-                    "name",
-                    TextBox::new()
-                        .automation_name("Workspace name")
-                        .placeholder_text("Workspace name")
-                        .text(&page.name)
-                        .on_text_changed(context.callback(move |name| {
+        let mut children = vec![
+            KeyedView::new("title", TextBlock::new().text("Workspaces").font_size(26.0)),
+            KeyedView::new(
+                "name",
+                TextBox::new()
+                    .automation_name("Workspace name")
+                    .placeholder_text("Workspace name")
+                    .text(&page.name)
+                    .on_text_changed(
+                        context.callback(move |name| {
                             Message::Workspace(WorkspaceAction::Name(id, name))
-                        })),
-                ),
-                KeyedView::new(
-                    "save",
-                    Button::new()
-                        .is_enabled(can_save)
-                        .on_click(save_click)
-                        .content(save_label),
-                ),
-                KeyedView::new(
-                    "status",
-                    TextBlock::new()
-                        .text(&page.status)
-                        .text_wrapping(TextWrapping::Wrap),
-                ),
-            ];
-        if !page.names.is_empty() {
+                        }),
+                    ),
+            ),
+            KeyedView::new(
+                "save",
+                Button::new()
+                    .is_enabled(can_save)
+                    .on_click(save_click)
+                    .content(save_label),
+            ),
+            KeyedView::new(
+                "import",
+                Button::new()
+                    .is_enabled(!page.switching && !page.transfer.pending())
+                    .on_click(context.callback(move |_| {
+                        Message::Workspace(WorkspaceAction::Transfer(id, transfer::Action::Import))
+                    }))
+                    .content("Import workspace…"),
+            ),
+            KeyedView::new(
+                "status",
+                TextBlock::new()
+                    .text(&page.status)
+                    .text_wrapping(TextWrapping::Wrap),
+            ),
+        ];
+        if !page.workspaces.is_empty() {
             children.push(KeyedView::new(
                 "list",
                 TextBlock::new().text("Switch workspace").font_size(18.0),
             ));
             children.push(KeyedView::new(
                 "filter",
-                TextBox::new()
-                    .automation_name("Find workspace")
-                    .placeholder_text("Find workspace")
-                    .text(&page.query)
-                    .on_text_changed(context.callback(move |query| {
-                        Message::Workspace(WorkspaceAction::Search(id, query))
-                    })),
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .children((
+                        TextBox::new()
+                            .automation_name("Find workspace")
+                            .placeholder_text("Name, tab, pane, profile or SSH host")
+                            .text(&page.query)
+                            .on_text_changed(context.callback(move |query| {
+                                Message::Workspace(WorkspaceAction::Search(id, query))
+                            })),
+                        command_palette::search_help_button(
+                            "saved workspace",
+                            page.search_help,
+                            false,
+                            context.callback(move |_| {
+                                Message::Workspace(WorkspaceAction::ToggleSearchHelp(id))
+                            }),
+                        ),
+                    )),
             ));
+            if page.search_help {
+                children.push(KeyedView::new(
+                    "filter-help",
+                    command_palette::search_help(156.0, command_palette::Search::Workspaces),
+                ));
+            }
         }
-        let mut matches = matching_names(&page.names, &page.query).peekable();
-        if !page.names.is_empty() && matches.peek().is_none() {
+        let matches = search::matching_names(&page.workspaces, &self.catalog, &page.query);
+        if !page.workspaces.is_empty() && matches.is_empty() {
             children.push(KeyedView::new(
                 "no-matches",
                 TextBlock::new().text("No matching workspaces"),
             ));
         }
         for name in matches {
-            let switch = name.clone();
-            let saved = name.clone();
-            let window = name.clone();
-            let manage = name.clone();
+            let switch = name.to_owned();
+            let saved = name.to_owned();
+            let window = name.to_owned();
+            let manage = name.to_owned();
+            let label = if page.workspaces[name].is_pinned(&self.catalog) {
+                format!("{name} · Pinned")
+            } else {
+                name.to_owned()
+            };
             children.push(KeyedView::new(
                 format!("workspace-{name}"),
                 Grid::new()
@@ -672,14 +847,14 @@ impl TerminalApp {
                     .children((
                         Button::new()
                             .is_enabled(!page.switching)
-                            .automation_name(format!("Switch to workspace {name}"))
+                            .automation_name(format!("Switch to workspace {label}"))
                             .on_click(context.callback(move |_| {
                                 Message::Workspace(WorkspaceAction::Switch(id, switch.clone()))
                             }))
                             .horizontal_content_alignment(HorizontalAlignment::Left)
                             .content(
                                 TextBlock::new()
-                                    .text(name.as_str())
+                                    .text(label)
                                     .text_trimming(TextTrimming::CharacterEllipsis),
                             ),
                         Button::new()
@@ -722,13 +897,6 @@ impl TerminalApp {
                 .keyed_children(children),
         )
     }
-}
-
-fn matching_names<'a>(names: &'a [String], query: &str) -> impl Iterator<Item = &'a String> {
-    let query = query.trim().to_lowercase();
-    names
-        .iter()
-        .filter(move |name| name.to_lowercase().contains(&query))
 }
 
 /// Resolve every source before starting connections, including when opening a workspace at launch.
@@ -911,7 +1079,7 @@ impl TerminalApp {
                 );
                 let page = self.workspace_page_mut(id).expect("workspace page");
                 assert_eq!(page.status, format!("Saved {NAME}"));
-                assert!(page.names.iter().any(|name| name == NAME));
+                assert!(page.workspaces.contains_key(NAME));
                 let workspace = WorkspaceStore::open()
                     .unwrap()
                     .load()
@@ -985,17 +1153,6 @@ mod tests {
     use w11term::pane_layout::{Axis, Layout};
     use w11term::tabs::TabTitle;
     use w11term::workspace::WorkspaceTab;
-
-    #[test]
-    fn workspace_search_preserves_names_and_matches_case_insensitive_substrings() {
-        let names = vec![String::from("Admin console"), String::from("Test rig")];
-        assert_eq!(
-            matching_names(&names, "  CoNs  ").collect::<Vec<_>>(),
-            [&names[0]]
-        );
-        assert_eq!(matching_names(&names, "").count(), 2);
-        assert_eq!(matching_names(&names, "absent").count(), 0);
-    }
 
     fn demo(slot: u64) -> SavedLayout {
         SavedLayout::Leaf(SavedPane {

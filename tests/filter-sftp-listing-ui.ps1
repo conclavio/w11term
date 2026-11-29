@@ -215,6 +215,18 @@ try {
     $null = Wait-Until 'second page of filtered results' { (Find-Element '2 / 2') -and (Button 'build-37.log') -and !(Button 'build-00.log') }
     Set-Filter $query
     $null = Wait-Until 'new query starts on its first page' { (Find-Element '1 match') -and (Button $target) }
+    $fuzzy = 'Fuzzy filename filter'
+    (Wait-CheckBox $fuzzy Off).Toggle()
+    $null = Wait-CheckBox $fuzzy On
+    Set-Filter 'bld ^build-37.log$ !-36'
+    $null = Wait-Until 'an abbreviated filename from the last page matches by its whole name' {
+        (Find-Element '1 match') -and (Button 'build-37.log') -and !(Button 'build-36.log')
+    }
+    $fuzzyQuery = '^zz- ' + $query + ' .txt$ !backup'
+    Set-Filter $fuzzyQuery
+    $null = Wait-Until 'a fuzzy query keeps the bracketed Unicode name and excludes the decoy' {
+        (Find-Element '1 match') -and (Button $target) -and !(Button $decoy)
+    }
 
     # Another actor adds a matching file. Its arrival in the UI proves the
     # refresh completed before we assert the same-directory filtering policy.
@@ -226,7 +238,8 @@ try {
         (Find-Element '2 matches') -and (Button $added) -and !(Button $decoy)
     }
     $null = Open-Filter
-    if ((Filter-Value) -cne $query) { throw 'Refresh changed the query' }
+    if ((Filter-Value) -cne $fuzzyQuery) { throw 'Refresh changed the query' }
+    $null = Wait-CheckBox $fuzzy On
     Set-Filter 'nested'
     Click 'nested/'
     Click 'Open folder'
@@ -236,6 +249,7 @@ try {
     Check-PathCopy 'Copy directory path' "$parent/nested"
     $null = Open-Filter
     if ((Filter-Value) -cne '') { throw 'Child directory retained a filter from its parent' }
+    $null = Wait-CheckBox $fuzzy Off
     Click 'Done'
     Click 'Back'
     $null = Wait-Until 'parent directory restored' { Find-Element $parent }
@@ -440,6 +454,24 @@ try {
             (Find-Element '68.4 KiB') -and !(Button "Reveal $newest")
     }
     $null = Wait-CheckBox "Mark $fileOnPageTwo" $on
+    $resultFilter = Wait-Until 'cached recursive result filter' {
+        Find-Element 'Filter search results' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $resultFilter.GetCurrentPattern($value).SetValue('bld ^build-37.log$')
+    $null = Wait-Until 'cached filter finds a later-page result and shows the hidden mark' {
+        (Find-Element '1 of 39 results shown') -and (Button "Reveal $newest") -and
+            (Find-Element '1 mark outside the result filter') -and !(Button "Reveal $fileOnPageTwo")
+    }
+    Check-PathCopy 'Copy filtered paths' $newest
+    Click 'Mark filtered results'
+    (Wait-CheckBox "Mark $newest" $on).Toggle()
+    $null = Wait-CheckBox "Mark $newest" $off
+    Click 'Clear result filter'
+    $null = Wait-Until 'clearing the filter restores the original sorted page' {
+        (Find-Element '1 / 2') -and (Button "Reveal $fileOnPageTwo") -and
+            !(Button "Reveal $newest") -and !(Find-Element '1 mark outside the result filter')
+    }
+    $null = Wait-CheckBox "Mark $fileOnPageTwo" $on
     $savedSearchesButton = 'Saved searches' + [char]0x2026
     Click $savedSearchesButton
     $presetName = Wait-Until 'saved search name field' {
@@ -482,15 +514,41 @@ try {
     $null = Wait-Until 'the drawer has moved away from the saved search root' {
         (Find-Element "$parent/nested") -and (Button 'nested-content.txt')
     }
-    Click ('Find files' + [char]0x2026)
-    $null = Wait-SftpSearchFocus
-    Click $savedSearchesButton
-    Click 'Run saved search'
+    Run-Palette 'SFTP files'
+    $null = Wait-Until 'the drawer is closed before starting the saved-search picker' {
+        !(Button 'nested-content.txt')
+    }
+    $savedSearchAction = 'Run saved SFTP search' + [char]0x2026
+    $savedSearchResult = "Large build files    $parent"
+    Run-Palette $savedSearchAction -Enter
+    $savedFinder = Wait-PickerEditor 'Find saved SFTP searches' 'opening the saved SFTP search picker'
+    $savedFinder.GetCurrentPattern($value).SetValue('lrgbl ^/shell !archive')
+    $null = Wait-Until 'fuzzy preset name and literal root match together' {
+        Button $savedSearchResult
+    }
+    $originalCatalog = [IO.File]::ReadAllText($profiles)
+    $changedCatalog = $originalCatalog | ConvertFrom-Json
+    $changedCatalog.profiles.'palette-ssh'.sftp_searches[0].searches.'Large build files'.query = '^replacement$'
+    try {
+        [IO.File]::WriteAllText($profiles, ($changedCatalog | ConvertTo-Json -Depth 20))
+        Press-Key 13
+        $null = Wait-Until 'a preset edited after selection is rejected before scanning' {
+            (Find-Element 'The saved search changed. Reopen saved searches.') -and (Button 'nested-content.txt')
+        }
+    } finally {
+        [IO.File]::WriteAllText($profiles, $originalCatalog)
+    }
+    Run-Palette $savedSearchAction -Enter
+    $savedFinder = Wait-PickerEditor 'Find saved SFTP searches' 'reopening the saved SFTP search picker'
+    $savedFinder.GetCurrentPattern($value).SetValue('lrgbl ^/shell !archive')
+    $null = Wait-Until 'updated picker returns the original preset' { Button $savedSearchResult }
+    Press-Key 13
     $null = Wait-Until 'saved search uses its original root, criteria, and sort' {
         (Find-Element "Find files in $parent") -and
             (Find-Element '39 matches in 2 folders') -and
             (Button "Reveal $fileOnPageTwo") -and (Find-Element '68.4 KiB')
     }
+    $null = Wait-PickerEditor 'Relative path contains' 'saving search focus after scanning'
     $null = Wait-CheckBox 'Regex' $on
     $null = Wait-CheckBox 'Match case' $on
     $null = Wait-CheckBox 'Match path' $on
@@ -1046,9 +1104,5 @@ try {
     [IO.File]::Delete($readGate)
     [IO.File]::Delete($refreshGate)
     [IO.File]::Delete($renameGate)
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

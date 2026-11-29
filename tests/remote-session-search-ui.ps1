@@ -111,21 +111,36 @@ try {
     Wait-Rows '1 match' 1 $directory
     Set-Query '$8'
     Wait-Rows '1 match' 1 'Night shift ($8)'
+    Click 'Show remote session search syntax'
+    $null = Wait-Until 'rendered remote session search help' { Find-Element 'Remote session search syntax' $text }
+    Click 'Hide remote session search syntax'
+    $null = Wait-Until 'closed remote session search help' { !(Find-Element 'Remote session search syntax' $text) }
+
+    Set-Query 'srvyrcrdr ^zmx$'
+    Wait-Rows 'No matching sessions' 0
+    (Wait-CheckBox 'Fuzzy remote session search' Off).Toggle()
+    Wait-Rows '1 match' 1 $directory
+    Set-Query 'nghtsh ^tmux$ !\$7'
+    Wait-Rows '1 match' 1 'Night shift ($8)'
+    (Wait-CheckBox 'Fuzzy remote session search' On).Toggle()
+    Wait-Rows 'No matching sessions' 0
     Set-Query 'no-such-hosted-session'
     Wait-Rows 'No matching sessions' 0
     Search-Key 13
     Wait-Rows 'No matching sessions' 0
 
-    Set-Query 'night shif'
+    (Wait-CheckBox 'Fuzzy remote session search' Off).Toggle()
+    Set-Query '^tmux$ nghts'
     Search-Key 0x23 # End, including when UI Automation left the caret at the beginning.
-    Search-Key 0x54 # Type the last t into the browser's native edit.
-    $null = Wait-Until 'actual typed character in the session query' { (Search-Field).GetCurrentPattern($valuePattern).Current.Value -ceq 'night shift' }
+    Search-Key 0x48 # Type the last h into the browser's native edit.
+    $null = Wait-Until 'actual typed character in the session query' { (Search-Field).GetCurrentPattern($valuePattern).Current.Value -ceq '^tmux$ nghtsh' }
     Wait-Rows '2 matches' 2 'Night shift ($7)'
     Search-Key 13
     Wait-Rows '2 matches' 2 'Night shift ($8)'
     Click 'Refresh'
     Wait-Rows '1 match' 1 'Night shift ($7)'
-    if ((Search-Field).GetCurrentPattern($valuePattern).Current.Value -cne 'night shift') { throw 'Refresh discarded the active query' }
+    if ((Search-Field).GetCurrentPattern($valuePattern).Current.Value -cne '^tmux$ nghtsh') { throw 'Refresh discarded the active query' }
+    $null = Wait-CheckBox 'Fuzzy remote session search' On
     Search-Key 13
     $null = Control @('wait-for-text','--pane',"$browser",'--timeout','15','restore-screen')
     if (Search-Field) { throw 'Browser search stayed open after attaching' }

@@ -92,9 +92,9 @@ impl Picker {
                 0.0
             };
             let controls = if self.running_output_open() {
-                404.0
+                440.0
             } else {
-                296.0
+                332.0
             };
             outcome + controls
         }
@@ -348,7 +348,7 @@ impl TerminalApp {
                 }
                 let review = Arc::new(Review {
                     selection,
-                    label: picker.commands[picker.selected].label.clone(),
+                    label: picker.commands.rows[picker.selected].label.clone(),
                 });
                 let state = &mut self.picker.as_mut().unwrap().running_interrupt;
                 state.review = Some(review);

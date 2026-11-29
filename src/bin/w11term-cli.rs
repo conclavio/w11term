@@ -31,6 +31,8 @@ mod syscall_capture;
 mod tool_bundles;
 #[path = "w11term-cli/triage.rs"]
 mod triage;
+#[path = "w11term-cli/workspace_file.rs"]
+mod workspace_file;
 
 const HELP: &str = "w11term-cli [--pid PID] list\nw11term-cli [--pid PID] list-windows\nw11term-cli [--pid PID] list-tabs --window ID\nw11term-cli [--pid PID] reorder-tabs --window ID --tab ID [--tab ID ...]\nw11term-cli [--pid PID] rename-tab --window ID --tab ID (--name NAME | --reset)\nw11term-cli [--pid PID] rename-pane --pane ID (--name NAME | --reset)\nw11term-cli [--pid PID] pin-tab --window ID --tab ID (--on | --off)\nw11term-cli [--pid PID] set-tab-color --window ID --tab ID (--color NAME | --reset)\nw11term-cli [--pid PID] list-profiles\nw11term-cli [--pid PID] list-workspaces\nw11term-cli [--pid PID] get-workspace --name NAME [--window ID]\nw11term-cli [--pid PID] rename-workspace --name OLD --to NEW\nw11term-cli [--pid PID] repair-workspace --window ID --name NAME --replace OLD NEW [--replace OLD NEW ...]\nw11term-cli [--pid PID] save-workspace --window ID --name NAME\nw11term-cli [--pid PID] open-workspace (--window ID [--activate] | --new-window) --name NAME\nw11term-cli [--pid PID] send-text --pane ID --no-paste [--connection-generation N] [TEXT | --base64 BASE64 | --file PATH | --stdin]\nw11term-cli [--pid PID] get-text --pane ID\nw11term-cli [--pid PID] screenshot --pane ID PATH\nw11term-cli instances\n\nTEXT is literal UTF-8 (no escape interpretation). Use --base64/--file/--stdin for arbitrary bytes.\nControl commands without --pid require exactly one live instance. No command starts a GUI or changes focus.";
 
@@ -163,12 +165,30 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 );
                 return Ok(Invocation::new(pid, command_reference::parse_open(args)?));
             }
-            "preview-cpu-profile" | "capture-cpu-profile" if verb.is_none() => {
+            "preview-cpu-profile" | "capture-cpu-profile" | "stop-cpu-profile"
+                if verb.is_none() =>
+            {
                 ensure!(
-                    payload.is_none() && path.is_none() && !no_paste,
-                    "invalid options before CPU profile command"
+                    payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "CPU process profiling accepts --pid and --pane before the command"
                 );
                 let request = cpu_profile::parse(&arg, args, pane)?;
+                return Ok(Invocation::new(pid, request));
+            }
+            "preview-cpu-command" | "capture-cpu-command" | "stop-cpu-command"
+                if verb.is_none() =>
+            {
+                ensure!(
+                    payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "CPU command profiling accepts --pid and --pane before the command"
+                );
+                let request = cpu_profile::parse_command(&arg, args, pane)?;
                 return Ok(Invocation::new(pid, request));
             }
             "list-packet-interfaces"
@@ -338,21 +358,36 @@ async fn main() -> ExitCode {
             "\nw11term-cli [--pid PID] preview-linux-triage --pane ID\nw11term-cli [--pid PID] linux-triage --pane ID --connection-generation N --output-file PATH"
         );
         println!("{}", triage::COMPARE_HELP);
-        println!("\n{}\n{}", cpu_profile::HELP, cpu_profile::COMPARE_HELP);
         println!(
-            "\n{}\n{}\n{}\n{}\n{}\n{}",
+            "\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            cpu_profile::HELP,
+            cpu_profile::INSPECT_HELP,
+            cpu_profile::EXPORT_HELP,
+            cpu_profile::COMPARE_HELP,
+            cpu_profile::COMPARE_SYMBOLS_HELP,
+            cpu_profile::VERIFY_REPORT_HELP,
+            cpu_profile::SAVE_SETTINGS_HELP,
+        );
+        println!(
+            "\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             packet_capture::HELP,
             packet_capture::INSPECT_HELP,
             packet_capture::COMPARE_HELP,
+            packet_capture::COMPARE_EXCERPTS_HELP,
             packet_capture::CLIP_HELP,
+            packet_capture::CLIP_CAPTURES_HELP,
+            packet_capture::CLIP_EXCERPTS_HELP,
+            packet_capture::PACK_EXCERPTS_HELP,
+            packet_capture::UNPACK_EXCERPTS_HELP,
             packet_capture::SAVE_SETTINGS_HELP,
             packet_capture::VERIFY_REPORT_HELP
         );
         println!(
-            "\n{}\n{}\n{}\n{}\n{}",
+            "\n{}\n{}\n{}\n{}\n{}\n{}",
             syscall_capture::HELP,
             syscall_capture::INSPECT_HELP,
             syscall_capture::COMPARE_HELP,
+            syscall_capture::COMPARE_SUMMARIES_HELP,
             syscall_capture::SAVE_SETTINGS_HELP,
             syscall_capture::VERIFY_REPORT_HELP,
         );
@@ -372,6 +407,12 @@ async fn main() -> ExitCode {
         println!("{}", tool_bundles::ROLLOUT_HELP);
         println!("{}", tool_bundles::ROLLBACK_HELP);
         println!("{}", command_reference::OPEN_HELP);
+        println!(
+            "\n{}\n{}\n{}",
+            workspace_file::EXPORT_HELP,
+            workspace_file::INSPECT_HELP,
+            workspace_file::IMPORT_HELP
+        );
         return ExitCode::SUCCESS;
     }
     if args == ["fetch-tool-bundle", "--help"] || args == ["fetch-tool-bundle", "-h"] {

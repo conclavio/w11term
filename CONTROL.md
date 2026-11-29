@@ -81,6 +81,42 @@ The reply contains `name`, `window_id`, and `tabs` in saved order. Each tab cont
 & $ctl --pid 12345 rename-workspace --name 'Fleet Ops' --to 'Production Ops'
 ```
 
+Export, inspect, and import individual workspace files offline.
+
+```powershell
+& $ctl export-workspace --name 'Fleet Ops' --output-file '.\fleet-ops.json'
+& $ctl inspect-workspace-file '.\fleet-ops.json' --profiles '.\profiles.json'
+& $ctl import-workspace '.\fleet-ops.json' --name 'Fleet Ops copy'
+```
+
+Export writes a new portable workspace JSON file. It refuses an existing destination. Inspect
+validates the file and returns the same layout and required SSH profile names as `get-workspace`,
+plus the absolute `file_path`. When a profile catalog is checked, `profile_check` gives its
+absolute `profiles_path` and sorted `missing_ssh_profiles`. The field is null when inspection
+skips the catalog.
+
+Import saves a new catalog entry with the name from the file unless you supply `--name`. It
+refuses an existing name. A workspace can be imported before its SSH profiles are available.
+Import saves the launch recipe for later use. Export and import return `name`, the absolute
+`file_path`, `tab_count`, and `pane_count` in the JSON reply. Both use the local workspace catalog
+under `W11TERM_DATA_DIR` when set, or the app’s normal data directory.
+
+Use `--replace OLD NEW` on inspect or import to map a saved SSH profile name to a name in the
+destination catalog. Repeat it for each source name. The default profile catalog supplies the
+replacement targets unless you pass `--profiles PATH`. Both commands report the resulting
+`profile_check` and a `profile_remap` with the `replacements` object and `updated_panes` count.
+Import also reports `profile_check` when you pass `--profiles` on its own.
+
+```powershell
+& $ctl inspect-workspace-file '.\fleet-ops.json' --profiles '.\profiles.json' --replace 'Build old' 'Build here'
+& $ctl import-workspace '.\fleet-ops.json' --name 'Fleet Ops copy' --profiles '.\profiles.json' --replace 'Build old' 'Build here'
+```
+
+The mapping applies to every reference to the source name, even when that name exists in the
+destination catalog. Each replacement must be a saved SSH profile, and startup commands and
+durable sessions keep their existing host and account checks. An invalid mapping prevents the
+whole import. The original JSON file remains available for use on another machine.
+
 `resize` routes to the window that owns the pane, including after a live tab transfer. Closing one window leaves the process pipe and the remaining windows’ sessions accessible.
 
 `split-pane --pane ID --profile NAME --axis columns|rows [--activate]` starts a fresh session to the right of the pane (`columns`) or below it (`rows`). The command targets the pane's current tab and window, including background tabs and panes moved between windows. The reply includes `source_pane`, the new `pane`, `tab_id`, `window_id`, `axis`, and `active`.
@@ -1686,6 +1722,14 @@ $resume = (& $ctl --pid 12345 sftp --pane $pane preview-tool-bundle-resume my-to
 
 **Recent files** in **Diagnostics overview** remembers the last 12 Linux triage reports, folded CPU profiles, packet captures, or syscall trace sets opened or saved in the Windows app. The list survives app restarts. Use the file actions menu to **Pin** up to 12 entries in a separate section. **Unpin** moves an entry back to recent files. **Copy path** copies the full Windows path. For split syscall traces, **Copy paths** copies one path per line in the original selection order, and reopening loads the same set. Packet captures reopen in the capture panel, where you can choose **Open in Wireshark**. **Forget** removes the entry from the list and leaves the artifact on disk.
 
+**Recent comparisons** remembers the last eight comparisons of saved sources across app restarts. Choose a comparison to reopen its original Before and After files or Working and Failing trace sets. The viewer verifies any associated capture reports when reopening. **Forget** removes the comparison from the list and keeps its files and their individual history entries.
+
+Choose **Find saved diagnostic…** in the command palette to search pinned and recent files by name, path, artifact type, or pin state. Names support fuzzy abbreviations. The palette's search operators also apply, so `pinned .pcapng$` finds pinned captures or pairs with a matching member. Enter reopens the selected artifact with its saved report or comparison when available. Escape returns to the current view.
+
+Choose **Compare from Diagnostics history…** in the command palette to select two saved files by search. Enter chooses the baseline, then the next search shows other files of that type. Enter opens the comparison and verifies any remembered reports. A split syscall trace stays together as one choice. Escape cancels either step.
+
+When you save a syscall capture report in the viewer, verify a report, or launch with one, the trace's history entry remembers the report path. Reopening the trace or comparing it from history checks the report again. If a remembered report is missing or differs from the trace, the trace opens with a warning and the comparison export records it for that run. Restoring the report or verifying a new one makes its coverage available again.
+
 Choose **Use as baseline** on a saved CPU profile, triage report, or syscall trace. Then choose **Compare with baseline** on another entry of the same kind to open the two files directly in their comparison viewer. The baseline is the Before or Working side. The selection stays in the current window until you replace it, choose **Clear baseline**, or remove the entry from the list.
 
 Open **More → Diagnostics → Diagnostics overview** or search for **Diagnostics overview** in the command palette. The overview shows the connected SSH endpoint for the focused pane and updates when you switch panes. Use its entries to open Linux performance triage, CPU flame graph, packet capture, or the syscall trace viewer. The tools retain their direct command-palette entries.
@@ -1695,6 +1739,10 @@ Use **Back** in the triage, flame graph, or packet capture panel to return to th
 In **Diagnostics overview**, choose **Open saved diagnostic…** or drop files into the labelled area. The overview recognizes `.folded`, `.collapsed`, triage `.json`, `.pcap`, `.pcapng`, `.cap`, `.strace`, and split `name.PID` traces. Select one saved file or all the parts of a single split trace. Each viewer validates the file before adding it to recent diagnostics.
 
 Choose **Compare saved diagnostics…** to browse for two CPU profiles, Linux triage reports, packet captures, or syscall traces. Pick the baseline first. It becomes **Before** in a CPU, triage, or packet comparison and **Working** in a syscall comparison. For a split trace, select all the files for that run in its dialog. Cancel either dialog to return to the overview. For files already in **Recent files** or **Pinned files**, choose **Use as baseline** on one file, then **Compare with baseline** on another of the same type.
+
+Recent and pinned CPU profiles remember capture reports you save or successfully verify, including reports verified from a comparison. Reopening a profile or comparing it from the list checks the report against the loaded folded stacks again. If the report is missing or no longer matches, the graph or comparison still opens and shows a warning for the affected recording. Use **Verify capture report…** or the corresponding comparison button to associate a replacement report.
+
+Recent and pinned packet captures also remember saved or verified reports. Reopening or comparing entries rechecks each report against the capture before displaying the verified details. If verification fails, the viewer opens the capture and explains which report failed. Open the affected capture and choose **Verify capture report…** to remember a replacement.
 
 Use `w11term.exe` to launch directly into the corresponding offline viewer. Paths can be relative to the working directory or absolute. Repeat `--open-syscall-trace` for all parts of a split trace. A diagnostics-only window uses the full width and starts without opening a terminal or applying the startup profile.
 
@@ -1716,10 +1764,17 @@ To start in the comparison view, supply the Before or Working files with the `--
 
 Use `open-diagnostic` to open files in a running instance. Get the target ID with `list-windows`. The control command preserves desktop focus and returns the window ID, artifact kind, and whether it loaded a comparison. A load error produces a failed reply. Repeat `--file` or `--compare-with` for the parts of a split syscall trace.
 
+With `--kind syscall-trace`, use `--working-report PATH` to attach the capture report for a single `--file` trace. Use `--failing-report PATH` for a single `--compare-with` trace. The viewer checks each report against the bytes it loads and includes the capture outcome and preset from the first view. Direct `open-diagnostic` requests use `working_report` and `failing_report` with absolute paths. The same flags work with `w11term --open-syscall-trace` when launching a diagnostic window directly.
+
+For a CPU profile, pass `--before-report PATH` with `--open-cpu-profile` or `open-diagnostic --kind cpu-profile --file PATH`. Pass `--after-report PATH` with the profile supplied to `--compare-with`. Direct `open-diagnostic` requests use absolute `before_report` and `after_report` paths. The viewer opens with the verified sampling settings and remembers the report paths in Recent Diagnostics. If a supplied report fails verification, the open fails and a control request returns the verification error.
+
+The same `--before-report` and `--after-report` options work with `--open-packet-capture` and `open-diagnostic --kind packet-capture`. The packet viewer verifies each supplied report before showing the capture or comparison. It remembers the verified report paths. If verification fails, the control request returns the error and the current capture or comparison stays in place.
+
 ```powershell
 & $ctl --pid 12345 list-windows
 & $ctl --pid 12345 open-diagnostic --window 1 --kind cpu-profile --file '.\before.folded' --compare-with '.\after.folded'
 & $ctl --pid 12345 open-diagnostic --window 1 --kind packet-capture --file '.\before.pcap' --compare-with '.\after.pcapng'
+& $ctl --pid 12345 open-diagnostic --window 1 --kind syscall-trace --file '.\before.strace' --working-report '.\before.json' --compare-with '.\after.strace' --failing-report '.\after.json'
 ```
 
 **Activity** shows jobs started from the app in this window, with the original SSH endpoint, current state, and the latest result still available in each tool. Packet and syscall captures report their stop reason and saved path. Select an activity to return to the running job or its result even after switching panes. Linux performance triage shows the live count of checks that have finished, including checks that returned an error. **Stop and keep report** ends the collection early. The report retains collected output, labels unfinished checks as incomplete, and records that you stopped the collection.
@@ -1791,11 +1846,13 @@ Turn on **Limit to timeline interval** to apply the selected packet interval as 
 
 In **TCP and UDP conversations**, **Limit port pair to timeline interval** controls the same time limit for both conversation views in that capture.
 
-Choose **Compare captures…** to use the displayed capture as **Before** and choose a second PCAP or PCAPNG as **After**. The comparison shows each capture's packet totals, timestamp span, and coverage. It lists changes across all tracked IP pairs, with packet and byte counts in each direction. Deltas subtract **Before** from **After** and describe the two capture windows as recorded. Partial scans withhold deltas, and pairs whose counts could be hidden by a scan or tracking limit show unavailable coverage. Pair counts describe decoded outer IP headers. Non-IP or undecodable packets contribute to capture totals and the unclassified count. **Back to capture** returns to the original summary.
+Choose **Compare captures…** to use the displayed capture as **Before** and choose a second PCAP or PCAPNG as **After**. The comparison shows each capture's packet totals, timestamp span, and coverage. It lists changes across all tracked IP pairs, with packet and byte counts in each direction. Deltas subtract **Before** from **After** and describe the two capture windows as recorded. Partial scans withhold deltas, and pairs whose counts could be hidden by a scan or tracking limit show unavailable coverage. Pair counts describe decoded outer IP headers. Non-IP or undecodable packets contribute to capture totals and the unclassified count.
+
+Choose **Swap captures** to reverse Before and After. The conversation filter, selected conversation, and elapsed interval stay in place. Capture reports, clip criteria, and the selected Wireshark source follow their files. If either source changed since an active elapsed comparison was scanned, w11term keeps the current comparison and shows the error. With the order reversed, **Back to capture** opens the new Before capture.
 
 **Average rates over each recorded timestamp span** shows packets, captured bytes, and original packet bytes per second for each file. Each rate divides the observed total by the time between that file's earliest and latest packet timestamps. Original bytes and their rates help compare files recorded with different snap lengths, including comparisons limited to an elapsed interval. A side needs a complete scan, timestamps on every packet, and a positive span. Conversation averages for packets and captured bytes use the same full-file spans, so a pair with identical packet and byte counts can appear if its average rate changed. Transport averages also require usable TCP and UDP port coverage. JSON reports each scope's `average_rates` with `before`, `after`, and the difference when both rates are available. Capture-wide and elapsed-interval rates include `original_bytes_per_second`. It lists pairs whose counts stayed the same under `rate_only_changes`.
 
-Expand **Elapsed packet timeline** to compare bursts on two charts with the same interval widths and packet-count scale. Each file's first timestamped record marks zero. Out-of-order records can appear at negative offsets. Choose a **Start interval**, then use **Range ends at** to include more consecutive intervals. The charts highlight the range and show the observed packet and byte totals for both files. The charts count timestamped records from the scanned portion. Intervals between a side's occupied buckets can show zero, and intervals outside its occupied span show unavailable coverage. The Before and After Wireshark buttons open the selected range on each file's original clock when that side has packets in it. Text and JSON exports include the aligned intervals. JSON `timeline` gives the two Unix timestamp origins, shared start offset and bucket width as decimal nanosecond strings. Each bucket contains both observations and uses `null` for a side outside its timestamped coverage.
+Expand **Elapsed packet timeline** to compare bursts on two charts with the same interval widths and packet-count scale. For ordinary captures, each file's first timestamped record marks zero. Out-of-order records can appear at negative offsets. Choose a **Start interval**, then use **Range ends at** to include more consecutive intervals. The charts highlight the range and show the observed packet and byte totals for both files. The charts count timestamped records from the scanned portion. Intervals between a side's occupied buckets can show zero, and intervals outside its occupied span show unavailable coverage. The Before and After Wireshark buttons open the selected range on each file's original clock when that side has packets in it. Text and JSON exports include the aligned intervals. JSON `timeline` gives the two Unix timestamp origins, shared start offset and bucket width as decimal nanosecond strings. Each bucket contains both observations and uses `null` for a side outside its timestamped coverage.
 
 Expand **IP protocol changes** to see which decoded protocols account for changed packet or byte totals. TCP flag observations show counts and decoded-header coverage for each file. TCP flag deltas require complete scans, no unresolved IP protocol chains, and usable headers for every classified TCP packet on both sides. Text and JSON exports include these observations. JSON uses `protocol_changes` and `tcp_flag_comparison`.
 
@@ -1807,6 +1864,8 @@ Choose **Export comparison…** to save a new Text or JSON report. The report in
 
 In the comparison, select a changed IP or transport pair, choose **Before capture** or **After capture**, and choose **Open conversation in Wireshark**. The source defaults to **After capture**. Wireshark opens the selected original file with both directions of the pair, including when the summary reports zero packets or unavailable coverage for that side. A transport row also filters by the protocol and both ports. Use **Choose Wireshark executable…** to select an installation from the comparison view.
 
+Choose **Open both** beside **Open conversation in Wireshark** to launch the selected pair in both originals at once. For timeline-only review, **Open both intervals in Wireshark** uses the highlighted elapsed range on each file's own clock. An elapsed filter needs a timestamp origin in both captures. The launcher checks both files and filters before starting either process. [Wireshark command-line options](https://www.wireshark.org/docs/man-pages/wireshark.html)
+
 Turn on **Limit to elapsed interval** to apply the selected interval from **Elapsed packet timeline** to the conversation. The same elapsed bounds are translated to the chosen file's clock. The checkbox remains active when the timeline is collapsed. A capture without timestamped records cannot open with the interval applied. Clear the checkbox to open the whole conversation. The interval affects Wireshark only, and the comparison and its exports still cover both files in full.
 
 Choose **Compare selected interval** in **Elapsed packet timeline** to recompute the report for the highlighted range. Counts, protocol and conversation changes, and exports use only timestamped packets reached by the scan at or after the start and before the end. Rates divide by the full range's width. A side needs a complete scan, timestamps on every source packet, and a recorded span that covers the range for rates and signed changes. A scoped conversation opens in Wireshark at the report's range. **Compare whole captures** restores the full report. The equivalent CLI option is `compare-packet-captures BEFORE AFTER --elapsed-ns START:END`, using signed integer nanosecond offsets from each file's first timestamped record. JSON includes both offsets, both absolute ranges, and timestamp coverage in `window`.
@@ -1815,10 +1874,28 @@ Choose **Save capture excerpt…** in a saved capture's timeline, or **Save Befo
 
 Select a conversation and choose **Save conversation excerpt…** or **Save port pair excerpt…** to save both directions of that pair. A comparison uses the selected Before or After source. The export honors an active time limit or the current elapsed comparison window. An IP pair uses the outer IP addresses. A TCP or UDP pair also requires the recorded transport header to contain both ports. Add `--ip-pair A,B`, `--tcp-pair A:PORT,B:PORT`, or `--udp-pair A:PORT,B:PORT` to `clip-packet-capture`. Use brackets around IPv6 addresses with ports. Omit `--elapsed-ns` to select the pair across the whole source, including matching records without usable timestamps.
 
+In a comparison, choose **Save both…** beside the conversation excerpt action or **Save both interval excerpts…** in the timeline. Choose a parent folder. w11term creates a new `packet-excerpts-…` folder with separate Before and After files in their original formats, using each capture's own timestamp bounds. A side with zero matches becomes a readable empty capture. The folder is published after both source scans and both writes succeed. [PCAPNG format](https://www.ietf.org/archive/id/draft-ietf-opsawg-pcapng-06.html)
+
+To save a pair offline, use `w11term-cli clip-packet-captures BEFORE AFTER --output-dir DIR` with `--elapsed-ns START:END`, an IP, TCP or UDP pair filter, or both. An elapsed filter requires a clock on each side. Use `w11term-cli clip-packet-excerpts FOLDER|ZIP --output-dir DIR` with the same filters to narrow a shared pair. It verifies the source manifest when present and keeps the recorded clocks. The JSON reply gives `result.folder` and both `result.excerpts` in Before/After order, including their paths and packet counts.
+
+The pair appears as one **Before + After** entry in Diagnostics history. Choose it to compare the two excerpts again in the original order. The entry's menu can pin the pair, copy both paths, or open one capture on its own. New exports include `w11term-packet-excerpts.json` alongside the two captures. Keep it with the files to preserve each original capture's elapsed zero, even when there are no packets near that point in an excerpt. w11term verifies the byte counts and SHA-256 digests before using those clocks. Pairs without a manifest use each excerpt's own first timestamped packet.
+
+Expand **Exported clip criteria** in a reopened comparison to see the filters used to create it. Narrowing a pair records another step and keeps the earlier criteria. Text reports show the same steps, and JSON stores them in `clip_history` in the order applied. Interval values are decimal nanosecond strings and each side identifies its `elapsed` or `unix` clock. Earlier manifests can still supply clocks without clip criteria.
+
+To open a shared pair, choose **Open paired packet excerpts…** in Diagnostics overview, drop the folder onto the saved diagnostics area, or run `w11term --open-packet-excerpts "path\to\folder"`. Keep one `before.pcap` or `before.pcapng` and one `after.pcap` or `after.pcapng` in the folder. You can rename or move the folder. Opening it adds the pair at its new location to Diagnostics history.
+
+For an offline report, use `w11term-cli compare-packet-excerpts FOLDER|ZIP [--elapsed-ns START:END] [--format json|text] [--output-file PATH]`. The command verifies both captures when the manifest is present and uses the original clocks for the timeline and any requested elapsed window. Output defaults to JSON on standard output. Comparing or clipping an excerpt ZIP uses temporary storage for the source files.
+
+Use `w11term-cli pack-packet-excerpts FOLDER --output-file pair.zip` to share the captures and their manifest as one ZIP. Use `w11term-cli unpack-packet-excerpts pair.zip --output-dir DIR` to validate the ZIP and publish a new pair folder. Open or compare the folder shown in the JSON reply with the usual commands. Both operations verify the capture digests when the manifest is present. Each archived capture has a 1 GiB limit.
+
+In Diagnostics overview, choose **Save pair as ZIP…** from the pair's file menu. To import a ZIP, choose **Open saved diagnostic…** or drop the ZIP onto the saved diagnostics area, then choose a parent folder. w11term validates the ZIP, opens the extracted pair for comparison, and adds it to history.
+
 ```powershell
 $summary = & $ctl inspect-packet-capture '.\loopback.pcap' | ConvertFrom-Json
 $summary.packets
 & $ctl inspect-packet-capture '.\loopback.pcap' --output-file '.\capture-summary.json'
+& $ctl compare-packet-excerpts '.\pair.zip' --format text
+& $ctl clip-packet-excerpts '.\pair.zip' --elapsed-ns '0:5000000000' --output-dir '.'
 ```
 
 Choose **List capture interfaces** to see the devices that tcpdump reports for the selected SSH connection. Selecting a device fills the editable interface field. You can also type a name directly. From the CLI, `w11term-cli [--pid PID] list-packet-interfaces --pane ID` returns device names, details, and the connection generation. [tcpdump device listing](https://github.com/the-tcpdump-group/tcpdump/blob/master/tcpdump.1.in)
@@ -1883,6 +1960,8 @@ Use `--save-settings PATH` to write the original capture options to a new settin
 
 In the Windows syscall viewer, expand **Capture report** after a capture to save its report. Open a single trace file and choose **Verify capture report…** to check the file on disk and view the recorded command, limits, SSH endpoint, and outcome. The viewer accepts the same reports as the CLI.
 
+The viewer shows whether the command ran to completion or the capture stopped early. When comparing saved runs, expand **Capture reports** to verify a report for either side. The report must match the file on disk and the loaded trace. Coverage follows each run when you swap sides, compare summaries, or export the comparison. A just-completed capture carries its outcome automatically.
+
 Choose **Repeat capture…** on a completed capture or verified report to prefill a new capture tab with the original inputs. The original trace stays open. Select a live SSH pane and review the command and limits again. w11term resolves the executable and working directory on the selected host before you choose a new output file and start the capture.
 
 After the repeated capture finishes, **Compare with original trace** opens both runs in a comparison tab. The original appears under **Working** and the repeat under **Failing**. The comparison uses the records already loaded in the viewer, and both trace tabs stay open.
@@ -1901,9 +1980,41 @@ Use `inspect-syscall-trace` for the same summary offline. Repeat `--trace` for t
 & $ctl inspect-syscall-trace --trace '.\trace.42' --trace '.\trace.43' --pid 42 --sort slowest
 ```
 
+Run `compare-syscall-summaries` to compare aggregate counts and recorded durations by syscall. Each row shows the two summaries and signed deltas from working to failing. It ranks by the absolute change in total recorded duration by default. Choose `--sort slowest|calls|errors` to rank by the change in maximum duration, call count, or error count. Use `--filter NAME` for a case-insensitive substring. Repeat `--working` or `--failing` for split traces and use `--working-pid` and `--failing-pid` to scope runs with different PIDs.
+
+In the Windows syscall comparison, choose **Compare summaries** for the same view. Enter either PID or a syscall name, then choose **Apply summary filters**. Select a syscall to see counts, timing coverage, and deltas. **Open working slowest call** and **Open failing slowest call** open the original records in a separate tab. Close the evidence tab to return to the selected summary row. **Export summary comparison…** saves the same JSON as the CLI. **Back to call comparison** restores the detailed comparison.
+
+Duration deltas use decimal nanosecond strings and are null when any recorded call in the row lacks timing. A syscall absent from one side has zero recorded total duration for that comparison and no maximum. Each side retains the timed-call count and original file and line positions for its slowest recorded call. Total duration can overlap across threads. The command runs offline and accepts `--output-file` to save a new JSON report.
+
+Syscalls with recorded error codes include `errno_changes`, ranked by the absolute count change for each errno. Each side gives the count and the file and line positions for the first record with that code. The `later_successes` count shows how many missing-path errors had a later matching success for the same syscall, absolute path, and process. The Windows **Errno breakdown** lets you select an error code and open its first original record on either side where it occurred. The aggregate `--max-error-increase` limit still checks the total error count per syscall.
+
+```powershell
+& $ctl compare-syscall-summaries --working '.\working.strace' --failing '.\failing.strace' --filter 'read' --sort total
+```
+
+Add `--max-total-increase-ms`, `--max-slowest-increase-ms`, `--max-call-increase`, or `--max-error-increase` to check per-syscall increases in CI. Each limit is inclusive and applies to every selected syscall. Duration limits accept nonnegative milliseconds with up to six decimal places. Call and error limits accept nonnegative whole counts.
+
+Use `--max-errno-increase ERRNO=N` to check one error code per syscall. Repeat the option for different uppercase error codes. A selected syscall with no occurrences of that code on one side has a count of zero for that side. The report identifies each limit with `metric: "errno"` and its `errno` field. Combine these limits with the aggregate error limit and the same syscall and PID filters.
+
+The command writes its report for every outcome. A verified partial capture or different recorded capture presets make the check inconclusive with exit code 1. Otherwise, an observed increase over any limit exits with code 2. If no limit is exceeded, missing matched syscalls, unavailable timing for a checked metric, or incomplete records in the selected process scope also make the check inconclusive. Otherwise the check exits with code 0. `budget_check` includes the outcome for each limit and the syscall with the largest increase. Duration limits and increases are decimal nanosecond strings in JSON.
+
+Both `compare-syscall-summaries` and `compare-syscall-traces` accept `--working-report PATH` and `--failing-report PATH` for [saved syscall capture reports](#capture-linux-syscalls). Each supplied report must match the byte count and SHA-256 of the single trace file on that side. The JSON includes the verified `capture_outcome` for each supplied report. A user stop, time limit, or byte budget on either side makes a checked comparison inconclusive with exit code 1, even when all available records parse cleanly. The report still includes the observed changes and increases. A traced command that exits with a nonzero status is a completed capture and can still be compared.
+
+`capture_outcome.preset` records the syscall filter used during capture. When both recorded presets are available and differ, the JSON includes `capture_preset_mismatch` with the working and failing values. Both Windows comparison views show the mismatch. Checked comparisons exit with code 1 because the presets can omit different calls. Observed rows and their evidence remain available.
+
+```powershell
+& $ctl compare-syscall-summaries --working '.\working.strace' --failing '.\failing.strace' --filter 'read' --max-total-increase-ms 1.25 --max-error-increase 0
+& $ctl compare-syscall-summaries --working '.\working.strace' --failing '.\failing.strace' --filter 'openat' --max-errno-increase EACCES=0 --max-errno-increase EIO=1
+& $ctl compare-syscall-summaries --working '.\working.strace' --working-report '.\working.json' --failing '.\failing.strace' --failing-report '.\failing.json' --max-errno-increase EACCES=0
+```
+
 Choose **File descriptors** to follow open files, sockets and pipes. Search by path, `PID 123`, or `FD 4`. Reuse of the same descriptor number produces separate lifetimes. **Show related lifetimes** follows duplicates and inherited copies of the same open file description. Select a lifetime for the original calls that established, used, or closed it, including observed sharing of a descriptor table and close-on-exec. A lifetime first seen after open or still active when the available records end is labelled with the evidence available. Use the all-calls capture preset and retain timestamps when tracing several processes to capture more of these transitions. [Linux clone(2)](https://man7.org/linux/man-pages/man2/clone.2.html) · [Linux close(2)](https://man7.org/linux/man-pages/man2/close.2.html)
 
 Open the working capture and choose **Compare with failing trace…**. The comparison pairs processes by the executable and observed ancestry, then aligns syscall sequences by name and resource. It uses recorded descriptor lifetimes and process relationships to interpret numbers that differ between runs. Select a change to see both original records, the result or count delta, and available timing relative to each run's start. Turn on **Include timing-only changes** to include calls that differ by at least 1 ms and by at least a quarter of the slower duration. Some alignments are marked uncertain when evidence is incomplete or several sequences could match. Use the evidence arrows to see each record inside a repeated group.
+
+With timing-only changes enabled, edit **Minimum timing change (ms)** and **Minimum share of slower call (%)**, then choose **Apply timing thresholds**. A matched call must meet both minima. Leave either field blank to use its default. Changing these values keeps the applied filter and any timing reference that still resolves. Added calls, missing calls, changed counts, and changed results are independent of these cutoffs.
+
+The comparison keeps up to 20,000 change rows. It gives added, missing, result, count, and uncertain rows priority over timing-only rows so that many small timing changes leave room for later differences in behavior. The viewer reports when it omitted timing evidence and timing-only changes are visible.
 
 Choose **Open working evidence** or **Open failing evidence** to open that run in a separate trace tab at the group and raw-record page containing the selected call. The viewer marks the call in its original records. Close the source tab to return to the comparison with its filter, timing reference, and selected evidence in place.
 
@@ -1911,20 +2022,59 @@ Choose **Swap runs** to make the other trace the working baseline. The viewer re
 
 Choose **Use selected pair as time zero** to measure from the selected calls. Earlier calls show negative offsets and later calls show positive offsets in their respective runs. A pair needs a reliable match, equal group counts, and usable times on both sides. For example, two epoch-timestamped calls in a run can be compared when its first record has no timestamp. The reference stays fixed while you change the selection, filter, or page. Choose **Use run starts** to reset it.
 
-Enter terms such as `openat ENOENT /tmp/settings` and choose **Apply change filter** to narrow the comparison by syscall, resource, executable, change type, or errno. Searches ignore case. All terms must match the change or its paired evidence. If an errno matches a call inside a repeated group, the viewer opens that pair of original records. Clear the field and apply again to restore all changes allowed by the timing setting.
+Choose **Find timing reference…** to search all reliably aligned call pairs with usable clocks, including unchanged calls and changes hidden by the current filters. Search by syscall, resource, or a one-based source position such as `1:25`. The source number follows the order in which you opened that run’s files. Select a pair and choose **Use timing reference** to reapply the current window around that pair. If the results show only the first 240 matches, narrow the search by name, resource, or source line.
 
-Choose **Export comparison…**, then choose Text or JSON under **Save as type**. Both formats include all changes that pass the applied filter and timing setting across every results page, with counts, available duration deltas, and source file and line references. If you set a timing reference, both formats include it and the available offsets. Text includes the original lines for the currently selected evidence pair within the viewer's preview limits. JSON uses the CLI schema below and records the evidence pair you are viewing for the selected change.
+Enter terms such as `openat ENOENT /tmp/settings` and choose **Apply change filter** to narrow the comparison by syscall, resource, executable, change type, or errno. Searches ignore case. All terms must match the change or its paired evidence. If an errno matches a call inside a repeated group, the viewer opens that pair of original records. Clear the field and apply again to remove the text filter.
+
+Use **Change type** to show one exact category, such as **Added call**, **Missing call**, or **Changed result**. It applies alongside the text filter and stays selected when you swap runs. Choose **Changed timing** to enable timing-only changes and show just that category. **All change types** clears the category restriction.
+
+Use **Alignment confidence** to show reliable or uncertain matches across any change type. It combines with the other filters and stays selected when you swap runs. **All alignments** shows either confidence level.
+
+Expand **Filter by process** above the change list to enter the working PID, the failing PID, or both. Apply the filter to show changes for that process pair, including calls added or removed on either side. The list shows the recorded PIDs alongside the syscall and resource. Missing PIDs and combinations that do not form a process pair are reported when you apply the filter. Swapping the runs swaps the two PID filters.
+
+Expand **Time window**, enter either or both inclusive bounds in milliseconds, and select **Apply time window**. Clear both fields and apply to show every time again. The window uses each run's start or the current timing reference and updates when you change that reference or swap runs. It combines with the applied text, change type, and alignment filters. You can still inspect other pairs in a repeated group. If the selected pair falls outside the applied filters, the export uses the pair that matched.
+
+Choose **Export comparison…**, then choose Text or JSON under **Save as type**. Both formats include all changes that pass the applied filter and timing setting across every results page, with counts, available duration deltas, and source file and line references. If you set a timing reference, both formats include it and the available offsets. Text includes the original lines within the viewer's preview limits. JSON uses the CLI schema below.
+
+To restore settings from a viewer or CLI JSON export, choose the folder button next to **Export comparison…** and open the report. This reapplies the saved text, process and alignment filters, change type, timing thresholds, window, and reference to the two traces already open. Source positions use the current working and failing file order. If a saved PID or reference cannot be matched, the viewer keeps the previous settings.
 
 Use `compare-syscall-traces` to compare saved runs from a script without a GUI or SSH connection. Repeat `--working` or `--failing` to supply each side's `strace -ff` files. The command uses the viewer's normalization and matching, including errno filters and the default of hiding timing-only rows. Add `--include-timing` to include those rows. Use `--anchor WORKING_FILE:LINE,FAILING_FILE:LINE` to choose a reliably aligned pair, including an unchanged call. File positions and line numbers start at 1. File positions follow the order of the arguments for each side. An unfinished and resumed call uses its entry time.
+
+Use `--change-kind result|added|missing|count|unaligned|timing` to select one exact category. `--change-kind timing` also enables the timing thresholds. When a category is selected, viewer and CLI JSON reports include `change_kind`. A CLI `--fail-on-change` check uses the same category and text filters.
+
+Use `--alignment reliable|uncertain` to select rows by alignment confidence. Viewer and CLI JSON exports record the selection in `alignment_filter`. In a reliable-only `--fail-on-change` check, uncertain rows that pass the other filters are counted in `excluded_uncertain_changes` when present. If the check finds only those uncertain matches, it exits inconclusive even though the displayed results are empty.
+
+Use `--working-pid PID` and `--failing-pid PID` to apply the same process filter in the CLI. JSON records the active filters in `working_pid_filter` and `failing_pid_filter`, and the recorded process pair for each row in `working_pid` and `failing_pid` when available. Replaying a comparison report restores its applied PID filters.
+
+Use `--time-from-ms` and `--time-through-ms` to select changes by when the calls started. Both bounds are inclusive and either can be omitted. Values are signed milliseconds with up to six decimal places, relative to the start of each run or to the selected `--anchor`. A pair qualifies if its working or failing start is inside the window. In a repeated group, one changed pair must satisfy both the time window and any errno search. The report gives that pair's source lines, while group counts and representative values still describe the whole group.
+
+JSON records the bounds in `time_window.from_ns` and `time_window.through_ns`. When a change has no qualifying pair with a known time but a missing timestamp could put it inside the window, the report counts it in `unplaced_time_changes`. These changes make `--fail-on-change` inconclusive if the check otherwise finds no reliable match.
+
+Use `--min-timing-ms` and `--min-timing-percent` with `--include-timing`. Milliseconds can have up to six decimal places. The percentage is a whole number from 0 to 100. A zero disables that minimum, and identical durations stay out of timing-only results. Custom minima appear in the JSON `timing_thresholds` object as nanoseconds and percent.
+
+Use `--options-from-report PATH` to repeat the applied settings from a JSON syscall comparison exported by the viewer or CLI. It restores the text filter, change type, alignment confidence, timing thresholds, time window, and timing reference. Supply the working and failing files explicitly and in the original order for split traces. Any saved timing reference must still resolve to a reliably aligned pair at those source positions. You can add verified capture reports, `--fail-on-change`, and `--output-file` to the new run. The command computes fresh results from the supplied traces.
 
 ```powershell
 $report = & $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --filter 'openat ENOENT' | ConvertFrom-Json
 $report.changes
 & $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --anchor '1:12,1:15'
+& $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --anchor '1:12,1:15' --time-from-ms -2 --time-through-ms 8.75
+& $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --include-timing --min-timing-ms 0.2 --min-timing-percent 15
+& $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --options-from-report '.\reviewed-comparison.json' --fail-on-change
 & $ctl compare-syscall-traces --working '.\working.21' --working '.\working.22' --failing '.\failing.77' --failing '.\failing.78' --include-timing --output-file '.\syscall-comparison.json'
 ```
 
 The schema-version-1 JSON includes the source file names, merge order, comparison limit status, and all matching changes. Each change contains counts, timing when available, alignment confidence, and the file and line references for the representative evidence pair or the pair matched by the filter. The `representative_working_result` and `representative_failing_result` fields describe the group. Read `working_evidence` and `failing_evidence` for the exact call that matched an errno filter and its `elapsed_ns` from the start of that run. A timing reference adds a top-level `timing_anchor` with the source of each call and a signed `offset_from_anchor_ns` to evidence with usable times. With `--output-file`, the command writes a new report file and returns its path at `result.path`. Errors return a nonzero exit code and a JSON reply on stderr.
+
+Add `--fail-on-change` to check the rows selected by the applied filter and timing setting in CI. The command writes the full comparison report even when the check fails. A verified partial capture or a recorded preset mismatch makes `change_check.status` `inconclusive` (exit 1). Otherwise, the status is `changed` (exit 2) when at least one matching change has a reliable alignment. Without a reliable matching change, matching uncertain rows, incomplete or unrecognized records, or a comparison limit make it `inconclusive`. The remaining outcome is `unchanged` (exit 0). The check includes counts for reliable and uncertain changes and incomplete records on each side.
+
+JSON includes `timing_limited: true` when the row limit omitted timing-only changes. That omission affects `limited` and the CI check when `--include-timing` is active. Descriptor and behavioral limits affect both modes.
+
+```powershell
+$json = & $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --filter 'openat EACCES' --fail-on-change
+$comparisonExit = $LASTEXITCODE
+($json | ConvertFrom-Json).change_check
+```
 
 ### Collect Linux performance triage
 
@@ -1932,7 +2082,9 @@ In the Windows app, open **More → Diagnostics → Linux performance triage** o
 
 Findings summarize observed CPU activity and runnable tasks, available memory and swapping, disk activity and queueing, network traffic and TCP errors, and kernel-log evidence. Peaks use the collected interval rows and exclude the first vmstat row and sar averages. Missing or denied samples appear under their resource. The same findings are saved in the JSON report and can be derived when opening an earlier capture. [Linux performance checklist](https://www.brendangregg.com/Articles/Netflix_Linux_Perf_Analysis_60s.pdf) · [iostat metrics](https://github.com/sysstat/sysstat/blob/master/man/iostat.in) · [sar metrics](https://github.com/sysstat/sysstat/blob/master/man/sar.in)
 
-Choose **Compare reports** to use the displayed report as **Before** and open a saved JSON report as **After**. The offline view shows changes in check status, sampling commands, and reported observations. Choose a change to see the two values and their source output lines or excerpts. Numeric deltas require matching sampling commands and complete output on both sides. Disk and interface deltas also require the same recorded endpoint and device name. **Back to report** restores the original sample selection.
+Choose **Compare reports** to use the displayed report as **Before** and open a saved JSON report as **After**. The offline view shows changes in check status, sampling commands, and reported observations. Choose a change to see the two values and their source output lines or excerpts. Numeric deltas require matching sampling commands and complete output on both sides. Disk and interface deltas also require the same recorded endpoint and device name. Returning to the original report restores its sample selection.
+
+Choose **Swap reports** to reverse Before and After and recalculate the differences. The selected change and its source evidence stay in view. With the order reversed, **Back to report** opens the new Before report.
 
 Choose **Export comparison…**, then choose Text or JSON under **Save as type**. Both formats include all changes, both source names and coverage summaries, and the stored stdout and stderr text for each changed check. Output keeps its source line numbers so you can trace an observation back to either report. The file records whether the SSH endpoints match and uses only the report filenames from disk. JSON uses the same schema as the CLI.
 
@@ -1970,6 +2122,8 @@ In a syscall comparison, select a change and its evidence pair, then choose **Re
 
 In a CPU profile comparison, select a stack and choose **Review comparison with OpenRouter…**. The comparison stays beside the draft. The preview includes the two sample totals, the selected stack, and up to ten other stacks ranked by change in sample share within the applied filter. It uses symbol names and sample counts while leaving the local source names in the comparison. The review interprets shifts in sample share as relative measurements.
 
+The same action works in **Compare by symbol** and **Compare caller paths**. The preview includes self and inclusive shares for the selected row and up to ten other rows in the active ranking. A caller-path review also includes the symbol's aggregate shares across callers, which can reveal when individual paths changed while the total held steady. Edit the draft before approving it for sending.
+
 In a packet capture comparison, choose **Review comparison with OpenRouter…** to draft a summary of the whole captures or the elapsed interval currently being compared. The draft includes packet counts, rates, coverage, and the largest recorded protocol changes. Selecting a conversation adds directional counts and, for TCP or UDP, the two port numbers. IP addresses, filenames, and packet contents stay in the local files and viewer. The original comparison remains beside the editable draft.
 
 Edit the preview to remove any details you want to keep local. The preview accepts up to 16 KiB of text. **Review OpenRouter request** shows the destination, model, and privacy policy. **Send reviewed request** submits the displayed text.
@@ -1982,7 +2136,20 @@ In the Windows app, select a connected Linux SSH pane and open **More → Diagno
 
 Choose **Review CPU profile** to check the live process and verified SSH endpoint. Then choose **Record CPU profile** and a new local folded stacks file. Changes to the settings require a fresh review. Recording stays tied to the pane, connection, and process start time from review. The resulting file opens in the flame graph with the unresolved frame count and **Perf output**, when available.
 
+On a completed capture, choose **Save capture report…** to write a new JSON file beside the folded profile or at another destination. The report records the reviewed SSH endpoint, PID and start ticks or resolved command and literal arguments, sampling settings, stop or command outcome, and sample totals. It includes the original filenames, byte counts, and SHA-256 digests of the folded profile and any saved raw recording. Review the endpoint and command metadata before sharing the report.
+
+Choose **Verify capture report…** on a loaded flame graph to select the JSON and check it against the folded file. **Capture report** then shows the recorded target, sampling settings, outcome, and checksums alongside the graph. If the report includes a raw recording, choose **Verify raw perf recording…** to select it separately. Both checks work offline with renamed files. Reopen the folded file if it changed after the graph was loaded.
+
+`verify-cpu-profile-report` checks a selected folded file against that report offline. Pass `--perf-data` to check both files in one command. Filenames may change. The JSON reply contains the report and the paths checked, and a mismatch returns a nonzero exit code. The digests verify file contents against the supplied report.
+
+```powershell
+& $ctl verify-cpu-profile-report '.\cpu.folded' '.\cpu.folded.json'
+& $ctl verify-cpu-profile-report '.\cpu.folded' '.\cpu.folded.json' --perf-data '.\cpu.perf.data'
+```
+
 Choose **Repeat CPU profile…** on a completed capture to reuse its sampling settings, raw recording choice, and any command inputs. A recorded PID is filled in on its original SSH connection and checked against the original process start time at review. With another pane selected, enter a PID for that pane. Each repeat requires a fresh review and a new destination.
+
+Choose **Repeat from report…** under a verified **Capture report** to reuse those settings after reopening a folded file. A command draft restores the original executable input, working directory, and literal arguments. For a process draft, enter a current PID on a connected Linux SSH pane. Review the target on that connection before recording. The reopened graph becomes **Before** when you compare it with the new run.
 
 After recording a repeat, choose **Compare with original profile** to open the original stacks as **Before** and the repeated run as **After**. The comparison uses the loaded stacks. **Back to flame graph** returns to the repeated result.
 
@@ -2005,6 +2172,35 @@ $plan
 & $ctl --pid 12345 capture-cpu-profile @sampling --connection-generation $plan.connection_generation --process-start-ticks $plan.process_start_ticks --output-file '.\cpu.folded'
 ```
 
+Add `--report-file PATH` to save the same capture report from the CLI. The reply returns `result.report_path` on success or `result.report_error` if the profile was saved and the report could not be written.
+
+To make a PID capture stoppable, pass `--job-id HEX` to `capture-cpu-profile`. Use a fresh 32-character lowercase hex ID such as `[guid]::NewGuid().ToString('N')`. From a second invocation, use `stop-cpu-profile --pane ID --connection-generation N --job-id HEX` with the same control process, pane, connection generation, and job ID. The target process keeps running. The capture saves the samples and any requested artifacts collected so far when available, and its reply sets `result.summary.stopped_by_user`.
+
+To script a command capture, use `preview-cpu-command` with its executable, literal arguments, directory, and sampling settings. The preview resolves the executable and directory and returns a review ID and connection generation. Use the same options for `capture-cpu-command`. It checks that review again before starting the workload, including the identity of the executable at the resolved path.
+
+```powershell
+$command = @('--pane', $pane, '--program', '/usr/bin/python3', '--arg', '-c', '--arg', 'sum(i*i for i in range(10000000))', '--seconds', 5)
+$plan = (& $ctl --pid 12345 preview-cpu-command @command | ConvertFrom-Json).result.plan
+$plan
+$job = [guid]::NewGuid().ToString('N')
+& $ctl --pid 12345 capture-cpu-command @command --connection-generation $plan.connection_generation --review-id $plan.review_id --job-id $job --output-file '.\command.folded' --perf-data '.\command.perf.data' --report-file '.\command.folded.json'
+```
+
+To finish early from a second CLI invocation, run `stop-cpu-command --pane ID --connection-generation N --job-id HEX` with the same pane, generation, and job ID. The capture invocation returns the folded profile and any requested artifacts when collected samples are available. Its `result.summary.workload` records the command exit status, time limit, or requested stop.
+
+Use `save-cpu-capture-settings` to save portable inputs offline. Process settings record sampling duration, frequency, and unwind mode. Command settings also record the executable input, working directory, and literal arguments. Supply `--settings-file PATH` to the matching preview and capture commands in place of those input flags. Pass the current PID for a process capture, review the target on the current SSH connection, and choose new output paths for each capture.
+
+In the Windows capture form, **Save settings…** writes the same JSON and **Load settings…** restores the draft for its capture mode. A loaded process draft asks for a current PID, and every loaded draft requires a new review. To recover the inputs from an earlier run, verify its capture report and choose **Save settings…** under **Capture report**.
+
+```powershell
+& $ctl save-cpu-capture-settings --mode process --seconds 5 --frequency 99 --call-graph fp --output-file '.\sampling.json'
+& $ctl --pid 12345 preview-cpu-profile --pane $pane --target-pid 4102 --settings-file '.\sampling.json'
+& $ctl save-cpu-capture-settings --mode command --program './worker' --directory '/opt/demo' --arg '--bench' --output-file '.\workload.json'
+& $ctl --pid 12345 preview-cpu-command --pane $pane --settings-file '.\workload.json'
+```
+
+Use `verify-cpu-profile-report PROFILE REPORT --save-settings PATH` to recover the portable inputs from a verified report. The command writes a new settings file after checking the folded profile and any raw recording you supplied with `--perf-data`.
+
 The defaults are 10 seconds, 99 Hz, and frame pointers. Choose 1–30 seconds, 1–199 Hz, or `dwarf` for DWARF unwinding with an 8 KiB stack snapshot. The remote Linux host needs `perf`, Bash, GNU coreutils, and permission to sample the process. w11term samples user-space CPU activity on the selected process and checks that its start time matches before and after recording. It runs under the signed-in SSH account. [perf record](https://github.com/torvalds/linux/blob/master/tools/perf/Documentation/perf-record.txt) · [Linux perf permissions](https://docs.kernel.org/admin-guide/perf-security.html)
 
 The capture uses a sibling SSH exec channel, with up to 32 MiB for the temporary recording and 4 MiB for the `perf script` output. The worker has a deadline and its private files are removed at completion. w11term folds the captured stacks into a new Windows file and reports the sample count, unresolved frames, and any diagnostics printed by perf, including lost-sample warnings when reported. [perf script](https://github.com/torvalds/linux/blob/master/tools/perf/Documentation/perf-script.txt)
@@ -2015,7 +2211,40 @@ Open **CPU flame graph** from **More** or the command palette, then choose **Ope
 
 Width represents samples. Callers are below their callees. Hover for the sample count and share of the full capture, or click a frame to zoom. Use **Up** to return to its caller and **Reset zoom** for the full capture. **Shallower** and **Deeper** move through stacks taller than the panel. Search highlights symbols and counts each matching sample once, even when multiple frames in that stack match. Use **Previous** and **Next** to zoom to matches by sample count. **Export SVG** saves the current branch at every depth to a new file. [CPU flame graphs](https://www.brendangregg.com/FlameGraphs/cpuflamegraphs.html)
 
+Choose **Hotspots** in the flame graph to rank symbols by self or inclusive samples. The view shows up to 100 symbols. Apply a literal symbol filter to narrow the results. **Show on flame graph** zooms to the selected symbol's call path with the most samples under the active ranking. **Back to flame graph** keeps the graph's prior zoom and search.
+
+Choose **View call paths** to see every occurrence of the selected symbol, ranked by the same metric. Each row shows its distinct chain of callers and the self and inclusive counts for that occurrence. Recursive occurrences appear on separate rows. Use **Show call path on flame graph** to zoom to a specific row, or **Back to hotspots** to keep the hotspot filter and selection.
+
+`inspect-cpu-profile` ranks symbols in a saved folded profile offline. Self samples end at the symbol. Inclusive samples also cover its callees and count each sample once per symbol, including recursive calls. Percentages use the total for the full capture. The default order is self samples. Use `--sort inclusive` to rank by inclusive samples. Equal counts are ordered by original symbol name.
+
+The version-1 JSON includes the capture's total samples and distinct stacks. Use `--filter` for a case-insensitive literal symbol search. The report's `matching_samples` counts each sample once across all matching symbols, and `matching_symbols` reports the number of symbols before the row limit. Use `--limit` to show 1 to 500 rows, with 20 by default. Use `--output-file` to save the JSON to a new file and return its absolute path in the CLI reply.
+
+```powershell
+& $ctl inspect-cpu-profile '.\cpu.folded' --sort inclusive --filter 'parse' --limit 10
+```
+
+Use `--symbol NAME` to inspect one exact, case-sensitive symbol. The JSON includes its aggregate `symbol_samples`, `total_call_paths`, and a page of `paths` ranked the same way as the Windows call-path list. Each path has an array of original frame names and its own self and inclusive counts and shares. The aggregate counts recursive samples once per symbol. Use `--offset N` to skip the first N paths and `--limit` to select a page size. Join a path's `stack` with semicolons to use it with `export-cpu-flame-graph --stack`.
+
+```powershell
+& $ctl inspect-cpu-profile '.\cpu.folded' --symbol 'lookup' --sort inclusive --offset 20 --limit 20
+```
+
+`export-cpu-flame-graph` exports a single folded profile without launching w11term or opening an SSH connection. It sends SVG to stdout by default. With `--output-file`, it saves to a new file and returns its absolute path in `result.path`. Use `--stack` with the exact, case-sensitive path from the outermost caller to zoom in. Quote the path so the shell preserves its semicolons. Frame tooltips still show sample share of the entire capture.
+
+```powershell
+& $ctl export-cpu-flame-graph '.\cpu.folded' --output-file '.\cpu.svg'
+& $ctl export-cpu-flame-graph '.\cpu.folded' --stack 'worker;main;parse' --output-file '.\parse.svg'
+```
+
 Choose **Compare profiles** to use the open recording as **Before** and pick a second folded file as **After**. The offline comparison ranks exact call stacks by their change in share of total samples. Each sample contributes to its full recorded stack once. The detail shows both counts, their shares, and the change in percentage points. Use recordings of comparable workloads and sampling configurations to interpret the result. Filter by any symbol in the call chain, or choose **Back to flame graph** to resume the original zoom and search. [Normalizing CPU profiles](https://www.brendangregg.com/blog/2014-11-09/differential-flame-graphs.html)
+
+Choose **Swap profiles** to reverse Before and After in the stack, symbol, or caller-path view. The selected row, ranking, and filters stay in place. Capture reports follow their profiles. With the order reversed, **Back to flame graph** opens the new Before profile.
+
+Expand **Capture settings** in the comparison to see each run's recorded endpoint, target, sampling inputs, and outcome. The comparison carries over capture details already available in memory. For saved profiles, **Verify Before report…** and **Verify After report…** check the selected JSON against the folded file and the loaded graph. With both reports available, the comparison flags any differences in event, duration, frequency, or unwind mode.
+
+Choose **Compare by symbol** to aggregate changes across callers. Rank by self or inclusive sample share, then use a literal symbol filter to narrow the changes. Select a row to see both metrics. **Inspect before flame graph** and **Inspect after flame graph** open the strongest call path for the selected ranking in that recording. **Compare by call stack** restores the previous stack filter and selection. **Export comparison…** saves the current view, including the active symbol ranking and applied filter when comparing by symbol.
+
+Choose **Compare caller paths** to compare the paths ending at the selected symbol. You can also enter an exact, case-sensitive symbol name to find changes when its aggregate share stayed the same. The list ranks each changed path by self or inclusive sample share. Select a path to see both metrics and inspect that exact branch in either recording where it exists. **Back to comparison** restores the path selection and page. **Back to symbols** restores the symbol filter and selection. **Export comparison…** saves all changed paths, including rows on other pages.
 
 Select a change and choose **Inspect before flame graph** or **Inspect after flame graph** to open that recording at the selected call path. A graph shows inclusive samples for the frame and its callees. The comparison counts samples that ended at the exact stack. Browse or export the inspected graph, then choose **Back to comparison** to return to the same filtered list and selection.
 
@@ -2023,12 +2252,58 @@ Choose **Differential flame graph** to view both complete profiles. **After widt
 
 Choose **Export comparison…** to save a new JSON file. Schema version 1 records both source file names and sample totals, the applied filter, and every matching change in the same order as the viewer across all pages. Each row includes its full stack as an array of original symbols, both sample counts and shares, and the signed change in percentage points.
 
+When capture details are available, the JSON includes `before.capture_report` and/or `after.capture_report`. With both present, `sampling_differences` lists any differences in event, duration, frequency, and unwind mode. An empty list means those settings match. These embedded reports contain recorded SSH endpoints and may contain literal command arguments. Review them before sharing an export.
+
 Scripts can use `compare-cpu-profiles` with the same Before/After order, file size limit, and case-insensitive literal filter. The command requires no running w11term instance or SSH connection. It writes the same JSON report to stdout by default. With `--output-file`, it saves the report to a new file and prints a CLI reply whose `result.path` is the absolute destination. Errors return a nonzero exit code and a JSON error reply on stderr.
 
 ```powershell
 $report = & $ctl compare-cpu-profiles '.\before.folded' '.\after.folded' --filter 'worker' | ConvertFrom-Json
 $report.changes
 & $ctl compare-cpu-profiles '.\before.folded' '.\after.folded' --output-file '.\comparison.json'
+```
+
+Use `compare-cpu-symbols` to compare a symbol's total samples across callers. It pairs original symbol names and reports changes in self or inclusive sample share using each profile's own total. Recursive occurrences count once per symbol for inclusive samples. Version-1 JSON includes the Before and After counts and percentages and their signed difference in percentage points for both metrics. By default it ranks the largest absolute change in self share first. Use `--sort inclusive` to rank by inclusive share and `--filter` for a case-insensitive literal symbol search. It also accepts `--before-report`, `--after-report`, and `--output-file`.
+
+```powershell
+& $ctl compare-cpu-symbols '.\before.folded' '.\after.folded' --sort inclusive --filter 'worker'
+```
+
+Use `--symbol NAME` to compare the caller paths ending at one exact, case-sensitive symbol. The JSON includes the aggregate `symbol_samples` and the number of distinct paths across both captures in `total_call_paths`. The `changes` array contains paths where self or inclusive share changed, ranked by the absolute change in the selected metric. Added and removed paths have zero samples on the missing side. Recursive occurrences get separate rows, while each sample counts once toward the aggregate inclusive share.
+
+Use `--offset N` and `--limit N` to page through `changed_call_paths` rows. The default page holds 20 rows, with a maximum of 500. A symbol present in either profile can be compared even if its aggregate share stayed the same. A symbol missing from both is an error. `--filter` and `--max-symbol-increase-pp` apply to the aggregate symbol report.
+
+```powershell
+& $ctl compare-cpu-symbols '.\before.folded' '.\after.folded' --symbol 'lookup' --sort inclusive --limit 10
+```
+
+Add `--max-symbol-increase-pp POINTS` to check the largest symbol increase in the metric selected by `--sort`. The default is self sample share. The inclusive limit accepts 0 to 100 percentage points with up to two decimal places. A nonempty filter must match a symbol in either profile. An unchanged symbol meets the limit.
+
+```powershell
+& $ctl compare-cpu-symbols '.\before.folded' '.\after.folded' --sort inclusive --filter 'worker' --max-symbol-increase-pp 2.50
+```
+
+The check returns exit code 0 when it meets the limit, 2 when it exceeds the limit, and 1 for an input or output error. Exit code 2 still writes the report to stdout or the requested file. The JSON includes `symbol_increase_check.passed` and `symbol_increase_check.largest_increase`, which is null when no selected symbol gained share in the chosen metric.
+
+For an exact symbol, add `--max-call-path-increase-pp POINTS` to check the largest individual caller-path increase, including new paths. It uses the metric selected by `--sort` and checks every path, including those outside the requested page. The limit is inclusive and accepts 0 to 100 percentage points with up to two decimal places. It uses the same exit codes as the aggregate check and adds `call_path_increase_check` with the result and the full row for the largest increase, or null in `largest_increase` when no path gained share.
+
+```powershell
+& $ctl compare-cpu-symbols '.\before.folded' '.\after.folded' --symbol 'lookup' --sort inclusive --max-call-path-increase-pp 2.50
+```
+
+Use `--max-stack-increase-pp POINTS` to check a JSON comparison in CI. The check finds the largest increase in exact-stack sample share among the selected stacks, including new stacks. The limit is inclusive and accepts values from 0 to 100 with up to two decimal places. A nonempty `--filter` must match a stack in at least one profile, even if its sample share stayed the same.
+
+```powershell
+$json = & $ctl compare-cpu-profiles '.\before.folded' '.\after.folded' --filter 'worker' --max-stack-increase-pp 2.50
+$comparisonExit = $LASTEXITCODE
+($json | ConvertFrom-Json).stack_increase_check
+```
+
+Exit code 0 means the comparison met the limit, 2 means it exceeded the limit, and 1 means the command failed. When a comparison exceeds the limit, it still writes the report to stdout or to the requested file. The report includes `stack_increase_check.passed` and `stack_increase_check.largest_increase`, which is null when no selected stack gained share.
+
+Use `--before-report PATH` or `--after-report PATH` to verify and embed either report in a CLI JSON comparison. The command rejects a report whose digest differs from its folded file.
+
+```powershell
+& $ctl compare-cpu-profiles '.\before.folded' '.\after.folded' --before-report '.\before.folded.json' --after-report '.\after.folded.json'
 ```
 
 Use `--format svg` to draw a full differential flame graph offline. The graph defaults to After widths. Pass `--widths before` to see removed call paths. Both modes use the same colors and sample-share deltas as the Windows viewer. SVG goes to stdout unless you provide `--output-file`. The `--filter` option applies to JSON reports.

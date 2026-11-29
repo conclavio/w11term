@@ -1,4 +1,6 @@
 //! Coordinate explicitly requested workspace switches before any sessions start.
+pub mod shortcut;
+
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
@@ -12,7 +14,7 @@ use std::{
 };
 use w11term::{
     control,
-    options::Options,
+    options::{Options, Source},
     workspace::{Workspace, WorkspaceEntry, WorkspaceIdentity, WorkspaceLaunch, WorkspaceStore},
 };
 use windows::{
@@ -62,14 +64,57 @@ impl Opening {
     }
 }
 
-pub type Launch = (Options, Option<Rc<Opening>>);
+pub struct Launch {
+    pub options: Options,
+    pub opening: Option<Rc<Opening>>,
+    pub warning: Option<String>,
+}
 
-pub fn prepare(options: Options) -> Result<Option<Launch>> {
-    let Some(name) = &options.workspace else {
-        return Ok(Some((options, None)));
-    };
+pub fn prepare(mut options: Options) -> Result<Option<Launch>> {
+    let startup = options.startup_workspace.is_some();
+    let (opening, warning) =
+        if startup || options.workspace.is_some() || options.workspace_shortcut.is_some() {
+            match prepare_workspace(&options) {
+                Ok(Some(opening)) => {
+                    if startup {
+                        options.source = Source::Demo;
+                        options.initial_profile = None;
+                    }
+                    (Some(opening), None)
+                }
+                Ok(None) => return Ok(None),
+                Err(error) if startup => {
+                    let warning = format!("Could not open the startup workspace. {error:#}");
+                    log::warn!("{warning}");
+                    (None, Some(warning))
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            (None, None)
+        };
+    Ok(Some(Launch {
+        options,
+        opening,
+        warning,
+    }))
+}
+
+fn prepare_workspace(options: &Options) -> Result<Option<Rc<Opening>>> {
     let store = WorkspaceStore::open()?;
-    let identity = store.entry(name)?.identity;
+    let target = options
+        .workspace_shortcut
+        .as_ref()
+        .or(options.startup_workspace.as_ref());
+    let (name, identity) = if let Some(identity) = target {
+        (store.name_for_identity(identity)?, identity.clone())
+    } else {
+        let name = options
+            .workspace
+            .as_ref()
+            .context("Missing workspace name")?;
+        (name.clone(), store.entry(name)?.identity)
+    };
     let key = workspace_key(store.path(), &options.profiles_path, &identity)?;
     ensure!(
         options
@@ -91,11 +136,13 @@ pub fn prepare(options: Options) -> Result<Option<Launch>> {
             }
         }
     }
-    if options.switch_workspace && focus_existing(&key, None)? {
+    if (options.switch_workspace || options.startup_workspace.is_some())
+        && focus_existing(&key, None)?
+    {
         return Ok(None);
     }
-    let opening = Opening::load(&store, name, &options.profiles_path, &identity, key, lock)?;
-    Ok(Some((options, Some(opening))))
+    let opening = Opening::load(&store, &name, &options.profiles_path, &identity, key, lock)?;
+    Ok(Some(opening))
 }
 
 pub fn prepare_copy(name: &str, profiles: &Path) -> Result<Rc<Opening>> {
@@ -214,18 +261,19 @@ pub fn save(
     expected: Option<&WorkspaceEntry>,
     server: &control::Server,
     window_id: control::WindowId,
-) -> Result<()> {
+) -> Result<WorkspaceIdentity> {
     let store = WorkspaceStore::open()?;
-    let (key, _lock) = store.save_checked(name, layout, expected, |identity| {
+    let (key, _lock, identity) = store.save_checked(name, layout, expected, |identity| {
         let key = workspace_key(store.path(), profiles, identity)?;
         let lock = registration_lock(&key)?;
         lock.try_lock()
             .context("Another window is launching this workspace. Try saving again.")?;
-        Ok((key, lock))
+        Ok((key, lock, identity.clone()))
     })?;
     server
         .publish_window_workspace(window_id, Some(key))
-        .context("Workspace saved, but its window could not be registered")
+        .context("Workspace saved, but its window could not be registered")?;
+    Ok(identity)
 }
 
 // An absent profile file is valid for demo/local layouts. Resolve its nearest

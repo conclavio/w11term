@@ -121,9 +121,5 @@ try {
     $tail = Get-Content -LiteralPath $log -Tail 20 -ErrorAction SilentlyContinue
     throw "$_ at $($_.ScriptStackTrace). GUI log: $tail"
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

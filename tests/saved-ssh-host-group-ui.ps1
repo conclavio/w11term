@@ -103,11 +103,7 @@ function Dismiss-PaletteError([string]$Message, [int]$Count = 1) {
 }
 function Close-GroupWindow {
     if (!$app) { return }
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
     $script:app = $null
 }
 

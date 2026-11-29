@@ -327,6 +327,53 @@ function Open-Conversation([string]$Label, [string]$Filter) {
     }
 }
 
+function Open-BothInWireshark([string]$Action, [string]$Before, [string]$BeforeFilter, [string]$After, [string]$AfterFilter) {
+    $beforePath = $Before + '.filter'
+    $afterPath = $After + '.filter'
+    foreach ($path in @($beforePath, $afterPath)) {
+        if ([IO.File]::Exists($path)) { Remove-Item -LiteralPath $path -ErrorAction Stop }
+    }
+    Click $Action
+    $null = Wait-Until 'both original captures reach Wireshark with their expected filters' {
+        (Find-Element 'Opened both captures in Wireshark') -and
+            [IO.File]::Exists($beforePath) -and [IO.File]::ReadAllText($beforePath) -ceq $BeforeFilter -and
+            [IO.File]::Exists($afterPath) -and [IO.File]::ReadAllText($afterPath) -ceq $AfterFilter
+    }
+}
+
+function Save-PairedExcerpts([string]$Action, [string]$FolderName) {
+    $parent = Join-Path $State $FolderName
+    $null = [IO.Directory]::CreateDirectory($parent)
+    Click $Action
+    $dialog = Wait-Until 'owned paired excerpt destination dialog' {
+        Find-OwnedDialog 'Choose a folder for paired packet excerpts'
+    }
+    Select-DialogItem $dialog $FolderName
+    $null = Wait-Until 'confirm paired excerpt output folder' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-Until 'the joined excerpt folder is published' {
+        $published = @(Get-ChildItem -LiteralPath $parent -Directory -Filter 'packet-excerpts-*')
+        if ($published.Count -eq 1) { $published[0].FullName }
+    }
+}
+
+function Invoke-ExcerptHistoryAction([string]$Label, [string]$Action) {
+    $trigger = "File actions for $Label"
+    $search = @{scroll = $null}
+    Invoke-Button (Get-NativeMenuAction $trigger $Action -Reveal {
+        Move-NativeControlIntoView (Find-Element $trigger $button) $search
+    })
+}
+
+function Open-PacketZip([string]$Path) {
+    Click ('Open saved diagnostic' + [char]0x2026)
+    $dialog = Wait-Until 'owned diagnostic picker for the ZIP' { Find-OwnedDialog 'Open saved diagnostic' }
+    $null = Wait-Until 'enter the saved ZIP path' { [FixtureDialog]::SetFilename($dialog, $Path, '') }
+    $null = Wait-Until 'select the ZIP' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-Until 'owned packet ZIP extraction destination' {
+        Find-OwnedDialog 'Choose a folder for imported packet excerpts'
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -515,6 +562,62 @@ try {
         $filterPath = $conversationCapture + '.filter'
         [IO.File]::Exists($filterPath) -and [IO.File]::ReadAllText($filterPath) -ceq $ipv4Filter
     }
+    $openBoth = 'Open both conversations in Wireshark'
+    Open-BothInWireshark $openBoth $conversationCapture $ipv4Filter $olderCapture $ipv4Filter
+    $paired = Save-PairedExcerpts ('Save both conversation excerpts' + [char]0x2026) 'paired conversation output'
+    $pairedBefore = Join-Path $paired 'before.pcap'
+    $pairedAfter = Join-Path $paired 'after.pcapng'
+    $afterSummary = & $Cli inspect-packet-capture $pairedAfter | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $afterSummary.format -cne 'pcapng' -or
+        !$afterSummary.complete -or $afterSummary.packets -ne 0 -or $afterSummary.interfaces.Count -ne 1) {
+        throw 'The empty side of the paired PCAPNG export was unreadable'
+    }
+    $expectedBefore = Join-Path $State 'expected paired conversation.pcap'
+    $null = & $Cli clip-packet-capture $conversationCapture --ip-pair '192.0.2.1,192.0.2.2' --output-file $expectedBefore
+    if ($LASTEXITCODE -ne 0 -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($pairedBefore)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($expectedBefore))) {
+        throw 'The paired Before conversation differed from the individual clip'
+    }
+    $cliPair = & $Cli clip-packet-captures $conversationCapture $olderCapture --ip-pair '192.0.2.1,192.0.2.2' --output-dir $State | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$cliPair.ok) { throw 'The CLI could not save both excerpts' }
+    $archive = Join-Path $State 'shared packet pair.zip'
+    $null = & $Cli pack-packet-excerpts $paired --output-file $archive
+    if ($LASTEXITCODE -ne 0) { throw 'Could not archive the GUI packet pair' }
+    $unpacked = & $Cli unpack-packet-excerpts $archive --output-dir $State | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$unpacked.ok) { throw 'Could not unpack the shared GUI pair' }
+    foreach ($name in @('before.pcap', 'after.pcapng', 'w11term-packet-excerpts.json')) {
+        $expected = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $paired $name)))
+        foreach ($folder in @($cliPair.result.folder, $unpacked.result.folder)) {
+            if ($expected -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $folder $name)))) {
+                throw "The CLI or ZIP round trip changed $name"
+            }
+        }
+    }
+    $pairLabel = "Before + After${dot}" + [IO.Path]::GetFileName($paired)
+    $pairCatalogPath = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
+    Click 'Return to diagnostics overview'
+    Invoke-ExcerptHistoryAction $pairLabel 'Pin'
+    $null = Wait-Until 'both excerpts are pinned in a single ordered history entry' {
+        $catalog = [IO.File]::ReadAllText($pairCatalogPath) | ConvertFrom-Json
+        $entries = @($catalog.entries | Where-Object { $_.paths -contains $pairedBefore -or $_.paths -contains $pairedAfter })
+        $entries.Count -eq 1 -and $entries[0].pinned -and $entries[0].kind -ceq 'packet-capture' -and
+            $entries[0].paths.Count -eq 2 -and $entries[0].paths[0] -ceq $pairedBefore -and $entries[0].paths[1] -ceq $pairedAfter
+    }
+    Click 'Packet capture'
+    Remove-Item -LiteralPath ($conversationCapture + '.filter') -ErrorAction Stop
+    $parked = Join-Path $State 'temporarily unavailable after capture.pcapng'
+    [IO.File]::Move($olderCapture, $parked)
+    try {
+        Click $openBoth
+        $null = Wait-Until 'both captures are checked before starting Wireshark' {
+            Find-Element 'Preparing the After capture for Wireshark: The saved capture file is unavailable'
+        }
+        if ([IO.File]::Exists($conversationCapture + '.filter')) {
+            throw 'Before was launched even though After failed validation'
+        }
+    } finally {
+        [IO.File]::Move($parked, $olderCapture)
+    }
     Set-Field 'Filter conversations' '2001:0DB8::/32'
     $null = Wait-Until 'IPv6 network filtering narrows the view before exporting' {
         (Find-Element 'Matching conversations 1 of 3') -and
@@ -614,7 +717,11 @@ try {
             '(frame.time >= "1970-01-01T00:00:01.262144000Z" && frame.time < "1970-01-01T00:00:01.524288000Z")'
         [IO.File]::Exists($filterPath) -and [IO.File]::ReadAllText($filterPath) -ceq $expected
     }
+    $beforeTimeFilter = 'frame.time >= "1970-01-01T00:00:01.262144000Z" && frame.time < "1970-01-01T00:00:01.524288000Z"'
+    $afterTimeFilter = 'frame.time >= "1970-01-01T00:00:02.262144000Z" && frame.time < "1970-01-01T00:00:02.524288000Z"'
+    Open-BothInWireshark $openBoth $conversationCapture "($ipv4Filter) && ($beforeTimeFilter)" $slowerCapture "($ipv4Filter) && ($afterTimeFilter)"
     $expander = Open-PacketSection 'comparison-packet-timeline'
+    Open-BothInWireshark 'Open both intervals in Wireshark' $conversationCapture $beforeTimeFilter $slowerCapture $afterTimeFilter
     $intervals = Wait-CaptureCombo 'Compared timeline intervals'
     $intervals.SetFocus()
     $intervals.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
@@ -642,6 +749,52 @@ try {
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliScopedPath))) {
         throw 'The elapsed comparison export differs from the CLI'
     }
+    Set-Field 'Filter conversations' '192.0.2.1'
+    $row = Wait-Until 'the scoped conversation can be selected before swapping' {
+        Find-Element "192.0.2.1 $bothDirections 192.0.2.2" ([System.Windows.Automation.ControlType]::ListItem)
+    }
+    $row.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $parked = "$slowerCapture.swap-test"
+    [IO.File]::Move($slowerCapture, $parked)
+    try {
+        Click 'Swap captures'
+        $null = Wait-Until 'a failed elapsed rescan leaves the displayed order intact' {
+            (Find-Element "Before${dot}IP conversations.pcap${dot}PCAP") -and
+                (Find-Element "Capture change${dot}-1 packets${dot}-38 captured bytes${dot}+0 truncated${dot}-38 original bytes") -and
+                (Get-NativeTextLabels | Where-Object { $_ -like 'Scanning the before capture: Opening the capture file*' })
+        }
+    } finally {
+        [IO.File]::Move($parked, $slowerCapture)
+    }
+    Click 'Swap captures'
+    $null = Wait-Until 'swapping preserves the elapsed interval and flips the difference' {
+        (Find-Element "Before${dot}IP conversations spaced out.pcap${dot}PCAP") -and
+            (Find-Element "After${dot}IP conversations.pcap${dot}PCAP") -and
+            (Find-Element "Comparing elapsed interval${dot}+0.786432 to +1.048576 s") -and
+            (Find-Element "Capture change${dot}+1 packets${dot}+38 captured bytes${dot}+0 truncated${dot}+38 original bytes")
+    }
+    $null = Wait-Until 'the conversation filter is retained after swapping' { Find-Element 'Matching conversations 1 of 1' }
+    $selectedFilterPath = $conversationCapture + '.filter'
+    [IO.File]::Delete($selectedFilterPath)
+    Click 'Open conversation in Wireshark'
+    $null = Wait-Until 'the selected conversation and elapsed filter still target their original file' {
+        $expected = "($ipv4Filter) && " +
+            '(frame.time >= "1970-01-01T00:00:01.786432000Z" && frame.time < "1970-01-01T00:00:02.048576000Z")'
+        [IO.File]::Exists($selectedFilterPath) -and [IO.File]::ReadAllText($selectedFilterPath) -ceq $expected
+    }
+    $swappedBase = Join-Path $State 'swapped elapsed comparison'
+    Save-PacketComparison $swappedBase -Json
+    $null = Wait-Until 'the swapped elapsed report was saved' { [IO.File]::Exists("$swappedBase.json") }
+    $cliSwappedPath = Join-Path $State 'swapped elapsed CLI.json'
+    $null = & $Cli compare-packet-captures $slowerCapture $conversationCapture --elapsed-ns '786432000:1048576000' --output-file $cliSwappedPath
+    if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText("$swappedBase.json") -cne [IO.File]::ReadAllText($cliSwappedPath)) {
+        throw 'The swapped elapsed report differs from reversed CLI inputs'
+    }
+    Click 'Swap captures'
+    $null = Wait-Until 'swapping again restores the elapsed comparison' {
+        Find-Element "Capture change${dot}-1 packets${dot}-38 captured bytes${dot}+0 truncated${dot}-38 original bytes"
+    }
+    Set-Field 'Filter conversations' ''
     Click 'Compare whole captures'
     $null = Wait-Until 'the full comparison returns without choosing the files again' {
         (Find-Element 'IP conversation changes 3') -and !(Find-Element 'Compare whole captures' $button)
@@ -670,6 +823,16 @@ try {
     if ($LASTEXITCODE -ne 0 -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($beforeExcerpt)) -cne
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliExcerpt))) {
         throw 'The saved Before excerpt differs from the CLI'
+    }
+    $paired = Save-PairedExcerpts ('Save both interval excerpts' + [char]0x2026) 'paired interval output'
+    $expectedAfter = Join-Path $State 'after range cli.pcap'
+    $null = & $Cli clip-packet-capture $slowerCapture --elapsed-ns '786432000:3145728000' --output-file $expectedAfter
+    if ($LASTEXITCODE -ne 0 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $paired 'before.pcap'))) -cne
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($beforeExcerpt)) -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $paired 'after.pcap'))) -cne
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($expectedAfter))) {
+        throw 'The paired timeline export did not preserve each capture and elapsed interval'
     }
     Click 'Compare selected interval'
     $null = Wait-Until 'the report compares the complete selected range' {
@@ -836,6 +999,7 @@ try {
     $null = Wait-Until 'the Before capture opens with the same TCP pair filter' {
         [IO.File]::Exists($transportFilterPath) -and [IO.File]::ReadAllText($transportFilterPath) -ceq $tcpPortFilter
     }
+    Open-BothInWireshark $openBoth $protocolCapture $tcpPortFilter $olderCapture $tcpPortFilter
     Click 'Back to capture'
     Select-Capture $manyIpCapture
     $null = Wait-Until 'the many-IP capture is loaded' { Test-CaptureFile $manyIpCapture }
@@ -952,8 +1116,11 @@ try {
     (Wait-CheckBox $elapsedLabel ([System.Windows.Automation.ToggleState]::Off)).Toggle()
     $null = Wait-Until 'elapsed filtering is unavailable for a capture without a timestamp origin' {
         $open = Find-Element 'Open conversation in Wireshark' $button
+        $both = Find-Element $openBoth $button
+        $saveBoth = Find-Element ('Save both conversation excerpts' + [char]0x2026) $button
         (Find-Element 'The selected capture has no timestamped records to align the interval.') -and
-            $open -and !$open.Current.IsEnabled -and ![IO.File]::Exists($emptyCapture + '.filter')
+            $open -and !$open.Current.IsEnabled -and $both -and !$both.Current.IsEnabled -and
+            $saveBoth -and !$saveBoth.Current.IsEnabled -and ![IO.File]::Exists($emptyCapture + '.filter')
     }
     (Wait-CheckBox $elapsedLabel ([System.Windows.Automation.ToggleState]::On)).Toggle()
     Click 'Open conversation in Wireshark'
@@ -961,6 +1128,7 @@ try {
         $filterPath = $emptyCapture + '.filter'
         [IO.File]::Exists($filterPath) -and [IO.File]::ReadAllText($filterPath) -ceq $ipv4Filter
     }
+    Open-BothInWireshark $openBoth $manyPortsCapture $ipv4Filter $emptyCapture $ipv4Filter
     Click 'Back to capture'
     Click 'Return to diagnostics overview'
     Click 'CPU flame graph'
@@ -1154,6 +1322,14 @@ try {
     $null = Wait-Until 'the capture report is saved after closing SSH' {
         [IO.File]::Exists($reportPath) -and (Find-Element 'Open in Wireshark' $button).Current.IsEnabled
     }
+    $null = Wait-Until 'saving the capture report associates it with the recent file' {
+        $catalog = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
+        $history = [IO.File]::ReadAllText($catalog) | ConvertFrom-Json
+        $entry = $history.entries | Where-Object {
+            $_.kind -eq 'packet-capture' -and [FixtureDialog]::SameFile($_.paths[0], $destination)
+        }
+        $entry.capture_report -and [FixtureDialog]::SameFile($entry.capture_report, $reportPath)
+    }
     $report = [IO.File]::ReadAllText($reportPath) | ConvertFrom-Json
     $sha256 = [Security.Cryptography.SHA256]::Create()
     try {
@@ -1303,6 +1479,121 @@ try {
     $null = Wait-Until 'opening another capture clears the repeat link' {
         (Test-CaptureFile $other) -and !(Find-Element $repeatCompareLabel $button)
     }
+
+    Click 'Return to diagnostics overview'
+    $parkedExcerpt = "$pairedAfter.parked"
+    [IO.File]::Move($pairedAfter, $parkedExcerpt)
+    try {
+        Click "Reopen $pairLabel"
+        $null = Wait-Until 'a missing After excerpt leaves the previous capture selected' {
+            $warning = Get-NativeTextLabels | Where-Object { $_ -like 'Opening the after capture:*' }
+            $warning -and
+                (Test-CaptureFile $other) -and !(Find-Element 'Back to capture' $button)
+        }
+    } finally {
+        [IO.File]::Move($parkedExcerpt, $pairedAfter)
+    }
+    Click 'Return to diagnostics overview'
+    Click "Reopen $pairLabel"
+    $null = Wait-Until 'the pinned pair reopens in the correct order with the recorded counts' {
+        (Find-Element "Before${dot}before.pcap${dot}PCAP") -and
+            (Find-Element "After${dot}after.pcapng${dot}PCAPNG") -and
+            (Find-Element "Capture change${dot}-3 packets${dot}-146 captured bytes${dot}+0 truncated${dot}-146 original bytes")
+    }
+    $null = Open-PacketSection 'comparison-packet-clip-history'
+    $null = Wait-Until 'the reopened pair shows the original conversation filter' {
+        Find-Element "Conversation${dot}192.0.2.1 $bothDirections 192.0.2.2"
+    }
+    $null = Open-PacketSection 'comparison-packet-timeline'
+    $null = Wait-Until 'the exported pair retains its original clock even for the empty side' {
+        $openBoth = Find-Element 'Open both intervals in Wireshark' $button
+        (Find-Element 'Elapsed time from the recorded capture origins') -and
+            (Find-Element "After${dot}0 of 0 packets timestamped") -and $openBoth -and $openBoth.Current.IsEnabled
+    }
+    $guiPairReport = Join-Path $State 'reopened packet pair'
+    Save-PacketComparison $guiPairReport -Json
+    $null = Wait-Until 'the reopened pair comparison report is saved' { [IO.File]::Exists("$guiPairReport.json") }
+    $cliPairReport = Join-Path $State 'reopened packet pair CLI.json'
+    $null = & $Cli compare-packet-excerpts (Split-Path -Parent $pairedBefore) --output-file $cliPairReport
+    if ($LASTEXITCODE -ne 0 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes("$guiPairReport.json")) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliPairReport))) {
+        throw 'The CLI and viewer disagree on the reopened packet pair'
+    }
+    Click 'Return to diagnostics overview'
+    Invoke-ExcerptHistoryAction $pairLabel 'Open After capture'
+    $null = Wait-Until 'the history menu can open the After excerpt by itself' {
+        (Test-CaptureFile $pairedAfter) -and !(Find-Element 'Back to capture' $button)
+    }
+
+    Click 'Return to diagnostics overview'
+    Invoke-ExcerptHistoryAction $pairLabel ('Save pair as ZIP' + [char]0x2026)
+    $dialog = Wait-Until 'owned packet ZIP save dialog' { Find-OwnedDialog 'Save packet excerpt ZIP' }
+    $sourcePair = Split-Path -Parent $pairedBefore
+    $suggestedZip = [IO.Path]::GetFileName($sourcePair) + '.zip'
+    $sharedArchive = Join-Path $State 'viewer shared pair.zip'
+    $null = Wait-Until 'replace the suggested ZIP filename' {
+        [FixtureDialog]::SetFilename($dialog, $sharedArchive, $suggestedZip) -or
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $sharedArchive)
+    }
+    $null = Wait-Until 'confirm ZIP export' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the ZIP save dialog closes after submission' { !(Find-OwnedDialog 'Save packet excerpt ZIP') }
+    try {
+        $null = Wait-Until 'the ZIP export publishes the chosen file' { [IO.File]::Exists($sharedArchive) }
+        $archiveStatusPrefix = "Saved packet excerpt ZIP${dot}"
+        $null = Wait-Until 'the ZIP export announces the published file' {
+            foreach ($label in Get-NativeTextLabels) {
+                if ($label.StartsWith($archiveStatusPrefix, [StringComparison]::Ordinal) -and
+                    [FixtureDialog]::SameFile($sharedArchive, $label.Substring($archiveStatusPrefix.Length))) {
+                    return $true
+                }
+            }
+        }
+    } catch {
+        $failure = $_
+        $archives = Get-ChildItem -LiteralPath @($State, (Split-Path -Parent $sourcePair)) -File -Filter '*.zip'
+        $labels = Get-NativeTextLabels | Where-Object { $_ -match 'ZIP|Reading|Verifying|Saving|changed|unavailable' }
+        throw "$failure Observed archives [$($archives.FullName -join ', ')]. Diagnostic text [$($labels -join ' | ')]."
+    }
+
+    $received = Join-Path $State 'received packet pairs'
+    $null = [IO.Directory]::CreateDirectory($received)
+    $dialog = Open-PacketZip $sharedArchive
+    $null = Wait-Until 'cancel ZIP import' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancelling import leaves the overview usable' {
+        $open = Find-Element ('Open saved diagnostic' + [char]0x2026) $button
+        $open -and $open.Current.IsEnabled -and !(Find-OwnedDialog 'Choose a folder for imported packet excerpts')
+    }
+    if (Get-ChildItem -LiteralPath $received -Force) { throw 'A cancelled import left files behind' }
+
+    $dialog = Open-PacketZip $sharedArchive
+    Select-DialogItem $dialog 'received packet pairs'
+    $null = Wait-Until 'confirm ZIP extraction destination' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the imported ZIP opens as a mixed-format comparison' {
+        (Find-Element "Before${dot}before.pcap${dot}PCAP") -and
+            (Find-Element "After${dot}after.pcapng${dot}PCAPNG") -and
+            (Find-Element 'Back to capture' $button)
+    }
+    $receivedPair = (Get-ChildItem -LiteralPath $received -Directory -Filter 'packet-excerpts-*').FullName
+    if (!$receivedPair) { throw 'The ZIP import did not publish a pair' }
+    foreach ($name in @('before.pcap', 'after.pcapng', 'w11term-packet-excerpts.json')) {
+        $expected = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $sourcePair $name)))
+        if ($expected -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $receivedPair $name)))) {
+            throw "The native ZIP round trip changed $name"
+        }
+    }
+    $receivedBefore = Join-Path $receivedPair 'before.pcap'
+    $receivedAfter = Join-Path $receivedPair 'after.pcapng'
+    $null = Wait-Until 'the imported files enter history as a pair in order' {
+        $catalog = [IO.File]::ReadAllText($pairCatalogPath) | ConvertFrom-Json
+        $catalog.entries | Where-Object {
+            $_.paths.Count -eq 2 -and
+                [FixtureDialog]::SameFile($receivedBefore, $_.paths[0]) -and
+                [FixtureDialog]::SameFile($receivedAfter, $_.paths[1])
+        }
+    }
+    Click 'Back to capture'
+    $null = Wait-Until 'the Before side now opens from the imported folder' { Test-CaptureFile $receivedBefore }
 } finally {
     Close-FixtureApp $app
 }

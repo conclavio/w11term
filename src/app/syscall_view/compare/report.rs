@@ -1,6 +1,6 @@
 use super::{
-    COMPARISON_LIMIT, Comparison, ComparisonRow, ComparisonTimingAnchor, ViewState, delta,
-    evidence_text, safe_text, timing_text,
+    Comparison, ComparisonKind, ComparisonRow, ComparisonScope, ComparisonTimingAnchor, ViewState,
+    delta, evidence_text, limit_notice, process_scope, safe_text, time_window, timing_text,
 };
 use crate::app::openrouter_assistance::clip;
 use std::{
@@ -27,20 +27,51 @@ impl ViewState {
                 trace.events().len(),
             );
         }
-        let scope = if self.applied.is_some() {
+        if let Some(notice) = super::coverage::preset_notice(comparison) {
+            let _ = writeln!(preview, "{notice}");
+        }
+        if let Some(kind) = self.change_kind {
+            let _ = writeln!(preview, "Change type · {}", kind.label());
+        }
+        if let Some(alignment) = self.alignment {
+            let _ = writeln!(preview, "Alignment · {}", alignment.label());
+        }
+        if let Some(pids) = process_scope::label(self.scope().pids()) {
+            let _ = writeln!(preview, "Process filter · {pids}");
+        }
+        if let Some(window) = self.scope().time_window() {
+            let _ = writeln!(
+                preview,
+                "Time window · {}",
+                time_window::label(window, self.anchor)
+            );
+        }
+        let unplaced = self.unplaced_time_changes();
+        if unplaced != 0 {
+            let _ = writeln!(preview, "{}", time_window::unplaced_notice(unplaced));
+        }
+        let scope = if self.filter_active() {
             "match the applied filter"
         } else {
             "are shown"
         };
-        let timing = if self.timing { "included" } else { "hidden" };
+        let timing_rows = self.scope().includes(ComparisonKind::Timing);
+        let timing = if timing_rows { "included" } else { "hidden" };
         let _ = writeln!(
             preview,
             "{} of {} change rows {scope}. Timing-only changes are {timing}.",
             self.visible.len(),
             comparison.rows().len(),
         );
-        if comparison.limited {
-            let _ = writeln!(preview, "{COMPARISON_LIMIT}");
+        if self.timing {
+            let _ = writeln!(
+                preview,
+                "Timing thresholds · {}",
+                comparison.timing_thresholds()
+            );
+        }
+        if let Some(notice) = limit_notice(comparison, timing_rows) {
+            let _ = writeln!(preview, "{notice}");
         }
         preview.push_str("\nSelected change\n");
         review_row(&mut preview, row, first == Some(selected));
@@ -50,6 +81,9 @@ impl ViewState {
             self.sample + 1,
             row.evidence_count(),
         );
+        if !self.selected_pair_matches_window() {
+            preview.push_str("The selected pair falls outside the applied change filters.\n");
+        }
         for (side, label) in SIDES.into_iter().enumerate() {
             let Some(index) = comparison.event(row, side, self.sample) else {
                 let _ = writeln!(preview, "{label} · No corresponding call");
@@ -120,6 +154,9 @@ fn review_row(output: &mut String, row: &ComparisonRow, first_divergence: bool) 
     if !row.process.is_empty() {
         let _ = write!(output, " · Executable {}", review_field(&row.process));
     }
+    if let Some(pids) = process_scope::label(row.pids) {
+        let _ = write!(output, " · {pids}");
+    }
     let [working, failing] = row.counts();
     let _ = write!(output, " · Working {working}, failing {failing}");
     if let [Some(before), Some(after)] = row.durations {
@@ -153,8 +190,9 @@ pub(super) struct Snapshot {
     rows: Vec<(usize, usize)>,
     selected: Option<(usize, usize)>,
     query: Option<String>,
-    timing: bool,
+    scope: ComparisonScope,
     anchor: Option<ComparisonTimingAnchor>,
+    unplaced: usize,
 }
 
 impl Snapshot {
@@ -173,10 +211,22 @@ impl Snapshot {
         Some(Self {
             comparison,
             rows,
-            selected: state.selected.map(|index| (index, state.sample)),
-            query: state.applied.as_ref().map(|filter| filter.query.clone()),
-            timing: state.timing,
+            selected: state.selected.map(|index| {
+                let sample = if state.selected_pair_matches_window() {
+                    state.sample
+                } else {
+                    state.match_sample(index).unwrap_or(state.sample)
+                };
+                (index, sample)
+            }),
+            query: state
+                .applied
+                .as_ref()
+                .filter(|filter| !filter.spec.query.is_empty())
+                .map(|filter| filter.spec.query.clone()),
+            scope: state.scope(),
             anchor: state.anchor,
+            unplaced: state.unplaced_time_changes(),
         })
     }
 
@@ -186,9 +236,9 @@ impl Snapshot {
         {
             self.rows[offset].1 = sample;
         }
-        self.comparison.write_visible_json(
+        self.comparison.write_visible_scoped_json(
             self.query.as_deref().unwrap_or_default(),
-            self.timing,
+            self.scope,
             &self.rows,
             self.anchor,
             output,
@@ -208,26 +258,61 @@ impl Snapshot {
                 file_name(trace.first_path()),
                 trace.events().len(),
             )?;
+            if let Some(coverage) =
+                super::super::report::coverage_label(trace, &format!("{label} capture"))
+            {
+                writeln!(output, "{coverage}")?;
+            }
+        }
+        if let Some(notice) = super::coverage::preset_notice(compare) {
+            writeln!(output, "{notice}")?;
         }
         if let Some(query) = &self.query {
             writeln!(output, "Applied filter · {}", field(query))?;
         }
+        if let Some(kind) = self.scope.kind() {
+            writeln!(output, "Change type · {}", kind.label())?;
+        }
+        if let Some(alignment) = self.scope.alignment() {
+            writeln!(output, "Alignment · {}", alignment.label())?;
+        }
+        if let Some(pids) = process_scope::label(self.scope.pids()) {
+            writeln!(output, "Process filter · {pids}")?;
+        }
+        if let Some(window) = self.scope.time_window() {
+            writeln!(
+                output,
+                "Time window · {}",
+                time_window::label(window, self.anchor)
+            )?;
+        }
+        if self.unplaced != 0 {
+            writeln!(output, "{}", time_window::unplaced_notice(self.unplaced))?;
+        }
         if let Some(anchor) = self.anchor {
             writeln!(output, "{}", timing_reference(compare, anchor))?;
         }
+        let timing = self.scope.includes(ComparisonKind::Timing);
         writeln!(
             output,
             "Timing-only changes · {}",
-            if self.timing { "Included" } else { "Hidden" }
+            if timing { "Included" } else { "Hidden" }
         )?;
+        if timing || compare.timing_thresholds() != Default::default() {
+            writeln!(
+                output,
+                "Timing thresholds · {}",
+                compare.timing_thresholds()
+            )?;
+        }
         writeln!(
             output,
             "Reported changes · {} of {}",
             self.rows.len(),
             compare.rows().len()
         )?;
-        if compare.limited {
-            writeln!(output, "{COMPARISON_LIMIT}")?;
+        if let Some(notice) = limit_notice(compare, timing) {
+            writeln!(output, "{notice}")?;
         }
         let first = compare.first_divergence();
         for (offset, &(index, sample)) in self.rows.iter().enumerate() {
@@ -251,6 +336,9 @@ impl Snapshot {
                 field(&row.resource),
             )?;
             writeln!(output, "   Executable · {}", field(&row.process))?;
+            if let Some(pids) = process_scope::label(row.pids) {
+                writeln!(output, "   {pids}")?;
+            }
             let [left, right] = row.counts();
             writeln!(
                 output,

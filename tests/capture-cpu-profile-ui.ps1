@@ -5,6 +5,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
 $output = Join-Path $State 'profile from triage.folded'
+$savedSettings = Join-Path $State 'CPU process settings.json'
 $marker = [IO.File]::ReadAllText((Join-Path $State 'capture-marker'))
 $ticks = [IO.File]::ReadAllText((Join-Path $State 'profile-ticks-path'))
 $repeat = 'Repeat CPU profile' + [char]0x2026
@@ -59,12 +60,40 @@ try {
     $null = Wait-Until 'live process identity and recording approval' {
         (Find-Element ('PID 42' + $dot + 'worker')) -and (Find-Element 'Record CPU profile' $button)
     }
+    Click-CaptureButton ('Save settings' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save CPU capture settings'
+    $null = Wait-Until 'choose the process settings destination' {
+        [FixtureDialog]::SetFilename($dialog, $savedSettings, 'cpu-capture-settings.json')
+    }
+    $null = Wait-Until 'save the process settings' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'process settings saved' { Find-Element 'Saved CPU capture settings' }
+    $saved = [IO.File]::ReadAllText($savedSettings) | ConvertFrom-Json
+    if ($saved.schema_version -ne 1 -or $saved.options.mode -cne 'process' -or
+        $saved.options.seconds -ne 2 -or $saved.options.frequency -ne 99 -or
+        $saved.options.PSObject.Properties.Name -contains 'target_pid') {
+        throw 'The process settings did not preserve portable sampling inputs'
+    }
     $rate = Wait-Until 'reviewed sampling frequency field' { Find-Element 'Sampling frequency in Hz' $editType }
     $rate.GetCurrentPattern($valuePattern).SetValue('100')
     $null = Wait-Until 'changing a capture setting clears the review' {
         !(Find-Element 'Record CPU profile' $button)
     }
-    $rate.GetCurrentPattern($valuePattern).SetValue('99')
+    Click-CaptureButton ('Load settings' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Open CPU capture settings'
+    $null = Wait-Until 'select the saved process settings' {
+        [FixtureDialog]::SetFilename($dialog, $savedSettings, '')
+    }
+    $null = Wait-Until 'load the saved process settings' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $pidField = Wait-Until 'process settings restore sampling and require a current PID' {
+        $pidField = Find-Element 'Linux process ID' $editType
+        $rate = Find-Element 'Sampling frequency in Hz' $editType
+        $review = Find-Element 'Review CPU profile' $button
+        if ((Find-Element 'Loaded CPU capture settings') -and $pidField -and
+            !$pidField.GetCurrentPattern($valuePattern).Current.Value -and
+            $rate -and $rate.GetCurrentPattern($valuePattern).Current.Value -eq '99' -and
+            $review -and !$review.Current.IsEnabled) { $pidField }
+    }
+    $pidField.GetCurrentPattern($valuePattern).SetValue('42')
     Click-CaptureButton 'Review CPU profile'
     $null = Wait-Until 'recording approval after reviewing again' { Find-Element 'Record CPU profile' $button }
     if ([IO.File]::Exists($marker)) { throw 'Review started recording before approval' }
@@ -94,8 +123,40 @@ try {
     if ([IO.File]::ReadAllText($output) -cne ('worker;main;hot_loop 1' + [char]10)) {
         throw 'The saved profile does not contain the reviewed stack'
     }
+    $reportPath = "$output.json"
+    Click-CaptureButton ('Save capture report' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save CPU profile report'
+    $null = Wait-Until 'choose the PID capture report destination' {
+        [FixtureDialog]::SetFilename($dialog, $reportPath, [IO.Path]::GetFileName($reportPath))
+    }
+    $null = Wait-Until 'confirm the PID capture report destination' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'PID capture report is saved' { Find-Element 'Saved CPU profile report' }
+    $proof = & $Cli verify-cpu-profile-report $output $reportPath | ConvertFrom-Json
+    $report = $proof.result.report
+    if ($LASTEXITCODE -ne 0 -or !$proof.ok -or $report.reviewed.target.mode -ne 'process' -or
+        $report.reviewed.target.process_start_ticks -ne 800 -or $report.reviewed.target.options.target_pid -ne 42 -or
+        $report.reviewed.target.options.seconds -ne 2 -or $report.samples -ne 1 -or !$report.stopped_by_user -or
+        $report.reviewed.raw_perf_data_requested -or $report.raw_perf_data) {
+        throw "PID capture report did not preserve the reviewed target and stopped result: $($proof | ConvertTo-Json -Depth 10 -Compress)"
+    }
     $null = Control @('focus-pane','--pane',"$remotePane")
     Wait-Focus $remotePane
+    Click-CaptureButton ('Verify capture report' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Open CPU profile report'
+    $null = Wait-Until 'choose the saved PID capture report' {
+        [FixtureDialog]::SetFilename($dialog, $reportPath, [IO.Path]::GetFileName($reportPath))
+    }
+    $null = Wait-Until 'open the saved PID capture report' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Click-CaptureButton ('Repeat from report' + [char]0x2026)
+    $null = Wait-Until 'report repeat leaves PID blank even on the original live pane' {
+        $pidField = Find-Element 'Linux process ID' $editType
+        $seconds = Find-Element 'Duration in seconds' $editType
+        $review = Find-Element 'Review CPU profile' $button
+        $pidField -and !$pidField.GetCurrentPattern($valuePattern).Current.Value -and
+            $seconds -and $seconds.GetCurrentPattern($valuePattern).Current.Value -eq '2' -and
+            $review -and !$review.Current.IsEnabled -and !(Find-Element 'Record CPU profile' $button)
+    }
+    Click-CaptureButton 'Back to flame graph'
     Click-CaptureButton $repeat
     $null = Wait-Until 'the repeated PID draft restores its target and sampling' {
         $pidField = Find-Element 'Linux process ID' $editType

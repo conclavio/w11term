@@ -178,9 +178,5 @@ try {
 } finally {
     [IO.File]::Delete($gate)
     if ($reader) { $reader.Dispose() }
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

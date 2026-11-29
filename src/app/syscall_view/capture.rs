@@ -6,13 +6,6 @@ use w11term::{
     ssh::{SyscallCapture, SyscallCapturePlan, SyscallCaptureStop, TriageTarget},
 };
 
-const PRESETS: [(&str, SyscallFilter); 4] = [
-    ("All calls", SyscallFilter::All),
-    ("Files and descriptors", SyscallFilter::Files),
-    ("Processes and signals", SyscallFilter::Processes),
-    ("Network and processes", SyscallFilter::Network),
-];
-
 pub(in crate::app) struct Candidate {
     source: Connection,
     label: String,
@@ -93,9 +86,9 @@ impl Inputs {
             seconds: options.seconds.to_string(),
             budget: options.max_mib.to_string(),
             string_size: options.string_size.to_string(),
-            preset: PRESETS
+            preset: SyscallFilter::CHOICES
                 .iter()
-                .position(|(_, filter)| *filter == options.filter)
+                .position(|&filter| filter == options.filter)
                 .context("Unsupported syscall capture preset")?,
         })
     }
@@ -126,7 +119,7 @@ impl Inputs {
                 .trim()
                 .parse()
                 .context("Enter a maximum string size in bytes")?,
-            filter: PRESETS[self.preset].1,
+            filter: SyscallFilter::CHOICES[self.preset],
         }
         .validate()
     }
@@ -246,7 +239,7 @@ impl TerminalApp {
             }
             Action::Preset(tab, preset) => {
                 if let Some(page) = self.syscall_capture_input(tab)
-                    && preset < PRESETS.len()
+                    && preset < SyscallFilter::CHOICES.len()
                     && page.capture.inputs.preset != preset
                 {
                     page.capture.inputs.preset = preset;
@@ -504,7 +497,7 @@ impl TerminalApp {
         ));
         run(ctx, tab, ticket, move || {
             let capture = target.save_syscall_capture_blocking(source.pane, plan, path, stop)?;
-            let trace = Trace::open(vec![capture.path.clone()])
+            let trace = Trace::open_capture(&capture)
                 .map(Arc::new)
                 .map_err(|error| format!("{error:#}"));
             Ok(Some(Outcome::Saved(capture, trace)))
@@ -756,7 +749,7 @@ impl ViewState {
                     TextBlock::new().text("Syscall preset"),
                     ComboBox::new()
                         .automation_name("Syscall preset")
-                        .items_source(PRESETS.map(|(label, _)| label))
+                        .items_source(SyscallFilter::CHOICES.map(SyscallFilter::label))
                         .selected_index(self.inputs.preset)
                         .is_enabled(idle)
                         .on_selection_changed(ctx.callback(move |index: Option<usize>| {

@@ -1,20 +1,35 @@
 use super::*;
 use trace::{
-    Comparison, ComparisonKind, ComparisonMatch, ComparisonRow, ComparisonTimingAnchor,
+    Comparison, ComparisonAlignment, ComparisonKind, ComparisonRow, ComparisonScope,
+    ComparisonSearchResults, ComparisonTimeWindow, ComparisonTimingAnchor, TimingThresholds,
     duration_delta_ms as delta,
 };
 
+mod aggregate;
+mod coverage;
+mod process_scope;
 mod report;
+mod restore;
+mod time_window;
+mod timing;
+mod timing_picker;
 
 const ROWS: usize = 40;
-const COMPARISON_LIMIT: &str =
-    "Comparison reached its descriptor or change limit. Some evidence may be missing.";
+fn limit_notice(compare: &Comparison, include_timing: bool) -> Option<&'static str> {
+    if compare.limited_for(false) {
+        Some("Comparison reached its descriptor or change limit. Some evidence may be missing.")
+    } else if include_timing && compare.timing_limited() {
+        Some("Comparison reached its timing-only change limit. Some timing evidence is omitted.")
+    } else {
+        None
+    }
+}
 
 pub enum Action {
     Open(TabId),
     OpenRepeat(TabId),
     Swap(TabId),
-    Swapped(TabId, Arc<()>, Result<SwappedRuns, &'static str>),
+    Rebuilt(TabId, Arc<()>, Result<RebuiltComparison, &'static str>),
     Back(TabId),
     Ready(TabId, Arc<()>, Result<Option<Arc<Comparison>>, String>),
     Select(TabId, Arc<Comparison>, usize),
@@ -23,30 +38,77 @@ pub enum Action {
     OpenEvidence(TabId, usize),
     SetTimingAnchor(TabId),
     ClearTimingAnchor(TabId),
+    TimingPicker(timing_picker::Action),
     Timing(TabId, bool),
+    Kind(TabId, Option<ComparisonKind>),
+    Alignment(TabId, Option<ComparisonAlignment>),
+    ProcessFilterExpanded(TabId, bool),
+    ProcessFilterInput(TabId, usize, String),
+    ApplyProcessFilter(TabId),
+    TimingThreshold(TabId, usize, String),
+    ApplyTimingThresholds(TabId),
+    TimeWindowExpanded(TabId, bool),
+    TimeWindowBound(TabId, usize, String),
+    ApplyTimeWindow(TabId),
     Query(TabId, String),
     Filter(TabId),
-    Filtered(TabId, Arc<()>, Result<AppliedFilter, String>),
+    Filtered(
+        TabId,
+        Arc<()>,
+        Option<ComparisonTimingAnchor>,
+        Result<AppliedFilter, String>,
+    ),
     Export(TabId),
+    Restore(restore::Action),
     OpenRouter(TabId),
+    Aggregate(aggregate::Action),
+    Coverage(coverage::Action),
 }
 
-pub struct AppliedFilter {
+#[derive(Clone, Default)]
+struct FilterSpec {
     query: String,
-    matches: Vec<ComparisonMatch>,
+    window: Option<ComparisonTimeWindow>,
 }
 
-impl AppliedFilter {
-    fn search(compare: &Comparison, query: String) -> Self {
-        let matches = compare.search(&query);
-        Self { query, matches }
+impl FilterSpec {
+    fn is_empty(&self) -> bool {
+        self.query.is_empty() && self.window.is_none()
+    }
+
+    fn search(self, compare: &Comparison, anchor: Option<ComparisonTimingAnchor>) -> AppliedFilter {
+        let scope = ComparisonScope::new(true, None).with_time_window(self.window);
+        let results = compare.search_evidence(&self.query, scope, anchor);
+        AppliedFilter {
+            spec: self,
+            results,
+        }
     }
 }
 
-pub struct SwappedRuns {
+pub struct AppliedFilter {
+    spec: FilterSpec,
+    results: ComparisonSearchResults,
+}
+
+enum FilterEdit {
+    Text,
+    Window,
+    Anchor(Option<ComparisonTimingAnchor>),
+}
+
+pub struct RebuiltComparison {
     compare: Arc<Comparison>,
     applied: Option<AppliedFilter>,
     anchor: Option<ComparisonTimingAnchor>,
+    selection: Option<(usize, usize)>,
+    swapped: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Rebuild {
+    Swap,
+    Timing,
 }
 
 #[derive(Default)]
@@ -54,6 +116,11 @@ pub(super) struct ViewState {
     pub(super) open: bool,
     compare: Option<Arc<Comparison>>,
     timing: bool,
+    change_kind: Option<ComparisonKind>,
+    alignment: Option<ComparisonAlignment>,
+    process_filter: process_scope::Draft,
+    timing_input: timing::Draft,
+    time_window_input: time_window::Draft,
     query: String,
     applied: Option<AppliedFilter>,
     visible: Vec<usize>,
@@ -61,6 +128,9 @@ pub(super) struct ViewState {
     selected: Option<usize>,
     sample: usize,
     anchor: Option<ComparisonTimingAnchor>,
+    aggregate: aggregate::ViewState,
+    timing_picker: timing_picker::ViewState,
+    coverage_expanded: bool,
 }
 
 fn message(action: Action) -> Message {
@@ -73,8 +143,8 @@ enum Input {
         owner: usize,
     },
     Saved {
-        before: Vec<PathBuf>,
-        after: Vec<PathBuf>,
+        before: TraceInput,
+        after: TraceInput,
     },
     Loaded {
         working: Arc<Trace>,
@@ -85,8 +155,8 @@ enum Input {
 impl TerminalApp {
     pub(in crate::app) fn compare_saved_syscall_traces(
         &mut self,
-        before: Vec<PathBuf>,
-        after: Vec<PathBuf>,
+        before: TraceInput,
+        after: TraceInput,
         ctx: &ComponentContext<Self>,
     ) {
         let tab = self.new_syscall_viewer(Box::default(), ctx);
@@ -97,25 +167,40 @@ impl TerminalApp {
         match action {
             Action::Open(tab) => self.open_trace_comparison(tab, ctx),
             Action::OpenRepeat(tab) => self.open_repeat_trace_comparison(tab, ctx),
-            Action::Swap(tab) => self.swap_syscall_runs(tab, ctx),
-            Action::Swapped(tab, ticket, result) => {
+            Action::Swap(tab) => self.rebuild_syscall_comparison(tab, Rebuild::Swap, ctx),
+            Action::ApplyTimingThresholds(tab) => {
+                self.rebuild_syscall_comparison(tab, Rebuild::Timing, ctx)
+            }
+            Action::Aggregate(action) => self.syscall_aggregate_action(action, ctx),
+            Action::Coverage(action) => self.syscall_coverage_action(action, ctx),
+            Action::TimingPicker(action) => self.syscall_timing_picker_action(action, ctx),
+            Action::Restore(action) => self.syscall_restore_settings_action(action, ctx),
+            Action::Rebuilt(tab, ticket, result) => {
                 if let Some(page) = self.syscall_page(tab)
                     && page.finish(&ticket)
                 {
                     match result {
-                        Ok(swapped) => {
+                        Ok(rebuilt) => {
                             let state = &mut page.comparison;
-                            if state.anchor.is_some() && swapped.anchor.is_none() {
+                            if state.anchor.is_some() && rebuilt.anchor.is_none() {
                                 page.status = Some(
-                                    "The timing reference is unavailable with the runs swapped."
+                                    "The timing reference is unavailable in this comparison."
                                         .into(),
                                 );
                             }
-                            state.compare = Some(swapped.compare);
-                            state.applied = swapped.applied;
-                            state.anchor = swapped.anchor;
-                            state.select(None);
-                            state.filter(false);
+                            state.compare = Some(rebuilt.compare);
+                            state.applied = rebuilt.applied;
+                            state.anchor = rebuilt.anchor;
+                            state.timing_picker = Default::default();
+                            if rebuilt.swapped {
+                                state.aggregate = Default::default();
+                                state.process_filter.swap();
+                            }
+                            state.select(rebuilt.selection.map(|(row, _)| row));
+                            if let Some((_, sample)) = rebuilt.selection {
+                                state.sample = sample;
+                            }
+                            state.filter(state.scope().time_window().is_some());
                         }
                         Err(error) => page.status = Some(error.into()),
                     }
@@ -131,13 +216,14 @@ impl TerminalApp {
                     self.diagnostic_control.finish(&ticket, &result);
                     match result {
                         Ok(Some(comparison)) => {
+                            let [working, failing] = comparison.traces().clone();
+                            let sides = [working.paths(), failing.paths()];
                             let before = if page.loaded.is_none() {
-                                page.load(comparison.traces()[0].clone());
-                                Some(comparison.traces()[0].paths())
+                                page.load(working.clone());
+                                Some(working)
                             } else {
                                 None
                             };
-                            let paths = comparison.traces()[1].paths();
                             let state = &mut page.comparison;
                             *state = ViewState {
                                 open: true,
@@ -146,15 +232,12 @@ impl TerminalApp {
                             };
                             state.filter(false);
                             if let Some(before) = before {
-                                self.remember_diagnostic(
-                                    w11term::diagnostic_history::Kind::SyscallTrace,
-                                    before,
-                                    ctx,
-                                );
+                                self.remember_syscall_trace(&before, None, ctx);
                             }
-                            self.remember_diagnostic(
+                            self.remember_syscall_trace(&failing, None, ctx);
+                            self.remember_diagnostic_comparison(
                                 w11term::diagnostic_history::Kind::SyscallTrace,
-                                paths,
+                                sides,
                                 ctx,
                             );
                         }
@@ -214,34 +297,97 @@ impl TerminalApp {
                 if let Some(state) = self.comparison_input(tab)
                     && let Some(anchor) = state.selected_timing_anchor()
                 {
-                    state.anchor = Some(anchor);
+                    self.filter_trace_comparison(tab, FilterEdit::Anchor(Some(anchor)), ctx);
                 }
             }
             Action::ClearTimingAnchor(tab) => {
-                if let Some(state) = self.comparison_input(tab) {
-                    state.anchor = None;
-                }
+                self.filter_trace_comparison(tab, FilterEdit::Anchor(None), ctx)
             }
             Action::Timing(tab, enabled) => {
                 if let Some(state) = self.comparison_input(tab)
                     && state.timing != enabled
                 {
                     state.timing = enabled;
+                    if !enabled && state.change_kind == Some(ComparisonKind::Timing) {
+                        state.change_kind = None;
+                    }
                     state.filter(false);
                 }
+            }
+            Action::Kind(tab, kind) => {
+                if let Some(state) = self.comparison_input(tab)
+                    && state.change_kind != kind
+                {
+                    state.change_kind = kind;
+                    state.timing = state.scope().include_timing();
+                    state.filter(false);
+                }
+            }
+            Action::Alignment(tab, alignment) => {
+                if let Some(state) = self.comparison_input(tab)
+                    && state.alignment != alignment
+                {
+                    state.alignment = alignment;
+                    state.filter(false);
+                }
+            }
+            Action::ProcessFilterExpanded(tab, expanded) => {
+                if let Some(state) = self.comparison_input(tab) {
+                    state.process_filter.expanded = expanded;
+                }
+            }
+            Action::ProcessFilterInput(tab, side, input) => {
+                if let Some(state) = self.comparison_input(tab) {
+                    state.process_filter.update(side, input);
+                }
+            }
+            Action::ApplyProcessFilter(tab) => {
+                if let Some(page) = self.comparison_page(tab)
+                    && let Some(compare) = &page.comparison.compare
+                {
+                    match page.comparison.process_filter.apply(compare) {
+                        Ok(()) => {
+                            page.comparison.filter(false);
+                            page.status = None;
+                        }
+                        Err(error) => page.status = Some(error.to_string()),
+                    }
+                }
+            }
+            Action::TimingThreshold(tab, index, text) => {
+                if let Some(state) = self.comparison_input(tab) {
+                    state.timing_input.update(index, text);
+                }
+            }
+            Action::TimeWindowExpanded(tab, expanded) => {
+                if self.tabs.active_id() == Some(tab)
+                    && let Some(page) = self.syscall_page(tab)
+                    && page.comparison.open
+                {
+                    page.comparison.time_window_input.expanded = expanded;
+                }
+            }
+            Action::TimeWindowBound(tab, index, text) => {
+                if let Some(state) = self.comparison_input(tab) {
+                    state.time_window_input.update(index, text);
+                }
+            }
+            Action::ApplyTimeWindow(tab) => {
+                self.filter_trace_comparison(tab, FilterEdit::Window, ctx)
             }
             Action::Query(tab, text) => {
                 if let Some(state) = self.comparison_input(tab) {
                     state.query = text.chars().take(trace::MAX_QUERY_CHARS).collect();
                 }
             }
-            Action::Filter(tab) => self.filter_trace_comparison(tab, ctx),
-            Action::Filtered(tab, ticket, result) => {
+            Action::Filter(tab) => self.filter_trace_comparison(tab, FilterEdit::Text, ctx),
+            Action::Filtered(tab, ticket, anchor, result) => {
                 if let Some(page) = self.syscall_page(tab)
                     && page.finish(&ticket)
                 {
                     match result {
                         Ok(filter) => {
+                            page.comparison.anchor = anchor;
                             page.comparison.applied = Some(filter);
                             page.comparison.filter(true);
                         }
@@ -279,11 +425,24 @@ impl TerminalApp {
     }
 
     fn comparison_input(&mut self, tab: TabId) -> Option<&mut ViewState> {
-        let page = self.syscall_page(tab)?;
-        (page.comparison.open && page.pending.is_none()).then_some(&mut page.comparison)
+        self.comparison_page(tab).map(|page| &mut page.comparison)
     }
 
-    fn swap_syscall_runs(&mut self, tab: TabId, ctx: &ComponentContext<Self>) {
+    fn comparison_page(&mut self, tab: TabId) -> Option<&mut PageState> {
+        self.syscall_page(tab).filter(|page| {
+            page.comparison.open
+                && !page.comparison.aggregate.open
+                && !page.comparison.timing_picker.open
+                && page.pending.is_none()
+        })
+    }
+
+    fn rebuild_syscall_comparison(
+        &mut self,
+        tab: TabId,
+        operation: Rebuild,
+        ctx: &ComponentContext<Self>,
+    ) {
         if self.tabs.active_id() != Some(tab) {
             return;
         }
@@ -297,7 +456,30 @@ impl TerminalApp {
         let Some(compare) = &state.compare else {
             return;
         };
-        let [working, failing] = compare.traces().clone();
+        let swapping = matches!(operation, Rebuild::Swap);
+        let thresholds = match operation {
+            Rebuild::Swap => compare.timing_thresholds(),
+            Rebuild::Timing if state.timing => match state.timing_input.parse() {
+                Ok(value) if value != compare.timing_thresholds() => value,
+                Ok(_) => return,
+                Err(error) => {
+                    page.status = Some(error.to_string());
+                    return;
+                }
+            },
+            Rebuild::Timing => return,
+        };
+        let selected_event = (!swapping)
+            .then(|| {
+                let (_, row) = state.current()?;
+                [0, 1].into_iter().find_map(|side| {
+                    compare
+                        .event(row, side, state.sample)
+                        .map(|event| (side, event))
+                })
+            })
+            .flatten();
+        let mut traces = compare.traces().clone();
         let sources = state.anchor.and_then(|anchor| {
             let source = |side: usize| {
                 let raw = compare.traces()[side].events()[anchor.event(side)]
@@ -305,11 +487,22 @@ impl TerminalApp {
                     .next()?;
                 Some((raw.source_number(), raw.line))
             };
-            Some([source(1)?, source(0)?])
+            Some([source(0)?, source(1)?])
         });
-        let query = state.applied.as_ref().map(|filter| filter.query.clone());
-        let ticket = page.begin("Comparing syscall traces with the runs swapped…");
-        let rejected = message(Action::Swapped(
+        let mut sources = sources;
+        if swapping {
+            traces.swap(0, 1);
+            if let Some(sources) = &mut sources {
+                sources.swap(0, 1);
+            }
+        }
+        let filter = state.applied.as_ref().map(|filter| filter.spec.clone());
+        let ticket = page.begin(if swapping {
+            "Comparing syscall traces with the runs swapped…"
+        } else {
+            "Applying syscall timing thresholds…"
+        });
+        let rejected = message(Action::Rebuilt(
             tab,
             ticket.clone(),
             Err("Trace comparison worker unavailable"),
@@ -317,19 +510,25 @@ impl TerminalApp {
         ctx.spawn_background_with_rejection(
             move |scope| {
                 let result = if scope.is_cancelled() {
-                    Err("Swapping syscall traces was cancelled")
+                    Err("Rebuilding the syscall comparison was cancelled")
                 } else {
-                    let compare = Arc::new(Comparison::build(failing, working));
+                    let [working, failing] = traces;
+                    let compare =
+                        Arc::new(Comparison::build_with_timing(working, failing, thresholds));
                     let anchor =
                         sources.and_then(|sources| compare.timing_anchor_for_sources(sources));
-                    let applied = query.map(|query| AppliedFilter::search(&compare, query));
-                    Ok(SwappedRuns {
+                    let applied = filter.map(|filter| filter.search(&compare, anchor));
+                    let selection = selected_event
+                        .and_then(|(side, event)| compare.evidence_position(side, event));
+                    Ok(RebuiltComparison {
                         compare,
                         applied,
                         anchor,
+                        selection,
+                        swapped: swapping,
                     })
                 };
-                message(Action::Swapped(tab, ticket, result))
+                message(Action::Rebuilt(tab, ticket, result))
             },
             rejected,
         );
@@ -353,7 +552,12 @@ impl TerminalApp {
         }
     }
 
-    fn filter_trace_comparison(&mut self, tab: TabId, ctx: &ComponentContext<Self>) {
+    fn filter_trace_comparison(
+        &mut self,
+        tab: TabId,
+        edit: FilterEdit,
+        ctx: &ComponentContext<Self>,
+    ) {
         if self.tabs.active_id() != Some(tab) {
             return;
         }
@@ -364,8 +568,32 @@ impl TerminalApp {
             return;
         };
         let state = &mut page.comparison;
-        let query = state.query.trim();
-        if query.is_empty() {
+        let mut filter = state
+            .applied
+            .as_ref()
+            .map_or_else(FilterSpec::default, |filter| filter.spec.clone());
+        let mut anchor = state.anchor;
+        match edit {
+            FilterEdit::Text => filter.query = state.query.trim().to_owned(),
+            FilterEdit::Window => match state.time_window_input.parse() {
+                Ok(window) => filter.window = window,
+                Err(error) => {
+                    page.status = Some(error.to_string());
+                    return;
+                }
+            },
+            FilterEdit::Anchor(new_anchor) => {
+                if state.anchor == new_anchor {
+                    return;
+                }
+                if filter.window.is_none() {
+                    state.anchor = new_anchor;
+                    return;
+                }
+                anchor = new_anchor;
+            }
+        }
+        if filter.is_empty() {
             state.applied = None;
             state.filter(false);
             page.status = None;
@@ -374,20 +602,21 @@ impl TerminalApp {
         let Some(compare) = state.compare.clone() else {
             return;
         };
-        let query = query.to_owned();
         let ticket = page.begin("Filtering syscall changes…");
         let rejected = message(Action::Filtered(
             tab,
             ticket.clone(),
+            anchor,
             Err("Syscall comparison filter worker unavailable".into()),
         ));
         ctx.spawn_background_with_rejection(
-            move |_| {
-                message(Action::Filtered(
-                    tab,
-                    ticket,
-                    Ok(AppliedFilter::search(&compare, query)),
-                ))
+            move |scope| {
+                let result = if scope.is_cancelled() {
+                    Err("Filtering syscall changes was cancelled".into())
+                } else {
+                    Ok(filter.search(&compare, anchor))
+                };
+                message(Action::Filtered(tab, ticket, anchor, result))
             },
             rejected,
         );
@@ -445,28 +674,31 @@ impl TerminalApp {
                     if scope.is_cancelled() {
                         return Ok(None);
                     }
-                    let (working, files) = match input {
+                    let (working, failing_input) = match input {
                         Input::Picker { working, owner } => {
                             let initial = working.first_path().to_owned();
                             let files = file_picker::pick_paths(
                                 owner,
                                 file_picker::Purpose::OpenSyscallTrace(initial),
                             )?;
-                            (working, files)
+                            (working, files.into())
                         }
                         Input::Saved { before, after } => (
-                            Arc::new(Trace::open(before).context("Opening the baseline trace")?),
+                            Arc::new(before.open().context("Opening the baseline trace")?),
                             after,
                         ),
                         Input::Loaded { working, failing } => {
                             return Ok(Some(Arc::new(Comparison::build(working, failing))));
                         }
                     };
-                    if files.is_empty() || scope.is_cancelled() {
+                    if failing_input.paths.is_empty() || scope.is_cancelled() {
                         return Ok(None);
                     }
-                    let failing =
-                        Arc::new(Trace::open(files).context("Opening the comparison trace")?);
+                    let failing = Arc::new(
+                        failing_input
+                            .open()
+                            .context("Opening the comparison trace")?,
+                    );
                     Ok(Some(Arc::new(Comparison::build(working, failing))))
                 })()
                 .map_err(|error| format!("{error:#}"));
@@ -478,6 +710,20 @@ impl TerminalApp {
 }
 
 impl ViewState {
+    fn scope(&self) -> ComparisonScope {
+        ComparisonScope::new(self.timing, self.change_kind)
+            .with_alignment(self.alignment)
+            .with_time_window(self.applied.as_ref().and_then(|filter| filter.spec.window))
+            .with_pids(self.process_filter.applied())
+    }
+
+    fn filter_active(&self) -> bool {
+        self.applied.is_some()
+            || self.change_kind.is_some()
+            || self.alignment.is_some()
+            || self.process_filter.applied().iter().any(Option::is_some)
+    }
+
     pub(super) fn working(&self) -> Option<&Arc<Trace>> {
         self.compare
             .as_ref()
@@ -487,9 +733,11 @@ impl ViewState {
 
     fn filter(&mut self, prefer_match: bool) {
         let Some(compare) = &self.compare else { return };
-        let show = |&index: &usize| compare.row_visible(index, self.timing);
+        let scope = self.scope();
+        let show = |&index: &usize| compare.row_in_scope(index, scope);
         self.visible = if let Some(filter) = &self.applied {
             filter
+                .results
                 .matches
                 .iter()
                 .map(|matched| matched.index)
@@ -521,7 +769,7 @@ impl ViewState {
     }
 
     fn match_sample(&self, index: usize) -> Option<usize> {
-        let matches = &self.applied.as_ref()?.matches;
+        let matches = &self.applied.as_ref()?.results.matches;
         let position = matches
             .binary_search_by_key(&index, |matched| matched.index)
             .ok()?;
@@ -548,6 +796,37 @@ impl ViewState {
     fn selected_timing_anchor(&self) -> Option<ComparisonTimingAnchor> {
         let (compare, row) = self.current()?;
         compare.timing_anchor_at(row, self.sample)
+    }
+
+    fn unplaced_time_changes(&self) -> usize {
+        let (Some(compare), Some(filter)) = (&self.compare, &self.applied) else {
+            return 0;
+        };
+        let scope = self.scope();
+        filter
+            .results
+            .unplaced
+            .iter()
+            .filter(|&&index| compare.row_in_scope(index, scope))
+            .count()
+    }
+
+    fn selected_pair_matches_window(&self) -> bool {
+        let Some(filter) = &self.applied else {
+            return true;
+        };
+        let Some(window) = filter.spec.window else {
+            return true;
+        };
+        self.current().is_some_and(|(compare, row)| {
+            compare.evidence_matches_window(
+                row,
+                self.sample,
+                &filter.spec.query,
+                window,
+                self.anchor,
+            )
+        })
     }
 
     pub(super) fn launch(
@@ -595,6 +874,21 @@ impl ViewState {
                 .margin(12.0)
                 .keyed_children(header);
         };
+        header.extend(coverage::notices(comparison));
+        if let Some(notice) = coverage::preset_notice(comparison) {
+            header.push(KeyedView::new(
+                "capture-preset-mismatch",
+                TextBlock::new()
+                    .text_wrapping(TextWrapping::Wrap)
+                    .text(notice),
+            ));
+        }
+        if self.aggregate.open {
+            return self.aggregate.view(tab, header, idle, ctx);
+        }
+        if self.timing_picker.open {
+            return self.timing_picker.view(tab, comparison, header, idle, ctx);
+        }
         header.push(KeyedView::new(
             "compare-actions",
             StackPanel::new()
@@ -623,13 +917,23 @@ impl ViewState {
                         .content("Include timing-only changes"),
                 )),
         ));
+        if self.timing {
+            header.push(
+                self.timing_input
+                    .fields(tab, comparison.timing_thresholds(), idle, ctx),
+            );
+        }
         header.push(KeyedView::new(
             "compare-filter",
             Grid::new()
+                .rows([GridLength::Auto, GridLength::Auto])
                 .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
                 .column_spacing(8.0)
+                .row_spacing(6.0)
                 .children((
                     TextBox::new()
+                        .grid_column_span(2)
+                        .min_width(0.0)
                         .automation_name("Filter syscall changes")
                         .placeholder_text("Syscall, path, executable, or error")
                         .is_enabled(idle)
@@ -638,27 +942,65 @@ impl ViewState {
                             ctx.callback(move |text| message(Action::Query(tab, text))),
                         ),
                     Button::new()
-                        .grid_column(1)
+                        .grid_column(2)
                         .is_enabled(
-                            idle && (self.applied.is_some() || !self.query.trim().is_empty()),
+                            idle && (self
+                                .applied
+                                .as_ref()
+                                .is_some_and(|filter| !filter.spec.query.is_empty())
+                                || !self.query.trim().is_empty()),
                         )
                         .on_click(ctx.callback(move |_| message(Action::Filter(tab))))
                         .content("Apply change filter"),
+                    self.match_filters(tab, idle, ctx),
+                    StackPanel::new()
+                        .grid_row(1)
+                        .grid_column(1)
+                        .orientation(Orientation::Horizontal)
+                        .spacing(4.0)
+                        .children((
+                            Button::new()
+                                .is_enabled(idle)
+                                .on_click(ctx.callback(move |_| message(Action::Export(tab))))
+                                .content("Export comparison…"),
+                            Button::new()
+                                .is_enabled(idle)
+                                .automation_name(restore::LOAD_LABEL)
+                                .on_click(ctx.callback(move |_| {
+                                    message(Action::Restore(restore::Action::Open(tab)))
+                                }))
+                                .content(FontIcon::new().glyph("\u{e8b7}"))
+                                .tooltip_with(crate::app::title_tools::below(restore::LOAD_LABEL)),
+                        )),
                     Button::new()
+                        .grid_row(1)
                         .grid_column(2)
                         .is_enabled(idle)
-                        .on_click(ctx.callback(move |_| message(Action::Export(tab))))
-                        .content("Export comparison…"),
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::Aggregate(aggregate::Action::Open(tab)))
+                        }))
+                        .content("Compare summaries"),
                 )),
         ));
-        if comparison.limited {
+        header.push(self.time_window_input.view(
+            tab,
+            self.scope().time_window(),
+            self.anchor,
+            self.unplaced_time_changes(),
+            idle,
+            ctx,
+        ));
+        if let Some(notice) =
+            limit_notice(comparison, self.scope().includes(ComparisonKind::Timing))
+        {
             header.push(KeyedView::new(
                 "comparison-limit",
                 TextBlock::new()
-                    .text(COMPARISON_LIMIT)
+                    .text(notice)
                     .text_wrapping(TextWrapping::Wrap),
             ));
         }
+        header.extend(self.capture_reports(tab, comparison, idle, ctx));
         Grid::new()
             .rows([GridLength::Auto, GridLength::Star(1.0)])
             .row_spacing(12.0)
@@ -678,6 +1020,68 @@ impl ViewState {
             ))
     }
 
+    fn match_filters(&self, tab: TabId, idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        StackPanel::new()
+            .grid_row(1)
+            .orientation(Orientation::Horizontal)
+            .spacing(8.0)
+            .children((
+                ComboBox::new()
+                    .automation_name("Change type")
+                    .is_enabled(idle)
+                    .items_source(
+                        std::iter::once("All change types".to_owned())
+                            .chain(ComparisonKind::CHOICES.map(|kind| kind.label().to_owned()))
+                            .collect::<Vec<_>>(),
+                    )
+                    .selected_index(Some(self.change_kind.map_or(0, |kind| {
+                        1 + ComparisonKind::CHOICES
+                            .iter()
+                            .position(|option| *option == kind)
+                            .unwrap()
+                    })))
+                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                        match index {
+                            Some(0) => message(Action::Kind(tab, None)),
+                            Some(index) => ComparisonKind::CHOICES
+                                .get(index - 1)
+                                .map_or(Message::ControlIdle, |kind| {
+                                    message(Action::Kind(tab, Some(*kind)))
+                                }),
+                            None => Message::ControlIdle,
+                        }
+                    })),
+                ComboBox::new()
+                    .automation_name("Alignment confidence")
+                    .is_enabled(idle)
+                    .items_source(
+                        std::iter::once("All alignments".to_owned())
+                            .chain(
+                                ComparisonAlignment::CHOICES
+                                    .map(|alignment| alignment.label().to_owned()),
+                            )
+                            .collect::<Vec<_>>(),
+                    )
+                    .selected_index(Some(self.alignment.map_or(0, |alignment| {
+                        1 + ComparisonAlignment::CHOICES
+                            .iter()
+                            .position(|option| *option == alignment)
+                            .unwrap()
+                    })))
+                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                        match index {
+                            Some(0) => message(Action::Alignment(tab, None)),
+                            Some(index) => ComparisonAlignment::CHOICES
+                                .get(index - 1)
+                                .map_or(Message::ControlIdle, |alignment| {
+                                    message(Action::Alignment(tab, Some(*alignment)))
+                                }),
+                            None => Message::ControlIdle,
+                        }
+                    })),
+            ))
+    }
+
     fn differences(
         &self,
         tab: TabId,
@@ -694,7 +1098,7 @@ impl ViewState {
             .position(|&index| Some(index) == self.selected);
         let first_divergence = compare.first_divergence();
         let count = self.visible.len();
-        let prefix = if self.applied.is_some() {
+        let prefix = if self.filter_active() {
             "matching "
         } else {
             ""
@@ -735,12 +1139,16 @@ impl ViewState {
                     } else {
                         ""
                     };
-                    let label = format!(
+                    let mut label = format!(
                         "{lead}{} · {} · {}{uncertain}",
                         row.kind.label(),
                         row.call,
                         safe_text(&resource)
                     );
+                    if let Some(pids) = process_scope::label(row.pids) {
+                        label.push_str(" · ");
+                        label.push_str(&pids);
+                    }
                     KeyedView::new(
                         index.to_string(),
                         ListViewItem::new().automation_name(&label).content(
@@ -756,6 +1164,7 @@ impl ViewState {
             .row_spacing(6.0)
             .children((
                 StackPanel::new().spacing(6.0).children((
+                    self.process_filter.view(tab, idle, ctx),
                     TextBlock::new()
                         .text(summary)
                         .text_wrapping(TextWrapping::Wrap),
@@ -847,6 +1256,14 @@ impl ViewState {
                     row.evidence_count()
                 )),
             ));
+            if !self.selected_pair_matches_window() {
+                heading.push(KeyedView::new(
+                    "evidence-outside-time-window",
+                    TextBlock::new()
+                        .text("This pair falls outside the applied change filters.")
+                        .text_wrapping(TextWrapping::Wrap),
+                ));
+            }
             heading.push(KeyedView::new(
                 "evidence-pages",
                 navigation(
@@ -867,7 +1284,7 @@ impl ViewState {
         } else {
             let text = if compare.rows().is_empty() {
                 "No differences found in the available records."
-            } else if self.applied.is_some() {
+            } else if self.filter_active() {
                 "No changes match the filter."
             } else {
                 "Timing-only changes are available."
@@ -896,6 +1313,12 @@ impl ViewState {
                         .is_enabled(idle && self.anchor.is_some())
                         .on_click(ctx.callback(move |_| message(Action::ClearTimingAnchor(tab))))
                         .content("Use run starts"),
+                    Button::new()
+                        .is_enabled(idle)
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::TimingPicker(timing_picker::Action::Open(tab)))
+                        }))
+                        .content("Find timing reference…"),
                 )),
         ));
         if let Some(anchor) = self.anchor {

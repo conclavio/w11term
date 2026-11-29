@@ -223,9 +223,5 @@ try {
     $stillConnected = (Control @('list')).sessions | Where-Object id -eq $remote
     if ($stillConnected.connection_generation -ne $generation) { throw 'Import changed the SSH connection' }
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

@@ -89,7 +89,7 @@ fn write_packet_capture(path: &Path, timestamps: &[u32]) {
 fn serve(listener: TcpListener, directory: &Path) {
     listener.set_nonblocking(true).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(90);
-    for index in 0..8 {
+    for index in 0..9 {
         let mut client = loop {
             match listener.accept() {
                 Ok((client, _)) => break client,
@@ -160,6 +160,15 @@ fn serve(listener: TcpListener, directory: &Path) {
                 assert!(prompt.contains("percentage-point deltas"));
                 assert!(prompt.contains("latency or absolute CPU time"));
             } else if index == 7 {
+                let expected = fs::read_to_string(directory.join("approved-cpu-callers")).unwrap();
+                assert_eq!(text, expected);
+                assert!(text.contains("CPU caller-path comparison"));
+                assert!(text.contains("app → [redacted caller] → lookup"));
+                assert!(!text.contains("app → parse → lookup"));
+                let prompt = request["messages"][0]["content"].as_str().unwrap();
+                assert!(prompt.contains("quoted diagnostic evidence"));
+                assert!(prompt.contains("overlapping inclusive counts"));
+            } else if index == 8 {
                 let expected = fs::read_to_string(directory.join("approved-packets")).unwrap();
                 assert_eq!(text, expected);
                 assert!(text.contains("Scope · Whole captures"));
@@ -232,6 +241,10 @@ fn serve(listener: TcpListener, directory: &Path) {
             6 => (
                 "200 OK",
                 json!({"choices": [{"message": {"content": "reviewed the CPU profile changes"}}]}),
+            ),
+            7 => (
+                "200 OK",
+                json!({"choices": [{"message": {"content": "reviewed the CPU caller paths"}}]}),
             ),
             _ => (
                 "200 OK",

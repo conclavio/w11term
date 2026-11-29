@@ -1,4 +1,7 @@
-use crate::diagnostic_history::{Artifact, Kind as DiagnosticKind};
+use crate::{
+    diagnostic_history::{Artifact, Kind as DiagnosticKind},
+    syscall_trace::TraceInput,
+};
 use anyhow::{Context, Result, bail, ensure};
 use russh::keys::{HashAlg, PublicKey, ssh_key::Fingerprint};
 use serde::{Deserialize, Serialize};
@@ -11,11 +14,13 @@ use std::{
 mod group_prompt;
 mod local;
 mod profile_text_size;
+mod ssh_command;
 mod ssh_destination;
 mod tab_color;
 pub use group_prompt::GroupPromptPattern;
 pub use local::LocalOptions;
 pub use profile_text_size::ProfileTextSize;
+pub use ssh_command::SshCommand;
 pub use tab_color::TabColor;
 
 /// Base colors for a new terminal pane. Applications can override them with OSC.
@@ -942,7 +947,9 @@ pub struct Profiles {
     /// Each available name once, including discovered local shells.
     pub profile_order: Vec<String>,
     pub pinned_profiles: BTreeSet<String>,
+    pub pinned_workspaces: BTreeSet<crate::workspace::WorkspaceIdentity>,
     pub startup_profile: Option<String>,
+    pub startup_workspace: Option<crate::workspace::WorkspaceIdentity>,
     pub ssh_host_groups: BTreeMap<String, Vec<String>>,
     pub ssh_recipient_sets: BTreeMap<String, SshRecipientSets>,
     pub ssh_host_group_defaults: BTreeMap<String, SshRosterDefaults>,
@@ -957,7 +964,9 @@ impl Default for Profiles {
             profiles: BTreeMap::new(),
             local,
             pinned_profiles: BTreeSet::new(),
+            pinned_workspaces: BTreeSet::new(),
             startup_profile: None,
+            startup_workspace: None,
             ssh_host_groups: BTreeMap::new(),
             ssh_recipient_sets: BTreeMap::new(),
             ssh_host_group_defaults: BTreeMap::new(),
@@ -1053,7 +1062,11 @@ pub(crate) fn parse_profiles(bytes: &[u8], path: &Path) -> Result<Profiles> {
         #[serde(default)]
         pinned_profiles: BTreeSet<String>,
         #[serde(default)]
+        pinned_workspaces: BTreeSet<crate::workspace::WorkspaceIdentity>,
+        #[serde(default)]
         startup_profile: Option<String>,
+        #[serde(default)]
+        startup_workspace: Option<crate::workspace::WorkspaceIdentity>,
         #[serde(default)]
         ssh_host_groups: BTreeMap<String, Vec<String>>,
         #[serde(default)]
@@ -1063,6 +1076,16 @@ pub(crate) fn parse_profiles(bytes: &[u8], path: &Path) -> Result<Profiles> {
     }
     let document: Document =
         serde_json::from_slice(bytes).with_context(|| format!("parsing {}", path.display()))?;
+    if let Some(workspace) = &document.startup_workspace {
+        workspace
+            .validate()
+            .context("Invalid startup workspace identity")?;
+    }
+    for workspace in &document.pinned_workspaces {
+        workspace
+            .validate()
+            .context("Invalid pinned workspace identity")?;
+    }
     let explicit_order: Option<Vec<String>> = document
         .profile_order
         .map(serde_json::from_value)
@@ -1071,7 +1094,9 @@ pub(crate) fn parse_profiles(bytes: &[u8], path: &Path) -> Result<Profiles> {
     let mut profiles = Profiles {
         has_explicit_order: explicit_order.is_some(),
         pinned_profiles: document.pinned_profiles,
+        pinned_workspaces: document.pinned_workspaces,
         startup_profile: document.startup_profile,
+        startup_workspace: document.startup_workspace,
         ssh_host_groups: document.ssh_host_groups,
         ssh_recipient_sets: document.ssh_recipient_sets,
         ssh_host_group_defaults: document.ssh_host_group_defaults,
@@ -1188,31 +1213,154 @@ impl Source {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaptureFiles {
+    pub path: PathBuf,
+    pub report: Option<PathBuf>,
+}
+
+#[derive(Default)]
+pub(crate) struct DiagnosticReports {
+    pub(crate) syscall: [Option<PathBuf>; 2],
+    pub(crate) capture: [Option<PathBuf>; 2],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiagnosticLaunch {
     Open(Artifact),
-    Compare { before: Artifact, after: Artifact },
+    Compare {
+        before: Artifact,
+        after: Artifact,
+    },
+    SyscallWithReports {
+        before: TraceInput,
+        after: Option<TraceInput>,
+    },
+    CpuWithReports {
+        before: CaptureFiles,
+        after: Option<CaptureFiles>,
+    },
+    PacketWithReports {
+        before: CaptureFiles,
+        after: Option<CaptureFiles>,
+    },
+    PacketExcerptFolder(PathBuf),
 }
 
 impl DiagnosticLaunch {
-    pub(crate) fn from_paths(before: Artifact, comparison_paths: Vec<PathBuf>) -> Result<Self> {
+    pub(crate) fn from_paths(
+        before: Artifact,
+        comparison_paths: Vec<PathBuf>,
+        reports: DiagnosticReports,
+    ) -> Result<Self> {
         ensure!(
             before.valid(),
             "Supply absolute paths for a saved diagnostic"
         );
-        if comparison_paths.is_empty() {
-            return Ok(Self::Open(before));
-        }
         let kind = before.kind;
-        let after = Artifact {
+        let after = (!comparison_paths.is_empty()).then_some(Artifact {
             kind,
             paths: comparison_paths,
-        };
+        });
         ensure!(
-            after.valid(),
+            after.as_ref().is_none_or(Artifact::valid),
             "Supply up to {} absolute comparison paths for this diagnostic",
             kind.max_paths()
         );
-        Ok(Self::Compare { before, after })
+        let [working_report, failing_report] = reports.syscall;
+        let [before_report, after_report] = reports.capture;
+        let has_capture_report = before_report.is_some() || after_report.is_some();
+        ensure!(
+            !has_capture_report
+                || matches!(
+                    kind,
+                    DiagnosticKind::CpuProfile | DiagnosticKind::PacketCapture
+                ),
+            "--before-report and --after-report require a CPU profile or packet capture"
+        );
+        if working_report.is_some() || failing_report.is_some() {
+            ensure!(
+                kind == DiagnosticKind::SyscallTrace,
+                "Capture reports require a syscall trace"
+            );
+            ensure!(
+                [&working_report, &failing_report]
+                    .into_iter()
+                    .flatten()
+                    .all(|path| path.is_absolute()),
+                "Supply absolute syscall capture report paths"
+            );
+            ensure!(
+                working_report.is_none() || before.paths.len() == 1,
+                "--working-report requires exactly one working trace file"
+            );
+            ensure!(
+                failing_report.is_none()
+                    || after.as_ref().is_some_and(|after| after.paths.len() == 1),
+                "--failing-report requires exactly one --compare-with trace file"
+            );
+            return Ok(Self::SyscallWithReports {
+                before: TraceInput::new(before.paths, working_report),
+                after: after.map(|after| TraceInput::new(after.paths, failing_report)),
+            });
+        }
+        if has_capture_report {
+            ensure!(
+                [&before_report, &after_report]
+                    .into_iter()
+                    .flatten()
+                    .all(|path| path.is_absolute()),
+                "Supply absolute capture report paths"
+            );
+            ensure!(
+                after_report.is_none() || after.is_some(),
+                "--after-report requires a --compare-with capture"
+            );
+            let capture = |artifact: Artifact, report| -> Result<CaptureFiles> {
+                Ok(CaptureFiles {
+                    path: artifact
+                        .paths
+                        .into_iter()
+                        .next()
+                        .context("Missing capture file")?,
+                    report,
+                })
+            };
+            let before = capture(before, before_report)?;
+            let after = after
+                .map(|after| capture(after, after_report))
+                .transpose()?;
+            return Ok(if kind == DiagnosticKind::CpuProfile {
+                Self::CpuWithReports { before, after }
+            } else {
+                Self::PacketWithReports { before, after }
+            });
+        }
+        Ok(match after {
+            Some(after) => Self::Compare { before, after },
+            None => Self::Open(before),
+        })
+    }
+
+    pub fn kind(&self) -> DiagnosticKind {
+        match self {
+            Self::Open(before) | Self::Compare { before, .. } => before.kind,
+            Self::SyscallWithReports { .. } => DiagnosticKind::SyscallTrace,
+            Self::CpuWithReports { .. } => DiagnosticKind::CpuProfile,
+            Self::PacketWithReports { .. } | Self::PacketExcerptFolder(_) => {
+                DiagnosticKind::PacketCapture
+            }
+        }
+    }
+
+    pub fn is_comparison(&self) -> bool {
+        matches!(
+            self,
+            Self::Compare { .. }
+                | Self::SyscallWithReports { after: Some(_), .. }
+                | Self::CpuWithReports { after: Some(_), .. }
+                | Self::PacketWithReports { after: Some(_), .. }
+                | Self::PacketExcerptFolder(_)
+        )
     }
 }
 
@@ -1221,7 +1369,10 @@ pub struct Options {
     pub source: Source,
     pub diagnostic: Option<DiagnosticLaunch>,
     pub workspace: Option<String>,
+    pub workspace_import: Option<PathBuf>,
     pub switch_workspace: bool,
+    pub workspace_shortcut: Option<crate::workspace::WorkspaceIdentity>,
+    pub startup_workspace: Option<crate::workspace::WorkspaceIdentity>,
     pub expected_workspace_key: Option<String>,
     pub benchmark: bool,
     pub smoke_seconds: Option<u64>,
@@ -1241,10 +1392,14 @@ impl Options {
         let mut args = args.into_iter();
         let mut source = Source::Demo;
         let mut diagnostic = None;
+        let mut packet_excerpt_folder = None;
         let mut comparison_paths = Vec::new();
+        let mut capture_reports = DiagnosticReports::default();
         let mut profile = None;
         let mut workspace_name = None;
+        let mut workspace_import = None;
         let mut switch_workspace = false;
+        let mut workspace_shortcut = None;
         let mut expected_workspace_key = None;
         let mut explicit_source = false;
         let mut profiles_path: Option<PathBuf> = None;
@@ -1283,7 +1438,7 @@ impl Options {
                     "Too many {arg} paths (maximum {})",
                     kind.max_paths()
                 );
-                artifact.paths.push(diagnostic_path(&mut args, &arg)?);
+                artifact.paths.push(launch_file_path(&mut args, &arg)?);
                 continue;
             }
             explicit_source |= matches!(
@@ -1293,7 +1448,7 @@ impl Options {
             match arg.as_str() {
                 "--help" | "-h" => {
                     println!(
-                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-packet-capture PATH [--compare-with PATH]\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
+                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
                     );
                     return Ok(None);
                 }
@@ -1309,18 +1464,51 @@ impl Options {
                     source = Source::TimedReplay(value(&mut args, &arg)?.into());
                     profile = None;
                 }
+                "--open-packet-excerpts" => {
+                    ensure!(packet_excerpt_folder.is_none(), "Specify {arg} only once");
+                    packet_excerpt_folder = Some(launch_file_path(&mut args, &arg)?);
+                }
                 "--compare-with" => {
                     ensure!(
                         comparison_paths.len() < DiagnosticKind::SyscallTrace.max_paths(),
                         "Too many --compare-with paths"
                     );
-                    comparison_paths.push(diagnostic_path(&mut args, &arg)?);
+                    comparison_paths.push(launch_file_path(&mut args, &arg)?);
+                }
+                "--working-report" | "--failing-report" => {
+                    let report =
+                        &mut capture_reports.syscall[usize::from(arg == "--failing-report")];
+                    ensure!(report.is_none(), "Specify {arg} only once");
+                    *report = Some(launch_file_path(&mut args, &arg)?);
+                }
+                "--before-report" | "--after-report" => {
+                    let report = &mut capture_reports.capture[usize::from(arg == "--after-report")];
+                    ensure!(report.is_none(), "Specify {arg} only once");
+                    *report = Some(launch_file_path(&mut args, &arg)?);
                 }
                 "--profile" => profile = Some(value(&mut args, &arg)?),
+                "--import-workspace" => {
+                    ensure!(workspace_import.is_none(), "Specify {arg} only once");
+                    workspace_import = Some(launch_file_path(&mut args, &arg)?);
+                }
                 "--workspace" | "--switch-workspace" => {
-                    ensure!(workspace_name.is_none(), "Choose one workspace");
+                    ensure!(
+                        workspace_name.is_none() && workspace_shortcut.is_none(),
+                        "Choose one workspace"
+                    );
                     workspace_name = Some(value(&mut args, &arg)?);
                     switch_workspace = arg == "--switch-workspace";
+                }
+                "--switch-workspace-id" => {
+                    ensure!(
+                        workspace_name.is_none() && workspace_shortcut.is_none(),
+                        "Choose one workspace"
+                    );
+                    workspace_shortcut =
+                        Some(crate::workspace::WorkspaceIdentity::from_shortcut_argument(
+                            value(&mut args, &arg)?,
+                        )?);
+                    switch_workspace = true;
                 }
                 "--expected-workspace-key" => {
                     expected_workspace_key = Some(value(&mut args, &arg)?);
@@ -1388,25 +1576,53 @@ impl Options {
             }
         }
         ensure!(
+            packet_excerpt_folder.is_none()
+                || (diagnostic.is_none()
+                    && comparison_paths.is_empty()
+                    && capture_reports.syscall.iter().all(Option::is_none)
+                    && capture_reports.capture.iter().all(Option::is_none)),
+            "--open-packet-excerpts cannot be combined with other diagnostic or report options"
+        );
+        ensure!(
             diagnostic.is_some() || comparison_paths.is_empty(),
             "--compare-with requires a saved baseline from an --open-* option"
         );
+        ensure!(
+            diagnostic.is_some() || capture_reports.syscall.iter().all(Option::is_none),
+            "--working-report and --failing-report require --open-syscall-trace"
+        );
+        ensure!(
+            diagnostic.is_some() || capture_reports.capture.iter().all(Option::is_none),
+            "--before-report and --after-report require --open-cpu-profile or --open-packet-capture"
+        );
         let diagnostic = diagnostic
-            .map(|before| DiagnosticLaunch::from_paths(before, comparison_paths))
-            .transpose()?;
+            .map(|before| DiagnosticLaunch::from_paths(before, comparison_paths, capture_reports))
+            .transpose()?
+            .or_else(|| packet_excerpt_folder.map(DiagnosticLaunch::PacketExcerptFolder));
+        let workspace_launch = workspace_name.is_some() || workspace_shortcut.is_some();
+        ensure!(
+            !workspace_launch || workspace_import.is_none(),
+            "Choose a saved workspace or a workspace file to review"
+        );
+        let workspace_requested = workspace_launch || workspace_import.is_some();
         ensure!(
             diagnostic.is_none()
-                || !(explicit_source || workspace_name.is_some() || list_profiles || benchmark),
+                || !(explicit_source || workspace_requested || list_profiles || benchmark),
             "A saved diagnostic launch cannot be combined with a terminal source, workspace, --tab, --list-profiles or --benchmark"
         );
         ensure!(
-            workspace_name.is_none() || !(explicit_source || list_profiles || benchmark),
-            "--workspace cannot be combined with a terminal source, --tab, --list-profiles or --benchmark"
+            !workspace_requested || !(explicit_source || list_profiles || benchmark),
+            "{} cannot be combined with a terminal source, --tab, --list-profiles or --benchmark",
+            if workspace_import.is_some() {
+                "--import-workspace"
+            } else {
+                "--workspace"
+            }
         );
         ensure!(
             !paused
                 || (!list_profiles
-                    && workspace_name.is_none()
+                    && !workspace_requested
                     && matches!(&source, Source::TimedReplay(_))
                     && profile.is_none()),
             "--paused requires --replay-timed"
@@ -1450,6 +1666,7 @@ impl Options {
             || host_key.is_some()
             || host_key_alias.is_some();
         let mut initial_profile = profile.clone().filter(|_| !ssh_override);
+        let mut startup_workspace = None;
         if !extra_profiles.is_empty() {
             let profiles = load_profiles(&profiles_path)?;
             for name in &extra_profiles {
@@ -1463,15 +1680,18 @@ impl Options {
         } else if !explicit_source
             && !ssh_override
             && diagnostic.is_none()
-            && workspace_name.is_none()
+            && !workspace_requested
             && !benchmark
             && smoke_seconds.is_none()
             && let Ok(profiles) = load_profiles(&profiles_path)
-            && let Some(name) = &profiles.startup_profile
-            && let Some(startup) = profiles.source(name)
         {
-            source = startup;
-            initial_profile = Some(name.clone());
+            if let Some(name) = &profiles.startup_profile
+                && let Some(startup) = profiles.source(name)
+            {
+                source = startup;
+                initial_profile = Some(name.clone());
+            }
+            startup_workspace = profiles.startup_workspace;
         }
         if let Source::Ssh(ssh) = &mut source {
             if let Some(port) = port {
@@ -1555,14 +1775,17 @@ impl Options {
             "--rows must be 1..500"
         );
         ensure!(
-            expected_workspace_key.is_none() || switch_workspace,
+            expected_workspace_key.is_none() || (switch_workspace && workspace_name.is_some()),
             "--expected-workspace-key requires --switch-workspace"
         );
         Ok(Some(Self {
             source,
             diagnostic,
             workspace: workspace_name,
+            workspace_import,
             switch_workspace,
+            workspace_shortcut,
+            startup_workspace,
             expected_workspace_key,
             benchmark,
             smoke_seconds,
@@ -1575,7 +1798,7 @@ impl Options {
     }
 }
 
-fn diagnostic_path(args: &mut impl Iterator<Item = String>, option: &str) -> Result<PathBuf> {
+fn launch_file_path(args: &mut impl Iterator<Item = String>, option: &str) -> Result<PathBuf> {
     let path = value(args, option)?;
     std::path::absolute(Path::new(&path))
         .with_context(|| format!("Resolving the {option} file path"))
@@ -2013,7 +2236,8 @@ mod tests {
                 "Remote":{"host":"ssh.test","user":"pilot","auth":"none"},
                 "Local":{"backend":"local","executable":"cmd.exe"}
             },
-            "startup_profile":"Remote"
+            "startup_profile":"Remote",
+            "startup_workspace":{"legacy":"Original desk"}
         });
         let parse = |args: &[&str]| {
             Options::parse_from(
@@ -2029,24 +2253,31 @@ mod tests {
         let implicit = parse(&["--cols", "100", "--rows", "30"]);
         assert!(matches!(implicit.source, Source::Ssh(ssh) if ssh.host == "ssh.test"));
         assert_eq!(implicit.initial_profile.as_deref(), Some("Remote"));
+        assert_eq!(
+            implicit.startup_workspace,
+            Some(crate::workspace::WorkspaceIdentity::Legacy(
+                "Original desk".into()
+            ))
+        );
         assert_eq!((implicit.cols, implicit.rows), (Some(100), Some(30)));
-        assert!(matches!(
-            parse(&["--profile", "Local"]).source,
-            Source::Local(_)
-        ));
+        let explicit_profile = parse(&["--profile", "Local"]);
+        assert!(matches!(explicit_profile.source, Source::Local(_)));
+        assert!(explicit_profile.startup_workspace.is_none());
         for args in [
             &["--demo"][..],
             &["--tab", "Local"],
             &["--workspace", "desk"],
+            &["--import-workspace", "shared desk.json"],
             &["--smoke-seconds", "1"],
             &["--benchmark"],
         ] {
-            assert_eq!(parse(args).source, Source::Demo);
+            let explicit = parse(args);
+            assert_eq!(explicit.source, Source::Demo);
+            assert!(explicit.startup_workspace.is_none(), "{args:?}");
         }
-        assert_eq!(
-            parse(&["--replay", "sample.vt"]).source,
-            Source::Replay("sample.vt".into())
-        );
+        let replay = parse(&["--replay", "sample.vt"]);
+        assert_eq!(replay.source, Source::Replay("sample.vt".into()));
+        assert!(replay.startup_workspace.is_none());
         for (option, kind) in [
             ("--open-cpu-profile", DiagnosticKind::CpuProfile),
             ("--open-triage-report", DiagnosticKind::TriageReport),
@@ -2056,6 +2287,7 @@ mod tests {
             let launch = parse(&[option, "saved diagnostic.42"]);
             assert_eq!(launch.initial_profile, None);
             assert_eq!(launch.source, Source::Demo);
+            assert!(launch.startup_workspace.is_none());
             let Some(DiagnosticLaunch::Open(artifact)) = launch.diagnostic else {
                 panic!("Expected to open {kind:?}");
             };
@@ -2071,7 +2303,9 @@ mod tests {
         assert!(matches!(parse(&[]).source, Source::Local(_)));
         doc["startup_profile"] = "unavailable".into();
         std::fs::write(&path, doc.to_string()).unwrap();
-        assert_eq!(parse(&[]).source, Source::Demo);
+        let no_fallback = parse(&[]);
+        assert_eq!(no_fallback.source, Source::Demo);
+        assert!(no_fallback.startup_workspace.is_some());
         std::fs::write(&path, b"{").unwrap();
         assert_eq!(parse(&[]).source, Source::Demo);
     }
@@ -2117,6 +2351,278 @@ mod tests {
         }
         let oversized = [flag, "run.32"].repeat(DiagnosticKind::SyscallTrace.max_paths() + 1);
         assert!(parse(&oversized).is_err());
+    }
+
+    #[test]
+    fn packet_excerpt_launch_accepts_one_folder_and_no_other_diagnostic_source() {
+        let open = "--open-packet-excerpts";
+        let parse = |args: &[&str]| {
+            Options::parse_from(
+                ["--profiles", "profiles.json"]
+                    .into_iter()
+                    .chain(args.iter().copied())
+                    .map(str::to_owned),
+            )
+        };
+        let options = parse(&[open, "copied packet pair"]).unwrap().unwrap();
+        assert_eq!(options.initial_profile, None);
+        let launch = options.diagnostic.unwrap();
+        assert_eq!(launch.kind(), DiagnosticKind::PacketCapture);
+        assert!(launch.is_comparison());
+        assert_eq!(
+            launch,
+            DiagnosticLaunch::PacketExcerptFolder(
+                std::path::absolute("copied packet pair").unwrap()
+            )
+        );
+        for invalid in [
+            &[open][..],
+            &[open, ""],
+            &[open, "pair", open, "another pair"],
+            &["--open-packet-capture", "before.pcap", open, "pair"],
+            &[open, "pair", "--compare-with", "after.pcap"],
+            &[open, "pair", "--before-report", "before.json"],
+            &[open, "pair", "--profile", "Local"],
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn startup_diagnostics_pair_capture_reports_with_their_trace() {
+        let open = "--open-syscall-trace";
+        let parse = |args: &[&str]| {
+            Options::parse_from(
+                ["--profiles", "profiles.json"]
+                    .into_iter()
+                    .chain(args.iter().copied())
+                    .map(str::to_owned),
+            )
+        };
+        let launch = parse(&[
+            open,
+            "before.strace",
+            "--working-report",
+            "before report.json",
+            "--compare-with",
+            "after.strace",
+            "--failing-report",
+            "after report.json",
+        ])
+        .unwrap()
+        .unwrap();
+        let Some(DiagnosticLaunch::SyscallWithReports {
+            before,
+            after: Some(after),
+        }) = launch.diagnostic
+        else {
+            panic!("Expected a syscall comparison with capture reports");
+        };
+        assert_eq!(
+            before.paths,
+            [std::path::absolute("before.strace").unwrap()]
+        );
+        assert_eq!(
+            before,
+            TraceInput::new(
+                vec![std::path::absolute("before.strace").unwrap()],
+                Some(std::path::absolute("before report.json").unwrap()),
+            )
+        );
+        assert_eq!(
+            after,
+            TraceInput::new(
+                vec![std::path::absolute("after.strace").unwrap()],
+                Some(std::path::absolute("after report.json").unwrap()),
+            )
+        );
+        let standalone = parse(&[open, "before.strace", "--working-report", "before.json"])
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            standalone.diagnostic,
+            Some(DiagnosticLaunch::SyscallWithReports { after: None, .. })
+        ));
+
+        for args in [
+            &["--working-report", "before.json"][..],
+            &[
+                "--open-cpu-profile",
+                "before.folded",
+                "--working-report",
+                "before.json",
+            ],
+            &[open, "before.strace", "--failing-report", "after.json"],
+            &[
+                open,
+                "before.strace",
+                open,
+                "another.strace",
+                "--working-report",
+                "before.json",
+            ],
+            &[
+                open,
+                "before.strace",
+                "--compare-with",
+                "after.strace",
+                "--compare-with",
+                "another.strace",
+                "--failing-report",
+                "after.json",
+            ],
+            &[
+                open,
+                "before.strace",
+                "--working-report",
+                "before.json",
+                "--working-report",
+                "another.json",
+            ],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+        let raw = Artifact {
+            kind: DiagnosticKind::SyscallTrace,
+            paths: before.paths,
+        };
+        assert!(
+            DiagnosticLaunch::from_paths(
+                raw,
+                Vec::new(),
+                DiagnosticReports {
+                    syscall: [Some("relative.json".into()), None],
+                    ..DiagnosticReports::default()
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn startup_diagnostics_pair_cpu_reports_with_their_profiles() {
+        let open = "--open-cpu-profile";
+        let parse = |args: &[&str]| {
+            Options::parse_from(
+                ["--profiles", "profiles.json"]
+                    .into_iter()
+                    .chain(args.iter().copied())
+                    .map(str::to_owned),
+            )
+        };
+        let launch = parse(&[
+            "--before-report",
+            "before report.json",
+            open,
+            "before.folded",
+            "--compare-with",
+            "after.folded",
+            "--after-report",
+            "after report.json",
+        ])
+        .unwrap()
+        .unwrap()
+        .diagnostic
+        .unwrap();
+        assert_eq!(launch.kind(), DiagnosticKind::CpuProfile);
+        assert!(launch.is_comparison());
+        let files = |path, report| CaptureFiles {
+            path: std::path::absolute(path).unwrap(),
+            report: Some(std::path::absolute(report).unwrap()),
+        };
+        assert_eq!(
+            launch,
+            DiagnosticLaunch::CpuWithReports {
+                before: files("before.folded", "before report.json"),
+                after: Some(files("after.folded", "after report.json")),
+            }
+        );
+        for args in [
+            &["--before-report", "before.json"][..],
+            &[open, "before.folded", "--after-report", "after.json"],
+            &[
+                open,
+                "before.folded",
+                "--before-report",
+                "first.json",
+                "--before-report",
+                "second.json",
+            ],
+            &[
+                "--open-syscall-trace",
+                "working.strace",
+                "--before-report",
+                "before.json",
+                "--working-report",
+                "working.json",
+            ],
+            &[
+                "--open-triage-report",
+                "triage.json",
+                "--before-report",
+                "before.json",
+            ],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+        let raw = Artifact {
+            kind: DiagnosticKind::CpuProfile,
+            paths: vec![std::path::absolute("before.folded").unwrap()],
+        };
+        let error = DiagnosticLaunch::from_paths(
+            raw,
+            Vec::new(),
+            DiagnosticReports {
+                capture: [Some("relative.json".into()), None],
+                ..DiagnosticReports::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "Supply absolute capture report paths");
+    }
+
+    #[test]
+    fn packet_launch_pairs_a_report_with_each_requested_capture() {
+        let parse = |arguments: &[&str]| {
+            Options::parse_from(
+                [
+                    "--profiles",
+                    "profiles.json",
+                    "--open-packet-capture",
+                    "before.pcap",
+                ]
+                .into_iter()
+                .chain(arguments.iter().copied())
+                .map(str::to_owned),
+            )
+        };
+        let launch = parse(&[
+            "--compare-with",
+            "after.pcapng",
+            "--after-report",
+            "after report.json",
+        ])
+        .unwrap()
+        .unwrap()
+        .diagnostic
+        .unwrap();
+        assert_eq!(launch.kind(), DiagnosticKind::PacketCapture);
+        assert!(launch.is_comparison());
+        assert_eq!(
+            launch,
+            DiagnosticLaunch::PacketWithReports {
+                before: CaptureFiles {
+                    path: std::path::absolute("before.pcap").unwrap(),
+                    report: None,
+                },
+                after: Some(CaptureFiles {
+                    path: std::path::absolute("after.pcapng").unwrap(),
+                    report: Some(std::path::absolute("after report.json").unwrap()),
+                }),
+            },
+        );
+        assert!(parse(&["--after-report", "after.json"]).is_err());
+        assert!(parse(&["--working-report", "working.json"]).is_err());
     }
 
     #[test]
@@ -2190,6 +2696,81 @@ mod tests {
         let mut oversized = vec![open, "work.42"];
         oversized.extend([compare, "fail.78"].repeat(DiagnosticKind::SyscallTrace.max_paths() + 1));
         assert!(parse(&oversized).is_err());
+    }
+
+    #[test]
+    fn a_workspace_shortcut_selects_one_valid_saved_identity() {
+        let parse = |args: &[&str]| {
+            Options::parse_from(
+                ["--profiles", "profiles.json"]
+                    .iter()
+                    .chain(args)
+                    .map(|arg| arg.to_string()),
+            )
+        };
+        let flag = "--switch-workspace-id";
+        let id = "f8758c134c514a74bbe026f13a9916ca";
+        let options = parse(&[flag, id]).unwrap().unwrap();
+        assert_eq!(
+            options.workspace_shortcut,
+            Some(crate::workspace::WorkspaceIdentity::Unique(id.into()))
+        );
+        assert!(options.workspace.is_none());
+        assert!(options.switch_workspace);
+        assert!(matches!(options.source, Source::Demo));
+        for args in [
+            vec![flag, "invalid"],
+            vec![flag, "legacy:"],
+            vec![flag, id, flag, id],
+            vec!["--workspace", "Desk", flag, id],
+            vec![flag, id, "--switch-workspace", "Desk"],
+            vec![flag, id, "--expected-workspace-key", "key"],
+            vec![flag, id, "--demo"],
+            vec![flag, id, "--list-profiles"],
+            vec![flag, id, "--benchmark"],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn direct_workspace_review_resolves_a_path_and_rejects_other_launch_sources() {
+        let parse = |args: &[&str]| {
+            Options::parse_from(
+                ["--profiles", "fixture-profiles.json"]
+                    .into_iter()
+                    .chain(args.iter().copied())
+                    .map(str::to_owned),
+            )
+        };
+        let options = parse(&["--import-workspace", "shared desk.json"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            options.workspace_import,
+            Some(std::path::absolute("shared desk.json").unwrap())
+        );
+        assert_eq!(options.source, Source::Demo);
+        assert!(options.initial_profile.is_none());
+        assert!(parse(&["--import-workspace"]).is_err());
+        for args in [
+            &["--workspace", "named"][..],
+            &["--switch-workspace", "named"],
+            &["--switch-workspace-id", "legacy:named"],
+            &["--import-workspace", "another.json"],
+            &["--open-cpu-profile", "capture.folded"],
+            &["--profile", "Default"],
+            &["--replay", "capture.vt"],
+            &["--tab", "Default"],
+            &["--list-profiles"],
+            &["--benchmark"],
+        ] {
+            let args: Vec<_> = ["--import-workspace", "shared desk.json"]
+                .into_iter()
+                .chain(args.iter().copied())
+                .collect();
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

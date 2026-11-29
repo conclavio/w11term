@@ -1,5 +1,5 @@
 use super::*;
-use std::path::Path;
+use std::{cell::OnceCell, path::Path};
 use w11term::profiles::{LocalProfileRemoval, LocalProfileSnapshot};
 
 pub(super) struct Draft {
@@ -15,6 +15,12 @@ pub(super) struct Draft {
     scrollback_lines: String,
     powershell_integration: bool,
     error: String,
+    actions: OnceCell<FormActions>,
+}
+
+struct FormActions {
+    toggle_integration: Callback<bool>,
+    save: Callback<()>,
 }
 
 impl Default for Draft {
@@ -32,6 +38,7 @@ impl Default for Draft {
             scrollback_lines: ScrollbackLines::default().to_string(),
             powershell_integration: false,
             error: String::new(),
+            actions: OnceCell::new(),
         }
     }
 }
@@ -325,6 +332,14 @@ impl TerminalApp {
         draft: &Draft,
         context: &ViewContext<Self>,
     ) -> View {
+        // Background terminal updates can republish this editor while a native
+        // toggle or click is queued. Keep their subscriptions for this draft.
+        let actions = draft.actions.get_or_init(|| FormActions {
+            toggle_integration: context.callback(move |enabled| {
+                Message::LocalProfile(Action::PowerShellIntegration(id, enabled))
+            }),
+            save: context.callback(move |_| Message::LocalProfile(Action::Save(id))),
+        });
         let edit =
             |field, label: &str, value: &str| {
                 TextBox::new()
@@ -393,9 +408,7 @@ impl TerminalApp {
                 CheckBox::new()
                     .automation_name("Enable PowerShell integration")
                     .is_checked(draft.powershell_integration)
-                    .on_is_checked_changed(context.callback(move |enabled| {
-                        Message::LocalProfile(Action::PowerShellIntegration(id, enabled))
-                    }))
+                    .on_is_checked_changed(actions.toggle_integration.clone())
                     .content("Enable PowerShell integration"),
             );
             fields.push(
@@ -405,15 +418,13 @@ impl TerminalApp {
                     .into(),
             );
         }
-        fields.push(
-            Button::new()
-                .on_click(context.callback(move |_| Message::LocalProfile(Action::Save(id))))
-                .content(if matches!(draft.origin, DraftOrigin::Copy(_)) {
-                    "Save copy"
-                } else {
-                    "Save profile"
-                }),
-        );
+        fields.push(Button::new().on_click(actions.save.clone()).content(
+            if matches!(draft.origin, DraftOrigin::Copy(_)) {
+                "Save copy"
+            } else {
+                "Save profile"
+            },
+        ));
         if let Some(base) = draft.origin.editing() {
             if draft.confirm_removal
                 && let Some(action) = base.removal()

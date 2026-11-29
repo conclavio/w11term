@@ -46,7 +46,11 @@ impl Comparison {
             fields.extend([
                 text(
                     "alignment",
-                    "Elapsed time from each file's first timestamped record",
+                    if timeline.uses_recorded_origins {
+                        "Elapsed time from the recorded capture origins"
+                    } else {
+                        "Elapsed time from each file's first timestamped record"
+                    },
                 ),
                 text(
                     "bucket-width",
@@ -223,6 +227,28 @@ impl Comparison {
                         .content(format!("Save {label} excerpt…")),
                 ));
             }
+            let can_use_both = idle && self.both_intervals(Some(&selected)).is_some();
+            let both_action = |change: Change| {
+                let revision = Arc::clone(&self.revision);
+                ctx.callback(move |_| message(Action::Comparison(revision.clone(), change.clone())))
+            };
+            let both = BothSelection::Timeline(selected);
+            fields.push(KeyedView::new(
+                "paired-interval-actions",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        Button::new()
+                            .is_enabled(can_use_both)
+                            .on_click(both_action(Change::OpenBoth(both.clone())))
+                            .content("Open both intervals in Wireshark"),
+                        Button::new()
+                            .is_enabled(can_use_both)
+                            .on_click(both_action(Change::SaveBoth(both)))
+                            .content("Save both interval excerpts…"),
+                    )),
+            ));
         }
         let revision = Arc::clone(&self.revision);
         Some(KeyedView::new(

@@ -1,7 +1,16 @@
 use super::*;
+use file_drawer::folder_picker::{FolderSource, Scope as SftpFolderScope};
 use host_groups::WindowRunScope;
 use w11term::shortcuts::BINDINGS;
 use w11term::terminal::BookmarkScreen;
+
+mod fuzzy;
+mod highlight;
+mod pins;
+pub(super) mod query;
+mod recent;
+pub(super) use pins::PinnedActions;
+pub(super) use recent::RecentActions;
 
 pub(super) const FIND_TAB_LABEL: &str = "Find tab…";
 pub(super) const FIND_WINDOW_LABEL: &str = "Find window…";
@@ -9,11 +18,17 @@ pub(super) const FIND_CLOSED_TAB_LABEL: &str = "Recently closed tabs…";
 pub(super) const FIND_COMMAND_HISTORY_LABEL: &str = "Find command history…";
 pub(super) const FIND_RUNNING_COMMANDS_LABEL: &str = "Find running commands…";
 pub(super) const FIND_BOOKMARK_LABEL: &str = "Find scrollback bookmark…";
+const RUN_SAVED_SFTP_SEARCH_LABEL: &str = "Run saved SFTP search…";
 pub(super) const FIND_SAVED_MANUAL_LABEL: &str = "Find saved manual…";
+const FIND_SAVED_DIAGNOSTIC_LABEL: &str = "Find saved diagnostic…";
+const COMPARE_DIAGNOSTIC_HISTORY_LABEL: &str = "Compare from Diagnostics history…";
+const FIND_SAVED_COMMAND_LABEL: &str = "Find saved command…";
 pub(super) const FIND_PROFILE_LABEL: &str = "Find profile…";
 pub(super) const WINDOW_PROFILE_LABEL: &str = "Open profile in new window…";
 pub(super) const SPLIT_RIGHT_PROFILE_LABEL: &str = "Find profile to split right…";
 pub(super) const SPLIT_BELOW_PROFILE_LABEL: &str = "Find profile to split below…";
+const PROFILE_SEPARATOR: &str = " · ";
+pub(super) const MANUAL_SEPARATOR: &str = " · ";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProfileDestination {
@@ -22,21 +37,32 @@ pub enum ProfileDestination {
     Split { axis: Axis, origin: TabId },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SavedCommandTarget {
+    Pane(Option<clipboard_paste::Origin>),
+    Group(TabId),
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Search {
     Window,
     Tabs,
     Windows,
+    Workspaces,
     ClosedTabs,
     CommandHistory,
     RunningCommands,
     Profiles(ProfileDestination),
-    GroupLibrary(TabId),
+    SavedCommands(SavedCommandTarget),
     GroupRecent(TabId),
     GroupRuns(TabId),
     WindowGroupRuns(WindowRunScope),
     Bookmarks(clipboard_paste::Origin, BookmarkScreen),
+    SftpFolders(clipboard_paste::Origin, SftpFolderScope),
+    SavedSftpSearches(clipboard_paste::Origin),
     SavedManuals,
+    SavedDiagnostics,
+    CompareDiagnosticHistory,
 }
 
 impl Search {
@@ -44,11 +70,46 @@ impl Search {
         matches!(self, Self::Profiles(_))
     }
 
+    pub(super) fn supports_search_syntax(self) -> bool {
+        matches!(
+            self,
+            Self::Window
+                | Self::Tabs
+                | Self::Windows
+                | Self::Workspaces
+                | Self::ClosedTabs
+                | Self::CommandHistory
+                | Self::Bookmarks(..)
+                | Self::SftpFolders(..)
+                | Self::SavedSftpSearches(_)
+                | Self::SavedManuals
+                | Self::SavedDiagnostics
+                | Self::CompareDiagnosticHistory
+                | Self::SavedCommands(_)
+                | Self::Profiles(_)
+        ) || self.fuzzy_search_label().is_some()
+    }
+
+    pub(super) fn fuzzy_search_label(self) -> Option<&'static str> {
+        match self {
+            Self::RunningCommands => Some("Fuzzy running command search"),
+            Self::GroupRecent(_) => Some("Fuzzy recent group command search"),
+            Self::GroupRuns(_) | Self::WindowGroupRuns(WindowRunScope::All) => {
+                Some("Fuzzy group run search")
+            }
+            Self::WindowGroupRuns(WindowRunScope::ArmedOutputAlerts) => {
+                Some("Fuzzy armed output alert search")
+            }
+            _ => None,
+        }
+    }
+
     fn placeholder(self) -> &'static str {
         match self {
             Self::Window => "Search commands",
             Self::Tabs => "Search tabs",
             Self::Windows => "Search windows",
+            Self::Workspaces => "Search workspaces",
             Self::ClosedTabs => "Search closed tabs",
             Self::CommandHistory => "Search commands across panes",
             Self::RunningCommands => "Search running commands",
@@ -62,8 +123,13 @@ impl Search {
                 axis: Axis::Rows, ..
             }) => "Search profiles to split below",
             Self::Bookmarks(..) => "Search scrollback bookmarks",
+            Self::SftpFolders(_, SftpFolderScope::Bookmarks) => "Search SFTP bookmarks",
+            Self::SftpFolders(_, SftpFolderScope::Visited) => "Search visited SFTP folders",
+            Self::SavedSftpSearches(_) => "Find saved SFTP searches",
             Self::SavedManuals => "Search saved manuals",
-            Self::GroupLibrary(_) => "Search saved commands",
+            Self::SavedDiagnostics => "Search saved diagnostics",
+            Self::CompareDiagnosticHistory => "Search diagnostic baseline",
+            Self::SavedCommands(_) => "Search saved commands",
             Self::GroupRecent(_) => "Search recent group commands",
             Self::GroupRuns(_) => "Search group runs",
             Self::WindowGroupRuns(WindowRunScope::All) => "Search group runs across tabs",
@@ -75,7 +141,8 @@ impl Search {
 
     fn empty(self, query: &str) -> &'static str {
         match self {
-            Self::GroupLibrary(_) if query.is_empty() => "Add saved commands in Settings.",
+            Self::SavedCommands(_) if query.trim().is_empty() => "Add saved commands in Settings.",
+            Self::SavedCommands(_) => "No matching saved commands",
             Self::GroupRecent(_) if query.is_empty() => {
                 "Commands submitted in this tab will appear here."
             }
@@ -89,6 +156,8 @@ impl Search {
             Self::GroupRuns(_) | Self::WindowGroupRuns(_) => "No matching group runs",
             Self::Tabs => "No matching tabs",
             Self::Windows => "No matching windows",
+            Self::Workspaces if query.trim().is_empty() => "No saved workspaces",
+            Self::Workspaces => "No matching workspaces",
             Self::ClosedTabs if query.trim().is_empty() => "No recently closed tab layouts",
             Self::ClosedTabs => "No matching closed tabs",
             Self::CommandHistory if query.trim().is_empty() => {
@@ -102,8 +171,23 @@ impl Search {
             Self::Profiles(_) => "No matching profiles",
             Self::Bookmarks(..) if query.is_empty() => "No retained scrollback bookmarks",
             Self::Bookmarks(..) => "No matching scrollback bookmarks",
+            Self::SftpFolders(_, SftpFolderScope::Bookmarks) if query.trim().is_empty() => {
+                "No bookmarked folders for this SSH connection"
+            }
+            Self::SftpFolders(_, SftpFolderScope::Bookmarks) => "No matching SFTP bookmarks",
+            Self::SftpFolders(_, SftpFolderScope::Visited) => "No matching visited folders",
+            Self::SavedSftpSearches(_) if query.trim().is_empty() => {
+                "No saved searches for this SSH connection"
+            }
+            Self::SavedSftpSearches(_) => "No matching saved SFTP searches",
             Self::SavedManuals if query.trim().is_empty() => "No saved manuals",
             Self::SavedManuals => "No matching saved manuals",
+            Self::SavedDiagnostics if query.trim().is_empty() => "No saved diagnostics",
+            Self::SavedDiagnostics => "No matching saved diagnostics",
+            Self::CompareDiagnosticHistory if query.trim().is_empty() => {
+                "No saved files to compare"
+            }
+            Self::CompareDiagnosticHistory => "No matching files to compare",
             _ => "No matching commands",
         }
     }
@@ -111,12 +195,18 @@ impl Search {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CommandId {
+    UnavailablePin(w11term::palette_pins::Entry),
+    FindSftpFolder(SftpFolderScope, Option<clipboard_paste::Origin>),
+    OpenSftpFolder(clipboard_paste::Origin, FolderSource, String),
+    FindSavedSftpSearch(Option<clipboard_paste::Origin>),
+    RunSavedSftpSearch(clipboard_paste::Origin, file_drawer::find::saved::Choice),
     Menu(String),
     MoveTabToExistingWindow(Option<TabId>, u64),
     MovePaneToNewWindow(Option<u64>),
     BroadcastTyping(pane_broadcast::Action),
     RenamePane(Option<(u64, TabId)>),
     SaveLiveProfile(Option<clipboard_paste::Origin>),
+    QuickConnectSelection(Option<clipboard_paste::Origin>),
     FocusPreviousPane(Option<previous_pane::Target>),
     SaveScrollback(Option<u64>),
     CopyPaneText(Option<u64>),
@@ -130,7 +220,14 @@ pub enum CommandId {
     FindScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen),
     OpenScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen, isize),
     FindSavedManuals,
+    FindSavedDiagnostics,
+    CompareDiagnosticHistory,
+    FindSavedCommands(SavedCommandTarget),
+    SwitchWorkspace(String),
     OpenSavedManual(w11term::saved_reference_pages::Entry),
+    OpenHistoryDiagnostic(Arc<w11term::diagnostic_history::Entry>),
+    ChooseDiagnosticBaseline(Arc<w11term::diagnostic_history::Entry>),
+    CompareHistoryDiagnostics([Arc<w11term::diagnostic_history::Entry>; 2]),
     SelectAll(Option<clipboard_paste::Origin>),
     PaneFind(Option<clipboard_paste::Origin>, Shortcut),
     CopySelection(Option<clipboard_paste::Origin>),
@@ -181,6 +278,7 @@ pub enum CommandId {
         directory_split::Destination,
         Option<directory_split::Origin>,
     ),
+    SplitOnSshConnection(Axis, Option<directory_split::SharedSshOrigin>),
     OpenExplorer(Option<directory_split::Origin>),
     CopyCurrentDirectory(Option<directory_split::Origin>),
     Profile(String),
@@ -193,6 +291,74 @@ pub(super) struct Row {
     pub(super) label: String,
     pub(super) chord: String,
     pub enabled: bool,
+}
+
+#[derive(Default)]
+pub(super) struct CommandResults {
+    pub(super) rows: Vec<Row>,
+    pinned_count: usize,
+    recent_count: usize,
+}
+
+impl From<Vec<Row>> for CommandResults {
+    fn from(rows: Vec<Row>) -> Self {
+        Self {
+            rows,
+            ..Self::default()
+        }
+    }
+}
+
+impl CommandResults {
+    fn window(
+        mut rows: Vec<Row>,
+        query: &str,
+        available_only: bool,
+        pins: &PinnedActions,
+        recent: &RecentActions,
+    ) -> Self {
+        pins.add_unavailable(&mut rows);
+        let mut rows = filter_commands(rows, query);
+        let (pinned_count, recent_count) = if query.trim().is_empty() {
+            let pinned = pins.promote(&mut rows);
+            let recent = recent.promote(&mut rows[pinned..]);
+            let shown = if available_only {
+                rows[..pinned].iter().filter(|row| row.enabled).count()
+            } else {
+                pinned
+            };
+            (shown, recent)
+        } else {
+            (0, 0)
+        };
+        if available_only {
+            rows.retain(|row| row.enabled);
+        }
+        Self {
+            rows,
+            pinned_count,
+            recent_count,
+        }
+    }
+}
+
+impl Row {
+    fn saved_command_name(&self) -> Option<&str> {
+        match &self.id {
+            CommandId::SavedCommand(_, entry) | CommandId::GroupSavedCommand(_, entry) => {
+                Some(&entry.name)
+            }
+            _ => None,
+        }
+    }
+}
+
+pub(super) fn saved_manual_fields(row: &Row) -> [(&str, bool); 3] {
+    let (platform, detail) = row
+        .chord
+        .split_once(MANUAL_SEPARATOR)
+        .unwrap_or((&row.chord, ""));
+    [(&row.label, true), (platform, false), (detail, row.enabled)]
 }
 
 fn menu_shortcut(message: Message) -> Option<Shortcut> {
@@ -279,33 +445,55 @@ fn menu_rows(items: Vec<MenuItem>, profiles: bool, rows: &mut Vec<Row>) {
     }
 }
 
-pub(super) fn filter(mut rows: Vec<Row>, query: &str) -> Vec<Row> {
+fn filter_commands(rows: Vec<Row>, query: &str) -> Vec<Row> {
+    let pattern = query::Query::new(query);
     let query = query.trim().to_lowercase();
-    let words: Vec<_> = query.split_whitespace().collect();
-    rows.retain(|row| {
-        let text = format!("{} {}", row.label, row.chord).to_lowercase();
-        words.iter().all(|word| text.contains(word))
-    });
-    rows.sort_by_cached_key(|row| {
-        let label = row.label.to_lowercase();
-        // Stable sorting keeps profiles within each action in the Settings order.
-        let group = [
-            "new tab with ",
-            "split right with ",
-            "split below with ",
-            "find sessions on ",
-            "browse herdr terminals on ",
-        ]
+    let mut matches: Vec<_> = rows
         .into_iter()
-        .find(|prefix| label.starts_with(prefix));
-        (
-            !row.enabled,
-            label != query,
-            !label.starts_with(&query),
-            group.map_or(label, str::to_owned),
-        )
-    });
-    rows
+        .filter_map(|row| {
+            let label = row.label.to_lowercase();
+            let chord = row.chord.to_lowercase();
+            let saved_name = row
+                .saved_command_name()
+                .map(|name| (name, name.to_lowercase()));
+            let rank = if let Some((name, folded)) = &saved_name {
+                pattern.rank_fields([(name, folded, true), (&row.label, &label, true)])?
+            } else {
+                pattern.rank(&row.label, &label, &chord)?
+            };
+            let group = [
+                "new tab with ",
+                "split right with ",
+                "split below with ",
+                "find sessions on ",
+                "browse herdr terminals on ",
+            ]
+            .into_iter()
+            .find(|prefix| label.starts_with(prefix));
+            let fuzzy_length = if rank.0 == 0 {
+                0
+            } else {
+                label.chars().count()
+            };
+            let key = (
+                // Choosing a disabled literal match must not run a looser match on Enter.
+                rank.0 != 0,
+                !row.enabled,
+                label != query && saved_name.as_ref().is_none_or(|(_, name)| *name != query),
+                !label.starts_with(&query)
+                    && saved_name
+                        .as_ref()
+                        .is_none_or(|(_, name)| !name.starts_with(&query)),
+                rank,
+                fuzzy_length,
+                group.map_or(label, str::to_owned),
+            );
+            Some((key, row))
+        })
+        .collect();
+    // Stable sorting keeps equivalent profile matches in their Settings order.
+    matches.sort_by(|left, right| left.0.cmp(&right.0));
+    matches.into_iter().map(|(_, row)| row).collect()
 }
 
 pub(super) fn profile_search_rows(
@@ -313,16 +501,18 @@ pub(super) fn profile_search_rows(
     destination: ProfileDestination,
     query: &str,
 ) -> Vec<Row> {
-    let query = profile_query::Query::new(query);
+    let pattern = query::Query::names_and_details(query);
+    let query = query.trim().to_lowercase();
     let mut matches = Vec::new();
     for name in &catalog.profile_order {
         let endpoint = catalog.profiles.get(name).map(profile_query::address);
         let details = endpoint.as_deref().unwrap_or("Local");
-        if let Some(rank) = query.rank(name, details) {
+        let folded_name = name.to_lowercase();
+        if let Some(rank) = pattern.rank(name, &folded_name, &details.to_lowercase()) {
             matches.push((
-                rank,
+                (rank, folded_name != query, !folded_name.starts_with(&query)),
                 Row {
-                    label: format!("{name} · {details}"),
+                    label: format!("{name}{PROFILE_SEPARATOR}{details}"),
                     id: CommandId::LaunchProfile(destination, name.clone(), endpoint),
                     chord: String::new(),
                     enabled: true,
@@ -346,7 +536,7 @@ fn search_tabs(
     active: Option<TabId>,
     windows: impl IntoIterator<Item = tab_windows::WindowEntries<SearchTab>>,
 ) -> Vec<Row> {
-    let Some((window_filter, query)) = tab_windows::window_query(query) else {
+    let Some((window_filter, query, pattern)) = query::Query::within_window(query) else {
         return Vec::new();
     };
     let mut matches = Vec::new();
@@ -362,39 +552,42 @@ fn search_tabs(
         let sibling = window != source;
         let window_label =
             (sibling || name.is_some()).then(|| tab_windows::window_label(window, name.as_ref()));
-        let name_query = name.as_ref().map(|name| name.as_str().to_lowercase());
+        let name = name.as_ref().map_or("", |name| name.as_str());
+        let folded_name = name.to_lowercase();
         for (index, tab) in entries.iter().enumerate() {
-            let title = tab.title.to_lowercase();
             let position = format!("Tab {}", index + 1);
+            let title = tab.title.to_lowercase();
             let position_query = position.to_lowercase();
-            let terms = format!("{title} {position_query}");
-            if query.split_whitespace().all(|word| {
-                terms.contains(word) || name_query.as_ref().is_some_and(|name| name.contains(word))
-            }) {
-                let rank = (
+            let Some(rank) = pattern.rank_fields([
+                (&tab.title, &title, true),
+                (name, &folded_name, true),
+                (&position, &position_query, false),
+            ]) else {
+                continue;
+            };
+            matches.push((
+                (
+                    rank,
                     title != query,
                     position_query != query,
                     !title.starts_with(&query),
                     sibling,
-                );
-                matches.push((
-                    rank,
-                    Row {
-                        id: CommandId::FocusTab(window, tab.group),
-                        label: tab.title.clone(),
-                        chord: match (
-                            window_label.as_deref(),
-                            !sibling && Some(tab.group) == active,
-                        ) {
-                            (Some(label), true) => format!("{label} · {position} · Current"),
-                            (Some(label), false) => format!("{label} · {position}"),
-                            (None, true) => format!("{position} · Current"),
-                            (None, false) => position,
-                        },
-                        enabled: true,
+                ),
+                Row {
+                    id: CommandId::FocusTab(window, tab.group),
+                    label: tab.title.clone(),
+                    chord: match (
+                        window_label.as_deref(),
+                        !sibling && Some(tab.group) == active,
+                    ) {
+                        (Some(label), true) => format!("{label} · {position} · Current"),
+                        (Some(label), false) => format!("{label} · {position}"),
+                        (None, true) => format!("{position} · Current"),
+                        (None, false) => position,
                     },
-                ));
-            }
+                    enabled: true,
+                },
+            ));
         }
     }
     matches.sort_by_key(|(rank, _)| *rank);
@@ -403,22 +596,36 @@ fn search_tabs(
 
 impl TerminalApp {
     pub(super) fn closed_tab_rows(&self, query: &str) -> Vec<Row> {
-        let query = query.to_lowercase();
-        self.closed_tabs
+        let pattern = query::Query::names_and_details(query);
+        let mut matches: Vec<_> = self
+            .closed_tabs
             .iter()
             .rev()
-            .filter(|tab| tab.matches(&query))
-            .map(|tab| Row {
-                id: CommandId::ReopenTabFromHistory(tab.group),
-                label: tab.title.clone(),
-                chord: if tab.is_opening() {
-                    format!("{} · Opening", tab.detail())
-                } else {
-                    tab.detail()
-                },
-                enabled: !tab.is_opening(),
+            .filter_map(|tab| {
+                let position = tab.position();
+                let fields = tab
+                    .search_fields()
+                    .chain(std::iter::once((position.as_str(), false)));
+                let rank = pattern.rank_text_fields(fields)?;
+                let detail = tab.detail();
+                Some((
+                    rank,
+                    Row {
+                        id: CommandId::ReopenTabFromHistory(tab.group),
+                        label: tab.title.clone(),
+                        chord: if tab.is_opening() {
+                            format!("{detail} · Opening")
+                        } else {
+                            detail
+                        },
+                        enabled: !tab.is_opening(),
+                    },
+                ))
             })
-            .collect()
+            .collect();
+        // Keep newest first among equivalent matches, including an empty search.
+        matches.sort_by_key(|(rank, _)| *rank);
+        matches.into_iter().map(|(_, row)| row).collect()
     }
 
     pub(super) fn tab_search_entries(&self, follow_titles: bool) -> Vec<SearchTab> {
@@ -453,13 +660,27 @@ impl TerminalApp {
         )
     }
 
-    pub(super) fn command_rows(&self, query: &str) -> Vec<Row> {
-        let mut rows = vec![Row {
-            id: CommandId::FindSavedManuals,
-            label: FIND_SAVED_MANUAL_LABEL.into(),
-            chord: String::new(),
-            enabled: !self.command_reference.subpanel_open(),
-        }];
+    pub(super) fn command_rows(&self, query: &str) -> CommandResults {
+        let mut rows = vec![
+            Row {
+                id: CommandId::FindSavedManuals,
+                label: FIND_SAVED_MANUAL_LABEL.into(),
+                chord: String::new(),
+                enabled: !self.command_reference.subpanel_open(),
+            },
+            Row {
+                id: CommandId::FindSavedDiagnostics,
+                label: FIND_SAVED_DIAGNOSTIC_LABEL.into(),
+                chord: String::new(),
+                enabled: !self.command_reference.subpanel_open(),
+            },
+            Row {
+                id: CommandId::CompareDiagnosticHistory,
+                label: COMPARE_DIAGNOSTIC_HISTORY_LABEL.into(),
+                chord: String::new(),
+                enabled: !self.command_reference.subpanel_open(),
+            },
+        ];
         let exited = self.tabs.active().and_then(AppTab::exited_pane);
         let arrangement = self.pane_arrangement();
         let directory_split = self.directory_split_origin();
@@ -477,6 +698,7 @@ impl TerminalApp {
             &mut rows,
         );
         let origin = self.paste_origin();
+        let shared_ssh_split = self.shared_ssh_split_origin();
         let broadcast = self.broadcast_offer();
         let live = self.tabs.active().and_then(|tab| match &tab.page {
             Page::Terminal(live) => Some(live),
@@ -535,9 +757,17 @@ impl TerminalApp {
             if matches!(&row.id, CommandId::Menu(label) if label == live_profile::SAVE) {
                 row.id = CommandId::SaveLiveProfile(self.saveable_ssh_origin());
             }
+            if matches!(&row.id, CommandId::Menu(label) if label == quick_connect::FROM_SELECTION) {
+                row.id = CommandId::QuickConnectSelection(origin);
+            }
             if matches!(&row.id, CommandId::Menu(label) if label == directory_split::OPEN_EXPLORER)
             {
                 row.id = CommandId::OpenExplorer(directory_split.clone());
+            }
+            if let CommandId::Menu(label) = &row.id
+                && let Some(axis) = directory_split::shared_axis(label)
+            {
+                row.id = CommandId::SplitOnSshConnection(axis, shared_ssh_split);
             }
             if let CommandId::Menu(label) = &row.id
                 && let Some(pinned) = tab_pin_command(label)
@@ -654,6 +884,22 @@ impl TerminalApp {
             enabled: pane.is_some() && self.export.pending.is_none(),
         });
         let frame = live.map(|tab| tab.session.frames.load());
+        for scope in [SftpFolderScope::Bookmarks, SftpFolderScope::Visited] {
+            let origin = self.sftp_folder_origin(scope);
+            rows.push(Row {
+                id: CommandId::FindSftpFolder(scope, origin),
+                label: scope.action_label().into(),
+                chord: String::new(),
+                enabled: origin.is_some(),
+            });
+        }
+        let saved_search_origin = self.sftp_saved_search_origin();
+        rows.push(Row {
+            id: CommandId::FindSavedSftpSearch(saved_search_origin),
+            label: RUN_SAVED_SFTP_SEARCH_LABEL.into(),
+            chord: String::new(),
+            enabled: saved_search_origin.is_some(),
+        });
         if let Some(origin) = origin
             && let Some(frame) = &frame
             && let Some(screen) = frame.bookmark_screen()
@@ -709,7 +955,7 @@ impl TerminalApp {
                 None => {
                     // Pane commands absent from the native menu require a different layout or source.
                     let enabled = match shortcut {
-                        Shortcut::NewTab => true,
+                        Shortcut::NewTab | Shortcut::FindWorkspace => true,
                         Shortcut::CloseTab => tab_count > 0 && !self.active_tab_is_pinned(),
                         Shortcut::ClosePane => self.can_close_active_pane(),
                         Shortcut::Find | Shortcut::FindNext | Shortcut::FindPrevious => {
@@ -862,8 +1108,19 @@ impl TerminalApp {
                 }),
             );
         }
-        if let Some(group) = self.host_group_command_target() {
-            rows.extend(self.group_saved_rows(group));
+        let group = self.host_group_command_target();
+        let target = group.map_or_else(
+            || SavedCommandTarget::Pane(self.saved_command_origin()),
+            SavedCommandTarget::Group,
+        );
+        rows.push(Row {
+            id: CommandId::FindSavedCommands(target),
+            label: FIND_SAVED_COMMAND_LABEL.into(),
+            chord: String::new(),
+            enabled: self.saved_command_target_ready(target),
+        });
+        rows.extend(self.saved_command_rows(target));
+        if let Some(group) = group {
             rows.extend(self.roster_commands(group).into_iter().map(|command| Row {
                 label: command.label().into(),
                 id: CommandId::SshRoster(group, command),
@@ -905,50 +1162,61 @@ impl TerminalApp {
                     enabled: true,
                 }));
             }
-        } else {
-            let origin = self.saved_command_origin();
-            rows.extend(self.saved_commands.entries().iter().map(|entry| Row {
-                id: CommandId::SavedCommand(origin, entry.clone()),
-                label: format!("Insert command · {}", entry.name),
-                chord: String::new(),
-                enabled: origin.is_some(),
-            }));
         }
-        filter(rows, query)
+        CommandResults::window(
+            rows,
+            query,
+            self.palette_available_only,
+            &self.pinned_palette_actions,
+            &self.recent_palette_actions,
+        )
     }
 
-    fn group_saved_rows(&self, group: TabId) -> impl Iterator<Item = Row> + '_ {
-        self.saved_commands.entries().iter().map(move |entry| Row {
-            id: CommandId::GroupSavedCommand(group, entry.clone()),
-            label: format!("Load group command · {}", entry.name),
-            chord: String::new(),
-            enabled: true,
+    fn saved_command_target_ready(&self, target: SavedCommandTarget) -> bool {
+        match target {
+            SavedCommandTarget::Pane(origin) => {
+                origin.is_some() && self.saved_command_origin() == origin
+            }
+            SavedCommandTarget::Group(group) => self.host_group_command_target() == Some(group),
+        }
+    }
+
+    fn saved_command_rows(&self, target: SavedCommandTarget) -> impl Iterator<Item = Row> + '_ {
+        let enabled = self.saved_command_target_ready(target);
+        self.saved_commands.entries().iter().map(move |entry| {
+            let (action, id) = match target {
+                SavedCommandTarget::Pane(origin) => (
+                    "Insert command",
+                    CommandId::SavedCommand(origin, entry.clone()),
+                ),
+                SavedCommandTarget::Group(group) => (
+                    "Load group command",
+                    CommandId::GroupSavedCommand(group, entry.clone()),
+                ),
+            };
+            Row {
+                id,
+                label: format!("{action} · {}", entry.name),
+                chord: String::new(),
+                enabled,
+            }
         })
     }
 
-    pub(super) fn group_saved_command_rows(&self, group: TabId, query: &str) -> Vec<Row> {
-        if self.host_group_command_target() != Some(group) {
-            return Vec::new();
-        }
-        filter(self.group_saved_rows(group).collect(), query)
+    pub(super) fn saved_library_rows(&self, target: SavedCommandTarget, query: &str) -> Vec<Row> {
+        filter_commands(self.saved_command_rows(target).collect(), query)
     }
 
-    pub(super) fn group_recent_command_rows(&self, group: TabId, query: &str) -> Vec<Row> {
-        self.recent_group_commands(group, query)
+    pub(super) fn group_recent_command_rows(
+        &self,
+        group: TabId,
+        query: &str,
+        fuzzy: bool,
+    ) -> Vec<Row> {
+        self.recent_group_commands(group, query, fuzzy)
             .map(|(submission, command)| Row {
                 id: CommandId::GroupRecentCommand(group, submission),
                 label: command.into(),
-                chord: String::new(),
-                enabled: true,
-            })
-            .collect()
-    }
-
-    pub(super) fn group_run_rows(&self, group: TabId, query: &str) -> Vec<Row> {
-        self.group_run_choices(group, query)
-            .map(|(run, label)| Row {
-                id: CommandId::GroupRun(group, run),
-                label: format!("Run {run} · {label}"),
                 chord: String::new(),
                 enabled: true,
             })
@@ -966,9 +1234,47 @@ impl TerminalApp {
             }
             _ => None,
         };
-        self.close_picker(ctx);
+        if !matches!(
+            id,
+            CommandId::SwitchWorkspace(_) | CommandId::ChooseDiagnosticBaseline(_)
+        ) {
+            self.close_picker(ctx);
+        }
         let message = match id {
+            CommandId::UnavailablePin(_) => return,
             CommandId::FindSavedManuals => return self.open_saved_manual_search(ctx),
+            CommandId::FindSavedDiagnostics => {
+                return self.open_saved_diagnostics_picker(Search::SavedDiagnostics, ctx);
+            }
+            CommandId::CompareDiagnosticHistory => {
+                return self.open_saved_diagnostics_picker(Search::CompareDiagnosticHistory, ctx);
+            }
+            CommandId::OpenHistoryDiagnostic(entry) => {
+                if !self.command_reference.subpanel_open() {
+                    self.command_reference.close();
+                    self.open_history_diagnostic(&entry.artifact, ctx);
+                }
+                return;
+            }
+            CommandId::ChooseDiagnosticBaseline(entry) => {
+                return self.choose_diagnostic_baseline(entry, ctx);
+            }
+            CommandId::CompareHistoryDiagnostics([before, after]) => {
+                if !self.command_reference.subpanel_open() {
+                    self.command_reference.close();
+                    self.compare_history_diagnostics([&before.artifact, &after.artifact], ctx);
+                }
+                return;
+            }
+            CommandId::FindSavedCommands(target) => {
+                if self.saved_command_target_ready(target) {
+                    self.open_saved_command_library(target, ctx);
+                }
+                return;
+            }
+            CommandId::SwitchWorkspace(name) => {
+                return self.switch_workspace_from_picker(name, ctx);
+            }
             CommandId::OpenSavedManual(entry) => {
                 if let Some(lookup) = manual_lookup {
                     self.open_saved_manual_from_palette(lookup, entry);
@@ -977,6 +1283,9 @@ impl TerminalApp {
             }
             CommandId::RenamePane(target) => tab_title::show_pane(target),
             CommandId::SaveLiveProfile(origin) => live_profile::open(origin),
+            CommandId::QuickConnectSelection(origin) => {
+                Message::QuickConnect(quick_connect::Action::FromSelection(origin))
+            }
             CommandId::ReopenClosedTab(group) => Message::ReopenClosedTab(group),
             CommandId::ReopenTabFromHistory(group) => return self.reopen_closed_tab(group, ctx),
             CommandId::ReopenClosedPane(id) => Message::ReopenClosedPane(id),
@@ -985,6 +1294,9 @@ impl TerminalApp {
             CommandId::LocalForward(origin) => local_forwards::open(origin),
             CommandId::OpenInDirectory(destination, target) => {
                 directory_split::message(destination, target.as_ref())
+            }
+            CommandId::SplitOnSshConnection(axis, target) => {
+                directory_split::shared_split_message(axis, target)
             }
             CommandId::OpenExplorer(target) => directory_split::explorer_message(target.as_ref()),
             CommandId::CopyCurrentDirectory(target) => {
@@ -1103,6 +1415,33 @@ impl TerminalApp {
             CommandId::FindScrollbackBookmark(origin, screen) => {
                 return self.open_bookmark_search(origin, screen, ctx);
             }
+            CommandId::FindSftpFolder(scope, Some(origin)) => {
+                return self.open_sftp_folder_search(origin, scope, ctx);
+            }
+            CommandId::OpenSftpFolder(origin, source, path)
+                if self.sftp_folder_origin(source.scope()) == Some(origin) =>
+            {
+                Message::Files(FileAction::OpenSftpFolder(
+                    origin.pane,
+                    origin.connection,
+                    source,
+                    path,
+                ))
+            }
+            CommandId::FindSftpFolder(_, None) | CommandId::OpenSftpFolder(..) => return,
+            CommandId::FindSavedSftpSearch(Some(origin)) => {
+                return self.open_saved_sftp_search_picker(origin, ctx);
+            }
+            CommandId::RunSavedSftpSearch(origin, choice)
+                if self.sftp_saved_search_origin() == Some(origin) =>
+            {
+                Message::Files(FileAction::RunSavedSftpSearch(
+                    origin.pane,
+                    origin.connection,
+                    choice,
+                ))
+            }
+            CommandId::FindSavedSftpSearch(None) | CommandId::RunSavedSftpSearch(..) => return,
             CommandId::OpenScrollbackBookmark(origin, screen, row) => {
                 return self.reveal_bookmark(origin, screen, row);
             }
@@ -1164,8 +1503,311 @@ impl TerminalApp {
     }
 }
 
+pub(super) fn search_help(height: f64, mode: Search) -> View {
+    let (heading, tips) = match mode {
+        Search::Profiles(_) => (
+            "Profile search syntax",
+            [
+                "fltnrth matches Fleet North by letters in order.",
+                "'fleet matches a literal substring. 'north' matches a whole word.",
+                "^fleet matches the start of a name. :2222$ matches the end of an SSH address.",
+                "!staging excludes a term. north | west matches either term.",
+                r"Use \ to escape a space or operator, as in ^fleet\ north$.",
+            ],
+        ),
+        Search::Tabs => (
+            "Tab search syntax",
+            [
+                "ckpttls matches Cockpit tools by letters in order.",
+                "'cockpit matches a literal substring. 'tools' matches a whole word.",
+                r"^cockpit matches the start of a title. ^tab\ 2$ matches the second tab.",
+                "!logs excludes a term. tools | build matches either term.",
+                "Add Window 2 to limit results to that window.",
+            ],
+        ),
+        Search::Windows => (
+            "Window search syntax",
+            [
+                "prdflt matches Production Fleet by letters in order.",
+                "'fleet matches a literal substring. 'build' matches a whole word.",
+                r"^production matches the start of a name. ^window\ 2$ matches the window number.",
+                "!logs excludes a term. fleet | admin matches either term.",
+                "Combine the window name with its active tab title. Add Window 2 for an exact window scope.",
+            ],
+        ),
+        Search::ClosedTabs => (
+            "Closed tab search syntax",
+            [
+                "oprtns matches Operations by letters in order.",
+                "'oper matches a literal substring. 'build' matches a whole word.",
+                r"^oper matches the start of a name. ^tab\ 1$ matches the former position.",
+                "!scratch excludes a term. operations | build matches either term.",
+                "Combine a name with a profile or SSH address. :2222$ matches the SSH port.",
+            ],
+        ),
+        Search::Workspaces => (
+            "Workspace search syntax",
+            [
+                "bcon matches Build console by letters in order.",
+                "'build matches a literal substring. 'logs' matches a whole word.",
+                r"^build matches the start of a name. ^build\ console$ matches the whole name.",
+                "!staging excludes a term. build | ops matches either term.",
+                "Combine names with SSH addresses. ^ops@ :2290$ matches an SSH user and port.",
+            ],
+        ),
+        Search::CommandHistory => (
+            "Command history search syntax",
+            [
+                "Enable Fuzzy search with F6 to use search operators.",
+                "gst matches git status by letters in order. 'status' matches a whole word.",
+                "^git matches the start of a command. :2290$ matches the end of an SSH address.",
+                "!debug excludes a term. build | test matches either term.",
+                r"Use \ to escape a space or operator. Switch off Fuzzy search to match retained output.",
+            ],
+        ),
+        Search::RunningCommands => (
+            "Running command search syntax",
+            [
+                "Press F6 or check Fuzzy search to use search operators.",
+                "gst matches git status by letters in order. 'status' matches a whole word.",
+                "^git matches a command prefix. :2290$ matches the end of an SSH address.",
+                "!debug excludes a term. build | test matches either term.",
+                r"Use \ to escape a space or operator, as in ^pane\ 2$.",
+            ],
+        ),
+        Search::GroupRecent(_) => (
+            "Recent group command search syntax",
+            [
+                "Press F6 or check Fuzzy search to use search operators.",
+                "gst matches git status by letters in order. 'status' matches a whole word.",
+                "^git matches a command prefix. !debug excludes a term.",
+                r"Use \ to escape spaces or operators. \| finds a literal pipe.",
+                "Enter loads the exact command into the draft for review.",
+            ],
+        ),
+        Search::GroupRuns(_) | Search::WindowGroupRuns(WindowRunScope::All) => (
+            "Group run search syntax",
+            [
+                "Press F6 or check Fuzzy search to use search operators.",
+                "prb matches probe by letters in order. ^deploy matches a command prefix.",
+                "#3 matches run 3 exactly. #3 | #12 matches either run. !#3 excludes run 3.",
+                "'probe' matches a whole word. !debug excludes a term.",
+                r"Use \ to escape a space or operator. Type '#3 for literal text.",
+            ],
+        ),
+        Search::WindowGroupRuns(WindowRunScope::ArmedOutputAlerts) => (
+            "Armed output alert search syntax",
+            [
+                "Press F6 or check Fuzzy search to use search operators.",
+                "dply matches deploy by letters in order in a group name or command.",
+                "#3 matches run 3 exactly. #3 | #12 matches either run. !#3 excludes run 3.",
+                "'ready' matches a whole word. !debug excludes a term.",
+                r"Use \ to escape rule punctuation, as in \^ready\$.",
+            ],
+        ),
+        Search::SavedSftpSearches(_) => (
+            "Saved SFTP search syntax",
+            [
+                "lrgbl matches Large build files by letters in the preset name.",
+                "'build matches a literal substring. 'logs' matches a whole word.",
+                "^/srv/ limits matches to search roots under /srv. logs$ matches a name or path ending in logs.",
+                "!archive excludes a term. build | logs matches either term.",
+                r"Use \ to escape a space or operator. Enter runs the saved search.",
+            ],
+        ),
+        Search::SftpFolders(_, scope) => (
+            match scope {
+                SftpFolderScope::Bookmarks => "SFTP bookmark search syntax",
+                SftpFolderScope::Visited => "Visited SFTP folder search syntax",
+            },
+            [
+                "bldout matches build-output by letters in the folder name.",
+                "'build matches a literal substring. 'logs' matches a whole word.",
+                "^/srv/ limits matches to paths under /srv. logs$ matches a path ending in logs.",
+                "!archive excludes a term. logs | work matches either term.",
+                r"Use \ to escape a space or operator. Enter opens the folder in SFTP.",
+            ],
+        ),
+        Search::Bookmarks(..) => (
+            "Scrollback bookmark search syntax",
+            [
+                "dplalph matches Deploy Alpha by letters in order.",
+                "'deploy matches a literal substring. 'alpha' matches a whole word.",
+                "^deploy matches the start of the marked line. back$ matches lines in scrollback.",
+                "!omega excludes a term. alpha | omega matches either term.",
+                r"Use \ to escape a space or operator, as in ^deploy\ alpha.",
+            ],
+        ),
+        Search::SavedManuals => (
+            "Saved manual search syntax",
+            [
+                "tmrgn matches Team rg notes by letters in order.",
+                "'notes' matches a whole word. ^team matches the start of a title.",
+                "^rg$ matches the command name. ^linux$ matches the platform.",
+                "!unavailable hides missing pages. linux | common accepts either platform.",
+                r"Use \ to escape a space or operator, as in ^team\ rg\ notes$.",
+            ],
+        ),
+        Search::SavedDiagnostics | Search::CompareDiagnosticHistory => (
+            "Saved diagnostic search syntax",
+            [
+                "bldlog matches build-log by letters in order.",
+                "'capture matches a literal substring. 'pinned' finds pinned entries.",
+                r"Use ^packet\ excerpts$ for the exact type or .pcapng$ for a path ending.",
+                "!draft excludes a term. triage | syscall matches either term.",
+                if mode == Search::CompareDiagnosticHistory {
+                    "Enter chooses the baseline, then the file to compare. Escape returns to the current view."
+                } else {
+                    "Enter reopens the saved file or pair. Escape returns to the current view."
+                },
+            ],
+        ),
+        Search::SavedCommands(_) => (
+            "Saved command search syntax",
+            [
+                "stschk matches Status check by letters in order.",
+                "'check' matches a whole word. ^status matches the start of a saved name.",
+                r"^status\ check$ matches the full name.",
+                "!backup excludes a term. status | logs accepts either term.",
+                "Enter inserts the command in the shell or loads it into the group draft for review.",
+            ],
+        ),
+        _ => (
+            "Command search syntax",
+            [
+                "rnmtb matches Rename tab by letters in order.",
+                "'raw matches a literal substring. 'tab' matches a whole word.",
+                "^open matches the start of a name. F8$ matches the end of a shortcut.",
+                "!recent excludes a term. tab | pane matches either term.",
+                r"Use \ to escape a space or operator, as in ^rename\ tab.",
+            ],
+        ),
+    };
+    search_guide(height, heading, tips)
+}
+
+pub(super) fn search_help_button(
+    topic: &str,
+    visible: bool,
+    shortcut: bool,
+    click: Callback<()>,
+) -> View {
+    let verb = if visible { "Hide" } else { "Show" };
+    let label = format!("{verb} {topic} search syntax");
+    let hint = if shortcut { " · F1" } else { "" };
+    Button::new()
+        .grid_column(1)
+        .style(ButtonStyle::Subtle)
+        .automation_name(&label)
+        .on_click(click)
+        .content("?")
+        .tooltip_with(title_tools::below(format!("{label}{hint}")))
+}
+
+pub(super) fn search_guide(height: f64, heading: &str, tips: [&str; 5]) -> View {
+    let children = std::iter::once(KeyedView::new("heading", TextBlock::new().text(heading)))
+        .chain(tips.into_iter().enumerate().map(|(index, text)| {
+            KeyedView::new(
+                index,
+                TextBlock::new()
+                    .font_size(13.0)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .text(text),
+            )
+        }));
+    ScrollViewer::new()
+        .max_height(height)
+        .content(StackPanel::new().spacing(3.0).keyed_children(children))
+}
+
+pub(super) struct PageLayout<'a> {
+    pub(super) page_size: usize,
+    help_height: f64,
+    pinned_count: usize,
+    recent_count: usize,
+    pin_error: Option<&'a str>,
+    workspace_status: Option<&'a str>,
+}
+
+pub(super) fn page_layout<'a>(
+    results: &CommandResults,
+    mode: Search,
+    app: &'a TerminalApp,
+) -> PageLayout<'a> {
+    let narrow_history = app.width < 520.0;
+    let running = app
+        .picker
+        .as_ref()
+        .filter(|_| mode == Search::RunningCommands);
+    let show_help = mode.supports_search_syntax()
+        && app
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.palette_search_help);
+    let help_height = if show_help {
+        ((app.window_height - 232.0) * 0.55).clamp(60.0, 156.0)
+    } else {
+        0.0
+    };
+    let search_height = if mode == Search::CommandHistory {
+        if narrow_history { 340.0 } else { 268.0 }
+    } else if mode == Search::RunningCommands {
+        running.map_or(332.0, pane_picker::Picker::running_controls_height)
+    } else if mode.fuzzy_search_label().is_some() {
+        192.0
+    } else if mode == Search::ClosedTabs && !results.rows.is_empty() {
+        196.0
+    } else if mode == Search::Window {
+        234.0
+    } else {
+        156.0
+    };
+    let CommandResults {
+        pinned_count,
+        recent_count,
+        ..
+    } = *results;
+    let pin_error = (mode == Search::Window)
+        .then_some(app.pinned_palette_actions.error.as_deref())
+        .flatten();
+    let workspace_status = app
+        .picker
+        .as_ref()
+        .and_then(pane_picker::Picker::workspace_status);
+    let header_height = match (pinned_count > 0, recent_count > 0) {
+        (true, true) => 66.0,
+        (true, false) | (false, true) => 44.0,
+        (false, false) => 0.0,
+    } + if pin_error.is_some() { 28.0 } else { 0.0 }
+        + if workspace_status.is_some() {
+            28.0
+        } else {
+            0.0
+        }
+        + if app
+            .picker
+            .as_ref()
+            .and_then(pane_picker::Picker::diagnostic_baseline)
+            .is_some()
+        {
+            28.0
+        } else {
+            0.0
+        };
+    let page_size = ((app.window_height - search_height - header_height - help_height) / 40.0)
+        .clamp(1.0, 10.0) as usize;
+    PageLayout {
+        page_size,
+        help_height,
+        pinned_count,
+        recent_count,
+        pin_error,
+        workspace_status,
+    }
+}
+
 pub(super) fn view(
-    rows: &[Row],
+    commands: &CommandResults,
     selected: usize,
     query: &str,
     input: &ElementRef<TextBox>,
@@ -1173,28 +1815,45 @@ pub(super) fn view(
     app: &TerminalApp,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
+    let PageLayout {
+        page_size: page,
+        help_height,
+        pinned_count,
+        recent_count,
+        pin_error,
+        workspace_status,
+    } = page_layout(commands, mode, app);
+    let rows = &commands.rows;
+    let show_help = help_height > 0.0;
     let narrow_history = app.width < 520.0;
     let running = app
         .picker
         .as_ref()
         .filter(|_| mode == Search::RunningCommands);
-    let search_height = if mode == Search::CommandHistory {
-        if narrow_history { 304.0 } else { 232.0 }
-    } else if mode == Search::RunningCommands {
-        running.map_or(296.0, pane_picker::Picker::running_controls_height)
-    } else if mode == Search::ClosedTabs && !rows.is_empty() {
-        196.0
-    } else {
-        156.0
-    };
-    let page = ((app.window_height - search_height) / 40.0).clamp(1.0, 10.0) as usize;
     let first = selected / page * page;
-    let search_label = mode.placeholder();
-    let split_details = matches!(mode, Search::Windows | Search::SavedManuals);
+    let diagnostic_baseline = app
+        .picker
+        .as_ref()
+        .and_then(pane_picker::Picker::diagnostic_baseline);
+    let search_label = if diagnostic_baseline.is_some() {
+        "Search diagnostic candidate"
+    } else {
+        mode.placeholder()
+    };
+    let split_details = matches!(
+        mode,
+        Search::Windows
+            | Search::Workspaces
+            | Search::SavedManuals
+            | Search::SavedSftpSearches(_)
+            | Search::SavedDiagnostics
+            | Search::CompareDiagnosticHistory
+    );
     let trimming = if matches!(
         mode,
         Search::Tabs
             | Search::Windows
+            | Search::Workspaces
             | Search::ClosedTabs
             | Search::CommandHistory
             | Search::RunningCommands
@@ -1203,14 +1862,49 @@ pub(super) fn view(
             | Search::GroupRuns(_)
             | Search::WindowGroupRuns(_)
             | Search::Bookmarks(..)
+            | Search::SftpFolders(..)
+            | Search::SavedSftpSearches(_)
             | Search::SavedManuals
+            | Search::SavedDiagnostics
+            | Search::CompareDiagnosticHistory
     ) {
         TextTrimming::CharacterEllipsis
     } else {
         TextTrimming::None
     };
+    let help_button = if mode.supports_search_syntax() {
+        let topic = match mode {
+            Search::Profiles(_) => "profile",
+            Search::Tabs => "tab",
+            Search::Windows => "window",
+            Search::Workspaces => "workspace",
+            Search::ClosedTabs => "closed tab",
+            Search::CommandHistory => "command history",
+            Search::RunningCommands => "running command",
+            Search::GroupRecent(_) => "recent group command",
+            Search::GroupRuns(_) | Search::WindowGroupRuns(WindowRunScope::All) => "group run",
+            Search::WindowGroupRuns(WindowRunScope::ArmedOutputAlerts) => "armed output alert",
+            Search::Bookmarks(..) => "scrollback bookmark",
+            Search::SftpFolders(_, SftpFolderScope::Bookmarks) => "SFTP bookmark",
+            Search::SftpFolders(_, SftpFolderScope::Visited) => "visited SFTP folder",
+            Search::SavedSftpSearches(_) => "saved SFTP search",
+            Search::SavedManuals => "saved manual",
+            Search::SavedDiagnostics => "saved diagnostic",
+            Search::CompareDiagnosticHistory => "diagnostic comparison file",
+            Search::SavedCommands(_) => "saved command",
+            _ => "command",
+        };
+        search_help_button(
+            topic,
+            show_help,
+            true,
+            ctx.callback(|_| Message::Shortcut(Shortcut::PickerSearchHelp)),
+        )
+    } else {
+        View::empty()
+    };
     let search = Grid::new()
-        .columns([GridLength::STAR, GridLength::Auto])
+        .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
         .children((
             TextBox::new()
                 .element_ref(input)
@@ -1219,16 +1913,19 @@ pub(super) fn view(
                     Search::Profiles(
                         ProfileDestination::Tab | ProfileDestination::Split { .. },
                     ) => "Search by profile name or SSH address",
+                    Search::Workspaces => "Name, tab, pane, profile or SSH host",
                     _ => search_label,
                 })
                 .automation_name(search_label)
                 .on_text_changed(ctx.callback(Message::PickerQuery)),
+            help_button,
             Button::new()
-                .grid_column(1)
+                .grid_column(2)
                 .style(ButtonStyle::Subtle)
                 .automation_name(match mode {
                     Search::Tabs => "Close tab search",
                     Search::Windows => "Close window search",
+                    Search::Workspaces => "Close workspace search",
                     Search::CommandHistory => "Close command history search",
                     Search::RunningCommands
                         if running
@@ -1239,20 +1936,128 @@ pub(super) fn view(
                     Search::RunningCommands => "Close running command search",
                     Search::Profiles(_) => "Close profile search",
                     Search::Bookmarks(..) => "Close bookmark search",
+                    Search::SftpFolders(_, SftpFolderScope::Bookmarks) => {
+                        "Close SFTP bookmark search"
+                    }
+                    Search::SftpFolders(_, SftpFolderScope::Visited) => {
+                        "Close visited SFTP folder search"
+                    }
+                    Search::SavedSftpSearches(_) => "Close saved SFTP search",
                     Search::SavedManuals => "Close saved manual search",
+                    Search::SavedDiagnostics => "Close saved diagnostic search",
+                    Search::CompareDiagnosticHistory => "Cancel diagnostic comparison",
+                    Search::SavedCommands(_) => "Close saved command search",
+                    Search::GroupRecent(_) => "Close recent group command search",
                     _ => "Close command palette",
                 })
                 .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerCancel)))
                 .content(TextBlock::new().text("×")),
         ));
+    let pattern = match mode {
+        Search::Window | Search::SavedCommands(_) => Some(query::Query::new(query)),
+        Search::Profiles(_)
+        | Search::Bookmarks(..)
+        | Search::SftpFolders(..)
+        | Search::SavedSftpSearches(_)
+        | Search::SavedManuals
+        | Search::SavedDiagnostics
+        | Search::CompareDiagnosticHistory => Some(query::Query::names_and_details(query)),
+        _ => None,
+    }
+    .filter(|query| !query.is_empty());
     let mut results = Vec::new();
+    if let Some(baseline) = diagnostic_baseline {
+        results.push(KeyedView::new(
+            "diagnostic-comparison-baseline",
+            TextBlock::new()
+                .text(diagnostics::baseline_caption(baseline))
+                .text_trimming(TextTrimming::CharacterEllipsis),
+        ));
+    }
+    if let Some(status) = workspace_status {
+        results.push(KeyedView::new(
+            "workspace-status",
+            TextBlock::new()
+                .text(status)
+                .text_wrapping(TextWrapping::Wrap),
+        ));
+    }
+    if let Some(error) = pin_error {
+        results.push(KeyedView::new(
+            "pin-status",
+            TextBlock::new()
+                .text(error)
+                .text_wrapping(TextWrapping::Wrap),
+        ));
+    }
+    let recent_end = pinned_count + recent_count;
     for (index, row) in rows.iter().enumerate().skip(first).take(page) {
+        if recent_end > 0 && (index == first || index == pinned_count || index == recent_end) {
+            let section = if index < pinned_count {
+                "Pinned actions"
+            } else if index < recent_end {
+                "Recent actions"
+            } else {
+                "Other actions"
+            };
+            results.push(KeyedView::new(
+                section,
+                TextBlock::new().text(section).font_size(12.0),
+            ));
+        }
         let id = row.id.clone();
         let caption = if row.chord.is_empty() {
             row.label.clone()
         } else {
             format!("{}    {}", row.label, row.chord)
         };
+        let [label_highlights, chord_highlights] =
+            pattern.as_ref().map_or_else(Default::default, |query| {
+                if let CommandId::LaunchProfile(_, name, endpoint) = &row.id {
+                    let [mut label, details] =
+                        query.highlights(name, endpoint.as_deref().unwrap_or("Local"));
+                    let offset = name.len() + PROFILE_SEPARATOR.len();
+                    label.extend(
+                        details
+                            .into_iter()
+                            .map(|range| (range.start + offset)..(range.end + offset)),
+                    );
+                    [label, Vec::new()]
+                } else if matches!(&row.id, CommandId::OpenSavedManual(_)) {
+                    let fields = saved_manual_fields(row);
+                    let [label, mut platform, detail] = query.highlight_fields(fields);
+                    let offset = fields[1].0.len() + MANUAL_SEPARATOR.len();
+                    platform.extend(
+                        detail
+                            .into_iter()
+                            .map(|range| (range.start + offset)..(range.end + offset)),
+                    );
+                    [label, platform]
+                } else if matches!(mode, Search::SftpFolders(..)) {
+                    let name = row.label.rsplit('/').next().unwrap_or(&row.label);
+                    let [name_matches, mut path_matches] =
+                        query.highlight_fields([(name, true), (&row.label, false)]);
+                    let offset = row.label.len() - name.len();
+                    path_matches.extend(
+                        name_matches
+                            .into_iter()
+                            .map(|range| (range.start + offset)..(range.end + offset)),
+                    );
+                    [path_matches, Vec::new()]
+                } else if let Some(name) = row.saved_command_name()
+                    && let Some(prefix) = row.label.strip_suffix(name)
+                {
+                    let [name, mut label] =
+                        query.highlight_fields([(name, true), (&row.label, true)]);
+                    label.extend(
+                        name.into_iter()
+                            .map(|range| (range.start + prefix.len())..(range.end + prefix.len())),
+                    );
+                    [label, Vec::new()]
+                } else {
+                    query.highlights(&row.label, &row.chord)
+                }
+            });
         let button = Button::new()
             .automation_name(&caption)
             .is_enabled(row.enabled)
@@ -1272,23 +2077,22 @@ pub(super) fn view(
                         [GridLength::STAR, GridLength::Auto]
                     })
                     .children((
-                        TextBlock::new()
-                            .text(&row.label)
-                            .text_trimming(trimming)
-                            .horizontal_alignment(HorizontalAlignment::Left),
-                        TextBlock::new()
-                            .grid_column(1)
-                            .text(&row.chord)
-                            .text_trimming(if split_details {
+                        highlight::caption(&row.label, label_highlights, 0, trimming),
+                        highlight::caption(
+                            &row.chord,
+                            chord_highlights,
+                            1,
+                            if split_details {
                                 TextTrimming::CharacterEllipsis
                             } else {
                                 TextTrimming::None
-                            }),
+                            },
+                        ),
                     )),
             );
         results.push(KeyedView::new(index, button));
     }
-    if rows.is_empty() {
+    if rows.is_empty() && workspace_status.is_none() {
         results.push(KeyedView::new(
             "empty",
             TextBlock::new().text(
@@ -1298,11 +2102,25 @@ pub(super) fn view(
                         picker
                             .window_history_status()
                             .or_else(|| picker.bookmark_status(app))
+                            .or_else(|| picker.sftp_folder_error(app))
+                            .or_else(|| picker.saved_sftp_search_error(app))
                             .or_else(|| picker.saved_manual_status())
+                            .or_else(|| {
+                                matches!(
+                                    mode,
+                                    Search::SavedDiagnostics | Search::CompareDiagnosticHistory
+                                )
+                                .then(|| app.saved_diagnostic_search_status())
+                                .flatten()
+                            })
                     })
                     .unwrap_or_else(|| {
                         if mode.is_profiles() && app.profile_error.is_some() {
                             "Could not load profiles"
+                        } else if mode == Search::Window && app.palette_available_only {
+                            "No available commands match"
+                        } else if diagnostic_baseline.is_some() && query.trim().is_empty() {
+                            "No other saved files of the same type"
                         } else {
                             mode.empty(query)
                         }
@@ -1321,14 +2139,15 @@ pub(super) fn view(
                         .automation_name(match mode {
                             Search::Tabs => "Previous tabs",
                             Search::Windows => "Previous windows",
+                            Search::ClosedTabs => "Previous closed tabs",
+                            Search::Workspaces => "Previous workspaces",
                             Search::Profiles(_) => "Previous profiles",
                             _ => "Previous commands",
                         })
                         .is_enabled(first > 0)
-                        .on_click(ctx.callback(move |_| {
-                            Message::Shortcut(Shortcut::PickerMove(-(page as isize)))
-                        }))
-                        .content(TextBlock::new().text("‹")),
+                        .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerPage(-1))))
+                        .content(TextBlock::new().text("‹"))
+                        .tooltip_with(title_tools::below("Previous page · Page Up")),
                     TextBlock::new()
                         .vertical_alignment(VerticalAlignment::Center)
                         .text(format!("{}–{last} of {}", first + 1, rows.len())),
@@ -1336,14 +2155,15 @@ pub(super) fn view(
                         .automation_name(match mode {
                             Search::Tabs => "Next tabs",
                             Search::Windows => "Next windows",
+                            Search::ClosedTabs => "Next closed tabs",
+                            Search::Workspaces => "Next workspaces",
                             Search::Profiles(_) => "Next profiles",
                             _ => "Next commands",
                         })
                         .is_enabled(last < rows.len())
-                        .on_click(ctx.callback(move |_| {
-                            Message::Shortcut(Shortcut::PickerMove(page as isize))
-                        }))
-                        .content(TextBlock::new().text("›")),
+                        .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerPage(1))))
+                        .content(TextBlock::new().text("›"))
+                        .tooltip_with(title_tools::below("Next page · Page Down")),
                 )),
         ));
     }
@@ -1360,6 +2180,17 @@ pub(super) fn view(
     let running_controls = running.map_or_else(View::empty, |picker| {
         picker.running_command_controls(app, ctx)
     });
+    let fuzzy_search_control = app
+        .picker
+        .as_ref()
+        .map_or_else(View::empty, |picker| picker.fuzzy_search_control(ctx));
+    let availability = if mode == Search::Window {
+        app.picker.as_ref().map_or_else(View::empty, |picker| {
+            picker.palette_availability_control(app.palette_available_only, ctx)
+        })
+    } else {
+        View::empty()
+    };
     let reopen_window = if mode == Search::ClosedTabs && !rows.is_empty() {
         let group = app
             .picker
@@ -1375,12 +2206,39 @@ pub(super) fn view(
     } else {
         View::empty()
     };
+    let pin = if mode == Search::Window {
+        let state = rows
+            .get(selected)
+            .and_then(|row| app.pinned_palette_actions.selected_state(row));
+        let label = if state == Some(true) {
+            "Unpin selected action"
+        } else {
+            "Pin selected action"
+        };
+        app.picker.as_ref().map_or_else(View::empty, |picker| {
+            Button::new()
+                .automation_name(label)
+                .is_enabled(state.is_some())
+                .on_click(picker.palette_pin_callback(ctx))
+                .content(format!("{label}  Ctrl+Enter"))
+        })
+    } else {
+        View::empty()
+    };
     pane_picker::Picker::overlay(
         StackPanel::new().spacing(6.0).children((
             search,
+            availability,
+            if show_help {
+                search_help(help_height, mode)
+            } else {
+                View::empty()
+            },
             history_controls,
+            fuzzy_search_control,
             StackPanel::new().spacing(4.0).keyed_children(results),
             reopen_window,
+            pin,
             history_actions,
             running_controls,
         )),
@@ -1391,6 +2249,34 @@ pub(super) fn view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_command_operators_match_the_name_and_leave_the_command_text_intact() {
+        let group = |name: &str| Row {
+            id: CommandId::GroupSavedCommand(
+                1,
+                w11term::saved_commands::Entry {
+                    name: name.into(),
+                    text: "printf '%s' '!ready' | cat".into(),
+                },
+            ),
+            label: format!("Load group command · {name}"),
+            chord: String::new(),
+            enabled: true,
+        };
+        let rows = || vec![group("Status check"), group("Status backup")];
+        for query in [r"^status\ check$", "^status stschk !backup"] {
+            let result = filter_commands(rows(), query);
+            assert_eq!(result.len(), 1);
+            let CommandId::GroupSavedCommand(1, entry) = &result[0].id else {
+                panic!("expected a saved group command");
+            };
+            assert_eq!(entry.name, "Status check");
+            assert_eq!(entry.text, "printf '%s' '!ready' | cat");
+        }
+        assert!(filter_commands(rows(), r"\!ready").is_empty());
+        assert_eq!(filter_commands(rows(), "^load").len(), 2);
+    }
 
     #[test]
     fn tab_search_disambiguates_duplicate_titles_and_exact_window_numbers() {
@@ -1433,9 +2319,46 @@ mod tests {
         assert_eq!(named.len(), 1);
         assert_eq!(named[0].id, CommandId::FocusTab(12, 11));
 
-        let selected = search_tabs("  BUILD  window 2  tab 2  ", 1, Some(8), windows);
+        let abbreviated = search_tabs("WstCst Bld", 1, Some(8), windows.clone());
+        assert_eq!(abbreviated.len(), 1);
+        assert_eq!(abbreviated[0].id, CommandId::FocusTab(12, 11));
+
+        let selected = search_tabs("  Bld  window 2  tab 2  ", 1, Some(8), windows.clone());
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].id, CommandId::FocusTab(2, 10));
+
+        let selected = search_tabs(r"Window 2 ^b ^tab\ 2$ !other", 1, Some(8), windows.clone());
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].id, CommandId::FocusTab(2, 10));
+        let named = search_tabs(r"^west\ coast$ 'build'", 1, Some(8), windows.clone());
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].id, CommandId::FocusTab(12, 11));
+        assert!(search_tabs("window 2 window 12", 1, Some(8), windows).is_empty());
+    }
+
+    #[test]
+    fn tab_search_ranks_literal_matches_ahead_of_abbreviations() {
+        let windows = [tab_windows::WindowEntries {
+            window: 1,
+            name: None,
+            entries: [
+                SearchTab {
+                    group: 8,
+                    title: "Build logs".into(),
+                },
+                SearchTab {
+                    group: 9,
+                    title: "Last blg".into(),
+                },
+            ]
+            .into(),
+        }];
+
+        let rows = search_tabs("blg", 1, Some(8), windows);
+        assert_eq!(
+            rows.iter().map(|row| &row.id).collect::<Vec<_>>(),
+            [&CommandId::FocusTab(1, 9), &CommandId::FocusTab(1, 8)]
+        );
     }
 
     #[test]
@@ -1479,6 +2402,28 @@ mod tests {
         assert_eq!(labels("west lab")[0], "West lab · ops@[2001:db8::1]:6789");
         assert!(labels("west east").is_empty());
         assert_eq!(
+            labels("WSTLB 6792"),
+            ["West    lab · ops@[2001:db8::1]:6792"]
+        );
+        assert_eq!(
+            labels("wstlb ops@[2001:db8::1]:6789"),
+            ["West lab · ops@[2001:db8::1]:6789"]
+        );
+        assert!(labels("wstlb@6792").is_empty());
+        assert_eq!(
+            labels("^west 6792$ | 6789$ !6792"),
+            ["West lab · ops@[2001:db8::1]:6789"]
+        );
+        assert_eq!(
+            labels(r"^west\ lab$ 'ops'"),
+            ["West lab · ops@[2001:db8::1]:6789"]
+        );
+        assert!(labels("'wstlb").is_empty());
+        assert_eq!(
+            labels("!local 6792$"),
+            ["West    lab · ops@[2001:db8::1]:6792"]
+        );
+        assert_eq!(
             profile_search_rows(&catalog, ProfileDestination::Tab, "6792")[0].id,
             CommandId::LaunchProfile(
                 ProfileDestination::Tab,
@@ -1501,6 +2446,41 @@ mod tests {
             commands[0].id,
             CommandId::Profile(WINDOW_PROFILE_LABEL.into())
         );
+    }
+
+    #[test]
+    fn profile_abbreviations_rank_after_literal_results() {
+        let mut catalog = Profiles::default();
+        let names = [
+            "Process settings history",
+            "PowerShell",
+            "Remote psh helper",
+            "Staging 6 run 79 node 2",
+        ];
+        for name in names {
+            catalog.local.insert(
+                name.into(),
+                serde_json::from_value(serde_json::json!({"executable": "powershell.exe"}))
+                    .unwrap(),
+            );
+        }
+        catalog.profile_order = names.map(String::from).into();
+
+        let labels = |query| {
+            profile_search_rows(&catalog, ProfileDestination::Window, query)
+                .into_iter()
+                .map(|row| row.label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels("psh"),
+            [
+                "Remote psh helper · Local",
+                "PowerShell · Local",
+                "Process settings history · Local"
+            ]
+        );
+        assert!(labels("6792").is_empty());
     }
 
     #[test]
@@ -1539,7 +2519,7 @@ mod tests {
             false,
             &mut rows,
         );
-        let labels = filter(rows, "with")
+        let labels = filter_commands(rows, "with")
             .into_iter()
             .map(|r| r.label)
             .collect::<Vec<_>>();
@@ -1568,7 +2548,7 @@ mod tests {
             false,
             &mut rows,
         );
-        let found = filter(rows, "WEST ops");
+        let found = filter_commands(rows, "WEST ops");
         assert_eq!(found.len(), 1);
         let CommandId::Menu(callback) = &found[0].id else {
             panic!("expected menu command")
@@ -1598,7 +2578,7 @@ mod tests {
             false,
             &mut rows,
         );
-        let found = filter(rows, "duplicate layout");
+        let found = filter_commands(rows, "duplicate layout");
         assert_eq!(found.len(), 1);
         assert!(!found[0].enabled);
         assert!(found[0].label.contains("Select a terminal tab"));
@@ -1606,6 +2586,50 @@ mod tests {
             found[0].id,
             CommandId::Shortcut(Shortcut::DuplicateTabLayout)
         );
+    }
+
+    #[test]
+    fn command_abbreviations_rank_words_and_keep_literal_matches_first() {
+        let row = |label: &str, enabled| Row {
+            id: CommandId::Menu(label.to_owned()),
+            label: label.to_owned(),
+            chord: String::new(),
+            enabled,
+        };
+        let labels: Vec<_> = filter_commands(
+            vec![
+                row("Process settings history", true),
+                row("PowerShell", true),
+                row("PSH archives", false),
+                row("Shell Power", true),
+            ],
+            "pSh",
+        )
+        .into_iter()
+        .map(|row| row.label)
+        .collect();
+        assert_eq!(
+            labels,
+            ["PSH archives", "PowerShell", "Process settings history"]
+        );
+
+        let found = filter_commands(
+            vec![row("Rename tab title", true), row("Rename tab…", true)],
+            "rnmtb",
+        );
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].label, "Rename tab…");
+
+        let mut rename = row("Rename tab…", true);
+        rename.chord = "Ctrl+R".into();
+        let found = filter_commands(vec![row("Rename tab title", true), rename], "ctrl+r rnmtb");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].label, "Rename tab…");
+        assert_eq!(filter_commands(vec![row("Édit pane", true)], "Ét").len(), 1);
+
+        let label = format!("{} PowerShell", "a".repeat(1200));
+        let query = format!("{}psh", "a".repeat(70));
+        assert_eq!(filter_commands(vec![row(&label, true)], &query).len(), 1);
     }
 
     #[test]
@@ -1620,14 +2644,14 @@ mod tests {
             false,
             &mut rows,
         );
-        let found = filter(rows, " FOCUS ");
+        let found = filter_commands(rows, " FOCUS ");
         assert_eq!(found.len(), 2);
         assert_eq!(
             (found[0].label.as_str(), found[0].chord.as_str()),
             ("Focus right", "F8")
         );
         assert!(!found[1].enabled);
-        let found = filter(found, "f9  left");
+        let found = filter_commands(found, "f9  left");
         assert_eq!(
             found[0].id,
             CommandId::Shortcut(Shortcut::FocusPane(Direction::Left))

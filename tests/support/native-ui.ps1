@@ -12,14 +12,39 @@ public static class FixtureMessages {
     }
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    static IntPtr ThreadFocus(uint thread) {
+        var info = new GuiThreadInfo { Size = Marshal.SizeOf(typeof(GuiThreadInfo)) };
+        return GetGUIThreadInfo(thread, ref info) ? info.Focus : IntPtr.Zero;
+    }
+    public static IntPtr ForegroundFocus() { return ThreadFocus(0); }
+    public static IntPtr WindowRoot(IntPtr hwnd) {
+        return hwnd == IntPtr.Zero ? hwnd : GetAncestor(hwnd, 2); // GA_ROOT
+    }
+    public static bool HasForegroundInput(IntPtr window) {
+        var foreground = GetForegroundWindow();
+        return InputMatches(window, foreground, ForegroundFocus()) &&
+            GetForegroundWindow() == foreground;
+    }
+    static bool InputMatches(IntPtr window, IntPtr foreground, IntPtr focus) {
+        if (foreground == IntPtr.Zero || window == IntPtr.Zero) return false;
+        if (foreground == window || WindowRoot(foreground) == window) return true;
+        uint expectedPid, foregroundPid;
+        if (GetWindowThreadProcessId(window, out expectedPid) == 0 ||
+            GetWindowThreadProcessId(foreground, out foregroundPid) == 0 ||
+            foregroundPid != expectedPid) return false;
+        // Same-process helper HWNDs can be foreground while input remains in
+        // the terminal. Require the foreground input queue's real focus root.
+        return focus == window || WindowRoot(focus) == window;
+    }
     public static IntPtr FocusedWindow(IntPtr root, uint expectedPid) {
         uint pid;
         uint thread = GetWindowThreadProcessId(root, out pid);
-        var info = new GuiThreadInfo { Size = Marshal.SizeOf(typeof(GuiThreadInfo)) };
-        if (pid != expectedPid || !GetGUIThreadInfo(thread, ref info) || info.Focus == IntPtr.Zero)
-            return IntPtr.Zero;
-        GetWindowThreadProcessId(info.Focus, out pid);
-        return pid == expectedPid ? info.Focus : IntPtr.Zero;
+        if (thread == 0 || pid != expectedPid) return IntPtr.Zero;
+        var focus = ThreadFocus(thread);
+        if (focus == IntPtr.Zero) return IntPtr.Zero;
+        GetWindowThreadProcessId(focus, out pid);
+        return pid == expectedPid ? focus : IntPtr.Zero;
     }
     [DllImport("user32.dll", SetLastError=true)] public static extern bool PostMessage(
         IntPtr hwnd, uint msg, UIntPtr key, IntPtr detail);
@@ -268,7 +293,7 @@ function Move-NativeControlIntoView($Element, [hashtable]$Search) {
         $Search.scroll = $null
     }
 }
-function Select-NativeComboItem([string]$Selector, [string]$Name) {
+function Select-NativeComboItem([string]$Selector, [string]$Name, [switch]$Close) {
     $combo = [System.Windows.Automation.ControlType]::ComboBox
     $item = [System.Windows.Automation.ControlType]::ListItem
     $expand = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
@@ -296,16 +321,35 @@ function Select-NativeComboItem([string]$Selector, [string]$Name) {
             # WinUI can replace the controls while it lays out the dropdown.
         }
     }
+    if ($Close) {
+        $null = Wait-Until "'$Selector' dropdown to close" {
+            try {
+                $control = Find-Element $Selector $combo
+                if (!$control) { return }
+                $popup = $control.GetCurrentPattern($expand)
+                if ($popup.Current.ExpandCollapseState -eq 'Collapsed') { return $true }
+                $popup.Collapse()
+            } catch [System.Windows.Automation.ElementNotAvailableException] {
+                # Selecting an item can rebuild the control before the popup closes.
+            }
+        }
+    }
 }
-function Get-ScrollableMenuAction([string]$TriggerName, [string]$Name, [switch]$VisibleItem) {
+function Get-ScrollableMenuAction([string]$TriggerName, [string]$Name, [switch]$VisibleItem, [switch]$AllowDisabled) {
     $button = [System.Windows.Automation.ControlType]::Button
     $search = @{ scroll = $null }
-    Get-NativeMenuAction $TriggerName $Name -VisibleItem:$VisibleItem -Reveal {
+    Get-NativeMenuAction $TriggerName $Name -VisibleItem:$VisibleItem -AllowDisabled:$AllowDisabled -Reveal {
         Move-NativeControlIntoView (Find-Element $TriggerName $button) $search
     }
 }
 function Get-RunAction([string]$Name) {
-    Get-ScrollableMenuAction 'Run actions' $Name
+    # A cancelled file picker can vanish before the app clears its export flag.
+    # An open flyout may still show the disabled item from that earlier state.
+    Wait-Until "enabled '$Name' in 'Run actions'" {
+        $item = Get-ScrollableMenuAction 'Run actions' $Name -VisibleItem -AllowDisabled
+        if ($item.Current.IsEnabled) { return $item }
+        Close-NativeMenu $Name
+    }
 }
 function Invoke-RunAction([string]$Name) {
     Invoke-Button (Get-RunAction $Name)
@@ -427,18 +471,34 @@ function Press-FocusedKey([uint32]$Key) {
     }
     return $target
 }
+function Test-RetiredNativeProvider($Failure) {
+    $cause = $Failure.Exception.GetBaseException()
+    $cause -is [System.Windows.Automation.ElementNotAvailableException] -or
+        ($cause -is [Runtime.InteropServices.COMException] -and $cause.HResult -eq -2147467259) # E_FAIL
+}
 function Wait-PickerEditor([string]$Label, [string]$Action) {
     $type = [System.Windows.Automation.ControlType]::Edit
     try {
         return Wait-Until "$Action to focus '$Label'" {
-            $entry = Find-Element $Label $type
-            if ($entry -and $entry.Current.HasKeyboardFocus) { $entry }
+            try {
+                $entry = Find-Element $Label $type
+                if ($entry -and $entry.Current.HasKeyboardFocus) { $entry }
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+            }
         }
     } catch {
-        $mounted = $null -ne (Find-Element $Label $type)
-        $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
-        $focus = if ($focused -and $focused.Current.ProcessId -eq $app.Id) { $focused.Current.Name } else { '(outside fixture)' }
-        throw "$_ Search edit mounted: $mounted. Foreground HWND: $([FixtureMessages]::GetForegroundWindow()), fixture HWND: $window. Focus: $focus"
+        $failure = $_
+        $mounted = '(unavailable)'
+        $focus = '(unavailable)'
+        try {
+            $mounted = $null -ne (Find-Element $Label $type)
+            $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+            $focus = if ($focused -and $focused.Current.ProcessId -eq $app.Id) { $focused.Current.Name } else { '(outside fixture)' }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+        throw "$failure Search edit mounted: $mounted. Foreground HWND: $([FixtureMessages]::GetForegroundWindow()), fixture HWND: $window. Focus: $focus"
     }
 }
 function Open-Palette([string]$Command) {
@@ -448,6 +508,9 @@ function Open-Palette([string]$Command) {
 function Run-Palette([string]$Command, [switch]$Enter) {
     $field = Open-Palette $Command
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Command)
+    Invoke-PaletteResult $Command -Enter:$Enter
+}
+function Invoke-PaletteResult([string]$Command, [switch]$Enter) {
     # UI Automation can expose the button name while WinUI is replacing its
     # provider after filtering. Reacquire the row until it is invokable.
     $null = Wait-Until "invoke palette command '$Command'" {
@@ -460,11 +523,7 @@ function Run-Palette([string]$Command, [switch]$Enter) {
                 return $true
             }
         } catch {
-            # Invoke on a retired WinUI provider can return either error.
-            $cause = $_.Exception.GetBaseException()
-            $retired = $cause -is [System.Windows.Automation.ElementNotAvailableException] -or
-                       ($cause -is [Runtime.InteropServices.COMException] -and $cause.HResult -eq -2147467259) # E_FAIL
-            if (!$retired) { throw }
+            if (!(Test-RetiredNativeProvider $_)) { throw }
         }
     }
     $null = Wait-Until "command palette to close after '$Command'" { !(Find-Element 'Search commands') }
@@ -499,8 +558,12 @@ function Get-PickerRows {
 }
 function Picker-Query([string]$Query) {
     Open-PickerQuery $Query
-    $null = Wait-Until "a single rendered result matching '$Query'" {
-        $rows = @(Get-PickerRows)
-        $rows.Count -eq 1 -and $rows[0].IndexOf($Query, [StringComparison]::OrdinalIgnoreCase) -ge 0
+    try {
+        $null = Wait-Until "a single rendered result matching '$Query'" {
+            $rows = @(Get-PickerRows)
+            $rows.Count -eq 1 -and $rows[0].IndexOf($Query, [StringComparison]::OrdinalIgnoreCase) -ge 0
+        }
+    } catch {
+        throw "$_ Search results: [$((Get-PickerRows) -join ' | ')]"
     }
 }

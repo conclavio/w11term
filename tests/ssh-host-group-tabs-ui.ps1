@@ -145,18 +145,7 @@ function Accept-GroupCommandWithEnter([string]$Command) {
 }
 function Choose-GroupCommand([string]$Command) {
     Open-GroupCommandSearch $Command
-    $null = Wait-Until "invoke group command '$Command'" {
-        try {
-            $item = Find-Element $Command $button
-            if ($item -and $item.Current.IsEnabled) {
-                Invoke-Button $item
-                return $true
-            }
-        } catch {
-            if ($_.Exception.GetBaseException() -isnot [System.Windows.Automation.ElementNotAvailableException]) { throw }
-        }
-    }
-    $null = Wait-Until 'the group command closes the palette' { !(Find-Element 'Search commands' $edit) }
+    Invoke-PaletteResult $Command
 }
 function Select-TabSearchResult([string]$Query, [string]$Title) {
     (Field 'Search tabs').SetValue($Query)
@@ -390,8 +379,18 @@ try {
     $null = Wait-Until 'Escape closes the cross-tab run picker' { !(Find-Element $runField $edit) }
     Wait-Tab $westTab
     Choose-GroupCommand $runSearch
-    (Field $runField).SetValue('east-probe')
+    Press-Key 0x75 # F6 enables fuzzy run search.
+    $null = Wait-CheckBox 'Fuzzy group run search' On
+    (Field $runField).SetValue('fltes ^east-probe$ #10 !west')
+    $null = Wait-Until 'a fuzzy filter still requires an exact run number' { Find-Element 'No matching group runs' }
+    $eastRunQuery = 'fltes ^east-probe$ #1 !west'
+    (Field $runField).SetValue($eastRunQuery)
     $null = Wait-Until 'the background running command can be selected' { Find-Element $eastRun $button }
+    Press-Key 0x70 # F1 explains the operators without clearing the filter.
+    $null = Wait-Until 'group run syntax is visible' { Find-Element 'Group run search syntax' }
+    Expect-Field $runField $eastRunQuery
+    Press-Key 0x70
+    $null = Wait-Until 'the group run syntax closes' { !(Find-Element 'Group run search syntax') }
     Press-Key 13
     Wait-Tab $eastTab
     $null = Wait-Until 'Enter opens the original background run' {
@@ -417,6 +416,14 @@ try {
     $null = Wait-Until 'a retained run without an alert is omitted' { Find-Element 'No matching armed SSH output alerts' }
     (Field $alertField).SetValue('WITNESS EAST #1')
     $null = Wait-Until 'the alert can be found by its saved query and run' { Find-Element $alertRow $button }
+    (Wait-CheckBox 'Fuzzy armed output alert search' Off).Toggle()
+    $null = Wait-CheckBox 'Fuzzy armed output alert search' On
+    (Field $alertField).SetValue('fltes #1 ^other\ rule$')
+    $null = Wait-Until 'a different alert rule is excluded' { Find-Element 'No matching armed SSH output alerts' }
+    (Field $alertField).SetValue('fltes #1 ^release\ witness$ !west')
+    $null = Wait-Until 'a fuzzy group name and exact saved rule find the armed alert' {
+        Find-Element $alertRow $button
+    }
     Press-Key 13
     Wait-Tab $eastTab
     $null = Wait-Until 'opening the alert preserves the paused view of the same run' {
@@ -431,14 +438,24 @@ try {
     $null = Wait-Until 'West recent commands excludes the East submission' {
         (Find-Element 'west-probe' $button) -and !(Find-Element 'east-probe' $button)
     }
+    $recentField = 'Search recent group commands'
+    (Wait-CheckBox 'Fuzzy recent group command search' Off).Toggle()
+    $null = Wait-CheckBox 'Fuzzy recent group command search' On
+    (Field $recentField).SetValue('easprb')
+    $null = Wait-Until 'searching for the East draft in West returns no matches' { Find-Element 'No matching recent commands' }
+    (Field $recentField).SetValue('wstprb | easprb')
+    $null = Wait-Until 'fuzzy recall stays scoped to the current group' {
+        (Find-Element 'west-probe' $button) -and !(Find-Element 'east-probe' $button)
+    }
     Press-Key 27
     $null = Wait-Until 'West recent command picker closes' {
-        !(Find-Element 'Search recent group commands' $edit)
+        !(Find-Element $recentField $edit)
     }
 
     $findHost = 'Find SSH host in group' + [char]0x2026
+    $eastSearch = "eat ^test@127.0.0.1 :$($config.East.port)" + '$ !west'
     Choose-GroupCommand $findHost
-    (Field 'Find SSH host in group').SetValue('East')
+    (Field 'Find SSH host in group').SetValue($eastSearch)
     $null = Wait-Until 'the West host picker excludes the other group' {
         (Find-Element 'No matching SSH hosts in this roster') -and @(Get-PickerRows).Count -eq 0
     }
@@ -453,25 +470,41 @@ try {
     }
     Choose-Option 'Filter host state' 'Ready'
     Choose-GroupCommand $findHost
-    (Field 'Find SSH host in group').SetValue('East')
+    (Field 'Find SSH host in group').SetValue($eastSearch)
     $null = Wait-Until 'the Ready filter keeps the running East pane out of the picker' {
         (Find-Element 'No matching SSH hosts in this roster') -and @(Get-PickerRows).Count -eq 0
     }
+    $eastOwner = (Control @('list-ssh-groups')).windows | Where-Object { $_.groups.label -ccontains $eastTab }
+    $eastGroup = $eastOwner.groups | Where-Object label -ceq $eastTab
+    if (!$eastOwner.window_id -or !$eastGroup.tab_id) { throw 'East is missing from the SSH group listing' }
     [IO.File]::WriteAllText((Join-Path $State 'release-east'), '')
     $null = Control @('wait-for-text','--pane',"$east",'--timeout','15','East finished east-probe')
     $null = Wait-Until 'East appears in the open picker when it becomes ready' {
         $results = @(Get-PickerRows)
         $results.Count -eq 1 -and $results[0].Contains("test@127.0.0.1:$($config.East.port)")
     }
+    Press-Key 0x70 # F1 keeps the selected host and explains the operators.
+    $null = Wait-Until 'the SSH host syntax guide retains the matching East host' {
+        (Find-Element 'SSH host search syntax') -and @(Get-PickerRows).Count -eq 1
+    }
+    Expect-Field 'Find SSH host in group' $eastSearch
+    Press-Key 0x70
+    $null = Wait-Until 'F1 dismisses SSH host syntax help' { !(Find-Element 'SSH host search syntax') }
     $address = "test@127.0.0.1:$($config.West.port)"
-    (Field 'Find SSH host in group').SetValue($address)
+    (Field 'Find SSH host in group').SetValue("wst ^$address" + '$ !east')
     $null = Wait-Until 'only West matches its SSH address' {
         $results = @(Get-PickerRows)
         $results.Count -eq 1 -and $results[0].Contains($address)
     }
     Press-Key 13
+    $null = Wait-Until 'choosing West closes the host picker' {
+        !(Find-Element 'Find SSH host in group' $edit)
+    }
     Wait-Focus $west
+    $null = Control @('wait-ssh-group-run','--window',"$($eastOwner.window_id)",'--tab',"$($eastGroup.tab_id)",
+        '--run','1','--timeout','15','--require-success')
     Choose-GroupCommand $alertPicker
+    Expect-Field $alertField ''
     $null = Wait-Until 'settlement retires the background alert from the picker' { Find-Element 'No armed SSH output alerts' }
     Press-Key 27
     $null = Wait-Until 'the empty alert picker closes' { !(Find-Element $alertField $edit) }
@@ -988,9 +1021,5 @@ try {
 } catch {
     throw ($_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace)
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

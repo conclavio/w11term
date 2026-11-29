@@ -410,11 +410,24 @@ pub(crate) struct LoginGate {
     pub admitted_phase: SshConnectionPhase,
 }
 
+pub(crate) enum ConnectionOffer {
+    Prefer(ConnectionShare),
+    Require(ConnectionShare),
+}
+
+impl ConnectionOffer {
+    pub(crate) fn into_connection(self) -> ConnectionShare {
+        match self {
+            Self::Prefer(connection) | Self::Require(connection) => connection,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Sharing {
     pub startup: Option<crate::workspace::SshStartup>,
     pub published: ShareSlot,
-    pub offered: Option<ConnectionShare>,
+    pub offered: Option<ConnectionOffer>,
     pub durable: Option<super::durability::Worker>,
     pub launch_gate: Option<LoginGate>,
     generations: Arc<std::sync::atomic::AtomicU64>,
@@ -423,7 +436,7 @@ pub(crate) struct Sharing {
 impl Sharing {
     pub(crate) fn new(
         published: ShareSlot,
-        offered: Option<ConnectionShare>,
+        offered: Option<ConnectionOffer>,
         durable: Option<super::durability::Worker>,
         startup: Option<crate::workspace::SshStartup>,
     ) -> Self {

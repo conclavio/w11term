@@ -110,6 +110,26 @@ impl List {
 }
 
 impl FileDrawer {
+    pub(super) fn check_bookmark(
+        &mut self,
+        store: &ProfileStore,
+        profile: &str,
+        peer: &BookmarkPeer,
+        path: &str,
+    ) -> Result<()> {
+        let paths = store.list_bookmarks(profile, peer)?;
+        let found = paths.iter().any(|saved| saved == path);
+        if let Some(list) = self
+            .bookmarks
+            .as_mut()
+            .filter(|list| list.profile == profile)
+        {
+            list.paths = paths;
+        }
+        ensure!(found, "This bookmark was removed");
+        Ok(())
+    }
+
     pub(super) fn bookmark_action(
         &mut self,
         pane: u64,
@@ -152,12 +172,7 @@ impl FileDrawer {
             }
             Action::Remove(path) => store.remove_bookmark(profile, &peer, &path)?,
             Action::Open(path) => {
-                let paths = store.list_bookmarks(profile, &peer)?;
-                let found = paths.contains(&path);
-                if let Some(list) = &mut self.bookmarks {
-                    list.paths = paths;
-                }
-                ensure!(found, "This bookmark was removed");
+                self.check_bookmark(store, profile, &peer, &path)?;
                 let description = format!("bookmark {path}");
                 return self.browse_named(pane, session, path, description, None, context);
             }

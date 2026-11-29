@@ -11,6 +11,10 @@ impl Query {
         self.0.is_empty()
     }
 
+    pub(super) fn words(&self) -> impl Iterator<Item = &str> {
+        self.0.split_whitespace()
+    }
+
     // Smaller ranks put an exact name first, then name prefixes. Equal ranks keep catalog order.
     pub(super) fn rank(&self, name: &str, details: &str) -> Option<(bool, bool)> {
         if self.is_empty() {
@@ -18,8 +22,7 @@ impl Query {
         }
         let name = name.to_lowercase();
         let details = details.to_lowercase();
-        self.0
-            .split_whitespace()
+        self.words()
             .all(|word| name.contains(word) || details.contains(word))
             .then(|| (name != self.0, !name.starts_with(&self.0)))
     }

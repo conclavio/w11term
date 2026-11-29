@@ -235,7 +235,7 @@ async fn native_cpu_launch_reviews_literal_arguments_and_saves_the_stopped_profi
     drive_mixed_gui("cpu-launch-ui.ps1", &ssh, state.path());
     assert!(marker.exists());
     assert_eq!(transports.load(Ordering::Relaxed), 1);
-    assert_eq!(channels.load(Ordering::Relaxed), 5);
+    assert_eq!(channels.load(Ordering::Relaxed), 6);
     server.abort();
 }
 
@@ -849,6 +849,53 @@ async fn native_shared_folders_keep_consent_bound_to_the_verified_ssh_profile() 
 #[ignore = "drives the command palette across a loopback SSH session and a PowerShell tab"]
 async fn native_command_palette_opens_powershell_and_restores_ssh_input() {
     run_palette_fixture("command-palette-ui.ps1", b"after", None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews a portable workspace on startup without opening its panes or the default workspace"]
+async fn native_workspace_file_opens_directly_into_import_review() {
+    use w11term::{
+        pane_layout::Layout,
+        workspace::{SavedSource, Workspace, WorkspaceFile, WorkspaceStore},
+    };
+
+    let transports = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), _remote, _sessions, server) =
+        fixture_counting_accepts(false, 2, transports.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    let layout = |profile: &str| {
+        Workspace::capture([(&Layout::Leaf(1), 1)], 0, |_| {
+            Ok(SavedSource::SavedProfile(profile.into()))
+        })
+        .unwrap()
+    };
+    let store = WorkspaceStore::new(state.path().join("data").join("workspaces.json"));
+    store.save("Startup desk", &layout("Test SSH")).unwrap();
+    let startup = store.entry("Startup desk").unwrap().identity;
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({
+            "profiles": {"Test SSH": ssh},
+            "startup_profile": "Test SSH",
+            "startup_workspace": startup,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    WorkspaceFile::new("Portable cockpit".into(), layout("Old SSH"))
+        .export(&state.path().join("shared cockpit.json"))
+        .unwrap();
+
+    drive_gui("workspace-file-launch-ui.ps1", state.path());
+    assert_eq!(transports.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        store.entry("Reviewed cockpit").unwrap().layout,
+        layout("Test SSH")
+    );
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3168,7 +3215,7 @@ async fn native_inspect_reads_background_ssh_without_disturbing_powershell() {
 async fn native_inspector_tracks_other_panes_on_the_same_ssh_transport() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), _remote, channels, server) =
-        fixture_counting_accepts(false, 4, accepted.clone()).await
+        fixture_counting_accepts(false, 5, accepted.clone()).await
     else {
         unreachable!()
     };
@@ -3181,7 +3228,7 @@ async fn native_inspector_tracks_other_panes_on_the_same_ssh_transport() {
     );
     assert_eq!(
         channels.load(Ordering::Relaxed),
-        4,
+        5,
         "one shell per pane or restart"
     );
     server.abort();
@@ -3818,16 +3865,20 @@ async fn native_sftp_compares_two_remote_text_files_across_folders_and_search() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "sets the per-profile SFTP starting folder and verifies both native download dialogs"]
-async fn native_sftp_download_dialogs_start_in_the_saved_profile_folder() {
+#[ignore = "sets separate per-profile SFTP starting folders and verifies native pickers and Explorer shortcuts"]
+async fn native_sftp_transfer_dialogs_start_in_the_saved_profile_folders() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
         unreachable!()
     };
     let state = tempfile::tempdir().unwrap();
     let picker = state.path().join("picker");
     let preferred = picker.join("preferred downloads");
+    let upload = picker.join("preferred uploads");
     fs::create_dir_all(picker.join("usual marker")).unwrap();
     fs::create_dir_all(preferred.join("preferred marker")).unwrap();
+    fs::create_dir_all(upload.join("upload marker")).unwrap();
+    let outbound = b"uploaded from the default Windows folder\x00\xfe";
+    fs::write(upload.join("outbound.bin"), outbound).unwrap();
     let parent = remote.path().join("shell directory");
     fs::create_dir_all(parent.join("snapshot")).unwrap();
     let bytes = b"downloaded to the saved folder\x00\xff";
@@ -3837,6 +3888,8 @@ async fn native_sftp_download_dialogs_start_in_the_saved_profile_folder() {
     assert_eq!(fs::read(preferred.join("payload.bin")).unwrap(), bytes);
     assert!(!preferred.join("snapshot").exists());
     assert!(!picker.join("payload.bin").exists());
+    assert_eq!(fs::read(parent.join("outbound.bin")).unwrap(), outbound);
+    assert!(!parent.join("upload marker").exists());
     server.abort();
 }
 
@@ -4239,6 +4292,7 @@ async fn native_sftp_bookmarks_reopen_on_the_active_channel_and_preserve_the_old
             "/Pilot's Work/deeper",
             "/Pilot's Work",
             "/",
+            "/Pilot's Work",
             "/",
             "/stable",
             "/Pilot's Work",
@@ -4588,14 +4642,76 @@ async fn native_osc52_scope_admits_only_the_selected_foreground_pane() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "opens an SSH URI from the native Quick Connect form and from the launch CLI"]
+#[ignore = "opens an SSH URI from Quick Connect with a starting directory and from the launch CLI"]
 async fn native_quick_connect_verifies_the_host_without_saving_a_profile() {
-    let (Source::Ssh(ssh), _remote, opens, server) = fixture_connections(false, 2).await else {
+    let (Source::Ssh(ssh), remote, opens, server) = fixture_connections(false, 2).await else {
         unreachable!()
     };
     let state = tempfile::tempdir().unwrap();
+    let trace = remote.path().join("workspace-exec.bin");
+    fs::write(&trace, []).unwrap();
     drive_mixed_gui("quick-connect-ui.ps1", &ssh, state.path());
     assert_eq!(opens.load(Ordering::Relaxed), 2);
+    let expected =
+        w11term::workspace::SshStartup::new(&ssh, "/srv/Pilot's Work".into(), String::new())
+            .unwrap()
+            .exec_request();
+    assert_eq!(fs::read_to_string(trace).unwrap(), expected);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "connects using a reviewed OpenSSH alias and a real private key without saving a profile"]
+async fn native_openssh_alias_connects_once_with_the_reviewed_identity() {
+    use russh::keys::{Algorithm, PrivateKey, ssh_key::LineEnding};
+
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, opens, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+    let identity = state.path().join("one time identity");
+    fs::write(
+        &identity,
+        key.to_openssh(LineEnding::LF).unwrap().as_bytes(),
+    )
+    .unwrap();
+    fs::write(
+        remote.path().join("authorized-key"),
+        key.public_key().to_openssh().unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        state.path().join("host-key-fingerprint"),
+        ssh.host_key.as_ref().unwrap(),
+    )
+    .unwrap();
+    let key_path = identity.to_str().unwrap().replace('\\', "/");
+    fs::write(
+        state.path().join("config"),
+        format!(
+            r#"Host blocked-route
+    ProxyCommand unused %h
+Host blocked-trust
+    StrictHostKeyChecking no
+Host palette-ssh
+    HostName {}
+    Port {}
+    User {}
+    HostKeyAlias one-time-config.test
+    IdentityFile "{key_path}"
+"#,
+            ssh.host, ssh.port, ssh.user,
+        ),
+    )
+    .unwrap();
+
+    drive_mixed_gui("openssh-connect-once-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
     server.abort();
 }
 
@@ -4901,6 +5017,8 @@ async fn native_go_to_folder_recovers_and_preserves_the_listing_on_error() {
             "/",
             parent,
             "/",
+            child, // Reopen a previously visited folder from the replaced branch.
+            "/",   // Back returns to the directory the picker opened from.
         ]
     );
     assert_eq!(fs::read(trace).unwrap(), b"after-navigation");

@@ -531,7 +531,26 @@ impl Session {
             source,
             Some(size),
             preferences.into(),
-            connection,
+            connection.map(ssh::ConnectionOffer::Prefer),
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// Open a shell on this authenticated transport. A refusal or loss of the
+    /// transport ends this launch. A later manual restart starts a fresh login.
+    pub fn start_ssh_on_connection(
+        options: crate::options::SshOptions,
+        size: TerminalSize,
+        preferences: impl Into<PanePreferences>,
+        connection: ssh::ConnectionShare,
+    ) -> Self {
+        Self::start_worker(
+            Source::Ssh(options),
+            Some(size),
+            preferences.into(),
+            Some(ssh::ConnectionOffer::Require(connection)),
             None,
             None,
             None,
@@ -616,7 +635,7 @@ impl Session {
             Source::Ssh(options),
             Some(size),
             preferences.into(),
-            connection,
+            connection.map(ssh::ConnectionOffer::Prefer),
             None,
             Some(startup),
             None,
@@ -634,7 +653,7 @@ impl Session {
             source,
             Some(size),
             preferences.into(),
-            connection,
+            connection.map(ssh::ConnectionOffer::Prefer),
             Some(ssh::DurableStart::Attach(saved)),
             None,
             None,
@@ -703,7 +722,7 @@ impl Session {
         source: Source,
         initial_grid: Option<TerminalSize>,
         preferences: PanePreferences,
-        connection: Option<ssh::ConnectionShare>,
+        connection: Option<ssh::ConnectionOffer>,
         saved: Option<ssh::DurableStart>,
         startup: Option<crate::workspace::SshStartup>,
         launch_gate: Option<Arc<tokio::sync::Semaphore>>,

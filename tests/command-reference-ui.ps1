@@ -35,16 +35,47 @@ function Click([string]$Name) {
     })
 }
 function Set-Field([string]$Name, [string]$Text) {
-    $field = Wait-Until "'$Name' field" { Find-Element $Name $edit }
-    $field.SetFocus()
-    $field = Wait-Until "'$Name' editor focused" {
-        $current = Find-Element $Name $edit -Visible
-        if ($current -and $current.Current.HasKeyboardFocus) { $current }
+    $search = @{ scroll = $null }
+    $null = Wait-Until "'$Name' accepts '$Text'" {
+        try {
+            $field = Find-Element $Name $edit
+            if (!$field -or !$field.Current.IsEnabled) { return }
+            if ($field.Current.IsOffscreen) {
+                Move-NativeControlIntoView $field $search
+                return
+            }
+            $provider = $field.GetCurrentPattern($value)
+            if ([string]$provider.Current.Value -ceq $Text) { return $true }
+            $provider.SetValue($Text)
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
     }
-    $field.GetCurrentPattern($value).SetValue($Text)
-    $null = Wait-Until "'$Name' contains the entered value" {
-        (Find-Element $Name $edit).GetCurrentPattern($value).Current.Value -ceq $Text
+}
+function Open-FirstExampleEditor {
+    $search = @{ scroll = $null; retryAt = [DateTime]::MinValue }
+    $null = Wait-Until 'the first command example opens its editor' {
+        try {
+            $field = Find-Element 'Edit command example' $edit
+            if ($field -and $field.Current.IsEnabled) { return $true }
+            if ([DateTime]::UtcNow -lt $search.retryAt) { return }
+            $action = Find-Element 'Edit example 1' $button
+            if (!$action -or !$action.Current.IsEnabled) { return }
+            if ($action.Current.IsOffscreen) {
+                Move-NativeControlIntoView $action $search
+                return
+            }
+            Invoke-Button $action
+            $search.retryAt = [DateTime]::UtcNow.AddMilliseconds(750)
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
     }
+}
+function Open-CommandReference {
+    Press-Key 0x76 # F7 in the fixture keymap
+    Set-Field 'Search commands' 'Command reference'
+    Invoke-PaletteResult 'Command reference'
 }
 function Search([string]$Command, [string]$Platform) {
     Set-Field 'Search command reference' $Command
@@ -107,7 +138,7 @@ try {
     $window = Wait-InputWindow
     $localPane = ((Control @('list')).sessions | Where-Object label -eq 'Palette PowerShell').id
     Wait-Text $localPane 'PS '
-    Run-Palette 'Command reference'
+    Open-CommandReference
     $null = Wait-Until 'offline TLDR catalogue' { Find-Element "Bundled TLDR pages${dot}v2.3" }
     $null = Wait-Until 'reference search has keyboard focus' {
         $field = Find-Element 'Search command reference' $edit
@@ -120,12 +151,36 @@ try {
     $null = Wait-Until 'task search finds the offline hyperfine page' {
         (Find-Element 'hyperfine') -and (Find-Element "Common${dot}tldr-pages (CC BY 4.0)")
     }
+    (Wait-CheckBox 'Fuzzy command reference search' Off).Toggle()
+    $null = Wait-CheckBox 'Fuzzy command reference search' On
+    $fuzzyQuery = '^linux$ ^rg$ tmrgn !common'
+    Set-Field 'Search command reference' $fuzzyQuery
+    $null = Wait-Until 'fuzzy search selects the exact Linux private manual from a Windows pane' {
+        (Find-Element 'Team rg notes') -and (Find-Element "Linux${dot}Custom page") -and
+            (Find-Element 'Edit private page' $button)
+    }
+    Click 'Show command reference search syntax'
+    $null = Wait-Until 'search syntax keeps the active query and manual' {
+        (Find-Element 'Command reference search syntax') -and (Find-Element 'Team rg notes') -and
+            (Find-Element 'Search command reference' $edit).GetCurrentPattern($value).Current.Value -ceq $fuzzyQuery
+    }
+    Click 'Hide command reference search syntax'
+    Set-Field 'Search command reference' '^windows$ ^get gchld'
+    $null = Wait-Until 'a fuzzy command abbreviation finds the Windows page' {
+        (Find-Element 'Get-ChildItem') -and (Find-Element "Windows${dot}tldr-pages (CC BY 4.0)")
+    }
+    (Wait-CheckBox 'Fuzzy command reference search' On).Toggle()
+    $null = Wait-CheckBox 'Fuzzy command reference search' Off
+    Set-Field 'Search command reference' 'comparative benchmark'
+    $null = Wait-Until 'switching back restores natural-language task search' {
+        (Find-Element 'hyperfine') -and (Find-Element "Common${dot}tldr-pages (CC BY 4.0)")
+    }
     Set-Field 'Search command reference' 'mddog'
     $null = Wait-Until 'project name finds the bundled mdd manual offline' {
         (Find-Element 'mdd') -and (Find-Element "Linux${dot}w11term manual")
     }
     Search 'Get-ChildItem' 'Windows'
-    Click 'Edit example 1'
+    Open-FirstExampleEditor
     $null = Wait-Until 'PowerShell command draft' {
         $field = Find-Element 'Edit command example' $edit
         $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'Get-ChildItem'
@@ -431,7 +486,7 @@ try {
     }
     $null = Control @('focus-pane','--pane',"$remotePane")
     Wait-Focus $remotePane
-    Run-Palette 'Command reference'
+    Open-CommandReference
     $null = Wait-Until 'rollback invalidates the previously seen launcher' {
         (Find-Element 'netwatch') -and !(Find-Element '/.local/bin/netwatch')
     }
@@ -471,7 +526,7 @@ try {
     if ([IO.File]::ReadAllText($manualFile) -cne $saved) { throw 'Cancel changed the saved file' }
     Click 'Close command reference'
     $null = Wait-Until 'closed command reference before reload' { !(Find-Element 'Search command reference' $edit) }
-    Run-Palette 'Command reference'
+    Open-CommandReference
     $null = Wait-Until 'the offline catalogue displays the edited page after reopening' { Find-Element 'Crew runbook updated' }
     Search 'ip' 'Linux'
     Set-Field 'Search command reference' 'crew rotation'
@@ -480,11 +535,17 @@ try {
     }
     if ([IO.File]::ReadAllText($wire)) { throw 'Browsing or editing a manual wrote to the SSH shell' }
     Search 'ip' 'Linux'
-    Click 'Edit example 1'
+    Open-FirstExampleEditor
     Set-Field 'Edit command example' 'ip address'
     Click 'Insert into terminal'
-    $null = Wait-Until 'edited example reaches SSH' {
-        try { [IO.File]::ReadAllText($wire) -ceq 'ip address' } catch [IO.IOException] { $false }
+    try {
+        $null = Wait-Until 'edited example reaches SSH' {
+            try { [IO.File]::ReadAllText($wire) -ceq 'ip address' } catch [IO.IOException] { $false }
+        }
+    } catch {
+        $received = [IO.File]::ReadAllText($wire) | ConvertTo-Json -Compress
+        $draft = Find-Element 'Edit command example' $edit
+        throw "$_ Received: $received. Draft still open: $([bool]$draft)."
     }
 
     $selector = Find-Element 'Command reference platform' $combo
@@ -509,7 +570,7 @@ try {
         throw "Unexpected pinned bundle sync on a new login: $($sync | ConvertTo-Json -Depth 5 -Compress)"
     }
     Wait-Focus $reconnected
-    Run-Palette 'Command reference'
+    Open-CommandReference
     Select-InstalledTool 'mdd'
     Click 'Review removing mdd from portable'
     $beforeRemoval = [IO.File]::ReadAllText($selectorPath)
@@ -547,9 +608,5 @@ try {
         throw "Login must preserve the removal even when the saved profile still includes mdd: $($sync | ConvertTo-Json -Depth 5 -Compress)"
     }
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

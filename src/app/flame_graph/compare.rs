@@ -1,13 +1,18 @@
 use super::*;
 use crate::app::openrouter_assistance::clip;
 use std::fmt::Write as _;
-use w11term::cpu_profile::{Change, Comparison, FilteredComparison};
+use w11term::cpu_profile::{Change, Comparison, FilteredComparison, HotspotSort};
+
+pub(super) mod call_paths;
+mod capture_context;
+pub(super) mod symbol_view;
 
 const PAGE_SIZE: usize = 16;
-const REVIEW_OTHER_STACKS: usize = 10;
+const REVIEW_OTHER_ROWS: usize = 10;
 
 pub enum Action {
     Back,
+    Swap(Arc<Comparison>),
     Query(String),
     Filter,
     Export,
@@ -15,24 +20,106 @@ pub enum Action {
     Inspect(ProfileSide),
     Page(bool),
     Select(Arc<Comparison>, usize),
+    CaptureSettingsExpanded(bool),
+    VerifyReport(ProfileSide),
+    Symbols(symbol_view::Action),
+    CallerPaths(call_paths::Action),
 }
 
+#[derive(Clone)]
 pub struct ViewState {
     pub query: String,
     pub results: FilteredComparison,
+    capture_context: capture_context::Context,
     page: usize,
     selected: Option<usize>,
+    pub(super) symbols: symbol_view::ViewState,
+    call_paths: Option<call_paths::ViewState>,
+    swapped: bool,
 }
 
 impl ViewState {
-    pub fn new(before: Arc<Profile>, after: Arc<Profile>, paths: [PathBuf; 2]) -> Self {
-        let comparison = Arc::new(Comparison::new([before, after], paths));
+    pub(super) fn new(before: ProfileSource, after: ProfileSource) -> Self {
+        let capture_context = capture_context::Context::new([before.report, after.report]);
+        let comparison = Arc::new(Comparison::new(
+            [before.profile, after.profile],
+            [before.path, after.path],
+        ));
         let results = comparison.filter("");
         Self {
             query: String::new(),
             selected: results.indices().first().copied(),
             results,
+            capture_context,
             page: 0,
+            symbols: symbol_view::ViewState::default(),
+            call_paths: None,
+            swapped: false,
+        }
+    }
+
+    pub(super) fn swapped(mut self) -> Self {
+        let original = self.results.comparison();
+        let [before, after] = original.profiles();
+        let [before_path, after_path] = original.paths();
+        let profiles = [after.clone(), before.clone()];
+        let comparison = Arc::new(Comparison::new(
+            profiles.clone(),
+            [after_path.clone(), before_path.clone()],
+        ));
+        let results = comparison.filter(self.results.query());
+        let selected = self.selected.and_then(|id| {
+            let [before, after] = original.changes().get(id)?.frame_ids();
+            results
+                .indices()
+                .iter()
+                .position(|&id| comparison.changes()[id].frame_ids() == [after, before])
+        });
+        self.filtered(results);
+        if let Some(index) = selected {
+            self.page = index / PAGE_SIZE;
+            self.selected = Some(self.results.indices()[index]);
+        }
+        self.symbols.swap_sources(profiles.clone());
+        if let Some(paths) = &mut self.call_paths {
+            paths.swap_sources(profiles);
+        }
+        self.capture_context.reports.swap(0, 1);
+        self.swapped = !self.swapped;
+        self
+    }
+
+    pub(super) fn swapped_baseline(&self) -> Option<ProfileSource> {
+        self.swapped.then(|| self.source(ProfileSide::Before))
+    }
+
+    pub(super) fn capture_settings_expanded(&mut self, expanded: bool) {
+        self.capture_context.expanded = expanded;
+    }
+
+    pub(super) fn capture_reports(&self) -> [Option<Arc<CpuProfileCaptureReport>>; 2] {
+        self.capture_context
+            .reports
+            .each_ref()
+            .map(|source| source.as_ref().and_then(report::Source::details).cloned())
+    }
+
+    pub(super) fn take_history_report_paths(&mut self) -> [Option<PathBuf>; 2] {
+        self.capture_context
+            .reports
+            .each_mut()
+            .map(|source| source.as_mut().and_then(report::Source::take_history_path))
+    }
+
+    pub(super) fn attach_report(
+        &mut self,
+        side: ProfileSide,
+        verified: report::Verified,
+    ) -> &'static str {
+        self.capture_context.reports[side.index()] = Some(report::Source::Verified(verified));
+        match side {
+            ProfileSide::Before => "Before capture report verified",
+            ProfileSide::After => "After capture report verified",
         }
     }
 
@@ -46,12 +133,14 @@ impl ViewState {
         &self.results.comparison().paths()[1]
     }
 
-    pub(super) fn before_source(&self) -> (Arc<Profile>, PathBuf) {
+    pub(super) fn source(&self, side: ProfileSide) -> ProfileSource {
         let comparison = self.results.comparison();
-        (
-            comparison.profiles()[0].clone(),
-            comparison.paths()[0].clone(),
-        )
+        let side = side.index();
+        ProfileSource {
+            profile: comparison.profiles()[side].clone(),
+            path: comparison.paths()[side].clone(),
+            report: self.capture_context.reports[side].clone(),
+        }
     }
 
     pub(super) fn selected_source(
@@ -59,14 +148,103 @@ impl ViewState {
         side: ProfileSide,
     ) -> Option<(Arc<Profile>, PathBuf, usize)> {
         let comparison = self.results.comparison();
-        let change = comparison.changes().get(self.selected?)?;
         let side = side.index();
-        let frame = change.frame_ids()[side]?;
+        let frame = if let Some(paths) = &self.call_paths {
+            paths.selected_frame(side)?
+        } else if self.symbols.open {
+            self.symbols.selected_frame(side)?
+        } else {
+            comparison.changes().get(self.selected?)?.frame_ids()[side]?
+        };
         Some((
             comparison.profiles()[side].clone(),
             comparison.paths()[side].clone(),
             frame,
         ))
+    }
+
+    pub(super) fn apply_symbols(
+        &mut self,
+        action: symbol_view::Action,
+    ) -> Option<(String, HotspotSort)> {
+        if self.call_paths.is_some() {
+            return None;
+        }
+        self.symbols.apply(action)
+    }
+
+    pub(super) fn apply_caller_paths(
+        &mut self,
+        action: call_paths::Action,
+    ) -> Option<(String, HotspotSort)> {
+        match action {
+            call_paths::Action::Open => {
+                if !self.symbols.open || self.call_paths.is_some() {
+                    return None;
+                }
+                let sort = self
+                    .symbols
+                    .results
+                    .as_ref()
+                    .map(|result| result.sort())
+                    .unwrap_or_default();
+                let symbol = self.symbols.selected_symbol().map(str::to_owned);
+                self.call_paths = Some(call_paths::ViewState::new(
+                    symbol.clone().unwrap_or_default(),
+                    sort,
+                ));
+                symbol.map(|symbol| (symbol, sort))
+            }
+            call_paths::Action::Back => {
+                self.call_paths = None;
+                None
+            }
+            action => self.call_paths.as_mut()?.apply(action),
+        }
+    }
+
+    pub(super) fn set_caller_paths(&mut self, results: call_paths::Results) {
+        if let Some(paths) = &mut self.call_paths {
+            paths.set_results(results);
+        }
+    }
+
+    fn can_export(&self) -> bool {
+        self.call_paths.as_ref().map_or_else(
+            || !self.symbols.open || self.symbols.results.is_some(),
+            |paths| paths.comparison().is_some(),
+        )
+    }
+
+    pub(super) fn export_writer(
+        &self,
+    ) -> Option<impl FnOnce(&mut std::fs::File) -> std::io::Result<()> + Send + 'static> {
+        let snapshot = self.results.clone();
+        let reports = self.capture_reports();
+        let paths = match &self.call_paths {
+            Some(view) => Some(view.comparison()?.clone()),
+            None => None,
+        };
+        let symbols = if paths.is_none() && self.symbols.open {
+            Some(self.symbols.results.as_ref()?.clone())
+        } else {
+            None
+        };
+        Some(move |output: &mut std::fs::File| {
+            let reports = reports.each_ref().map(Option::as_deref);
+            let sources = snapshot
+                .comparison()
+                .paths()
+                .each_ref()
+                .map(PathBuf::as_path);
+            if let Some(paths) = paths {
+                paths.write_json(sources, reports, 0, usize::MAX, output)
+            } else if let Some(symbols) = symbols {
+                symbols.write_json(sources, reports, output)
+            } else {
+                snapshot.write_json_with_capture_reports(output, reports)
+            }
+        })
     }
 
     fn page_rows(&self) -> &[usize] {
@@ -98,6 +276,12 @@ impl ViewState {
     }
 
     pub(super) fn openrouter_preview(&self) -> Option<String> {
+        if let Some(paths) = &self.call_paths {
+            return paths.openrouter_preview();
+        }
+        if self.symbols.open {
+            return self.symbols.openrouter_preview();
+        }
         let selected = self.selected?;
         let comparison = self.results.comparison();
         let selected_change = comparison.changes().get(selected)?;
@@ -121,11 +305,11 @@ impl ViewState {
             for &id in matches
                 .iter()
                 .filter(|&&id| id != selected)
-                .take(REVIEW_OTHER_STACKS)
+                .take(REVIEW_OTHER_ROWS)
             {
                 write_preview_stack(&mut preview, comparison, &comparison.changes()[id], 768);
             }
-            let omitted = matches.len().saturating_sub(REVIEW_OTHER_STACKS + 1);
+            let omitted = matches.len().saturating_sub(REVIEW_OTHER_ROWS + 1);
             if omitted > 0 {
                 let _ = writeln!(preview, "{omitted} additional matching stacks omitted.");
             }
@@ -143,6 +327,12 @@ impl ViewState {
             ctx.callback(move |_| message(super::Action::Compare(action())))
         };
         let comparison = self.results.comparison();
+        let swap_revision = comparison.clone();
+        let swap = ctx.callback(move |_| {
+            message(super::Action::Compare(Action::Swap(swap_revision.clone())))
+        });
+        let showing_symbols = self.symbols.open;
+        let showing_paths = self.call_paths.is_some();
         let mut fields = vec![
             KeyedView::new(
                 "compare-back",
@@ -151,23 +341,61 @@ impl ViewState {
                     .on_click(send(|| Action::Back))
                     .content("Back to flame graph"),
             ),
+            KeyedView::new(
+                "compare-swap",
+                Button::new()
+                    .is_enabled(idle)
+                    .on_click(swap)
+                    .content("Swap profiles"),
+            ),
             text("compare-before", source(comparison, 0)),
             text("compare-after", source(comparison, 1)),
+            self.capture_context.view(idle, ctx),
+            KeyedView::new(
+                "compare-mode",
+                Button::new()
+                    .is_enabled(idle)
+                    .on_click(ctx.callback(move |_| {
+                        let action = if showing_paths {
+                            Action::CallerPaths(call_paths::Action::Back)
+                        } else if showing_symbols {
+                            Action::Symbols(symbol_view::Action::Back)
+                        } else {
+                            Action::Symbols(symbol_view::Action::Open)
+                        };
+                        message(super::Action::Compare(action))
+                    }))
+                    .content(if showing_paths {
+                        "Back to symbols"
+                    } else if showing_symbols {
+                        "Compare by call stack"
+                    } else {
+                        "Compare by symbol"
+                    }),
+            ),
             KeyedView::new(
                 "compare-export",
                 Button::new()
-                    .is_enabled(idle && export_idle)
+                    .is_enabled(idle && export_idle && self.can_export())
                     .on_click(send(|| Action::Export))
                     .content("Export comparison…"),
             ),
-            KeyedView::new(
-                "compare-differential",
-                Button::new()
-                    .is_enabled(idle)
-                    .on_click(ctx.callback(|_| message(super::Action::Differential)))
-                    .content("Differential flame graph"),
-            ),
         ];
+        if let Some(paths) = &self.call_paths {
+            fields.extend(paths.fields(idle, ctx));
+            return fields;
+        }
+        if showing_symbols {
+            fields.extend(self.symbols.fields(idle, ctx));
+            return fields;
+        }
+        fields.push(KeyedView::new(
+            "compare-differential",
+            Button::new()
+                .is_enabled(idle)
+                .on_click(ctx.callback(|_| message(super::Action::Differential)))
+                .content("Differential flame graph"),
+        ));
         if comparison.changes().is_empty() {
             fields.push(text(
                 "compare-empty",
@@ -291,37 +519,99 @@ impl ViewState {
                     .text_wrapping(TextWrapping::Wrap)
                     .is_text_selection_enabled(true),
             ));
-            for (side, key, label) in [
-                (
-                    ProfileSide::Before,
-                    "inspect-before",
-                    "Inspect before flame graph",
-                ),
-                (
-                    ProfileSide::After,
-                    "inspect-after",
-                    "Inspect after flame graph",
-                ),
-            ] {
-                fields.push(KeyedView::new(
-                    key,
-                    Button::new()
-                        .is_enabled(idle && change.frame_ids()[side.index()].is_some())
-                        .on_click(ctx.callback(move |_| {
-                            message(super::Action::Compare(Action::Inspect(side)))
-                        }))
-                        .content(label),
-                ));
-            }
-            fields.push(KeyedView::new(
-                "compare-review",
-                Button::new()
-                    .is_enabled(idle)
-                    .on_click(send(|| Action::OpenRouter))
-                    .content("Review comparison with OpenRouter…"),
-            ));
+            fields.extend(inspect_buttons(change.frame_ids(), idle, ctx));
+            fields.push(review_button(idle, ctx));
         }
         fields
+    }
+}
+
+fn review_button(idle: bool, ctx: &ViewContext<TerminalApp>) -> KeyedView {
+    KeyedView::new(
+        "compare-review",
+        Button::new()
+            .is_enabled(idle)
+            .on_click(ctx.callback(|_| message(super::Action::Compare(Action::OpenRouter))))
+            .content("Review comparison with OpenRouter…"),
+    )
+}
+
+fn inspect_buttons(
+    frames: [Option<usize>; 2],
+    idle: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> [KeyedView; 2] {
+    [
+        (
+            ProfileSide::Before,
+            "inspect-before",
+            "Inspect before flame graph",
+        ),
+        (
+            ProfileSide::After,
+            "inspect-after",
+            "Inspect after flame graph",
+        ),
+    ]
+    .map(|(side, key, label)| {
+        KeyedView::new(
+            key,
+            Button::new()
+                .is_enabled(idle && frames[side.index()].is_some())
+                .on_click(
+                    ctx.callback(move |_| message(super::Action::Compare(Action::Inspect(side)))),
+                )
+                .content(label),
+        )
+    })
+}
+
+impl TerminalApp {
+    pub(super) fn choose_cpu_comparison_report(
+        &mut self,
+        side: ProfileSide,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let panel = &mut self.flame_graph;
+        if !panel.open {
+            return;
+        }
+        let Some(owner) = self.keyboard.hwnd().map(|window| window.0 as usize) else {
+            return;
+        };
+        let Some(view) = &panel.comparison else {
+            return;
+        };
+        let comparison = view.results.comparison();
+        let profile = comparison.profiles()[side.index()].clone();
+        let folded = comparison.paths()[side.index()].clone();
+        let picker = file_picker::Purpose::CaptureReport {
+            capture: folded.clone(),
+            kind: file_picker::CaptureReportKind::CpuProfile,
+            save: false,
+        };
+        let ticket = panel.begin("Choosing a CPU profile report…");
+        let rejected = message(super::Action::Finished(
+            ticket.clone(),
+            Err("CPU comparison report worker unavailable".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |scope| {
+                let result = (|| -> anyhow::Result<_> {
+                    let Some(file) = file_picker::pick(owner, picker)? else {
+                        return Ok(None);
+                    };
+                    if scope.is_cancelled() {
+                        return Ok(None);
+                    }
+                    let report = report::Verified::open(&profile, &folded, file.path)?;
+                    Ok(Some(Outcome::ComparisonReport(side, report)))
+                })()
+                .map_err(|error| format!("{error:#}"));
+                message(super::Action::Finished(ticket, result))
+            },
+            rejected,
+        );
     }
 }
 
@@ -340,6 +630,62 @@ fn change_detail(comparison: &Comparison, change: &Change) -> String {
         count(1),
         comparison.delta(change),
     )
+}
+
+fn metric_detail(
+    [before, after]: [u64; 2],
+    [before_total, after_total]: [u64; 2],
+    delta: String,
+    label: &str,
+) -> String {
+    format!(
+        "{label} · Before {} ({:.2}%) · After {} ({:.2}%) · {delta}",
+        sample_count(before),
+        sample_share(before, before_total),
+        sample_count(after),
+        sample_share(after, after_total),
+    )
+}
+
+fn ranked_review<T>(
+    mut preview: String,
+    rows: &[T],
+    selected: usize,
+    [singular, plural]: [&str; 2],
+    sort: HotspotSort,
+    write_row: impl Fn(&mut String, &T, usize),
+) -> Option<String> {
+    let row = rows.get(selected)?;
+    let _ = writeln!(preview, "\nSelected {singular}");
+    write_row(&mut preview, row, 2048);
+    if rows.len() > 1 {
+        let metric = match sort {
+            HotspotSort::SelfSamples => "self",
+            HotspotSort::Inclusive => "inclusive",
+        };
+        let _ = writeln!(
+            preview,
+            "\nOther matching {plural} ranked by absolute change in {metric} sample share",
+        );
+        for (_, row) in rows
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != selected)
+            .take(REVIEW_OTHER_ROWS)
+        {
+            write_row(&mut preview, row, 768);
+        }
+        let omitted = rows.len().saturating_sub(REVIEW_OTHER_ROWS + 1);
+        if omitted > 0 {
+            let _ = writeln!(preview, "{omitted} additional matching {plural} omitted.");
+        }
+    }
+    Some(preview)
+}
+
+fn write_preview_name(output: &mut String, name: &str, limit: usize) {
+    let suffix = if name.len() > limit { "…" } else { "" };
+    let _ = writeln!(output, "{}{suffix}", clip(name, limit));
 }
 
 fn write_preview_stack(
@@ -382,13 +728,16 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
+    fn parsed(input: &str, path: &str) -> ProfileSource {
+        ProfileSource {
+            profile: Arc::new(Profile::parse(input).unwrap()),
+            path: path.into(),
+            report: None,
+        }
+    }
+
     fn compare(before: &str, after: &str) -> ViewState {
-        let parse = |input| Arc::new(Profile::parse(input).unwrap());
-        ViewState::new(
-            parse(before),
-            parse(after),
-            [PathBuf::new(), PathBuf::new()],
-        )
+        ViewState::new(parsed(before, ""), parsed(after, ""))
     }
 
     #[test]
@@ -409,6 +758,69 @@ mod tests {
     }
 
     #[test]
+    fn swapping_keeps_the_selected_stack_when_a_rank_tie_reorders_rows() {
+        let mut state = compare("job;left 1\njob;keep 1", "job;right 1\njob;keep 1");
+        state.filtered(state.results.comparison().filter("job"));
+        state.query = "draft".into();
+        assert_eq!(state.selected, Some(0));
+        let original = state.results.comparison();
+        let selected = original.changes()[0].stack(original);
+
+        let state = state.swapped();
+        assert_eq!(state.results.query(), "job");
+        assert_eq!(state.query, "draft");
+        assert_eq!(state.selected, Some(1));
+        let reversed = state.results.comparison();
+        let change = &reversed.changes()[1];
+        assert_eq!(change.stack(reversed), selected);
+        assert_eq!(reversed.delta(change), "-50.00 pp");
+    }
+
+    #[test]
+    fn caller_review_keeps_the_selected_path_and_bounds_the_ranked_evidence() {
+        let mut before = String::new();
+        for id in 0..22 {
+            writeln!(before, "root;caller-{id:02}-{};lookup 1", "β".repeat(2400)).unwrap();
+        }
+        let mut state = ViewState::new(
+            parsed(&before, "private/baseline.folded"),
+            parsed(
+                "root;keep;lookup 1\nroot;idle 21",
+                "private/candidate.folded",
+            ),
+        );
+        state.apply_symbols(symbol_view::Action::Open);
+        let profiles = state.results.comparison().profiles().clone();
+        state.symbols.set_results(Arc::new(SymbolComparison::new(
+            profiles.clone(),
+            "lookup",
+            HotspotSort::Inclusive,
+        )));
+        let symbol_preview = state.openrouter_preview().unwrap();
+        assert!(symbol_preview.contains("Selected symbol\nlookup\n"));
+        assert!(!symbol_preview.contains("caller-"));
+        let (symbol, sort) = state.apply_caller_paths(call_paths::Action::Open).unwrap();
+        assert!(state.openrouter_preview().is_none());
+        state.set_caller_paths(call_paths::Results::compare(profiles, symbol, sort));
+        state.apply_caller_paths(call_paths::Action::Page(true));
+        state.apply_caller_paths(call_paths::Action::Query("unapplied query".into()));
+        let preview = state.openrouter_preview().unwrap();
+        assert!(preview.len() < 16 * 1024);
+        assert!(preview.contains("Selected caller path\nroot → caller-16-"));
+        assert!(preview.contains("Symbol across all callers\nlookup\nSelf · Before 22 samples"));
+        assert!(preview.contains("12 additional matching caller paths omitted."));
+        assert!(preview.contains("β…\nSelf · Before 1 sample"));
+        for excluded in [
+            "baseline.folded",
+            "candidate.folded",
+            "unapplied query",
+            "caller-10-",
+        ] {
+            assert!(!preview.contains(excluded));
+        }
+    }
+
+    #[test]
     fn snapshot_exports_every_applied_match_and_keeps_original_symbols() {
         let stack_count = PAGE_SIZE + 2;
         let mut before: String = (0..stack_count)
@@ -416,9 +828,8 @@ mod tests {
             .collect();
         before.push_str("outside-filter 2\n");
         let mut state = ViewState::new(
-            Arc::new(Profile::parse(&before).unwrap()),
-            Arc::new(Profile::parse("new-stack 7").unwrap()),
-            ["folder/before.folded".into(), "folder/after.folded".into()],
+            parsed(&before, "folder/before.folded"),
+            parsed("new-stack 7", "folder/after.folded"),
         );
         state.filtered(state.results.comparison().filter("PARENT"));
         state.page(true);

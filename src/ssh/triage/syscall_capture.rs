@@ -29,6 +29,17 @@ pub enum SyscallFilter {
 }
 
 impl SyscallFilter {
+    pub const CHOICES: [Self; 4] = [Self::All, Self::Files, Self::Processes, Self::Network];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All calls",
+            Self::Files => "Files and descriptors",
+            Self::Processes => "Processes and signals",
+            Self::Network => "Network and processes",
+        }
+    }
+
     fn strace(self) -> &'static str {
         match self {
             Self::All => "all",

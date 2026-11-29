@@ -65,6 +65,22 @@ try {
         $rows = @(Find-RecentRows)
         $rows.Count -eq 2 -and $rows[0] -ceq $scratch -and $rows[1] -ceq $operations
     }
+    $query = '^tab\ 1$ oprtns !scratch'
+    $field.GetCurrentPattern($value).SetValue($query)
+    $null = Wait-Until 'the abbreviation and former position match Operations' {
+        $rows = @(Find-RecentRows)
+        $rows.Count -eq 1 -and $rows[0] -ceq $operations
+    }
+    Invoke-Button (Find-Element 'Show closed tab search syntax' $button -Visible)
+    $null = Wait-Until 'the syntax guide keeps the selected match' {
+        (Find-Element 'Closed tab search syntax') -and (Find-Element $operations $button)
+    }
+    Press-Key 0x70 # F1 closes the syntax guide.
+    $null = Wait-Until 'the syntax guide closes without changing the query' {
+        !(Find-Element 'Closed tab search syntax') -and
+        (Find-Element 'Search closed tabs' $edit).GetCurrentPattern($value).Current.Value -ceq $query
+    }
+    $field = Wait-PickerEditor 'Search closed tabs' 'closing syntax help'
     $field.GetCurrentPattern($value).SetValue('unsupported title')
     $null = Wait-Until 'no layouts match the query' { Find-Element 'No matching closed tabs' }
     Press-Key 27
@@ -73,8 +89,8 @@ try {
 
     Press-Key 0x72 # F3 opens the same picker directly.
     $field = Wait-PickerEditor 'Search closed tabs' 'the remapped history key'
-    $field.GetCurrentPattern($value).SetValue('OPERATIONS test@127.0.0.1')
-    $null = Wait-Until 'only the older mixed split matches the title and address' {
+    $field.GetCurrentPattern($value).SetValue('scratch | oprtns ^test@127.0.0.1')
+    $null = Wait-Until 'only the older mixed split matches the alternate title and SSH prefix' {
         $rows = @(Find-RecentRows)
         $rows.Count -eq 1 -and $rows[0] -ceq $operations
     }

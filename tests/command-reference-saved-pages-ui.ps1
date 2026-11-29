@@ -12,11 +12,8 @@ $null = [IO.Directory]::CreateDirectory($private)
 [IO.File]::WriteAllText($profiles, '{"profiles":{"Palette PowerShell":{"backend":"local","executable":"powershell.exe","args":["-NoProfile","-NoLogo"]}}}')
 
 $edit = [System.Windows.Automation.ControlType]::Edit
-$combo = [System.Windows.Automation.ControlType]::ComboBox
-$listItem = [System.Windows.Automation.ControlType]::ListItem
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $expand = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
-$select = [System.Windows.Automation.SelectionItemPattern]::Pattern
 $savedSection = [System.Windows.Automation.PropertyCondition]::new(
     [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'saved-reference-pages')
 $dot = ' ' + [char]0xb7 + ' '
@@ -45,11 +42,7 @@ function Start-Reference([string]$Log, [switch]$SkipDrawer) {
 
 function Stop-Reference {
     if (!$app) { return }
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
     $script:app = $null
 }
 
@@ -100,10 +93,7 @@ try {
     }
     Save-Page
 
-    $platform = Wait-Until 'platform dropdown' { Find-Element 'Command reference platform' $combo }
-    $platform.GetCurrentPattern($expand).Expand()
-    $option = Wait-Until 'Linux platform option' { Find-Element 'Linux' $listItem -Visible }
-    $option.GetCurrentPattern($select).Select()
+    Select-NativeComboItem 'Command reference platform' 'Linux' -Close
     $null = Wait-Until 'the private Linux manual with the same command name is active' {
         (Find-Element 'Team rg notes') -and (Find-Element "Linux${dot}Custom page")
     }
@@ -117,7 +107,7 @@ try {
 
     Start-Reference 'restart.log' -SkipDrawer
     $pane = ((Control @('list')).sessions | Where-Object active).id
-    Search-SavedManuals 'team-only'
+    Search-SavedManuals '^team-only$ ^linux$ unavailable'
     $null = Wait-Until 'the missing manual is visible and disabled in the palette' {
         $missing = Find-Element "team-only    Linux${dot}Unavailable" $button
         $missing -and !$missing.Current.IsEnabled
@@ -128,12 +118,21 @@ try {
     }
     Wait-Focus $pane
 
-    Search-SavedManuals 'Linux notes rg'
+    $query = '^linux$ ^rg$ tmrgn !common'
+    Search-SavedManuals $query
     $rowName = "Team rg notes    Linux${dot}rg"
-    $null = Wait-Until 'title and platform find the private variant' {
+    $null = Wait-Until 'title abbreviation and exact platform and command find the private variant' {
         $row = Find-Element $rowName $button
         $row -and $row.Current.IsEnabled -and !(Find-Element 'rg    Common' $button)
     }
+    Press-Key 0x70 # F1 opens syntax help.
+    $null = Wait-Until 'syntax help keeps the saved manual query and match' {
+        (Find-Element 'Saved manual search syntax') -and (Find-Element $rowName $button) -and
+            (Find-Element 'Search saved manuals' $edit).GetCurrentPattern($value).Current.Value -ceq $query
+    }
+    Press-Key 0x70
+    $null = Wait-Until 'syntax help closes' { !(Find-Element 'Saved manual search syntax') }
+    $null = Wait-PickerEditor 'Search saved manuals' 'closing saved manual syntax help'
     $savedText = [IO.File]::ReadAllText($saved)
     $withoutLinux = $savedText | ConvertFrom-Json
     $withoutLinux.pages = @($withoutLinux.pages | Where-Object { $_.platform -cne 'linux' -or $_.name -cne 'rg' })
@@ -148,7 +147,7 @@ try {
     } finally {
         [IO.File]::WriteAllText($saved, $savedText)
     }
-    Search-SavedManuals 'Linux notes rg'
+    Search-SavedManuals $query
     $null = Wait-Until 'the restored shortcut can be selected again' { Find-Element $rowName $button }
     $null = Press-FocusedKey 13
     $null = Wait-Until 'Enter opens the exact Linux page from the palette' {

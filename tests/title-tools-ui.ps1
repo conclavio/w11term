@@ -253,9 +253,5 @@ try {
     $geometry = if ($observed) { $observed.Current.BoundingRectangle }
     throw "$_ at $($_.ScriptStackTrace). Window bounds=$geometry"
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

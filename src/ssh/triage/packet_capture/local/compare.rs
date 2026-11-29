@@ -1,7 +1,10 @@
-use super::{CaptureExcerptPlan, LocalCapture, SourceStamp, ip_protocol_label, summary::Traffic};
+use super::{
+    CaptureExcerptPair, CaptureExcerptPlan, LocalCapture, SourceStamp, excerpt::ExcerptSelection,
+    ip_protocol_label, summary::Traffic,
+};
 use crate::prompts::sanitize_single_line;
 use anyhow::{Context, Result, ensure};
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use std::{
     cmp::Reverse,
     collections::BTreeMap,
@@ -10,7 +13,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     num::NonZeroU128,
     ops::Range,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 mod protocols;
@@ -32,6 +35,8 @@ pub struct CaptureComparison {
     pub timeline: Option<TimelineComparison>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<ComparedWindow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub clip_history: Vec<ExcerptSelection>,
     pub protocol_changes: Vec<ProtocolChange>,
     pub tcp_flag_comparison: Option<TcpFlagComparison>,
     pub conversation_changes: Vec<ConversationChange>,
@@ -39,6 +44,8 @@ pub struct CaptureComparison {
     pub rate_only_changes: RateOnlyChanges,
     #[serde(skip)]
     source_stamps: [SourceStamp; 2],
+    #[serde(skip)]
+    clock_origins: [Option<i128>; 2],
 }
 
 #[derive(Serialize)]
@@ -86,8 +93,8 @@ pub struct ConversationChange {
     pub average_rates: Option<AverageRateComparison>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(untagged)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum ConversationEndpoints {
     Ip {
         a: IpAddr,
@@ -146,8 +153,32 @@ impl CaptureComparison {
         Self::from_scans([before, after], None)
     }
 
+    /// Compare the same whole-capture scans in the opposite order, with role-specific provenance.
+    pub fn with_swapped_sources(&self, [before, after]: [&LocalCapture; 2]) -> Self {
+        let mut swapped = Self::new(after, before);
+        swapped.clip_history.clone_from(&self.clip_history);
+        for selection in &mut swapped.clip_history {
+            selection.swap_sides();
+        }
+        swapped
+    }
+
     pub fn compare_elapsed(paths: [PathBuf; 2], offsets: Range<i128>) -> Result<Self> {
-        Self::scan_elapsed(paths, offsets, [None; 2])
+        Self::scan_elapsed(paths, offsets, [None; 2], [None; 2])
+    }
+
+    /// Compare a portable pair using the recorded clocks when a manifest is present.
+    pub fn compare_excerpt_folder(folder: &Path, offsets: Option<Range<i128>>) -> Result<Self> {
+        ensure!(
+            offsets.as_ref().is_none_or(|range| !range.is_empty()),
+            "Choose a nonempty elapsed interval"
+        );
+        let paths = CaptureExcerptPair::paths_in(folder)?;
+        let [before, after] = CaptureExcerptPair::scan(paths, offsets.clone())?;
+        match offsets {
+            Some(offsets) => Self::from_elapsed_scans([&before, &after], offsets),
+            None => Ok(Self::new(&before, &after)),
+        }
     }
 
     pub fn prepare_excerpt(
@@ -177,31 +208,68 @@ impl CaptureComparison {
         CaptureExcerptPlan::conversation_absolute(path, endpoints, bounds, stamp)
     }
 
+    pub fn prepare_paired_excerpts(
+        &self,
+        paths: [PathBuf; 2],
+        endpoints: Option<ConversationEndpoints>,
+        intervals: [Option<Range<i128>>; 2],
+    ) -> Result<super::CaptureExcerptPairPlan> {
+        let prepare = |side, path, bounds| match endpoints {
+            Some(endpoints) => self.prepare_conversation_excerpt(side, path, endpoints, bounds),
+            None => self.prepare_excerpt(side, path, bounds.context("Select an elapsed interval")?),
+        };
+        let [before, after] = paths;
+        let [before_bounds, after_bounds] = intervals;
+        Ok(super::CaptureExcerptPairPlan::new(
+            [
+                prepare(0, before, before_bounds).context("Preparing the Before excerpt")?,
+                prepare(1, after, after_bounds).context("Preparing the After excerpt")?,
+            ],
+            self.clock_origins,
+            self.clip_history.clone(),
+        ))
+    }
+
     pub fn rescan_elapsed(&self, paths: [PathBuf; 2], offsets: Range<i128>) -> Result<Self> {
-        Self::scan_elapsed(paths, offsets, self.source_stamps.map(Some))
+        let mut comparison = Self::scan_elapsed(
+            paths,
+            offsets,
+            self.source_stamps.map(Some),
+            self.clock_origins,
+        )?;
+        comparison.clip_history.clone_from(&self.clip_history);
+        Ok(comparison)
     }
 
     fn scan_elapsed(
         paths: [PathBuf; 2],
         offsets: Range<i128>,
         stamps: [Option<SourceStamp>; 2],
+        origins: [Option<i128>; 2],
     ) -> Result<Self> {
         ensure!(
             offsets.start < offsets.end,
             "Choose a nonempty elapsed interval"
         );
         let [before_path, after_path] = paths;
-        let before = LocalCapture::scan(before_path, Some(offsets.clone()), stamps[0])
+        let before = LocalCapture::scan(before_path, Some(offsets.clone()), stamps[0], origins[0])
             .context("Scanning the before capture")?;
-        let after = LocalCapture::scan(after_path, Some(offsets.clone()), stamps[1])
+        let after = LocalCapture::scan(after_path, Some(offsets.clone()), stamps[1], origins[1])
             .context("Scanning the after capture")?;
-        let sources = [&before, &after];
+        Self::from_elapsed_scans([&before, &after], offsets)
+    }
+
+    fn from_elapsed_scans(sources: [&LocalCapture; 2], offsets: Range<i128>) -> Result<Self> {
         let window = ComparedWindow::new(sources, offsets)?;
         Ok(Self::from_scans(sources, Some(window)))
     }
 
     fn from_scans(sources: [&LocalCapture; 2], window: Option<ComparedWindow>) -> Self {
         let [before, after] = sources.map(CaptureSide::from);
+        let clip_history = match sources.map(|source| source.clip_history.as_ref()) {
+            [Some(before), Some(after)] if std::sync::Arc::ptr_eq(before, after) => before.to_vec(),
+            _ => Vec::new(),
+        };
         let sides = [&before, &after];
         let scan_complete = sides.map(|side| side.complete);
         let comparable = window.as_ref().map_or(scan_complete, |window| {
@@ -217,6 +285,9 @@ impl CaptureComparison {
         );
         let timeline = TimelineComparison::new(
             sources.map(|source| source.summary.relative_timeline.as_ref()),
+            sources
+                .iter()
+                .any(|source| source.comparison_origin.is_some()),
         );
         let totals_delta = complete.then(|| CountsDelta {
             packets: i64::from(after.packets) - i64::from(before.packets),
@@ -297,6 +368,7 @@ impl CaptureComparison {
             average_rates,
             timeline,
             window,
+            clip_history,
             protocol_changes,
             tcp_flag_comparison,
             conversation_changes,
@@ -306,6 +378,14 @@ impl CaptureComparison {
                 transport_conversations: transport_rate_only,
             },
             source_stamps: sources.map(|source| source.source_stamp),
+            clock_origins: sources.map(|source| {
+                source
+                    .summary
+                    .relative_timeline
+                    .as_ref()
+                    .map(|timeline| timeline.origin_unix_ns)
+                    .or_else(|| source.summary.window.as_ref()?.origin)
+            }),
         }
     }
 
@@ -325,6 +405,12 @@ impl CaptureComparison {
                 "Elapsed interval · {:+} to {:+} ns",
                 window.start_offset_ns, window.end_offset_ns
             )?;
+        }
+        if !self.clip_history.is_empty() {
+            writeln!(output, "\nExported clip criteria")?;
+            for clip in &self.clip_history {
+                writeln!(output, "{clip}")?;
+            }
         }
         for (index, (role, side)) in [("Before", &self.before), ("After", &self.after)]
             .into_iter()
