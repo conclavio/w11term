@@ -87,29 +87,6 @@ fn moved_pane_reply(
     })
 }
 
-pub(super) fn window_query(query: &str) -> Option<(Option<u64>, String)> {
-    let query = query.to_lowercase();
-    let mut input = query.split_whitespace().peekable();
-    let mut words = Vec::new();
-    let mut window_filter = None;
-    while let Some(word) = input.next() {
-        if word == "window"
-            && let Some(window) = input.peek().and_then(|id| id.parse::<u64>().ok())
-        {
-            input.next();
-            if window_filter
-                .replace(window)
-                .is_some_and(|old| old != window)
-            {
-                return None;
-            }
-        } else {
-            words.push(word);
-        }
-    }
-    Some((window_filter, words.join(" ")))
-}
-
 fn search_windows<'a>(
     query: &str,
     source: u64,

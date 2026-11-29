@@ -1960,7 +1960,9 @@ impl State {
                             Shortcut::FindCommandHistory => PickerStage::CommandHistory,
                             Shortcut::FindClosedTab => PickerStage::ClosedTabs,
                             Shortcut::CommandPalette => PickerStage::Palette,
-                            Shortcut::PanePicker => PickerStage::PaneSearch,
+                            Shortcut::PanePicker | Shortcut::MovePaneToExistingTab => {
+                                PickerStage::PaneSearch
+                            }
                             Shortcut::FindTab | Shortcut::FindWindow | Shortcut::FindWorkspace => {
                                 PickerStage::SearchSyntax
                             }

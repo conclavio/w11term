@@ -232,11 +232,21 @@ function Choose-WindowPanePlacement([IntPtr]$Hwnd, [long]$WindowId, [string]$Lab
     $window = $Hwnd
     Press-Key 0x72 # F3, fixture Move pane to existing tab shortcut
     $field = Wait-PickerEditor 'Find destination pane' 'the fixture pane move shortcut'
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue("Window $WindowId $Label")
+    $query = "Window $WindowId ^$($Label.Replace(' ', '\ '))" + '$'
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $field.GetCurrentPattern($value).SetValue($query)
     $null = Wait-Until 'only the intended sibling pane matches' {
         $rows = @(Get-PickerRows)
         $rows.Count -eq 1 -and $rows[0] -like "*$Label*Window $WindowId*"
     }
+    Press-Key 0x70
+    $null = Wait-Until 'destination syntax help keeps the exact sibling match' {
+        $editor = Find-Here $Hwnd 'Find destination pane'
+        (Find-Here $Hwnd 'Destination pane search syntax') -and $editor -and
+            $editor.GetCurrentPattern($value).Current.Value -ceq $query -and @(Get-PickerRows).Count -eq 1
+    }
+    Press-Key 0x70
+    $null = Wait-Until 'destination syntax help closes' { !(Find-Here $Hwnd 'Destination pane search syntax') }
     Press-Key 13
     $null = Wait-Until 'the native placement controls' { Find-Here $Hwnd 'Move right' }
 }

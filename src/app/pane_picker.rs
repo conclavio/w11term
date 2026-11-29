@@ -327,8 +327,10 @@ impl Mode {
     }
 
     fn supports_search_syntax(self) -> bool {
-        self == Self::Focus
-            || matches!(self, Self::Commands(search) if search.supports_search_syntax())
+        matches!(
+            self,
+            Self::Focus | Self::Destination { .. } | Self::HostRoster(_)
+        ) || matches!(self, Self::Commands(search) if search.supports_search_syntax())
     }
 
     fn window_search(self) -> Option<SearchScope> {
@@ -351,7 +353,7 @@ struct PaneQuery {
 impl PaneQuery {
     fn new(mode: Mode, text: &str) -> Option<Self> {
         let (window, needle, terms) = match mode {
-            Mode::Focus => {
+            Mode::Focus | Mode::Destination { .. } => {
                 let (window, needle, terms) = command_palette::query::Query::within_window(text)?;
                 let needle = if window.is_some() {
                     needle
@@ -360,15 +362,11 @@ impl PaneQuery {
                 };
                 (window, needle, Some(terms))
             }
-            Mode::Destination { .. } => {
-                let (window, stripped) = tab_windows::window_query(text)?;
-                let needle = if window.is_some() {
-                    stripped
-                } else {
-                    text.trim().to_lowercase()
-                };
-                (window, needle, None)
-            }
+            Mode::HostRoster(_) => (
+                None,
+                text.trim().to_lowercase(),
+                Some(command_palette::query::Query::names_and_details(text)),
+            ),
             _ => (None, text.trim().to_lowercase(), None),
         };
         Some(Self {
@@ -629,24 +627,31 @@ impl Picker {
         let page_size =
             ((available_height - 145.0 - preview_space) / 42.0).clamp(1.0, 8.0) as usize;
         let first = self.selected / page_size * page_size;
-        let help_button = if self.mode == Mode::Focus {
-            let verb = if self.palette_search_help {
-                "Hide"
-            } else {
-                "Show"
-            };
-            Button::new()
-                .grid_column(1)
-                .style(ButtonStyle::Subtle)
-                .automation_name(format!("{verb} pane search syntax"))
-                .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerSearchHelp)))
-                .content("?")
-                .tooltip_with(title_tools::below(format!(
-                    "{verb} pane search syntax · F1"
-                )))
+        let (topic, heading, scope) = if roster {
+            (
+                "SSH host",
+                "SSH host search syntax",
+                "Only shown hosts in the current roster are searched. Combine a name with an SSH address.",
+            )
+        } else if moving {
+            (
+                "destination pane",
+                "Destination pane search syntax",
+                "Add Window 2 to limit the search. Enter selects a destination before choosing a side.",
+            )
         } else {
-            View::empty()
+            (
+                "pane",
+                "Pane search syntax",
+                "Combine names with an SSH address or add Window 2 to limit the search.",
+            )
         };
+        let help_button = command_palette::search_help_button(
+            topic,
+            self.palette_search_help,
+            true,
+            ctx.callback(|_| Message::Shortcut(Shortcut::PickerSearchHelp)),
+        );
         let search = Grid::new()
             .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .children((
@@ -772,13 +777,13 @@ impl Picker {
         let help = if self.palette_search_help {
             command_palette::search_guide(
                 help_height,
-                "Pane search syntax",
+                heading,
                 [
                     "bldout matches Build output by letters in order.",
                     "'build matches a literal substring. 'ops' matches a whole word.",
                     r"^build matches the start of a name. ^pane\ 2$ matches the second pane of a tab.",
                     "!staging excludes a term. logs | build matches either term.",
-                    "Combine names with an SSH address or add Window 2 to limit the search.",
+                    scope,
                 ],
             )
         } else {
@@ -1571,7 +1576,7 @@ impl TerminalApp {
         self.sync_picker_preview(ctx);
         self.keyboard.set_picker(Some(match mode {
             Mode::Commands(command_palette::Search::Window) => PickerStage::Palette,
-            Mode::Focus => PickerStage::PaneSearch,
+            Mode::Focus | Mode::Destination { .. } | Mode::HostRoster(_) => PickerStage::PaneSearch,
             Mode::Commands(command_palette::Search::ClosedTabs) => PickerStage::ClosedTabs,
             Mode::Commands(command_palette::Search::CommandHistory) => PickerStage::CommandHistory,
             _ if mode.supports_search_syntax() => PickerStage::SearchSyntax,
@@ -1940,8 +1945,24 @@ mod tests {
         assert_eq!(ids("'logs' | ^build !6789", Mode::Focus), [2]);
         assert_eq!(ids(r"^pane\ 1$ 'pilot@game !logs", Mode::Focus), [2]);
         assert!(PaneQuery::new(Mode::Focus, "Window 1 Window 2").is_none());
-        assert_eq!(ids("bldout", Mode::Destination { source: 1 }), [3]);
-        assert_eq!(ids("bldout", Mode::HostRoster(3)), [3]);
+        assert_eq!(ids("bldout", Mode::Destination { source: 1 }), [3, 2]);
+        assert_eq!(ids("bldout", Mode::HostRoster(3)), [3, 2]);
+        assert_eq!(
+            ids(
+                "Window 2 bldout :6792$ !logs",
+                Mode::Destination { source: 1 }
+            ),
+            [2]
+        );
+        let search = PaneQuery::new(Mode::Destination { source: 1 }, "Window 2").unwrap();
+        assert_eq!(search.window, Some(2));
+        assert_eq!(ids("bldout :6792$ !logs", Mode::HostRoster(3)), [2]);
+        assert!(
+            PaneQuery::new(Mode::HostRoster(3), "Window 2")
+                .unwrap()
+                .window
+                .is_none()
+        );
     }
 
     #[test]

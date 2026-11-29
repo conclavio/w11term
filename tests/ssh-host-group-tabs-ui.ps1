@@ -426,8 +426,9 @@ try {
     }
 
     $findHost = 'Find SSH host in group' + [char]0x2026
+    $eastSearch = "eat ^test@127.0.0.1 :$($config.East.port)" + '$ !west'
     Choose-GroupCommand $findHost
-    (Field 'Find SSH host in group').SetValue('East')
+    (Field 'Find SSH host in group').SetValue($eastSearch)
     $null = Wait-Until 'the West host picker excludes the other group' {
         (Find-Element 'No matching SSH hosts in this roster') -and @(Get-PickerRows).Count -eq 0
     }
@@ -442,7 +443,7 @@ try {
     }
     Choose-Option 'Filter host state' 'Ready'
     Choose-GroupCommand $findHost
-    (Field 'Find SSH host in group').SetValue('East')
+    (Field 'Find SSH host in group').SetValue($eastSearch)
     $null = Wait-Until 'the Ready filter keeps the running East pane out of the picker' {
         (Find-Element 'No matching SSH hosts in this roster') -and @(Get-PickerRows).Count -eq 0
     }
@@ -455,8 +456,15 @@ try {
         $results = @(Get-PickerRows)
         $results.Count -eq 1 -and $results[0].Contains("test@127.0.0.1:$($config.East.port)")
     }
+    Press-Key 0x70 # F1 keeps the selected host and explains the operators.
+    $null = Wait-Until 'the SSH host syntax guide retains the matching East host' {
+        (Find-Element 'SSH host search syntax') -and @(Get-PickerRows).Count -eq 1
+    }
+    Expect-Field 'Find SSH host in group' $eastSearch
+    Press-Key 0x70
+    $null = Wait-Until 'F1 dismisses SSH host syntax help' { !(Find-Element 'SSH host search syntax') }
     $address = "test@127.0.0.1:$($config.West.port)"
-    (Field 'Find SSH host in group').SetValue($address)
+    (Field 'Find SSH host in group').SetValue("wst ^$address" + '$ !east')
     $null = Wait-Until 'only West matches its SSH address' {
         $results = @(Get-PickerRows)
         $results.Count -eq 1 -and $results[0].Contains($address)
