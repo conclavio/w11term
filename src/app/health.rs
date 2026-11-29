@@ -1,6 +1,6 @@
 use super::*;
 use tokio::sync::oneshot;
-use w11term::ssh::health::Snapshot;
+use w11term::ssh::health::{Process, Processes, Snapshot};
 
 pub(super) const LABEL: &str = "SSH Health";
 const POLL: Duration = Duration::from_secs(5);
@@ -24,12 +24,13 @@ pub enum Action {
     Poll,
     Refresh,
     Expanded(usize, bool),
-    Sample(Arc<()>, Result<Snapshot, String>),
+    Sample(Arc<()>, Result<Box<Snapshot>, String>),
 }
 
 struct Pending {
     ticket: Arc<()>,
     _cancel: oneshot::Sender<()>,
+    include_processes: bool,
 }
 
 struct Reading {
@@ -37,7 +38,15 @@ struct Reading {
     cpu: Option<u8>,
     cores: VirtualSource,
     mounts: VirtualSource,
+    rankings: Option<Rankings>,
     timestamp: String,
+}
+
+struct Rankings {
+    cpu: Option<Vec<(String, String)>>,
+    memory: Vec<(String, String)>,
+    cpu_partial: bool,
+    memory_partial: bool,
 }
 
 #[derive(Default)]
@@ -49,6 +58,7 @@ pub(super) struct Panel {
     timer: Option<crate::ui_timer::RetryTimer>,
     pending: Option<Pending>,
     next_sample: Option<Instant>,
+    last_process_start: Option<Instant>,
     reading: Option<Reading>,
     error: Option<String>,
 }
@@ -66,16 +76,48 @@ impl Panel {
         self.pending = None;
         self.reading = None;
         self.next_sample = None;
+        self.last_process_start = None;
         self.error = None;
     }
 
-    fn finish(&mut self, result: Result<Snapshot, String>) {
+    fn wants_processes(&self) -> bool {
+        self.expanded[Resource::Cpu as usize] || self.expanded[Resource::Memory as usize]
+    }
+
+    fn next_process_sample(&self, now: Instant) -> Instant {
+        self.last_process_start
+            .map_or(now, |last| now.max(last + POLL))
+    }
+
+    fn set_expanded(&mut self, index: usize, open: bool) {
+        let was_sampling_processes = self.wants_processes();
+        self.expanded[index] = open;
+        match (was_sampling_processes, self.wants_processes()) {
+            (false, true) => self.next_sample = Some(self.next_process_sample(Instant::now())),
+            (true, false)
+                if self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.include_processes) =>
+            {
+                self.pending = None;
+                self.next_sample = Some(Instant::now() + POLL);
+            }
+            _ => {}
+        }
+    }
+
+    fn finish(&mut self, result: Result<Box<Snapshot>, String>, included_processes: bool) {
         let now = Instant::now();
         match result {
             Ok(snapshot) => {
-                self.reading = Some(Reading::new(snapshot, self.reading.as_ref()));
+                self.reading = Some(Reading::new(*snapshot, self.reading.as_ref()));
                 self.error = None;
-                self.next_sample = Some(now + POLL);
+                self.next_sample = Some(if !included_processes && self.wants_processes() {
+                    self.next_process_sample(now)
+                } else {
+                    now + POLL
+                });
             }
             Err(error) => {
                 self.error = Some(error);
@@ -113,14 +155,110 @@ impl Reading {
             }),
             previous.map(|before| &before.mounts),
         );
+        let rankings = match &snapshot.processes {
+            Processes::Sample(sample) => {
+                let previous = before.and_then(|before| match &before.processes {
+                    Processes::Sample(previous) => Some(previous),
+                    _ => None,
+                });
+                let cpu = previous
+                    .and_then(|previous| sample.top_cpu(previous))
+                    .map(|ranked| {
+                        ranked
+                            .into_iter()
+                            .map(|(process, usage)| {
+                                (
+                                    process_label(process),
+                                    format!("{}.{}% CPU", usage / 10, usage % 10),
+                                )
+                            })
+                            .collect()
+                    });
+                let memory = sample
+                    .top_memory()
+                    .into_iter()
+                    .map(|process| {
+                        (
+                            process_label(process),
+                            format!("{} resident", bytes(process.resident_bytes)),
+                        )
+                    })
+                    .collect();
+                Some(Rankings {
+                    cpu,
+                    memory,
+                    cpu_partial: sample.partial
+                        || previous.is_some_and(|previous| previous.partial),
+                    memory_partial: sample.partial,
+                })
+            }
+            _ => None,
+        };
         Self {
             snapshot,
             cpu,
             cores,
             mounts,
+            rankings,
             timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
         }
     }
+}
+
+fn process_label(process: &Process) -> String {
+    let name = diagnostics::safe_text(&process.name);
+    if name.is_empty() {
+        format!("PID {}", process.pid)
+    } else {
+        format!("{name} (PID {})", process.pid)
+    }
+}
+
+fn process_ranking(reading: &Reading, cpu: bool) -> View {
+    let (title, measurement) = if cpu {
+        ("Top CPU processes", "100% is one logical CPU")
+    } else {
+        (
+            "Top memory processes",
+            "Resident memory includes shared pages",
+        )
+    };
+    let (rows, partial, status) = match (&reading.rankings, &reading.snapshot.processes) {
+        (Some(ranked), _) if cpu => (
+            ranked.cpu.as_deref().unwrap_or_default(),
+            ranked.cpu_partial,
+            if ranked.cpu.is_some() {
+                "No CPU activity in sampled processes"
+            } else {
+                "Waiting for a second process sample…"
+            },
+        ),
+        (Some(ranked), _) => (
+            ranked.memory.as_slice(),
+            ranked.memory_partial,
+            "No resident memory reported",
+        ),
+        (None, Processes::Unavailable) => (&[][..], false, "Process readings are unavailable"),
+        (None, _) => (&[][..], false, "Waiting for process data…"),
+    };
+    StackPanel::new()
+        .margin(Thickness::new(0.0, 8.0, 0.0, 0.0))
+        .spacing(4.0)
+        .keyed_children(
+            [
+                KeyedView::new("heading", TextBlock::new().text(title)),
+                KeyedView::new("measurement", caption(measurement)),
+            ]
+            .into_iter()
+            .chain(partial.then(|| KeyedView::new("partial", caption("Partial process sample"))))
+            .chain(
+                rows.is_empty()
+                    .then(|| KeyedView::new("status", caption(status))),
+            )
+            .chain(rows.iter().enumerate().map(|(index, (label, value))| {
+                KeyedView::new(index.to_string(), detail(label, value))
+            })),
+        )
 }
 
 // The current rows keep no state of their own. Their position is their key
@@ -200,7 +338,7 @@ impl TerminalApp {
             }
             Action::Close => self.health.close(),
             Action::Refresh => self.health.next_sample = None,
-            Action::Expanded(index, open) => self.health.expanded[index] = open,
+            Action::Expanded(index, open) => self.health.set_expanded(index, open),
             Action::Sample(ticket, result)
                 if self
                     .health
@@ -208,8 +346,8 @@ impl TerminalApp {
                     .as_ref()
                     .is_some_and(|pending| Arc::ptr_eq(&pending.ticket, &ticket)) =>
             {
-                self.health.pending = None;
-                self.health.finish(result);
+                let included_processes = self.health.pending.take().unwrap().include_processes;
+                self.health.finish(result, included_processes);
             }
             _ => {}
         }
@@ -260,15 +398,20 @@ impl TerminalApp {
         let target = match session.health_target(connection.generation) {
             Ok(target) => target,
             Err(error) => {
-                self.health.finish(Err(error.to_string()));
+                self.health.finish(Err(error.to_string()), false);
                 return;
             }
         };
         let (cancel, canceled) = oneshot::channel();
         let ticket = Arc::new(());
+        let include_processes = self.health.wants_processes();
+        if include_processes {
+            self.health.last_process_start = Some(Instant::now());
+        }
         self.health.pending = Some(Pending {
             ticket: ticket.clone(),
             _cancel: cancel,
+            include_processes,
         });
         let rejected = Message::Health(Action::Sample(
             ticket.clone(),
@@ -277,7 +420,8 @@ impl TerminalApp {
         ctx.spawn_background_with_rejection(
             move |_| {
                 let result = target
-                    .sample_blocking(canceled)
+                    .sample_blocking(include_processes, canceled)
+                    .map(Box::new)
                     .map_err(|error| format!("{error:#}"));
                 Message::Health(Action::Sample(ticket, result))
             },
@@ -406,9 +550,10 @@ fn health_resources(
     let [one, five, fifteen] = snapshot.load;
     [
         expand(Resource::Cpu, "CPU", percent(reading.cpu), &|| {
-            ItemsRepeater::new()
-                .virtual_source(reading.cores.clone())
-                .into()
+            StackPanel::new().children((
+                ItemsRepeater::new().virtual_source(reading.cores.clone()),
+                process_ranking(reading, true),
+            ))
         }),
         expand(
             Resource::Memory,
@@ -436,6 +581,7 @@ fn health_resources(
                             bytes(memory.swap_total)
                         ),
                     ),
+                    process_ranking(reading, false),
                 ))
             },
         ),

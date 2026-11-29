@@ -4,9 +4,14 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::sync::{oneshot, watch};
 
+mod processes;
+pub use processes::{Process, ProcessSample, Processes};
+
 const PROBE: &str = include_str!("health-probe.sh");
 const DEADLINE: Duration = Duration::from_secs(4);
 const MAX_OUTPUT: usize = 256 * 1024;
+const PROCESS_DEADLINE: Duration = Duration::from_secs(7);
+const PROCESS_MAX_OUTPUT: usize = 768 * 1024;
 const MAX_CPUS: usize = 4096;
 const MAX_MOUNTS: usize = 2048;
 
@@ -24,18 +29,27 @@ impl Target {
     }
 
     /// Cancel if the pane retires this session or the sidebar drops its sender.
-    pub fn sample_blocking(self, mut cancel: oneshot::Receiver<()>) -> Result<Snapshot> {
+    pub fn sample_blocking(
+        self,
+        include_processes: bool,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<Snapshot> {
         super::NETWORK.block_on(async move {
             let Self { link, mut lease } = self;
+            let (deadline, limit, args) = if include_processes {
+                (PROCESS_DEADLINE, PROCESS_MAX_OUTPUT, " w11term-health processes")
+            } else {
+                (DEADLINE, MAX_OUTPUT, "")
+            };
             let sample = async {
                 let _permit = link.lock_health().await;
-                let command = format!("/bin/sh -c {}", triage::quote(PROBE));
+                let command = format!("/bin/sh -c {}{args}", triage::quote(PROBE));
                 let mut stdout = Vec::new();
                 triage::read_diagnostic(
                     &link,
                     "SSH Health",
                     command,
-                    MAX_OUTPUT,
+                    limit,
                     &mut stdout,
                     None,
                 )
@@ -46,7 +60,7 @@ impl Target {
                 biased;
                 _ = &mut cancel => bail!("SSH Health sampling was canceled"),
                 _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
-                response = tokio::time::timeout(DEADLINE, sample) => response.context("SSH Health probe timed out")?,
+                response = tokio::time::timeout(deadline, sample) => response.context("SSH Health probe timed out")?,
             }
         })
     }
@@ -131,6 +145,7 @@ pub struct Snapshot {
     pub cores: BTreeMap<u32, CpuTicks>,
     pub memory: Memory,
     pub mounts: Vec<Mount>,
+    pub processes: Processes,
 }
 
 fn cpu_ticks(fields: &mut std::str::Split<'_, char>) -> Result<CpuTicks> {
@@ -211,6 +226,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
     let mut meminfo = BTreeMap::new();
     let mut mounts = BTreeMap::new();
     let mut spaces = BTreeMap::new();
+    let mut processes = processes::Decoder::default();
     for line in text.lines() {
         let mut fields = line.split('\t');
         match fields.next().context("Missing Health record type")? {
@@ -300,6 +316,9 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
                     },
                 );
             }
+            kind @ ("process-units" | "process" | "process-end") => {
+                processes.record(kind, fields)?
+            }
             _ => bail!("Unknown record in Linux Health reply"),
         }
     }
@@ -316,6 +335,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
         cores,
         memory: memory(meminfo)?,
         mounts,
+        processes: processes.finish()?,
     })
 }
 

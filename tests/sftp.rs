@@ -338,12 +338,14 @@ impl server::Handler for Peer {
         if command.starts_with(b"/bin/sh -c '# w11term-health-v1")
             && let Ok(mode) = fs::read_to_string(self.root.join("health-mode"))
         {
-            writeln!(
-                fs::OpenOptions::new()
-                    .append(true)
-                    .open(self.root.join("health-trace"))?,
-                "probe {c}"
-            )?;
+            let include_processes = command.ends_with(b" w11term-health processes");
+            let mut trace = fs::OpenOptions::new()
+                .append(true)
+                .open(self.root.join("health-trace"))?;
+            if include_processes {
+                writeln!(trace, "process-probe {c}")?;
+            }
+            writeln!(trace, "probe {c}")?;
             if mode == "reject" {
                 s.channel_failure(c)?;
                 return Ok(());
@@ -351,9 +353,16 @@ impl server::Handler for Peer {
             s.channel_success(c)?;
             let handle = s.handle();
             let response = if mode == "oversize" {
-                vec![b'x'; 256 * 1024 + 1]
+                vec![b'x'; (if include_processes { 768 } else { 256 }) * 1024 + 1]
             } else {
-                fs::read(self.root.join("health-sample"))?
+                let mut response = fs::read(self.root.join("health-sample"))?;
+                if include_processes {
+                    anyhow::ensure!(response.ends_with(b"end\n"));
+                    response.truncate(response.len() - b"end\n".len());
+                    response.extend(fs::read(self.root.join("health-process-sample"))?);
+                    response.extend_from_slice(b"end\n");
+                }
+                response
             };
             let release = self.root.join("health-release");
             tokio::spawn(async move {

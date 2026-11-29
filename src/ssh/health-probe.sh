@@ -31,4 +31,41 @@ if command -v timeout >/dev/null 2>&1 && command -v df >/dev/null 2>&1; then
         }'
     fi
 fi
+
+if [ "${1:-}" = processes ]; then
+    if command -v timeout >/dev/null 2>&1 &&
+        ticks=$(getconf CLK_TCK 2>/dev/null) &&
+        page=$(getconf PAGESIZE 2>/dev/null) &&
+        read -r sample_uptime idle < /proc/uptime; then
+        printf 'process-units\t%s\t%s\t%s\n' "$sample_uptime" "$ticks" "$page"
+        if printf '%s\n' /proc/[0-9]*/stat | timeout -k 1 2 awk '
+            BEGIN { OFS = "\t" }
+            NR > 4096 { exit 3 }
+            $0 ~ /^\/proc\/[0-9]+\/stat$/ {
+                path = $0
+                pid = path
+                sub(/^\/proc\//, "", pid)
+                sub(/\/stat$/, "", pid)
+                if ((getline record < path) <= 0) { close(path); next }
+                while ((getline line < path) > 0) record = record "\n" line
+                close(path)
+                if (index(record, pid " (") != 1) next
+                fields = record
+                if (!sub(/^.*\) /, "", fields)) next
+                # The comm field may itself contain closing parens or line breaks.
+                name = substr(record, length(pid) + 3, length(record) - length(fields) - length(pid) - 4)
+                gsub(/[[:cntrl:]]/, "?", name)
+                if (split(fields, f, / +/) < 22 ||
+                    f[12] !~ /^[0-9]+$/ || f[13] !~ /^[0-9]+$/ ||
+                    f[20] !~ /^[0-9]+$/ || f[22] !~ /^[0-9]+$/) next
+                print "process", pid, f[20], f[12], f[13], f[22], name
+            }'; then
+            printf 'process-end\tcomplete\n'
+        else
+            printf 'process-end\tpartial\n'
+        fi
+    else
+        printf 'process-end\tunavailable\n'
+    fi
+fi
 printf 'end\n'

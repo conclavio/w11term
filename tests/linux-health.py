@@ -1,6 +1,7 @@
 """Exercise the actual health probe against a Linux runner's /proc."""
 
 from pathlib import Path
+import os
 import subprocess
 import unittest
 
@@ -9,16 +10,19 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class HealthProbe(unittest.TestCase):
-    def test_collects_linux_inventory_and_counters(self):
-        completed = subprocess.run(
-            ["/bin/sh", ROOT / "src/ssh/health-probe.sh"],
+    def probe(self, *args):
+        return subprocess.run(
+            ["/bin/sh", ROOT / "src/ssh/health-probe.sh", *args],
             capture_output=True,
             check=True,
-            timeout=5,
-        )
-        lines = completed.stdout.splitlines()
+            timeout=7,
+        ).stdout.splitlines()
+
+    def test_collects_linux_inventory_and_counters(self):
+        lines = self.probe()
         self.assertEqual(lines[0], b"w11term-health-v1")
         self.assertEqual(lines[-1], b"end")
+        self.assertFalse(any(line.startswith(b"process") for line in lines))
 
         records = {}
         for line in lines[1:-1]:
@@ -43,6 +47,24 @@ class HealthProbe(unittest.TestCase):
         for size, used, available, path in records.get(b"space", []):
             self.assertTrue(path.startswith(b"/"))
             self.assertGreaterEqual(min(map(int, (size, used, available))), 0)
+
+    def test_process_rows_preserve_identity_and_sanitize_the_linux_comm_field(self):
+        comm_path = Path("/proc/self/comm")
+        original = comm_path.read_bytes().removesuffix(b"\n")
+        try:
+            comm_path.write_bytes(b"wk) x\tend\nz")
+            lines = self.probe("processes")
+            own = Path("/proc/self/stat").read_bytes().rsplit(b") ", 1)[1].split()
+        finally:
+            comm_path.write_bytes(original)
+        units = next(line.split(b"\t") for line in lines if line.startswith(b"process-units\t"))
+        self.assertEqual(int(units[2]), os.sysconf("SC_CLK_TCK"))
+        self.assertEqual(int(units[3]), os.sysconf("SC_PAGE_SIZE"))
+        pid = str(os.getpid()).encode()
+        entry = next(line.split(b"\t") for line in lines if line.startswith(b"process\t" + pid + b"\t"))
+        self.assertEqual(entry[2], own[19])
+        self.assertEqual(entry[6], b"wk) x?end?z")
+        self.assertIn(b"process-end\tcomplete", lines)
 
 
 if __name__ == "__main__":

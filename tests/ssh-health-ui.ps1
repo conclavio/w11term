@@ -43,7 +43,38 @@ function Get-Probes {
     @(Get-Content -LiteralPath $trace | Where-Object { $_ -match '^probe ' })
 }
 
+function Get-ProcessProbes {
+    @(Get-Content -LiteralPath $trace | Where-Object { $_ -match '^process-probe ' })
+}
+
+function Assert-LiveShell([int]$Pane, [string]$Marker) {
+    $inputBytes = [Text.Encoding]::ASCII.GetBytes("`r`n$Marker`r`n")
+    $encoded = [Convert]::ToBase64String($inputBytes)
+    $null = Control @('send-text','--pane',"$Pane",'--no-paste','--base64',$encoded)
+    try {
+        $null = Control @('wait-for-text','--pane',"$Pane",'--timeout','3',$Marker)
+    } catch {
+        $screen = Control @('get-text','--pane',"$Pane") | ConvertTo-Json -Depth 5 -Compress
+        throw "$_ Pane screen: $screen"
+    }
+}
+
+function Write-ProcessSnapshot([switch]$Second) {
+    $uptime = if ($Second) { '101.50' } else { '100.50' }
+    $user = if ($Second) { 170 } else { 20 }
+    $system = if ($Second) { 20 } else { 10 }
+    $coverage = if ($Second) { 'partial' } else { 'complete' }
+    $lines = @(
+        "process-units${tick}${uptime}${tick}100${tick}4096",
+        "process${tick}22${tick}7${tick}${user}${tick}${system}${tick}64000${tick}checker busy",
+        "process${tick}33${tick}8${tick}12${tick}1${tick}128000${tick}database",
+        "process-end${tick}$coverage"
+    )
+    [IO.File]::WriteAllText((Join-Path $fixture 'health-process-sample'), ($lines -join "`n") + "`n")
+}
+
 Write-Snapshot
+Write-ProcessSnapshot
 [IO.File]::WriteAllText($mode, 'hold')
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -58,8 +89,7 @@ try {
     }
     $shell = @(Get-Content -LiteralPath (Join-Path $fixture 'pty-trace'))[0]
     if ($first -eq "probe $shell") { throw 'Health reused the shell channel' }
-    $null = Control @('send-text','--pane',"$remote",'--no-paste','shell-live-before-health/')
-    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3','shell-live-before-health/')
+    Assert-LiveShell $remote 'shell-live-before-health/'
     if (Find-Element 'CPU') { throw 'The fixture has not replied to the Health probe' }
 
     [IO.File]::WriteAllText($mode, 'sample')
@@ -71,18 +101,46 @@ try {
     Write-Snapshot -Second
     Click-Health 'Refresh SSH Health'
     $null = Wait-Until 'the combined CPU usage uses two snapshots' { Find-Element '25%' }
+    if (Get-ProcessProbes) { throw 'Health requested process data while CPU and Memory were collapsed' }
+
+    Remove-Item -LiteralPath $release -ErrorAction Stop
+    [IO.File]::WriteAllText($mode, 'hold')
     Set-NativeExpansion 'CPU' $true
+    $null = Wait-Until 'expanding CPU requests process data' { Get-ProcessProbes | Select-Object -First 1 }
+    Assert-LiveShell $remote 'shell-live-during-process-scan/'
     $null = Wait-Until 'the quiet aggregate shows its hot and idle logical CPUs' {
         (Find-Element 'CPU 0') -and (Find-Element 'CPU 7') -and
             (Find-Element '100%') -and (Find-Element '0%')
     }
-    Set-NativeExpansion 'CPU' $false
+    [IO.File]::WriteAllText($mode, 'sample')
+    [IO.File]::WriteAllText($release, '')
+    $null = Wait-Until 'initial process data needs a second CPU counter' {
+        Find-Element ('Waiting for a second process sample' + [char]0x2026)
+    }
+    Write-ProcessSnapshot -Second
+    Click-Health 'Refresh SSH Health'
+    $null = Wait-Until 'ranked CPU can exceed one busy logical CPU and reports partial data' {
+        (Find-Element 'checker busy (PID 22)') -and (Find-Element '160.0% CPU') -and
+            (Find-Element 'Partial process sample')
+    }
     Set-NativeExpansion 'Memory' $true
     $null = Wait-Until 'memory opens its counters and swap' {
         (Find-Element 'Free') -and (Find-Element 'Cache and reclaimable memory') -and
             (Find-Element '256.0 MiB of 1.0 GiB')
     }
+    Set-NativeExpansion 'CPU' $false
+    $null = Wait-Until 'memory ranks by reported RSS while CPU is collapsed' {
+        (Find-Element 'database (PID 33)') -and (Find-Element '500.0 MiB resident') -and
+            (Find-Element 'Resident memory includes shared pages')
+    }
     Set-NativeExpansion 'Memory' $false
+    $processCount = @(Get-ProcessProbes).Count
+    $probeCount = @(Get-Probes).Count
+    Click-Health 'Refresh SSH Health'
+    $null = Wait-Until 'ordinary sampling continues after closing the process sections' {
+        @(Get-Probes).Count -gt $probeCount
+    }
+    if (@(Get-ProcessProbes).Count -ne $processCount) { throw 'Health continued collecting process details' }
     Set-NativeExpansion 'Disk' $true
     $null = Wait-Until 'disk includes local and remote mountpoints' {
         (Find-Element '/data archive') -and (Find-Element '/net') -and (Find-Element 'nfs4')
@@ -103,13 +161,13 @@ try {
 
     Remove-Item -LiteralPath $release -ErrorAction Stop
     [IO.File]::WriteAllText($mode, 'hold')
-    $beforeClose = @(Get-Probes).Count
-    Click-Health 'Refresh SSH Health'
-    $started = Wait-Until 'a later Health request is held' {
-        $probes = @(Get-Probes)
+    $beforeClose = @(Get-ProcessProbes).Count
+    Set-NativeExpansion 'Memory' $true
+    $started = Wait-Until 'a later Health process scan is held' {
+        $probes = @(Get-ProcessProbes)
         if ($probes.Count -gt $beforeClose) { $probes[-1] }
     }
-    $channel = $started.Substring(6)
+    $channel = $started.Substring('process-probe '.Length)
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
     $null = Wait-Until 'leaving the SSH pane retires its readings and closes the tool channel' {
@@ -126,8 +184,7 @@ try {
     $null = Control @('focus-pane','--pane',"$remote")
     Wait-Focus $remote
     $count = @(Get-Probes).Count
-    $null = Control @('send-text','--pane',"$remote",'--no-paste','shell-live-after-health/')
-    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3','shell-live-after-health/')
+    Assert-LiveShell $remote 'shell-live-after-health/'
     Start-Sleep -Milliseconds 5500
     if (@(Get-Probes).Count -ne $count) { throw 'Health kept sampling after closing the sidebar' }
 } finally {
