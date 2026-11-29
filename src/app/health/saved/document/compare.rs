@@ -3,6 +3,69 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MISSING: &str = "Unavailable";
 
+#[derive(Default)]
+struct Reading {
+    text: String,
+    changed: bool,
+}
+
+impl Reading {
+    fn labeled(self, label: &str) -> Self {
+        Self {
+            text: format!("{label} · {}", self.text),
+            changed: self.changed,
+        }
+    }
+
+    fn entry_presence(mut self, before: bool, after: bool) -> Self {
+        if before != after {
+            self.changed = true;
+            let side = if before { "Before" } else { "After" };
+            self.text.push_str(&format!("\nReported only in {side}"));
+        }
+        self
+    }
+}
+
+fn joined(readings: impl IntoIterator<Item = Reading>) -> Reading {
+    let mut result = Reading::default();
+    for reading in readings {
+        if !result.text.is_empty() {
+            result.text.push('\n');
+        }
+        result.text.push_str(&reading.text);
+        result.changed |= reading.changed;
+    }
+    result
+}
+
+fn section(
+    title: &'static str,
+    summary: Reading,
+    readings: impl IntoIterator<Item = (String, Reading)>,
+) -> Section {
+    let mut changed_rows = Vec::new();
+    let rows = readings
+        .into_iter()
+        .enumerate()
+        .map(|(index, (label, reading))| {
+            if reading.changed {
+                changed_rows.push(index);
+            }
+            (label, reading.text)
+        })
+        .collect();
+    Section {
+        title,
+        summary: summary.text,
+        rows,
+        changes: Some(Changes {
+            summary: summary.changed,
+            rows: changed_rows.into(),
+        }),
+    }
+}
+
 pub(super) fn build(before: &Snapshot, after: &Snapshot) -> Result<Document> {
     Ok(Document {
         header: before.header()?,
@@ -50,15 +113,12 @@ impl Unit {
         }
     }
 
-    fn compare(self, before: Option<u64>, after: Option<u64>) -> String {
+    fn compare(self, before: Option<u64>, after: Option<u64>) -> Reading {
         self.compare_covered(before, after, true)
     }
 
-    fn compare_covered(self, before: Option<u64>, after: Option<u64>, comparable: bool) -> String {
-        let mut reading = sides(
-            before.map(|value| self.format(value, false)),
-            after.map(|value| self.format(value, false)),
-        );
+    fn compare_covered(self, before: Option<u64>, after: Option<u64>, comparable: bool) -> Reading {
+        let mut reading = sides(before, after, |value| self.format(value, false));
         if comparable && let (Some(before), Some(after)) = (before, after) {
             let sign = if after < before {
                 "−"
@@ -67,7 +127,7 @@ impl Unit {
             } else {
                 ""
             };
-            reading.push_str(&format!(
+            reading.text.push_str(&format!(
                 " · Change {sign}{}",
                 self.format(after.abs_diff(before), true)
             ));
@@ -76,27 +136,31 @@ impl Unit {
     }
 }
 
-fn sides(before: Option<String>, after: Option<String>) -> String {
-    format!(
-        "Before {} · After {}",
-        before.as_deref().unwrap_or(MISSING),
-        after.as_deref().unwrap_or(MISSING)
-    )
+fn sides<T: PartialEq>(
+    before: Option<T>,
+    after: Option<T>,
+    format: impl Fn(T) -> String,
+) -> Reading {
+    let changed = before != after;
+    let formatted = |value: Option<T>| value.map_or_else(|| MISSING.into(), &format);
+    Reading {
+        text: format!("Before {} · After {}", formatted(before), formatted(after)),
+        changed,
+    }
 }
 
-fn float_compare(before: Option<f64>, after: Option<f64>, percent: bool) -> String {
+fn float_compare(before: Option<f64>, after: Option<f64>, percent: bool) -> Reading {
     let suffix = if percent { "%" } else { "" };
-    let mut reading = sides(
-        before.map(|v| format!("{v:.2}{suffix}")),
-        after.map(|v| format!("{v:.2}{suffix}")),
-    );
+    let mut reading = sides(before, after, |value| format!("{value:.2}{suffix}"));
     if let Some(delta) = before
         .zip(after)
         .map(|(before, after)| after - before)
         .filter(|delta| delta.is_finite())
     {
         let suffix = if percent { " pp" } else { "" };
-        reading.push_str(&format!(" · Change {delta:+.2}{suffix}"));
+        reading
+            .text
+            .push_str(&format!(" · Change {delta:+.2}{suffix}"));
     }
     reading
 }
@@ -147,16 +211,16 @@ fn load(before: &Snapshot, after: &Snapshot) -> Section {
             ),
         ),
     ];
-    Section::new(
+    section(
         "Load and uptime",
-        "",
+        Reading::default(),
         rows.map(|(label, reading)| (label.into(), reading)),
     )
 }
 
 fn cpu(before: &Cpu, after: &Cpu) -> Section {
     let percent = |core: Option<&Core>| core.and_then(|core| core.percent).map(u64::from);
-    Section::new(
+    section(
         "CPU",
         Unit::Percent.compare(
             before.total_percent.map(u64::from),
@@ -166,7 +230,9 @@ fn cpu(before: &Cpu, after: &Cpu) -> Section {
             let id = before.or(after).unwrap().id;
             (
                 format!("CPU {id}"),
-                Unit::Percent.compare(percent(before), percent(after)),
+                Unit::Percent
+                    .compare(percent(before), percent(after))
+                    .entry_presence(before.is_some(), after.is_some()),
             )
         }),
     )
@@ -195,12 +261,11 @@ fn memory(before: &Memory, after: &Memory) -> Section {
         ),
         ("Swap free", before.swap_free_bytes, after.swap_free_bytes),
     ];
-    Section::new(
+    section(
         "Memory",
-        format!(
-            "Available · {}",
-            Unit::Bytes.compare(Some(before.available_bytes), Some(after.available_bytes))
-        ),
+        Unit::Bytes
+            .compare(Some(before.available_bytes), Some(after.available_bytes))
+            .labeled("Available"),
         rows.map(|(label, before, after)| {
             (label.into(), Unit::Bytes.compare(Some(before), Some(after)))
         }),
@@ -250,8 +315,15 @@ fn pressure(before: &Pressure, after: &Pressure) -> Section {
             })
         })
         .collect();
-    let summary = if rows.is_empty() { MISSING } else { "" };
-    Section::new("Pressure stalls", summary, rows)
+    let summary = Reading {
+        text: if rows.is_empty() {
+            MISSING.into()
+        } else {
+            String::new()
+        },
+        changed: false,
+    };
+    section("Pressure stalls", summary, rows)
 }
 
 fn name_key<'a>(text: &'a str, bytes: &'a Option<String>) -> (bool, &'a str) {
@@ -259,12 +331,11 @@ fn name_key<'a>(text: &'a str, bytes: &'a Option<String>) -> (bool, &'a str) {
 }
 
 fn mounts(before: &[Mount], after: &[Mount]) -> Section {
-    Section::new(
+    section(
         "Mounts",
-        sides(
-            Some(format!("{} mountpoints", before.len())),
-            Some(format!("{} mountpoints", after.len())),
-        ),
+        sides(Some(before.len()), Some(after.len()), |count| {
+            format!("{count} mountpoints")
+        }),
         pairs(before, after, |mount| {
             (
                 name_key(&mount.path, &mount.path_bytes_base64),
@@ -274,19 +345,20 @@ fn mounts(before: &[Mount], after: &[Mount]) -> Section {
         })
         .map(|[before, after]| {
             let mount = before.or(after).unwrap();
-            let before = before.and_then(|mount| mount.space.as_ref());
-            let after = after.and_then(|mount| mount.space.as_ref());
+            let [old, new] =
+                [before, after].map(|mount| mount.and_then(|mount| mount.space.as_ref()));
             let free = Unit::Bytes.compare(
-                before.map(|space| space.available_bytes),
-                after.map(|space| space.available_bytes),
+                old.map(|space| space.available_bytes),
+                new.map(|space| space.available_bytes),
             );
             let total = Unit::Bytes.compare(
-                before.map(|space| space.total_bytes),
-                after.map(|space| space.total_bytes),
+                old.map(|space| space.total_bytes),
+                new.map(|space| space.total_bytes),
             );
             (
                 format!("{} ({})", display(&mount.path), display(&mount.filesystem)),
-                format!("Free · {free}\nCapacity · {total}"),
+                joined([free.labeled("Free"), total.labeled("Capacity")])
+                    .entry_presence(before.is_some(), after.is_some()),
             )
         }),
     )
@@ -296,9 +368,9 @@ fn disks(before: Option<&Collection<Disk>>, after: Option<&Collection<Disk>>) ->
     let summary = |state: Option<&Collection<Disk>>| {
         state.map(|rows| coverage(rows.devices.len(), "device", "devices", rows.partial))
     };
-    Section::new(
+    section(
         "Disk I/O",
-        sides(summary(before), summary(after)),
+        sides(summary(before), summary(after), |text| text),
         pairs(
             before.into_iter().flat_map(|sample| &sample.devices),
             after.into_iter().flat_map(|sample| &sample.devices),
@@ -331,7 +403,13 @@ fn disks(before: Option<&Collection<Disk>>, after: Option<&Collection<Disk>>) ->
             );
             (
                 format!("{} ({})", display(&disk.name), display(&disk.device_number)),
-                format!("Read · {read}\nWrite · {write}\nBusy time · {busy}\nIn flight · {queue}"),
+                joined([
+                    read.labeled("Read"),
+                    write.labeled("Write"),
+                    busy.labeled("Busy time"),
+                    queue.labeled("In flight"),
+                ])
+                .entry_presence(before.is_some(), after.is_some()),
             )
         }),
     )
@@ -348,22 +426,55 @@ fn network(before: Option<&Network>, after: Option<&Network>) -> Section {
             )
         })
     };
-    Section::new("Network", sides(summary(before), summary(after)), pairs(
-        before.into_iter().flat_map(|sample| &sample.interfaces),
-        after.into_iter().flat_map(|sample| &sample.interfaces),
-        |link| name_key(&link.name, &link.name_bytes_base64),
-    ).map(|[before, after]| {
-        let link = before.or(after).unwrap();
-        let rx = Unit::Throughput.compare(before.and_then(|d| d.receive_bytes_per_second), after.and_then(|d| d.receive_bytes_per_second));
-        let tx = Unit::Throughput.compare(before.and_then(|d| d.transmit_bytes_per_second), after.and_then(|d| d.transmit_bytes_per_second));
-        let packet_incidents = |link: Option<&Interface>| match link.map(|link| &link.packet_problems) {
-            Some(Packets::Counted {receive_errors, receive_drops, transmit_errors, transmit_drops}) =>
-                format!("RX {receive_errors} errors / {receive_drops} drops, TX {transmit_errors} errors / {transmit_drops} drops"),
-            _ => MISSING.into(),
-        };
-        let packets = format!("Packet errors and drops per sample · Before {}\nPacket errors and drops per sample · After {}", packet_incidents(before), packet_incidents(after));
-        (display(&link.name), format!("RX · {rx}\nTX · {tx}\n{packets}"))
-    }))
+    section(
+        "Network",
+        sides(summary(before), summary(after), |text| text),
+        pairs(
+            before.into_iter().flat_map(|sample| &sample.interfaces),
+            after.into_iter().flat_map(|sample| &sample.interfaces),
+            |link| name_key(&link.name, &link.name_bytes_base64),
+        )
+        .map(|[before, after]| {
+            let link = before.or(after).unwrap();
+            let rx = Unit::Throughput.compare(
+                before.and_then(|d| d.receive_bytes_per_second),
+                after.and_then(|d| d.receive_bytes_per_second),
+            );
+            let tx = Unit::Throughput.compare(
+                before.and_then(|d| d.transmit_bytes_per_second),
+                after.and_then(|d| d.transmit_bytes_per_second),
+            );
+            let packets = sides(
+                before.map(|link| &link.packet_problems),
+                after.map(|link| &link.packet_problems),
+                packet_incidents,
+            );
+            let reading = joined([
+                rx.labeled("RX"),
+                tx.labeled("TX"),
+                packets.labeled("Packet errors and drops per sample"),
+            ]);
+            (
+                display(&link.name),
+                reading.entry_presence(before.is_some(), after.is_some()),
+            )
+        }),
+    )
+}
+
+fn packet_incidents(packets: &Packets) -> String {
+    match packets {
+        Packets::Counted {
+            receive_errors,
+            receive_drops,
+            transmit_errors,
+            transmit_drops,
+        } => format!(
+            "RX {receive_errors} errors / {receive_drops} drops, TX {transmit_errors} errors / {transmit_drops} drops"
+        ),
+        Packets::Measuring => "Measuring".into(),
+        Packets::Unavailable => MISSING.into(),
+    }
 }
 
 struct ProcessGroup {
@@ -394,9 +505,9 @@ fn processes(before: &Processes, after: &Processes) -> Section {
                 .and_then(|reading| reading.checked_add(process.cpu_tenths_percent?));
         }
     }
-    Section::new(
+    section(
         "Processes",
-        sides(Some(before_status), Some(after_status)),
+        sides(Some(before_status), Some(after_status), |text| text),
         grouped.into_iter().map(|(name, [before, after])| {
             let [before, after] = [before.as_ref(), after.as_ref()];
             let count = Unit::Count.compare_covered(
@@ -416,7 +527,12 @@ fn processes(before: &Processes, after: &Processes) -> Section {
             );
             (
                 display(name),
-                format!("Processes · {count}\nTotal resident memory · {rss}\nCombined CPU · {cpu}"),
+                joined([
+                    count.labeled("Processes"),
+                    rss.labeled("Total resident memory"),
+                    cpu.labeled("Combined CPU"),
+                ])
+                .entry_presence(before.is_some(), after.is_some()),
             )
         }),
     )
@@ -446,15 +562,15 @@ mod tests {
     #[test]
     fn distinguishes_missing_readings_from_zero_and_preserves_large_deltas() {
         assert_eq!(
-            Unit::Throughput.compare(Some(0), None),
+            Unit::Throughput.compare(Some(0), None).text,
             "Before 0 B/s · After Unavailable"
         );
         assert_eq!(
-            Unit::Bytes.compare(Some(0), Some(2048)),
+            Unit::Bytes.compare(Some(0), Some(2048)).text,
             "Before 0 B · After 2.0 KiB · Change +2.0 KiB"
         );
         assert_eq!(
-            Unit::Count.compare(Some(u64::MAX), Some(0)),
+            Unit::Count.compare(Some(u64::MAX), Some(0)).text,
             format!("Before {} · After 0 · Change −{}", u64::MAX, u64::MAX)
         );
     }
@@ -490,5 +606,60 @@ mod tests {
         assert!(!worker.1.contains("Change"));
         let new = &result.rows[0].1;
         assert!(new.contains("Processes · Before Unavailable · After 1"));
+    }
+
+    #[test]
+    fn keeps_availability_and_coverage_changes_and_omits_equal_measurements() {
+        let before = Cpu {
+            total_percent: Some(0),
+            logical_cpus: vec![
+                Core {
+                    id: 0,
+                    percent: Some(0),
+                },
+                Core {
+                    id: 1,
+                    percent: Some(0),
+                },
+                Core {
+                    id: 2,
+                    percent: None,
+                },
+            ],
+        };
+        let after = Cpu {
+            total_percent: None,
+            logical_cpus: vec![
+                Core {
+                    id: 0,
+                    percent: Some(0),
+                },
+                Core {
+                    id: 1,
+                    percent: None,
+                },
+            ],
+        };
+        let section = cpu(&before, &after);
+        let changes = section.changes.as_ref().unwrap();
+        assert!(changes.summary);
+        assert_eq!(&*changes.rows, [1, 2]);
+        assert!(section.rows[2].1.contains("Reported only in Before"));
+        assert!(!cpu(&before, &before).changes.unwrap().any());
+
+        let coverage = disks(
+            None,
+            Some(&Collection {
+                partial: true,
+                devices: vec![],
+            }),
+        );
+        let changes = coverage.changes.unwrap();
+        assert!(changes.any());
+        assert!(changes.rows.is_empty());
+
+        let before = Processes::Complete { entries: vec![] };
+        let after = Processes::Partial { entries: vec![] };
+        assert!(processes(&before, &after).changes.unwrap().summary);
     }
 }

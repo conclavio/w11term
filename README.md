@@ -958,6 +958,8 @@ Reopen the JSON from **Diagnostics overview → Open saved diagnostic…** or fi
 
 Choose **Compare saved diagnostics…** to open two snapshots together, or run `w11term --open-health-snapshot BEFORE --compare-with AFTER`. The viewer shows both readings and calculates changes where both values are available. It groups processes by command name and shows network errors and drops per sample. Reopen a comparison from recent diagnostics. Use **Export comparison as Markdown…** in the header to save the full comparison, including collapsed sections and the two source filenames, for sharing.
 
+Select **Changes only** to focus on differences in readings or sample coverage. An entry reported by just one snapshot stays visible, even when its utilization or size was unavailable. The Markdown export includes all readings regardless of the filter.
+
 ## Inspect systemd services
 
 Open **SSH Health** from the tab menu, then choose **Systemd services**. The view combines installed service files and loaded units with failed services first. Filter by unit name, state, or description. Choose a service to read up to 200 recent journal entries, then use **Back to services** to return to the same filter.

@@ -8,6 +8,7 @@ pub(in crate::app) use document::recognizes;
 const TITLE: &str = "Saved SSH Health snapshot";
 const COMPARISON_TITLE: &str = "SSH Health snapshot comparison";
 const EXPORT: &str = "Export comparison as Markdown…";
+const CHANGES_ONLY: &str = "Changes only";
 
 enum Source {
     Snapshot(PathBuf),
@@ -28,6 +29,7 @@ pub(super) enum ViewState {
         visit: Arc<()>,
         loaded: Box<Loaded>,
         expanded: Vec<bool>,
+        changes_only: bool,
     },
     Failed {
         error: String,
@@ -60,6 +62,7 @@ impl ViewState {
                 visit,
                 loaded,
                 expanded,
+                changes_only,
             } => {
                 let document = &loaded.document;
                 let mut rows = Vec::new();
@@ -87,7 +90,21 @@ impl ViewState {
                                 ),
                         );
                         let comparison = document.after.as_ref().expect("comparison header");
+                        let filter_visit = visit.clone();
                         rows.extend([
+                            KeyedView::new(
+                                "changes-only",
+                                CheckBox::new()
+                                    .automation_name(CHANGES_ONLY)
+                                    .is_checked(*changes_only)
+                                    .on_is_checked_changed(ctx.callback(move |checked| {
+                                        Message::Health(Action::SavedChangesOnly(
+                                            filter_visit.clone(),
+                                            checked,
+                                        ))
+                                    }))
+                                    .content(CHANGES_ONLY),
+                            ),
                             KeyedView::new(
                                 "before",
                                 metadata(&document.header, before, "Before · ", false),
@@ -105,52 +122,46 @@ impl ViewState {
                         }
                     }
                 }
-                rows.extend(
-                    document
-                        .sections
-                        .iter()
-                        .enumerate()
-                        .map(|(index, section)| {
-                            let visit = visit.clone();
-                            let content = if expanded[index] && !section.rows.is_empty() {
-                                let data = section.rows.clone();
-                                ItemsRepeater::new()
-                                    .virtual_source(VirtualSource::new(
-                                        0,
-                                        data.len(),
-                                        |index| index,
-                                        move |index| {
-                                            let (label, reading) = &data[index];
-                                            detail(label, reading)
-                                        },
-                                    ))
-                                    .into()
-                            } else {
-                                View::empty()
-                            };
-                            KeyedView::new(
-                                section.title,
-                                Expander::new()
-                                    .automation_name(section.title)
-                                    .horizontal_alignment(HorizontalAlignment::Stretch)
-                                    .is_expanded(expanded[index])
-                                    .on_is_expanded_changed(ctx.callback(move |open| {
-                                        Message::Health(Action::SavedExpanded(
-                                            visit.clone(),
-                                            index,
-                                            open,
-                                        ))
-                                    }))
-                                    .slots([
-                                        SlotView::new(
-                                            ExpanderSlot::Header,
-                                            detail(section.title, &section.summary),
-                                        ),
-                                        SlotView::new(ExpanderSlot::Content, content),
-                                    ]),
-                            )
-                        }),
-                );
+                let mut sections = document
+                    .sections
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, section)| {
+                        !*changes_only
+                            || section.changes.as_ref().is_some_and(document::Changes::any)
+                    })
+                    .peekable();
+                if sections.peek().is_none() {
+                    rows.push(KeyedView::new(
+                        "no-changes",
+                        caption("No differences in the saved readings"),
+                    ));
+                }
+                rows.extend(sections.map(|(index, section)| {
+                    let visit = visit.clone();
+                    let content = if expanded[index] {
+                        section_rows(section, *changes_only)
+                    } else {
+                        View::empty()
+                    };
+                    KeyedView::new(
+                        section.title,
+                        Expander::new()
+                            .automation_name(section.title)
+                            .horizontal_alignment(HorizontalAlignment::Stretch)
+                            .is_expanded(expanded[index])
+                            .on_is_expanded_changed(ctx.callback(move |open| {
+                                Message::Health(Action::SavedExpanded(visit.clone(), index, open))
+                            }))
+                            .slots([
+                                SlotView::new(
+                                    ExpanderSlot::Header,
+                                    detail(section.title, &section.summary),
+                                ),
+                                SlotView::new(ExpanderSlot::Content, content),
+                            ]),
+                    )
+                }));
                 StackPanel::new().spacing(6.0).keyed_children(rows)
             }
         };
@@ -176,6 +187,31 @@ impl ViewState {
                     .content(ScrollViewer::new().content(body)),
             ))
     }
+}
+
+fn section_rows(section: &document::Section, changes_only: bool) -> View {
+    let changed = section
+        .changes
+        .as_ref()
+        .filter(|_| changes_only)
+        .map(|changes| changes.rows.clone());
+    let data = section.rows.clone();
+    let count = changed.as_ref().map_or(data.len(), |rows| rows.len());
+    if count == 0 {
+        return View::empty();
+    }
+    let row_index = move |index| changed.as_ref().map_or(index, |rows| rows[index]);
+    ItemsRepeater::new()
+        .virtual_source(VirtualSource::new(
+            u64::from(changes_only),
+            count,
+            row_index.clone(),
+            move |index| {
+                let (label, reading) = &data[row_index(index)];
+                detail(label, reading)
+            },
+        ))
+        .into()
 }
 
 fn metadata(
@@ -310,6 +346,7 @@ impl TerminalApp {
                     visit: ticket,
                     loaded,
                     expanded,
+                    changes_only: false,
                 }
             }
             Ok(None) => ViewState::Failed {

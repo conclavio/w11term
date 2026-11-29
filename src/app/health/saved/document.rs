@@ -134,7 +134,7 @@ struct Interface {
     packet_problems: Packets,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(tag = "state", rename_all = "snake_case")]
 enum Packets {
     Unavailable,
@@ -187,6 +187,18 @@ pub(super) struct Section {
     pub(super) title: &'static str,
     pub(super) summary: String,
     pub(super) rows: Arc<[(String, String)]>,
+    pub(super) changes: Option<Changes>,
+}
+
+pub(super) struct Changes {
+    pub(super) summary: bool,
+    pub(super) rows: Arc<[usize]>,
+}
+
+impl Changes {
+    pub(super) fn any(&self) -> bool {
+        self.summary || !self.rows.is_empty()
+    }
 }
 
 impl Section {
@@ -199,6 +211,7 @@ impl Section {
             title,
             summary: summary.into(),
             rows: rows.into_iter().collect(),
+            changes: None,
         }
     }
 }

@@ -49,6 +49,7 @@ pub enum Action {
     SaveSnapshot(flame_graph::Connection),
     ExportSavedComparison(Arc<()>),
     SavedExpanded(Arc<()>, usize, bool),
+    SavedChangesOnly(Arc<()>, bool),
     SavedLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
     Resize(u64, width::Action),
 }
@@ -547,6 +548,17 @@ impl TerminalApp {
                     && let Some(value) = expanded.get_mut(index)
                 {
                     *value = open;
+                }
+            }
+            Action::SavedChangesOnly(visit, filtered) => {
+                if let Some(saved::ViewState::Ready {
+                    visit: current,
+                    changes_only,
+                    ..
+                }) = &mut self.health.saved
+                    && Arc::ptr_eq(current, &visit)
+                {
+                    *changes_only = filtered;
                 }
             }
             Action::SavedLoaded(ticket, result) => self.health_snapshot_loaded(ticket, result, ctx),

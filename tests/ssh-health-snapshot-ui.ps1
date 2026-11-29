@@ -149,6 +149,23 @@ try {
         (Find-Element "Before${dot}Sampled $winter") -and (Find-Element "After${dot}Stale${dot}Sampled $summer")
     }
 
+    Set-NativeExpansion 'Memory' $true
+    $null = Wait-Until 'all readings are initially displayed' { Find-Element 'Swap total' }
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    $null = Wait-Until 'the filter keeps changed rows and hides unchanged rows' {
+        (Find-Element 'Total memory') -and (-not (Find-Element 'Swap total'))
+    }
+    (Wait-CheckBox 'Changes only' On).Toggle()
+    $null = Wait-Until 'clearing the filter restores unchanged rows in the same section' {
+        Find-Element 'Swap total'
+    }
+    Set-NativeExpansion 'Memory' $false
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    Set-NativeExpansion 'Network' $true
+    $null = Wait-Until 'the filter keeps a network device present in only one sample' {
+        (Find-Element 'eth0') -and (Find-Element "Before 1 interface${dot}After Unavailable")
+    }
+
     $exportTitle = 'Export SSH Health comparison as Markdown'
     $exportButton = 'Export comparison as Markdown' + [char]0x2026
     $markdownPath = Join-Path $State 'reviewed-health.md'
@@ -178,11 +195,20 @@ try {
         "- Previous sample $previous",
         "Available${dot}Before 6.0 MiB${dot}After 8.0 MiB${dot}Change +2.0 MiB",
         "RX${dot}Before 2.0 KiB/s${dot}After Unavailable",
+        'Swap total',
         '## Processes'
     )) {
         if (!$markdown.Contains($line)) { throw "Missing comparison report text '$line'" }
     }
     if ($markdown.Contains($State)) { throw 'Markdown report exposed the absolute local source path' }
+
+    $sameReadings = Join-Path $State 'same-health.json'
+    [IO.File]::Copy($winterFile, $sameReadings)
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-snapshot','--file',$winterFile,'--compare-with',$sameReadings)
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    $null = Wait-Until 'identical measurements show an empty filter result' {
+        (Find-Element 'No differences in the saved readings') -and (-not (Find-Element 'Total memory'))
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {
