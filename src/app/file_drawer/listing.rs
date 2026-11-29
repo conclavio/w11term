@@ -41,7 +41,7 @@ impl Details {
                 .content(Self::columns().children((
                     Self::caption("Name"),
                     Self::caption("Size").grid_column(1),
-                    Self::caption("Modified (UTC)").grid_column(2),
+                    Self::caption("Modified").grid_column(2),
                 )))
         })
     }
@@ -56,7 +56,7 @@ impl Details {
             .vertical_alignment(VerticalAlignment::Center)
             .text_trimming(TextTrimming::CharacterEllipsis);
         let size = size_labels(entry);
-        let (modified, spoken_modified) = modified_labels(entry.mtime, self);
+        let (modified, spoken_modified) = modified_labels(entry.mtime);
         let modified_cell = |column| {
             let text = TextBlock::new()
                 .grid_column(column)
@@ -132,20 +132,15 @@ fn size_labels(entry: &Entry) -> Option<(String, String)> {
     })
 }
 
-fn modified_labels(seconds: Option<u32>, details: Details) -> (String, String) {
+fn modified_labels(seconds: Option<u32>) -> (String, String) {
     let Some(time) = properties::reported_time(seconds) else {
         return (MISSING.into(), "Modified time not reported".into());
     };
-    let format = match details {
-        Details::Columns => "%Y-%m-%d %H:%M",
-        Details::Compact => "%Y-%m-%d %H:%M UTC",
-    };
     (
-        time.format(format).to_string(),
-        format!("Modified {}", time.format("%Y-%m-%d %H:%M:%S UTC")),
+        time.format("%Y-%m-%d %H:%M").to_string(),
+        format!("Modified {}", time.format("%Y-%m-%d %H:%M:%S %:z")),
     )
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,22 +153,19 @@ mod tests {
         assert_eq!(Details::for_listing(narrow, false), Details::Compact);
         assert_eq!(Details::for_listing(wide, true), Details::Compact);
 
+        let epoch = properties::reported_time(Some(0)).unwrap();
+        assert_eq!(epoch.timestamp(), 0);
         assert_eq!(
-            modified_labels(Some(0), Details::Columns),
+            modified_labels(Some(0)),
             (
-                "1970-01-01 00:00".into(),
-                "Modified 1970-01-01 00:00:00 UTC".into()
+                epoch.format("%Y-%m-%d %H:%M").to_string(),
+                format!("Modified {}", properties::timestamp(Some(0))),
             ),
         );
         assert_eq!(
-            modified_labels(Some(0), Details::Compact).0,
-            "1970-01-01 00:00 UTC"
-        );
-        assert_eq!(
-            modified_labels(None, Details::Compact),
+            modified_labels(None),
             (MISSING.into(), "Modified time not reported".into())
         );
-
         let mut entry = Entry {
             name: "empty".into(),
             kind: ListedKind::Known(EntryKind::File),

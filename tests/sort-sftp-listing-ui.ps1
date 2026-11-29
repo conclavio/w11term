@@ -61,13 +61,14 @@ function Expect-Size([string]$Name, [int]$Bytes) {
             $cell.Left -gt $bounds.Left -and $cell.Right -le $bounds.Right + 1
     }
 }
-function Expect-Modified([string]$Name, [string]$Utc, [bool]$Compact) {
-    $null = Wait-Until "modified time for $Name shows $Utc" {
+function Expect-Modified([string]$Name, [DateTimeOffset]$Utc, [bool]$Compact) {
+    $localTime = $Utc.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $null = Wait-Until "modified time for $Name shows $localTime" {
         $row = Find-Element $Name $button
         if (!$row) { return }
         $modified = Row-Cell $row 'sftp-entry-modified'
         $size = Size-Cell $row
-        if (!$modified -or $modified.Current.Name -cne "Modified $Utc UTC") { return }
+        if (!$modified -or $modified.Current.Name -cne "Modified $localTime") { return }
         $bounds = $row.Current.BoundingRectangle
         $cell = $modified.Current.BoundingRectangle
         if ($cell.IsEmpty -or $cell.Width -lt 10 -or $cell.Right -gt $bounds.Right + 1) { return }
@@ -137,14 +138,19 @@ try {
     Expect-Size 'aa-review.log' 18
     Expect-Size 'batch-00.log' 1536
     Expect-Size 'batch-01.log' 0
-    $null = Wait-Until 'wide drawer column headings' { Find-Element 'Modified (UTC)' }
-    Expect-Modified 'aa-review.log' '2001-09-09 01:46:40' $false
+    $null = Wait-Until 'wide drawer column headings' { Find-Element 'Modified' }
+    # Both UTC timestamps cross a calendar boundary in Pacific time, with
+    # standard time in January and daylight time in September.
+    $winter = [DateTimeOffset]::FromUnixTimeSeconds(946702800)
+    $summer = [DateTimeOffset]::FromUnixTimeSeconds(1000000000)
+    Expect-Modified 'batch-00.log' $winter $false
+    Expect-Modified 'aa-review.log' $summer $false
     $resize.Resize([Math]::Round(600 * $scale), $bounds.Height)
-    $null = Wait-Until 'compact drawer hides heading row' { !(Find-Element 'Modified (UTC)') }
-    Expect-Modified 'aa-review.log' '2001-09-09 01:46:40' $true
+    $null = Wait-Until 'compact drawer hides heading row' { !(Find-Element 'Modified') }
+    Expect-Modified 'aa-review.log' $summer $true
     Expect-Size 'aa-review.log' 18
     $resize.Resize($wideWidth, $bounds.Height)
-    $null = Wait-Until 'the column heading returns at wide width' { Find-Element 'Modified (UTC)' }
+    $null = Wait-Until 'the column heading returns at wide width' { Find-Element 'Modified' }
     if (Size-Cell (Find-Element $folder $button)) { throw 'A directory displayed a file size' }
     if (Find-Element $target $button) { throw 'Expected the Unicode target on the second page of the name sort' }
     Click 'Next'
@@ -155,7 +161,7 @@ try {
     # this existing listing must still use its original READDIR attributes.
     $fixtureDirectory = [IO.File]::ReadAllText((Join-Path $State 'fixture-directory'))
     $targetPath = Join-Path $fixtureDirectory $target
-    $cachedTime = [IO.File]::GetLastWriteTimeUtc($targetPath).ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+    $cachedTime = [DateTimeOffset]::new([IO.File]::GetLastWriteTimeUtc($targetPath))
     [IO.File]::SetLastWriteTimeUtc($targetPath,[datetime]::new(2000,1,1,0,0,0,[DateTimeKind]::Utc))
     Set-Sort 'Newest first'
     $null = Wait-Until 'page follows selected file' { Find-Element '1 / 2' }

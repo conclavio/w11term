@@ -26,7 +26,11 @@ async fn native_sftp_sort_preserves_the_selected_file_across_pages_and_filters()
         create(
             &format!("batch-{index:02}.log"),
             contents,
-            old + Duration::from_secs(10 + index),
+            if index == 0 {
+                UNIX_EPOCH + Duration::from_secs(946_702_800)
+            } else {
+                old + Duration::from_secs(10 + index)
+            },
         );
     }
     let tomorrow = SystemTime::now() + Duration::from_secs(86_400);

@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local};
 use serde_json::Value;
 use w11term::sftp::Attributes;
 
@@ -19,13 +19,15 @@ fn entry_type(mode: Option<u32>) -> &'static str {
     }
 }
 
-pub(super) fn reported_time(seconds: Option<u32>) -> Option<DateTime<Utc>> {
-    seconds.and_then(|s| DateTime::from_timestamp(i64::from(s), 0))
+pub(super) fn reported_time(seconds: Option<u32>) -> Option<DateTime<Local>> {
+    seconds
+        .and_then(|s| DateTime::from_timestamp(i64::from(s), 0))
+        .map(|time| time.with_timezone(&Local))
 }
 
 pub(super) fn timestamp(seconds: Option<u32>) -> String {
     reported_time(seconds)
-        .map(|time| time.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+        .map(|time| time.format("%Y-%m-%d %H:%M:%S %:z").to_string())
         .unwrap_or_else(|| UNREPORTED.into())
 }
 
@@ -95,8 +97,8 @@ mod tests {
                 "Path  /srv/雪/latest.log",
                 "Type  Regular file",
                 "Size  18446744073709551615 bytes",
-                "Modified  1970-01-01 00:00:00 UTC",
-                "Accessed  2106-02-07 06:28:15 UTC",
+                &format!("Modified  {}", timestamp(Some(0))),
+                &format!("Accessed  {}", timestamp(Some(u32::MAX))),
                 "Permissions  4750",
                 "Owner UID  0",
                 "Group GID  12"

@@ -675,7 +675,7 @@ Choose **Select results…** to mark files and folders from any results page. **
 
 In **Sort files**, choose **Newest first** to find a recent log or capture, or **Largest first** to find the largest regular files. Folders stay first. **Newest first** uses the reported modification time within each group. **Largest first** keeps folders alphabetical and puts files with a reported byte count ahead of other entries. **Sort by name** restores alphabetical order. Changing the sort uses the cached listing and keeps the selected filename in view, including when it moves to another page. Each pane starts with name sorting and keeps its own choice.
 
-The list shows regular-file size and the server-reported modification time in UTC. In a narrow drawer, the details move below the name. An empty file shows **0 B**, and a dash marks unavailable metadata. Use **Refresh** to update the cached values after a transfer or a change on the server.
+The list shows regular-file size and the server-reported modification time in the Windows time zone, using the offset that applies on the date of the file timestamp. In a narrow drawer, the details move below the name. An empty file shows **0 B**, and a dash marks unavailable metadata. Use **Refresh** to update the cached values after a transfer or a change on the server.
 
 Choose **New folder** and enter a name to create a directory under the displayed remote path. After the server confirms creation, the drawer refreshes and selects the new folder. If the name already exists, the drawer shows the server’s error. **Replace existing files** applies to file transfers.
 
