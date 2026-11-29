@@ -62,13 +62,27 @@ impl Kind {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub enum LogTarget {
+pub enum InventoryTarget {
     Service(ServiceUnit),
     Container(ContainerId),
 }
 
-impl LogTarget {
-    fn id(&self) -> &str {
+impl InventoryTarget {
+    pub(super) fn kind(&self) -> Kind {
+        match self {
+            Self::Service(_) => Kind::Systemd,
+            Self::Container(_) => Kind::Docker,
+        }
+    }
+
+    pub(super) fn noun(&self) -> &'static str {
+        match self {
+            Self::Service(_) => "service",
+            Self::Container(_) => "container",
+        }
+    }
+
+    pub(super) fn id(&self) -> &str {
         match self {
             Self::Service(unit) => unit.name(),
             Self::Container(id) => id.full(),
@@ -96,7 +110,7 @@ pub enum Action {
     Refresh,
     Filter(String),
     Page(usize),
-    Log(Arc<()>, LogTarget),
+    Log(Arc<()>, InventoryTarget),
     Document(Arc<()>, log::Action),
     Finished(Arc<()>, Result<Data, String>),
 }
@@ -107,7 +121,7 @@ pub enum Data {
 }
 
 pub struct Row {
-    target: LogTarget,
+    target: InventoryTarget,
     name: String,
     status: String,
     description: String,
@@ -136,7 +150,7 @@ impl From<Service> for Row {
         }
         Self {
             name: service.unit.name().into(),
-            target: LogTarget::Service(service.unit),
+            target: InventoryTarget::Service(service.unit),
             status,
             description,
         }
@@ -152,7 +166,7 @@ impl From<Container> for Row {
         }
         Self {
             name: container.name,
-            target: LogTarget::Container(container.id),
+            target: InventoryTarget::Container(container.id),
             status: format!("{} · {}", container.state, container.status),
             description,
         }
@@ -166,13 +180,13 @@ pub(super) struct Browser {
     page: usize,
     rows: Vec<Row>,
     matches: Vec<usize>,
-    selected: Option<(LogTarget, String)>,
+    selected: Option<(InventoryTarget, String)>,
     log: Option<log::Document>,
     pending: Option<Pending>,
     started: bool,
     error: Option<String>,
-    service_review: Option<Arc<service_control::Review>>,
-    refresh_services: bool,
+    action_review: Option<Arc<inventory_control::Review>>,
+    refresh_state: bool,
 }
 
 fn message(action: Action) -> Message {
@@ -193,8 +207,8 @@ impl Browser {
             pending: None,
             started: false,
             error: None,
-            service_review: None,
-            refresh_services: false,
+            action_review: None,
+            refresh_state: false,
         }
     }
 
@@ -253,7 +267,7 @@ impl Browser {
 
     pub(super) fn follow_button(&self, ctx: &ViewContext<TerminalApp>) -> View {
         self.log.as_ref().map_or_else(View::empty, |log| {
-            log.follow_button(!self.pending() && self.service_review.is_none(), ctx)
+            log.follow_button(!self.pending() && self.action_review.is_none(), ctx)
         })
     }
 
@@ -261,48 +275,45 @@ impl Browser {
         self.pending.is_some()
     }
 
-    fn selected_service(&self, unit: &ServiceUnit) -> Option<&Row> {
-        let (LogTarget::Service(selected), _) = self.selected.as_ref()? else {
-            return None;
-        };
-        if selected != unit || !unit.has_journal() {
+    fn selected_row(&self, target: &InventoryTarget) -> Option<&Row> {
+        let (selected, _) = self.selected.as_ref()?;
+        if selected != target || !target.available() {
             return None;
         }
-        self.rows
-            .iter()
-            .find(|row| matches!(&row.target, LogTarget::Service(candidate) if candidate == unit))
+        self.rows.iter().find(|row| &row.target == target)
     }
 
-    pub(super) fn review_service(&mut self, visit: &Arc<()>, review: Arc<service_control::Review>) {
-        if Arc::ptr_eq(visit, &self.visit)
-            && !self.pending()
-            && self.service_review.is_none()
-            && self.selected_service(&review.unit).is_some()
-        {
-            if let Some(log) = &mut self.log {
-                log.pause_follow();
-            }
-            self.service_review = Some(review);
+    pub(super) fn review_name(&self, visit: &Arc<()>, target: &InventoryTarget) -> Option<&str> {
+        if !Arc::ptr_eq(visit, &self.visit) || self.pending() || self.action_review.is_some() {
+            return None;
         }
+        self.selected_row(target).map(|row| row.name.as_str())
     }
 
-    pub(super) fn take_service_review(&mut self, review: &Arc<service_control::Review>) -> bool {
-        self.service_review
+    pub(super) fn show_review(&mut self, review: inventory_control::Review) {
+        if let Some(log) = &mut self.log {
+            log.pause_follow();
+        }
+        self.action_review = Some(Arc::new(review));
+    }
+
+    pub(super) fn take_action_review(&mut self, review: &Arc<inventory_control::Review>) -> bool {
+        self.action_review
             .take_if(|current| Arc::ptr_eq(current, review))
             .is_some()
     }
 
-    pub(super) fn refresh_service_inventory(&mut self) {
-        if self.kind == Kind::Systemd {
-            self.service_review = None;
-            self.refresh_services = true;
+    pub(super) fn refresh_inventory_state(&mut self, kind: Kind) {
+        if self.kind == kind {
+            self.action_review = None;
+            self.refresh_state = true;
         }
     }
 
     pub(super) fn view(
         &self,
         eligible: bool,
-        service_change_allowed: bool,
+        change_allowed: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let labels = self.kind.labels();
@@ -328,25 +339,23 @@ impl Browser {
                 labels.log_name, labels.lines
             );
             body.push(KeyedView::new("selected", detail(&name, &count)));
-            match target {
-                LogTarget::Container(id) => body.push(KeyedView::new(
+            if self.action_review.is_none() && matches!(target, InventoryTarget::Container(_)) {
+                body.push(KeyedView::new(
                     "identity",
-                    caption(&format!("ID {}", id.full())).is_text_selection_enabled(true),
-                )),
-                LogTarget::Service(unit) => {
-                    if let Some(row) = self.selected_service(unit) {
-                        body.push(KeyedView::new(
-                            "service-state",
-                            caption(&diagnostics::safe_text(&row.status)),
-                        ));
-                        let enabled = service_change_allowed && !self.pending();
-                        let actions = self.service_review.as_ref().map_or_else(
-                            || service_control::buttons(&self.visit, unit, enabled, ctx),
-                            |review| review.view(enabled, ctx),
-                        );
-                        body.push(KeyedView::new("service-action", actions));
-                    }
-                }
+                    caption(&format!("ID {}", target.id())).is_text_selection_enabled(true),
+                ));
+            }
+            if let Some(row) = self.selected_row(target) {
+                body.push(KeyedView::new(
+                    "inventory-state",
+                    caption(&diagnostics::safe_text(&row.status)),
+                ));
+                let enabled = change_allowed && !self.pending();
+                let actions = self.action_review.as_ref().map_or_else(
+                    || inventory_control::buttons(&self.visit, target, enabled, ctx),
+                    |review| review.view(enabled, ctx),
+                );
+                body.push(KeyedView::new("inventory-action", actions));
             }
             if let Some(log) = &self.log {
                 body.extend(log.view(labels, ctx));
@@ -492,7 +501,7 @@ impl TerminalApp {
                 browser.log = None;
                 browser.error = None;
                 browser.started = true;
-                browser.service_review = None;
+                browser.action_review = None;
             }
             Action::Back => {
                 self.health.inventory = None;
@@ -503,7 +512,7 @@ impl TerminalApp {
                     log.pause_follow();
                 }
                 browser.started = false;
-                browser.service_review = None;
+                browser.action_review = None;
             }
             Action::Filter(query) if browser.listing() && browser.query != query => {
                 browser.query = query;
@@ -563,7 +572,7 @@ impl TerminalApp {
             .inventory
             .as_ref()
             .zip(self.health.connection)
-            .filter(|(browser, _)| !browser.pending() && browser.service_review.is_none())
+            .filter(|(browser, _)| !browser.pending() && browser.action_review.is_none())
         else {
             return;
         };
@@ -602,9 +611,12 @@ impl TerminalApp {
         {
             log.poll_follow();
         }
-        if self.health.inventory.as_ref().is_none_or(|browser| {
-            browser.pending() || (browser.started && !browser.refresh_services)
-        }) {
+        if self
+            .health
+            .inventory
+            .as_ref()
+            .is_none_or(|browser| browser.pending() || (browser.started && !browser.refresh_state))
+        {
             return;
         }
         let target = self
@@ -620,7 +632,7 @@ impl TerminalApp {
                 return;
             }
         };
-        let selection = if std::mem::take(&mut browser.refresh_services) {
+        let selection = if std::mem::take(&mut browser.refresh_state) {
             None
         } else {
             browser.selected.as_ref().map(|(target, _)| target.clone())
@@ -641,10 +653,10 @@ impl TerminalApp {
         ctx.spawn_background_with_rejection(
             move |_| {
                 let response = match (selection, kind) {
-                    (Some(LogTarget::Service(unit)), _) => target
+                    (Some(InventoryTarget::Service(unit)), _) => target
                         .service_journal_blocking(unit, canceled)
                         .map(|text| Data::Log(log::Snapshot::new(&text))),
-                    (Some(LogTarget::Container(id)), _) => target
+                    (Some(InventoryTarget::Container(id)), _) => target
                         .container_logs_blocking(id, canceled)
                         .map(|text| Data::Log(log::Snapshot::new(&text))),
                     (None, Kind::Systemd) => target

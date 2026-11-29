@@ -1,4 +1,4 @@
-use super::{LogFollow, Target, triage};
+use super::{ChangeOutcome, ControlAction, LogFollow, Target, triage};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{collections::HashSet, time::Duration};
@@ -27,6 +27,20 @@ impl ContainerId {
 
     pub fn full(&self) -> &str {
         &self.0
+    }
+
+    fn change_command(&self, action: ControlAction) -> String {
+        // Docker can fall back to a name match when an ID no longer exists.
+        let id = self.full();
+        let verb = action.verb();
+        format!(
+            "actual=$(LC_ALL=C docker container inspect --format '{{{{.Id}}}}' -- {id}) || exit $?\n\
+             if [ \"$actual\" != '{id}' ]; then\n\
+             printf '%s\\n' 'Docker no longer reports the reviewed container ID' >&2\n\
+             exit 1\n\
+             fi\n\
+             exec env LC_ALL=C docker container {verb} -- {id}"
+        )
     }
 
     fn logs_command(&self, follow: bool) -> String {
@@ -103,6 +117,14 @@ impl Target {
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    pub fn change_container_blocking(
+        self,
+        id: ContainerId,
+        action: ControlAction,
+    ) -> ChangeOutcome {
+        self.change_blocking(id.change_command(action))
+    }
+
     pub fn follow_container_logs(self, id: ContainerId) -> LogFollow {
         self.follow_log("SSH Docker container logs", id.logs_command(true), true)
     }
@@ -169,6 +191,19 @@ mod tests {
                 "exec env LC_ALL=C docker container logs --timestamps --tail=200 --follow -- {restart}"
             )
         );
+        for (action, verb) in ControlAction::ALL
+            .into_iter()
+            .zip(["start", "stop", "restart"])
+        {
+            let command = rows[0].id.change_command(action);
+            assert!(command.starts_with(&format!(
+                "actual=$(LC_ALL=C docker container inspect --format '{{{{.Id}}}}' -- {restart}) || exit $?\n"
+            )));
+            assert!(command.contains(&format!("if [ \"$actual\" != '{restart}' ]; then")));
+            assert!(command.ends_with(&format!(
+                "exec env LC_ALL=C docker container {verb} -- {restart}"
+            )));
+        }
         assert_eq!(rows[1].state, "exited");
         assert!(ContainerId::parse("a".repeat(12)).is_err());
         assert!(ContainerId::parse("a; ls".repeat(16)).is_err());

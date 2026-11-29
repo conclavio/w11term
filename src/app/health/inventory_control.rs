@@ -1,11 +1,13 @@
+use super::inventory::InventoryTarget;
 use super::*;
-use w11term::ssh::health::{ChangeOutcome, ServiceAction, ServiceUnit};
+use w11term::ssh::health::{ChangeOutcome, ControlAction};
 
 pub struct Review {
     connection: Connection,
     endpoint: String,
-    pub(super) unit: ServiceUnit,
-    action: ServiceAction,
+    target: InventoryTarget,
+    name: String,
+    action: ControlAction,
 }
 
 #[derive(Default)]
@@ -15,14 +17,14 @@ pub(super) struct Operations {
 }
 
 pub enum Action {
-    Review(Arc<()>, ServiceUnit, ServiceAction),
+    Review(Arc<()>, InventoryTarget, ControlAction),
     Cancel(Arc<Review>),
     Confirm(Arc<Review>),
     Finished(Arc<Review>, ChangeOutcome),
 }
 
 fn message(action: Action) -> Message {
-    Message::Health(super::Action::Service(action))
+    Message::Health(super::Action::Control(action))
 }
 
 impl Operations {
@@ -40,12 +42,7 @@ impl Operations {
 
 impl Review {
     fn description(&self) -> String {
-        format!(
-            "{} {} on {}",
-            self.action.label(),
-            self.unit.name(),
-            self.endpoint
-        )
+        format!("{} {} on {}", self.action.label(), self.name, self.endpoint)
     }
 
     fn report(&self, result: ChangeOutcome) -> String {
@@ -66,7 +63,8 @@ impl Review {
                 format!("Failed (exit {exit_status}) · {detail}")
             }
             ChangeOutcome::Unconfirmed(reason) => format!(
-                "Outcome unconfirmed · {reason}. Check the service state before trying again."
+                "Outcome unconfirmed · {reason}. Check the {} state before trying again.",
+                self.target.noun(),
             ),
         };
         triage::display_output(&format!("{title} · {outcome}"))
@@ -76,22 +74,43 @@ impl Review {
         let confirm = self.clone();
         let cancel = self.clone();
         let action = self.action.label();
+        let noun = self.target.noun();
         let command = format!("Confirm {action}");
+        let identity = if matches!(&self.target, InventoryTarget::Container(_)) {
+            caption(&format!("Reviewed ID {}", self.target.id()))
+                .is_text_selection_enabled(true)
+                .into()
+        } else {
+            View::empty()
+        };
+        let impact = match (&self.target, self.action) {
+            (InventoryTarget::Service(_), ControlAction::Start) => {
+                "Starting this service may also start its dependencies."
+            }
+            (InventoryTarget::Service(_), ControlAction::Stop) => {
+                "Stopping this service may interrupt clients and dependent services."
+            }
+            (InventoryTarget::Service(_), ControlAction::Restart) => {
+                "Restarting this service may interrupt clients and dependent services."
+            }
+            (InventoryTarget::Container(_), ControlAction::Start) => {
+                "This starts the container using its current configuration."
+            }
+            (InventoryTarget::Container(_), ControlAction::Stop) => {
+                "Stopping this container may interrupt connected clients."
+            }
+            (InventoryTarget::Container(_), ControlAction::Restart) => {
+                "Restarting this container may interrupt connected clients."
+            }
+        };
         StackPanel::new().spacing(6.0).children((
             TextBlock::new()
-                .text(format!("Review {action} service"))
+                .text(format!("Review {action} {noun}"))
                 .font_weight(FontWeight::SEMI_BOLD),
             caption(&format!("SSH {}", self.endpoint)).is_text_selection_enabled(true),
-            caption(&format!("{} {}", action, self.unit.name())).is_text_selection_enabled(true),
-            caption(match self.action {
-                ServiceAction::Start => "Starting this service may also start its dependencies.",
-                ServiceAction::Stop => {
-                    "Stopping this service may interrupt clients and dependent services."
-                }
-                ServiceAction::Restart => {
-                    "Restarting this service may interrupt clients and dependent services."
-                }
-            }),
+            caption(&format!("{} {}", action, self.name)).is_text_selection_enabled(true),
+            identity,
+            caption(impact),
             StackPanel::new()
                 .spacing(6.0)
                 .orientation(Orientation::Horizontal)
@@ -111,23 +130,25 @@ impl Review {
 
 pub(super) fn buttons(
     visit: &Arc<()>,
-    unit: &ServiceUnit,
+    target: &InventoryTarget,
     enabled: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
-    let buttons = ServiceAction::ALL.map(|action| {
-        let visit = visit.clone();
-        let unit = unit.clone();
-        let label = action.label();
-        Button::new()
-            .style(ButtonStyle::Subtle)
-            .automation_name(format!("{label} service"))
-            .is_enabled(enabled)
-            .on_click(
-                ctx.callback(move |_| message(Action::Review(visit.clone(), unit.clone(), action))),
-            )
-            .content(label)
-    });
+    let noun = target.noun();
+    let buttons =
+        ControlAction::ALL.map(|action| {
+            let visit = visit.clone();
+            let target = target.clone();
+            let label = action.label();
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .automation_name(format!("{label} {noun}"))
+                .is_enabled(enabled)
+                .on_click(ctx.callback(move |_| {
+                    message(Action::Review(visit.clone(), target.clone(), action))
+                }))
+                .content(label)
+        });
     StackPanel::new()
         .orientation(Orientation::Horizontal)
         .spacing(6.0)
@@ -135,7 +156,7 @@ pub(super) fn buttons(
 }
 
 impl TerminalApp {
-    pub(super) fn service_connection(&self) -> Option<(Connection, &Session)> {
+    pub(super) fn control_connection(&self) -> Option<(Connection, &Session)> {
         let connection = self.health.connection.filter(|_| self.health.open)?;
         let Page::Terminal(live) = &self.tabs.active()?.page else {
             return None;
@@ -148,13 +169,13 @@ impl TerminalApp {
         .then_some((connection, &live.session))
     }
 
-    pub(super) fn health_service_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+    pub(super) fn health_control_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         match action {
-            Action::Review(visit, unit, action) => {
-                if self.health.service_control.busy() {
+            Action::Review(visit, target, action) => {
+                if self.health.inventory_control.busy() {
                     return;
                 }
-                let Some((connection, session)) = self.service_connection() else {
+                let Some((connection, session)) = self.control_connection() else {
                     return;
                 };
                 let Some(link) = session.ssh_connection_at(connection.generation) else {
@@ -165,19 +186,20 @@ impl TerminalApp {
                 let Some(browser) = self.health.inventory.as_mut() else {
                     return;
                 };
-                browser.review_service(
-                    &visit,
-                    Arc::new(Review {
-                        connection,
-                        endpoint,
-                        unit,
-                        action,
-                    }),
-                );
+                let Some(name) = browser.review_name(&visit, &target) else {
+                    return;
+                };
+                browser.show_review(Review {
+                    connection,
+                    endpoint,
+                    name: diagnostics::safe_text(name),
+                    target,
+                    action,
+                });
             }
             Action::Cancel(review) => {
                 if let Some(browser) = &mut self.health.inventory {
-                    browser.take_service_review(&review);
+                    browser.take_action_review(&review);
                 }
             }
             Action::Confirm(review) => {
@@ -185,14 +207,14 @@ impl TerminalApp {
                     .health
                     .inventory
                     .as_mut()
-                    .is_some_and(|browser| browser.take_service_review(&review))
+                    .is_some_and(|browser| browser.take_action_review(&review))
                 {
                     return;
                 }
-                self.dispatch_service_change(review, ctx);
+                self.dispatch_inventory_change(review, ctx);
             }
             Action::Finished(review, result) => {
-                let operations = &mut self.health.service_control;
+                let operations = &mut self.health.inventory_control;
                 if operations
                     .pending
                     .take_if(|running| Arc::ptr_eq(running, &review))
@@ -207,7 +229,7 @@ impl TerminalApp {
                     && self.health.connection == Some(review.connection)
                     && let Some(browser) = &mut self.health.inventory
                 {
-                    browser.refresh_service_inventory();
+                    browser.refresh_inventory_state(review.target.kind());
                 }
                 if needs_attention
                     && (!self.health.open || self.health.connection != Some(review.connection))
@@ -219,31 +241,38 @@ impl TerminalApp {
         }
     }
 
-    fn dispatch_service_change(&mut self, review: Arc<Review>, ctx: &ComponentContext<Self>) {
-        if self.health.service_control.busy() {
+    fn dispatch_inventory_change(&mut self, review: Arc<Review>, ctx: &ComponentContext<Self>) {
+        if self.health.inventory_control.busy() {
             return;
         }
         let target = self
-            .service_connection()
+            .control_connection()
             .filter(|(connection, _)| *connection == review.connection)
             .context("The reviewed SSH connection changed before submission")
             .and_then(|(connection, session)| session.health_target(connection.generation));
         let target = match target {
             Ok(target) => target,
             Err(error) => {
-                self.health.service_control.outcome =
+                self.health.inventory_control.outcome =
                     Some(review.report(ChangeOutcome::NotSent(error.to_string())));
                 return;
             }
         };
-        self.health.service_control.pending = Some(review.clone());
+        self.health.inventory_control.pending = Some(review.clone());
         let rejected = message(Action::Finished(
             review.clone(),
             ChangeOutcome::NotSent("SSH action worker is unavailable".into()),
         ));
         ctx.spawn_background_with_rejection(
             move |_| {
-                let result = target.change_service_blocking(review.unit.clone(), review.action);
+                let result = match &review.target {
+                    InventoryTarget::Service(unit) => {
+                        target.change_service_blocking(unit.clone(), review.action)
+                    }
+                    InventoryTarget::Container(id) => {
+                        target.change_container_blocking(id.clone(), review.action)
+                    }
+                };
                 message(Action::Finished(review, result))
             },
             rejected,

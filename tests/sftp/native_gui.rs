@@ -6245,6 +6245,53 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     server.abort();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews Docker controls through the native SSH Health sidebar and checks exact targeting"]
+async fn native_ssh_docker_controls_require_review_and_report_remote_outcomes() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let selected = format!("{}1", "a".repeat(63));
+    let sibling = format!("{}2", "a".repeat(63));
+    let shadow = json!({"ID":sibling,"Names":"web-shadow","Image":"alpine:latest","State":"running","Status":"Up initially","Ports":""});
+    let main = json!({"ID":selected,"Names":"web","Image":"nginx:latest","State":"restarting","Status":"Restarting (1)","Ports":""});
+    fs::write(root.join("docker-list"), format!("{shadow}\n{main}")).unwrap();
+    fs::write(root.join("docker-id"), &selected).unwrap();
+    for (name, value) in [
+        ("docker-mode", "ok"),
+        ("docker-trace", ""),
+        ("pty-trace", ""),
+        ("docker-control-mode", "hold"),
+        ("docker-control-trace", ""),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-docker-controls-ui.ps1", &ssh, state.path());
+
+    let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(shell.lines().count(), 1);
+    let trace = fs::read_to_string(root.join("docker-control-trace")).unwrap();
+    let actions: Vec<_> = trace
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            command
+        })
+        .collect();
+    assert_eq!(
+        actions,
+        ["restart", "start", "stop"].map(|verb| format!("{verb} {selected}"))
+    );
+    let inventory = fs::read_to_string(root.join("docker-list")).unwrap();
+    let first: serde_json::Value = serde_json::from_str(inventory.lines().next().unwrap()).unwrap();
+    assert_eq!(first, shadow);
+    server.abort();
+}
+
 fn assert_follow_channels(root: &Path, shell: &str, expected: usize) {
     let trace = fs::read_to_string(root.join("live-log-trace")).unwrap();
     let channels: Vec<_> = trace

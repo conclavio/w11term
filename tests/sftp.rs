@@ -518,6 +518,88 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-control-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("actual=$(LC_ALL=C docker container inspect ")
+        {
+            let selected = fs::read_to_string(self.root.join("docker-id"))?;
+            let Some(verb) = ["start", "stop", "restart"].into_iter().find(|verb| {
+                command == format!(
+                    "actual=$(LC_ALL=C docker container inspect --format '{{{{.Id}}}}' -- {selected}) || exit $?\n\
+                     if [ \"$actual\" != '{selected}' ]; then\n\
+                     printf '%s\\n' 'Docker no longer reports the reviewed container ID' >&2\n\
+                     exit 1\n\
+                     fi\n\
+                     exec env LC_ALL=C docker container {verb} -- {selected}"
+                )
+            }) else {
+                s.channel_failure(c)?;
+                return Ok(());
+            };
+            s.channel_success(c)?;
+            if mode != "replaced" {
+                let mut trace = fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-control-trace"))?;
+                writeln!(trace, "{c} {verb} {selected}")?;
+            }
+            let error: Option<&[u8]> = match mode.as_str() {
+                "denied" => Some(b"Access denied by the Docker daemon\n"),
+                "replaced" => Some(b"Docker no longer reports the reviewed container ID\n"),
+                _ => None,
+            };
+            if let Some(error) = error {
+                s.extended_data(c, 1, error.to_vec())?;
+                s.exit_status_request(c, 1)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
+            let inventory_path = self.root.join("docker-list");
+            let list = fs::read_to_string(&inventory_path)?;
+            let mut rows = list
+                .lines()
+                .map(serde_json::from_str::<serde_json::Value>)
+                .collect::<Result<Vec<_>, _>>()?;
+            let container = rows
+                .iter_mut()
+                .find(|row| row["ID"].as_str() == Some(&selected))
+                .ok_or_else(|| anyhow::anyhow!("Missing selected Docker fixture"))?;
+            let (state, status) = if verb == "stop" {
+                ("exited", "Exited after stop")
+            } else {
+                ("running", "Up after restart")
+            };
+            container["State"] = state.into();
+            container["Status"] = status.into();
+            let list = rows
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let release = self.root.join("docker-control-release");
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(12), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                if fs::write(inventory_path, list).is_ok() && mode != "no-status" {
+                    let _ = handle.exit_status_request(c, 0).await;
+                }
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("docker-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("LC_ALL=C docker container ")

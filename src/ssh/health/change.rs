@@ -8,6 +8,33 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(120);
 const OUTPUT_LIMIT: usize = 32 * 1024;
 const DETAIL_LIMIT: usize = 1024;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ControlAction {
+    Start,
+    Stop,
+    Restart,
+}
+
+impl ControlAction {
+    pub const ALL: [Self; 3] = [Self::Start, Self::Stop, Self::Restart];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Start => "Start",
+            Self::Stop => "Stop",
+            Self::Restart => "Restart",
+        }
+    }
+
+    pub(super) fn verb(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Restart => "restart",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum ChangeOutcome {
     Completed,
