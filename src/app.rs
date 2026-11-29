@@ -1377,6 +1377,7 @@ pub struct TerminalApp {
     profile_error: Option<String>,
     profile_action_error: Option<String>,
     profile_filter: String,
+    profile_search_help: bool,
     settings_filter: String,
     settings_search_help: bool,
     width: f64,
@@ -1586,6 +1587,7 @@ pub enum Message {
     MoveProfile(String, isize, Arc<[String]>),
     SetProfilePin(String, bool),
     FilterProfiles(String),
+    ToggleProfileSearchHelp,
     FilterSettings(String),
     ToggleSettingsSearchHelp,
     StartupProfile(String),
@@ -2789,19 +2791,43 @@ impl TerminalApp {
         let mut profiles = Vec::new();
         profiles.push(KeyedView::new(
             "profile-filter",
-            TextBox::new()
-                .automation_name("Filter profiles")
-                .placeholder_text("Filter by profile name or SSH address")
-                .text(&self.profile_filter)
-                .on_text_changed(context.callback(Message::FilterProfiles)),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    TextBox::new()
+                        .automation_name("Filter profiles")
+                        .placeholder_text("Filter by profile name or SSH address")
+                        .text(&self.profile_filter)
+                        .on_text_changed(context.callback(Message::FilterProfiles)),
+                    command_palette::search_help_button(
+                        "profile",
+                        self.profile_search_help,
+                        false,
+                        context.callback(|_| Message::ToggleProfileSearchHelp),
+                    ),
+                )),
         ));
-        let query = profile_query::Query::new(&self.profile_filter);
+        if self.profile_search_help {
+            profiles.push(KeyedView::new(
+                "profile-filter-help",
+                command_palette::search_help(
+                    124.0,
+                    command_palette::Search::Profiles(command_palette::ProfileDestination::Tab),
+                ),
+            ));
+        }
+        let query = command_palette::query::Query::names_and_details(&self.profile_filter);
+        let has_filter = !query.is_empty();
         let mut rows = Vec::with_capacity(order.len());
         for (index, name) in order.iter().enumerate() {
             let ssh = self.catalog.profiles.get(name);
             let endpoint = ssh.map(profile_query::address);
             let details = endpoint.as_deref().unwrap_or("Local");
-            if query.rank(name, details).is_none() {
+            if has_filter
+                && query
+                    .rank(name, &name.to_lowercase(), &details.to_lowercase())
+                    .is_none()
+            {
                 continue;
             }
             let edit_name = name.clone();
@@ -2870,14 +2896,14 @@ impl TerminalApp {
         if rows.is_empty() {
             profiles.push(KeyedView::new(
                 "no-profiles",
-                TextBlock::new().text(if query.is_empty() {
-                    "No saved profiles yet."
-                } else {
+                TextBlock::new().text(if has_filter {
                     "No profiles match this filter."
+                } else {
+                    "No saved profiles yet."
                 }),
             ));
         } else {
-            if !query.is_empty() {
+            if has_filter {
                 profiles.push(KeyedView::new(
                     "profile-count",
                     TextBlock::new().text(format!(
@@ -3841,6 +3867,7 @@ impl TerminalApp {
             if settings {
                 self.settings_filter.clear();
                 self.settings_search_help = false;
+                self.profile_search_help = false;
             }
             self.tabs.insert(AppTab {
                 label: if settings {
@@ -5941,6 +5968,7 @@ impl Component for TerminalApp {
             profile_error,
             profile_action_error: None,
             profile_filter: String::new(),
+            profile_search_help: false,
             settings_filter: String::new(),
             settings_search_help: false,
             width: client_size.0,
@@ -7891,6 +7919,14 @@ impl Component for TerminalApp {
                     Some(Page::Settings(None))
                 ) {
                     self.profile_filter = query;
+                }
+            }
+            Message::ToggleProfileSearchHelp => {
+                if matches!(
+                    self.tabs.active().map(|tab| &tab.page),
+                    Some(Page::Settings(None))
+                ) {
+                    self.profile_search_help = !self.profile_search_help;
                 }
             }
             Message::FilterSettings(query) => {

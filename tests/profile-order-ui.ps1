@@ -99,7 +99,7 @@ for ($launch = 1; $launch -le 2; $launch++) {
             $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
             Settings
             Wait-SettingsOrder $sshName $localName
-            Set-ProfileFilter "$($ssh.port) $($ssh.user)@$($ssh.host)"
+            Set-ProfileFilter ("^palette pltssh :$($ssh.port)" + '$ !local')
             $null = Wait-Until 'filter keeps the SSH row and hides the neighboring local profile' {
                 (Find-Element "Move $sshName down" $button) -and
                     !(Find-Element "Edit local profile $localName" $button)

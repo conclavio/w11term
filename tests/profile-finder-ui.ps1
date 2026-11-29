@@ -151,12 +151,25 @@ try {
     $null = Wait-Until 'Settings reports no matching profiles' {
         (Find-Element 'No profiles match this filter.') -and !(Find-Element 'Edit profile Fleet North' $button)
     }
-    $filter.GetCurrentPattern($value).SetValue('local PALETTE')
+    $filter.GetCurrentPattern($value).SetValue('^palette pltpwsh ^local$')
     $null = Wait-Until 'Settings filters local profiles by name and kind' {
         (Find-Element 'Edit local profile Palette PowerShell' $button) -and
             !(Find-Element 'Edit profile Fleet North' $button)
     }
-    $filter.GetCurrentPattern($value).SetValue("$port NORTH TEST@127.0.0.1")
+    $profileQuery = "fltnrth ^test@127.0.0.1 :$port" + '$ !local'
+    $filter.GetCurrentPattern($value).SetValue($profileQuery)
+    $null = Wait-Until 'the compound profile query finds only Fleet North' {
+        (Find-Element 'Edit profile Fleet North' $button) -and
+            !(Find-Element 'Edit local profile Palette PowerShell' $button) -and
+            !(Find-Element 'Edit profile Fleet 01' $button)
+    }
+    Invoke-Button (Find-Element 'Show profile search syntax' $button)
+    $null = Wait-Until 'profile syntax help preserves the query and match' {
+        (Find-Element 'Profile search syntax') -and (Find-Element 'Edit profile Fleet North' $button) -and
+            (Find-Element 'Filter profiles' $edit).GetCurrentPattern($value).Current.Value -ceq $profileQuery
+    }
+    Invoke-Button (Find-Element 'Hide profile search syntax' $button)
+    $null = Wait-Until 'profile syntax help closes' { !(Find-Element 'Profile search syntax') }
     Invoke-Button (Wait-Until 'only the matching SSH profile can be edited' {
         $editProfile = Find-Element 'Edit profile Fleet North' $button
         if ($editProfile -and !(Find-Element 'Edit local profile Palette PowerShell' $button) -and
