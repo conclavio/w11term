@@ -12,14 +12,39 @@ public static class FixtureMessages {
     }
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    static IntPtr ThreadFocus(uint thread) {
+        var info = new GuiThreadInfo { Size = Marshal.SizeOf(typeof(GuiThreadInfo)) };
+        return GetGUIThreadInfo(thread, ref info) ? info.Focus : IntPtr.Zero;
+    }
+    public static IntPtr ForegroundFocus() { return ThreadFocus(0); }
+    public static IntPtr WindowRoot(IntPtr hwnd) {
+        return hwnd == IntPtr.Zero ? hwnd : GetAncestor(hwnd, 2); // GA_ROOT
+    }
+    public static bool HasForegroundInput(IntPtr window) {
+        var foreground = GetForegroundWindow();
+        return InputMatches(window, foreground, ForegroundFocus()) &&
+            GetForegroundWindow() == foreground;
+    }
+    static bool InputMatches(IntPtr window, IntPtr foreground, IntPtr focus) {
+        if (foreground == IntPtr.Zero || window == IntPtr.Zero) return false;
+        if (foreground == window || WindowRoot(foreground) == window) return true;
+        uint expectedPid, foregroundPid;
+        if (GetWindowThreadProcessId(window, out expectedPid) == 0 ||
+            GetWindowThreadProcessId(foreground, out foregroundPid) == 0 ||
+            foregroundPid != expectedPid) return false;
+        // Same-process helper HWNDs can be foreground while input remains in
+        // the terminal. Require the foreground input queue's real focus root.
+        return focus == window || WindowRoot(focus) == window;
+    }
     public static IntPtr FocusedWindow(IntPtr root, uint expectedPid) {
         uint pid;
         uint thread = GetWindowThreadProcessId(root, out pid);
-        var info = new GuiThreadInfo { Size = Marshal.SizeOf(typeof(GuiThreadInfo)) };
-        if (pid != expectedPid || !GetGUIThreadInfo(thread, ref info) || info.Focus == IntPtr.Zero)
-            return IntPtr.Zero;
-        GetWindowThreadProcessId(info.Focus, out pid);
-        return pid == expectedPid ? info.Focus : IntPtr.Zero;
+        if (thread == 0 || pid != expectedPid) return IntPtr.Zero;
+        var focus = ThreadFocus(thread);
+        if (focus == IntPtr.Zero) return IntPtr.Zero;
+        GetWindowThreadProcessId(focus, out pid);
+        return pid == expectedPid ? focus : IntPtr.Zero;
     }
     [DllImport("user32.dll", SetLastError=true)] public static extern bool PostMessage(
         IntPtr hwnd, uint msg, UIntPtr key, IntPtr detail);

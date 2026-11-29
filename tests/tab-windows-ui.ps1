@@ -18,6 +18,7 @@ public static class TabFixtureWindows {
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint relationship);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder value, int limit);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder value, int limit);
     [DllImport("kernel32.dll", SetLastError=true)] public static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -40,7 +41,10 @@ public static class TabFixtureWindows {
         return pid;
     }
     public static string Describe(IntPtr hwnd) {
-        return String.Format("HWND {0}, PID {1}", hwnd, ProcessId(hwnd));
+        var windowClass = new StringBuilder(256);
+        GetClassName(hwnd, windowClass, windowClass.Capacity);
+        return String.Format("HWND {0}, PID {1}, class '{2}', owner {3}",
+            hwnd, ProcessId(hwnd), windowClass, GetWindow(hwnd, 4)); // GW_OWNER
     }
     public static string Title(IntPtr hwnd) {
         var title = new StringBuilder(512);
@@ -78,11 +82,11 @@ function Find-Here([IntPtr]$Hwnd, [string]$Name, [System.Windows.Automation.Cont
 
 function Use-Window([IntPtr]$Hwnd) {
     if ([TabFixtureWindows]::OwnedBy($app.Id) -notcontains $Hwnd) { throw "Unexpected fixture HWND $Hwnd" }
-    if ([TabFixtureWindows]::GetForegroundWindow() -ne $Hwnd) {
+    if (![FixtureMessages]::HasForegroundInput($Hwnd)) {
         $null = [TabFixtureWindows]::SetForegroundWindow($Hwnd)
         $until = [DateTime]::UtcNow.AddMilliseconds(400)
-        while ([TabFixtureWindows]::GetForegroundWindow() -ne $Hwnd -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 20 }
-        if ([TabFixtureWindows]::GetForegroundWindow() -ne $Hwnd) {
+        while (![FixtureMessages]::HasForegroundInput($Hwnd) -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 20 }
+        if (![FixtureMessages]::HasForegroundInput($Hwnd)) {
             $focusable = Wait-Until 'focusable button in the fixture HWND' {
                 $normal = Find-Here $Hwnd 'New tab'
                 if ($normal) { $normal } else { Find-Here $Hwnd 'Exit focus mode' }
@@ -91,7 +95,7 @@ function Use-Window([IntPtr]$Hwnd) {
                 # The HWND restore below handles a declined UI Automation focus request.
             }
         }
-        if ([TabFixtureWindows]::GetForegroundWindow() -ne $Hwnd) {
+        if (![FixtureMessages]::HasForegroundInput($Hwnd)) {
             # Windows can decline activation by a background automation process.
             # Request a real restore on the verified fixture window's own GUI thread.
             $null = [TabFixtureWindows]::ShowWindowAsync($Hwnd, 7) # SW_SHOWMINNOACTIVE
@@ -99,11 +103,11 @@ function Use-Window([IntPtr]$Hwnd) {
             $null = [TabFixtureWindows]::ShowWindowAsync($Hwnd, 9) # SW_RESTORE
             $null = Wait-Until 'fixture HWND to restore' { ![TabFixtureWindows]::IsIconic($Hwnd) }
         }
-        $null = Wait-Until "foreground for fixture HWND $Hwnd" {
-            if ([TabFixtureWindows]::GetForegroundWindow() -eq $Hwnd) { return $true }
+        $null = Wait-Until "foreground input for fixture HWND $Hwnd" {
+            if ([FixtureMessages]::HasForegroundInput($Hwnd)) { return $true }
             if ([TabFixtureWindows]::OwnedBy($app.Id) -notcontains $Hwnd) { throw "Fixture HWND $Hwnd closed while activating" }
             $null = [TabFixtureWindows]::SetForegroundWindow($Hwnd)
-            return [TabFixtureWindows]::GetForegroundWindow() -eq $Hwnd
+            return [FixtureMessages]::HasForegroundInput($Hwnd)
         }
     }
 }
@@ -275,25 +279,30 @@ function Expect-Focus([IntPtr]$Hwnd, [int]$Pane, [string]$Stage, [switch]$Prepar
             $active = @((Control @('list')).sessions | Where-Object active)
             $matchesPane = $active.Count -eq 1 -and $active[0].id -eq $Pane
             $foreground = [TabFixtureWindows]::GetForegroundWindow()
-            if ($foreground -ne $Hwnd -and $PrepareWindow) {
+            $inputIsHere = [FixtureMessages]::HasForegroundInput($Hwnd)
+            if (!$inputIsHere -and $PrepareWindow) {
                 Use-Window $Hwnd
             } elseif ($RecoverExternalFocus -and $matchesPane -and $active[0].visible -and
-                    $foreground -ne $Hwnd -and
+                    !$inputIsHere -and
                     $foreground -ne [IntPtr]::Zero -and
                     [TabFixtureWindows]::ProcessId($foreground) -ne $app.Id -and
                     ![TabFixtureWindows]::IsIconic($Hwnd)) {
                 Write-Host "$Stage is reclaiming fixture focus from $([TabFixtureWindows]::Describe($foreground))"
                 Use-Window $Hwnd
             }
-            $matchesPane -and [TabFixtureWindows]::GetForegroundWindow() -eq $Hwnd
+            $matchesPane -and [FixtureMessages]::HasForegroundInput($Hwnd)
         }
     } catch {
         $failure = $_.Exception.Message
         $target = [TabFixtureWindows]::Describe($Hwnd)
-        $foreground = [TabFixtureWindows]::Describe([TabFixtureWindows]::GetForegroundWindow())
+        $foregroundHwnd = [TabFixtureWindows]::GetForegroundWindow()
+        $foreground = [TabFixtureWindows]::Describe($foregroundHwnd)
+        $foregroundRoot = [FixtureMessages]::WindowRoot($foregroundHwnd)
+        $focused = [FixtureMessages]::ForegroundFocus()
+        $focusRoot = [FixtureMessages]::WindowRoot($focused)
         $minimized = [TabFixtureWindows]::IsIconic($Hwnd)
         $panes = (Control @('list')).sessions | Select-Object id,label,window_id,tab_id,active,visible,cols,rows
-        throw "$Stage expected pane $Pane in $target (minimized $minimized). Foreground $foreground. Panes: $($panes | ConvertTo-Json -Compress). Cause: $failure"
+        throw "$Stage expected pane $Pane in $target (minimized $minimized). Foreground $foreground (root $foregroundRoot). Keyboard HWND $focused (root $focusRoot). Panes: $($panes | ConvertTo-Json -Compress). Cause: $failure"
     }
 }
 
