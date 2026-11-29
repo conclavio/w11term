@@ -30,17 +30,30 @@ pub enum Action {
     Run(u64),
     Cancel(u64),
     Sort(u64, ResultSort),
-    Page(u64, usize),
+    FilterResults(u64, ResultFilterEdit),
+    Page(ResultsVersion, usize),
     SelectDownloads(u64),
-    MarkDownload(u64, usize, bool),
-    BulkMarks(u64, SelectionChange),
+    MarkDownload(ResultsVersion, usize, bool),
+    BulkMarks(ResultsVersion, SelectionChange),
     StartFolderBatch(u64, FolderBatchKind),
     Reveal(u64, FilenameMatch),
     Rename(u64, FilenameMatch),
     Delete(u64, FilenameMatch),
-    CopyPaths(u64, Option<FilenameMatch>),
+    CopyPaths(ResultsVersion, Option<FilenameMatch>),
     Saved(u64, saved::Action),
     Back(u64),
+}
+
+#[derive(Clone)]
+pub enum ResultFilterEdit {
+    Query(String),
+    ToggleHelp,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct ResultsVersion {
+    search: u64,
+    filter: u64,
 }
 
 #[derive(Clone)]
@@ -93,10 +106,58 @@ pub(super) struct Panel {
     sort: ResultSort,
     saved: Option<saved::List>,
     result: Option<FilenameSearch>,
+    result_filter: ResultFilter,
     page: usize,
     pub(super) cancel: Option<TransferCancel>,
     copy_status: Option<String>,
     marked_downloads: Option<BTreeSet<usize>>,
+}
+
+#[derive(Default)]
+struct ResultFilter {
+    query: String,
+    show_help: bool,
+    revision: u64,
+    indices: Vec<usize>,
+}
+
+impl ResultFilter {
+    fn active(&self) -> bool {
+        !self.query.trim().is_empty()
+    }
+
+    fn includes(&self, index: usize) -> bool {
+        !self.active() || self.indices.binary_search(&index).is_ok()
+    }
+
+    fn update(&mut self, result: Option<&FilenameSearch>) {
+        self.revision = self.revision.wrapping_add(1);
+        self.indices.clear();
+        if let Some(result) = result.filter(|_| self.active()) {
+            let pattern = command_palette::query::Query::names_and_details(&self.query);
+            self.indices.extend(
+                result
+                    .matches
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, hit)| {
+                        let parent = within(&hit.parent, result.root.trim_end_matches('/'))
+                            .unwrap_or(&hit.parent)
+                            .trim_start_matches('/');
+                        let path = if parent.is_empty() {
+                            std::borrow::Cow::Borrowed(hit.name.as_str())
+                        } else {
+                            std::borrow::Cow::Owned(format!("{parent}/{}", hit.name))
+                        };
+                        pattern.rank_fields([
+                            (&hit.name, &hit.name.to_lowercase(), true),
+                            (&path, &path.to_lowercase(), false),
+                        ])?;
+                        Some(index)
+                    }),
+            );
+        }
+    }
 }
 
 fn result_status(result: &FilenameSearch) -> String {
@@ -147,6 +208,44 @@ fn markable_result(hit: &FilenameMatch) -> bool {
 }
 
 impl Panel {
+    fn results_version(&self) -> ResultsVersion {
+        ResultsVersion {
+            search: self.serial,
+            filter: self.result_filter.revision,
+        }
+    }
+
+    fn visible_results(&self) -> impl Iterator<Item = (usize, &FilenameMatch)> {
+        self.result
+            .iter()
+            .flat_map(|result| &result.matches)
+            .enumerate()
+            .filter(|&(index, _)| self.result_filter.includes(index))
+    }
+
+    fn has_visible_result(&self, hit: &FilenameMatch) -> bool {
+        self.visible_results().any(|(_, item)| item == hit)
+    }
+
+    fn visible_result_count(&self) -> usize {
+        if self.result_filter.active() {
+            self.result_filter.indices.len()
+        } else {
+            self.result
+                .as_ref()
+                .map_or(0, |result| result.matches.len())
+        }
+    }
+
+    fn set_result_filter(&mut self, query: String) {
+        if self.result_filter.query != query {
+            self.result_filter.query = query;
+            self.result_filter.update(self.result.as_ref());
+            self.page = 0;
+            self.copy_status = None;
+        }
+    }
+
     pub(super) fn match_file_text_lines(&self, text: &str) -> Result<Vec<FileTextMatch>> {
         self.filter.match_file_text_lines(text)
     }
@@ -193,6 +292,9 @@ impl Panel {
 
     fn clear_results(&mut self) {
         self.result = None;
+        self.result_filter.query.clear();
+        self.result_filter.show_help = false;
+        self.result_filter.update(None);
         self.page = 0;
         self.copy_status = None;
         self.marked_downloads = None;
@@ -227,6 +329,7 @@ impl Panel {
             cleared = old_count.saturating_sub(marked.len());
         }
         self.result = Some(result);
+        self.result_filter.update(self.result.as_ref());
         self.page = self.page.min(self.page_count().saturating_sub(1));
         cleared
     }
@@ -260,7 +363,8 @@ impl Panel {
             .result
             .as_ref()
             .and_then(|result| result.matches.get(index));
-        if hit.is_some_and(markable_result)
+        if self.result_filter.includes(index)
+            && hit.is_some_and(markable_result)
             && let Some(marked) = &mut self.marked_downloads
         {
             if checked {
@@ -272,29 +376,23 @@ impl Panel {
     }
 
     fn bulk_marks(&mut self, change: SelectionChange) {
-        let Some(marked) = &mut self.marked_downloads else {
+        let Some(mut marked) = self.marked_downloads.take() else {
             return;
         };
         match change {
             SelectionChange::MarkAll => {
-                if let Some(result) = &self.result {
-                    marked.extend(
-                        result
-                            .matches
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(index, hit)| markable_result(hit).then_some(index)),
-                    );
-                }
+                marked.extend(
+                    self.visible_results()
+                        .filter_map(|(index, hit)| markable_result(hit).then_some(index)),
+                );
             }
             SelectionChange::Clear => marked.clear(),
         }
+        self.marked_downloads = Some(marked);
     }
 
     fn page_count(&self) -> usize {
-        self.result
-            .as_ref()
-            .map_or(0, |r| r.matches.len().div_ceil(RESULTS_PER_PAGE))
+        self.visible_result_count().div_ceil(RESULTS_PER_PAGE)
     }
 
     fn paths_to_copy(
@@ -302,22 +400,18 @@ impl Panel {
         serial: u64,
         hit: Option<&FilenameMatch>,
     ) -> Result<Option<(String, usize)>> {
-        let Some(result) = self.result.as_ref().filter(|_| serial == self.serial) else {
+        if serial != self.serial || self.visible_result_count() == 0 {
             return Ok(None);
-        };
+        }
         if let Some(hit) = hit {
-            if !result.matches.contains(hit) {
+            if !self.has_visible_result(hit) {
                 return Ok(None);
             }
             return Ok(Some((remote_child(&hit.parent, &hit.name)?, 1)));
         }
-        if result.matches.is_empty() {
-            return Ok(None);
-        }
-        let paths = result
-            .matches
-            .iter()
-            .map(|hit| {
+        let paths = self
+            .visible_results()
+            .map(|(_, hit)| {
                 let path = remote_child(&hit.parent, &hit.name)?;
                 ensure!(
                     !path.contains(['\r', '\n']),
@@ -341,6 +435,8 @@ impl Panel {
         let generation = files.generation;
         let revision = files.listing_revision;
         let serial = self.serial;
+        let results = self.results_version();
+        let result_filtered = self.result_filter.active();
         let ready = !files.busy();
         let button = |label: &str, action: Action, enabled: bool| {
             Button::new()
@@ -594,12 +690,92 @@ impl Panel {
                 .spacing(6.0)
                 .children((
                     run,
-                    button("Copy all paths", Action::CopyPaths(serial, None), ready),
+                    button(
+                        if result_filtered {
+                            "Copy filtered paths"
+                        } else {
+                            "Copy all paths"
+                        },
+                        Action::CopyPaths(results, None),
+                        ready && self.visible_result_count() > 0,
+                    ),
                 ))
         } else {
             run
         };
         rows.push(KeyedView::new("run", search_actions));
+        if let Some(result) = self
+            .result
+            .as_ref()
+            .filter(|result| !result.matches.is_empty() || result_filtered)
+        {
+            let action = move |edit| {
+                Message::Files(FileAction::Search(
+                    pane,
+                    generation,
+                    Action::FilterResults(serial, edit),
+                ))
+            };
+            rows.push(KeyedView::new(
+                "result-filter",
+                StackPanel::new().spacing(4.0).children((
+                    Grid::new()
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .children((
+                            TextBox::new()
+                                .automation_name("Filter search results")
+                                .placeholder_text("Filter cached results")
+                                .is_enabled(ready)
+                                .text(&self.result_filter.query)
+                                .on_text_changed(ctx.callback(move |query| {
+                                    action(ResultFilterEdit::Query(query))
+                                })),
+                            command_palette::search_help_button(
+                                "result filter",
+                                self.result_filter.show_help,
+                                false,
+                                ctx.callback(move |_| action(ResultFilterEdit::ToggleHelp)),
+                            ),
+                        )),
+                    if result_filtered {
+                        Grid::new()
+                            .columns([GridLength::STAR, GridLength::Auto])
+                            .children((
+                                TextBlock::new()
+                                    .vertical_alignment(VerticalAlignment::Center)
+                                    .text_wrapping(TextWrapping::Wrap)
+                                    .text(format!(
+                                        "{} of {} results shown",
+                                        self.visible_result_count(),
+                                        result.matches.len(),
+                                    )),
+                                button(
+                                    "Clear result filter",
+                                    Action::FilterResults(serial, ResultFilterEdit::Query(String::new())),
+                                    ready,
+                                ),
+                            ))
+                    } else {
+                        View::empty()
+                    },
+                    if self.result_filter.show_help {
+                        command_palette::search_guide(
+                            116.0,
+                            "Result filter syntax",
+                            [
+                                "Filter the results already returned by the search.",
+                                "rpt matches report by letters in order.",
+                                "^logs/ matches a relative folder path. .txt$ matches an extension.",
+                                "!old excludes a term. log | txt accepts either term.",
+                                r"Use \ to escape a space or operator.",
+                            ],
+                        )
+                    } else {
+                        View::empty()
+                    },
+                )),
+            ));
+        }
         if let Some(profile) = profile.filter(|_| generation != 0) {
             if let Some(list) = self.saved.as_ref().filter(|list| list.profile == profile) {
                 rows.push(KeyedView::new(
@@ -628,11 +804,26 @@ impl Panel {
             let select = button(mode, Action::SelectDownloads(serial), ready);
             let mut actions = vec![KeyedView::new("select", select)];
             if let Some(marked) = &self.marked_downloads {
-                let can_add = result
-                    .matches
-                    .iter()
-                    .enumerate()
-                    .any(|(index, hit)| markable_result(hit) && !marked.contains(&index));
+                let mut can_add = false;
+                let mut visible_marks = 0;
+                for (index, _) in self
+                    .visible_results()
+                    .filter(|(_, hit)| markable_result(hit))
+                {
+                    if marked.contains(&index) {
+                        visible_marks += 1;
+                    } else {
+                        can_add = true;
+                    }
+                }
+                let hidden = marked.len().saturating_sub(visible_marks);
+                if hidden > 0 {
+                    let noun = if hidden == 1 { "mark" } else { "marks" };
+                    actions.push(KeyedView::new(
+                        "hidden-marks",
+                        TextBlock::new().text(format!("{hidden} {noun} outside the result filter")),
+                    ));
+                }
                 actions.push(KeyedView::new(
                     "bulk-marks",
                     StackPanel::new()
@@ -640,13 +831,17 @@ impl Panel {
                         .spacing(6.0)
                         .children((
                             button(
-                                "Mark all results",
-                                Action::BulkMarks(serial, SelectionChange::MarkAll),
+                                if result_filtered {
+                                    "Mark filtered results"
+                                } else {
+                                    "Mark all results"
+                                },
+                                Action::BulkMarks(results, SelectionChange::MarkAll),
                                 ready && can_add,
                             ),
                             button(
                                 "Clear marks",
-                                Action::BulkMarks(serial, SelectionChange::Clear),
+                                Action::BulkMarks(results, SelectionChange::Clear),
                                 ready && !marked.is_empty(),
                             ),
                         )),
@@ -810,7 +1005,7 @@ impl Panel {
                     .children((
                         button(
                             "Previous results",
-                            Action::Page(serial, self.page.saturating_sub(1)),
+                            Action::Page(results, self.page.saturating_sub(1)),
                             self.page > 0,
                         ),
                         TextBlock::new()
@@ -818,17 +1013,14 @@ impl Panel {
                             .text(format!("{} / {}", self.page + 1, self.page_count())),
                         button(
                             "Next results",
-                            Action::Page(serial, self.page + 1),
+                            Action::Page(results, self.page + 1),
                             self.page + 1 < self.page_count(),
                         ),
                     )),
             ));
         }
         let matches = self
-            .result
-            .iter()
-            .flat_map(|result| &result.matches)
-            .enumerate()
+            .visible_results()
             .skip(self.page * RESULTS_PER_PAGE)
             .take(RESULTS_PER_PAGE)
             .map(|(index, hit)| {
@@ -887,7 +1079,7 @@ impl Panel {
                                 Message::Files(FileAction::Search(
                                     pane,
                                     generation,
-                                    Action::MarkDownload(serial, index, checked),
+                                    Action::MarkDownload(results, index, checked),
                                 ))
                             }))
                             .content("Mark result"),
@@ -993,7 +1185,7 @@ impl Panel {
                                 Message::Files(FileAction::Search(
                                     pane,
                                     generation,
-                                    Action::CopyPaths(serial, Some(hit.clone())),
+                                    Action::CopyPaths(results, Some(hit.clone())),
                                 ))
                             })
                         })
@@ -1174,8 +1366,7 @@ impl FileDrawer {
             self.search
                 .as_ref()
                 .filter(|panel| panel.serial == serial)
-                .and_then(|panel| panel.result.as_ref())
-                .is_some_and(|result| result.matches.contains(hit)),
+                .is_some_and(|panel| panel.has_visible_result(hit)),
             "The search results changed. Select the result again."
         );
         remote_child(&hit.parent, &hit.name)
@@ -1567,6 +1758,7 @@ impl FileDrawer {
                 advanced_open: false,
                 sort: ResultSort::default(),
                 saved: None,
+                result_filter: ResultFilter::default(),
                 result: None,
                 page: 0,
                 cancel: None,
@@ -1635,16 +1827,30 @@ impl FileDrawer {
                 }
             }
             Action::Sort(serial, sort) if !busy => self.sort_search_results(serial, sort),
-            Action::Page(serial, page) if serial == panel.serial && page < panel.page_count() => {
+            Action::FilterResults(serial, edit)
+                if serial == panel.serial && !busy && panel.result.is_some() =>
+            {
+                match edit {
+                    ResultFilterEdit::Query(query) => panel.set_result_filter(query),
+                    ResultFilterEdit::ToggleHelp => {
+                        panel.result_filter.show_help = !panel.result_filter.show_help;
+                    }
+                }
+            }
+            Action::Page(version, page)
+                if version == panel.results_version() && page < panel.page_count() =>
+            {
                 panel.page = page;
             }
             Action::SelectDownloads(serial) if serial == panel.serial && !busy => {
                 panel.marked_downloads = panel.marked_downloads.is_none().then(BTreeSet::new);
             }
-            Action::MarkDownload(serial, index, checked) if serial == panel.serial && !busy => {
+            Action::MarkDownload(version, index, checked)
+                if version == panel.results_version() && !busy =>
+            {
                 panel.mark_download(index, checked);
             }
-            Action::BulkMarks(serial, change) if serial == panel.serial && !busy => {
+            Action::BulkMarks(version, change) if version == panel.results_version() && !busy => {
                 panel.bulk_marks(change);
             }
             Action::StartFolderBatch(serial, kind) if !busy => {
@@ -1652,8 +1858,8 @@ impl FileDrawer {
             }
             Action::Rename(serial, hit) if !busy => self.begin_search_rename(serial, hit)?,
             Action::Delete(serial, hit) if !busy => self.begin_search_delete(serial, hit)?,
-            Action::CopyPaths(serial, hit) if !busy => {
-                panel.copy_status = match panel.paths_to_copy(serial, hit.as_ref()) {
+            Action::CopyPaths(version, hit) if version == panel.results_version() && !busy => {
+                panel.copy_status = match panel.paths_to_copy(version.search, hit.as_ref()) {
                     Ok(Some((paths, count))) => Some(match w11term::clipboard::write(&paths) {
                         Ok(()) if count == 1 => "Copied path".to_owned(),
                         Ok(()) => format!("Copied {count} paths"),
@@ -1664,14 +1870,7 @@ impl FileDrawer {
                 };
             }
             Action::Reveal(serial, hit)
-                if serial == panel.serial
-                    && !busy
-                    && panel.result.as_ref().is_some_and(|result| {
-                        result
-                            .matches
-                            .iter()
-                            .any(|item| item.parent == hit.parent && item.name == hit.name)
-                    }) =>
+                if serial == panel.serial && !busy && panel.has_visible_result(&hit) =>
             {
                 self.following = false;
                 self.saved_search = self.search.take();
@@ -1733,6 +1932,7 @@ mod tests {
                 advanced_open: false,
                 sort: ResultSort::default(),
                 saved: None,
+                result_filter: ResultFilter::default(),
                 result: Some(result),
                 page: 0,
                 cancel: None,
@@ -1771,6 +1971,67 @@ mod tests {
         panel.bulk_marks(SelectionChange::Clear);
         assert_eq!(panel.marked_downloads, Some(BTreeSet::new()));
         assert!(panel.result.is_some());
+    }
+
+    #[test]
+    fn result_filter_scopes_copy_and_marking_to_cached_hits_across_pages() {
+        let names: Vec<_> = (0..RESULTS_PER_PAGE + 2)
+            .map(|index| format!("build-{index:02}.log"))
+            .collect();
+        let mut matches: Vec<_> = names
+            .iter()
+            .map(|name| (name.as_str(), EntryKind::File))
+            .collect();
+        matches.push(("build-old.log", EntryKind::File));
+        let mut result = search_result("/project", &matches);
+        let selected = RESULTS_PER_PAGE + 1;
+        let filename = &names[selected];
+        result.matches[selected].parent = "/project/logs".into();
+        result.matches[selected + 1].parent = "/project/logs".into();
+        let selected_hit = result.matches[selected].clone();
+        let hidden_hit = result.matches[0].clone();
+        let mut drawer = search_drawer(result.clone());
+        let panel = drawer.search.as_mut().unwrap();
+        let unfiltered = panel.results_version();
+        panel.marked_downloads = Some(BTreeSet::from([0]));
+        panel.page = 1;
+
+        panel.set_result_filter("^logs/ bld .log$ !old".into());
+
+        assert!(panel.results_version() != unfiltered);
+        assert_eq!(panel.page, 0);
+        assert_eq!(panel.page_count(), 1);
+        assert_eq!(
+            panel.visible_results().collect::<Vec<_>>(),
+            [(selected, &selected_hit)]
+        );
+        assert_eq!(
+            panel.paths_to_copy(5, None).unwrap(),
+            Some((format!("/project/logs/{filename}"), 1))
+        );
+        assert!(panel.paths_to_copy(5, Some(&hidden_hit)).unwrap().is_none());
+        panel.mark_download(0, false);
+        panel.bulk_marks(SelectionChange::MarkAll);
+        assert_eq!(panel.marked_downloads, Some(BTreeSet::from([0, selected])));
+
+        let filtered = panel.results_version();
+        panel.install_result(result);
+        assert!(panel.results_version() != filtered);
+        assert_eq!(
+            panel.visible_results().collect::<Vec<_>>(),
+            [(0, &selected_hit)]
+        );
+        let marked = panel
+            .marked_downloads
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|&index| &panel.result.as_ref().unwrap().matches[index])
+            .collect::<Vec<_>>();
+        assert_eq!(marked, [&selected_hit, &hidden_hit]);
+        panel.set_result_filter(String::new());
+        assert_eq!(panel.visible_result_count(), RESULTS_PER_PAGE + 3);
+        assert!(panel.has_visible_result(&hidden_hit));
     }
 
     #[test]
@@ -1929,6 +2190,7 @@ mod tests {
                 advanced_open: false,
                 sort: ResultSort::default(),
                 saved: None,
+                result_filter: ResultFilter::default(),
                 result: Some(before),
                 page: 1,
                 cancel: Some(TransferCancel::default()),
@@ -2007,6 +2269,7 @@ mod tests {
                 advanced_open: false,
                 sort: ResultSort::default(),
                 saved: None,
+                result_filter: ResultFilter::default(),
                 result: Some(FilenameSearch {
                     root: "/project".into(),
                     matches,
@@ -2089,6 +2352,7 @@ mod tests {
                 advanced_open: false,
                 sort: ResultSort::default(),
                 saved: None,
+                result_filter: ResultFilter::default(),
                 result: Some(FilenameSearch {
                     root: "/project".into(),
                     matches: vec![file.clone(), folder.clone(), link.clone()],
@@ -2159,6 +2423,7 @@ mod tests {
                 advanced_open: false,
                 sort: ResultSort::default(),
                 saved: None,
+                result_filter: ResultFilter::default(),
                 result: Some(FilenameSearch {
                     root: "/project".into(),
                     matches: vec![other, hit.clone()],
@@ -2232,6 +2497,7 @@ mod tests {
                 advanced_open: false,
                 sort: ResultSort::default(),
                 saved: None,
+                result_filter: ResultFilter::default(),
                 result: Some(FilenameSearch {
                     root: "/project".into(),
                     matches: vec![hit.clone()],
@@ -2328,6 +2594,7 @@ mod tests {
             advanced_open: false,
             sort: ResultSort::default(),
             saved: None,
+            result_filter: ResultFilter::default(),
             result: Some(FilenameSearch {
                 root: "/".into(),
                 matches: vec![link, file.clone()],

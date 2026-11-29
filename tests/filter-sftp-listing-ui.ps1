@@ -454,6 +454,24 @@ try {
             (Find-Element '68.4 KiB') -and !(Button "Reveal $newest")
     }
     $null = Wait-CheckBox "Mark $fileOnPageTwo" $on
+    $resultFilter = Wait-Until 'cached recursive result filter' {
+        Find-Element 'Filter search results' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $resultFilter.GetCurrentPattern($value).SetValue('bld ^build-37.log$')
+    $null = Wait-Until 'cached filter finds a later-page result and shows the hidden mark' {
+        (Find-Element '1 of 39 results shown') -and (Button "Reveal $newest") -and
+            (Find-Element '1 mark outside the result filter') -and !(Button "Reveal $fileOnPageTwo")
+    }
+    Check-PathCopy 'Copy filtered paths' $newest
+    Click 'Mark filtered results'
+    (Wait-CheckBox "Mark $newest" $on).Toggle()
+    $null = Wait-CheckBox "Mark $newest" $off
+    Click 'Clear result filter'
+    $null = Wait-Until 'clearing the filter restores the original sorted page' {
+        (Find-Element '1 / 2') -and (Button "Reveal $fileOnPageTwo") -and
+            !(Button "Reveal $newest") -and !(Find-Element '1 mark outside the result filter')
+    }
+    $null = Wait-CheckBox "Mark $fileOnPageTwo" $on
     $savedSearchesButton = 'Saved searches' + [char]0x2026
     Click $savedSearchesButton
     $presetName = Wait-Until 'saved search name field' {
