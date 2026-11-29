@@ -20,6 +20,7 @@ pub(super) const FIND_RUNNING_COMMANDS_LABEL: &str = "Find running commands…";
 pub(super) const FIND_BOOKMARK_LABEL: &str = "Find scrollback bookmark…";
 const RUN_SAVED_SFTP_SEARCH_LABEL: &str = "Run saved SFTP search…";
 pub(super) const FIND_SAVED_MANUAL_LABEL: &str = "Find saved manual…";
+const FIND_SAVED_DIAGNOSTIC_LABEL: &str = "Find saved diagnostic…";
 const FIND_SAVED_COMMAND_LABEL: &str = "Find saved command…";
 pub(super) const FIND_PROFILE_LABEL: &str = "Find profile…";
 pub(super) const WINDOW_PROFILE_LABEL: &str = "Open profile in new window…";
@@ -59,6 +60,7 @@ pub(super) enum Search {
     SftpFolders(clipboard_paste::Origin, SftpFolderScope),
     SavedSftpSearches(clipboard_paste::Origin),
     SavedManuals,
+    SavedDiagnostics,
 }
 
 impl Search {
@@ -79,6 +81,7 @@ impl Search {
                 | Self::SftpFolders(..)
                 | Self::SavedSftpSearches(_)
                 | Self::SavedManuals
+                | Self::SavedDiagnostics
                 | Self::SavedCommands(_)
                 | Self::Profiles(_)
         ) || self.fuzzy_search_label().is_some()
@@ -121,6 +124,7 @@ impl Search {
             Self::SftpFolders(_, SftpFolderScope::Visited) => "Search visited SFTP folders",
             Self::SavedSftpSearches(_) => "Find saved SFTP searches",
             Self::SavedManuals => "Search saved manuals",
+            Self::SavedDiagnostics => "Search saved diagnostics",
             Self::SavedCommands(_) => "Search saved commands",
             Self::GroupRecent(_) => "Search recent group commands",
             Self::GroupRuns(_) => "Search group runs",
@@ -174,6 +178,8 @@ impl Search {
             Self::SavedSftpSearches(_) => "No matching saved SFTP searches",
             Self::SavedManuals if query.trim().is_empty() => "No saved manuals",
             Self::SavedManuals => "No matching saved manuals",
+            Self::SavedDiagnostics if query.trim().is_empty() => "No saved diagnostics",
+            Self::SavedDiagnostics => "No matching saved diagnostics",
             _ => "No matching commands",
         }
     }
@@ -206,9 +212,11 @@ pub enum CommandId {
     FindScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen),
     OpenScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen, isize),
     FindSavedManuals,
+    FindSavedDiagnostics,
     FindSavedCommands(SavedCommandTarget),
     SwitchWorkspace(String),
     OpenSavedManual(w11term::saved_reference_pages::Entry),
+    OpenHistoryDiagnostic(Arc<w11term::diagnostic_history::Entry>),
     SelectAll(Option<clipboard_paste::Origin>),
     PaneFind(Option<clipboard_paste::Origin>, Shortcut),
     CopySelection(Option<clipboard_paste::Origin>),
@@ -642,12 +650,20 @@ impl TerminalApp {
     }
 
     pub(super) fn command_rows(&self, query: &str) -> CommandResults {
-        let mut rows = vec![Row {
-            id: CommandId::FindSavedManuals,
-            label: FIND_SAVED_MANUAL_LABEL.into(),
-            chord: String::new(),
-            enabled: !self.command_reference.subpanel_open(),
-        }];
+        let mut rows = vec![
+            Row {
+                id: CommandId::FindSavedManuals,
+                label: FIND_SAVED_MANUAL_LABEL.into(),
+                chord: String::new(),
+                enabled: !self.command_reference.subpanel_open(),
+            },
+            Row {
+                id: CommandId::FindSavedDiagnostics,
+                label: FIND_SAVED_DIAGNOSTIC_LABEL.into(),
+                chord: String::new(),
+                enabled: !self.command_reference.subpanel_open(),
+            },
+        ];
         let exited = self.tabs.active().and_then(AppTab::exited_pane);
         let arrangement = self.pane_arrangement();
         let directory_split = self.directory_split_origin();
@@ -1207,6 +1223,14 @@ impl TerminalApp {
         let message = match id {
             CommandId::UnavailablePin(_) => return,
             CommandId::FindSavedManuals => return self.open_saved_manual_search(ctx),
+            CommandId::FindSavedDiagnostics => return self.open_saved_diagnostics_picker(ctx),
+            CommandId::OpenHistoryDiagnostic(entry) => {
+                if !self.command_reference.subpanel_open() {
+                    self.command_reference.close();
+                    self.open_history_diagnostic(&entry.artifact, ctx);
+                }
+                return;
+            }
             CommandId::FindSavedCommands(target) => {
                 if self.saved_command_target_ready(target) {
                     self.open_saved_command_library(target, ctx);
@@ -1589,6 +1613,16 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 r"Use \ to escape a space or operator, as in ^team\ rg\ notes$.",
             ],
         ),
+        Search::SavedDiagnostics => (
+            "Saved diagnostic search syntax",
+            [
+                "bldlog matches build-log by letters in order.",
+                "'capture matches a literal substring. 'pinned' finds pinned entries.",
+                r"Use ^packet\ excerpts$ for the exact type or .pcapng$ for a path ending.",
+                "!draft excludes a term. triage | syscall matches either term.",
+                "Enter reopens the saved file or pair. Escape returns to the current view.",
+            ],
+        ),
         Search::SavedCommands(_) => (
             "Saved command search syntax",
             [
@@ -1751,7 +1785,11 @@ pub(super) fn view(
     let search_label = mode.placeholder();
     let split_details = matches!(
         mode,
-        Search::Windows | Search::Workspaces | Search::SavedManuals | Search::SavedSftpSearches(_)
+        Search::Windows
+            | Search::Workspaces
+            | Search::SavedManuals
+            | Search::SavedSftpSearches(_)
+            | Search::SavedDiagnostics
     );
     let trimming = if matches!(
         mode,
@@ -1769,6 +1807,7 @@ pub(super) fn view(
             | Search::SftpFolders(..)
             | Search::SavedSftpSearches(_)
             | Search::SavedManuals
+            | Search::SavedDiagnostics
     ) {
         TextTrimming::CharacterEllipsis
     } else {
@@ -1791,6 +1830,7 @@ pub(super) fn view(
             Search::SftpFolders(_, SftpFolderScope::Visited) => "visited SFTP folder",
             Search::SavedSftpSearches(_) => "saved SFTP search",
             Search::SavedManuals => "saved manual",
+            Search::SavedDiagnostics => "saved diagnostic",
             Search::SavedCommands(_) => "saved command",
             _ => "command",
         };
@@ -1844,6 +1884,7 @@ pub(super) fn view(
                     }
                     Search::SavedSftpSearches(_) => "Close saved SFTP search",
                     Search::SavedManuals => "Close saved manual search",
+                    Search::SavedDiagnostics => "Close saved diagnostic search",
                     Search::SavedCommands(_) => "Close saved command search",
                     Search::GroupRecent(_) => "Close recent group command search",
                     _ => "Close command palette",
@@ -1857,7 +1898,8 @@ pub(super) fn view(
         | Search::Bookmarks(..)
         | Search::SftpFolders(..)
         | Search::SavedSftpSearches(_)
-        | Search::SavedManuals => Some(query::Query::names_and_details(query)),
+        | Search::SavedManuals
+        | Search::SavedDiagnostics => Some(query::Query::names_and_details(query)),
         _ => None,
     }
     .filter(|query| !query.is_empty());
@@ -1993,6 +2035,11 @@ pub(super) fn view(
                             .or_else(|| picker.sftp_folder_error(app))
                             .or_else(|| picker.saved_sftp_search_error(app))
                             .or_else(|| picker.saved_manual_status())
+                            .or_else(|| {
+                                (mode == Search::SavedDiagnostics)
+                                    .then(|| app.saved_diagnostic_search_status())
+                                    .flatten()
+                            })
                     })
                     .unwrap_or_else(|| {
                         if mode.is_profiles() && app.profile_error.is_some() {

@@ -172,6 +172,12 @@ function Choose-Diagnostic([string]$Title, [string]$Filename) {
     $null = Wait-Until "accept '$Title'" { [FixtureDialog]::ClickButton($dialog, 1) }
 }
 
+function Search-SavedDiagnostics([string]$Query) {
+    Run-Palette ('Find saved diagnostic' + [char]0x2026)
+    $field = Wait-PickerEditor 'Search saved diagnostics' 'Find saved diagnostic'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
+}
+
 function Find-RecentArtifact($Entries, [string[]]$Names) {
     $expected = @($Names | ForEach-Object { Join-Path $State $_ })
     foreach ($entry in $Entries) {
@@ -700,6 +706,33 @@ try {
     if (!(Get-ChildItem -LiteralPath $received -Directory -Filter 'packet-excerpts-*')) {
         throw 'The dropped ZIP was not extracted to the selected folder'
     }
+
+    Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
+    $pairLabel = "Before + After${dot}Copied packet pair"
+    Choose-DiagnosticFileAction $pairLabel 'Pin'
+    $null = Wait-Until 'the original copied pair is pinned for the palette test' {
+        $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
+        (Find-RecentArtifact $recent.entries @('Copied packet pair\before.pcap','Copied packet pair\after.pcapng')).pinned
+    }
+    Close-Artifact
+    Open-Artifact @('--open-packet-capture','"saved packets.pcap"') 'Packet capture'
+    $null = Wait-Until 'the original capture is ready before filtering history' { Find-Element "PCAP${dot}24 bytes" }
+    Search-SavedDiagnostics '^missing-diagnostic$'
+    $null = Wait-Until 'the history picker reports a query with no matches' {
+        Find-Element 'No matching saved diagnostics'
+    }
+    $null = Press-FocusedKey 27
+    $null = Wait-Until 'Escape leaves the original capture open' {
+        !(Find-Element 'Search saved diagnostics') -and (Find-Element "PCAP${dot}24 bytes")
+    }
+
+    Search-SavedDiagnostics 'cpdpr ^packet\ excerpts$ pinned after.pcapng$ !moved'
+    $result = "$pairLabel    Packet excerpts${dot}Pinned${dot}$folder"
+    $null = Wait-Until 'the pinned pair matches title, kind and member path' { Find-Element $result $button }
+    $null = Press-FocusedKey 13
+    $null = Wait-Until 'Enter closes the history picker' { !(Find-Element 'Search saved diagnostics') }
+    Wait-ExcerptComparison
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Reopening diagnostics created a shell' }
 } finally {
     Close-Artifact
 }

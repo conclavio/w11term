@@ -5,6 +5,7 @@ use w11term::options::DiagnosticLaunch;
 use w11term::syscall_trace::{Trace, TraceInput};
 
 mod files;
+mod search;
 
 pub(super) const LABEL: &str = "Diagnostics overview";
 
@@ -90,6 +91,7 @@ pub(super) struct Recent {
     edits: VecDeque<Edit>,
     pending: bool,
     status: Option<String>,
+    catalog_error: Option<String>,
     file_picker: Option<Arc<()>>,
 }
 
@@ -357,6 +359,26 @@ fn display_filename(path: &Path) -> String {
     )
 }
 
+fn artifact_kind(artifact: &Artifact) -> &'static str {
+    match artifact.kind {
+        Kind::TriageReport => "Linux triage report",
+        Kind::CpuProfile => "Folded CPU profile",
+        Kind::PacketCapture if artifact.packet_excerpt_pair().is_some() => "Packet excerpts",
+        Kind::PacketCapture => "Packet capture",
+        Kind::SyscallTrace => "Syscall trace",
+    }
+}
+
+fn artifact_location(artifact: &Artifact) -> String {
+    match artifact.packet_excerpt_pair() {
+        Some([before, after]) if before.parent() == after.parent() => {
+            before.parent().unwrap_or(before).display().to_string()
+        }
+        Some([before, after]) => format!("{} + {}", before.display(), after.display()),
+        None => artifact.paths[0].display().to_string(),
+    }
+}
+
 pub(super) fn menu() -> MenuItem {
     MenuItem::submenu(
         "diagnostics",
@@ -521,7 +543,7 @@ impl TerminalApp {
             Action::Open => {
                 self.command_reference.close();
                 self.set_diagnostics_drawer(Some(Drawer::Overview));
-                self.edit_diagnostics_recent(Edit::Load, ctx);
+                self.reload_diagnostics_history(ctx);
             }
             Action::Close => {
                 self.diagnostics_open = false;
@@ -529,30 +551,14 @@ impl TerminalApp {
                 self.close_empty_diagnostics_window(ctx);
             }
             Action::Files(action) => self.diagnostic_files_action(action, ctx),
+            Action::Recent(entry, RecentAction::Open) if self.diagnostics_open => {
+                self.open_history_diagnostic(&entry.artifact, ctx);
+            }
             Action::Recent(entry, action) if self.diagnostics_open => {
-                let Some(entry) = self
-                    .diagnostics_recent
-                    .entries
-                    .iter()
-                    .find(|row| row.entry.artifact == entry.artifact)
-                    .map(|row| row.entry.clone())
-                else {
+                let Some(entry) = self.history_diagnostic(&entry.artifact) else {
                     return;
                 };
                 match action {
-                    RecentAction::Open if entry.artifact.kind == Kind::SyscallTrace => {
-                        self.open_saved_syscall_trace(remembered_trace(&entry), ctx);
-                    }
-                    RecentAction::Open if entry.artifact.kind == Kind::CpuProfile => {
-                        self.open_saved_cpu_profile(remembered_cpu_profile(&entry), ctx);
-                    }
-                    RecentAction::Open
-                        if entry.artifact.kind == Kind::PacketCapture
-                            && entry.artifact.paths.len() == 1 =>
-                    {
-                        self.open_saved_packet_capture(remembered_packet_capture(&entry), ctx);
-                    }
-                    RecentAction::Open => self.open_diagnostic_artifact(&entry.artifact, ctx),
                     RecentAction::OpenExcerpt(side) => {
                         if let Some(paths) = entry.artifact.packet_excerpt_pair()
                             && let Some(path) = paths.get(side)
@@ -654,10 +660,15 @@ impl TerminalApp {
                                 .map(|row| row.entry.clone())
                         });
                         recent.status = None;
+                        recent.catalog_error = None;
                     }
-                    Err(error) => recent.status = Some(error),
+                    Err(error) => {
+                        recent.catalog_error = Some(error.clone());
+                        recent.status = Some(error);
+                    }
                 }
                 self.write_next_diagnostics_edit(ctx);
+                self.refresh_saved_diagnostics_picker();
             }
             _ => (),
         }
@@ -722,6 +733,36 @@ impl TerminalApp {
     fn edit_diagnostics_recent(&mut self, edit: Edit, ctx: &ComponentContext<Self>) {
         self.diagnostics_recent.edits.push_back(edit);
         self.write_next_diagnostics_edit(ctx);
+    }
+
+    pub(super) fn reload_diagnostics_history(&mut self, ctx: &ComponentContext<Self>) {
+        self.edit_diagnostics_recent(Edit::Load, ctx);
+    }
+
+    fn history_diagnostic(&self, artifact: &Artifact) -> Option<Arc<Entry>> {
+        self.diagnostics_recent
+            .entries
+            .iter()
+            .find(|row| row.entry.artifact == *artifact)
+            .map(|row| row.entry.clone())
+    }
+
+    pub(super) fn open_history_diagnostic(
+        &mut self,
+        artifact: &Artifact,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(entry) = self.history_diagnostic(artifact) else {
+            return;
+        };
+        match entry.artifact.kind {
+            Kind::SyscallTrace => self.open_saved_syscall_trace(remembered_trace(&entry), ctx),
+            Kind::CpuProfile => self.open_saved_cpu_profile(remembered_cpu_profile(&entry), ctx),
+            Kind::PacketCapture if entry.artifact.paths.len() == 1 => {
+                self.open_saved_packet_capture(remembered_packet_capture(&entry), ctx);
+            }
+            _ => self.open_diagnostic_artifact(&entry.artifact, ctx),
+        }
     }
 
     fn write_next_diagnostics_edit(&mut self, ctx: &ComponentContext<Self>) {
@@ -1037,16 +1078,8 @@ impl TerminalApp {
                 ));
             }
             let artifact = &entry.artifact;
-            let pair = artifact.packet_excerpt_pair();
-            let path = &artifact.paths[0];
             let filename = artifact_filename(artifact);
-            let kind = match artifact.kind {
-                Kind::TriageReport => "Linux triage report",
-                Kind::CpuProfile => "Folded CPU profile",
-                Kind::PacketCapture if pair.is_some() => "Packet excerpts",
-                Kind::PacketCapture => "Packet capture",
-                Kind::SyscallTrace => "Syscall trace",
-            };
+            let kind = artifact_kind(artifact);
             let count = artifact.paths.len();
             let scope = if entry.capture_report.is_some() {
                 " · Capture report".to_owned()
@@ -1055,13 +1088,7 @@ impl TerminalApp {
             } else {
                 String::new()
             };
-            let location = match pair {
-                Some([before, after]) if before.parent() == after.parent() => {
-                    before.parent().unwrap_or(before).display().to_string()
-                }
-                Some([before, after]) => format!("{} + {}", before.display(), after.display()),
-                None => path.display().to_string(),
-            };
+            let location = artifact_location(artifact);
             let open = entry.clone();
             let menu = diagnostic_file_menu(
                 row,

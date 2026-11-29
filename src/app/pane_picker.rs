@@ -1187,6 +1187,21 @@ impl TerminalApp {
         );
     }
 
+    pub(super) fn open_saved_diagnostics_picker(&mut self, ctx: &ComponentContext<Self>) {
+        self.reload_diagnostics_history(ctx);
+        self.start_picker(Mode::Commands(Search::SavedDiagnostics), ctx);
+    }
+
+    pub(super) fn refresh_saved_diagnostics_picker(&mut self) {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.mode == Mode::Commands(Search::SavedDiagnostics))
+        {
+            self.refresh_open_commands();
+        }
+    }
+
     pub(super) fn open_sftp_folder_search(
         &mut self,
         origin: clipboard_paste::Origin,
@@ -1447,6 +1462,7 @@ impl TerminalApp {
                 .and_then(|picker| picker.saved_manuals.as_ref()?.as_ref().ok())
                 .map(|lookup| lookup.rows(query))
                 .unwrap_or_default(),
+            Mode::Commands(Search::SavedDiagnostics) => self.saved_diagnostic_rows(query),
             Mode::Commands(command_palette::Search::Workspaces) => self
                 .picker
                 .as_ref()
