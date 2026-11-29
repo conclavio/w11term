@@ -1,6 +1,6 @@
 use super::{
     Comparison, ComparisonKind, ComparisonRow, ComparisonScope, ComparisonTimingAnchor, ViewState,
-    delta, evidence_text, limit_notice, safe_text, timing_text,
+    delta, evidence_text, limit_notice, safe_text, time_window, timing_text,
 };
 use crate::app::openrouter_assistance::clip;
 use std::{
@@ -36,6 +36,17 @@ impl ViewState {
         if let Some(alignment) = self.alignment {
             let _ = writeln!(preview, "Alignment · {}", alignment.label());
         }
+        if let Some(window) = self.scope().time_window() {
+            let _ = writeln!(
+                preview,
+                "Time window · {}",
+                time_window::label(window, self.anchor)
+            );
+        }
+        let unplaced = self.unplaced_time_changes();
+        if unplaced != 0 {
+            let _ = writeln!(preview, "{}", time_window::unplaced_notice(unplaced));
+        }
         let scope = if self.filter_active() {
             "match the applied filter"
         } else {
@@ -67,6 +78,9 @@ impl ViewState {
             self.sample + 1,
             row.evidence_count(),
         );
+        if !self.selected_pair_matches_window() {
+            preview.push_str("The selected pair falls outside the applied change filters.\n");
+        }
         for (side, label) in SIDES.into_iter().enumerate() {
             let Some(index) = comparison.event(row, side, self.sample) else {
                 let _ = writeln!(preview, "{label} · No corresponding call");
@@ -172,6 +186,7 @@ pub(super) struct Snapshot {
     query: Option<String>,
     scope: ComparisonScope,
     anchor: Option<ComparisonTimingAnchor>,
+    unplaced: usize,
 }
 
 impl Snapshot {
@@ -190,10 +205,22 @@ impl Snapshot {
         Some(Self {
             comparison,
             rows,
-            selected: state.selected.map(|index| (index, state.sample)),
-            query: state.applied.as_ref().map(|filter| filter.query.clone()),
+            selected: state.selected.map(|index| {
+                let sample = if state.selected_pair_matches_window() {
+                    state.sample
+                } else {
+                    state.match_sample(index).unwrap_or(state.sample)
+                };
+                (index, sample)
+            }),
+            query: state
+                .applied
+                .as_ref()
+                .filter(|filter| !filter.spec.query.is_empty())
+                .map(|filter| filter.spec.query.clone()),
             scope: state.scope(),
             anchor: state.anchor,
+            unplaced: state.unplaced_time_changes(),
         })
     }
 
@@ -242,6 +269,16 @@ impl Snapshot {
         }
         if let Some(alignment) = self.scope.alignment() {
             writeln!(output, "Alignment · {}", alignment.label())?;
+        }
+        if let Some(window) = self.scope.time_window() {
+            writeln!(
+                output,
+                "Time window · {}",
+                time_window::label(window, self.anchor)
+            )?;
+        }
+        if self.unplaced != 0 {
+            writeln!(output, "{}", time_window::unplaced_notice(self.unplaced))?;
         }
         if let Some(anchor) = self.anchor {
             writeln!(output, "{}", timing_reference(compare, anchor))?;

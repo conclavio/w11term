@@ -1,7 +1,4 @@
-use super::{
-    Alignment, Comparison, Kind, Row, Scope, TimeWindow, TimingAnchor, TimingThresholds,
-    WindowMatch,
-};
+use super::{Alignment, Comparison, Kind, Row, Scope, TimeWindow, TimingAnchor, TimingThresholds};
 use crate::syscall_trace::{
     CaptureCoverage, CapturePresetMismatch, MAX_QUERY_CHARS, MergeOrder, Outcome, SourceCapture,
     Trace, duration_delta_ms,
@@ -167,12 +164,17 @@ impl Comparison {
         anchor: Option<TimingAnchor>,
         output: impl Write,
     ) -> io::Result<()> {
+        let unplaced = scope.time_window().map_or(0, |_| {
+            self.search_evidence(report_filter(filter), scope, anchor)
+                .unplaced
+                .len()
+        });
         self.write_report(
             filter,
             scope,
             rows,
             anchor,
-            (CaptureCoverage::new(&self.traces), None, 0),
+            (CaptureCoverage::new(&self.traces), None, unplaced),
             output,
         )
     }
@@ -194,8 +196,7 @@ impl Comparison {
             !self.row_in_scope(index, scope)
                 || sample >= self.rows[index].evidence_count()
                 || scope.time_window().is_some_and(|window| {
-                    self.evidence_in_window(&self.rows[index], sample, window, anchor)
-                        != WindowMatch::Inside
+                    !self.evidence_matches_window(&self.rows[index], sample, filter, window, anchor)
                 })
         }) {
             return Err(io::Error::new(

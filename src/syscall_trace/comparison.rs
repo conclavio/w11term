@@ -169,9 +169,9 @@ pub struct RowMatch {
 }
 
 #[derive(Default)]
-struct SearchResults {
-    matches: Vec<RowMatch>,
-    unplaced: Vec<usize>,
+pub struct SearchResults {
+    pub matches: Vec<RowMatch>,
+    pub unplaced: Vec<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -366,7 +366,8 @@ impl Comparison {
             .matches
     }
 
-    fn search_evidence(
+    /// Find each matching row's first qualifying evidence pair and rows with unknown placement.
+    pub fn search_evidence(
         &self,
         query: &str,
         scope: Scope,
@@ -379,21 +380,7 @@ impl Comparison {
             if !self.row_in_scope(index, scope) {
                 continue;
             }
-            let mut missing = Vec::new();
-            if !terms.is_empty() {
-                let fields = [
-                    row.call.as_ref(),
-                    row.resource.as_ref(),
-                    row.process.as_ref(),
-                    row.kind.label(),
-                ]
-                .map(str::to_lowercase);
-                missing.extend(
-                    terms
-                        .iter()
-                        .filter(|term| !fields.iter().any(|field| field.contains(term.as_str()))),
-                );
-            }
+            let missing = missing_terms(row, &terms);
             if missing.is_empty() && window.is_none() {
                 results.matches.push(RowMatch {
                     index,
@@ -427,7 +414,23 @@ impl Comparison {
         results
     }
 
-    fn evidence_matches_terms(&self, row: &Row, sample: usize, terms: &[&String]) -> bool {
+    /// Test a specific pair when the viewer has an active time window.
+    pub fn evidence_matches_window(
+        &self,
+        row: &Row,
+        sample: usize,
+        query: &str,
+        window: TimeWindow,
+        anchor: Option<TimingAnchor>,
+    ) -> bool {
+        if self.evidence_in_window(row, sample, window, anchor) != WindowMatch::Inside {
+            return false;
+        }
+        let terms: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
+        self.evidence_matches_terms(row, sample, &missing_terms(row, &terms))
+    }
+
+    fn evidence_matches_terms(&self, row: &Row, sample: usize, terms: &[&str]) -> bool {
         if terms.is_empty() {
             return true;
         }
@@ -436,12 +439,9 @@ impl Comparison {
                 .and_then(|event| self.traces[side].events[event].error.as_deref())
                 .map(str::to_lowercase)
         });
-        terms.iter().all(|term| {
-            errors
-                .iter()
-                .flatten()
-                .any(|error| error.contains(term.as_str()))
-        })
+        terms
+            .iter()
+            .all(|&term| errors.iter().flatten().any(|error| error.contains(term)))
     }
 
     fn evidence_in_window(
@@ -680,6 +680,24 @@ impl Comparison {
             self.rows.push(row);
         }
     }
+}
+
+fn missing_terms<'a>(row: &Row, terms: &'a [String]) -> Vec<&'a str> {
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let fields = [
+        row.call.as_ref(),
+        row.resource.as_ref(),
+        row.process.as_ref(),
+        row.kind.label(),
+    ]
+    .map(str::to_lowercase);
+    terms
+        .iter()
+        .map(String::as_str)
+        .filter(|&term| !fields.iter().any(|field| field.contains(term)))
+        .collect()
 }
 
 fn row_index(span: &Range<usize>, sample: usize) -> usize {

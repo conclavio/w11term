@@ -52,6 +52,43 @@ fn signed_milliseconds(text: &str) -> Result<i128> {
         .context("Time window bounds must be signed milliseconds with up to six decimal places")
 }
 
+impl fmt::Display for TimeWindow {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(from) = self.from_ns {
+            write!(output, "From ")?;
+            write_milliseconds(output, from)?;
+        }
+        if let Some(through) = self.through_ns {
+            let label = if self.from_ns.is_some() {
+                " through "
+            } else {
+                "Through "
+            };
+            write!(output, "{label}")?;
+            write_milliseconds(output, through)?;
+        }
+        Ok(())
+    }
+}
+
+fn write_milliseconds(output: &mut fmt::Formatter<'_>, ns: i128) -> fmt::Result {
+    let magnitude = ns.unsigned_abs();
+    let unit = u128::from(NS_PER_MS);
+    if ns < 0 {
+        write!(output, "-")?;
+    }
+    write!(output, "{}", magnitude / unit)?;
+    let fraction = magnitude % unit;
+    if fraction != 0 {
+        write!(
+            output,
+            ".{}",
+            format!("{fraction:06}").trim_end_matches('0')
+        )?;
+    }
+    write!(output, " ms")
+}
+
 /// A matched call must meet both thresholds to count as a timing-only change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct TimingThresholds {

@@ -145,6 +145,24 @@ function Apply-TimingThresholds([string]$Milliseconds, [string]$Percent) {
     Click 'Apply timing thresholds'
 }
 
+function Apply-TimeWindow([string]$From, [string]$Through) {
+    $name = 'Syscall comparison time window'
+    $group = Wait-Until 'time window controls' {
+        $item = Find-Element $name
+        if ($item -and $item.Current.IsEnabled) { $item }
+    }
+    $group.GetCurrentPattern($expand).Expand()
+    Set-TraceField 'Time from (ms)' $From
+    Set-TraceField 'Time through (ms)' $Through
+    Click 'Apply time window'
+    $group = Wait-Until 'the time window was applied' {
+        $export = Find-Element ('Export comparison' + [char]0x2026) $button
+        $item = Find-Element $name
+        if ($export -and $export.Current.IsEnabled -and $item) { $item }
+    }
+    $group.GetCurrentPattern($expand).Collapse()
+}
+
 function Save-Comparison([string]$Destination, [switch]$Json) {
     Click ('Export comparison' + [char]0x2026)
     $dialog = Wait-Until 'owned comparison save dialog' { Find-OwnedDialog 'Save syscall comparison' }
@@ -770,6 +788,88 @@ try {
         $left = Raw-Text $workingId
         (Find-Element "Working${dot}alignment failing.strace") -and $left -and
             $left.Contains('EACCES') -and !(Find-TraceGroup '*Changed result*read*/tmp/recovered*')
+    }
+
+    $windowBefore = Join-Path $State 'time window working.strace'
+    $windowAfter = Join-Path $State 'time window failing.strace'
+    [IO.File]::WriteAllText($windowBefore, @'
+21 1700000000.000000 execve("/bin/diag", ["diag"], NULL) = 0
+21 1700000000.001000 access("/tmp/settings", R_OK) = 0
+21 1700000000.003000 access("/tmp/settings", R_OK) = 0
+21 1700000000.005000 access("/tmp/settings", R_OK) = 0
+21 1700000000.007000 access("/tmp/untimed", R_OK) = 0
+'@ + [char]10)
+    [IO.File]::WriteAllText($windowAfter, @'
+77 1800000000.000000 execve("/bin/diag", ["diag"], NULL) = 0
+77 1800000000.001500 access("/tmp/settings", R_OK) = -1 ENOENT (Missing)
+77 1800000000.003000 access("/tmp/settings", R_OK) = -1 EACCES (Denied)
+77 1800000000.005000 access("/tmp/settings", R_OK) = -1 EPERM (Forbidden)
+77 access("/tmp/untimed", R_OK) = -1 EROFS (Read-only)
+'@ + [char]10)
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','syscall-trace',
+        '--file',$windowBefore,'--compare-with',$windowAfter)
+    $null = Wait-Until 'time window comparison with two changed groups' {
+        (Find-TraceGroup '*Changed result*access*/tmp/settings*') -and
+            (Find-TraceGroup '*Changed result*access*/tmp/untimed*')
+    }
+    Set-TraceField 'Filter syscall changes' 'ENOENT'
+    Apply-TimeWindow '3' '3'
+    $null = Wait-Until 'time window selects the second pair with the query still in draft' {
+        $right = Raw-Text $failingId
+        (Find-Element "1 matching change row${dot}Page 1 of 1") -and
+            (Find-Element 'Evidence 2 of 3') -and $right -and $right.Contains('EACCES')
+    }
+    Click 'Previous comparison evidence'
+    $null = Wait-Until 'evidence navigation identifies a pair outside the filter' {
+        (Find-Element 'Evidence 1 of 3') -and
+            (Find-Element 'This pair falls outside the applied change filters.')
+    }
+    $windowReport = Join-Path $State 'time window comparison.json'
+    Save-Comparison $windowReport -Json
+    $null = Wait-Until 'time window JSON export' { [IO.File]::Exists($windowReport) }
+    $report = [IO.File]::ReadAllText($windowReport) | ConvertFrom-Json
+    if ($report.filter -cne '' -or $report.time_window.from_ns -ne 3000000 -or
+        $report.time_window.through_ns -ne 3000000 -or $report.unplaced_time_changes -ne 1 -or
+        $report.changes.Count -ne 1 -or $report.changes[0].evidence_pair -ne 2 -or
+        $report.changes[0].failing_evidence.errno -cne 'EACCES') {
+        throw 'The viewer exported evidence outside the applied time window'
+    }
+    $windowText = Join-Path $State 'time window comparison.txt'
+    Save-Comparison $windowText
+    $null = Wait-Until 'time window text export' { [IO.File]::Exists($windowText) }
+    $text = [IO.File]::ReadAllText($windowText)
+    if (!$text.Contains("Time window${dot}From 3 ms through 3 ms") -or
+        !$text.Contains('1 change has no confirmed placement in this time window.') -or
+        !$text.Contains("Evidence for change 1${dot}pair 2 of 3")) {
+        throw 'The text export omitted applied time bounds, unknown placement, or matching evidence'
+    }
+    Click 'Next comparison evidence'
+    Click 'Use selected pair as time zero'
+    $null = Wait-Until 'changing time zero recomputes the active window' {
+        (Find-Element 'No changes match the filter.') -and
+            (Find-Element "Timing reference${dot}access${dot}Working time window working.strace line 3${dot}Failing time window failing.strace line 3")
+    }
+    Apply-TimeWindow '0' '0'
+    $null = Wait-Until 'zero-width range includes the active timing anchor' {
+        $right = Raw-Text $failingId
+        (Find-Element 'Evidence 2 of 3') -and $right -and
+            $right.Contains('EACCES') -and $right.Contains('+0.000 ms from timing reference')
+    }
+    Click $swapLabel
+    $null = Wait-Until 'the zero-width range and anchor survive a run swap' {
+        $left = Raw-Text $workingId
+        (Find-Element "Working${dot}time window failing.strace") -and $left -and
+            $left.Contains('EACCES') -and $left.Contains('+0.000 ms from timing reference')
+    }
+    Click 'Use run starts'
+    $null = Wait-Until 'the window returns to run-relative timing after the anchor is cleared' {
+        Find-Element 'No changes match the filter.'
+    }
+    Apply-ChangeFilter 'ENOENT'
+    Apply-TimeWindow '' ''
+    $null = Wait-Until 'clearing the bounds retains the applied errno filter' {
+        $left = Raw-Text $workingId
+        (Find-Element 'Evidence 1 of 3') -and $left -and $left.Contains('ENOENT')
     }
 } finally {
     Close-FixtureApp $app
