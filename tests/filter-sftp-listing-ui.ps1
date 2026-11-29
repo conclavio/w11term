@@ -514,15 +514,41 @@ try {
     $null = Wait-Until 'the drawer has moved away from the saved search root' {
         (Find-Element "$parent/nested") -and (Button 'nested-content.txt')
     }
-    Click ('Find files' + [char]0x2026)
-    $null = Wait-SftpSearchFocus
-    Click $savedSearchesButton
-    Click 'Run saved search'
+    Run-Palette 'SFTP files'
+    $null = Wait-Until 'the drawer is closed before starting the saved-search picker' {
+        !(Button 'nested-content.txt')
+    }
+    $savedSearchAction = 'Run saved SFTP search' + [char]0x2026
+    $savedSearchResult = "Large build files    $parent"
+    Run-Palette $savedSearchAction -Enter
+    $savedFinder = Wait-PickerEditor 'Find saved SFTP searches' 'opening the saved SFTP search picker'
+    $savedFinder.GetCurrentPattern($value).SetValue('lrgbl ^/shell !archive')
+    $null = Wait-Until 'fuzzy preset name and literal root match together' {
+        Button $savedSearchResult
+    }
+    $originalCatalog = [IO.File]::ReadAllText($profiles)
+    $changedCatalog = $originalCatalog | ConvertFrom-Json
+    $changedCatalog.profiles.'palette-ssh'.sftp_searches[0].searches.'Large build files'.query = '^replacement$'
+    try {
+        [IO.File]::WriteAllText($profiles, ($changedCatalog | ConvertTo-Json -Depth 20))
+        Press-Key 13
+        $null = Wait-Until 'a preset edited after selection is rejected before scanning' {
+            (Find-Element 'The saved search changed. Reopen saved searches.') -and (Button 'nested-content.txt')
+        }
+    } finally {
+        [IO.File]::WriteAllText($profiles, $originalCatalog)
+    }
+    Run-Palette $savedSearchAction -Enter
+    $savedFinder = Wait-PickerEditor 'Find saved SFTP searches' 'reopening the saved SFTP search picker'
+    $savedFinder.GetCurrentPattern($value).SetValue('lrgbl ^/shell !archive')
+    $null = Wait-Until 'updated picker returns the original preset' { Button $savedSearchResult }
+    Press-Key 13
     $null = Wait-Until 'saved search uses its original root, criteria, and sort' {
         (Find-Element "Find files in $parent") -and
             (Find-Element '39 matches in 2 folders') -and
             (Button "Reveal $fileOnPageTwo") -and (Find-Element '68.4 KiB')
     }
+    $null = Wait-PickerEditor 'Relative path contains' 'saving search focus after scanning'
     $null = Wait-CheckBox 'Regex' $on
     $null = Wait-CheckBox 'Match case' $on
     $null = Wait-CheckBox 'Match path' $on

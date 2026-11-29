@@ -641,6 +641,8 @@ Sort retained results by containing folder, filename, modification time, or file
 
 On a saved SSH profile, open **Saved searches…**, enter a name, and choose **Save current search**. The preset records the remote folder, query, filters, and sort order. Choose **Run saved search** to scan that folder again from any folder in the drawer. Saved searches belong to the profile and the verified SSH endpoint. **Remove saved search** removes the preset from the profile.
 
+Choose **Run saved SFTP search…** in the command palette to find a preset by name or remote folder, even with the drawer closed. Try `lrgbl ^/srv/ !archive` to find **Large build files** for a folder under `/srv` and exclude archive paths. Enter runs the selected preset on the current SSH connection. If another window changed or removed it while the picker was open, reopen the picker to see the current presets.
+
 Choose **Refresh results** to scan again with the same settings. The previous results stay visible during the scan. A successful refresh keeps marks for paths that still match with the same entry type. Cancelling a refresh or encountering a scan error keeps the previous results and marks.
 
 After revealing a match, choose **Back to search results** to return to the same query and results page without rescanning. **Find files…** starts a new search from the current folder. Closing the drawer or reconnecting ends the saved search.

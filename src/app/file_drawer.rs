@@ -112,6 +112,7 @@ pub enum FileAction {
     ShowSavedDownload(u64, SavedDownload),
     Bookmarks(u64, u64, bookmarks::Action),
     OpenSftpFolder(u64, u64, FolderSource, String),
+    RunSavedSftpSearch(u64, u64, find::saved::Choice),
     ResetDefaultFolder(u64, u64, SftpStartFolder),
     OpenDefaultFolder(u64, u64, SftpStartFolder),
     Search(u64, u64, find::Action),
@@ -3509,6 +3510,7 @@ impl TerminalApp {
             | Close(id)
             | Bookmarks(id, ..)
             | OpenSftpFolder(id, ..)
+            | RunSavedSftpSearch(id, ..)
             | ResetDefaultFolder(id, ..)
             | OpenDefaultFolder(id, ..)
             | Search(id, ..)
@@ -3605,7 +3607,7 @@ impl TerminalApp {
                 || self.packet_capture.open)
             && matches!(
                 action,
-                Toggle | OpenHere | ShowTransfer(_) | OpenSftpFolder(..)
+                Toggle | OpenHere | ShowTransfer(_) | OpenSftpFolder(..) | RunSavedSftpSearch(..)
             )
         {
             self.command_reference.close();
@@ -3787,6 +3789,20 @@ impl TerminalApp {
                     files.browse_named(pane, session, path, description, None, context)?;
                 }
                 OpenSftpFolder(..) => {}
+                RunSavedSftpSearch(_, generation, choice)
+                    if may_open_dialog
+                        && generation == files.generation
+                        && files.can_reveal_path() =>
+                {
+                    let (profile, peer) = transfer_profile(generation)
+                        .context("The SSH connection or saved profile changed")?;
+                    files.open = true;
+                    self.initial_grid.set(None);
+                    crate::input::clear_grid();
+                    let search = choice.verify(&self.store, profile, &peer)?;
+                    files.run_picker_search(pane, session, search, context);
+                }
+                RunSavedSftpSearch(..) => {}
                 ResetDefaultFolder(_, generation, kind)
                 | OpenDefaultFolder(_, generation, kind)
                     if files.open

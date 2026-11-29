@@ -18,6 +18,7 @@ pub(super) const FIND_CLOSED_TAB_LABEL: &str = "Recently closed tabs…";
 pub(super) const FIND_COMMAND_HISTORY_LABEL: &str = "Find command history…";
 pub(super) const FIND_RUNNING_COMMANDS_LABEL: &str = "Find running commands…";
 pub(super) const FIND_BOOKMARK_LABEL: &str = "Find scrollback bookmark…";
+const RUN_SAVED_SFTP_SEARCH_LABEL: &str = "Run saved SFTP search…";
 pub(super) const FIND_SAVED_MANUAL_LABEL: &str = "Find saved manual…";
 const FIND_SAVED_COMMAND_LABEL: &str = "Find saved command…";
 pub(super) const FIND_PROFILE_LABEL: &str = "Find profile…";
@@ -56,6 +57,7 @@ pub(super) enum Search {
     WindowGroupRuns(WindowRunScope),
     Bookmarks(clipboard_paste::Origin, BookmarkScreen),
     SftpFolders(clipboard_paste::Origin, SftpFolderScope),
+    SavedSftpSearches(clipboard_paste::Origin),
     SavedManuals,
 }
 
@@ -75,6 +77,7 @@ impl Search {
                 | Self::CommandHistory
                 | Self::Bookmarks(..)
                 | Self::SftpFolders(..)
+                | Self::SavedSftpSearches(_)
                 | Self::SavedManuals
                 | Self::SavedCommands(_)
                 | Self::Profiles(_)
@@ -116,6 +119,7 @@ impl Search {
             Self::Bookmarks(..) => "Search scrollback bookmarks",
             Self::SftpFolders(_, SftpFolderScope::Bookmarks) => "Search SFTP bookmarks",
             Self::SftpFolders(_, SftpFolderScope::Visited) => "Search visited SFTP folders",
+            Self::SavedSftpSearches(_) => "Find saved SFTP searches",
             Self::SavedManuals => "Search saved manuals",
             Self::SavedCommands(_) => "Search saved commands",
             Self::GroupRecent(_) => "Search recent group commands",
@@ -164,6 +168,10 @@ impl Search {
             }
             Self::SftpFolders(_, SftpFolderScope::Bookmarks) => "No matching SFTP bookmarks",
             Self::SftpFolders(_, SftpFolderScope::Visited) => "No matching visited folders",
+            Self::SavedSftpSearches(_) if query.trim().is_empty() => {
+                "No saved searches for this SSH connection"
+            }
+            Self::SavedSftpSearches(_) => "No matching saved SFTP searches",
             Self::SavedManuals if query.trim().is_empty() => "No saved manuals",
             Self::SavedManuals => "No matching saved manuals",
             _ => "No matching commands",
@@ -176,6 +184,8 @@ pub enum CommandId {
     UnavailablePin(w11term::palette_pins::Entry),
     FindSftpFolder(SftpFolderScope, Option<clipboard_paste::Origin>),
     OpenSftpFolder(clipboard_paste::Origin, FolderSource, String),
+    FindSavedSftpSearch(Option<clipboard_paste::Origin>),
+    RunSavedSftpSearch(clipboard_paste::Origin, file_drawer::find::saved::Choice),
     Menu(String),
     MoveTabToExistingWindow(Option<TabId>, u64),
     MovePaneToNewWindow(Option<u64>),
@@ -850,6 +860,13 @@ impl TerminalApp {
                 enabled: origin.is_some(),
             });
         }
+        let saved_search_origin = self.sftp_saved_search_origin();
+        rows.push(Row {
+            id: CommandId::FindSavedSftpSearch(saved_search_origin),
+            label: RUN_SAVED_SFTP_SEARCH_LABEL.into(),
+            chord: String::new(),
+            enabled: saved_search_origin.is_some(),
+        });
         if let Some(origin) = origin
             && let Some(frame) = &frame
             && let Some(screen) = frame.bookmark_screen()
@@ -1353,6 +1370,19 @@ impl TerminalApp {
                 ))
             }
             CommandId::FindSftpFolder(_, None) | CommandId::OpenSftpFolder(..) => return,
+            CommandId::FindSavedSftpSearch(Some(origin)) => {
+                return self.open_saved_sftp_search_picker(origin, ctx);
+            }
+            CommandId::RunSavedSftpSearch(origin, choice)
+                if self.sftp_saved_search_origin() == Some(origin) =>
+            {
+                Message::Files(FileAction::RunSavedSftpSearch(
+                    origin.pane,
+                    origin.connection,
+                    choice,
+                ))
+            }
+            CommandId::FindSavedSftpSearch(None) | CommandId::RunSavedSftpSearch(..) => return,
             CommandId::OpenScrollbackBookmark(origin, screen, row) => {
                 return self.reveal_bookmark(origin, screen, row);
             }
@@ -1514,6 +1544,16 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "#3 matches run 3 exactly. #3 | #12 matches either run. !#3 excludes run 3.",
                 "'ready' matches a whole word. !debug excludes a term.",
                 r"Use \ to escape rule punctuation, as in \^ready\$.",
+            ],
+        ),
+        Search::SavedSftpSearches(_) => (
+            "Saved SFTP search syntax",
+            [
+                "lrgbl matches Large build files by letters in the preset name.",
+                "'build matches a literal substring. 'logs' matches a whole word.",
+                "^/srv/ limits matches to search roots under /srv. logs$ matches a name or path ending in logs.",
+                "!archive excludes a term. build | logs matches either term.",
+                r"Use \ to escape a space or operator. Enter runs the saved search.",
             ],
         ),
         Search::SftpFolders(_, scope) => (
@@ -1711,7 +1751,7 @@ pub(super) fn view(
     let search_label = mode.placeholder();
     let split_details = matches!(
         mode,
-        Search::Windows | Search::Workspaces | Search::SavedManuals
+        Search::Windows | Search::Workspaces | Search::SavedManuals | Search::SavedSftpSearches(_)
     );
     let trimming = if matches!(
         mode,
@@ -1727,6 +1767,7 @@ pub(super) fn view(
             | Search::WindowGroupRuns(_)
             | Search::Bookmarks(..)
             | Search::SftpFolders(..)
+            | Search::SavedSftpSearches(_)
             | Search::SavedManuals
     ) {
         TextTrimming::CharacterEllipsis
@@ -1748,6 +1789,7 @@ pub(super) fn view(
             Search::Bookmarks(..) => "scrollback bookmark",
             Search::SftpFolders(_, SftpFolderScope::Bookmarks) => "SFTP bookmark",
             Search::SftpFolders(_, SftpFolderScope::Visited) => "visited SFTP folder",
+            Search::SavedSftpSearches(_) => "saved SFTP search",
             Search::SavedManuals => "saved manual",
             Search::SavedCommands(_) => "saved command",
             _ => "command",
@@ -1800,6 +1842,7 @@ pub(super) fn view(
                     Search::SftpFolders(_, SftpFolderScope::Visited) => {
                         "Close visited SFTP folder search"
                     }
+                    Search::SavedSftpSearches(_) => "Close saved SFTP search",
                     Search::SavedManuals => "Close saved manual search",
                     Search::SavedCommands(_) => "Close saved command search",
                     Search::GroupRecent(_) => "Close recent group command search",
@@ -1813,6 +1856,7 @@ pub(super) fn view(
         Search::Profiles(_)
         | Search::Bookmarks(..)
         | Search::SftpFolders(..)
+        | Search::SavedSftpSearches(_)
         | Search::SavedManuals => Some(query::Query::names_and_details(query)),
         _ => None,
     }
@@ -1947,6 +1991,7 @@ pub(super) fn view(
                             .window_history_status()
                             .or_else(|| picker.bookmark_status(app))
                             .or_else(|| picker.sftp_folder_error(app))
+                            .or_else(|| picker.saved_sftp_search_error(app))
                             .or_else(|| picker.saved_manual_status())
                     })
                     .unwrap_or_else(|| {

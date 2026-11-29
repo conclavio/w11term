@@ -74,7 +74,7 @@ impl Folders {
 }
 
 impl TerminalApp {
-    fn sftp_folder_context(&self) -> Option<(&LiveTab, clipboard_paste::Origin)> {
+    pub(super) fn sftp_folder_context(&self) -> Option<(&LiveTab, clipboard_paste::Origin)> {
         let active = self.tabs.active_id()?;
         let Page::Terminal(tab) = &self.tabs.get(active)?.page else {
             return None;

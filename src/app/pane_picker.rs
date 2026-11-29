@@ -1,5 +1,6 @@
 use super::*;
 use command_palette::{CommandResults, Search};
+use file_drawer::find::saved::PickerEntries as SftpSearchEntries;
 use file_drawer::folder_picker::{Folders as SftpFolders, Scope as SftpFolderScope};
 use tab_windows::{PaneDestination, SearchScope, SearchTarget};
 use w11term::terminal::{BookmarkEntry, BookmarkScreen, FrameStore, Snapshot};
@@ -398,6 +399,7 @@ pub(super) struct Picker {
     pub(super) palette_search_help: bool,
     bookmarks: Option<Result<Vec<BookmarkEntry>, &'static str>>,
     sftp_folders: Option<Result<SftpFolders, String>>,
+    saved_sftp_searches: Option<Result<SftpSearchEntries, String>>,
     saved_manuals: Option<Result<command_reference::SavedManualLookup, String>>,
     workspaces: workspace_search::State,
     text: text_search::Results,
@@ -509,6 +511,20 @@ impl Picker {
             return Some("The SSH connection or SFTP folder list changed. Reopen the search.");
         }
         self.sftp_folders
+            .as_ref()?
+            .as_ref()
+            .err()
+            .map(String::as_str)
+    }
+
+    pub(super) fn saved_sftp_search_error(&self, app: &TerminalApp) -> Option<&str> {
+        let Mode::Commands(Search::SavedSftpSearches(origin)) = self.mode else {
+            return None;
+        };
+        if app.sftp_saved_search_origin() != Some(origin) {
+            return Some("The SSH connection or saved profile changed. Reopen the picker.");
+        }
+        self.saved_sftp_searches
             .as_ref()?
             .as_ref()
             .err()
@@ -1190,6 +1206,24 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn open_saved_sftp_search_picker(
+        &mut self,
+        origin: clipboard_paste::Origin,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.picker.is_some() || self.sftp_saved_search_origin() != Some(origin) {
+            return;
+        }
+        let searches = self
+            .sftp_saved_searches(origin)
+            .map_err(|error| format!("{error:#}"));
+        self.start_picker(Mode::Commands(Search::SavedSftpSearches(origin)), ctx);
+        if let Some(picker) = &mut self.picker {
+            picker.saved_sftp_searches = Some(searches);
+            self.refresh_open_commands();
+        }
+    }
+
     pub(super) fn saved_manuals_read(
         &mut self,
         launch: &Arc<()>,
@@ -1398,6 +1432,13 @@ impl TerminalApp {
                 .filter(|_| self.sftp_folder_origin(scope) == Some(origin))
                 .and_then(|picker| picker.sftp_folders.as_ref()?.as_ref().ok())
                 .map(|folders| folders.search_rows(origin, query))
+                .unwrap_or_default(),
+            Mode::Commands(Search::SavedSftpSearches(origin)) => self
+                .picker
+                .as_ref()
+                .filter(|_| self.sftp_saved_search_origin() == Some(origin))
+                .and_then(|picker| picker.saved_sftp_searches.as_ref()?.as_ref().ok())
+                .map(|searches| searches.search_rows(origin, query))
                 .unwrap_or_default(),
             Mode::Commands(command_palette::Search::SavedManuals) => self
                 .picker
@@ -1733,6 +1774,7 @@ impl TerminalApp {
             palette_search_help: false,
             bookmarks: None,
             sftp_folders: None,
+            saved_sftp_searches: None,
             saved_manuals: None,
             workspaces: workspace_search::State::default(),
             text: text_search::Results::default(),

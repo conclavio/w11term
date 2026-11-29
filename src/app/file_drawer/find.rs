@@ -208,6 +208,26 @@ fn markable_result(hit: &FilenameMatch) -> bool {
 }
 
 impl Panel {
+    fn new(serial: u64, root: String) -> Self {
+        Self {
+            serial,
+            root,
+            query: String::new(),
+            input: ElementRef::new(),
+            filter: FilenameFilter::default(),
+            size: SizeFields::default(),
+            advanced_open: false,
+            sort: ResultSort::default(),
+            saved: None,
+            result: None,
+            result_filter: ResultFilter::default(),
+            page: 0,
+            cancel: None,
+            copy_status: None,
+            marked_downloads: None,
+        }
+    }
+
     fn results_version(&self) -> ResultsVersion {
         ResultsVersion {
             search: self.serial,
@@ -1434,6 +1454,9 @@ impl FileDrawer {
         // on indices in the replacement results.
         self.dialog_serial = self.dialog_serial.wrapping_add(1);
         panel.serial = self.dialog_serial;
+        if self.search_focus == Some(serial) {
+            self.search_focus = Some(panel.serial);
+        }
         self.status = match result.and_then(|value| {
             serde_json::from_value::<FilenameSearch>(value).map_err(|error| error.to_string())
         }) {
@@ -1748,23 +1771,7 @@ impl FileDrawer {
             self.dialog_serial = self.dialog_serial.wrapping_add(1);
             self.status.clear();
             self.saved_search = None;
-            self.search = Some(Panel {
-                serial: self.dialog_serial,
-                root,
-                query: String::new(),
-                input: ElementRef::new(),
-                filter: FilenameFilter::default(),
-                size: SizeFields::default(),
-                advanced_open: false,
-                sort: ResultSort::default(),
-                saved: None,
-                result_filter: ResultFilter::default(),
-                result: None,
-                page: 0,
-                cancel: None,
-                copy_status: None,
-                marked_downloads: None,
-            });
+            self.search = Some(Panel::new(self.dialog_serial, root));
             self.search_focus = Some(self.dialog_serial);
             return Ok(());
         }
@@ -1880,6 +1887,9 @@ impl FileDrawer {
             Action::Back(serial) if serial == panel.serial && self.picking.is_none() => {
                 self.close_search();
                 self.status.clear();
+                if self.directory.is_none() && !busy {
+                    self.browse(pane, session, ".".into(), None, ctx)?;
+                }
             }
             _ => {}
         }
