@@ -140,6 +140,18 @@ try {
     }
     Click 'Refresh history'
     $null = Wait-Until 'refresh selected the newest matching failure' { Find-Element "Selected, $retry" $button }
+    $fuzzy = 'Fuzzy pane command history search'
+    Click 'Show pane command history search syntax'
+    $null = Wait-Until 'pane history syntax opens' { Find-Element 'Pane command history search syntax' }
+    Click 'Hide pane command history search syntax'
+    $null = Wait-Until 'pane history syntax closes' { !(Find-Element 'Pane command history search syntax') }
+    (Wait-CheckBox $fuzzy Off).Toggle()
+    Search "dply $word !retry"
+    $null = Wait-Until 'an abbreviation finds the full command beyond its abbreviated label' {
+        (Find-Element "Selected, $old" $button) -and (Find-Element $command) -and !(Find-Element $retry $button)
+    }
+    (Wait-CheckBox $fuzzy On).Toggle()
+    $null = Wait-Until 'the fuzzy expression stops matching in literal mode' { Find-Element 'No matching commands' }
     Search $word.ToUpperInvariant()
     $null = Wait-Until 'older full command found beyond its row label' {
         (Find-Element "Selected, $old" $button) -and (Find-Element $command) -and !(Find-Element $retry $button)
@@ -192,6 +204,19 @@ try {
             if ($candidate.Current.Name.Contains("$word appears only in this output")) { return $candidate }
         }
     }
+    (Wait-CheckBox $fuzzy Off).Toggle()
+    $null = Wait-Until 'fuzzy search suspends output-only matches' {
+        $outputOption = Find-Element $includeOutput ([System.Windows.Automation.ControlType]::CheckBox)
+        (Find-Element 'No matching commands') -and $outputOption -and !$outputOption.Current.IsEnabled
+    }
+    Search 'ckst ^check-status$ !retry'
+    $null = Wait-Until 'fuzzy command search keeps the successful status filter' {
+        (Find-Element "Selected, $recent" $button) -and !(Find-Element $old $button)
+    }
+    Search $word
+    $null = Wait-Until 'the output term has no successful command match' { Find-Element 'No matching commands' }
+    (Wait-CheckBox $fuzzy On).Toggle()
+    $null = Wait-Until 'returning to literal mode restores the output-only match' { Find-Element "Selected, $recent" $button }
     (Wait-CheckBox $includeOutput On).Toggle()
     $null = Wait-Until 'turning off output search restores the command-only filter' { Find-Element 'No matching commands' }
     Search ''
