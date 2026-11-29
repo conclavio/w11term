@@ -1533,11 +1533,27 @@ try {
     $suggestedZip = [IO.Path]::GetFileName($sourcePair) + '.zip'
     $sharedArchive = Join-Path $State 'viewer shared pair.zip'
     $null = Wait-Until 'replace the suggested ZIP filename' {
-        [FixtureDialog]::SetFilename($dialog, $sharedArchive, $suggestedZip)
+        [FixtureDialog]::SetFilename($dialog, $sharedArchive, $suggestedZip) -or
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $sharedArchive)
     }
     $null = Wait-Until 'confirm ZIP export' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'the ZIP export is announced after publication' {
-        [IO.File]::Exists($sharedArchive) -and (Find-Element "Saved packet excerpt ZIP${dot}$sharedArchive")
+    $null = Wait-Until 'the ZIP save dialog closes after submission' { !(Find-OwnedDialog 'Save packet excerpt ZIP') }
+    try {
+        $null = Wait-Until 'the ZIP export publishes the chosen file' { [IO.File]::Exists($sharedArchive) }
+        $archiveStatusPrefix = "Saved packet excerpt ZIP${dot}"
+        $null = Wait-Until 'the ZIP export announces the published file' {
+            foreach ($label in Get-NativeTextLabels) {
+                if ($label.StartsWith($archiveStatusPrefix, [StringComparison]::Ordinal) -and
+                    [FixtureDialog]::SameFile($sharedArchive, $label.Substring($archiveStatusPrefix.Length))) {
+                    return $true
+                }
+            }
+        }
+    } catch {
+        $failure = $_
+        $archives = Get-ChildItem -LiteralPath @($State, (Split-Path -Parent $sourcePair)) -File -Filter '*.zip'
+        $labels = Get-NativeTextLabels | Where-Object { $_ -match 'ZIP|Reading|Verifying|Saving|changed|unavailable' }
+        throw "$failure Observed archives [$($archives.FullName -join ', ')]. Diagnostic text [$($labels -join ' | ')]."
     }
 
     $received = Join-Path $State 'received packet pairs'

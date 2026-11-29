@@ -138,6 +138,43 @@ enum BaselineMenu {
 }
 
 impl Recent {
+    fn receive_catalog(&mut self, result: Result<Vec<Entry>, String>) {
+        self.pending = false;
+        let entries = match result {
+            Ok(entries) => entries,
+            Err(error) => {
+                self.catalog_error = Some(error);
+                return;
+            }
+        };
+        let mut previous = std::mem::take(&mut self.entries);
+        self.entries = entries
+            .into_iter()
+            .map(|entry| {
+                if let Some(index) = previous.iter().position(|row| *row.entry == entry) {
+                    previous.swap_remove(index)
+                } else {
+                    RecentRow {
+                        entry: Arc::new(entry),
+                        menu: RefCell::new(None),
+                    }
+                }
+            })
+            .collect();
+        self.baseline = self
+            .baseline
+            .take()
+            .and_then(|before| self.history_entry(&before.artifact));
+        self.catalog_error = None;
+    }
+
+    fn history_entry(&self, artifact: &Artifact) -> Option<Arc<Entry>> {
+        self.entries
+            .iter()
+            .find(|row| row.entry.artifact == *artifact)
+            .map(|row| row.entry.clone())
+    }
+
     fn baseline_menu(&self, entry: &Entry) -> BaselineMenu {
         if entry.artifact.packet_excerpt_pair().is_some() {
             return BaselineMenu::Unavailable;
@@ -551,6 +588,7 @@ impl TerminalApp {
             Action::Open => {
                 self.command_reference.close();
                 self.set_diagnostics_drawer(Some(Drawer::Overview));
+                self.diagnostics_recent.status = None;
                 self.reload_diagnostics_history(ctx);
             }
             Action::Close => {
@@ -611,41 +649,7 @@ impl TerminalApp {
                 }
             }
             Action::RecentReady(result) if self.diagnostics_recent.pending => {
-                let recent = &mut self.diagnostics_recent;
-                recent.pending = false;
-                match result {
-                    Ok(entries) => {
-                        let mut previous = std::mem::take(&mut recent.entries);
-                        recent.entries = entries
-                            .into_iter()
-                            .map(|entry| {
-                                if let Some(index) =
-                                    previous.iter().position(|row| *row.entry == entry)
-                                {
-                                    previous.swap_remove(index)
-                                } else {
-                                    RecentRow {
-                                        entry: Arc::new(entry),
-                                        menu: RefCell::new(None),
-                                    }
-                                }
-                            })
-                            .collect();
-                        recent.baseline = recent.baseline.take().and_then(|before| {
-                            recent
-                                .entries
-                                .iter()
-                                .find(|row| row.entry.artifact == before.artifact)
-                                .map(|row| row.entry.clone())
-                        });
-                        recent.status = None;
-                        recent.catalog_error = None;
-                    }
-                    Err(error) => {
-                        recent.catalog_error = Some(error.clone());
-                        recent.status = Some(error);
-                    }
-                }
+                self.diagnostics_recent.receive_catalog(result);
                 self.write_next_diagnostics_edit(ctx);
                 self.refresh_saved_diagnostics_picker();
             }
@@ -719,11 +723,7 @@ impl TerminalApp {
     }
 
     fn history_diagnostic(&self, artifact: &Artifact) -> Option<Arc<Entry>> {
-        self.diagnostics_recent
-            .entries
-            .iter()
-            .find(|row| row.entry.artifact == *artifact)
-            .map(|row| row.entry.clone())
+        self.diagnostics_recent.history_entry(artifact)
     }
 
     pub(super) fn open_history_diagnostic(
@@ -1031,13 +1031,21 @@ impl TerminalApp {
                     .text_wrapping(TextWrapping::Wrap),
             )
         });
-        let status = self.diagnostics_recent.status.as_ref().map(|status| {
-            KeyedView::new(
-                "recent-status",
-                TextBlock::new()
-                    .text(triage::display_output(status))
-                    .text_wrapping(TextWrapping::Wrap),
-            )
+        let history = &self.diagnostics_recent;
+        let status = [
+            ("recent-catalog-error", history.catalog_error.as_deref()),
+            ("recent-status", history.status.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(|(key, status)| {
+            status.map(|status| {
+                KeyedView::new(
+                    key,
+                    TextBlock::new()
+                        .text(triage::display_output(status))
+                        .text_wrapping(TextWrapping::Wrap),
+                )
+            })
         });
         Grid::new()
             .rows([GridLength::Auto, GridLength::Star(1.0)])
@@ -1233,6 +1241,29 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_history_refresh_preserves_feedback_from_an_independent_file_operation() {
+        let saved = "Saved packet excerpt ZIP · shared.zip";
+        let mut recent = Recent {
+            pending: true,
+            status: Some(saved.into()),
+            ..Recent::default()
+        };
+        recent.receive_catalog(Err("Recent diagnostics are unavailable".into()));
+        assert!(!recent.pending);
+        assert_eq!(recent.status.as_deref(), Some(saved));
+        assert_eq!(
+            recent.catalog_error.as_deref(),
+            Some("Recent diagnostics are unavailable")
+        );
+
+        recent.pending = true;
+        recent.receive_catalog(Ok(Vec::new()));
+        assert!(!recent.pending);
+        assert_eq!(recent.status.as_deref(), Some(saved));
+        assert!(recent.catalog_error.is_none());
+    }
 
     #[test]
     fn activity_retains_original_endpoint_and_ignores_unrelated_completion() {
