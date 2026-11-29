@@ -186,18 +186,17 @@ struct Choice {
 }
 
 impl Choice {
-    fn name_fields(&self) -> impl Iterator<Item = &str> {
-        [&self.title, &self.label]
-            .into_iter()
-            .chain(self.pane_name.iter())
-            .chain(self.profile.iter())
-            .chain(self.tab_title.iter())
-            .map(String::as_str)
-            .chain(
-                self.window_name
-                    .as_ref()
-                    .map(w11term::tabs::TabTitle::as_str),
-            )
+    fn name_fields(&self) -> [&str; 6] {
+        [
+            &self.title,
+            &self.label,
+            self.pane_name.as_deref().unwrap_or_default(),
+            self.profile.as_deref().unwrap_or_default(),
+            self.tab_title.as_deref().unwrap_or_default(),
+            self.window_name
+                .as_ref()
+                .map_or("", w11term::tabs::TabTitle::as_str),
+        ]
     }
 
     fn rank(&self, query: &str) -> Option<u8> {
@@ -205,6 +204,7 @@ impl Choice {
             return Some(0);
         }
         self.name_fields()
+            .into_iter()
             .chain(std::iter::once(self.destination.as_str()))
             .filter_map(|field| {
                 let field = field.to_lowercase();
@@ -326,6 +326,11 @@ impl Mode {
         matches!(self, Self::Commands(_))
     }
 
+    fn supports_search_syntax(self) -> bool {
+        self == Self::Focus
+            || matches!(self, Self::Commands(search) if search.supports_search_syntax())
+    }
+
     fn window_search(self) -> Option<SearchScope> {
         match self {
             Self::Commands(command_palette::Search::Tabs | command_palette::Search::Windows) => {
@@ -334,6 +339,43 @@ impl Mode {
             Self::Focus | Self::Destination { .. } => Some(SearchScope::Panes),
             _ => None,
         }
+    }
+}
+
+struct PaneQuery {
+    window: Option<u64>,
+    needle: String,
+    terms: Option<command_palette::query::Query>,
+}
+
+impl PaneQuery {
+    fn new(mode: Mode, text: &str) -> Option<Self> {
+        let (window, needle, terms) = match mode {
+            Mode::Focus => {
+                let (window, needle, terms) = command_palette::query::Query::within_window(text)?;
+                let needle = if window.is_some() {
+                    needle
+                } else {
+                    text.trim().to_lowercase()
+                };
+                (window, needle, Some(terms))
+            }
+            Mode::Destination { .. } => {
+                let (window, stripped) = tab_windows::window_query(text)?;
+                let needle = if window.is_some() {
+                    stripped
+                } else {
+                    text.trim().to_lowercase()
+                };
+                (window, needle, None)
+            }
+            _ => (None, text.trim().to_lowercase(), None),
+        };
+        Some(Self {
+            window,
+            needle,
+            terms,
+        })
     }
 }
 
@@ -426,25 +468,41 @@ impl Picker {
         }
     }
 
-    fn filter(choices: Vec<Choice>, query: &str, mode: Mode) -> Vec<Choice> {
-        let needle = query.trim().to_lowercase();
-        let words: Vec<_> = needle.split_whitespace().collect();
+    fn filter(choices: Vec<Choice>, query: &PaneQuery) -> Vec<Choice> {
         let mut matches: Vec<_> = choices
             .into_iter()
             .filter_map(|choice| {
-                let rank = choice
-                    .rank(&needle)
-                    .map(|rank| (rank, Default::default()))
-                    .or_else(|| {
-                        if mode != Mode::Focus {
-                            return None;
-                        }
-                        let names = choice
-                            .name_fields()
-                            .filter(|name| *name != choice.destination);
-                        command_palette::fuzzy::rank_names(names, &choice.destination, &words)
-                            .map(|rank| (3, rank))
-                    })?;
+                let literal = choice.rank(&query.needle);
+                let rank =
+                    if let Some(terms) = query.terms.as_ref().filter(|terms| !terms.is_empty()) {
+                        let names = choice.name_fields();
+                        let [title, label, pane, profile, tab, window] = names;
+                        let tab_number = format!("Tab {}", choice.tab_number);
+                        let pane_number = format!("Pane {}", choice.pane_number);
+                        let fields = [
+                            title,
+                            label,
+                            pane,
+                            profile,
+                            tab,
+                            window,
+                            &choice.destination,
+                            &tab_number,
+                            &pane_number,
+                        ];
+                        let folded = fields.map(str::to_lowercase);
+                        let rank = terms.rank_fields(std::array::from_fn::<_, 9, _>(|index| {
+                            let field = fields[index];
+                            (
+                                field,
+                                folded[index].as_str(),
+                                index < names.len() && field != choice.destination,
+                            )
+                        }))?;
+                        (literal.unwrap_or(3), rank)
+                    } else {
+                        (literal?, Default::default())
+                    };
                 Some((rank, choice))
             })
             .collect();
@@ -552,10 +610,16 @@ impl Picker {
         let moving = matches!(self.mode, Mode::Destination { .. });
         let roster = matches!(self.mode, Mode::HostRoster(_));
         let wide = app.width >= 800.0;
-        let preview_height = if wide {
-            (app.window_height - 160.0).clamp(0.0, 300.0)
+        let help_height = if self.palette_search_help {
+            ((app.window_height - 232.0) * 0.55).clamp(60.0, 156.0)
         } else {
-            ((app.window_height - 240.0) * 0.45).clamp(0.0, 170.0)
+            0.0
+        };
+        let available_height = app.window_height - help_height;
+        let preview_height = if wide {
+            (available_height - 160.0).clamp(0.0, 300.0)
+        } else {
+            ((available_height - 240.0) * 0.45).clamp(0.0, 170.0)
         };
         let preview_space = if wide || self.preview.is_none() {
             0.0
@@ -563,10 +627,28 @@ impl Picker {
             preview_height + 30.0
         };
         let page_size =
-            ((app.window_height - 145.0 - preview_space) / 42.0).clamp(1.0, 8.0) as usize;
+            ((available_height - 145.0 - preview_space) / 42.0).clamp(1.0, 8.0) as usize;
         let first = self.selected / page_size * page_size;
+        let help_button = if self.mode == Mode::Focus {
+            let verb = if self.palette_search_help {
+                "Hide"
+            } else {
+                "Show"
+            };
+            Button::new()
+                .grid_column(1)
+                .style(ButtonStyle::Subtle)
+                .automation_name(format!("{verb} pane search syntax"))
+                .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerSearchHelp)))
+                .content("?")
+                .tooltip_with(title_tools::below(format!(
+                    "{verb} pane search syntax · F1"
+                )))
+        } else {
+            View::empty()
+        };
         let search = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .children((
                 TextBox::new()
                     .element_ref(&self.input)
@@ -586,8 +668,9 @@ impl Picker {
                         "Find pane"
                     })
                     .on_text_changed(ctx.callback(Message::PickerQuery)),
+                help_button,
                 Button::new()
-                    .grid_column(1)
+                    .grid_column(2)
                     .style(ButtonStyle::Subtle)
                     .automation_name("Close pane picker")
                     .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerCancel)))
@@ -686,8 +769,25 @@ impl Picker {
             }
             _ => results,
         };
+        let help = if self.palette_search_help {
+            command_palette::search_guide(
+                help_height,
+                "Pane search syntax",
+                [
+                    "bldout matches Build output by letters in order.",
+                    "'build matches a literal substring. 'ops' matches a whole word.",
+                    r"^build matches the start of a name. ^pane\ 2$ matches the second pane of a tab.",
+                    "!staging excludes a term. logs | build matches either term.",
+                    "Combine names with an SSH address or add Window 2 to limit the search.",
+                ],
+            )
+        } else {
+            View::empty()
+        };
         Self::overlay(
-            StackPanel::new().spacing(6.0).children((search, body)),
+            StackPanel::new()
+                .spacing(6.0)
+                .children((search, help, body)),
             (app.width - 32.0).clamp(1.0, if wide { 1060.0 } else { 660.0 }),
         )
     }
@@ -780,24 +880,19 @@ impl TerminalApp {
     }
 
     fn picker_choices(&self, mode: Mode, query: &str) -> Vec<Choice> {
+        let Some(query) = PaneQuery::new(mode, query) else {
+            return Vec::new();
+        };
         if matches!(mode, Mode::HostRoster(_)) {
             let choices = self
                 .local_pane_search_entries(mode)
                 .iter()
                 .map(|entry| entry.row(None, None))
                 .collect();
-            return Picker::filter(choices, query, mode);
+            return Picker::filter(choices, &query);
         }
-        let (window_filter, stripped) = if matches!(mode, Mode::Focus | Mode::Destination { .. }) {
-            let Some(parsed) = tab_windows::window_query(query) else {
-                return Vec::new();
-            };
-            parsed
-        } else {
-            (None, String::new())
-        };
         let local = self.registry.window_id();
-        let allowed = |window| window_filter.is_none_or(|filter| filter == window);
+        let allowed = |window| query.window.is_none_or(|filter| filter == window);
         let mut choices = Vec::new();
         if allowed(local) {
             choices.extend(
@@ -820,11 +915,7 @@ impl TerminalApp {
                 );
             }
         }
-        Picker::filter(
-            choices,
-            window_filter.map_or(query, |_| stripped.as_str()),
-            mode,
-        )
+        Picker::filter(choices, &query)
     }
 
     pub(super) fn open_command_palette(&mut self, ctx: &ComponentContext<Self>) {
@@ -1222,7 +1313,7 @@ impl TerminalApp {
         if let Some(picker) = self
             .picker
             .as_mut()
-            .filter(|picker| matches!(picker.mode, Mode::Commands(search) if search.supports_search_syntax()))
+            .filter(|picker| picker.mode.supports_search_syntax())
         {
             picker.palette_search_help = !picker.palette_search_help;
             self.focus_picker_input(0, ctx);
@@ -1475,7 +1566,8 @@ impl TerminalApp {
         self.sync_picker_preview(ctx);
         self.keyboard.set_picker(Some(match mode {
             Mode::Commands(command_palette::Search::Window) => PickerStage::Palette,
-            Mode::Commands(search) if search.supports_search_syntax() => PickerStage::SearchSyntax,
+            Mode::Focus => PickerStage::PaneSearch,
+            _ if mode.supports_search_syntax() => PickerStage::SearchSyntax,
             Mode::Commands(command_palette::Search::ClosedTabs) => PickerStage::ClosedTabs,
             Mode::Commands(command_palette::Search::CommandHistory) => PickerStage::CommandHistory,
             Mode::Commands(command_palette::Search::RunningCommands) => {
@@ -1809,7 +1901,7 @@ mod tests {
             ]
         };
         let ids = |query| {
-            Picker::filter(choices(), query, Mode::Focus)
+            Picker::filter(choices(), &PaneQuery::new(Mode::Focus, query).unwrap())
                 .into_iter()
                 .map(|row| row.pane)
                 .collect::<Vec<_>>()
@@ -1830,7 +1922,7 @@ mod tests {
             ]
         };
         let ids = |query, mode| {
-            Picker::filter(choices(), query, mode)
+            Picker::filter(choices(), &PaneQuery::new(mode, query).unwrap())
                 .into_iter()
                 .map(|choice| choice.pane)
                 .collect::<Vec<_>>()
@@ -1839,6 +1931,10 @@ mod tests {
         assert_eq!(ids("BldOut PILOT@game 6792", Mode::Focus), [2]);
         assert_eq!(ids("dev2 pilot@game", Mode::Focus), [2]);
         assert!(ids("pltgm", Mode::Focus).is_empty());
+        assert_eq!(ids("^build 6792$ !logs", Mode::Focus), [2]);
+        assert_eq!(ids("'logs' | ^build !6789", Mode::Focus), [2]);
+        assert_eq!(ids(r"^pane\ 1$ 'pilot@game !logs", Mode::Focus), [2]);
+        assert!(PaneQuery::new(Mode::Focus, "Window 1 Window 2").is_none());
         assert_eq!(ids("bldout", Mode::Destination { source: 1 }), [3]);
         assert_eq!(ids("bldout", Mode::HostRoster(3)), [3]);
     }
@@ -1869,7 +1965,11 @@ mod tests {
             }
         }
         assert_eq!(
-            Picker::filter(vec![second, first], "DÉPLOY", Mode::Focus)[0].pane,
+            Picker::filter(
+                vec![second, first],
+                &PaneQuery::new(Mode::Focus, "DÉPLOY").unwrap(),
+            )[0]
+            .pane,
             7
         );
 

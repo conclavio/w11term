@@ -1291,6 +1291,10 @@ fn search_help(height: f64, mode: Search) -> View {
             ],
         ),
     };
+    search_guide(height, heading, tips)
+}
+
+pub(super) fn search_guide(height: f64, heading: &str, tips: [&str; 5]) -> View {
     let children = std::iter::once(KeyedView::new("heading", TextBlock::new().text(heading)))
         .chain(tips.into_iter().enumerate().map(|(index, text)| {
             KeyedView::new(

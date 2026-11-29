@@ -36,6 +36,7 @@ enum LocalMode {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PickerStage {
     Search,
+    PaneSearch,
     Palette,
     SearchSyntax,
     Commands,
@@ -1686,11 +1687,10 @@ impl State {
                 let repeat = message.lParam.0 & (1 << 30) != 0;
                 let action = match (stage, vk) {
                     (_, 0x1b) => Shortcut::PickerCancel,
-                    (PickerStage::Palette | PickerStage::SearchSyntax, 0x70)
-                        if modifiers().is_empty() =>
-                    {
-                        Shortcut::PickerSearchHelp
-                    }
+                    (
+                        PickerStage::Palette | PickerStage::SearchSyntax | PickerStage::PaneSearch,
+                        0x70,
+                    ) if modifiers().is_empty() => Shortcut::PickerSearchHelp,
                     (PickerStage::Palette, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerPinAction
                     }
@@ -1715,6 +1715,7 @@ impl State {
                     }),
                     (
                         PickerStage::Search
+                        | PickerStage::PaneSearch
                         | PickerStage::Palette
                         | PickerStage::SearchSyntax
                         | PickerStage::Commands
@@ -1725,6 +1726,7 @@ impl State {
                     ) => Shortcut::PickerAccept,
                     (
                         PickerStage::Search
+                        | PickerStage::PaneSearch
                         | PickerStage::Palette
                         | PickerStage::SearchSyntax
                         | PickerStage::Commands
@@ -1735,6 +1737,7 @@ impl State {
                     ) => Shortcut::PickerMove(-1),
                     (
                         PickerStage::Search
+                        | PickerStage::PaneSearch
                         | PickerStage::Palette
                         | PickerStage::SearchSyntax
                         | PickerStage::Commands
@@ -1949,6 +1952,7 @@ impl State {
                             Shortcut::FindCommandHistory => PickerStage::CommandHistory,
                             Shortcut::FindClosedTab => PickerStage::ClosedTabs,
                             Shortcut::CommandPalette => PickerStage::Palette,
+                            Shortcut::PanePicker => PickerStage::PaneSearch,
                             Shortcut::FindTab | Shortcut::FindWindow => PickerStage::SearchSyntax,
                             Shortcut::FindWorkspace => PickerStage::Commands,
                             _ => PickerStage::Search,

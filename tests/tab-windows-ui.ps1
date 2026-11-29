@@ -2787,22 +2787,30 @@ try {
         $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','preview-before')
         Expect-Text $ssh.id 'preview-before'
         $grid = Control @('get-text','--pane',"$($ssh.id)")
-        Open-CrossWindowPaneSearch $origin "Window $newOwner test@127.0.0.1" "Window $newOwner"
+        $sshQuery = ('Window {0} ^pane\ 1$ ''test@127.0.0.1 !powershell' -f $newOwner)
+        Open-CrossWindowPaneSearch $origin $sshQuery "Window $newOwner"
         Wait-RemotePreview $origin 'preview-before' $newOwner
+        $window = $origin
+        Press-Key 0x70 # F1 shows syntax help alongside the pane preview.
+        $null = Wait-Until 'Open pane search shows syntax without dropping its result' {
+            (Find-Here $origin 'Pane search syntax') -and @(Get-PickerRows).Count -eq 1
+        }
+        Wait-RemotePreview $origin 'preview-before' $newOwner
+        Press-Key 0x70
+        $null = Wait-Until 'F1 closes the pane search guide' { !(Find-Here $origin 'Pane search syntax') }
         Expect-Focus $origin $anchor.id 'Preview leaves focus on the original PowerShell pane'
         $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','-live/')
         Wait-RemotePreview $origin 'preview-before-live/' $newOwner
         $current = Control @('get-text','--pane',"$($ssh.id)")
         if ($current.cols -ne $grid.cols -or $current.rows -ne $grid.rows -or
             ![TabFixtureWindows]::IsIconic($destination)) { throw 'Preview changed the hidden pane or its window' }
-        $window = $origin
         Press-Key 27
         $null = Wait-Until 'Escape closes Find pane' { !(Find-Here $origin 'Find pane') }
         Expect-Focus $origin $anchor.id 'Escape keeps the original focus'
         $newLine = [Convert]::ToBase64String([byte[]]@(13,10))
         $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','--base64',$newLine)
 
-        Open-CrossWindowPaneSearch $origin "Window $newOwner MvdPSh" 'Tab 1 / pane 2'
+        Open-CrossWindowPaneSearch $origin ('Window {0} MvdPSh ^pane\ 2$ !window-ssh' -f $newOwner) 'Tab 1 / pane 2'
         Press-Key 13
         Expect-Focus $destination $moved.id 'Enter restores the other window and selects the exact split pane'
         if ((Shell-State $moved.id 'afterPaneSearch' $destination) -ne $localIdentity) {

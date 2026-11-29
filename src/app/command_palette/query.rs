@@ -126,7 +126,7 @@ impl Query {
         }
     }
 
-    pub(super) fn is_empty(&self) -> bool {
+    pub(in crate::app) fn is_empty(&self) -> bool {
         self.groups.is_empty()
     }
 
