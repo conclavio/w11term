@@ -37,19 +37,42 @@ try {
     $draft = 'draft@example.test'
     (Field 'SSH destination').SetValue($draft)
     Click ('OpenSSH aliases' + [char]0x2026)
+    (Field 'OpenSSH config path').SetValue('')
+    $null = Wait-Until 'Preview hosts observes the cleared path' {
+        $preview = Find-Element 'Preview hosts' $button
+        $preview -and !$preview.Current.IsEnabled
+    }
     (Field 'OpenSSH config path').SetValue($config)
     Click 'Preview hosts'
+    $aliasSearch = 'Search OpenSSH aliases'
+    try {
+        $null = Field $aliasSearch
+    } catch {
+        throw "$($_.Exception.Message). OpenSSH preview: $((Get-NativeTextLabels) -join ' | ')"
+    }
     foreach ($name in 'blocked-route','blocked-trust') {
-        Select-NativeComboItem 'Host alias' $name
-        $null = Wait-Until "blocked OpenSSH alias '$name'" { Find-Element "Cannot import $name" }
-        if ((Find-Element 'Connect once' $button).Current.IsEnabled) { throw "The unsafe alias '$name' can connect" }
+        (Field $aliasSearch).SetValue($name)
+        $null = Wait-Until "blocked OpenSSH alias '$name'" {
+            $connection = Find-Element 'Connect once' $button
+            (Find-Element "Cannot import $name") -and $connection -and !$connection.Current.IsEnabled
+        }
     }
 
-    Select-NativeComboItem 'Host alias' 'palette-ssh'
+    (Field $aliasSearch).SetValue('unmatched-host')
+    $null = Wait-Until 'an empty result clears the preview and connection actions' {
+        (Find-Element 'No matching OpenSSH aliases') -and
+            !(Find-Element 'Cannot import blocked-trust') -and !(Find-Element 'Connect once' $button)
+    }
+    (Field $aliasSearch).SetValue("PSSH $($peer.host):$($peer.port)")
     $null = Wait-Until 'the connection preview uses the selected config despite the matching profile name' {
         $connection = Find-Element 'Connect once' $button
         $save = Find-Element 'Profile already exists' $button
-        $connection -and $save -and $connection.Current.IsEnabled -and !$save.Current.IsEnabled
+        $picker = Find-Element 'Host alias' ([System.Windows.Automation.ControlType]::ComboBox)
+        if ($connection -and $save -and $picker) {
+            $selected = $picker.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            $selected.Count -eq 1 -and $selected[0].Current.Name -ceq 'palette-ssh' -and
+                $connection.Current.IsEnabled -and !$save.Current.IsEnabled
+        }
     }
     if (@((Sessions)).Count -ne 1 -or (Find-Element 'Accept and save' $button)) {
         throw 'Previewing the OpenSSH config attempted a connection'

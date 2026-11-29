@@ -1,5 +1,5 @@
 use super::*;
-use std::path::PathBuf;
+use std::{cell::OnceCell, path::PathBuf};
 use w11term::{
     options::JumpHost,
     ssh_config::{ImportReport, ImportedAlias, import_file},
@@ -13,10 +13,21 @@ pub(super) struct ImportPage {
     reading: bool,
     picking: Option<u64>,
     report: Option<ImportReport>,
+    query: String,
+    shown: Arc<[usize]>,
+    actions: OnceCell<PreviewActions>,
     selected: Option<usize>,
     status: String,
     group: Option<Box<group::Editor>>,
 }
+
+struct PreviewActions {
+    path: Callback<String>,
+    query: Callback<String>,
+    browse: Callback<()>,
+    preview: Callback<()>,
+}
+
 impl Default for ImportPage {
     fn default() -> Self {
         Self {
@@ -27,6 +38,9 @@ impl Default for ImportPage {
             reading: false,
             picking: None,
             report: None,
+            query: String::new(),
+            shown: Arc::default(),
+            actions: OnceCell::new(),
             selected: None,
             status: String::new(),
             group: None,
@@ -72,6 +86,8 @@ impl ImportPage {
     fn reset_preview(&mut self) {
         self.revision += 1;
         self.report = None;
+        self.query.clear();
+        self.shown = Arc::default();
         self.selected = None;
         self.group = None;
         self.reading = false;
@@ -84,7 +100,8 @@ impl ImportPage {
         self.reading = false;
         match result {
             Ok(report) => {
-                self.selected = (!report.aliases.is_empty()).then_some(0);
+                self.shown = (0..report.aliases.len()).collect();
+                self.selected = self.shown.first().copied();
                 self.report = Some(report);
             }
             Err(error) => self.status = error,
@@ -92,6 +109,42 @@ impl ImportPage {
     }
     fn alias(&self) -> Option<&ImportedAlias> {
         self.report.as_ref()?.aliases.get(self.selected?)
+    }
+    fn edit_query(&mut self, query: String) {
+        let Some(report) = &self.report else { return };
+        if query == self.query || self.picking.is_some() || self.group.is_some() {
+            return;
+        }
+        let shown = matching_aliases(report, &query);
+        self.selected = self
+            .selected
+            .filter(|selected| shown.contains(selected))
+            .or_else(|| shown.first().copied());
+        self.shown = shown.into();
+        self.query = query;
+        self.status.clear();
+        self.revision += 1;
+    }
+    fn select_alias(&mut self, revision: u64, selected: Option<usize>) {
+        if self.revision == revision
+            && let Some(index) = selected
+            && self.shown.contains(&index)
+            && self.selected != selected
+        {
+            self.selected = selected;
+            self.status.clear();
+        }
+    }
+    fn reviewed_alias(&self, revision: u64, selected: usize) -> Option<&ImportedAlias> {
+        if self.revision == revision
+            && self.selected == Some(selected)
+            && self.picking.is_none()
+            && self.group.is_none()
+        {
+            self.alias()
+        } else {
+            None
+        }
     }
     fn preview(&mut self, id: TabId, path: PathBuf, context: &ComponentContext<TerminalApp>) {
         self.reset_preview();
@@ -114,6 +167,32 @@ impl ImportPage {
     }
 }
 
+fn matching_aliases(report: &ImportReport, query: &str) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return (0..report.aliases.len()).collect();
+    }
+    let words: Vec<_> = query.split_whitespace().collect();
+    let mut ranked: Vec<_> = report
+        .aliases
+        .iter()
+        .enumerate()
+        .filter_map(|(index, alias)| {
+            let host = alias.options.as_ref().map(|options| options.host.as_str());
+            let names = std::iter::once(alias.name.as_str()).chain(host);
+            let address = alias
+                .options
+                .as_ref()
+                .map_or_else(String::new, profile_query::address);
+            let rank = command_palette::fuzzy::rank_names(names, &address, &words)?;
+            let name = alias.name.to_lowercase();
+            Some((rank, name != query, !name.starts_with(&query), index))
+        })
+        .collect();
+    ranked.sort_unstable();
+    ranked.into_iter().map(|(_, _, _, index)| index).collect()
+}
+
 pub enum Action {
     Show,
     Path(TabId, String),
@@ -121,6 +200,7 @@ pub enum Action {
     Picked(TabId, u64, Result<Option<PathBuf>, String>),
     Preview(TabId),
     Read(TabId, u64, Result<ImportReport, String>),
+    Filter(TabId, String),
     Select(TabId, u64, Option<usize>),
     Connect(TabId, u64, usize),
     Save(TabId, u64, usize),
@@ -324,18 +404,14 @@ impl TerminalApp {
                 }
             }
             Action::Group(id, revision, change) => self.edit_config_group(id, revision, change),
+            Action::Filter(id, query) => {
+                if let Some(page) = self.import_page_mut(id) {
+                    page.edit_query(query);
+                }
+            }
             Action::Select(id, revision, selected) => {
-                if let Some(page) = self.import_page_mut(id)
-                    && page.revision == revision
-                    && let Some(i) = selected
-                    && page
-                        .report
-                        .as_ref()
-                        .is_some_and(|report| i < report.aliases.len())
-                    && page.selected != Some(i)
-                {
-                    page.selected = Some(i);
-                    page.status.clear();
+                if let Some(page) = self.import_page_mut(id) {
+                    page.select_alias(revision, selected);
                 }
             }
             Action::Connect(id, revision, selected) => {
@@ -345,14 +421,9 @@ impl TerminalApp {
                 let Some(page) = self.import_page_mut(id) else {
                     return;
                 };
-                if page.revision != revision
-                    || page.selected != Some(selected)
-                    || page.picking.is_some()
-                    || page.group.is_some()
-                {
+                let Some(alias) = page.reviewed_alias(revision, selected) else {
                     return;
-                }
-                let Some(alias) = page.alias() else { return };
+                };
                 let Some(mut options) = alias.options.clone() else {
                     return;
                 };
@@ -374,10 +445,9 @@ impl TerminalApp {
                 let Some(page) = self.import_page_mut(id) else {
                     return;
                 };
-                if page.revision != revision || page.selected != Some(selected) {
+                let Some(alias) = page.reviewed_alias(revision, selected) else {
                     return;
-                }
-                let Some(alias) = page.alias() else { return };
+                };
                 let Some(options) = alias.options.clone() else {
                     return;
                 };
@@ -410,6 +480,12 @@ impl TerminalApp {
         {
             return group.view(id, revision, report, &self.catalog, context);
         }
+        let actions = page.actions.get_or_init(|| PreviewActions {
+            path: context.callback(move |path| Message::ImportConfig(Action::Path(id, path))),
+            query: context.callback(move |query| Message::ImportConfig(Action::Filter(id, query))),
+            browse: context.callback(move |_| Message::ImportConfig(Action::Browse(id))),
+            preview: context.callback(move |_| Message::ImportConfig(Action::Preview(id))),
+        });
         let mut fields = vec![
             KeyedView::new(
                 "title",
@@ -427,16 +503,11 @@ impl TerminalApp {
                         TextBox::new()
                             .automation_name("OpenSSH config path")
                             .text(&page.path)
-                            .on_text_changed(context.callback(move |path| {
-                                Message::ImportConfig(Action::Path(id, path))
-                            })),
+                            .on_text_changed(actions.path.clone()),
                         Button::new()
                             .grid_column(1)
                             .is_enabled(!page.reading && page.picking.is_none())
-                            .on_click(
-                                context
-                                    .callback(move |_| Message::ImportConfig(Action::Browse(id))),
-                            )
+                            .on_click(actions.browse.clone())
                             .content("Browse…"),
                     )),
             ),
@@ -446,7 +517,7 @@ impl TerminalApp {
                     .is_enabled(
                         !page.reading && page.picking.is_none() && !page.path.trim().is_empty(),
                     )
-                    .on_click(context.callback(move |_| Message::ImportConfig(Action::Preview(id))))
+                    .on_click(actions.preview.clone())
                     .content(if page.reading {
                         "Reading config…"
                     } else {
@@ -478,15 +549,39 @@ impl TerminalApp {
                 ));
                 fields.push(text("host-label", "Host alias".into()));
                 fields.push(KeyedView::new(
-                    "hosts",
-                    ComboBox::new()
-                        .automation_name("Host alias")
-                        .items_source(report.aliases.iter().map(|alias| alias.name.clone()))
-                        .selected_index(page.selected)
-                        .on_selection_changed(context.callback(move |selected| {
-                            Message::ImportConfig(Action::Select(id, revision, selected))
-                        })),
+                    "alias-filter",
+                    TextBox::new()
+                        .automation_name("Search OpenSSH aliases")
+                        .placeholder_text("Search by alias, host, user or port")
+                        .text(&page.query)
+                        .on_text_changed(actions.query.clone()),
                 ));
+                if page.shown.is_empty() {
+                    fields.push(text("no-matches", "No matching OpenSSH aliases".into()));
+                } else {
+                    let selected = page
+                        .shown
+                        .iter()
+                        .position(|index| Some(*index) == page.selected);
+                    let shown = page.shown.clone();
+                    // Replacing ItemsSource can reset WinUI's selected index even if
+                    // the new result has the same index. Mount the new result set together.
+                    fields.push(KeyedView::new(
+                        format!("hosts-{revision}"),
+                        ComboBox::new()
+                            .automation_name("Host alias")
+                            .items_source(
+                                page.shown
+                                    .iter()
+                                    .map(|&index| report.aliases[index].name.clone()),
+                            )
+                            .selected_index(selected)
+                            .on_selection_changed(context.callback(move |index: Option<usize>| {
+                                let selected = index.and_then(|index| shown.get(index).copied());
+                                Message::ImportConfig(Action::Select(id, revision, selected))
+                            })),
+                    ));
+                }
             }
         }
         if let Some(alias) = page.alias() {
@@ -731,10 +826,52 @@ mod tests {
                 }],
                 warnings: vec!["preview warning".into()],
             }),
+            shown: Arc::from([0]),
             selected: Some(0),
             status: "previous status".into(),
             ..ImportPage::default()
         }
+    }
+
+    #[test]
+    fn alias_search_ranks_exact_and_fuzzy_names_and_combines_address_terms() {
+        let mut page = previewed_page();
+        let report = page.report.as_mut().unwrap();
+        report.aliases[0].name = "production-web".into();
+        report.aliases.extend([
+            ImportedAlias {
+                name: "prd".into(),
+                options: None,
+                warnings: vec![],
+            },
+            ImportedAlias {
+                name: "web-edge".into(),
+                options: Some(SshOptions::from_destination("pilot@[fe80::1]:2222").unwrap()),
+                warnings: vec![],
+            },
+        ]);
+        assert_eq!(matching_aliases(report, "PRD"), [1, 0]);
+        assert_eq!(matching_aliases(report, "WE pilot :2222"), [2]);
+        assert!(matching_aliases(report, "pilot :22x").is_empty());
+        page.edit_query("WE pilot :2222".into());
+        let filtered = page.revision;
+        assert_eq!(page.alias().unwrap().name, "web-edge");
+        assert!(page.reviewed_alias(filtered, 2).is_some());
+        page.select_alias(filtered, Some(1));
+        assert_eq!(page.selected, Some(2));
+
+        page.edit_query("edge".into());
+        assert_eq!(page.selected, Some(2));
+        assert!(page.reviewed_alias(filtered, 2).is_none());
+        page.edit_query("production".into());
+        assert_eq!(page.selected, Some(0));
+        page.select_alias(filtered, Some(2));
+        assert_eq!(page.selected, Some(0));
+        assert!(page.reviewed_alias(filtered, 2).is_none());
+        page.edit_query("missing-host".into());
+        assert!(page.alias().is_none());
+        page.edit_query(String::new());
+        assert_eq!(&*page.shown, [0, 1, 2]);
     }
 
     #[test]
