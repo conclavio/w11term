@@ -1222,7 +1222,7 @@ impl TerminalApp {
         if let Some(picker) = self
             .picker
             .as_mut()
-            .filter(|picker| picker.mode == Mode::Commands(command_palette::Search::Window))
+            .filter(|picker| matches!(picker.mode, Mode::Commands(search) if search.supports_search_syntax()))
         {
             picker.palette_search_help = !picker.palette_search_help;
             self.focus_picker_input(0, ctx);
@@ -1475,6 +1475,7 @@ impl TerminalApp {
         self.sync_picker_preview(ctx);
         self.keyboard.set_picker(Some(match mode {
             Mode::Commands(command_palette::Search::Window) => PickerStage::Palette,
+            Mode::Commands(command_palette::Search::Profiles(_)) => PickerStage::Profiles,
             Mode::Commands(command_palette::Search::ClosedTabs) => PickerStage::ClosedTabs,
             Mode::Commands(command_palette::Search::CommandHistory) => PickerStage::CommandHistory,
             Mode::Commands(command_palette::Search::RunningCommands) => {

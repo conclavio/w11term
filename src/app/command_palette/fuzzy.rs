@@ -124,26 +124,6 @@ impl Label {
     }
 }
 
-pub(super) fn rank(
-    label: &str,
-    literal_label: &str,
-    chord: &str,
-    words: &[&str],
-    can_fuzz: impl Fn(&str) -> bool,
-) -> Option<(usize, Reverse<i64>)> {
-    let mut fuzzy = None;
-    rank_terms(
-        words,
-        can_fuzz,
-        |word| literal_label.contains(word) || chord.contains(word),
-        |word| {
-            fuzzy
-                .get_or_insert_with(|| Label::new(label))
-                .score(word, None)
-        },
-    )
-}
-
 pub(in crate::app) fn can_abbreviate_name(word: &str) -> bool {
     word.chars().all(char::is_alphanumeric) && word.chars().any(char::is_alphabetic)
 }

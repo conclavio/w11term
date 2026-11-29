@@ -22,6 +22,7 @@ pub(super) const FIND_PROFILE_LABEL: &str = "Find profile…";
 pub(super) const WINDOW_PROFILE_LABEL: &str = "Open profile in new window…";
 pub(super) const SPLIT_RIGHT_PROFILE_LABEL: &str = "Find profile to split right…";
 pub(super) const SPLIT_BELOW_PROFILE_LABEL: &str = "Find profile to split below…";
+const PROFILE_SEPARATOR: &str = " · ";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProfileDestination {
@@ -51,6 +52,10 @@ pub(super) enum Search {
 impl Search {
     pub(super) fn is_profiles(self) -> bool {
         matches!(self, Self::Profiles(_))
+    }
+
+    pub(super) fn supports_search_syntax(self) -> bool {
+        matches!(self, Self::Window | Self::Profiles(_))
     }
 
     fn placeholder(self) -> &'static str {
@@ -357,30 +362,18 @@ pub(super) fn profile_search_rows(
     destination: ProfileDestination,
     query: &str,
 ) -> Vec<Row> {
-    let query = profile_query::Query::new(query);
-    let words: Vec<_> = query.words().collect();
+    let pattern = query::Query::profiles(query);
+    let query = query.trim().to_lowercase();
     let mut matches = Vec::new();
     for name in &catalog.profile_order {
         let endpoint = catalog.profiles.get(name).map(profile_query::address);
         let details = endpoint.as_deref().unwrap_or("Local");
-        let rank = query
-            .rank(name, details)
-            .map(|literal| (Default::default(), literal))
-            .or_else(|| {
-                fuzzy::rank(
-                    name,
-                    &name.to_lowercase(),
-                    &details.to_lowercase(),
-                    &words,
-                    fuzzy::can_abbreviate_name,
-                )
-                .map(|rank| (rank, (true, true)))
-            });
-        if let Some(rank) = rank {
+        let folded_name = name.to_lowercase();
+        if let Some(rank) = pattern.rank(name, &folded_name, &details.to_lowercase()) {
             matches.push((
-                rank,
+                (rank, folded_name != query, !folded_name.starts_with(&query)),
                 Row {
-                    label: format!("{name} · {details}"),
+                    label: format!("{name}{PROFILE_SEPARATOR}{details}"),
                     id: CommandId::LaunchProfile(destination, name.clone(), endpoint),
                     chord: String::new(),
                     enabled: true,
@@ -1249,23 +1242,43 @@ impl TerminalApp {
     }
 }
 
-fn search_help(height: f64) -> View {
-    let tip = |text: &str| {
-        TextBlock::new()
-            .font_size(13.0)
-            .text_wrapping(TextWrapping::Wrap)
-            .text(text)
+fn search_help(height: f64, profiles: bool) -> View {
+    let (heading, tips) = if profiles {
+        (
+            "Profile search syntax",
+            [
+                "fltnrth matches Fleet North by letters in order.",
+                "'fleet matches a literal substring. 'north' matches a whole word.",
+                "^fleet matches the start of a name. :2222$ matches the end of an SSH address.",
+                "!staging excludes a term. north | west matches either term.",
+                r"Use \ to escape a space or operator, as in ^fleet\ north$.",
+            ],
+        )
+    } else {
+        (
+            "Command search syntax",
+            [
+                "rnmtb matches Rename tab by letters in order.",
+                "'raw matches a literal substring. 'tab' matches a whole word.",
+                "^open matches the start of a name. F8$ matches the end of a shortcut.",
+                "!recent excludes a term. tab | pane matches either term.",
+                r"Use \ to escape a space or operator, as in ^rename\ tab.",
+            ],
+        )
     };
+    let children = std::iter::once(KeyedView::new("heading", TextBlock::new().text(heading)))
+        .chain(tips.into_iter().enumerate().map(|(index, text)| {
+            KeyedView::new(
+                index,
+                TextBlock::new()
+                    .font_size(13.0)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .text(text),
+            )
+        }));
     ScrollViewer::new()
         .max_height(height)
-        .content(StackPanel::new().spacing(3.0).children((
-            TextBlock::new().text("Command search syntax"),
-            tip("rnmtb matches Rename tab by letters in order."),
-            tip("'raw matches a literal substring. 'tab' matches a whole word."),
-            tip("^open matches the start of a name. F8$ matches the end of a shortcut."),
-            tip("!recent excludes a term. tab | pane matches either term."),
-            tip(r"Use \ to escape a space or operator, as in ^rename\ tab."),
-        )))
+        .content(StackPanel::new().spacing(3.0).keyed_children(children))
 }
 
 pub(super) fn view(
@@ -1282,7 +1295,7 @@ pub(super) fn view(
         .picker
         .as_ref()
         .filter(|_| mode == Search::RunningCommands);
-    let show_help = mode == Search::Window
+    let show_help = mode.supports_search_syntax()
         && app
             .picker
             .as_ref()
@@ -1356,18 +1369,22 @@ pub(super) fn view(
     } else {
         TextTrimming::None
     };
-    let help_button = if mode == Search::Window {
+    let help_button = if mode.supports_search_syntax() {
+        let topic = if mode.is_profiles() {
+            "profile"
+        } else {
+            "command"
+        };
+        let verb = if show_help { "Hide" } else { "Show" };
         Button::new()
             .grid_column(1)
             .style(ButtonStyle::Subtle)
-            .automation_name(if show_help {
-                "Hide command search syntax"
-            } else {
-                "Show command search syntax"
-            })
+            .automation_name(format!("{verb} {topic} search syntax"))
             .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerSearchHelp)))
             .content("?")
-            .tooltip_with(title_tools::below("Command search syntax · F1"))
+            .tooltip_with(title_tools::below(format!(
+                "{verb} {topic} search syntax · F1"
+            )))
     } else {
         View::empty()
     };
@@ -1410,9 +1427,12 @@ pub(super) fn view(
                 .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerCancel)))
                 .content(TextBlock::new().text("×")),
         ));
-    let pattern = (mode == Search::Window)
-        .then(|| query::Query::new(query))
-        .filter(|query| !query.is_empty());
+    let pattern = match mode {
+        Search::Window => Some(query::Query::new(query)),
+        Search::Profiles(_) => Some(query::Query::profiles(query)),
+        _ => None,
+    }
+    .filter(|query| !query.is_empty());
     let mut results = Vec::new();
     if let Some(status) = workspace_status {
         results.push(KeyedView::new(
@@ -1453,7 +1473,19 @@ pub(super) fn view(
         };
         let [label_highlights, chord_highlights] =
             pattern.as_ref().map_or_else(Default::default, |query| {
-                query.highlights(&row.label, &row.chord)
+                if let CommandId::LaunchProfile(_, name, endpoint) = &row.id {
+                    let [mut label, details] =
+                        query.highlights(name, endpoint.as_deref().unwrap_or("Local"));
+                    let offset = name.len() + PROFILE_SEPARATOR.len();
+                    label.extend(
+                        details
+                            .into_iter()
+                            .map(|range| (range.start + offset)..(range.end + offset)),
+                    );
+                    [label, Vec::new()]
+                } else {
+                    query.highlights(&row.label, &row.chord)
+                }
             });
         let button = Button::new()
             .automation_name(&caption)
@@ -1601,7 +1633,7 @@ pub(super) fn view(
         StackPanel::new().spacing(6.0).children((
             search,
             if show_help {
-                search_help(help_height)
+                search_help(help_height, mode.is_profiles())
             } else {
                 View::empty()
             },
@@ -1744,6 +1776,19 @@ mod tests {
             ["West lab · ops@[2001:db8::1]:6789"]
         );
         assert!(labels("wstlb@6792").is_empty());
+        assert_eq!(
+            labels("^west 6792$ | 6789$ !6792"),
+            ["West lab · ops@[2001:db8::1]:6789"]
+        );
+        assert_eq!(
+            labels(r"^west\ lab$ 'ops'"),
+            ["West lab · ops@[2001:db8::1]:6789"]
+        );
+        assert!(labels("'wstlb").is_empty());
+        assert_eq!(
+            labels("!local 6792$"),
+            ["West    lab · ops@[2001:db8::1]:6792"]
+        );
         assert_eq!(
             profile_search_rows(&catalog, ProfileDestination::Tab, "6792")[0].id,
             CommandId::LaunchProfile(

@@ -67,14 +67,27 @@ try {
     $null = Wait-Until 'the original endpoint is offered again after revalidation' {
         Find-Element $north $button -Visible
     }
-    Select-Search "$port NORTH TEST@127.0.0.1" $north
+    Select-Search ('^fleet FLTNRTH test@127.0.0.1:{0}$ !south' -f $port) $north
     $remote = Wait-Until 'the matching SSH profile opens in a new pane' {
         ((Control @('list')).sessions | Where-Object { $_.label -ceq 'Fleet North' -and $_.active }).id
     }
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','ready')
 
     Run-Palette $findProfile
-    Select-Search 'local PLPSH' "Palette PowerShell${dot}Local"
+    $field = Wait-PickerEditor 'Search profiles' 'the palette profile finder'
+    $query = '^palette PLPSH !fleet local'
+    $field.GetCurrentPattern($value).SetValue($query)
+    Press-Key 0x70
+    $null = Wait-Until 'profile syntax help retains the current fuzzy result' {
+        (Find-Element 'Profile search syntax') -and (Find-Element "Palette PowerShell${dot}Local" $button -Visible)
+    }
+    Press-Key 0x70
+    $null = Wait-Until 'F1 closes the profile syntax guide while retaining the query' {
+        $editField = Find-Element 'Search profiles' $edit
+        !(Find-Element 'Profile search syntax') -and $editField -and
+            $editField.GetCurrentPattern($value).Current.Value -ceq $query
+    }
+    Press-Key 13
     $local = Wait-Until 'the selected local profile opens in another pane' {
         ((Control @('list')).sessions | Where-Object { $_.label -ceq 'Palette PowerShell' -and $_.active }).id
     }
@@ -115,7 +128,7 @@ try {
     }
 
     Run-Palette $findBelow
-    Select-Search 'local PALETTE' "Palette PowerShell${dot}Local" 'Search profiles to split below'
+    Select-Search "^palette 'local' !fleet" "Palette PowerShell${dot}Local" 'Search profiles to split below'
     $below = Wait-Until 'another PowerShell opens below the SSH pane on the same tab' {
         ((Control @('list')).sessions | Where-Object {
             $_.label -ceq 'Palette PowerShell' -and $_.active -and $_.tab_id -eq $tabId -and $_.id -ne $local

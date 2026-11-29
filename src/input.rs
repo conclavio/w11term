@@ -37,6 +37,7 @@ enum LocalMode {
 pub enum PickerStage {
     Search,
     Palette,
+    Profiles,
     Commands,
     ClosedTabs,
     CommandHistory,
@@ -1685,7 +1686,9 @@ impl State {
                 let repeat = message.lParam.0 & (1 << 30) != 0;
                 let action = match (stage, vk) {
                     (_, 0x1b) => Shortcut::PickerCancel,
-                    (PickerStage::Palette, 0x70) if modifiers().is_empty() => {
+                    (PickerStage::Palette | PickerStage::Profiles, 0x70)
+                        if modifiers().is_empty() =>
+                    {
                         Shortcut::PickerSearchHelp
                     }
                     (PickerStage::Palette, 0x0d) if modifiers() == KeyModifiers::CTRL => {
@@ -1699,6 +1702,7 @@ impl State {
                     }
                     (
                         PickerStage::Palette
+                        | PickerStage::Profiles
                         | PickerStage::Commands
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
@@ -1712,6 +1716,7 @@ impl State {
                     (
                         PickerStage::Search
                         | PickerStage::Palette
+                        | PickerStage::Profiles
                         | PickerStage::Commands
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
@@ -1721,6 +1726,7 @@ impl State {
                     (
                         PickerStage::Search
                         | PickerStage::Palette
+                        | PickerStage::Profiles
                         | PickerStage::Commands
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
@@ -1730,6 +1736,7 @@ impl State {
                     (
                         PickerStage::Search
                         | PickerStage::Palette
+                        | PickerStage::Profiles
                         | PickerStage::Commands
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory

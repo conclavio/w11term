@@ -5,7 +5,10 @@ type Rank = (usize, Reverse<i64>);
 type Highlights = [Vec<Range<usize>>; 2];
 type Token = Vec<(char, bool)>;
 
-pub(super) struct Query(Vec<Vec<Term>>);
+pub(super) struct Query {
+    groups: Vec<Vec<Term>>,
+    can_fuzz: fn(&str) -> bool,
+}
 
 struct Term {
     text: String,
@@ -73,11 +76,21 @@ impl Query {
             }
             groups.push(group);
         }
-        Self(groups)
+        Self {
+            groups,
+            can_fuzz: |_| true,
+        }
+    }
+
+    pub(super) fn profiles(input: &str) -> Self {
+        Self {
+            can_fuzz: super::fuzzy::can_abbreviate_name,
+            ..Self::new(input)
+        }
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.groups.is_empty()
     }
 
     pub(super) fn rank(&self, label: &str, folded_label: &str, folded_chord: &str) -> Option<Rank> {
@@ -113,10 +126,12 @@ impl Query {
     ) -> Option<Rank> {
         let mut fuzzy_terms = 0;
         let mut total_score = 0;
-        for group in &self.0 {
+        for group in &self.groups {
             let (term, matched) = group
                 .iter()
-                .filter_map(|term| Some((term, term.find(&mut fields)?)))
+                .filter_map(|term| {
+                    Some((term, term.find(&mut fields, (self.can_fuzz)(&term.text))?))
+                })
                 .min_by_key(|(_, matched)| match matched {
                     Match::Literal { .. } => (0, Reverse(0)),
                     Match::Excluded => (1, Reverse(0)),
@@ -180,7 +195,7 @@ impl Term {
         }
     }
 
-    fn find(&self, fields: &mut [Field<'_>; 2]) -> Option<Match> {
+    fn find(&self, fields: &mut [Field<'_>; 2], can_fuzz: bool) -> Option<Match> {
         let literal = fields.iter().enumerate().find_map(|(column, field)| {
             let start = self.mode.literal(field.folded, &self.text)?;
             Some(Match::Literal { column, start })
@@ -189,7 +204,7 @@ impl Term {
             return literal.is_none().then_some(Match::Excluded);
         }
         literal.or_else(|| {
-            if self.mode == MatchMode::Fuzzy {
+            if self.mode == MatchMode::Fuzzy && can_fuzz {
                 fields[0]
                     .letters()
                     .score(&self.text, None)
