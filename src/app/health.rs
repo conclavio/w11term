@@ -6,6 +6,7 @@ mod cpu_history;
 mod disk;
 mod inventory;
 mod inventory_control;
+mod network;
 mod pressure;
 mod process_list;
 mod width;
@@ -25,6 +26,7 @@ enum Resource {
     Memory,
     Disk,
     Pressure,
+    Network,
 }
 
 pub enum Action {
@@ -53,6 +55,7 @@ struct Reading {
     cpu_window: cpu_history::Window,
     cores: VirtualSource,
     mounts: VirtualSource,
+    network: Option<VirtualSource>,
     rankings: Option<Rankings>,
     timestamp: String,
 }
@@ -70,7 +73,7 @@ pub(super) struct Panel {
     pub(super) open: bool,
     connection: Option<Connection>,
     endpoint: Option<String>,
-    expanded: [bool; 4],
+    expanded: [bool; 5],
     timer: Option<crate::ui_timer::RetryTimer>,
     pending: Option<Pending>,
     next_sample: Option<Instant>,
@@ -265,6 +268,10 @@ impl Reading {
     ) -> Self {
         let before = previous.map(|reading| &reading.snapshot);
         let cores = cpu_history::core_rows(sample.cores, sample.window.clone(), previous);
+        let network = snapshot
+            .network
+            .as_ref()
+            .map(|network| network::rows(network, previous));
         let mounts = disk::mount_rows(
             &snapshot.mounts,
             previous.map(|before| &before.mounts),
@@ -319,6 +326,7 @@ impl Reading {
             cpu_window: sample.window,
             cores,
             mounts,
+            network,
             rankings,
             timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
         }
@@ -731,7 +739,7 @@ fn health_resources(
     health: &Panel,
     reading: &Reading,
     ctx: &ViewContext<TerminalApp>,
-) -> [KeyedView; 6] {
+) -> [KeyedView; 7] {
     let snapshot = &reading.snapshot;
     let expand = |resource: Resource, label: &str, caption: String, content: &dyn Fn() -> View| {
         let index = resource as usize;
@@ -821,6 +829,12 @@ fn health_resources(
             "Pressure stalls",
             pressure::summary(&snapshot.pressure),
             &|| pressure::view(&snapshot.pressure),
+        ),
+        expand(
+            Resource::Network,
+            "Network",
+            network::summary(snapshot.network.as_ref()),
+            &|| network::view(reading),
         ),
         KeyedView::new(
             "load",

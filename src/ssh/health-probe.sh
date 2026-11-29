@@ -4,7 +4,34 @@ LC_ALL=C
 export LC_ALL
 
 printf 'w11term-health-v1\n'
-awk 'FILENAME == "/proc/uptime" { printf "uptime\t%s\n", $1 }
+awk 'function network(    path, line, scan, row, separator, name, counters, index_path, ifindex, status) {
+         path = "/proc/net/dev"
+         for (row = 0; row < 2; row++) {
+             if ((getline line < path) <= 0) { close(path); return }
+         }
+         status = "complete"
+         for (row = 0; (scan = getline line < path) > 0; row++) {
+             if (row >= 512) { status = "partial"; break }
+             separator = index(line, ":")
+             name = substr(line, 1, separator - 1)
+             sub(/^[[:blank:]]+/, "", name)
+             line = substr(line, separator + 1)
+             sub(/^[[:blank:]]+/, "", line)
+             if (separator == 0 || name == "" || name ~ /[\/[:space:]]/ || length(name) > 15 ||
+                 split(line, counters, /[[:blank:]]+/) < 16 ||
+                 counters[1] !~ /^[0-9]+$/ || counters[9] !~ /^[0-9]+$/) {
+                 status = "partial"
+                 continue
+             }
+             index_path = "/sys/class/net/" name "/ifindex"
+             if ((getline ifindex < index_path) <= 0 || ifindex !~ /^[0-9]+$/) ifindex = 0
+             close(index_path)
+             printf "network\t%s\t%s\t%s\t%s\n", name, ifindex, counters[1], counters[9]
+         }
+         close(path)
+         printf "network-end\t%s\t%s\n", uptime, scan < 0 ? "partial" : status
+     }
+     FILENAME == "/proc/uptime" { uptime = $1; printf "uptime\t%s\n", uptime }
      FILENAME == "/proc/loadavg" { printf "load\t%s\t%s\t%s\n", $1, $2, $3 }
      FILENAME == "/proc/stat" && $1 ~ /^cpu([0-9]+)?$/ {
          printf "cpu\t%s", $1
@@ -20,6 +47,7 @@ awk 'FILENAME == "/proc/uptime" { printf "uptime\t%s\n", $1 }
              if ($i == "-") { printf "mount\t%s\t%s\t%s\n", $1, $5, $(i + 1); break }
      }
      END {
+         network()
          split("cpu memory io", pressure_resources, " ")
          for (resource_index = 1; resource_index <= 3; resource_index++) {
              resource = pressure_resources[resource_index]

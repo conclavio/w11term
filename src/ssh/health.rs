@@ -9,11 +9,13 @@ mod disk;
 mod docker;
 mod follow;
 mod log_range;
+mod network;
 pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
 pub use disk::{RemotePath, Usage as DiskUsage};
 pub use docker::{CONTAINER_LOG_LINES, Container, ContainerId};
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use log_range::LogRange;
+pub use network::NetworkSample;
 mod pressure;
 mod processes;
 mod services;
@@ -182,6 +184,7 @@ pub struct Snapshot {
     pub cores: BTreeMap<u32, CpuTicks>,
     pub memory: Memory,
     pub pressure: PressureStalls,
+    pub network: Option<NetworkSample>,
     pub mounts: Vec<Mount>,
     pub processes: Processes,
 }
@@ -243,6 +246,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
     let mut spaces = BTreeMap::new();
     let mut processes = processes::Decoder::default();
     let mut pressure = PressureStalls::default();
+    let mut network = network::Decoder::default();
     for raw_line in body.split(|&byte| byte == b'\n') {
         let line = String::from_utf8_lossy(raw_line);
         let mut fields = line.split('\t');
@@ -337,6 +341,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
                 );
             }
             "pressure" => pressure.record(fields),
+            "network" | "network-end" => network.record(raw_line),
             kind @ ("process-units" | "process" | "process-end") => {
                 processes.record(kind, fields)?
             }
@@ -356,6 +361,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
         cores,
         memory: memory(meminfo)?,
         pressure,
+        network: network.finish(),
         mounts,
         processes: processes.finish()?,
     })

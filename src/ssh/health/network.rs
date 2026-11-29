@@ -1,0 +1,172 @@
+use std::{collections::BTreeMap, time::Duration};
+
+const MAX_INTERFACES: usize = 512;
+const MAX_INTERVAL: Duration = Duration::from_secs(30);
+
+#[derive(Debug)]
+pub struct NetworkSample {
+    uptime: Duration,
+    interfaces: BTreeMap<Vec<u8>, Interface>,
+    pub partial: bool,
+}
+
+#[derive(Debug)]
+struct Interface {
+    index: u32,
+    received: u64,
+    transmitted: u64,
+}
+
+impl NetworkSample {
+    pub fn names(&self) -> impl ExactSizeIterator<Item = &[u8]> {
+        self.interfaces.keys().map(Vec::as_slice)
+    }
+
+    /// Receive and transmit byte rates, averaged over the comparable interval.
+    pub fn rates(&self, previous: &Self, name: &[u8]) -> Option<(u64, u64)> {
+        let elapsed = self.uptime.checked_sub(previous.uptime)?;
+        if elapsed.is_zero() || elapsed > MAX_INTERVAL {
+            return None;
+        }
+        let current = self.interfaces.get(name)?;
+        let before = previous.interfaces.get(name)?;
+        if current.index != before.index {
+            return None;
+        }
+        let rate = |current: u64, before| {
+            let delta = u128::from(current.checked_sub(before)?);
+            u64::try_from(delta * 1_000_000_000 / elapsed.as_nanos()).ok()
+        };
+        Some((
+            rate(current.received, before.received)?,
+            rate(current.transmitted, before.transmitted)?,
+        ))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Decoder {
+    interfaces: BTreeMap<Vec<u8>, Interface>,
+    end: Option<(Duration, bool)>,
+    partial: bool,
+}
+
+impl Decoder {
+    pub(super) fn record(&mut self, line: &[u8]) {
+        let mut fields = line.split(|&byte| byte == b'\t');
+        match fields.next() {
+            Some(b"network") if self.end.is_none() => {
+                if self.interfaces.len() == MAX_INTERFACES || self.interface(fields).is_none() {
+                    self.partial = true;
+                }
+            }
+            Some(b"network-end") if self.end.is_none() => {
+                let (Some(uptime), Some(status), None) =
+                    (fields.next(), fields.next(), fields.next())
+                else {
+                    return;
+                };
+                let partial = match status {
+                    b"complete" => false,
+                    b"partial" => true,
+                    _ => return,
+                };
+                let uptime = std::str::from_utf8(uptime)
+                    .ok()
+                    .and_then(|text| text.parse().ok())
+                    .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
+                self.end = uptime.map(|time| (time, partial));
+            }
+            _ => self.partial = true,
+        }
+    }
+
+    fn interface<'a>(&mut self, mut fields: impl Iterator<Item = &'a [u8]>) -> Option<()> {
+        let name = fields.next()?;
+        if !(1..=15).contains(&name.len()) || self.interfaces.contains_key(name) {
+            return None;
+        }
+        let index = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
+        let received = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
+        let transmitted = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
+        if fields.next().is_some() {
+            return None;
+        }
+        self.interfaces.insert(
+            name.to_vec(),
+            Interface {
+                index,
+                received,
+                transmitted,
+            },
+        );
+        Some(())
+    }
+
+    pub(super) fn finish(self) -> Option<NetworkSample> {
+        let (uptime, partial) = self.end?;
+        Some(NetworkSample {
+            uptime,
+            interfaces: self.interfaces,
+            partial: partial || self.partial,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode(records: &[u8]) -> Option<NetworkSample> {
+        let mut decoder = Decoder::default();
+        for row in records.split(|&byte| byte == b'\n') {
+            decoder.record(row);
+        }
+        decoder.finish()
+    }
+
+    #[test]
+    fn uses_fractional_uptime_and_preserves_zero_and_wide_counters() {
+        let before =
+            decode(b"network\teth0\t2\t18446744073709540863\t15\nnetwork-end\t100.10\tcomplete")
+                .unwrap();
+        let current =
+            decode(b"network\teth0\t2\t18446744073709551615\t15\nnetwork-end\t105.35\tcomplete")
+                .unwrap();
+        assert_eq!(current.rates(&before, b"eth0"), Some((2048, 0)));
+        assert_eq!(current.rates(&current, b"eth0"), None);
+        assert_eq!(current.rates(&before, b"lo"), None);
+        assert_eq!(before.rates(&current, b"eth0"), None);
+    }
+
+    #[test]
+    fn changed_interface_reset_counter_and_long_gap_need_a_new_baseline() {
+        let before = decode(b"network\teth0\t2\t100\t200\nnetwork-end\t100.10\tcomplete").unwrap();
+        for records in [
+            b"network\teth0\t3\t200\t300\nnetwork-end\t105.10\tcomplete".as_slice(),
+            b"network\teth0\t2\t200\t100\nnetwork-end\t105.10\tcomplete",
+            b"network\teth0\t2\t200\t300\nnetwork-end\t130.11\tcomplete",
+        ] {
+            assert_eq!(decode(records).unwrap().rates(&before, b"eth0"), None);
+        }
+    }
+
+    #[test]
+    fn malformed_or_bounded_rows_preserve_valid_network_data() {
+        assert!(decode(b"network\teth0\t2\t10\t20").is_none());
+        assert!(decode(b"network-end\tNaN\tcomplete").is_none());
+        let sample = decode(
+            b"network\t\xff\t2\t10\t20\nnetwork\teth0\t3\tbad\t20\nnetwork-end\t1.0\tcomplete",
+        )
+        .unwrap();
+        assert!(sample.partial);
+        assert_eq!(sample.names().collect::<Vec<_>>(), [b"\xff".as_slice()]);
+
+        let over_limit: String = (0..=MAX_INTERFACES)
+            .map(|index| format!("network\tveth{index}\t{index}\t7\t8\n"))
+            .collect();
+        let sample = decode(format!("{over_limit}network-end\t1.0\tcomplete").as_bytes()).unwrap();
+        assert!(sample.partial);
+        assert_eq!(sample.names().len(), MAX_INTERFACES);
+    }
+}

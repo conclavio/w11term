@@ -84,6 +84,30 @@ class HealthProbe(unittest.TestCase):
                 [b"pressure\tcpu\t" + cpu],
             )
 
+    def test_network_rows_use_the_receive_and_transmit_byte_fields(self):
+        with tempfile.TemporaryDirectory(prefix="w11term-network-") as directory:
+            device = Path(directory) / "net-dev"
+            device.write_bytes(
+                b"Inter-| Receive | Transmit\n face |bytes ...\n"
+                b"  lo: 18446744073709551615 7 8 9 10 11 12 13 2048 3 4 5 6 7 8 9\n"
+            )
+            probe = (ROOT / "src/ssh/health-probe.sh").read_bytes().replace(
+                b"/proc/net/dev", os.fsencode(device)
+            )
+            lines = subprocess.run(
+                ["/bin/sh"], input=probe, capture_output=True, check=True, timeout=7
+            ).stdout.splitlines()
+        index = Path("/sys/class/net/lo/ifindex").read_bytes().strip()
+        self.assertIn(b"network\tlo\t" + index + b"\t18446744073709551615\t2048", lines)
+        uptime = next(line.split(b"\t")[1] for line in lines if line.startswith(b"uptime\t"))
+        self.assertIn(b"network-end\t" + uptime + b"\tcomplete", lines)
+
+        missing = subprocess.run(
+            ["/bin/sh"], input=probe, capture_output=True, check=True, timeout=7
+        ).stdout.splitlines()
+        self.assertEqual(missing[-1], b"end")
+        self.assertFalse(any(line.startswith(b"network") for line in missing))
+
     def test_process_rows_preserve_identity_and_sanitize_the_linux_comm_field(self):
         comm_path = Path("/proc/self/comm")
         original = comm_path.read_bytes().removesuffix(b"\n")

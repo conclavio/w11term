@@ -934,6 +934,8 @@ Open **Processes** in SSH Health to browse the latest process sample. Filter by 
 
 Open **Pressure stalls** in SSH Health to see how often workloads waited on CPU, memory, or I/O. The table shows the kernel’s 10-second, 1-minute, and 5-minute averages. **Some** measures time when at least one task stalled. **Full** measures time when all non-idle tasks stalled and is shown for memory and I/O. A dash marks a reading the host did not report. These metrics share the existing Health refresh. [Linux pressure stall information](https://docs.kernel.org/accounting/psi.html)
 
+Open **Network** to see average receive and transmit rates for each interface since the previous Health sample. New interfaces and reset counters show **Measuring traffic…** until there are comparable readings. The probe reports up to 512 interfaces and flags a partial sample. [Linux interface statistics](https://docs.kernel.org/6.14/networking/statistics.html)
+
 ## Resize SSH Health
 
 Open **SSH Health** from the tab menu. Drag the divider along the sidebar’s left edge, or use **SSH Health sidebar width** in its header to narrow, widen, or reset it with the keyboard. w11term remembers the width between launches and fits it to smaller windows so the terminal stays visible.

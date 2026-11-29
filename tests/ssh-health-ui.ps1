@@ -41,6 +41,19 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled) {
             "pressure${tick}io${tick}some avg10=7.25 avg60=2.00 avg300=0.75 total=123450"
         )
     }
+    if (!$Cooled) {
+        $netTime = if ($Second) { '86466.35' } else { '86461.10' }
+        $ethRx = if ($Second) { 11776 } else { 1024 }
+        $loRx = if ($Second) { 0 } else { 100 }
+        $vethIndex = if ($Second) { 11 } else { 10 }
+        $vethRx = if ($Second) { 200 } else { 100 }
+        $lines += @(
+            "network${tick}eth0${tick}2${tick}${ethRx}${tick}2048",
+            "network${tick}lo${tick}1${tick}${loRx}${tick}100",
+            "network${tick}veth0${tick}${vethIndex}${tick}${vethRx}${tick}100",
+            "network-end${tick}${netTime}${tick}complete"
+        )
+    }
     $lines += 'end'
     [IO.File]::WriteAllText((Join-Path $fixture 'health-sample'), ($lines -join "`n") + "`n")
 }
@@ -112,10 +125,20 @@ try {
             (Find-Element '5.0 GiB available of 8.0 GiB') -and
             (Find-Element 'Pressure data unavailable')
     }
+    $dot = ' ' + [char]0xb7 + ' '
+    $measuring = 'Measuring traffic' + [char]0x2026
+    Set-NativeExpansion 'Network' $true
+    $null = Wait-Until 'first network sample discovers interfaces without inventing rates' {
+        (Find-Element '3 interfaces') -and (Find-Element "eth0${dot}$measuring")
+    }
     Write-Snapshot -Second
     Click-Health 'Refresh SSH Health'
     $null = Wait-Until 'the combined CPU usage uses two snapshots' { Find-Element '25%' }
-    $dot = ' ' + [char]0xb7 + ' '
+    $null = Wait-Until 'per-interface traffic distinguishes zero from reset and replacement' {
+        (Find-Element "eth0${dot}RX 2.0 KiB/s${dot}TX 0 B/s") -and
+            (Find-Element "lo${dot}$measuring") -and (Find-Element "veth0${dot}$measuring")
+    }
+    Set-NativeExpansion 'Network' $false
     $null = Wait-Until 'the pressure summary names all three resources' {
         Find-Element "10 s${dot}CPU 15.25%${dot}Memory 2.50%${dot}I/O 7.25%"
     }
