@@ -2002,6 +2002,8 @@ Use **Change type** to show one exact category, such as **Added call**, **Missin
 
 Use **Alignment confidence** to show reliable or uncertain matches across any change type. It combines with the other filters and stays selected when you swap runs. **All alignments** shows either confidence level.
 
+Expand **Filter by process** above the change list to enter the working PID, the failing PID, or both. Apply the filter to show changes for that process pair, including calls added or removed on either side. The list shows the recorded PIDs alongside the syscall and resource. Missing PIDs and combinations that do not form a process pair are reported when you apply the filter. Swapping the runs swaps the two PID filters.
+
 Expand **Time window**, enter either or both inclusive bounds in milliseconds, and select **Apply time window**. Clear both fields and apply to show every time again. The window uses each run's start or the current timing reference and updates when you change that reference or swap runs. It combines with the applied text, change type, and alignment filters. You can still inspect other pairs in a repeated group. If the selected pair falls outside the applied filters, the export uses the pair that matched.
 
 Choose **Export comparison…**, then choose Text or JSON under **Save as type**. Both formats include all changes that pass the applied filter and timing setting across every results page, with counts, available duration deltas, and source file and line references. If you set a timing reference, both formats include it and the available offsets. Text includes the original lines within the viewer's preview limits. JSON uses the CLI schema below.
@@ -2011,6 +2013,8 @@ Use `compare-syscall-traces` to compare saved runs from a script without a GUI o
 Use `--change-kind result|added|missing|count|unaligned|timing` to select one exact category. `--change-kind timing` also enables the timing thresholds. When a category is selected, viewer and CLI JSON reports include `change_kind`. A CLI `--fail-on-change` check uses the same category and text filters.
 
 Use `--alignment reliable|uncertain` to select rows by alignment confidence. Viewer and CLI JSON exports record the selection in `alignment_filter`. In a reliable-only `--fail-on-change` check, uncertain rows that pass the other filters are counted in `excluded_uncertain_changes` when present. If the check finds only those uncertain matches, it exits inconclusive even though the displayed results are empty.
+
+Use `--working-pid PID` and `--failing-pid PID` to apply the same process filter in the CLI. JSON records the active filters in `working_pid_filter` and `failing_pid_filter`, and the recorded process pair for each row in `working_pid` and `failing_pid` when available. Replaying a comparison report restores its applied PID filters.
 
 Use `--time-from-ms` and `--time-through-ms` to select changes by when the calls started. Both bounds are inclusive and either can be omitted. Values are signed milliseconds with up to six decimal places, relative to the start of each run or to the selected `--anchor`. A pair qualifies if its working or failing start is inside the window. In a repeated group, one changed pair must satisfy both the time window and any errno search. The report gives that pair's source lines, while group counts and representative values still describe the whole group.
 

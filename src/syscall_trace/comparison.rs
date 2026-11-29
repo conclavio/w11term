@@ -1,4 +1,5 @@
 use super::{CaptureCoverage, CapturePresetMismatch, Event, Outcome, Trace, argument_values};
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
@@ -90,6 +91,7 @@ pub struct Scope {
     kind: Option<Kind>,
     alignment: Option<Alignment>,
     time_window: Option<TimeWindow>,
+    pids: [Option<NonZeroU32>; 2],
 }
 
 impl Scope {
@@ -99,6 +101,7 @@ impl Scope {
             kind,
             alignment: None,
             time_window: None,
+            pids: [None; 2],
         }
     }
 
@@ -110,6 +113,15 @@ impl Scope {
     pub fn with_time_window(mut self, window: Option<TimeWindow>) -> Self {
         self.time_window = window;
         self
+    }
+
+    pub fn with_pids(mut self, pids: [Option<NonZeroU32>; 2]) -> Self {
+        self.pids = pids;
+        self
+    }
+
+    pub fn pids(self) -> [Option<NonZeroU32>; 2] {
+        self.pids
     }
 
     pub fn include_timing(self) -> bool {
@@ -137,6 +149,13 @@ impl Scope {
         self.alignment
             .is_none_or(|alignment| uncertain == (alignment == Alignment::Uncertain))
     }
+
+    fn matches_pids(self, pids: [Option<NonZeroU32>; 2]) -> bool {
+        self.pids
+            .into_iter()
+            .zip(pids)
+            .all(|(expected, recorded)| expected.is_none() || expected == recorded)
+    }
 }
 
 pub struct Row {
@@ -144,6 +163,7 @@ pub struct Row {
     pub call: Arc<str>,
     pub resource: Arc<str>,
     pub process: Arc<str>,
+    pub pids: [Option<NonZeroU32>; 2],
     spans: [Range<usize>; 2],
     pub sample: usize,
     pub result: [Option<Arc<str>>; 2],
@@ -200,6 +220,12 @@ pub struct Comparison {
     timing_thresholds: TimingThresholds,
     orders: [Vec<usize>; 2],
     paired_events: Vec<Option<NonZeroU32>>,
+    process_pids: Vec<[Option<NonZeroU32>; 2]>,
+}
+
+struct ProcessIdentity {
+    image: Arc<str>,
+    pids: [Option<NonZeroU32>; 2],
 }
 
 impl Comparison {
@@ -215,6 +241,16 @@ impl Comparison {
         let traces = [working, failing];
         let processes = traces.each_ref().map(|trace| Processes::read(trace));
         let (pairs, identities) = pair_processes(&processes);
+        let process_pids = pairs
+            .iter()
+            .map(|pair| {
+                [0, 1].map(|side| {
+                    let process = &processes[side].entries[pair.index[side]?];
+                    let first = *process.events.first()?;
+                    traces[side].events[first].pid.and_then(NonZeroU32::new)
+                })
+            })
+            .collect();
         let normalized =
             [0, 1].map(|side| Normalized::new(&traces[side], &processes[side], &identities[side]));
         let mut comparison = Self {
@@ -225,9 +261,10 @@ impl Comparison {
             timing_thresholds,
             orders: Default::default(),
             paired_events: vec![None; traces[0].events.len()],
+            process_pids,
         };
         let mut timing_rows = Vec::new();
-        for pair in pairs {
+        for (index, pair) in pairs.into_iter().enumerate() {
             let runs = [0, 1].map(|side| match pair.index[side] {
                 Some(index) => normalized[side].runs(&processes[side].entries[index].events),
                 None => Vec::new(),
@@ -240,7 +277,11 @@ impl Comparison {
                     index.and_then(|index| processes[side].entries[index].image.clone())
                 })
                 .unwrap_or_else(|| "Executable unavailable".into());
-            comparison.compare_process(&runs, image, pair.uncertain, &mut timing_rows);
+            let process = ProcessIdentity {
+                image,
+                pids: comparison.process_pids[index],
+            };
+            comparison.compare_process(&runs, &process, pair.uncertain, &mut timing_rows);
             if comparison.non_timing_full(&timing_rows) {
                 comparison.limited = true;
                 break;
@@ -308,9 +349,30 @@ impl Comparison {
     }
 
     pub fn row_in_scope(&self, index: usize, scope: Scope) -> bool {
-        self.rows
-            .get(index)
-            .is_some_and(|row| scope.includes(row.kind) && scope.matches_alignment(row.uncertain))
+        self.rows.get(index).is_some_and(|row| {
+            scope.includes(row.kind)
+                && scope.matches_alignment(row.uncertain)
+                && scope.matches_pids(row.pids)
+        })
+    }
+
+    /// Validate selected PIDs against the process pairs, including pairs with no changes.
+    pub fn validate_pids(&self, pids: [Option<NonZeroU32>; 2]) -> Result<()> {
+        for (side, label) in ["Working", "Failing"].into_iter().enumerate() {
+            if let Some(pid) = pids[side] {
+                ensure!(
+                    self.process_pids.iter().any(|pair| pair[side] == Some(pid)),
+                    "{label} PID {pid} was not present in the trace"
+                );
+            }
+        }
+        if let [Some(working), Some(failing)] = pids {
+            ensure!(
+                self.process_pids.contains(&pids),
+                "Working PID {working} and failing PID {failing} do not form a process pair"
+            );
+        }
+        Ok(())
     }
 
     pub fn event(&self, row: &Row, side: usize, sample: usize) -> Option<usize> {
@@ -512,7 +574,7 @@ impl Comparison {
     fn compare_process(
         &mut self,
         runs: &[Vec<Run>; 2],
-        image: Arc<str>,
+        process: &ProcessIdentity,
         uncertain: bool,
         timing_rows: &mut Vec<usize>,
     ) {
@@ -545,7 +607,7 @@ impl Comparison {
                         self.store(
                             [before, after],
                             difference,
-                            image.clone(),
+                            process,
                             uncertain || ambiguous_anchor,
                             timing_rows,
                         );
@@ -558,7 +620,7 @@ impl Comparison {
                     self.store(
                         [before, None],
                         Difference::new(Kind::Missing),
-                        image.clone(),
+                        process,
                         uncertain,
                         timing_rows,
                     );
@@ -568,7 +630,7 @@ impl Comparison {
                     self.store(
                         [None, after],
                         Difference::new(Kind::Added),
-                        image.clone(),
+                        process,
                         uncertain,
                         timing_rows,
                     );
@@ -589,7 +651,7 @@ impl Comparison {
                                 self.store(
                                     found,
                                     Difference::new(kind),
-                                    image.clone(),
+                                    process,
                                     uncertain || anchor.ambiguous,
                                     timing_rows,
                                 );
@@ -600,7 +662,7 @@ impl Comparison {
                         self.store(
                             [before, after],
                             Difference::new(Kind::Unaligned),
-                            image.clone(),
+                            process,
                             true,
                             timing_rows,
                         );
@@ -617,7 +679,7 @@ impl Comparison {
         &mut self,
         runs: [Option<&Run>; 2],
         difference: Difference,
-        process: Arc<str>,
+        process: &ProcessIdentity,
         uncertain: bool,
         timing_rows: &mut Vec<usize>,
     ) {
@@ -688,7 +750,8 @@ impl Comparison {
             kind: difference.kind,
             call,
             resource,
-            process,
+            process: process.image.clone(),
+            pids: process.pids,
             spans,
             sample,
             result,

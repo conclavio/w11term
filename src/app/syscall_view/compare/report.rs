@@ -1,6 +1,6 @@
 use super::{
     Comparison, ComparisonKind, ComparisonRow, ComparisonScope, ComparisonTimingAnchor, ViewState,
-    delta, evidence_text, limit_notice, safe_text, time_window, timing_text,
+    delta, evidence_text, limit_notice, process_scope, safe_text, time_window, timing_text,
 };
 use crate::app::openrouter_assistance::clip;
 use std::{
@@ -35,6 +35,9 @@ impl ViewState {
         }
         if let Some(alignment) = self.alignment {
             let _ = writeln!(preview, "Alignment · {}", alignment.label());
+        }
+        if let Some(pids) = process_scope::label(self.scope().pids()) {
+            let _ = writeln!(preview, "Process filter · {pids}");
         }
         if let Some(window) = self.scope().time_window() {
             let _ = writeln!(
@@ -150,6 +153,9 @@ fn review_row(output: &mut String, row: &ComparisonRow, first_divergence: bool) 
     }
     if !row.process.is_empty() {
         let _ = write!(output, " · Executable {}", review_field(&row.process));
+    }
+    if let Some(pids) = process_scope::label(row.pids) {
+        let _ = write!(output, " · {pids}");
     }
     let [working, failing] = row.counts();
     let _ = write!(output, " · Working {working}, failing {failing}");
@@ -270,6 +276,9 @@ impl Snapshot {
         if let Some(alignment) = self.scope.alignment() {
             writeln!(output, "Alignment · {}", alignment.label())?;
         }
+        if let Some(pids) = process_scope::label(self.scope.pids()) {
+            writeln!(output, "Process filter · {pids}")?;
+        }
         if let Some(window) = self.scope.time_window() {
             writeln!(
                 output,
@@ -327,6 +336,9 @@ impl Snapshot {
                 field(&row.resource),
             )?;
             writeln!(output, "   Executable · {}", field(&row.process))?;
+            if let Some(pids) = process_scope::label(row.pids) {
+                writeln!(output, "   {pids}")?;
+            }
             let [left, right] = row.counts();
             writeln!(
                 output,

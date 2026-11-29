@@ -7,6 +7,7 @@ use trace::{
 
 mod aggregate;
 mod coverage;
+mod process_scope;
 mod report;
 mod time_window;
 mod timing;
@@ -40,6 +41,9 @@ pub enum Action {
     Timing(TabId, bool),
     Kind(TabId, Option<ComparisonKind>),
     Alignment(TabId, Option<ComparisonAlignment>),
+    ProcessFilterExpanded(TabId, bool),
+    ProcessFilterInput(TabId, usize, String),
+    ApplyProcessFilter(TabId),
     TimingThreshold(TabId, usize, String),
     ApplyTimingThresholds(TabId),
     TimeWindowExpanded(TabId, bool),
@@ -112,6 +116,7 @@ pub(super) struct ViewState {
     timing: bool,
     change_kind: Option<ComparisonKind>,
     alignment: Option<ComparisonAlignment>,
+    process_filter: process_scope::Draft,
     timing_input: timing::Draft,
     time_window_input: time_window::Draft,
     query: String,
@@ -186,6 +191,7 @@ impl TerminalApp {
                             state.timing_picker = Default::default();
                             if rebuilt.swapped {
                                 state.aggregate = Default::default();
+                                state.process_filter.swap();
                             }
                             state.select(rebuilt.selection.map(|(row, _)| row));
                             if let Some((_, sample)) = rebuilt.selection {
@@ -316,6 +322,29 @@ impl TerminalApp {
                     state.filter(false);
                 }
             }
+            Action::ProcessFilterExpanded(tab, expanded) => {
+                if let Some(state) = self.comparison_input(tab) {
+                    state.process_filter.expanded = expanded;
+                }
+            }
+            Action::ProcessFilterInput(tab, side, input) => {
+                if let Some(state) = self.comparison_input(tab) {
+                    state.process_filter.update(side, input);
+                }
+            }
+            Action::ApplyProcessFilter(tab) => {
+                if let Some(page) = self.comparison_page(tab)
+                    && let Some(compare) = &page.comparison.compare
+                {
+                    match page.comparison.process_filter.apply(compare) {
+                        Ok(()) => {
+                            page.comparison.filter(false);
+                            page.status = None;
+                        }
+                        Err(error) => page.status = Some(error.to_string()),
+                    }
+                }
+            }
             Action::TimingThreshold(tab, index, text) => {
                 if let Some(state) = self.comparison_input(tab) {
                     state.timing_input.update(index, text);
@@ -387,12 +416,16 @@ impl TerminalApp {
     }
 
     fn comparison_input(&mut self, tab: TabId) -> Option<&mut ViewState> {
-        let page = self.syscall_page(tab)?;
-        (page.comparison.open
-            && !page.comparison.aggregate.open
-            && !page.comparison.timing_picker.open
-            && page.pending.is_none())
-        .then_some(&mut page.comparison)
+        self.comparison_page(tab).map(|page| &mut page.comparison)
+    }
+
+    fn comparison_page(&mut self, tab: TabId) -> Option<&mut PageState> {
+        self.syscall_page(tab).filter(|page| {
+            page.comparison.open
+                && !page.comparison.aggregate.open
+                && !page.comparison.timing_picker.open
+                && page.pending.is_none()
+        })
     }
 
     fn rebuild_syscall_comparison(
@@ -672,10 +705,14 @@ impl ViewState {
         ComparisonScope::new(self.timing, self.change_kind)
             .with_alignment(self.alignment)
             .with_time_window(self.applied.as_ref().and_then(|filter| filter.spec.window))
+            .with_pids(self.process_filter.applied())
     }
 
     fn filter_active(&self) -> bool {
-        self.applied.is_some() || self.change_kind.is_some() || self.alignment.is_some()
+        self.applied.is_some()
+            || self.change_kind.is_some()
+            || self.alignment.is_some()
+            || self.process_filter.applied().iter().any(Option::is_some)
     }
 
     pub(super) fn working(&self) -> Option<&Arc<Trace>> {
@@ -1080,12 +1117,16 @@ impl ViewState {
                     } else {
                         ""
                     };
-                    let label = format!(
+                    let mut label = format!(
                         "{lead}{} · {} · {}{uncertain}",
                         row.kind.label(),
                         row.call,
                         safe_text(&resource)
                     );
+                    if let Some(pids) = process_scope::label(row.pids) {
+                        label.push_str(" · ");
+                        label.push_str(&pids);
+                    }
                     KeyedView::new(
                         index.to_string(),
                         ListViewItem::new().automation_name(&label).content(
@@ -1101,6 +1142,7 @@ impl ViewState {
             .row_spacing(6.0)
             .children((
                 StackPanel::new().spacing(6.0).children((
+                    self.process_filter.view(tab, idle, ctx),
                     TextBlock::new()
                         .text(summary)
                         .text_wrapping(TextWrapping::Wrap),

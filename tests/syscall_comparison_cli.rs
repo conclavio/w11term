@@ -884,6 +884,8 @@ fn replays_applied_options_from_a_comparison_report_with_explicit_inputs() {
         &["--include-timing"],
         &["--change-kind", "added"],
         &["--alignment", "uncertain"],
+        &["--working-pid", "21"],
+        &["--failing-pid", "77"],
         &["--min-timing-ms", "1"],
         &["--min-timing-percent", "25"],
         &["--time-from-ms", "0"],
@@ -953,6 +955,128 @@ fn replays_applied_options_from_a_comparison_report_with_explicit_inputs() {
     assert_eq!(old["include_timing"], false);
     assert_eq!(old["changes"], json!([]));
     assert!(old.get("time_window").is_none());
+}
+
+#[test]
+fn scopes_changes_to_paired_processes_and_keeps_one_sided_calls() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    fs::write(
+        path.join("working.strace"),
+        concat!(
+            "21 execve(\"/bin/launcher-a\", [\"a\"], NULL) = 0\n",
+            "21 clone(flags=SIGCHLD) = 22\n",
+            "22 execve(\"/bin/worker\", [\"worker\"], NULL) = 0\n",
+            "22 access(\"/tmp/settings\", R_OK) = 0\n",
+            "22 access(\"/tmp/removed\", R_OK) = 0\n",
+            "22 getuid() = 1000\n",
+            "31 execve(\"/bin/launcher-b\", [\"b\"], NULL) = 0\n",
+            "31 clone(flags=SIGCHLD) = 32\n",
+            "32 execve(\"/bin/worker\", [\"worker\"], NULL) = 0\n",
+            "32 access(\"/tmp/settings\", R_OK) = 0\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        path.join("failing.strace"),
+        concat!(
+            "81 execve(\"/bin/launcher-a\", [\"a\"], NULL) = 0\n",
+            "81 clone(flags=SIGCHLD) = 82\n",
+            "82 execve(\"/bin/worker\", [\"worker\"], NULL) = 0\n",
+            "82 access(\"/tmp/settings\", R_OK) = -1 EACCES (Denied)\n",
+            "82 getuid() = 1000\n",
+            "82 access(\"/tmp/added\", R_OK) = 0\n",
+            "91 execve(\"/bin/launcher-b\", [\"b\"], NULL) = 0\n",
+            "91 clone(flags=SIGCHLD) = 92\n",
+            "92 execve(\"/bin/worker\", [\"worker\"], NULL) = 0\n",
+            "92 access(\"/tmp/settings\", R_OK) = -1 ENOENT (Missing)\n",
+        ),
+    )
+    .unwrap();
+    let inputs = ["--working", "working.strace", "--failing", "failing.strace"];
+    let all = report(&compare(path, &inputs));
+    assert_eq!(all["changes"].as_array().unwrap().len(), 4);
+    assert!(all.get("working_pid_filter").is_none());
+    let scoped = [
+        &inputs[..],
+        &[
+            "--working-pid",
+            "22",
+            "--failing-pid",
+            "82",
+            "--alignment",
+            "reliable",
+        ],
+    ]
+    .concat();
+    let result = report(&compare(path, &scoped));
+    assert_eq!(result["working_pid_filter"], 22);
+    assert_eq!(result["failing_pid_filter"], 82);
+    let changes = result["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 3);
+    assert!(changes.iter().all(|change| {
+        change["executable"] == "/bin/worker"
+            && change["working_pid"] == 22
+            && change["failing_pid"] == 82
+    }));
+    let added = changes
+        .iter()
+        .find(|change| change["kind"] == "added")
+        .unwrap();
+    assert!(added["working_evidence"].is_null());
+    let missing = changes
+        .iter()
+        .find(|change| change["kind"] == "missing")
+        .unwrap();
+    assert!(missing["failing_evidence"].is_null());
+    let checked = [
+        &scoped[..],
+        &["--fail-on-change", "--filter", "access EACCES"],
+    ]
+    .concat();
+    let checked = report_with_code(&compare(path, &checked), 2);
+    assert_eq!(checked["change_check"]["confirmed_changes"], 1);
+    assert_eq!(checked["changes"][0]["failing_evidence"]["errno"], "EACCES");
+
+    let saved = "process filter.json";
+    fs::write(path.join(saved), serde_json::to_vec(&result).unwrap()).unwrap();
+    let replay = [&inputs[..], &["--options-from-report", saved]].concat();
+    assert_eq!(report(&compare(path, &replay)), result);
+
+    let quiet = [&inputs[..], &["--working-pid", "21", "--fail-on-change"]].concat();
+    let quiet = report(&compare(path, &quiet));
+    assert_eq!(quiet["change_check"]["status"], "unchanged");
+    assert_eq!(quiet["changes"], json!([]));
+
+    for (options, message) in [
+        (
+            &["--working-pid", "0"][..],
+            "requires a positive process ID",
+        ),
+        (
+            &["--failing-pid", "22", "--fail-on-change"][..],
+            "Failing PID 22 was not present",
+        ),
+        (
+            &[
+                "--working-pid",
+                "22",
+                "--failing-pid",
+                "92",
+                "--fail-on-change",
+            ][..],
+            "do not form a process pair",
+        ),
+    ] {
+        let failed = compare(path, &[&inputs[..], options].concat());
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(failed.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&failed.stderr).unwrap();
+        assert!(
+            error["error"].as_str().unwrap().contains(message),
+            "{error}"
+        );
+    }
 }
 
 #[test]

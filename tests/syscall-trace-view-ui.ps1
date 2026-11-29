@@ -916,6 +916,68 @@ try {
             $right.Contains('-3.000 ms from timing reference') -and
             !(Find-TraceGroup '*Changed result*access*/tmp/phase-ready*')
     }
+
+    $processBefore = Join-Path $State 'process working.strace'
+    $processAfter = Join-Path $State 'process failing.strace'
+    [IO.File]::WriteAllText($processBefore, @'
+21 execve("/bin/launcher-a", ["a"], NULL) = 0
+21 clone(flags=SIGCHLD) = 22
+22 execve("/bin/worker", ["worker"], NULL) = 0
+22 access("/tmp/settings", R_OK) = 0
+31 execve("/bin/launcher-b", ["b"], NULL) = 0
+31 clone(flags=SIGCHLD) = 32
+32 execve("/bin/worker", ["worker"], NULL) = 0
+32 access("/tmp/settings", R_OK) = 0
+'@ + [char]10)
+    [IO.File]::WriteAllText($processAfter, @'
+81 execve("/bin/launcher-a", ["a"], NULL) = 0
+81 clone(flags=SIGCHLD) = 82
+82 execve("/bin/worker", ["worker"], NULL) = 0
+82 access("/tmp/settings", R_OK) = -1 EACCES (Denied)
+82 access("/tmp/added", R_OK) = 0
+91 execve("/bin/launcher-b", ["b"], NULL) = 0
+91 clone(flags=SIGCHLD) = 92
+92 execve("/bin/worker", ["worker"], NULL) = 0
+92 access("/tmp/settings", R_OK) = -1 ENOENT (Missing)
+'@ + [char]10)
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','syscall-trace',
+        '--file',$processBefore,'--compare-with',$processAfter)
+    $scope = Wait-Until 'both workers and their process filter' {
+        if ((Find-TraceGroup '*Changed result*/tmp/settings*Working PID 22*Failing PID 82*') -and
+            (Find-TraceGroup '*Changed result*/tmp/settings*Working PID 32*Failing PID 92*')) {
+            Find-Element 'Syscall comparison process filter'
+        }
+    }
+    $scope.GetCurrentPattern($expand).Expand()
+    Set-TraceField 'Working PID filter' '22'
+    Set-TraceField 'Failing PID filter' '92'
+    Click 'Apply process filter'
+    $null = Wait-Until 'different workers cannot be used as a single process pair' {
+        (Find-Element 'Working PID 22 and failing PID 92 do not form a process pair') -and
+            (Find-TraceGroup '*Changed result*Working PID 32*Failing PID 92*')
+    }
+    Set-TraceField 'Failing PID filter' '82'
+    Click 'Apply process filter'
+    $null = Wait-Until 'the process filter retains the added call in the selected worker' {
+        (Find-Element "2 matching change rows${dot}Page 1 of 1") -and
+            (Find-TraceGroup '*Added call*/tmp/added*Working PID 22*Failing PID 82*') -and
+            !(Find-TraceGroup '*Changed result*Working PID 32*Failing PID 92*')
+    }
+    (Find-Element 'Syscall comparison process filter').GetCurrentPattern($expand).Collapse()
+    $processReport = Join-Path $State 'process comparison.json'
+    Save-Comparison $processReport -Json
+    $null = Wait-Until 'process filter JSON export' { [IO.File]::Exists($processReport) }
+    $report = [IO.File]::ReadAllText($processReport) | ConvertFrom-Json
+    if ($report.working_pid_filter -ne 22 -or $report.failing_pid_filter -ne 82 -or
+        $report.changes.Count -ne 2 -or @($report.changes | Where-Object { $_.working_pid -ne 22 -or $_.failing_pid -ne 82 }).Count -ne 0) {
+        throw 'The viewer exported a different process pair'
+    }
+    Click $swapLabel
+    $null = Wait-Until 'the process filter follows its runs after a swap' {
+        (Find-Element "Filter by process${dot}Working PID 82${dot}Failing PID 22") -and
+            (Find-TraceGroup '*Missing call*/tmp/added*Working PID 82*Failing PID 22*') -and
+            !(Find-TraceGroup '*Changed result*Working PID 92*Failing PID 32*')
+    }
 } finally {
     Close-FixtureApp $app
 }

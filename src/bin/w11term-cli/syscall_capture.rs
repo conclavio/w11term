@@ -7,6 +7,7 @@ use std::{
     collections::BTreeMap,
     fs::File,
     io::{BufReader, Write},
+    num::NonZeroU32,
     path,
     path::PathBuf,
     process::ExitCode,
@@ -112,7 +113,7 @@ pub(super) fn inspect_files(args: &[String], stdout: &mut dyn Write) -> Result<(
             "--trace" => traces.push(path::absolute(value()?)?),
             "--pid" => {
                 ensure!(pid.is_none(), "specify {flag} only once");
-                pid = Some(parse_summary_pid(flag, value()?)?);
+                pid = Some(parse_pid(flag, value()?)?.get());
             }
             "--sort" => {
                 ensure!(sort.is_none(), "specify {flag} only once");
@@ -167,7 +168,7 @@ pub(super) fn compare_summaries(args: &[String], stdout: &mut dyn Write) -> Resu
             "--working-pid" | "--failing-pid" => {
                 let pid = &mut pids[usize::from(flag == "--failing-pid")];
                 ensure!(pid.is_none(), "specify {flag} only once");
-                *pid = Some(parse_summary_pid(flag, value()?)?);
+                *pid = Some(parse_pid(flag, value()?)?.get());
             }
             "--sort" => {
                 ensure!(sort.is_none(), "specify {flag} only once");
@@ -252,11 +253,9 @@ pub(super) fn compare_summaries(args: &[String], stdout: &mut dyn Write) -> Resu
     })
 }
 
-fn parse_summary_pid(flag: &str, value: &str) -> Result<u32> {
+fn parse_pid(flag: &str, value: &str) -> Result<NonZeroU32> {
     value
-        .parse::<u32>()
-        .ok()
-        .filter(|&pid| pid > 0)
+        .parse::<NonZeroU32>()
         .with_context(|| format!("{flag} requires a positive process ID"))
 }
 
@@ -274,6 +273,7 @@ pub(super) const COMPARE_HELP: &str = concat!(
     "[--options-from-report PATH | [--filter TEXT] [--include-timing] ",
     "[--change-kind result|added|missing|count|unaligned|timing] ",
     "[--alignment reliable|uncertain] ",
+    "[--working-pid PID] [--failing-pid PID] ",
     "[--min-timing-ms MS] [--min-timing-percent PERCENT] ",
     "[--time-from-ms MS] [--time-through-ms MS] ",
     "[--anchor WORKING_FILE:LINE,FAILING_FILE:LINE]] ",
@@ -288,6 +288,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
     let mut filter = None;
     let mut change_kind = None;
     let mut alignment = None;
+    let mut pids = [None; 2];
     let mut output_file = None;
     let mut options_file = None;
     let mut include_timing = false;
@@ -331,6 +332,11 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
                         .find(|alignment| alignment.key() == key)
                         .context("--alignment requires reliable or uncertain")?,
                 );
+            }
+            "--working-pid" | "--failing-pid" => {
+                let pid = &mut pids[usize::from(flag == "--failing-pid")];
+                ensure!(pid.is_none(), "specify {flag} only once");
+                *pid = Some(parse_pid(flag, value()?)?);
             }
             "--fail-on-change" => {
                 ensure!(!fail_on_change, "specify {flag} only once");
@@ -383,6 +389,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
             !include_timing
                 && change_kind.is_none()
                 && alignment.is_none()
+                && pids.iter().all(Option::is_none)
                 && filter.is_none()
                 && anchor.is_none()
                 && minimum_ms.is_none()
@@ -399,7 +406,8 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
         let window = ComparisonTimeWindow::parse(time_from, time_through)?;
         let scope = ComparisonScope::new(include_timing, change_kind)
             .with_alignment(alignment)
-            .with_time_window(window);
+            .with_time_window(window)
+            .with_pids(pids);
         ensure!(
             scope.include_timing() || (minimum_ms.is_none() && minimum_percent.is_none()),
             "Timing thresholds require --include-timing or --change-kind timing"

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize, Serializer, ser::SerializeSeq};
 use std::{
     borrow::Cow,
     io::{self, BufWriter, Read, Write},
+    num::NonZeroU32,
     path::Path,
 };
 
@@ -61,7 +62,8 @@ impl Options {
             .transpose()?;
         let scope = Scope::new(report.include_timing, report.change_kind)
             .with_alignment(report.alignment_filter)
-            .with_time_window(report.time_window);
+            .with_time_window(report.time_window)
+            .with_pids([report.working_pid_filter, report.failing_pid_filter]);
         Ok(Self {
             filter: report.filter,
             scope,
@@ -79,6 +81,8 @@ struct SavedOptions {
     change_kind: Option<Kind>,
     alignment_filter: Option<Alignment>,
     time_window: Option<TimeWindow>,
+    working_pid_filter: Option<NonZeroU32>,
+    failing_pid_filter: Option<NonZeroU32>,
     timing_thresholds: Option<TimingThresholds>,
     timing_anchor: Option<SavedAnchor>,
     #[serde(rename = "changes")]
@@ -116,6 +120,7 @@ impl Comparison {
         anchor: Option<TimingAnchor>,
         output: impl Write,
     ) -> io::Result<()> {
+        self.validate_pids(scope.pids()).map_err(io::Error::other)?;
         let filter = report_filter(query);
         let (rows, unplaced) = self.matching_evidence(filter, scope, anchor);
         self.write_report(
@@ -146,6 +151,7 @@ impl Comparison {
         anchor: Option<TimingAnchor>,
         output: impl Write,
     ) -> io::Result<ChangeCheckStatus> {
+        self.validate_pids(scope.pids()).map_err(io::Error::other)?;
         let filter = report_filter(query);
         let (mut rows, unplaced) =
             self.matching_evidence(filter, scope.with_alignment(None), anchor);
@@ -251,6 +257,7 @@ impl Comparison {
         anchor: Option<TimingAnchor>,
         output: impl Write,
     ) -> io::Result<()> {
+        self.validate_pids(scope.pids()).map_err(io::Error::other)?;
         let unplaced = scope.time_window().map_or(0, |_| {
             self.search_evidence(report_filter(filter), scope, anchor)
                 .unplaced
@@ -292,6 +299,7 @@ impl Comparison {
             ));
         }
         let [working, failing] = coverage.sources;
+        let [working_pid_filter, failing_pid_filter] = scope.pids();
         let report = Report {
             schema_version: SCHEMA_VERSION,
             working: source(&self.traces[0], working),
@@ -300,6 +308,8 @@ impl Comparison {
             include_timing: scope.include_timing(),
             change_kind: scope.kind(),
             alignment_filter: scope.alignment(),
+            working_pid_filter,
+            failing_pid_filter,
             time_window: scope.time_window(),
             unplaced_time_changes: (unplaced_time_changes != 0).then_some(unplaced_time_changes),
             timing_thresholds: self.timing_thresholds.custom(),
@@ -360,6 +370,10 @@ struct Report<'a> {
     change_kind: Option<Kind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     alignment_filter: Option<Alignment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    working_pid_filter: Option<NonZeroU32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failing_pid_filter: Option<NonZeroU32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     time_window: Option<TimeWindow>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -457,11 +471,14 @@ impl Serialize for Changes<'_> {
             let [working_result, failing_result] =
                 row.result.each_ref().map(|value| value.as_deref());
             let [working_duration_ns, failing_duration_ns] = row.durations;
+            let [working_pid, failing_pid] = row.pids;
             changes.serialize_element(&Change {
                 kind: row.kind,
                 syscall: &row.call,
                 resource: &row.resource,
                 executable: &row.process,
+                working_pid,
+                failing_pid,
                 first_divergence: Some(index) == first,
                 uncertain: row.uncertain,
                 working_count,
@@ -491,6 +508,10 @@ struct Change<'a> {
     syscall: &'a str,
     resource: &'a str,
     executable: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    working_pid: Option<NonZeroU32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failing_pid: Option<NonZeroU32>,
     first_divergence: bool,
     uncertain: bool,
     working_count: usize,
