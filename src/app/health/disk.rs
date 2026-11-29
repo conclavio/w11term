@@ -24,7 +24,7 @@ pub enum Action {
     Finished(Arc<()>, Result<Box<DiskUsage>, String>),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Device {
     pub(super) number: (u32, u32),
     pub(super) sequence: u64,

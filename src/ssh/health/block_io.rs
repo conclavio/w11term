@@ -1,7 +1,7 @@
 use super::{bytes_per_second, comparable_interval};
 use std::{collections::BTreeMap, str::FromStr, time::Duration};
 
-const MAX_DEVICES: usize = 512;
+pub const MAX_DEVICES: usize = 512;
 const SECTOR_BYTES: u128 = 512;
 
 #[derive(Debug)]

@@ -194,6 +194,13 @@ try {
             (Find-Element "sda${dot}0% busy${dot}0 in flight") -and
             (Find-Element "sdb${dot}$measuringIo${dot}3 in flight")
     }
+    Click-Health 'Show history for nvme0n1'
+    $diskPeak = "nvme0n1 busy history${dot}Peak 60%"
+    $null = Wait-Until 'Disk I/O history plots busy time, reads, and writes' {
+        (Find-Element $diskPeak) -and
+            (Find-Element "nvme0n1 Read history${dot}Peak 2.0 KiB/s") -and
+            (Find-Element "nvme0n1 Write history${dot}Peak 4.0 KiB/s")
+    }
     Set-NativeExpansion 'Disk I/O' $false
     $null = Wait-Until 'the pressure summary names all three resources' {
         Find-Element "10 s${dot}CPU 15.25%${dot}Memory 2.50%${dot}I/O 7.25%"
@@ -266,6 +273,9 @@ try {
     }
     Set-NativeExpansion 'Disk' $false
     Set-NativeExpansion 'Disk I/O' $true
+    $null = Wait-Until 'Disk I/O history retains the previous peak after cooling' {
+        (Find-Element $diskPeak) -and !(Find-Element "nvme0n1${dot}60% busy${dot}2 in flight")
+    }
     Click-Health 'Browse mountpoints for nvme0n1'
     $null = Wait-Until 'the device browser shows its bind mounts and excludes other filesystems' {
         (Find-Element 'Device 259:0') -and (Find-Element 'Scan disk /data archive' $button) -and
@@ -319,6 +329,11 @@ try {
             !(Find-Element 'Scan disk /data archive' $button)
     }
     Click-Health 'Back to Disk I/O'
+    Click-Health 'Show history for nvme0n1'
+    $waitingForDisk = 'Waiting for comparable disk samples' + [char]0x2026
+    $null = Wait-Until 'a replacement disk starts new history' {
+        (Find-Element $waitingForDisk) -and !(Find-Element $diskPeak)
+    }
     Set-NativeExpansion 'Disk I/O' $false
 
     [IO.File]::WriteAllText($mode, 'reject')

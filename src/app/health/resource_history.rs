@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::{BTreeSet, VecDeque};
-use w11term::ssh::health::{MAX_INTERFACES, Memory};
+use w11term::ssh::health::{BlockIoUsage, MAX_BLOCK_DEVICES, MAX_INTERFACES, Memory};
 
 const SLOTS: usize = 24;
 const LONG_INTERVAL: Duration = Duration::from_secs(12);
@@ -22,6 +22,57 @@ struct Slot {
     cores: BTreeMap<u32, u8>,
     memory: MemoryUsage,
     network: BTreeMap<network::InterfaceId, (u64, u64)>,
+    block: BTreeMap<disk::Device, BlockIoUsage>,
+}
+
+impl Slot {
+    fn add_network<'a>(
+        &mut self,
+        rates: impl Iterator<Item = (&'a network::InterfaceId, (u64, u64))> + Clone,
+    ) {
+        retain_peaks(&mut self.network, rates, MAX_INTERFACES, |peak, rates| {
+            peak.0 = peak.0.max(rates.0);
+            peak.1 = peak.1.max(rates.1);
+        });
+    }
+
+    fn add_block<'a>(
+        &mut self,
+        readings: impl Iterator<Item = (&'a disk::Device, BlockIoUsage)> + Clone,
+    ) {
+        retain_peaks(
+            &mut self.block,
+            readings,
+            MAX_BLOCK_DEVICES,
+            |peak, usage| {
+                peak.busy_percent = peak.busy_percent.max(usage.busy_percent);
+                peak.read_bytes_per_second =
+                    peak.read_bytes_per_second.max(usage.read_bytes_per_second);
+                peak.write_bytes_per_second = peak
+                    .write_bytes_per_second
+                    .max(usage.write_bytes_per_second);
+            },
+        );
+    }
+}
+
+fn retain_peaks<'a, K: Clone + Ord + 'a, V: Copy>(
+    peaks: &mut BTreeMap<K, V>,
+    readings: impl Iterator<Item = (&'a K, V)> + Clone,
+    limit: usize,
+    merge: impl Fn(&mut V, V),
+) {
+    for (id, value) in readings.clone() {
+        peaks
+            .entry(id.clone())
+            .and_modify(|peak| merge(peak, value))
+            .or_insert(value);
+    }
+    // Repeated refreshes can see different devices in the same interval.
+    if peaks.len() > limit {
+        let active: BTreeSet<_> = readings.map(|(id, _)| id).collect();
+        peaks.retain(|id, _| active.contains(id));
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -110,6 +161,7 @@ impl History {
                 cores: cores.collect(),
                 memory,
                 network: BTreeMap::new(),
+                block: BTreeMap::new(),
             }));
             return;
         }
@@ -125,28 +177,11 @@ impl History {
         }
     }
 
-    fn add_network<'a>(
-        &mut self,
-        rates: impl Iterator<Item = (&'a network::InterfaceId, (u64, u64))> + Clone,
-    ) {
-        let Some(slot) = self
-            .measured
+    fn current_slot(&mut self) -> Option<&mut Slot> {
+        self.measured
             .back_mut()
             .filter(|slot| slot.number == self.slot)
-        else {
-            return;
-        };
-        let slot = Arc::make_mut(slot);
-        for (id, (receive, transmit)) in rates.clone() {
-            let peak = slot.network.entry(id.clone()).or_default();
-            peak.0 = peak.0.max(receive);
-            peak.1 = peak.1.max(transmit);
-        }
-        // Repeated refreshes can see different links in one interval.
-        if slot.network.len() > MAX_INTERFACES {
-            let active: BTreeSet<_> = rates.map(|(id, _)| id).collect();
-            slot.network.retain(|id, _| active.contains(id));
-        }
+            .map(Arc::make_mut)
     }
 
     fn window(&self) -> Window {
@@ -162,6 +197,7 @@ impl History {
         snapshot: &Snapshot,
         previous: Option<&Snapshot>,
         network: Option<&network::Rows>,
+        block: Option<&block_io::Rows>,
     ) -> Sample {
         let consecutive = self.advance(at, snapshot.uptime_seconds);
         let previous = previous.filter(|_| consecutive);
@@ -173,8 +209,13 @@ impl History {
                 .filter_map(|&(id, usage)| usage.map(|usage| (id, usage))),
             MemoryUsage::new(&snapshot.memory),
         );
-        if consecutive && let Some(network) = network {
-            self.add_network(network.measurements());
+        if consecutive && let Some(slot) = self.current_slot() {
+            if let Some(network) = network {
+                slot.add_network(network.measurements());
+            }
+            if let Some(block) = block {
+                slot.add_block(block.measurements());
+            }
         }
         Sample {
             total,
@@ -235,26 +276,66 @@ impl Window {
     }
 
     pub(super) fn network_overview(&self, id: &network::InterfaceId, name: &str) -> View {
-        let series = self.network_series(id);
-        let Some(scale) = series.iter().flatten().map(|&(rx, tx)| rx.max(tx)).max() else {
+        let Some([receive, transmit]) = rate_charts(name, ["RX", "TX"], self.network_series(id))
+        else {
             return caption("Waiting for comparable traffic samples…").into();
-        };
-        let row = |direction, points| {
-            chart(
-                &format!("{name} {direction}"),
-                points,
-                scale.max(1),
-                12.0,
-                |rate| format!("{}/s", bytes(rate)),
-            )
-            .map_or_else(View::empty, |plot| chart_row(direction, plot))
         };
         StackPanel::new().spacing(3.0).children((
             caption("Last 2 minutes · Shared RX/TX scale"),
-            row("RX", series.map(|point| point.map(|(rx, _)| rx))),
-            row("TX", series.map(|point| point.map(|(_, tx)| tx))),
+            receive,
+            transmit,
         ))
     }
+
+    fn block_series(&self, id: &disk::Device) -> [Option<BlockIoUsage>; SLOTS] {
+        self.series(|slot| slot.block.get(id).copied())
+    }
+
+    pub(super) fn block_overview(&self, id: &disk::Device, name: &str) -> View {
+        let series = self.block_series(id);
+        let rates = series.map(|point| {
+            point.map(|usage| (usage.read_bytes_per_second, usage.write_bytes_per_second))
+        });
+        let Some([read, write]) = rate_charts(name, ["Read", "Write"], rates) else {
+            return caption("Waiting for comparable disk samples…").into();
+        };
+        let busy = percent_chart(
+            &format!("{name} busy"),
+            series.map(|point| point.map(|usage| usage.busy_percent)),
+            12.0,
+        )
+        .map_or_else(View::empty, |plot| chart_row("Busy", plot));
+        StackPanel::new().spacing(3.0).children((
+            caption("Last 2 minutes · Shared read/write scale"),
+            busy,
+            read,
+            write,
+        ))
+    }
+}
+
+fn rate_charts(
+    name: &str,
+    labels: [&str; 2],
+    series: [Option<(u64, u64)>; SLOTS],
+) -> Option<[View; 2]> {
+    let scale = series
+        .iter()
+        .flatten()
+        .map(|&(first, second)| first.max(second))
+        .max()?
+        .max(1);
+    let row = |label, points| {
+        chart(&format!("{name} {label}"), points, scale, 12.0, |rate| {
+            format!("{}/s", bytes(rate))
+        })
+        .map_or_else(View::empty, |plot| chart_row(label, plot))
+    };
+    let [first, second] = labels;
+    Some([
+        row(first, series.map(|point| point.map(|(rate, _)| rate))),
+        row(second, series.map(|point| point.map(|(_, rate)| rate))),
+    ])
 }
 
 fn chart_row(name: &str, plot: View) -> View {
@@ -490,10 +571,16 @@ mod tests {
 
         history.advance(start, 300);
         history.add(None, std::iter::empty(), memory);
-        history.add_network([(&original, (u64::MAX, 0))].into_iter());
+        history
+            .current_slot()
+            .unwrap()
+            .add_network([(&original, (u64::MAX, 0))].into_iter());
         let frozen = history.window();
         history.add(None, std::iter::empty(), memory);
-        history.add_network([(&original, (100, 50))].into_iter());
+        history
+            .current_slot()
+            .unwrap()
+            .add_network([(&original, (100, 50))].into_iter());
 
         history.advance(start + POLL, 305);
         history.add(None, std::iter::empty(), memory);
@@ -501,7 +588,10 @@ mod tests {
 
         history.advance(start + POLL * 2, 310);
         history.add(None, std::iter::empty(), memory);
-        history.add_network([(&replacement, (0, 0))].into_iter());
+        history
+            .current_slot()
+            .unwrap()
+            .add_network([(&replacement, (0, 0))].into_iter());
         let current = history.window();
         assert_eq!(
             &current.network_series(&original)[SLOTS - 3..],
@@ -514,6 +604,55 @@ mod tests {
         assert_eq!(
             frozen.network_series(&original)[SLOTS - 1],
             Some((u64::MAX, 0))
+        );
+    }
+
+    #[test]
+    fn disk_history_keeps_independent_peaks_and_rejects_a_reused_device_number() {
+        let start = Instant::now();
+        let mut history = History::default();
+        let original = disk::Device {
+            number: (8, 0),
+            sequence: 4,
+            name: b"sda".to_vec(),
+        };
+        let replacement = disk::Device {
+            sequence: 5,
+            ..original.clone()
+        };
+        let memory = MemoryUsage {
+            ram: Some(1),
+            swap: None,
+        };
+        let usage = |busy_percent, read_bytes_per_second, write_bytes_per_second| BlockIoUsage {
+            busy_percent,
+            read_bytes_per_second,
+            write_bytes_per_second,
+        };
+
+        history.advance(start, 300);
+        history.add(None, std::iter::empty(), memory);
+        let slot = history.current_slot().unwrap();
+        slot.add_block([(&original, usage(68, 4_096, 0))].into_iter());
+        slot.add_block([(&original, usage(20, 0, 8_192))].into_iter());
+
+        history.advance(start + POLL, 305);
+        history.add(None, std::iter::empty(), memory);
+        history.advance(start + POLL * 2, 310);
+        history.add(None, std::iter::empty(), memory);
+        let idle = usage(0, 0, 0);
+        history
+            .current_slot()
+            .unwrap()
+            .add_block([(&replacement, idle)].into_iter());
+        let window = history.window();
+        assert_eq!(
+            &window.block_series(&original)[SLOTS - 3..],
+            &[Some(usage(68, 4_096, 8_192)), None, None]
+        );
+        assert_eq!(
+            &window.block_series(&replacement)[SLOTS - 3..],
+            &[None, None, Some(idle)]
         );
     }
 }

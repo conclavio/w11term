@@ -4,11 +4,11 @@ use w11term::ssh::health::{BlockIoSample, BlockIoUsage};
 const UNAVAILABLE: &str = "Device counters unavailable";
 
 struct Row {
-    key: u64,
+    id: disk::Device,
     name: String,
     usage: Option<BlockIoUsage>,
     in_flight: u32,
-    mounted: Option<disk::Device>,
+    mounted: bool,
 }
 
 impl Row {
@@ -21,7 +21,12 @@ impl Row {
         })
     }
 
-    fn view(&self, connection: Connection, sender: &LocalSender<Message>) -> View {
+    fn view(
+        &self,
+        connection: flame_graph::Connection,
+        history: Option<&resource_history::Window>,
+        sender: &LocalSender<Message>,
+    ) -> View {
         let queue = format!("{} in flight", self.in_flight);
         let (activity, rate) = match self.usage {
             Some(usage) => {
@@ -44,38 +49,63 @@ impl Row {
             caption(&activity).automation_name(format!("{} · {activity}", self.name)),
             rate,
         ));
-        let Some(device) = self.mounted.clone() else {
-            return metrics;
-        };
-        let label = format!("Browse mountpoints for {}", self.name);
-        Grid::new()
-            .columns([GridLength::STAR, GridLength::Pixel(32.0)])
-            .column_spacing(5.0)
-            .children((
-                metrics,
-                title_tools::button(&label)
-                    .grid_column(1)
-                    .width(32.0)
-                    .height(32.0)
-                    .on_click(sender.callback(move |_| {
-                        Message::Health(Action::Disk(disk::Action::DeviceMounts {
-                            pane: connection.pane,
-                            generation: connection.generation,
-                            device: device.clone(),
-                        }))
+        let mounts = if self.mounted {
+            let device = self.id.clone();
+            let label = format!("Browse mountpoints for {}", self.name);
+            title_tools::button(&label)
+                .width(32.0)
+                .height(32.0)
+                .on_click(sender.callback(move |_| {
+                    Message::Health(Action::Disk(disk::Action::DeviceMounts {
+                        pane: connection.pane,
+                        generation: connection.generation,
+                        device: device.clone(),
                     }))
-                    .content(
-                        FontIcon::new()
-                            .glyph("\u{e8b7}")
-                            .tooltip_with(title_tools::below(label)),
-                    ),
-            ))
+                }))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e8b7}")
+                        .tooltip_with(title_tools::below(label)),
+                )
+        } else {
+            View::empty()
+        };
+        let verb = if history.is_some() { "Hide" } else { "Show" };
+        let label = format!("{verb} history for {}", self.name);
+        let id = self.id.clone();
+        let toggle = title_tools::button(&label)
+            .width(32.0)
+            .height(32.0)
+            .on_click(sender.callback(move |_| {
+                Message::Health(Action::ToggleDiskHistory(connection, id.clone()))
+            }))
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e81c}")
+                    .tooltip_with(title_tools::below(label)),
+            );
+        StackPanel::new().spacing(4.0).children((
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(5.0)
+                .children((
+                    metrics,
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .grid_column(1)
+                        .spacing(5.0)
+                        .children((toggle, mounts)),
+                )),
+            history.map_or_else(View::empty, |window| {
+                window.block_overview(&self.id, &self.name)
+            }),
+        ))
     }
 }
 
 pub(super) struct Rows {
-    keys: Rc<[u64]>,
-    source: VirtualSource,
+    revision: u64,
+    data: Rc<[Row]>,
     summary: String,
 }
 
@@ -84,25 +114,20 @@ impl Rows {
         sample: &BlockIoSample,
         mounts: &disk::MountRows,
         previous: Option<&Reading>,
-        connection: Connection,
-        sender: LocalSender<Message>,
     ) -> Self {
         let previous_sample = previous.and_then(|reading| reading.snapshot.block_io.as_ref());
         let mut devices: Vec<_> = sample
             .readings(previous_sample)
-            .map(|reading| {
-                let (major, minor) = reading.identifier;
-                Row {
-                    key: (u64::from(major) << 32) | u64::from(minor),
-                    name: diagnostics::safe_text(&String::from_utf8_lossy(reading.name)),
-                    usage: reading.usage,
-                    in_flight: reading.in_flight,
-                    mounted: mounts.for_device(reading.identifier).map(|_| disk::Device {
-                        number: reading.identifier,
-                        sequence: reading.sequence,
-                        name: reading.name.to_vec(),
-                    }),
-                }
+            .map(|reading| Row {
+                id: disk::Device {
+                    number: reading.identifier,
+                    sequence: reading.sequence,
+                    name: reading.name.to_vec(),
+                },
+                name: diagnostics::safe_text(&String::from_utf8_lossy(reading.name)),
+                usage: reading.usage,
+                in_flight: reading.in_flight,
+                mounted: mounts.for_device(reading.identifier).is_some(),
             })
             .collect();
         devices.sort_by(|left, right| {
@@ -110,7 +135,7 @@ impl Rows {
                 .activity()
                 .cmp(&left.activity())
                 .then_with(|| left.name.cmp(&right.name))
-                .then(left.key.cmp(&right.key))
+                .then_with(|| left.id.cmp(&right.id))
         });
         let label = if devices.len() == 1 {
             "device"
@@ -124,27 +149,58 @@ impl Rows {
         if sample.partial {
             summary.push_str(" · Partial");
         }
-        let keys: Rc<[u64]> = devices.iter().map(|row| row.key).collect();
         let revision = previous
             .and_then(|reading| reading.block_io.as_ref())
             .map_or(0, |before| {
-                before
-                    .source
-                    .key_revision()
-                    .wrapping_add(u64::from(before.keys != keys))
+                let changed = before
+                    .data
+                    .iter()
+                    .map(|row| &row.id)
+                    .ne(devices.iter().map(|row| &row.id));
+                before.revision.wrapping_add(u64::from(changed))
             });
-        let source_keys = keys.clone();
-        let source = VirtualSource::new(
-            revision,
-            devices.len(),
-            move |index| source_keys[index],
-            move |index| devices[index].view(connection, &sender),
-        );
         Self {
-            keys,
-            source,
+            revision,
+            data: devices.into(),
             summary,
         }
+    }
+
+    pub(super) fn contains(&self, id: &disk::Device) -> bool {
+        self.data.iter().any(|row| &row.id == id)
+    }
+
+    pub(super) fn measurements(
+        &self,
+    ) -> impl Iterator<Item = (&disk::Device, BlockIoUsage)> + Clone {
+        self.data
+            .iter()
+            .filter_map(|row| row.usage.map(|usage| (&row.id, usage)))
+    }
+
+    fn source(
+        &self,
+        connection: flame_graph::Connection,
+        selected: Option<disk::Device>,
+        history: resource_history::Window,
+        sender: LocalSender<Message>,
+    ) -> VirtualSource {
+        let keys = self.data.clone();
+        let data = self.data.clone();
+        VirtualSource::new(
+            self.revision,
+            data.len(),
+            move |index| {
+                let id = &keys[index].id;
+                let (major, minor) = id.number;
+                format!("{major}:{minor}:{}:{:?}", id.sequence, id.name)
+            },
+            move |index| {
+                let row = &data[index];
+                let history = (selected.as_ref() == Some(&row.id)).then_some(&history);
+                row.view(connection, history, &sender)
+            },
+        )
     }
 }
 
@@ -152,15 +208,40 @@ pub(super) fn summary(rows: Option<&Rows>) -> &str {
     rows.map_or(UNAVAILABLE, |rows| &rows.summary)
 }
 
-pub(super) fn view(rows: Option<&Rows>) -> View {
-    let Some(rows) = rows else {
+pub(super) fn view(reading: &Reading, panel: &Panel, sender: LocalSender<Message>) -> View {
+    let (Some(rows), Some(Connection { pane, generation })) = (&reading.block_io, panel.connection)
+    else {
         return caption("This Linux host did not report block device counters.").into();
     };
-    if rows.source.is_empty() {
+    if rows.data.is_empty() {
         return caption("This sample contains no block devices.").into();
     }
     StackPanel::new().spacing(5.0).children((
         caption("Activity since the previous sample"),
-        ItemsRepeater::new().virtual_source(rows.source.clone()),
+        ItemsRepeater::new().virtual_source(rows.source(
+            flame_graph::Connection { pane, generation },
+            panel.disk_history.clone(),
+            reading.history.clone(),
+            sender,
+        )),
     ))
+}
+
+impl TerminalApp {
+    pub(super) fn toggle_disk_history(
+        &mut self,
+        source: flame_graph::Connection,
+        id: disk::Device,
+    ) {
+        let panel = &mut self.health;
+        if panel.resource_is_open(Resource::BlockIo, source)
+            && panel
+                .reading
+                .as_ref()
+                .and_then(|reading| reading.block_io.as_ref())
+                .is_some_and(|rows| rows.contains(&id))
+        {
+            panel.disk_history = (panel.disk_history.as_ref() != Some(&id)).then_some(id);
+        }
+    }
 }

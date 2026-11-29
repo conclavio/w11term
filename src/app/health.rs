@@ -48,6 +48,7 @@ pub enum Action {
     Processes(process_list::Action),
     CaptureInterface(flame_graph::Connection, String),
     ToggleNetworkHistory(flame_graph::Connection, network::InterfaceId),
+    ToggleDiskHistory(flame_graph::Connection, disk::Device),
     SaveSnapshot(flame_graph::Connection),
     CompareLive(flame_graph::Connection),
     LiveComparisonLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
@@ -104,6 +105,7 @@ pub(super) struct Panel {
     last_process_start: Option<Instant>,
     history: resource_history::History,
     network_history: Option<network::InterfaceId>,
+    disk_history: Option<disk::Device>,
     reading: Option<Reading>,
     error: Option<String>,
     disk: Option<disk::Navigation>,
@@ -171,9 +173,24 @@ impl Panel {
         self.last_process_start = None;
         self.history = resource_history::History::default();
         self.network_history = None;
+        self.disk_history = None;
         self.error = None;
         self.baseline_picker = None;
         self.baseline_error = None;
+    }
+
+    fn resource_is_open(&self, resource: Resource, source: flame_graph::Connection) -> bool {
+        self.open
+            && self.saved.is_none()
+            && self.inventory.is_none()
+            && self.processes.is_none()
+            && self.device_mounts.is_none()
+            && self.expanded[resource as usize]
+            && self.connection
+                == Some(Connection {
+                    pane: source.pane,
+                    generation: source.generation,
+                })
     }
 
     fn wants_processes(&self) -> bool {
@@ -298,6 +315,14 @@ impl Panel {
                 }) {
                     self.network_history = None;
                 }
+                if self.disk_history.as_ref().is_some_and(|id| {
+                    reading
+                        .block_io
+                        .as_ref()
+                        .is_none_or(|rows| !rows.contains(id))
+                }) {
+                    self.disk_history = None;
+                }
                 self.reading = Some(reading);
                 if let Some(browser) = &mut self.processes {
                     browser.replace(self.reading.as_ref());
@@ -332,20 +357,26 @@ impl Reading {
             .network
             .as_ref()
             .map(|network| network::Rows::new(network, previous));
-        let sample = history.observe(now, &snapshot, before.map(Arc::as_ref), network.as_ref());
-        let cores =
-            resource_history::core_rows(sample.cores.clone(), sample.window.clone(), previous);
         let mounts = disk::MountRows::new(
             &snapshot.mounts,
             snapshot.block_io.as_ref(),
             previous.map(|before| &before.mounts),
             connection,
-            sender.clone(),
+            sender,
         );
         let block_io = snapshot
             .block_io
             .as_ref()
-            .map(|sample| block_io::Rows::new(sample, &mounts, previous, connection, sender));
+            .map(|sample| block_io::Rows::new(sample, &mounts, previous));
+        let sample = history.observe(
+            now,
+            &snapshot,
+            before.map(Arc::as_ref),
+            network.as_ref(),
+            block_io.as_ref(),
+        );
+        let cores =
+            resource_history::core_rows(sample.cores.clone(), sample.window.clone(), previous);
         let rankings = match &snapshot.processes {
             Processes::Sample(sample) => {
                 let previous = before.and_then(|before| match &before.processes {
@@ -540,6 +571,7 @@ impl TerminalApp {
             Action::Processes(action) if self.health.open => self.health.process_action(action),
             Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
             Action::ToggleNetworkHistory(source, id) => self.toggle_network_history(source, id),
+            Action::ToggleDiskHistory(source, id) => self.toggle_disk_history(source, id),
             Action::SaveSnapshot(source) => self.save_health_snapshot(source, ctx),
             Action::CompareLive(source) => self.compare_live_health(source, ctx),
             Action::LiveComparisonLoaded(ticket, result) => {
@@ -971,7 +1003,7 @@ fn health_resources(
             Resource::BlockIo,
             "Disk I/O",
             block_io::summary(reading.block_io.as_ref()).into(),
-            &|| block_io::view(reading.block_io.as_ref()),
+            &|| block_io::view(reading, health, ctx.sender()),
         ),
         expand(
             Resource::Pressure,

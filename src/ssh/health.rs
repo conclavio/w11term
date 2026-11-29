@@ -11,7 +11,9 @@ mod docker;
 mod follow;
 mod log_range;
 mod network;
-pub use block_io::{BlockDeviceReading, BlockIoSample, BlockIoUsage};
+pub use block_io::{
+    BlockDeviceReading, BlockIoSample, BlockIoUsage, MAX_DEVICES as MAX_BLOCK_DEVICES,
+};
 pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
 pub use disk::{RemotePath, Usage as DiskUsage};
 pub use docker::{CONTAINER_LOG_LINES, Container, ContainerId};

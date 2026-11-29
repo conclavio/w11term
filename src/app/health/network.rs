@@ -245,18 +245,7 @@ impl TerminalApp {
         id: InterfaceId,
     ) {
         let panel = &mut self.health;
-        if panel.open
-            && panel.saved.is_none()
-            && panel.inventory.is_none()
-            && panel.processes.is_none()
-            && panel.disk.is_none()
-            && panel.device_mounts.is_none()
-            && panel.expanded[Resource::Network as usize]
-            && panel.connection
-                == Some(Connection {
-                    pane: source.pane,
-                    generation: source.generation,
-                })
+        if panel.resource_is_open(Resource::Network, source)
             && panel
                 .reading
                 .as_ref()
