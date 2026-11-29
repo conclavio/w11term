@@ -268,7 +268,7 @@ function Move-NativeControlIntoView($Element, [hashtable]$Search) {
         $Search.scroll = $null
     }
 }
-function Select-NativeComboItem([string]$Selector, [string]$Name) {
+function Select-NativeComboItem([string]$Selector, [string]$Name, [switch]$Close) {
     $combo = [System.Windows.Automation.ControlType]::ComboBox
     $item = [System.Windows.Automation.ControlType]::ListItem
     $expand = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
@@ -294,6 +294,19 @@ function Select-NativeComboItem([string]$Selector, [string]$Name) {
             }
         } catch [System.Windows.Automation.ElementNotAvailableException] {
             # WinUI can replace the controls while it lays out the dropdown.
+        }
+    }
+    if ($Close) {
+        $null = Wait-Until "'$Selector' dropdown to close" {
+            try {
+                $control = Find-Element $Selector $combo
+                if (!$control) { return }
+                $popup = $control.GetCurrentPattern($expand)
+                if ($popup.Current.ExpandCollapseState -eq 'Collapsed') { return $true }
+                $popup.Collapse()
+            } catch [System.Windows.Automation.ElementNotAvailableException] {
+                # Selecting an item can rebuild the control before the popup closes.
+            }
         }
     }
 }

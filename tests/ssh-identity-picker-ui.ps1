@@ -16,9 +16,7 @@ foreach ($path in (Join-Path $State $typed), $chosen, $homeKey) {
 }
 $catalog = [IO.File]::ReadAllText($profiles)
 $menu = [System.Windows.Automation.ControlType]::MenuItem
-$combo = [System.Windows.Automation.ControlType]::ComboBox
 $edit = [System.Windows.Automation.ControlType]::Edit
-$item = [System.Windows.Automation.ControlType]::ListItem
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $dot = ' ' + [char]0xb7 + ' '
 $pickTitle = 'Choose SSH private key'
@@ -203,14 +201,7 @@ function Save-DotfilesBundle([string]$Action, [string]$Path) {
     }
 }
 function Select-ToolPreset([string]$Name) {
-    $presets = Wait-Until 'built-in tool preset selector' { Find-Element 'Built-in Linux tool bundle' $combo }
-    $presets.SetFocus()
-    $pattern = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
-    $popup = $presets.GetCurrentPattern($pattern)
-    $popup.Expand()
-    $choice = Wait-Until "visible tool preset '$Name'" { Find-Element $Name $item -Visible }
-    $choice.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    if ($popup.Current.ExpandCollapseState -eq 'Expanded') { $popup.Collapse() }
+    Select-NativeComboItem 'Built-in Linux tool bundle' $Name -Close
 }
 function Tool-Check([string]$Name) {
     $type = [System.Windows.Automation.ControlType]::CheckBox
@@ -234,18 +225,8 @@ try {
     $window = Wait-InputWindow
     Click 'New tab'
     Click ('Quick connect' + [char]0x2026) $menu
-    $auth = Wait-Until 'authentication chooser' { Find-Element 'Authentication' $combo }
-    $expand = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
-    $auth.GetCurrentPattern($expand).Expand()
-    $key = Wait-Until 'visible private-key auth choice' {
-        $choice = Find-Element 'Private key file' $item
-        if ($choice -and !$choice.Current.IsOffscreen) { $choice }
-    }
-    $key.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    $popup = (Find-Element 'Authentication' $combo).GetCurrentPattern($expand)
-    if ($popup.Current.ExpandCollapseState -eq 'Expanded') { $popup.Collapse() }
-    (Key-Field).SetValue($typed)
-    $null = Wait-Until 'manual key path in the draft' { (Key-Field).Current.Value -ceq $typed }
+    Select-NativeComboItem 'Authentication' 'Private key file' -Close
+    Set-Field 'Private key file' $typed
     Pick-Key
     if ((Key-Field).Current.Value -cne $typed) { throw 'Cancelling the picker changed the manual path' }
     Pick-Key 'new key'
@@ -442,13 +423,7 @@ try {
     [IO.File]::Delete($starterManifest)
     Set-Field 'Tool bundle SFTP home' '/home/test'
     Set-Field 'Tool bundle host-key fingerprint' $fingerprint
-    $pathMode = Wait-Until 'tool PATH selector' { Find-Element 'Tool bundle shell PATH' $combo }
-    $pathMode.SetFocus()
-    $modePopup = $pathMode.GetCurrentPattern($expand)
-    $modePopup.Expand()
-    $bash = Wait-Until 'Bash PATH selection' { Find-Element 'Manage Bash PATH' $item -Visible }
-    $bash.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    if ($modePopup.Current.ExpandCollapseState -eq 'Expanded') { $modePopup.Collapse() }
+    Select-NativeComboItem 'Tool bundle shell PATH' 'Manage Bash PATH' -Close
     Click 'Review tool bundle'
     $review = 'portable ' + [char]0x2192 + ' test@example.test:22 ' + [char]0x00b7 + ' /home/test/.local/bin'
     $manifestHash = File-Sha256 $toolBundle
@@ -473,7 +448,7 @@ try {
             $tools.fingerprint -ceq $fingerprint -and $tools.add_to_path.shell -ceq 'bash' -and
             [FixtureDialog]::SameFile($toolBundle, $tools.bundle)
     }
-    Select-NativeComboItem 'Tool bundle shell PATH' 'Manage Fish PATH'
+    Select-NativeComboItem 'Tool bundle shell PATH' 'Manage Fish PATH' -Close
     Set-Field 'Tool PATH Fish configuration directory' 'xdg settings/fish'
     $null = Wait-Until 'changing the startup settings requires a fresh build review' {
         $approve = Find-Element 'Approve tool sync' $button
