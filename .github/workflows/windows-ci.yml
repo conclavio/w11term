@@ -94,7 +94,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked --features ui-smoke --test player_ssh key_second_factor:: -- --ignored --test-threads=1
       - name: Verify SSH password references with Windows Credential Manager
-        run: cargo test --locked --features ui-smoke --test player_ssh windows_vault:: -- --ignored --test-threads=1
+        run: |
+          cargo test --locked --features ui-smoke --test player_ssh windows_vault:: -- --ignored --test-threads=1
       - name: Copy Unicode text through the real OSC 52 clipboard path
         run: |
           Set-Clipboard -Value 'w11term clipboard fixture'
