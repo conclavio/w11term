@@ -1171,7 +1171,7 @@ impl TerminalApp {
                 .picker
                 .as_ref()
                 .filter(|picker| picker.mode == mode)
-                .map(|picker| picker.workspaces.rows(&self.catalog.profiles, query))
+                .map(|picker| picker.workspaces.rows(&self.catalog, query))
                 .unwrap_or_default(),
             Mode::Commands(command_palette::Search::GroupLibrary(group)) => {
                 self.group_saved_command_rows(group, query)

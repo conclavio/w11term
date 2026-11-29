@@ -557,12 +557,7 @@ function Test-ManageWorkspace {
             Where-Object { $_.window_id -eq $ssh.window_id -and $_.workspace }
     }
 
-    $field = Open-ProfileWindowPicker $origin -FromPalette
-    $field.GetCurrentPattern($value).SetValue('Destination PowerShell')
-    $null = Wait-Until 'the management window profile' {
-        Find-Here $origin ('Destination PowerShell ' + [char]0x00b7 + ' Local')
-    }
-    Press-Key 13
+    $null = Control @('open','--profile','Destination PowerShell','--new-window')
     $manager = Wait-DetachedWindow $origin
     Run-WindowCommand $manager $workspaceCommand
     Invoke-Button (Wait-Until 'manage the existing saved layout' {
@@ -570,6 +565,10 @@ function Test-ManageWorkspace {
     })
 
     $window = $manager
+    Invoke-WorkspaceButton $manager 'Pin workspace'
+    $null = Wait-Until 'the workspace is pinned' {
+        (Find-Here $manager 'Pinned workspace two-windows') -and (Find-Here $manager 'Unpin workspace')
+    }
     $shortcut = Join-Path $State 'Cockpit shortcut.lnk'
     Invoke-WorkspaceButton $manager ('Save Windows shortcut' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Save Windows shortcut'
@@ -695,10 +694,22 @@ function Test-ManageWorkspace {
         (Find-Here $manager 'New workspace name').GetCurrentPattern($value).Current.Value -ceq $managedName
     }
     Invoke-Button (Find-Here $manager 'Rename workspace')
+    $pinnedName = "Switch to workspace $managedName $([char]0xb7) Pinned"
     $null = Wait-Until 'the list reflects the new name' {
-        (Find-Here $manager "Switch to workspace $managedName") -and
-            !(Find-Here $manager 'Switch to workspace two-windows')
+        (Find-Here $manager $pinnedName) -and
+            !(Find-Here $manager "Switch to workspace two-windows $([char]0xb7) Pinned")
     }
+    $null = Wait-Until 'the renamed pin stays above the unpinned workspaces' {
+        $pinned = Find-Here $manager $pinnedName
+        $other = Find-Here $manager 'Switch to workspace broken-copy'
+        $pinned -and $other -and $pinned.Current.BoundingRectangle.Top -lt $other.Current.BoundingRectangle.Top
+    }
+    Run-WindowCommand $manager ('Find workspace' + [char]0x2026)
+    $pinnedResult = "$managedName    Pinned $([char]0xb7) 2 tabs $([char]0xb7) 3 panes"
+    $null = Wait-Until 'the keyboard picker marks the renamed pin' { Find-Here $manager $pinnedResult }
+    $window = $manager
+    Press-Key 27
+    $null = Wait-Until 'the keyboard workspace picker is dismissed' { !(Find-Here $manager $pinnedResult) }
     $saved = (Get-Content -Raw -LiteralPath $catalog | ConvertFrom-Json).workspaces
     if (!$saved.$managedName -or !$saved.'broken-copy' -or $saved.'two-windows') {
         throw 'Renaming did not preserve both saved layouts correctly'
@@ -709,7 +720,7 @@ function Test-ManageWorkspace {
         throw 'Renaming changed the identity of the live workspace'
     }
     Use-Window $manager
-    Invoke-WorkspaceButton $manager "Switch to workspace $managedName"
+    Invoke-WorkspaceButton $manager $pinnedName
     Expect-Focus $origin $ssh.id 'Switching by the new name returns to the original SSH pane'
     if ([TabFixtureWindows]::OwnedBy($app.Id).Count -ne 2 -or @((Control @('list')).sessions).Count -ne 4) {
         throw 'Switching after rename reopened panes'
@@ -719,6 +730,11 @@ function Test-ManageWorkspace {
     Invoke-Button (Wait-Until 'open management under the renamed workspace' {
         Find-Here $origin "Manage workspace $managedName"
     })
+    Invoke-WorkspaceButton $origin 'Unpin workspace'
+    $null = Wait-Until 'unpinning the renamed workspace persists' {
+        (Find-Here $origin "Unpinned workspace $managedName") -and
+            !(Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).pinned_workspaces
+    }
     $review = 'Remove saved workspace' + [char]0x2026
     Invoke-Button (Wait-Until 'review removal' { Find-Here $origin $review })
     $null = Wait-Until 'separate workspace removal confirmation' {

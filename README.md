@@ -721,6 +721,8 @@ Choose **Open in new window** beside a saved workspace to restore its layout in 
 
 Choose **Manage…** beside a saved workspace to rename or remove it. A renamed workspace still switches to its existing window. Removing the saved layout asks for confirmation and leaves any open windows and sessions running. If you save a new workspace under the old name, it has its own identity.
 
+Choose **Manage… → Pin workspace** to move a layout to the top of the unfiltered Workspaces list and the **Find workspace…** picker. Pins follow renames and are stored in the current profile catalog. Search results still rank by how well they match the query. Choose **Unpin workspace** to return the layout to alphabetical order.
+
 In **Manage…**, choose **Duplicate…** to save the recipe under another name. The copy keeps the original tab layout and profile references, has its own identity for **Switch workspace**, and can be managed independently. Saving the copy does not open it.
 
 Choose **Manage… → Export workspace…** to save one workspace as a JSON file. Use **Import workspace…** on the Workspaces page to review its pane sources, startup commands and local executables, then save it under a new name. Under **SSH profiles**, keep each saved name or choose a compatible profile from the current catalog. Each choice updates all panes that refer to that name. Use **Refresh SSH profiles** if you edit a profile during review. You can keep missing references for later and repair them from Workspaces. Local executable and recording paths may need adjustment on another installation. Open the imported layout separately when you want to start its panes.

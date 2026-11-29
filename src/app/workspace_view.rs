@@ -27,8 +27,10 @@ impl TerminalApp {
         if let Some(page) = self.saved_workspaces_page_mut() {
             match store.entry(name) {
                 Ok(entry) => {
-                    page.workspaces
-                        .insert(name.to_owned(), (&entry.layout).into());
+                    page.workspaces.insert(
+                        name.to_owned(),
+                        search::Metadata::new(entry.identity, &entry.layout),
+                    );
                 }
                 Err(error) => page.status = format!("{error:#}"),
             }
@@ -49,7 +51,7 @@ impl TerminalApp {
         );
         let workspace = self.capture_workspace()?;
         let window_id = self.registry.window_id();
-        crate::workspace_window::save(
+        let identity = crate::workspace_window::save(
             name,
             self.store.path(),
             &workspace,
@@ -58,7 +60,8 @@ impl TerminalApp {
             window_id,
         )?;
         if let Some(page) = self.saved_workspaces_page_mut() {
-            page.workspaces.insert(name.to_owned(), (&workspace).into());
+            page.workspaces
+                .insert(name.to_owned(), search::Metadata::new(identity, &workspace));
         }
         Ok(serde_json::json!({
             "name": name,
@@ -226,6 +229,7 @@ pub enum WorkspaceAction {
     Open(TabId, String),
     OpenInWindow(TabId, String),
     Manage(TabId, manage::Action),
+    SetPin(TabId, WorkspaceIdentity, bool),
     SetStartup(TabId, bool),
     Transfer(TabId, transfer::Action),
 }
@@ -441,10 +445,56 @@ impl TerminalApp {
                     page.manage(action, &profiles);
                 }
             }
+            WorkspaceAction::SetPin(id, identity, pinned) => {
+                self.set_workspace_pin_from_page(id, &identity, pinned)
+            }
             WorkspaceAction::SetStartup(id, enabled) => {
                 self.set_workspace_startup_from_page(id, enabled)
             }
             WorkspaceAction::Transfer(id, action) => self.workspace_transfer(id, action, context),
+        }
+    }
+
+    fn set_workspace_pin_from_page(
+        &mut self,
+        id: TabId,
+        identity: &WorkspaceIdentity,
+        pinned: bool,
+    ) {
+        let Some(name) = self
+            .workspace_page_mut(id)
+            .and_then(|page| page.editor.as_ref()?.saved_workspace())
+            .filter(|(_, editing)| *editing == identity)
+            .map(|(name, _)| name.to_owned())
+        else {
+            return;
+        };
+        let result = (|| -> anyhow::Result<Profiles> {
+            let entry = WorkspaceStore::open()?.entry(&name)?;
+            anyhow::ensure!(
+                entry.identity == *identity,
+                "Workspace {name} changed. Open its settings again."
+            );
+            self.store.set_workspace_pin(identity, pinned)
+        })();
+        let status = match result {
+            Ok(catalog) => {
+                self.catalog = catalog;
+                self.profile_error = None;
+                self.profile_action_error = None;
+                if pinned {
+                    format!("Pinned workspace {name}")
+                } else {
+                    format!("Unpinned workspace {name}")
+                }
+            }
+            Err(error) => {
+                self.refresh_profiles();
+                format!("{error:#}")
+            }
+        };
+        if let Some(page) = self.workspace_page_mut(id) {
+            page.status = status;
         }
     }
 
@@ -601,13 +651,7 @@ impl TerminalApp {
             return save::view(id, replacement, context);
         }
         if let Some(editor) = &page.editor {
-            return manage::view(
-                id,
-                page,
-                editor,
-                self.catalog.startup_workspace.as_ref(),
-                context,
-            );
+            return manage::view(id, page, editor, &self.catalog, context);
         }
         if let Some(editor) = &page.startup {
             let fields = editor.fields.borrow();
@@ -736,7 +780,7 @@ impl TerminalApp {
                     })),
             ));
         }
-        let matches = search::matching_names(&page.workspaces, &self.catalog.profiles, &page.query);
+        let matches = search::matching_names(&page.workspaces, &self.catalog, &page.query);
         if !page.workspaces.is_empty() && matches.is_empty() {
             children.push(KeyedView::new(
                 "no-matches",
@@ -748,6 +792,11 @@ impl TerminalApp {
             let saved = name.to_owned();
             let window = name.to_owned();
             let manage = name.to_owned();
+            let label = if page.workspaces[name].is_pinned(&self.catalog) {
+                format!("{name} · Pinned")
+            } else {
+                name.to_owned()
+            };
             children.push(KeyedView::new(
                 format!("workspace-{name}"),
                 Grid::new()
@@ -761,14 +810,14 @@ impl TerminalApp {
                     .children((
                         Button::new()
                             .is_enabled(!page.switching)
-                            .automation_name(format!("Switch to workspace {name}"))
+                            .automation_name(format!("Switch to workspace {label}"))
                             .on_click(context.callback(move |_| {
                                 Message::Workspace(WorkspaceAction::Switch(id, switch.clone()))
                             }))
                             .horizontal_content_alignment(HorizontalAlignment::Left)
                             .content(
                                 TextBlock::new()
-                                    .text(name)
+                                    .text(label)
                                     .text_trimming(TextTrimming::CharacterEllipsis),
                             ),
                         Button::new()

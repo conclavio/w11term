@@ -202,7 +202,7 @@ pub(super) fn view(
     id: TabId,
     page: &WorkspacePage,
     editor: &Editor,
-    startup_workspace: Option<&WorkspaceIdentity>,
+    catalog: &Profiles,
     context: &ViewContext<TerminalApp>,
 ) -> View {
     let click = |action: Action| {
@@ -262,7 +262,10 @@ pub(super) fn view(
         )),
         Mode::Manage => {
             let name = editor.name.trim();
-            let opens_at_startup = startup_workspace == Some(&editor.entry.identity);
+            let opens_at_startup =
+                catalog.startup_workspace.as_ref() == Some(&editor.entry.identity);
+            let identity = editor.entry.identity.clone();
+            let pinned = catalog.pinned_workspaces.contains(&identity);
             panel.children((
                 heading.text(format!("Manage workspace {}", editor.original)),
                 TextBox::new()
@@ -308,6 +311,19 @@ pub(super) fn view(
                                 ))
                             }))
                             .content("Save Windows shortcut…"),
+                        Button::new()
+                            .on_click(context.callback(move |_| {
+                                Message::Workspace(WorkspaceAction::SetPin(
+                                    id,
+                                    identity.clone(),
+                                    !pinned,
+                                ))
+                            }))
+                            .content(if pinned {
+                                "Unpin workspace"
+                            } else {
+                                "Pin workspace"
+                            }),
                     )),
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)

@@ -56,6 +56,7 @@ pub enum ImportedGroupMember<'a> {
 const SHARE_TOKEN: &str = "folder_share_id";
 const SHARE_EPOCH: &str = "folder_share_epoch";
 const PINNED_PROFILES: &str = "pinned_profiles";
+const PINNED_WORKSPACES: &str = "pinned_workspaces";
 const STARTUP_PROFILE: &str = "startup_profile";
 const STARTUP_WORKSPACE: &str = "startup_workspace";
 const SFTP_DOWNLOAD_FOLDER: &str = "sftp_download_folder";
@@ -96,6 +97,7 @@ impl SavedSshGroup {
 struct CatalogEdit {
     order: Option<Vec<String>>,
     pinned_profiles: Option<BTreeSet<String>>,
+    pinned_workspaces: Option<BTreeSet<WorkspaceIdentity>>,
     startup: Option<Option<String>>, // None leaves the setting untouched.
     startup_workspace: Option<Option<WorkspaceIdentity>>,
     ssh_host_groups: Option<BTreeMap<String, Vec<String>>>,
@@ -615,6 +617,26 @@ impl ProfileStore {
             }
             Ok(CatalogEdit {
                 pinned_profiles: Some(pins),
+                ..Default::default()
+            })
+        })
+    }
+
+    pub fn set_workspace_pin(
+        &self,
+        workspace: &WorkspaceIdentity,
+        pinned: bool,
+    ) -> Result<Profiles> {
+        workspace.validate()?;
+        self.modify(|_, catalog| {
+            let mut pins = catalog.pinned_workspaces.clone();
+            if pinned {
+                pins.insert(workspace.clone());
+            } else {
+                pins.remove(workspace);
+            }
+            Ok(CatalogEdit {
+                pinned_workspaces: Some(pins),
                 ..Default::default()
             })
         })
@@ -1192,6 +1214,13 @@ impl ProfileStore {
                 fields.remove(PINNED_PROFILES);
             } else {
                 fields.insert(PINNED_PROFILES.into(), serde_json::to_value(pins)?);
+            }
+        }
+        if let Some(pins) = edit.pinned_workspaces {
+            if pins.is_empty() {
+                fields.remove(PINNED_WORKSPACES);
+            } else {
+                fields.insert(PINNED_WORKSPACES.into(), serde_json::to_value(pins)?);
             }
         }
         match edit.startup {
@@ -1879,6 +1908,29 @@ mod order_tests {
         let catalog = store.set_profile_pin("Renamed local", false).unwrap();
         assert!(catalog.pinned_profiles.is_empty());
         assert!(disk(&store).get(PINNED_PROFILES).is_none());
+    }
+
+    #[test]
+    fn workspace_pins_survive_profile_edits_and_can_be_removed_independently() {
+        let (_dir, store) = fixture();
+        let ops = WorkspaceIdentity::Legacy("Operations".into());
+        let audit = WorkspaceIdentity::Legacy("Audit".into());
+        store.set_workspace_pin(&ops, true).unwrap();
+        store.set_workspace_pin(&audit, true).unwrap();
+        store.set_startup_profile(Some("Alpha"), None).unwrap();
+        store.set_profile_pin("Lima", true).unwrap();
+        assert_eq!(
+            store.catalog().unwrap().pinned_workspaces,
+            [audit.clone(), ops.clone()].into()
+        );
+        let catalog = store.set_workspace_pin(&ops, false).unwrap();
+        assert_eq!(catalog.pinned_workspaces, [audit.clone()].into());
+        let catalog = store.set_workspace_pin(&audit, false).unwrap();
+        assert!(catalog.pinned_workspaces.is_empty());
+        assert!(catalog.pinned_profiles.contains("Lima"));
+        assert_eq!(catalog.startup_profile.as_deref(), Some("Alpha"));
+        assert!(disk(&store).get(PINNED_WORKSPACES).is_none());
+        assert_eq!(disk(&store)["theme"]["tone"], "dark");
     }
 
     #[test]

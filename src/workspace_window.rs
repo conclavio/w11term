@@ -261,18 +261,19 @@ pub fn save(
     expected: Option<&WorkspaceEntry>,
     server: &control::Server,
     window_id: control::WindowId,
-) -> Result<()> {
+) -> Result<WorkspaceIdentity> {
     let store = WorkspaceStore::open()?;
-    let (key, _lock) = store.save_checked(name, layout, expected, |identity| {
+    let (key, _lock, identity) = store.save_checked(name, layout, expected, |identity| {
         let key = workspace_key(store.path(), profiles, identity)?;
         let lock = registration_lock(&key)?;
         lock.try_lock()
             .context("Another window is launching this workspace. Try saving again.")?;
-        Ok((key, lock))
+        Ok((key, lock, identity.clone()))
     })?;
     server
         .publish_window_workspace(window_id, Some(key))
-        .context("Workspace saved, but its window could not be registered")
+        .context("Workspace saved, but its window could not be registered")?;
+    Ok(identity)
 }
 
 // An absent profile file is valid for demo/local layouts. Resolve its nearest

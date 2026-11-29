@@ -94,8 +94,9 @@ impl TerminalApp {
         );
         if let Some(page) = self.workspace_page_mut(id) {
             page.status = match result {
-                Ok(()) => {
-                    page.workspaces.insert(name.to_owned(), layout.into());
+                Ok(identity) => {
+                    page.workspaces
+                        .insert(name.to_owned(), search::Metadata::new(identity, layout));
                     if expected.is_some() {
                         format!("Updated {name}")
                     } else {

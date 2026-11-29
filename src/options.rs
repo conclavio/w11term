@@ -945,6 +945,7 @@ pub struct Profiles {
     /// Each available name once, including discovered local shells.
     pub profile_order: Vec<String>,
     pub pinned_profiles: BTreeSet<String>,
+    pub pinned_workspaces: BTreeSet<crate::workspace::WorkspaceIdentity>,
     pub startup_profile: Option<String>,
     pub startup_workspace: Option<crate::workspace::WorkspaceIdentity>,
     pub ssh_host_groups: BTreeMap<String, Vec<String>>,
@@ -961,6 +962,7 @@ impl Default for Profiles {
             profiles: BTreeMap::new(),
             local,
             pinned_profiles: BTreeSet::new(),
+            pinned_workspaces: BTreeSet::new(),
             startup_profile: None,
             startup_workspace: None,
             ssh_host_groups: BTreeMap::new(),
@@ -1058,6 +1060,8 @@ pub(crate) fn parse_profiles(bytes: &[u8], path: &Path) -> Result<Profiles> {
         #[serde(default)]
         pinned_profiles: BTreeSet<String>,
         #[serde(default)]
+        pinned_workspaces: BTreeSet<crate::workspace::WorkspaceIdentity>,
+        #[serde(default)]
         startup_profile: Option<String>,
         #[serde(default)]
         startup_workspace: Option<crate::workspace::WorkspaceIdentity>,
@@ -1075,6 +1079,11 @@ pub(crate) fn parse_profiles(bytes: &[u8], path: &Path) -> Result<Profiles> {
             .validate()
             .context("Invalid startup workspace identity")?;
     }
+    for workspace in &document.pinned_workspaces {
+        workspace
+            .validate()
+            .context("Invalid pinned workspace identity")?;
+    }
     let explicit_order: Option<Vec<String>> = document
         .profile_order
         .map(serde_json::from_value)
@@ -1083,6 +1092,7 @@ pub(crate) fn parse_profiles(bytes: &[u8], path: &Path) -> Result<Profiles> {
     let mut profiles = Profiles {
         has_explicit_order: explicit_order.is_some(),
         pinned_profiles: document.pinned_profiles,
+        pinned_workspaces: document.pinned_workspaces,
         startup_profile: document.startup_profile,
         startup_workspace: document.startup_workspace,
         ssh_host_groups: document.ssh_host_groups,

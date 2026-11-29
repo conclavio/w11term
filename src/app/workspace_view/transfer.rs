@@ -125,8 +125,10 @@ impl TerminalApp {
                         review.check_current(&profiles)?;
                     }
                     let layout = draft.mapped_layout()?;
-                    WorkspaceStore::open()?.save_checked(&name, &layout, None, |_| Ok(()))?;
-                    Ok(layout.as_ref().into())
+                    let identity =
+                        WorkspaceStore::open()?
+                            .save_checked(&name, &layout, None, |identity| Ok(identity.clone()))?;
+                    Ok(search::Metadata::new(identity, &layout))
                 })();
                 match result {
                     Ok(metadata) => {

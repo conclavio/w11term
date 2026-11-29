@@ -11,17 +11,25 @@ pub(super) struct State {
 }
 
 impl State {
-    pub(super) fn rows(&self, profiles: &BTreeMap<String, SshOptions>, query: &str) -> Vec<Row> {
+    pub(super) fn rows(&self, catalog: &Profiles, query: &str) -> Vec<Row> {
         let Some(index) = &self.index else {
             return Vec::new();
         };
-        search::matching_names(index, profiles, query)
+        search::matching_names(index, catalog, query)
             .into_iter()
-            .map(|name| Row {
-                id: command_palette::CommandId::SwitchWorkspace(name.to_owned()),
-                label: name.to_owned(),
-                chord: index[name].summary(),
-                enabled: !self.switching,
+            .map(|name| {
+                let metadata = &index[name];
+                let summary = metadata.summary();
+                Row {
+                    id: command_palette::CommandId::SwitchWorkspace(name.to_owned()),
+                    label: name.to_owned(),
+                    chord: if metadata.is_pinned(catalog) {
+                        format!("Pinned · {summary}")
+                    } else {
+                        summary
+                    },
+                    enabled: !self.switching,
+                }
             })
             .collect()
     }
@@ -60,6 +68,7 @@ impl TerminalApp {
         if self.picker.is_some() {
             return;
         }
+        self.refresh_profiles();
         self.start_picker(MODE, ctx);
         let launch = self.picker.as_ref().unwrap().launch.clone();
         let rejected = Message::WorkspaceSearch(Action {

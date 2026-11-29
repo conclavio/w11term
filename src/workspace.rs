@@ -656,6 +656,18 @@ impl WorkspaceStore {
         Ok(self.load_catalog()?.workspaces)
     }
 
+    pub fn entries(&self) -> Result<BTreeMap<String, WorkspaceEntry>> {
+        let mut catalog = self.load_catalog()?;
+        let layouts = std::mem::take(&mut catalog.workspaces);
+        Ok(layouts
+            .into_iter()
+            .map(|(name, layout)| {
+                let identity = catalog.identity(&name);
+                (name, WorkspaceEntry { identity, layout })
+            })
+            .collect())
+    }
+
     pub fn entry(&self, name: &str) -> Result<WorkspaceEntry> {
         let mut catalog = self.load_catalog()?;
         let layout = catalog

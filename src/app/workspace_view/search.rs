@@ -1,14 +1,14 @@
 use crate::app::{command_palette::fuzzy::rank_names, host_groups::ssh_address};
 use std::collections::{BTreeMap, BTreeSet};
 use w11term::{
-    options::SshOptions,
-    workspace::{SavedSource, Workspace, WorkspaceStore},
+    options::{Profiles, SshOptions},
+    workspace::{SavedSource, Workspace, WorkspaceIdentity, WorkspaceStore},
 };
 
 pub(in crate::app) type Index = BTreeMap<String, Metadata>;
 
-#[derive(Default)]
 pub(in crate::app) struct Metadata {
+    identity: WorkspaceIdentity,
     labels: BTreeSet<String>,
     ssh_profiles: BTreeSet<String>,
     ssh_addresses: BTreeSet<String>,
@@ -18,17 +18,21 @@ pub(in crate::app) struct Metadata {
 
 pub(in crate::app) fn load() -> anyhow::Result<Index> {
     Ok(WorkspaceStore::open()?
-        .load()?
+        .entries()?
         .into_iter()
-        .map(|(name, layout)| (name, (&layout).into()))
+        .map(|(name, entry)| (name, Metadata::new(entry.identity, &entry.layout)))
         .collect())
 }
 
-impl From<&Workspace> for Metadata {
-    fn from(workspace: &Workspace) -> Self {
+impl Metadata {
+    pub(super) fn new(identity: WorkspaceIdentity, workspace: &Workspace) -> Self {
         let mut entry = Self {
+            identity,
+            labels: BTreeSet::new(),
+            ssh_profiles: BTreeSet::new(),
+            ssh_addresses: BTreeSet::new(),
             tab_count: workspace.tabs.len(),
-            ..Self::default()
+            pane_count: 0,
         };
         for tab in &workspace.tabs {
             entry
@@ -47,9 +51,11 @@ impl From<&Workspace> for Metadata {
         }
         entry
     }
-}
 
-impl Metadata {
+    pub(in crate::app) fn is_pinned(&self, catalog: &Profiles) -> bool {
+        catalog.pinned_workspaces.contains(&self.identity)
+    }
+
     pub(in crate::app) fn summary(&self) -> String {
         let tabs = if self.tab_count == 1 { "tab" } else { "tabs" };
         let panes = if self.pane_count == 1 {
@@ -101,12 +107,14 @@ fn address(ssh: &SshOptions) -> String {
 
 pub(in crate::app) fn matching_names<'a>(
     index: &'a Index,
-    profiles: &BTreeMap<String, SshOptions>,
+    catalog: &Profiles,
     query: &str,
 ) -> Vec<&'a str> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
-        return index.keys().map(String::as_str).collect();
+        let mut ordered: Vec<_> = index.iter().collect();
+        ordered.sort_by_key(|(_, metadata)| !metadata.is_pinned(catalog));
+        return ordered.into_iter().map(|(name, _)| name.as_str()).collect();
     }
 
     let words: Vec<_> = query.split_whitespace().collect();
@@ -122,7 +130,7 @@ pub(in crate::app) fn matching_names<'a>(
             }
             let labels =
                 std::iter::once(name.as_str()).chain(metadata.labels.iter().map(String::as_str));
-            let rank = rank_names(labels, &metadata.addresses(profiles), &words)?;
+            let rank = rank_names(labels, &metadata.addresses(&catalog.profiles), &words)?;
             Some((2, rank, name.as_str()))
         })
         .collect();
@@ -140,22 +148,38 @@ mod tests {
     };
 
     #[test]
-    fn empty_search_keeps_catalog_order_and_literal_name_matches_rank_first() {
+    fn empty_search_promotes_pins_and_literal_name_matches_rank_first_when_filtering() {
+        let entry = |name: &str| {
+            Metadata::new(
+                WorkspaceIdentity::Legacy(name.into()),
+                &Workspace {
+                    active_tab: 0,
+                    tabs: Vec::new(),
+                },
+            )
+        };
         let index = BTreeMap::from([
-            ("Admin console".into(), Metadata::default()),
+            ("Admin console".into(), entry("Admin console")),
             (
                 "Audit desk".into(),
                 Metadata {
                     labels: ["Console".into()].into(),
-                    ..Metadata::default()
+                    ..entry("Original audit")
                 },
             ),
-            ("Console".into(), Metadata::default()),
+            ("Console".into(), entry("Console")),
         ]);
-        let profiles = BTreeMap::new();
+        let mut profiles = Profiles::default();
         assert_eq!(
             matching_names(&index, &profiles, " "),
             ["Admin console", "Audit desk", "Console"],
+        );
+        profiles
+            .pinned_workspaces
+            .insert(WorkspaceIdentity::Legacy("Original audit".into()));
+        assert_eq!(
+            matching_names(&index, &profiles, ""),
+            ["Audit desk", "Admin console", "Console"],
         );
         assert_eq!(
             matching_names(&index, &profiles, "  CoNsOlE "),
@@ -202,7 +226,13 @@ mod tests {
         })
         .unwrap();
         layout.tabs[0].title = Some("Build dashboard".to_owned().try_into().unwrap());
-        let index: Index = BTreeMap::from([("Night operations".into(), (&layout).into())]);
+        let index = BTreeMap::from([(
+            "Night operations".into(),
+            Metadata::new(
+                WorkspaceIdentity::Legacy("Night operations".into()),
+                &layout,
+            ),
+        )]);
         assert_eq!(index["Night operations"].summary(), "1 tab · 2 panes");
         let options = serde_json::from_value(json!({
             "auth": "none",
@@ -211,7 +241,8 @@ mod tests {
             "user": "ops",
         }))
         .unwrap();
-        let mut profiles = BTreeMap::from([("Build remote".into(), options)]);
+        let mut profiles = Profiles::default();
+        profiles.profiles.insert("Build remote".into(), options);
         for query in [
             "bdsh",
             "ntlg bdrm",
@@ -235,13 +266,13 @@ mod tests {
                 "{query}"
             );
         }
-        profiles.get_mut("Build remote").unwrap().host = "other.example.test".into();
+        profiles.profiles.get_mut("Build remote").unwrap().host = "other.example.test".into();
         assert!(matching_names(&index, &profiles, "ops@build.example.test").is_empty());
         assert_eq!(
             matching_names(&index, &profiles, "ops@other.example.test"),
             ["Night operations"]
         );
-        profiles.clear();
+        profiles.profiles.clear();
         assert_eq!(
             matching_names(&index, &profiles, "bdrm"),
             ["Night operations"]
