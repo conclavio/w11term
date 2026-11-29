@@ -30,6 +30,7 @@ pub struct LocalCapture {
     format: Format,
     pub summary: Summary,
     source_stamp: SourceStamp,
+    comparison_origin: Option<i128>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,7 +134,7 @@ impl From<&PacketStats> for StatsReport {
 
 impl LocalCapture {
     pub fn open(path: PathBuf) -> Result<Self> {
-        Self::scan(path, None, None)
+        Self::scan(path, None, None, None)
     }
 
     pub fn open_with_report(
@@ -149,17 +150,18 @@ impl LocalCapture {
     pub fn open_verified(path: PathBuf, bytes: u64, sha256: &str) -> Result<Self> {
         ensure!(path.is_absolute(), "Choose an absolute capture file path");
         let file = crate::sftp::open_local_verified(&path, bytes, sha256)?;
-        Self::scan_file(path, file, None, None)
+        Self::scan_file(path, file, None, None, None)
     }
 
     fn scan(
         path: PathBuf,
         offsets: Option<Range<i128>>,
         expected: Option<SourceStamp>,
+        comparison_origin: Option<i128>,
     ) -> Result<Self> {
         ensure!(path.is_absolute(), "Choose an absolute capture file path");
         let file = File::open(&path).context("Opening the capture file")?;
-        Self::scan_file(path, file, offsets, expected)
+        Self::scan_file(path, file, offsets, expected, comparison_origin)
     }
 
     fn scan_file(
@@ -167,6 +169,7 @@ impl LocalCapture {
         file: File,
         offsets: Option<Range<i128>>,
         expected: Option<SourceStamp>,
+        comparison_origin: Option<i128>,
     ) -> Result<Self> {
         let metadata = file.metadata().context("Reading capture file metadata")?;
         ensure!(metadata.is_file(), "Choose a capture file");
@@ -179,7 +182,7 @@ impl LocalCapture {
         let mut file = BufReader::with_capacity(64 * 1024, file);
         let format = read_format(&mut file, bytes)?;
         let scoped = offsets.is_some();
-        let summary = Summary::scan(&mut file, bytes, &format, offsets);
+        let summary = Summary::scan(&mut file, bytes, &format, offsets, comparison_origin);
         if scoped {
             let metadata = file
                 .get_ref()
@@ -196,6 +199,7 @@ impl LocalCapture {
             format,
             summary,
             source_stamp,
+            comparison_origin,
         })
     }
 

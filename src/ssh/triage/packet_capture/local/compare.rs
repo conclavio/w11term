@@ -39,6 +39,8 @@ pub struct CaptureComparison {
     pub rate_only_changes: RateOnlyChanges,
     #[serde(skip)]
     source_stamps: [SourceStamp; 2],
+    #[serde(skip)]
+    clock_origins: [Option<i128>; 2],
 }
 
 #[derive(Serialize)]
@@ -147,7 +149,7 @@ impl CaptureComparison {
     }
 
     pub fn compare_elapsed(paths: [PathBuf; 2], offsets: Range<i128>) -> Result<Self> {
-        Self::scan_elapsed(paths, offsets, [None; 2])
+        Self::scan_elapsed(paths, offsets, [None; 2], [None; 2])
     }
 
     pub fn prepare_excerpt(
@@ -189,29 +191,38 @@ impl CaptureComparison {
         };
         let [before, after] = paths;
         let [before_bounds, after_bounds] = intervals;
-        Ok(super::CaptureExcerptPairPlan::new([
-            prepare(0, before, before_bounds).context("Preparing the Before excerpt")?,
-            prepare(1, after, after_bounds).context("Preparing the After excerpt")?,
-        ]))
+        Ok(super::CaptureExcerptPairPlan::new(
+            [
+                prepare(0, before, before_bounds).context("Preparing the Before excerpt")?,
+                prepare(1, after, after_bounds).context("Preparing the After excerpt")?,
+            ],
+            self.clock_origins,
+        ))
     }
 
     pub fn rescan_elapsed(&self, paths: [PathBuf; 2], offsets: Range<i128>) -> Result<Self> {
-        Self::scan_elapsed(paths, offsets, self.source_stamps.map(Some))
+        Self::scan_elapsed(
+            paths,
+            offsets,
+            self.source_stamps.map(Some),
+            self.clock_origins,
+        )
     }
 
     fn scan_elapsed(
         paths: [PathBuf; 2],
         offsets: Range<i128>,
         stamps: [Option<SourceStamp>; 2],
+        origins: [Option<i128>; 2],
     ) -> Result<Self> {
         ensure!(
             offsets.start < offsets.end,
             "Choose a nonempty elapsed interval"
         );
         let [before_path, after_path] = paths;
-        let before = LocalCapture::scan(before_path, Some(offsets.clone()), stamps[0])
+        let before = LocalCapture::scan(before_path, Some(offsets.clone()), stamps[0], origins[0])
             .context("Scanning the before capture")?;
-        let after = LocalCapture::scan(after_path, Some(offsets.clone()), stamps[1])
+        let after = LocalCapture::scan(after_path, Some(offsets.clone()), stamps[1], origins[1])
             .context("Scanning the after capture")?;
         let sources = [&before, &after];
         let window = ComparedWindow::new(sources, offsets)?;
@@ -235,6 +246,9 @@ impl CaptureComparison {
         );
         let timeline = TimelineComparison::new(
             sources.map(|source| source.summary.relative_timeline.as_ref()),
+            sources
+                .iter()
+                .any(|source| source.comparison_origin.is_some()),
         );
         let totals_delta = complete.then(|| CountsDelta {
             packets: i64::from(after.packets) - i64::from(before.packets),
@@ -324,6 +338,14 @@ impl CaptureComparison {
                 transport_conversations: transport_rate_only,
             },
             source_stamps: sources.map(|source| source.source_stamp),
+            clock_origins: sources.map(|source| {
+                source
+                    .summary
+                    .relative_timeline
+                    .as_ref()
+                    .map(|timeline| timeline.origin_unix_ns)
+                    .or_else(|| source.summary.window.as_ref()?.origin)
+            }),
         }
     }
 

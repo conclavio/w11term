@@ -1290,19 +1290,18 @@ impl TerminalApp {
             .packet_capture
             .begin("Comparing saved packet captures…");
         work(ctx, ticket, move || {
-            let ([before, after], source) = match saved {
-                SavedComparison::Captures(inputs) => (inputs, ComparisonSource::SavedCaptures),
-                SavedComparison::ExcerptPair(paths) => (
-                    paths.map(CaptureInput::from),
-                    ComparisonSource::SavedExcerptPair,
-                ),
-                SavedComparison::ExcerptFolder(folder) => (
-                    PacketCaptureExcerptPair::paths_in(&folder)?.map(CaptureInput::from),
-                    ComparisonSource::SavedExcerptPair,
-                ),
+            let outcome = match saved {
+                SavedComparison::Captures([before, after]) => {
+                    let before =
+                        OpenedCapture::open(before).context("Opening the before capture")?;
+                    compare_captures(before, after, ComparisonSource::SavedCaptures)?
+                }
+                SavedComparison::ExcerptPair(paths) => compare_excerpt_pair(paths)?,
+                SavedComparison::ExcerptFolder(folder) => {
+                    compare_excerpt_pair(PacketCaptureExcerptPair::paths_in(&folder)?)?
+                }
             };
-            let before = OpenedCapture::open(before).context("Opening the before capture")?;
-            compare_captures(before, after, source).map(Some)
+            Ok(Some(outcome))
         });
         true
     }
@@ -2210,6 +2209,15 @@ fn compare_captures(
 ) -> anyhow::Result<Outcome> {
     let after = OpenedCapture::open(after).context("Opening the after capture")?;
     Ok(build_capture_comparison(before, after, source))
+}
+
+fn compare_excerpt_pair(paths: [PathBuf; 2]) -> anyhow::Result<Outcome> {
+    let [before, after] = PacketCaptureExcerptPair::open(paths)?.map(OpenedCapture::plain);
+    Ok(build_capture_comparison(
+        before,
+        after,
+        ComparisonSource::SavedExcerptPair,
+    ))
 }
 
 fn build_capture_comparison(

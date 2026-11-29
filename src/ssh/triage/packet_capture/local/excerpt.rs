@@ -13,6 +13,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod manifest;
+
 pub struct CaptureExcerptPlan {
     source: PathBuf,
     stamp: SourceStamp,
@@ -40,7 +42,10 @@ pub struct CaptureExcerpt {
     pub packets: u32,
 }
 
-pub struct CaptureExcerptPairPlan([CaptureExcerptPlan; 2]);
+pub struct CaptureExcerptPairPlan {
+    plans: [CaptureExcerptPlan; 2],
+    origins: [Option<i128>; 2],
+}
 
 pub struct CaptureExcerptPair {
     pub folder: PathBuf,
@@ -65,6 +70,28 @@ impl CaptureExcerptPair {
         );
         let [before, after] = PAIR_SIDES;
         Ok([find_excerpt(folder, before)?, find_excerpt(folder, after)?])
+    }
+
+    /// Verify a pair's manifest before restoring its clocks. Older pairs open directly.
+    pub fn open(paths: [PathBuf; 2]) -> Result<[LocalCapture; 2]> {
+        let [before, after] = &paths;
+        ensure!(
+            before.is_absolute() && after.is_absolute(),
+            "Choose absolute packet excerpt paths"
+        );
+        if let Some(folder) = before
+            .parent()
+            .filter(|folder| after.parent() == Some(folder))
+            && let Some(manifest) =
+                manifest::Manifest::read(folder).context("Reading the packet excerpt manifest")?
+        {
+            return manifest.open(paths);
+        }
+        let [before, after] = paths;
+        Ok([
+            LocalCapture::open(before).context("Opening the before capture")?,
+            LocalCapture::open(after).context("Opening the after capture")?,
+        ])
     }
 }
 
@@ -92,12 +119,12 @@ fn find_excerpt(folder: &Path, side: &str) -> Result<PathBuf> {
 }
 
 impl CaptureExcerptPairPlan {
-    pub(super) fn new(plans: [CaptureExcerptPlan; 2]) -> Self {
-        Self(plans)
+    pub(super) fn new(plans: [CaptureExcerptPlan; 2], origins: [Option<i128>; 2]) -> Self {
+        Self { plans, origins }
     }
 
     pub fn before_source(&self) -> &Path {
-        self.0[0].source()
+        self.plans[0].source()
     }
 
     pub fn save(self, parent: &Path) -> Result<CaptureExcerptPair> {
@@ -112,15 +139,17 @@ impl CaptureExcerptPairPlan {
             .context("Naming the packet excerpt folder")?;
         let folder = parent.join(format!("packet-excerpts-{suffix}"));
         let names = std::array::from_fn::<_, 2, _>(|index| {
-            format!("{}.{}", PAIR_SIDES[index], self.0[index].extension())
+            format!("{}.{}", PAIR_SIDES[index], self.plans[index].extension())
         });
-        let [before, after] = self.0;
+        let [before, after] = self.plans;
         let mut before = before
             .save_with_empty(stage.path().join(&names[0]), true)
             .context("Saving the Before excerpt")?;
         let mut after = after
             .save_with_empty(stage.path().join(&names[1]), true)
             .context("Saving the After excerpt")?;
+        manifest::Manifest::save(stage.path(), [&before.path, &after.path], self.origins)
+            .context("Saving the packet excerpt manifest")?;
         crate::local_files::publish_new_directory(stage.path(), &folder)
             .with_context(|| format!("Publishing paired excerpts in {}", folder.display()))?;
         // The old staging name is free after the move. Disarm its cleanup.

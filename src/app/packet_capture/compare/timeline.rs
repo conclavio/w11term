@@ -46,7 +46,11 @@ impl Comparison {
             fields.extend([
                 text(
                     "alignment",
-                    "Elapsed time from each file's first timestamped record",
+                    if timeline.uses_recorded_origins {
+                        "Elapsed time from the recorded capture origins"
+                    } else {
+                        "Elapsed time from each file's first timestamped record"
+                    },
                 ),
                 text(
                     "bucket-width",

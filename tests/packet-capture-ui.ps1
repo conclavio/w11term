@@ -1415,7 +1415,7 @@ try {
     try {
         Click "Reopen $pairLabel"
         $null = Wait-Until 'a missing After excerpt leaves the previous capture selected' {
-            $warning = Get-NativeTextLabels | Where-Object { $_ -like 'Opening the after capture: Opening the capture file:*' }
+            $warning = Get-NativeTextLabels | Where-Object { $_ -like 'Opening the after capture:*' }
             $warning -and
                 (Test-CaptureFile $other) -and !(Find-Element 'Back to capture' $button)
         }
@@ -1428,6 +1428,12 @@ try {
         (Find-Element "Before${dot}before.pcap${dot}PCAP") -and
             (Find-Element "After${dot}after.pcapng${dot}PCAPNG") -and
             (Find-Element "Capture change${dot}-3 packets${dot}-146 captured bytes${dot}+0 truncated${dot}-146 original bytes")
+    }
+    $null = Open-PacketSection 'comparison-packet-timeline'
+    $null = Wait-Until 'the exported pair retains its original clock even for the empty side' {
+        $openBoth = Find-Element 'Open both intervals in Wireshark' $button
+        (Find-Element 'Elapsed time from the recorded capture origins') -and
+            (Find-Element "After${dot}0 of 0 packets timestamped") -and $openBoth -and $openBoth.Current.IsEnabled
     }
     Click 'Return to diagnostics overview'
     Invoke-ExcerptHistoryAction $pairLabel 'Open After capture'

@@ -85,6 +85,107 @@ fn paired_excerpt_failure_leaves_no_published_files() {
     assert_eq!(fs::read(after).unwrap(), damaged);
 }
 
+#[test]
+fn moved_excerpts_preserve_original_clocks_and_verify_both_captures() {
+    use w11term::ssh::{LocalPacketCapture, PacketCaptureComparison, PacketCaptureExcerptPair};
+
+    let root = tempfile::tempdir().unwrap();
+    let source_paths =
+        ["before source.pcap", "after source.pcap"].map(|name| root.path().join(name));
+    let sample = [0_u8; 4];
+    fs::write(
+        &source_paths[0],
+        raw_capture_at([10, 12, 16].map(|sec| (sec, 125_000, sample))),
+    )
+    .unwrap();
+    fs::write(
+        &source_paths[1],
+        raw_capture_at([40, 43, 46].map(|sec| (sec, 500_000, sample))),
+    )
+    .unwrap();
+    let [before, after] = source_paths
+        .clone()
+        .map(|path| LocalPacketCapture::open(path).unwrap());
+    let pair = PacketCaptureComparison::new(&before, &after)
+        .prepare_paired_excerpts(
+            source_paths,
+            None,
+            [
+                Some(11_125_000_000..15_125_000_000),
+                Some(41_500_000_000..45_500_000_000),
+            ],
+        )
+        .unwrap()
+        .save(root.path())
+        .unwrap();
+    let relocated = root.path().join("relocated pair");
+    fs::rename(pair.folder, &relocated).unwrap();
+    let paths = PacketCaptureExcerptPair::paths_in(&relocated).unwrap();
+    let [before, after] = PacketCaptureExcerptPair::open(paths.clone()).unwrap();
+    let reopened = PacketCaptureComparison::new(&before, &after);
+    let timeline = reopened.timeline.as_ref().unwrap();
+    assert!(timeline.uses_recorded_origins);
+    assert_eq!(timeline.before_origin_unix_ns, Some(10_125_000_000));
+    assert_eq!(timeline.after_origin_unix_ns, Some(40_500_000_000));
+    for (side, expected) in [2_000_000_000, 3_000_000_000].into_iter().enumerate() {
+        let (index, _) = timeline
+            .buckets
+            .iter()
+            .enumerate()
+            .find(|(_, bucket)| {
+                bucket
+                    .observation(side)
+                    .is_some_and(|counts| counts.packets == 1)
+            })
+            .unwrap();
+        assert!(timeline.offset_interval(index).unwrap().contains(&expected));
+    }
+    let subrange = 1_500_000_000..2_500_000_000;
+    let scoped = reopened.rescan_elapsed(paths.clone(), subrange).unwrap();
+    assert_eq!([scoped.before.packets, scoped.after.packets], [1, 0]);
+    let window = scoped.window.as_ref().unwrap();
+    assert_eq!(window.before.start_unix_ns, 11_625_000_000);
+    assert_eq!(window.after.start_unix_ns, 42_000_000_000);
+    let nested = scoped
+        .prepare_paired_excerpts(
+            paths.clone(),
+            None,
+            [
+                Some(window.before.start_unix_ns..window.before.end_unix_ns),
+                Some(window.after.start_unix_ns..window.after.end_unix_ns),
+            ],
+        )
+        .unwrap()
+        .save(root.path())
+        .unwrap();
+    let [before, after] =
+        PacketCaptureExcerptPair::open(nested.excerpts.map(|excerpt| excerpt.path)).unwrap();
+    let nested = PacketCaptureComparison::new(&before, &after);
+    assert_eq!(nested.after.packets, 0);
+    let timeline = nested.timeline.unwrap();
+    assert_eq!(timeline.after_origin_unix_ns, Some(40_500_000_000));
+    assert!(timeline.buckets.iter().all(|bucket| bucket.after.is_none()));
+
+    let original_after = fs::read(&paths[1]).unwrap();
+    let mut changed = original_after.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    fs::write(&paths[1], &changed).unwrap();
+    let error = PacketCaptureExcerptPair::open(paths.clone())
+        .err()
+        .expect("same-size changes must fail verification");
+    assert!(format!("{error:#}").contains("Opening the after capture: File SHA-256 differs"));
+
+    fs::write(&paths[1], original_after).unwrap();
+    let manifest_path = relocated.join("w11term-packet-excerpts.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["after"]["origin_unix_ns"] = json!(i128::MAX.to_string());
+    fs::write(manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let error = PacketCaptureExcerptPair::open(paths)
+        .err()
+        .expect("impossible clocks must be rejected");
+    assert!(format!("{error:#}").contains("clock origin is outside the timestamp range"));
+}
+
 fn raw_capture(packets: impl IntoIterator<Item = impl AsRef<[u8]>>) -> Vec<u8> {
     raw_capture_with_spacing(packets, 1)
 }
