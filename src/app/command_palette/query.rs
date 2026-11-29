@@ -5,7 +5,7 @@ type Rank = (usize, Reverse<i64>);
 type Highlights = [Vec<Range<usize>>; 2];
 type Token = Vec<(char, bool)>;
 
-pub(super) struct Query {
+pub(in crate::app) struct Query {
     groups: Vec<Vec<Term>>,
     can_fuzz: fn(&str) -> bool,
 }
@@ -67,7 +67,7 @@ impl Query {
         Self::from_tokens(tokenize(&folded), |_| true)
     }
 
-    pub(super) fn tabs(input: &str) -> Option<(Option<u64>, String, Self)> {
+    pub(in crate::app) fn within_window(input: &str) -> Option<(Option<u64>, String, Self)> {
         let folded = input.to_lowercase();
         let mut tokens = tokenize(&folded).peekable();
         let mut scope = None;
@@ -134,7 +134,7 @@ impl Query {
         self.rank_fields([(label, folded_label, true), ("", folded_chord, false)])
     }
 
-    pub(super) fn rank_fields<const N: usize>(
+    pub(in crate::app) fn rank_fields<const N: usize>(
         &self,
         fields: [(&str, &str, bool); N],
     ) -> Option<Rank> {

@@ -6,7 +6,7 @@ use w11term::terminal::BookmarkScreen;
 pub(super) mod fuzzy;
 mod highlight;
 mod pins;
-mod query;
+pub(super) mod query;
 mod recent;
 pub(super) use pins::PinnedActions;
 pub(super) use recent::RecentActions;
@@ -55,7 +55,10 @@ impl Search {
     }
 
     pub(super) fn supports_search_syntax(self) -> bool {
-        matches!(self, Self::Window | Self::Tabs | Self::Profiles(_))
+        matches!(
+            self,
+            Self::Window | Self::Tabs | Self::Windows | Self::Profiles(_)
+        )
     }
 
     fn placeholder(self) -> &'static str {
@@ -397,7 +400,7 @@ fn search_tabs(
     active: Option<TabId>,
     windows: impl IntoIterator<Item = tab_windows::WindowEntries<SearchTab>>,
 ) -> Vec<Row> {
-    let Some((window_filter, query, pattern)) = query::Query::tabs(query) else {
+    let Some((window_filter, query, pattern)) = query::Query::within_window(query) else {
         return Vec::new();
     };
     let mut matches = Vec::new();
@@ -1267,6 +1270,16 @@ fn search_help(height: f64, mode: Search) -> View {
                 "Add Window 2 to limit results to that window.",
             ],
         ),
+        Search::Windows => (
+            "Window search syntax",
+            [
+                "prdflt matches Production Fleet by letters in order.",
+                "'fleet matches a literal substring. 'build' matches a whole word.",
+                r"^production matches the start of a name. ^window\ 2$ matches the window number.",
+                "!logs excludes a term. fleet | admin matches either term.",
+                "Combine the window name with its active tab title. Add Window 2 for an exact window scope.",
+            ],
+        ),
         _ => (
             "Command search syntax",
             [
@@ -1385,6 +1398,7 @@ pub(super) fn view(
         let topic = match mode {
             Search::Profiles(_) => "profile",
             Search::Tabs => "tab",
+            Search::Windows => "window",
             _ => "command",
         };
         let verb = if show_help { "Hide" } else { "Show" };

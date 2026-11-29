@@ -1949,8 +1949,8 @@ impl State {
                             Shortcut::FindCommandHistory => PickerStage::CommandHistory,
                             Shortcut::FindClosedTab => PickerStage::ClosedTabs,
                             Shortcut::CommandPalette => PickerStage::Palette,
-                            Shortcut::FindTab => PickerStage::SearchSyntax,
-                            Shortcut::FindWindow | Shortcut::FindWorkspace => PickerStage::Commands,
+                            Shortcut::FindTab | Shortcut::FindWindow => PickerStage::SearchSyntax,
+                            Shortcut::FindWorkspace => PickerStage::Commands,
                             _ => PickerStage::Search,
                         });
                         self.local_held.insert(slot, false);

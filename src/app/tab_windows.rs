@@ -115,29 +115,31 @@ fn search_windows<'a>(
     source: u64,
     windows: impl IntoIterator<Item = (u64, Option<&'a TabTitle>, &'a str)>,
 ) -> Vec<command_palette::Row> {
-    let Some((filter, query)) = window_query(query) else {
+    let Some((filter, query, pattern)) = command_palette::query::Query::within_window(query) else {
         return Vec::new();
     };
-    let words: Vec<_> = query.split_whitespace().collect();
     let mut matches = Vec::new();
     for (window, name, active_title) in windows {
         if filter.is_some_and(|id| id != window) {
             continue;
         }
         let label = window_label(window, name);
-        let names = name.map(TabTitle::as_str).into_iter().chain([active_title]);
-        let Some(rank) = command_palette::fuzzy::rank_names(names, &label, &words) else {
+        let name = name.map_or("", TabTitle::as_str);
+        let folded_name = name.to_lowercase();
+        let folded_title = active_title.to_lowercase();
+        let number = window_label(window, None);
+        let Some(rank) = pattern.rank_fields([
+            (name, &folded_name, true),
+            (active_title, &folded_title, true),
+            (&number, &number.to_lowercase(), false),
+            (&label, &label.to_lowercase(), false),
+        ]) else {
             continue;
         };
         let current = window == source;
-        let exact_name = name.is_some_and(|name| name.as_str().to_lowercase() == query);
+        let exact_name = !name.is_empty() && folded_name == query;
         matches.push((
-            (
-                rank,
-                !exact_name,
-                active_title.to_lowercase() != query,
-                current,
-            ),
+            (rank, !exact_name, folded_title != query, current),
             command_palette::Row {
                 id: command_palette::CommandId::FocusWindow(window),
                 label,
@@ -1816,6 +1818,17 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, CommandId::FocusWindow(2));
         assert!(search_windows("window 2 window 12", 1, windows).is_empty());
+
+        let rows = search_windows(
+            r"^production\ fleet$ ^build | ^compile !console",
+            1,
+            windows,
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, CommandId::FocusWindow(2));
+        let rows = search_windows(r"^window\ 2$ 'logs'", 1, windows);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, CommandId::FocusWindow(2));
 
         let rows = search_windows("production fleet", 1, windows);
         assert_eq!(rows.len(), 2);

@@ -2846,14 +2846,20 @@ try {
         $null = [TabFixtureWindows]::ShowWindowAsync($destination, 7)
         $null = Wait-Until 'inactive destination window minimizes' { [TabFixtureWindows]::IsIconic($destination) }
         $result = "Window ${newOwner}${separator}Production Fleet    Destination PowerShell"
-        Open-WindowSearch $origin 'PrdFlt DstPS' $result
+        Open-WindowSearch $origin '^production\ fleet$ DstPS !cockpit' $result
         $window = $origin
+        Press-Key 0x70 # F1 shows syntax help once Find window is open.
+        $null = Wait-Until 'window search help keeps the filtered result visible' {
+            (Find-Here $origin 'Window search syntax') -and (Find-Here $origin $result)
+        }
+        Press-Key 0x70
+        $null = Wait-Until 'F1 closes the window search guide' { !(Find-Here $origin 'Window search syntax') }
         Press-Key 27
         $null = Wait-Until 'Escape dismisses Find window' { !(Find-Here $origin 'Search windows') }
         Expect-Focus $origin $anchor.id 'Escape leaves the original window active'
         if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Escape restored the destination window' }
 
-        Open-WindowSearch $origin "Window $newOwner DstPS" $result
+        Open-WindowSearch $origin ("Window {0} 'powershell' !source" -f $newOwner) $result
         Press-Key 13
         Expect-Focus $destination $helper.id 'Find window restores the last active PowerShell tab'
         if ([TabFixtureWindows]::IsIconic($destination)) { throw 'The destination did not restore' }
@@ -2863,7 +2869,7 @@ try {
             throw 'Window activation switched to or changed the background SSH tab'
         }
 
-        Open-WindowSearch $origin "Window $newOwner" $result
+        Open-WindowSearch $origin ('Window {0} ^production\ fleet$' -f $newOwner) $result
         $null = Control @('close-pane','--pane',"$($helper.id)")
         $null = Wait-Until 'the open window picker shows the new active tab' {
             Find-Here $origin "Window ${newOwner}${separator}Production Fleet    Cockpit tools"
