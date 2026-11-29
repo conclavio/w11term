@@ -29,6 +29,7 @@ pub(super) mod folder_picker;
 mod folder_report;
 mod history;
 mod link_target;
+mod listing;
 mod log_document;
 mod options;
 mod preview;
@@ -2655,6 +2656,7 @@ impl FileDrawer {
                     )),
             );
         }
+        let details = listing::Details::for_listing(layout, self.marked_downloads.is_some());
         let list: Vec<_> = self
             .page_entries()
             .map(|entry| {
@@ -2666,30 +2668,7 @@ impl FileDrawer {
                 };
                 let active = self.selected.as_ref() == Some(&name);
                 let entry_action = Choose(pane, generation, listed(Some(entry)));
-                let filename = TextBlock::new()
-                    .text(&label)
-                    .text_wrapping(TextWrapping::Wrap);
-                let content: View = if let Some(bytes) = entry.size {
-                    let spoken_size = if bytes == 1 {
-                        "Size 1 byte".to_owned()
-                    } else {
-                        format!("Size {bytes} bytes")
-                    };
-                    Grid::new()
-                        .columns([GridLength::Star(1.0), GridLength::Auto])
-                        .column_spacing(8.0)
-                        .children((
-                            filename,
-                            TextBlock::new()
-                                .grid_column(1)
-                                .vertical_alignment(VerticalAlignment::Center)
-                                .automation_id("sftp-entry-size")
-                                .automation_name(spoken_size)
-                                .text(listing_size_label(bytes)),
-                        ))
-                } else {
-                    filename.into()
-                };
+                let content = details.row(entry, &label);
                 if let Some(marked) = &self.marked_downloads {
                     let entry_action = listed(Some(entry));
                     return KeyedView::new(
@@ -2722,6 +2701,7 @@ impl FileDrawer {
                         })
                         .horizontal_alignment(HorizontalAlignment::Stretch)
                         .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                        .padding(listing::Details::row_padding())
                         .on_click(context.callback(move |_| Message::Files(entry_action.clone())))
                         .content(content),
                 )
@@ -2794,6 +2774,20 @@ impl FileDrawer {
         let footer = StackPanel::new()
             .spacing(6.0)
             .keyed_children(std::iter::once(KeyedView::new("actions", actions)).chain(feedback));
+        let header = (count != 0).then(|| details.header()).flatten();
+        let scroll = ScrollViewer::new()
+            .grid_row(i32::from(header.is_some()))
+            .automation_name("SFTP entries")
+            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+            .content(StackPanel::new().keyed_children(list));
+        let entry_area = Grid::new().grid_row(1);
+        let entry_area = if let Some(header) = header {
+            entry_area
+                .rows([GridLength::Auto, GridLength::STAR])
+                .children((header, scroll))
+        } else {
+            entry_area.children((scroll,))
+        };
         let panel = Border::new()
             .padding(PANEL_PADDING)
             .background(Color::rgb(31, 32, 35))
@@ -2810,11 +2804,7 @@ impl FileDrawer {
                     .row_spacing(6.0)
                     .children((
                         toolbar,
-                        ScrollViewer::new()
-                            .grid_row(1)
-                            .automation_name("SFTP entries")
-                            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                            .content(StackPanel::new().keyed_children(list)),
+                        entry_area,
                         Border::new().grid_row(2).content(footer),
                     )),
             );

@@ -2,7 +2,7 @@ use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "shows cached SFTP sizes, sorts the listing and previews the same file across pages"]
+#[ignore = "shows cached size and modified time in both drawer layouts and retains selection when sorting"]
 async fn native_sftp_sort_preserves_the_selected_file_across_pages_and_filters() {
     let (Source::Ssh(ssh), remote, opens, server) = fixture_server(false).await else {
         unreachable!()

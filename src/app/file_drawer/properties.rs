@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use w11term::sftp::Attributes;
 
@@ -19,9 +19,12 @@ fn entry_type(mode: Option<u32>) -> &'static str {
     }
 }
 
+pub(super) fn reported_time(seconds: Option<u32>) -> Option<DateTime<Utc>> {
+    seconds.and_then(|s| DateTime::from_timestamp(i64::from(s), 0))
+}
+
 pub(super) fn timestamp(seconds: Option<u32>) -> String {
-    seconds
-        .and_then(|s| DateTime::from_timestamp(i64::from(s), 0))
+    reported_time(seconds)
         .map(|time| time.format("%Y-%m-%d %H:%M:%S UTC").to_string())
         .unwrap_or_else(|| UNREPORTED.into())
 }
