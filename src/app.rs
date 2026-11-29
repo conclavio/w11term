@@ -1910,8 +1910,8 @@ impl TerminalApp {
                         .filter(|_| prompt_id.is_none() && !self.health.open)
                 })
                 .or_else(|| {
-                    (prompt_id.is_none() && self.health.has_service_filter())
-                        .then_some(SearchField::Services)
+                    (prompt_id.is_none() && self.health.has_inventory_filter())
+                        .then_some(SearchField::HealthInventory)
                 }),
         );
         // A browser can pass through Connecting or Failed after Choose. Keep
@@ -6143,7 +6143,7 @@ impl Component for TerminalApp {
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         let _native = self.keyboard.scope().enter();
         let health_was_open = self.health.open;
-        let service_filter_was_open = self.health.has_service_filter();
+        let inventory_filter_was_open = self.health.has_inventory_filter();
         self.reconcile_broadcast();
         if !matches!(
             &message,
@@ -8589,7 +8589,7 @@ impl Component for TerminalApp {
         self.reconcile_broadcast();
         self.reconcile_health(context);
         if (health_was_open != self.health.open
-            || service_filter_was_open != self.health.has_service_filter())
+            || inventory_filter_was_open != self.health.has_inventory_filter())
             && let Some(id) = self.tabs.active_id()
         {
             self.connection_ui(id);

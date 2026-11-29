@@ -1,0 +1,79 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$trace = Join-Path $fixture 'docker-trace'
+$mode = Join-Path $fixture 'docker-mode'
+$release = Join-Path $fixture 'docker-release'
+
+function Click-Docker([string]$Name) {
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $item = Find-Element $Name $button -Visible
+        if ($item -and $item.Current.IsEnabled) { $item }
+    })
+}
+
+function Assert-LiveShell([string]$Marker) {
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("`r`n$Marker`r`n"))
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$encoded)
+    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3',$Marker)
+}
+
+function Has-BothStreams {
+    $result = Find-Element 'Container logs'
+    if (!$result) { return $false }
+    $text = $result.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+    $first = $text.IndexOf('first docker stdout')
+    $middle = $text.IndexOf('middle docker stderr')
+    $last = $text.IndexOf('last docker stdout')
+    return $first -ge 0 -and $middle -gt $first -and $last -gt $middle
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $remote = (Control @('list')).sessions[0].id
+    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
+    Click-Docker 'Docker containers'
+    $null = Wait-Until 'Docker inventory is waiting for the peer' {
+        Get-Content -LiteralPath $trace | Where-Object { $_ -like '*docker container ls *' } | Select-Object -First 1
+    }
+    Assert-LiveShell 'shell-before-docker-list/'
+    [IO.File]::WriteAllText($mode, 'ok')
+    [IO.File]::WriteAllText($release, '')
+    $null = Wait-Until 'running and stopped containers are both listed' {
+        (Find-Element '2 of 2 containers') -and (Find-Element 'Logs for web-shadow' $button)
+    }
+    $field = Wait-Until 'Docker filter' { Find-Element 'Filter Docker containers' }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('nginx restarting')
+    $null = Wait-Until 'container filter combines image and state' { Find-Element '1 of 2 containers' }
+    Click-Docker 'Logs for web'
+    $null = Wait-Until 'stdout and stderr appear in SSH arrival order' { Has-BothStreams }
+    $id = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
+    $null = Wait-Until 'full selected container ID is visible' { Find-Element "ID $id" }
+    [IO.File]::WriteAllText($mode, 'daemon-denied')
+    Click-Docker 'Refresh container logs'
+    $null = Wait-Until 'daemon error is visible and prior logs are retained' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $condition = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Text)
+        $names = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition) |
+            ForEach-Object { $_.Current.Name })
+        ($names -like '*daemon permission denied*') -and (Has-BothStreams)
+    }
+    Assert-LiveShell 'shell-after-docker-log-denial/'
+    Click-Docker 'Back to containers'
+    $null = Wait-Until 'the same filter returns from logs' { Find-Element '1 of 2 containers' }
+    Click-Docker 'Back to Health'
+    $null = Wait-Until 'systemd remains accessible from Health' { Find-Element 'Systemd services' $button }
+    Click-Docker 'Close SSH Health'
+} catch {
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+} finally {
+    Close-FixtureApp $app
+}

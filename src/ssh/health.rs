@@ -5,7 +5,9 @@ use std::{collections::BTreeMap, time::Duration};
 use tokio::sync::{oneshot, watch};
 
 mod disk;
+mod docker;
 pub use disk::{RemotePath, Usage as DiskUsage};
+pub use docker::{CONTAINER_LOG_LINES, Container, ContainerId};
 mod processes;
 mod services;
 pub use processes::{Process, ProcessSample, Processes};
@@ -57,22 +59,30 @@ impl Target {
         command: String,
         deadline: Duration,
         limit: usize,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<Vec<u8>> {
+        self.read_output(operation, command, deadline, limit, cancel, false)
+    }
+
+    fn read_output(
+        self,
+        operation: &'static str,
+        command: String,
+        deadline: Duration,
+        limit: usize,
         mut cancel: oneshot::Receiver<()>,
+        combined: bool,
     ) -> Result<Vec<u8>> {
         super::NETWORK.block_on(async move {
             let Self { link, mut lease } = self;
             let sample = async {
                 let _permit = link.lock_health().await;
                 let mut stdout = Vec::new();
-                triage::read_diagnostic(
-                    &link,
-                    operation,
-                    command,
-                    limit,
-                    &mut stdout,
-                    None,
-                )
-                .await?;
+                if combined {
+                    triage::read_diagnostic_streams(&link, operation, command, limit, &mut stdout, None, true).await?;
+                } else {
+                    triage::read_diagnostic(&link, operation, command, limit, &mut stdout, None).await?;
+                }
                 Ok(stdout)
             };
             tokio::select! {

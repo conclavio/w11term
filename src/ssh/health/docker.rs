@@ -1,0 +1,163 @@
+use super::{Target, triage};
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use std::{collections::HashSet, time::Duration};
+use tokio::sync::oneshot;
+
+const DEADLINE: Duration = Duration::from_secs(7);
+const MAX_CONTAINERS: usize = 4096;
+pub const CONTAINER_LOG_LINES: usize = 200;
+
+const FORMAT: &str = r#"{"ID":{{json .ID}},"Names":{{json .Names}},"Image":{{json .Image}},"State":{{json .State}},"Status":{{json .Status}},"Ports":{{json .Ports}}}"#;
+
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct ContainerId(String);
+
+impl ContainerId {
+    fn parse(value: String) -> Result<Self> {
+        ensure!(
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
+            "Docker did not report a full container ID"
+        );
+        Ok(Self(value))
+    }
+
+    pub fn full(&self) -> &str {
+        &self.0
+    }
+
+    fn logs_command(&self) -> String {
+        format!(
+            "LC_ALL=C docker container logs --timestamps --tail={CONTAINER_LOG_LINES} -- {}",
+            self.full()
+        )
+    }
+}
+
+#[derive(Debug)]
+pub struct Container {
+    pub id: ContainerId,
+    pub name: String,
+    pub image: String,
+    pub state: String,
+    pub status: String,
+    pub ports: String,
+}
+
+impl Container {
+    fn attention(&self) -> bool {
+        matches!(self.state.as_str(), "dead" | "restarting") || self.status.contains("(unhealthy)")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Record {
+    #[serde(rename = "ID")]
+    id: String,
+    names: String,
+    image: String,
+    state: String,
+    status: String,
+    #[serde(default)]
+    ports: String,
+}
+
+impl Target {
+    pub fn containers_blocking(self, cancel: oneshot::Receiver<()>) -> Result<Vec<Container>> {
+        let command = format!(
+            "LC_ALL=C docker container ls --all --no-trunc --format {}",
+            triage::quote(FORMAT)
+        );
+        let bytes = self.read_blocking(
+            "SSH Docker container list",
+            command,
+            DEADLINE,
+            768 * 1024,
+            cancel,
+        )?;
+        parse(&bytes)
+    }
+
+    pub fn container_logs_blocking(
+        self,
+        id: ContainerId,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<String> {
+        let bytes = self.read_output(
+            "SSH Docker container logs",
+            id.logs_command(),
+            DEADLINE,
+            256 * 1024,
+            cancel,
+            true,
+        )?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
+fn parse(bytes: &[u8]) -> Result<Vec<Container>> {
+    let output = std::str::from_utf8(bytes).context("Docker inventory is not UTF-8")?;
+    let mut seen = HashSet::new();
+    let mut rows = Vec::new();
+    for line in output.lines().filter(|line| !line.trim().is_empty()) {
+        ensure!(rows.len() < MAX_CONTAINERS, "Too many Docker containers");
+        let wire: Record = serde_json::from_str(line).context("Invalid Docker container record")?;
+        let id = ContainerId::parse(wire.id)?;
+        ensure!(seen.insert(id.clone()), "Duplicate Docker container ID");
+        let name = if wire.names.is_empty() {
+            id.full()[..12].into()
+        } else {
+            wire.names
+        };
+        rows.push(Container {
+            id,
+            name,
+            image: wire.image,
+            state: wire.state,
+            status: wire.status,
+            ports: wire.ports,
+        });
+    }
+    rows.sort_by(|left, right| {
+        (!left.attention())
+            .cmp(&!right.attention())
+            .then_with(|| left.name.cmp(&right.name))
+            .then_with(|| left.id.full().cmp(right.id.full()))
+    });
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_all_states_and_targets_the_exact_container_id() -> Result<()> {
+        let active = "a".repeat(64);
+        let restart = "b".repeat(64);
+        let output = [
+            serde_json::json!({"ID":active,"Names":"alpha","Image":"alpine","State":"exited","Status":"Exited (0)","Ports":""}),
+            serde_json::json!({"ID":restart,"Names":"beta","Image":"nginx","State":"restarting","Status":"Restarting (1)","Ports":"80/tcp"}),
+        ].map(|value| value.to_string()).join("\n");
+        let rows = parse(output.as_bytes())?;
+        assert_eq!(
+            rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
+            ["beta", "alpha"]
+        );
+        assert!(
+            rows[0]
+                .id
+                .logs_command()
+                .ends_with(&format!("--tail=200 -- {restart}"))
+        );
+        assert_eq!(rows[1].state, "exited");
+        assert!(ContainerId::parse("a".repeat(12)).is_err());
+        assert!(ContainerId::parse("a; ls".repeat(16)).is_err());
+        assert!(parse(format!("{output}\n{output}").as_bytes()).is_err());
+        Ok(())
+    }
+}

@@ -1,0 +1,524 @@
+use super::*;
+use w11term::ssh::health::{
+    CONTAINER_LOG_LINES, Container, ContainerId, JOURNAL_LINES, Service, ServiceUnit,
+};
+
+const PAGE: usize = 20;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Systemd,
+    Docker,
+}
+
+struct Labels {
+    title: &'static str,
+    plural: &'static str,
+    filter: &'static str,
+    refresh_list: &'static str,
+    refresh_log: &'static str,
+    log_name: &'static str,
+    log_action: &'static str,
+    loading_list: &'static str,
+    loading_log: &'static str,
+    no_log: &'static str,
+    lines: usize,
+}
+
+impl Kind {
+    fn labels(self) -> &'static Labels {
+        match self {
+            Self::Systemd => &Labels {
+                title: "Services",
+                plural: "services",
+                filter: "Filter systemd services",
+                refresh_list: "Refresh systemd services",
+                refresh_log: "Refresh service journal",
+                log_name: "Service journal",
+                log_action: "Journal for",
+                loading_list: "Reading systemd services…",
+                loading_log: "Reading service journal…",
+                no_log: "No journal entries available for this service",
+                lines: JOURNAL_LINES,
+            },
+            Self::Docker => &Labels {
+                title: "Containers",
+                plural: "containers",
+                filter: "Filter Docker containers",
+                refresh_list: "Refresh Docker containers",
+                refresh_log: "Refresh container logs",
+                log_name: "Container logs",
+                log_action: "Logs for",
+                loading_list: "Reading Docker containers…",
+                loading_log: "Reading container logs…",
+                no_log: "No logs available for this container",
+                lines: CONTAINER_LOG_LINES,
+            },
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum LogTarget {
+    Service(ServiceUnit),
+    Container(ContainerId),
+}
+
+impl LogTarget {
+    fn id(&self) -> &str {
+        match self {
+            Self::Service(unit) => unit.name(),
+            Self::Container(id) => id.full(),
+        }
+    }
+
+    fn available(&self) -> bool {
+        match self {
+            Self::Service(unit) => unit.has_journal(),
+            Self::Container(_) => true,
+        }
+    }
+}
+
+pub enum Action {
+    Open(Kind),
+    Back,
+    Refresh,
+    Filter(String),
+    Page(usize),
+    Log(Arc<()>, LogTarget),
+    Finished(Arc<()>, Result<Data, String>),
+}
+
+pub enum Data {
+    List(Vec<Row>),
+    Log(String),
+}
+
+pub struct Row {
+    target: LogTarget,
+    name: String,
+    status: String,
+    description: String,
+}
+
+impl From<Service> for Row {
+    fn from(service: Service) -> Self {
+        let (mut status, description) = service.runtime.map_or_else(
+            || ("Not loaded".into(), String::new()),
+            |state| {
+                (
+                    format!("{} · {} ({})", state.active, state.sub, state.load),
+                    state.description,
+                )
+            },
+        );
+        if let Some(installed) = service.installed {
+            status.push_str(" · ");
+            status.push_str(&installed);
+        }
+        Self {
+            name: service.unit.name().into(),
+            target: LogTarget::Service(service.unit),
+            status,
+            description,
+        }
+    }
+}
+
+impl From<Container> for Row {
+    fn from(container: Container) -> Self {
+        let mut description = container.image;
+        if !container.ports.is_empty() {
+            description.push_str(" · ");
+            description.push_str(&container.ports);
+        }
+        Self {
+            name: container.name,
+            target: LogTarget::Container(container.id),
+            status: format!("{} · {}", container.state, container.status),
+            description,
+        }
+    }
+}
+
+pub(super) struct Browser {
+    kind: Kind,
+    visit: Arc<()>,
+    query: String,
+    page: usize,
+    rows: Vec<Row>,
+    matches: Vec<usize>,
+    selected: Option<(LogTarget, String)>,
+    log: Option<String>,
+    pending: Option<(Arc<()>, oneshot::Sender<()>)>,
+    started: bool,
+    error: Option<String>,
+}
+
+fn message(action: Action) -> Message {
+    Message::Health(super::Action::Inventory(action))
+}
+
+impl Browser {
+    pub(super) fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            visit: Arc::new(()),
+            query: String::new(),
+            page: 0,
+            rows: Vec::new(),
+            matches: Vec::new(),
+            selected: None,
+            log: None,
+            pending: None,
+            started: false,
+            error: None,
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        *self = Self::new(self.kind);
+    }
+
+    fn update_matches(&mut self) {
+        let terms: Vec<_> = self
+            .query
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
+        self.matches = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                terms.is_empty() || {
+                    let haystack = format!(
+                        "{} {} {} {}",
+                        row.name,
+                        row.target.id(),
+                        row.status,
+                        row.description
+                    )
+                    .to_lowercase();
+                    terms.iter().all(|term| haystack.contains(term))
+                }
+            })
+            .map(|(index, _)| index)
+            .collect();
+        self.page = self.page.min(self.matches.len().saturating_sub(1) / PAGE);
+    }
+
+    pub(super) fn title(&self) -> &'static str {
+        self.kind.labels().title
+    }
+
+    pub(super) fn refresh_label(&self) -> &'static str {
+        let labels = self.kind.labels();
+        if self.listing() {
+            labels.refresh_list
+        } else {
+            labels.refresh_log
+        }
+    }
+
+    pub(super) fn listing(&self) -> bool {
+        self.selected.is_none()
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(super) fn view(&self, eligible: bool, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+        let labels = self.kind.labels();
+        let back = if self.listing() {
+            "Back to Health".into()
+        } else {
+            format!("Back to {}", labels.plural)
+        };
+        let mut body = vec![KeyedView::new(
+            "back",
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .on_click(ctx.callback(|_| message(Action::Back)))
+                .content(back),
+        )];
+        if !eligible {
+            return body;
+        }
+        if let Some((target, name)) = &self.selected {
+            let name = diagnostics::safe_text(name);
+            let count = format!(
+                "{} · up to {} recent entries",
+                labels.log_name, labels.lines
+            );
+            body.push(KeyedView::new("selected", detail(&name, &count)));
+            if let LogTarget::Container(id) = target {
+                body.push(KeyedView::new(
+                    "identity",
+                    caption(&format!("ID {}", id.full())).is_text_selection_enabled(true),
+                ));
+            }
+            if let Some(text) = &self.log {
+                body.push(KeyedView::new(
+                    "log",
+                    TextBlock::new()
+                        .automation_name(labels.log_name)
+                        .is_text_selection_enabled(true)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .text(text),
+                ));
+            }
+        } else {
+            self.listing_view(&mut body, labels, ctx);
+        }
+        if self.pending() {
+            let status = if self.listing() {
+                labels.loading_list
+            } else {
+                labels.loading_log
+            };
+            body.push(KeyedView::new("pending", caption(status)));
+        }
+        if let Some(error) = &self.error {
+            let prefix = if self.log.is_some() || (!self.rows.is_empty() && self.listing()) {
+                "Previous result · "
+            } else {
+                ""
+            };
+            body.push(KeyedView::new(
+                "error",
+                caption(&format!("{prefix}{}", triage::display_output(error))),
+            ));
+        }
+        body
+    }
+
+    fn listing_view(
+        &self,
+        body: &mut Vec<KeyedView>,
+        labels: &Labels,
+        ctx: &ViewContext<TerminalApp>,
+    ) {
+        body.push(KeyedView::new(
+            "filter",
+            TextBox::new()
+                .automation_name(labels.filter)
+                .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
+                .placeholder_text(format!("Filter {}", labels.plural))
+                .on_text_changed(ctx.callback(|query| message(Action::Filter(query))))
+                .text(&self.query),
+        ));
+        let pages = self.matches.len().div_ceil(PAGE).max(1);
+        body.push(KeyedView::new(
+            "count",
+            caption(&format!(
+                "{} of {} {}",
+                self.matches.len(),
+                self.rows.len(),
+                labels.plural
+            )),
+        ));
+        if pages > 1 {
+            let button = |name, enabled, page| {
+                Button::new()
+                    .is_enabled(enabled)
+                    .on_click(ctx.callback(move |_| message(Action::Page(page))))
+                    .content(name)
+            };
+            body.push(KeyedView::new(
+                "pages",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((
+                        button(
+                            format!("Previous {}", labels.plural),
+                            self.page > 0,
+                            self.page.saturating_sub(1),
+                        ),
+                        caption(&format!("{} / {pages}", self.page + 1)),
+                        button(
+                            format!("Next {}", labels.plural),
+                            self.page + 1 < pages,
+                            self.page + 1,
+                        ),
+                    )),
+            ));
+        }
+        body.extend(
+            self.matches
+                .iter()
+                .skip(self.page * PAGE)
+                .take(PAGE)
+                .map(|&index| {
+                    let row = &self.rows[index];
+                    let name = diagnostics::safe_text(&row.name);
+                    let status = diagnostics::safe_text(&row.status);
+                    let description = diagnostics::safe_text(&row.description);
+                    let fields = std::iter::once(KeyedView::new("state", detail(&name, &status)))
+                        .chain(
+                            (!description.is_empty())
+                                .then(|| KeyedView::new("description", caption(&description))),
+                        );
+                    let content = StackPanel::new().spacing(2.0).keyed_children(fields);
+                    let item = if row.target.available() {
+                        let target = row.target.clone();
+                        let visit = self.visit.clone();
+                        Button::new()
+                            .automation_name(format!("{} {name}", labels.log_action))
+                            .style(ButtonStyle::Subtle)
+                            .horizontal_alignment(HorizontalAlignment::Stretch)
+                            .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                            .padding(Thickness::xy(5.0, 0.0))
+                            .is_enabled(!self.pending())
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::Log(visit.clone(), target.clone()))
+                            }))
+                            .content(content)
+                    } else {
+                        content
+                    };
+                    KeyedView::new(row.target.id(), item)
+                }),
+        );
+    }
+}
+
+impl TerminalApp {
+    pub(super) fn health_inventory_action(&mut self, action: Action) {
+        if !self.health.open {
+            return;
+        }
+        if let Action::Open(kind) = action {
+            self.health.pending = None;
+            self.health.disk = None;
+            self.health.inventory = Some(Browser::new(kind));
+            return;
+        }
+        let Some(browser) = self.health.inventory.as_mut() else {
+            return;
+        };
+        match action {
+            Action::Back if !browser.listing() => {
+                browser.pending = None;
+                browser.selected = None;
+                browser.log = None;
+                browser.error = None;
+                browser.started = true;
+            }
+            Action::Back => {
+                self.health.inventory = None;
+                self.health.next_sample = None;
+            }
+            Action::Refresh if !browser.pending() => browser.started = false,
+            Action::Filter(query) if browser.listing() && browser.query != query => {
+                browser.query = query;
+                browser.page = 0;
+                browser.update_matches();
+            }
+            Action::Page(page) if browser.listing() => {
+                browser.page = page.min(browser.matches.len().saturating_sub(1) / PAGE)
+            }
+            Action::Log(visit, target)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.listing()
+                    && !browser.pending()
+                    && target.available() =>
+            {
+                if let Some(row) = browser.rows.iter().find(|row| row.target == target) {
+                    browser.selected = Some((target, row.name.clone()));
+                    browser.started = false;
+                    browser.error = None;
+                }
+            }
+            Action::Finished(ticket, result)
+                if browser
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(current, _)| Arc::ptr_eq(current, &ticket)) =>
+            {
+                browser.pending = None;
+                browser.error = None;
+                match result {
+                    Ok(Data::List(rows)) => {
+                        browser.rows = rows;
+                        browser.update_matches();
+                    }
+                    Ok(Data::Log(text)) => {
+                        let text = triage::display_output(&text);
+                        browser.log = Some(if text.trim().is_empty() {
+                            browser.kind.labels().no_log.into()
+                        } else {
+                            text
+                        });
+                    }
+                    Err(error) => browser.error = Some(error),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn reconcile_inventory(
+        &mut self,
+        connection: Connection,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self
+            .health
+            .inventory
+            .as_ref()
+            .is_none_or(|browser| browser.started)
+        {
+            return;
+        }
+        let target = self
+            .triage_session()
+            .context("The SSH pane is closed")
+            .and_then(|session| session.health_target(connection.generation));
+        let browser = self.health.inventory.as_mut().unwrap();
+        browser.started = true;
+        let target = match target {
+            Ok(target) => target,
+            Err(error) => {
+                browser.error = Some(error.to_string());
+                return;
+            }
+        };
+        let selection = browser.selected.as_ref().map(|(target, _)| target.clone());
+        let kind = browser.kind;
+        let (cancel, canceled) = oneshot::channel();
+        let ticket = Arc::new(());
+        browser.pending = Some((ticket.clone(), cancel));
+        browser.error = None;
+        let rejected = message(Action::Finished(
+            ticket.clone(),
+            Err("SSH inventory worker is unavailable".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                let response = match (selection, kind) {
+                    (Some(LogTarget::Service(unit)), _) => target
+                        .service_journal_blocking(unit, canceled)
+                        .map(Data::Log),
+                    (Some(LogTarget::Container(id)), _) => {
+                        target.container_logs_blocking(id, canceled).map(Data::Log)
+                    }
+                    (None, Kind::Systemd) => target
+                        .services_blocking(canceled)
+                        .map(|rows| Data::List(rows.into_iter().map(Row::from).collect())),
+                    (None, Kind::Docker) => target
+                        .containers_blocking(canceled)
+                        .map(|rows| Data::List(rows.into_iter().map(Row::from).collect())),
+                };
+                message(Action::Finished(
+                    ticket,
+                    response.map_err(|error| format!("{error:#}")),
+                ))
+            },
+            rejected,
+        );
+    }
+}

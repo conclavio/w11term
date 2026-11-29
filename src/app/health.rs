@@ -3,7 +3,7 @@ use tokio::sync::oneshot;
 use w11term::ssh::health::{Process, Processes, Snapshot};
 
 mod disk;
-mod services;
+mod inventory;
 
 pub(super) const LABEL: &str = "SSH Health";
 const POLL: Duration = Duration::from_secs(5);
@@ -29,7 +29,7 @@ pub enum Action {
     Expanded(usize, bool),
     Sample(Arc<()>, Result<Box<Snapshot>, String>),
     Disk(disk::Action),
-    Services(services::Action),
+    Inventory(inventory::Action),
 }
 
 struct Pending {
@@ -68,29 +68,29 @@ pub(super) struct Panel {
     error: Option<String>,
     disk: Option<disk::Navigation>,
     disk_revision: u64,
-    services: Option<services::Browser>,
+    inventory: Option<inventory::Browser>,
 }
 
 impl Panel {
-    pub(super) fn has_service_filter(&self) -> bool {
+    pub(super) fn has_inventory_filter(&self) -> bool {
         self.connection.is_some()
             && self
-                .services
+                .inventory
                 .as_ref()
-                .is_some_and(services::Browser::listing)
+                .is_some_and(inventory::Browser::listing)
     }
 
     pub(super) fn close(&mut self) {
         self.open = false;
         self.timer = None;
-        self.services = None;
+        self.inventory = None;
         self.select(None, None);
     }
 
     fn select(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
         self.connection = connection;
-        if let Some(services) = &mut self.services {
-            *services = services::Browser::default();
+        if let Some(inventory) = &mut self.inventory {
+            inventory.reset();
         }
         self.endpoint = endpoint;
         self.pending = None;
@@ -379,10 +379,10 @@ impl TerminalApp {
             Action::Close => self.health.close(),
             Action::Refresh => self.health.next_sample = None,
             Action::Expanded(index, open) => self.health.set_expanded(index, open),
-            Action::Disk(action) if self.health.services.is_none() => {
+            Action::Disk(action) if self.health.inventory.is_none() => {
                 self.health_disk_action(action, ctx)
             }
-            Action::Services(action) => self.health_services_action(action),
+            Action::Inventory(action) => self.health_inventory_action(action),
             Action::Sample(ticket, result)
                 if self
                     .health
@@ -428,8 +428,8 @@ impl TerminalApp {
             self.health.select(connection, endpoint);
         }
         let Some(connection) = connection else { return };
-        if self.health.services.is_some() {
-            self.reconcile_services(connection, ctx);
+        if self.health.inventory.is_some() {
+            self.reconcile_inventory(connection, ctx);
             return;
         }
         if self.health.pending.is_some()
@@ -489,29 +489,35 @@ impl TerminalApp {
 
     fn health_view(&self, ctx: &ViewContext<Self>) -> View {
         let health = &self.health;
-        let refresh = health
-            .services
-            .as_ref()
-            .map_or("Refresh SSH Health", services::Browser::refresh_label);
+        let inventory = health.inventory.as_ref();
+        let refresh = inventory.map_or("Refresh SSH Health", inventory::Browser::refresh_label);
         let close = "Close SSH Health";
         let endpoint = health
             .endpoint
             .as_deref()
             .unwrap_or("Select a connected Linux SSH pane");
-        let services = health.services.as_ref();
         let mut body = Vec::new();
-        if let Some(services) = services {
-            body.extend(services.view(health.connection.is_some(), ctx));
+        if let Some(inventory) = inventory {
+            body.extend(inventory.view(health.connection.is_some(), ctx));
         } else {
-            body.push(KeyedView::new(
-                "services",
+            let open = |kind, label| {
                 Button::new()
                     .style(ButtonStyle::Subtle)
                     .is_enabled(health.connection.is_some())
-                    .on_click(
-                        ctx.callback(|_| Message::Health(Action::Services(services::Action::Open))),
-                    )
-                    .content("Systemd services"),
+                    .on_click(ctx.callback(move |_| {
+                        Message::Health(Action::Inventory(inventory::Action::Open(kind)))
+                    }))
+                    .content(label)
+            };
+            body.push(KeyedView::new(
+                "inventories",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(4.0)
+                    .children((
+                        open(inventory::Kind::Systemd, "Systemd services"),
+                        open(inventory::Kind::Docker, "Docker containers"),
+                    )),
             ));
             if let Some(reading) = &health.reading {
                 let status = if health.error.is_some() {
@@ -546,11 +552,7 @@ impl TerminalApp {
                     .children((
                         StackPanel::new().spacing(3.0).children((
                             TextBlock::new()
-                                .text(if services.is_some() {
-                                    "Services"
-                                } else {
-                                    "Health"
-                                })
+                                .text(inventory.map_or("Health", inventory::Browser::title))
                                 .automation_name("SSH Health panel")
                                 .font_size(18.0),
                             caption(&triage::display_output(endpoint)),
@@ -559,16 +561,16 @@ impl TerminalApp {
                             .grid_column(1)
                             .is_enabled(
                                 health.connection.is_some()
-                                    && services.map_or_else(
+                                    && inventory.map_or_else(
                                         || health.pending.is_none(),
                                         |view| !view.pending(),
                                     ),
                             )
                             .on_click(ctx.callback({
-                                let services = services.is_some();
+                                let inventory = inventory.is_some();
                                 move |_| {
-                                    Message::Health(if services {
-                                        Action::Services(services::Action::Refresh)
+                                    Message::Health(if inventory {
+                                        Action::Inventory(inventory::Action::Refresh)
                                     } else {
                                         Action::Refresh
                                     })

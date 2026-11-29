@@ -402,6 +402,66 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("LC_ALL=C docker container ")
+        {
+            let list =
+                command.starts_with("LC_ALL=C docker container ls --all --no-trunc --format ");
+            let selected = fs::read_to_string(self.root.join("docker-id"))?;
+            let logs = command
+                == format!("LC_ALL=C docker container logs --timestamps --tail=200 -- {selected}");
+            let mut trace = fs::OpenOptions::new()
+                .append(true)
+                .open(self.root.join("docker-trace"))?;
+            writeln!(trace, "{c} {command}")?;
+            if !list && !logs {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            s.channel_success(c)?;
+            let handle = s.handle();
+            let release = self.root.join("docker-release");
+            let response = if list {
+                fs::read(self.root.join("docker-list"))?
+            } else {
+                Vec::new()
+            };
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let status = if list {
+                    let _ = handle.data(c, response).await;
+                    0
+                } else if mode == "daemon-denied" {
+                    let _ = handle
+                        .extended_data(c, 1, b"daemon permission denied".to_vec())
+                        .await;
+                    1
+                } else {
+                    let _ = handle.data(c, b"first docker stdout\n".to_vec()).await;
+                    let _ = handle
+                        .extended_data(c, 1, b"middle docker stderr\n".to_vec())
+                        .await;
+                    let _ = handle.data(c, b"last docker stdout\n".to_vec()).await;
+                    0
+                };
+                let _ = handle.exit_status_request(c, status).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("services-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && (command.starts_with("/bin/sh -c '# w11term-systemd-services-v1")

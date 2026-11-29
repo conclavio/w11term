@@ -365,6 +365,18 @@ pub(super) async fn read_diagnostic(
     stdout: &mut impl DiagnosticStdout,
     stop: Option<&CaptureStop>,
 ) -> Result<Vec<u8>> {
+    read_diagnostic_streams(link, operation, command, stdout_limit, stdout, stop, false).await
+}
+
+pub(super) async fn read_diagnostic_streams(
+    link: &ConnectionShare,
+    operation: &str,
+    command: String,
+    stdout_limit: usize,
+    stdout: &mut impl DiagnosticStdout,
+    stop: Option<&CaptureStop>,
+    combined: bool,
+) -> Result<Vec<u8>> {
     let mut channel = PendingChannel(Some(
         link.handle()
             .channel_open_session()
@@ -404,6 +416,19 @@ pub(super) async fn read_diagnostic(
                     "Remote {operation} output exceeds its byte limit"
                 );
                 stdout.write(&data).await?;
+            }
+            ChannelMsg::ExtendedData { data, .. } if combined => {
+                received += data.len();
+                ensure!(
+                    received <= stdout_limit,
+                    "Remote {operation} output exceeds its byte limit"
+                );
+                stdout.write(&data).await?;
+                // Retain a short diagnostic for failed commands, while successful
+                // Docker logs keep both streams in the order received over SSH.
+                stderr.extend_from_slice(
+                    &data[..data.len().min(STREAM_BYTES.saturating_sub(stderr.len()))],
+                );
             }
             ChannelMsg::ExtendedData { data, .. } => {
                 ensure!(

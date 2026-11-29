@@ -6175,3 +6175,46 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     assert_eq!(pty.lines().count(), 1);
     server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "filters Docker containers and reads both log streams over a bounded sibling SSH channel"]
+async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let selected = format!("{}1", "a".repeat(63));
+    let sibling = format!("{}2", "a".repeat(63));
+    fs::write(root.join("docker-id"), &selected).unwrap();
+    let rows = [
+        json!({"ID":sibling,"Names":"web-shadow","Image":"alpine:latest","State":"exited","Status":"Exited (0)","Ports":""}),
+        json!({"ID":selected,"Names":"web","Image":"nginx:latest","State":"restarting","Status":"Restarting (1)","Ports":"127.0.0.1:8080->80/tcp"}),
+    ];
+    fs::write(
+        root.join("docker-list"),
+        rows.map(|row| row.to_string()).join("\n"),
+    )
+    .unwrap();
+    fs::write(root.join("docker-mode"), "hold").unwrap();
+    fs::write(root.join("docker-trace"), []).unwrap();
+    fs::write(root.join("pty-trace"), []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-docker-containers-ui.ps1", &ssh, state.path());
+    let trace = fs::read_to_string(root.join("docker-trace")).unwrap();
+    let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
+    let shell = pty.lines().next().unwrap();
+    assert_eq!(pty.lines().count(), 1);
+    assert!(
+        trace
+            .lines()
+            .all(|line| line.split_once(' ').unwrap().0 != shell)
+    );
+    let logs = format!("--tail=200 -- {selected}");
+    assert_eq!(
+        trace.lines().filter(|line| line.ends_with(&logs)).count(),
+        2
+    );
+    assert!(!trace.contains(&sibling));
+    server.abort();
+}
