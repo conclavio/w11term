@@ -57,7 +57,7 @@ impl Search {
     pub(super) fn supports_search_syntax(self) -> bool {
         matches!(
             self,
-            Self::Window | Self::Tabs | Self::Windows | Self::Profiles(_)
+            Self::Window | Self::Tabs | Self::Windows | Self::ClosedTabs | Self::Profiles(_)
         )
     }
 
@@ -460,22 +460,36 @@ fn search_tabs(
 
 impl TerminalApp {
     pub(super) fn closed_tab_rows(&self, query: &str) -> Vec<Row> {
-        let query = query.to_lowercase();
-        self.closed_tabs
+        let pattern = query::Query::profiles(query);
+        let mut matches: Vec<_> = self
+            .closed_tabs
             .iter()
             .rev()
-            .filter(|tab| tab.matches(&query))
-            .map(|tab| Row {
-                id: CommandId::ReopenTabFromHistory(tab.group),
-                label: tab.title.clone(),
-                chord: if tab.is_opening() {
-                    format!("{} · Opening", tab.detail())
-                } else {
-                    tab.detail()
-                },
-                enabled: !tab.is_opening(),
+            .filter_map(|tab| {
+                let position = tab.position();
+                let fields = tab
+                    .search_fields()
+                    .chain(std::iter::once((position.as_str(), false)));
+                let rank = pattern.rank_text_fields(fields)?;
+                let detail = tab.detail();
+                Some((
+                    rank,
+                    Row {
+                        id: CommandId::ReopenTabFromHistory(tab.group),
+                        label: tab.title.clone(),
+                        chord: if tab.is_opening() {
+                            format!("{detail} · Opening")
+                        } else {
+                            detail
+                        },
+                        enabled: !tab.is_opening(),
+                    },
+                ))
             })
-            .collect()
+            .collect();
+        // Keep newest first among equivalent matches, including an empty search.
+        matches.sort_by_key(|(rank, _)| *rank);
+        matches.into_iter().map(|(_, row)| row).collect()
     }
 
     pub(super) fn tab_search_entries(&self, follow_titles: bool) -> Vec<SearchTab> {
@@ -1280,6 +1294,16 @@ fn search_help(height: f64, mode: Search) -> View {
                 "Combine the window name with its active tab title. Add Window 2 for an exact window scope.",
             ],
         ),
+        Search::ClosedTabs => (
+            "Closed tab search syntax",
+            [
+                "oprtns matches Operations by letters in order.",
+                "'oper matches a literal substring. 'build' matches a whole word.",
+                r"^oper matches the start of a name. ^tab\ 1$ matches the former position.",
+                "!scratch excludes a term. operations | build matches either term.",
+                "Combine a name with a profile or SSH address. :2222$ matches the SSH port.",
+            ],
+        ),
         _ => (
             "Command search syntax",
             [
@@ -1403,6 +1427,7 @@ pub(super) fn view(
             Search::Profiles(_) => "profile",
             Search::Tabs => "tab",
             Search::Windows => "window",
+            Search::ClosedTabs => "closed tab",
             _ => "command",
         };
         let verb = if show_help { "Hide" } else { "Show" };
@@ -1584,6 +1609,7 @@ pub(super) fn view(
                         .automation_name(match mode {
                             Search::Tabs => "Previous tabs",
                             Search::Windows => "Previous windows",
+                            Search::ClosedTabs => "Previous closed tabs",
                             Search::Workspaces => "Previous workspaces",
                             Search::Profiles(_) => "Previous profiles",
                             _ => "Previous commands",
@@ -1600,6 +1626,7 @@ pub(super) fn view(
                         .automation_name(match mode {
                             Search::Tabs => "Next tabs",
                             Search::Windows => "Next windows",
+                            Search::ClosedTabs => "Next closed tabs",
                             Search::Workspaces => "Next workspaces",
                             Search::Profiles(_) => "Next profiles",
                             _ => "Next commands",

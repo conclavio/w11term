@@ -139,15 +139,29 @@ impl Query {
         fields: [(&str, &str, bool); N],
     ) -> Option<Rank> {
         self.match_fields(
-            fields.map(|(text, folded, abbreviate)| Field::new(text, folded, abbreviate)),
+            &mut fields.map(|(text, folded, abbreviate)| Field::new(text, folded, abbreviate)),
             None,
         )
+    }
+
+    pub(in crate::app) fn rank_text_fields<'a>(
+        &self,
+        fields: impl Iterator<Item = (&'a str, bool)>,
+    ) -> Option<Rank> {
+        let fields: Vec<_> = fields
+            .map(|(text, abbreviate)| (text, text.to_lowercase(), abbreviate))
+            .collect();
+        let mut fields: Vec<_> = fields
+            .iter()
+            .map(|(text, folded, abbreviate)| Field::new(text, folded, *abbreviate))
+            .collect();
+        self.match_fields(&mut fields, None)
     }
 
     pub(super) fn highlights(&self, label: &str, chord: &str) -> Highlights {
         let mut ranges = Highlights::default();
         let result = self.match_fields(
-            [
+            &mut [
                 Field::new(label, &label.to_lowercase(), true),
                 Field::new(chord, &chord.to_lowercase(), false),
             ],
@@ -160,19 +174,17 @@ impl Query {
         }
     }
 
-    fn match_fields<const N: usize>(
+    fn match_fields(
         &self,
-        mut fields: [Field<'_>; N],
-        mut ranges: Option<&mut [Vec<Range<usize>>; N]>,
+        fields: &mut [Field<'_>],
+        mut ranges: Option<&mut [Vec<Range<usize>>]>,
     ) -> Option<Rank> {
         let mut fuzzy_terms = 0;
         let mut total_score = 0;
         for group in &self.groups {
             let (term, matched) = group
                 .iter()
-                .filter_map(|term| {
-                    Some((term, term.find(&mut fields, (self.can_fuzz)(&term.text))?))
-                })
+                .filter_map(|term| Some((term, term.find(fields, (self.can_fuzz)(&term.text))?)))
                 .min_by_key(|(_, matched)| match matched {
                     Match::Literal { .. } => (0, Reverse(0)),
                     Match::Excluded => (1, Reverse(0)),
@@ -352,6 +364,23 @@ mod tests {
         assert!(!matches("!pane$", "Open pane", ""));
         assert!(matches("!rst", "Restart pane", ""));
         assert!(!matches("!shift", "Open tab", "Ctrl+Shift+N"));
+    }
+
+    #[test]
+    fn additional_fields_keep_names_fuzzy_and_address_and_position_literal() {
+        let fields = [
+            ("Operations", true),
+            ("Nightly Build", true),
+            ("ops@fleet.example:2222", false),
+            ("Tab 3", false),
+        ];
+        let rank = |input| Query::profiles(input).rank_text_fields(fields.into_iter());
+        assert!(rank(r"oprtns 'build' ^ops@ :2222$ ^tab\ 3$ !scratch").is_some());
+        assert!(rank("oprtns").unwrap() > rank("operations").unwrap());
+        assert!(rank("fletexmpl").is_none());
+        assert!(rank("tab3").is_none());
+        assert!(rank("^operations !:2222$").is_none());
+        assert!(rank(r"^operations !^tab\ 3$").is_none());
     }
 
     #[test]

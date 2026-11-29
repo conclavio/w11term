@@ -1688,7 +1688,10 @@ impl State {
                 let action = match (stage, vk) {
                     (_, 0x1b) => Shortcut::PickerCancel,
                     (
-                        PickerStage::Palette | PickerStage::SearchSyntax | PickerStage::PaneSearch,
+                        PickerStage::Palette
+                        | PickerStage::SearchSyntax
+                        | PickerStage::PaneSearch
+                        | PickerStage::ClosedTabs,
                         0x70,
                     ) if modifiers().is_empty() => Shortcut::PickerSearchHelp,
                     (PickerStage::Palette, 0x0d) if modifiers() == KeyModifiers::CTRL => {

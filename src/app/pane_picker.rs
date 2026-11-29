@@ -1567,8 +1567,8 @@ impl TerminalApp {
         self.keyboard.set_picker(Some(match mode {
             Mode::Commands(command_palette::Search::Window) => PickerStage::Palette,
             Mode::Focus => PickerStage::PaneSearch,
-            _ if mode.supports_search_syntax() => PickerStage::SearchSyntax,
             Mode::Commands(command_palette::Search::ClosedTabs) => PickerStage::ClosedTabs,
+            _ if mode.supports_search_syntax() => PickerStage::SearchSyntax,
             Mode::Commands(command_palette::Search::CommandHistory) => PickerStage::CommandHistory,
             Mode::Commands(command_palette::Search::RunningCommands) => {
                 PickerStage::RunningCommands
