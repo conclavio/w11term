@@ -37,7 +37,7 @@ enum LocalMode {
 pub enum PickerStage {
     Search,
     Palette,
-    Profiles,
+    SearchSyntax,
     Commands,
     ClosedTabs,
     CommandHistory,
@@ -1686,7 +1686,7 @@ impl State {
                 let repeat = message.lParam.0 & (1 << 30) != 0;
                 let action = match (stage, vk) {
                     (_, 0x1b) => Shortcut::PickerCancel,
-                    (PickerStage::Palette | PickerStage::Profiles, 0x70)
+                    (PickerStage::Palette | PickerStage::SearchSyntax, 0x70)
                         if modifiers().is_empty() =>
                     {
                         Shortcut::PickerSearchHelp
@@ -1702,7 +1702,7 @@ impl State {
                     }
                     (
                         PickerStage::Palette
-                        | PickerStage::Profiles
+                        | PickerStage::SearchSyntax
                         | PickerStage::Commands
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
@@ -1716,7 +1716,7 @@ impl State {
                     (
                         PickerStage::Search
                         | PickerStage::Palette
-                        | PickerStage::Profiles
+                        | PickerStage::SearchSyntax
                         | PickerStage::Commands
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
@@ -1726,7 +1726,7 @@ impl State {
                     (
                         PickerStage::Search
                         | PickerStage::Palette
-                        | PickerStage::Profiles
+                        | PickerStage::SearchSyntax
                         | PickerStage::Commands
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
@@ -1736,7 +1736,7 @@ impl State {
                     (
                         PickerStage::Search
                         | PickerStage::Palette
-                        | PickerStage::Profiles
+                        | PickerStage::SearchSyntax
                         | PickerStage::Commands
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
@@ -1949,9 +1949,8 @@ impl State {
                             Shortcut::FindCommandHistory => PickerStage::CommandHistory,
                             Shortcut::FindClosedTab => PickerStage::ClosedTabs,
                             Shortcut::CommandPalette => PickerStage::Palette,
-                            Shortcut::FindTab | Shortcut::FindWindow | Shortcut::FindWorkspace => {
-                                PickerStage::Commands
-                            }
+                            Shortcut::FindTab => PickerStage::SearchSyntax,
+                            Shortcut::FindWindow | Shortcut::FindWorkspace => PickerStage::Commands,
                             _ => PickerStage::Search,
                         });
                         self.local_held.insert(slot, false);

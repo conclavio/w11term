@@ -1475,7 +1475,7 @@ impl TerminalApp {
         self.sync_picker_preview(ctx);
         self.keyboard.set_picker(Some(match mode {
             Mode::Commands(command_palette::Search::Window) => PickerStage::Palette,
-            Mode::Commands(command_palette::Search::Profiles(_)) => PickerStage::Profiles,
+            Mode::Commands(search) if search.supports_search_syntax() => PickerStage::SearchSyntax,
             Mode::Commands(command_palette::Search::ClosedTabs) => PickerStage::ClosedTabs,
             Mode::Commands(command_palette::Search::CommandHistory) => PickerStage::CommandHistory,
             Mode::Commands(command_palette::Search::RunningCommands) => {

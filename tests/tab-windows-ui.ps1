@@ -2890,7 +2890,7 @@ try {
             throw 'Renaming the detached window changed the source window title'
         }
         $tabResult = "Cockpit tools    Window ${newOwner}${separator}${name}${separator}Tab 1"
-        Open-TabSearch $origin 'PrdFlt CkptTls' $tabResult
+        Open-TabSearch $origin '^production\ fleet$ CkptTls !powershell' $tabResult
         $window = $origin
         Press-Key 27
         $null = Wait-Until 'tab search closes before finding a pane by window name' {
@@ -2936,10 +2936,16 @@ try {
         $last = $origin
     } elseif ($FirstClose -eq 'Search') {
         $join = [char]0x00b7
-        $splitQuery = "Window $newOwner CkptTls"
+        $splitQuery = 'Window {0} ^cockpit CkptTls ^tab\ 1$ !powershell' -f $newOwner
         $splitResult = "Cockpit tools    Window $newOwner $join Tab 1"
         Open-TabSearch $origin $splitQuery $splitResult
         $window = $origin
+        Press-Key 0x70 # F1, tab search syntax
+        $null = Wait-Until 'tab search help keeps the filtered match visible' {
+            (Find-Here $origin 'Tab search syntax') -and (Find-Here $origin $splitResult)
+        }
+        Press-Key 0x70
+        $null = Wait-Until 'F1 closes the tab search guide' { !(Find-Here $origin 'Tab search syntax') }
         Press-Key 27
         $null = Wait-Until 'Escape closes Find tab' { !(Find-Here $origin 'Search tabs') }
         Expect-Focus $origin $anchor.id 'Escape leaves the source tab and window focused'

@@ -29,21 +29,23 @@ enum MatchMode {
 #[derive(Clone, Copy)]
 enum Match {
     Literal { column: usize, start: usize },
-    Fuzzy(i64),
+    Fuzzy { column: usize, score: i64 },
     Excluded,
 }
 
 struct Field<'a> {
     original: &'a str,
     folded: &'a str,
+    abbreviate: bool,
     letters: Option<Label>,
 }
 
 impl<'a> Field<'a> {
-    fn new(original: &'a str, folded: &'a str) -> Self {
+    fn new(original: &'a str, folded: &'a str, abbreviate: bool) -> Self {
         Self {
             original,
             folded,
+            abbreviate,
             letters: None,
         }
     }
@@ -62,7 +64,45 @@ impl<'a> Field<'a> {
 impl Query {
     pub(super) fn new(input: &str) -> Self {
         let folded = input.to_lowercase();
+        Self::from_tokens(tokenize(&folded), |_| true)
+    }
+
+    pub(super) fn tabs(input: &str) -> Option<(Option<u64>, String, Self)> {
+        let folded = input.to_lowercase();
         let mut tokens = tokenize(&folded).peekable();
+        let mut scope = None;
+        let mut terms = Vec::new();
+        while let Some(token) = tokens.next() {
+            // A bare Window N remains a scope. Escaped or anchored terms
+            // go through normal matching instead.
+            if token
+                .iter()
+                .copied()
+                .eq("window".chars().map(|ch| (ch, false)))
+                && let Some(id) = tokens.peek().and_then(|token| window_id(token))
+            {
+                tokens.next();
+                if scope.replace(id).is_some_and(|previous| previous != id) {
+                    return None;
+                }
+            } else {
+                terms.push(token);
+            }
+        }
+        let ranking = terms
+            .iter()
+            .map(|token| token.iter().map(|&(ch, _)| ch).collect::<String>())
+            .collect::<Vec<_>>()
+            .join(" ");
+        Some((
+            scope,
+            ranking,
+            Self::from_tokens(terms.into_iter(), super::fuzzy::can_abbreviate_name),
+        ))
+    }
+
+    fn from_tokens(tokens: impl Iterator<Item = Token>, can_fuzz: fn(&str) -> bool) -> Self {
+        let mut tokens = tokens.peekable();
         let is_bar = |token: &Token| token.as_slice() == [('|', false)];
         let mut groups = Vec::new();
         while let Some(first) = tokens.next() {
@@ -76,10 +116,7 @@ impl Query {
             }
             groups.push(group);
         }
-        Self {
-            groups,
-            can_fuzz: |_| true,
-        }
+        Self { groups, can_fuzz }
     }
 
     pub(super) fn profiles(input: &str) -> Self {
@@ -94,11 +131,15 @@ impl Query {
     }
 
     pub(super) fn rank(&self, label: &str, folded_label: &str, folded_chord: &str) -> Option<Rank> {
+        self.rank_fields([(label, folded_label, true), ("", folded_chord, false)])
+    }
+
+    pub(super) fn rank_fields<const N: usize>(
+        &self,
+        fields: [(&str, &str, bool); N],
+    ) -> Option<Rank> {
         self.match_fields(
-            [
-                Field::new(label, folded_label),
-                Field::new("", folded_chord),
-            ],
+            fields.map(|(text, folded, abbreviate)| Field::new(text, folded, abbreviate)),
             None,
         )
     }
@@ -107,8 +148,8 @@ impl Query {
         let mut ranges = Highlights::default();
         let result = self.match_fields(
             [
-                Field::new(label, &label.to_lowercase()),
-                Field::new(chord, &chord.to_lowercase()),
+                Field::new(label, &label.to_lowercase(), true),
+                Field::new(chord, &chord.to_lowercase(), false),
             ],
             Some(&mut ranges),
         );
@@ -119,10 +160,10 @@ impl Query {
         }
     }
 
-    fn match_fields(
+    fn match_fields<const N: usize>(
         &self,
-        mut fields: [Field<'_>; 2],
-        mut ranges: Option<&mut Highlights>,
+        mut fields: [Field<'_>; N],
+        mut ranges: Option<&mut [Vec<Range<usize>>; N]>,
     ) -> Option<Rank> {
         let mut fuzzy_terms = 0;
         let mut total_score = 0;
@@ -135,9 +176,9 @@ impl Query {
                 .min_by_key(|(_, matched)| match matched {
                     Match::Literal { .. } => (0, Reverse(0)),
                     Match::Excluded => (1, Reverse(0)),
-                    Match::Fuzzy(score) => (2, Reverse(*score)),
+                    Match::Fuzzy { score, .. } => (2, Reverse(*score)),
                 })?;
-            if let Match::Fuzzy(score) = matched {
+            if let Match::Fuzzy { score, .. } = matched {
                 fuzzy_terms += 1;
                 total_score += score;
             }
@@ -146,8 +187,10 @@ impl Query {
                     Match::Literal { column, start } => {
                         fields[column].mark(start, &term.text, &mut ranges[column])
                     }
-                    Match::Fuzzy(_) => {
-                        let _ = fields[0].letters().score(&term.text, Some(&mut ranges[0]));
+                    Match::Fuzzy { column, .. } => {
+                        let _ = fields[column]
+                            .letters()
+                            .score(&term.text, Some(&mut ranges[column]));
                     }
                     Match::Excluded => (),
                 }
@@ -155,6 +198,18 @@ impl Query {
         }
         Some((fuzzy_terms, Reverse(total_score)))
     }
+}
+
+fn window_id(token: &[(char, bool)]) -> Option<u64> {
+    if token.iter().any(|&(_, escaped)| escaped) {
+        return None;
+    }
+    token
+        .iter()
+        .map(|&(ch, _)| ch)
+        .collect::<String>()
+        .parse()
+        .ok()
 }
 
 impl Term {
@@ -195,7 +250,7 @@ impl Term {
         }
     }
 
-    fn find(&self, fields: &mut [Field<'_>; 2], can_fuzz: bool) -> Option<Match> {
+    fn find(&self, fields: &mut [Field<'_>], can_fuzz: bool) -> Option<Match> {
         let literal = fields.iter().enumerate().find_map(|(column, field)| {
             let start = self.mode.literal(field.folded, &self.text)?;
             Some(Match::Literal { column, start })
@@ -205,10 +260,15 @@ impl Term {
         }
         literal.or_else(|| {
             if self.mode == MatchMode::Fuzzy && can_fuzz {
-                fields[0]
-                    .letters()
-                    .score(&self.text, None)
-                    .map(Match::Fuzzy)
+                fields
+                    .iter_mut()
+                    .enumerate()
+                    .filter(|(_, field)| field.abbreviate)
+                    .filter_map(|(column, field)| {
+                        Some((column, field.letters().score(&self.text, None)?))
+                    })
+                    .max_by_key(|&(column, score)| (score, Reverse(column)))
+                    .map(|(column, score)| Match::Fuzzy { column, score })
             } else {
                 None
             }

@@ -55,7 +55,7 @@ impl Search {
     }
 
     pub(super) fn supports_search_syntax(self) -> bool {
-        matches!(self, Self::Window | Self::Profiles(_))
+        matches!(self, Self::Window | Self::Tabs | Self::Profiles(_))
     }
 
     fn placeholder(self) -> &'static str {
@@ -397,10 +397,9 @@ fn search_tabs(
     active: Option<TabId>,
     windows: impl IntoIterator<Item = tab_windows::WindowEntries<SearchTab>>,
 ) -> Vec<Row> {
-    let Some((window_filter, query)) = tab_windows::window_query(query) else {
+    let Some((window_filter, query, pattern)) = query::Query::tabs(query) else {
         return Vec::new();
     };
-    let words: Vec<_> = query.split_whitespace().collect();
     let mut matches = Vec::new();
     for tab_windows::WindowEntries {
         window,
@@ -414,15 +413,19 @@ fn search_tabs(
         let sibling = window != source;
         let window_label =
             (sibling || name.is_some()).then(|| tab_windows::window_label(window, name.as_ref()));
-        let name = name.as_ref().map(|name| name.as_str());
+        let name = name.as_ref().map_or("", |name| name.as_str());
+        let folded_name = name.to_lowercase();
         for (index, tab) in entries.iter().enumerate() {
             let position = format!("Tab {}", index + 1);
-            let names = std::iter::once(tab.title.as_str()).chain(name);
-            let Some(rank) = fuzzy::rank_names(names, &position, &words) else {
-                continue;
-            };
             let title = tab.title.to_lowercase();
             let position_query = position.to_lowercase();
+            let Some(rank) = pattern.rank_fields([
+                (&tab.title, &title, true),
+                (name, &folded_name, true),
+                (&position, &position_query, false),
+            ]) else {
+                continue;
+            };
             matches.push((
                 (
                     rank,
@@ -1242,9 +1245,9 @@ impl TerminalApp {
     }
 }
 
-fn search_help(height: f64, profiles: bool) -> View {
-    let (heading, tips) = if profiles {
-        (
+fn search_help(height: f64, mode: Search) -> View {
+    let (heading, tips) = match mode {
+        Search::Profiles(_) => (
             "Profile search syntax",
             [
                 "fltnrth matches Fleet North by letters in order.",
@@ -1253,9 +1256,18 @@ fn search_help(height: f64, profiles: bool) -> View {
                 "!staging excludes a term. north | west matches either term.",
                 r"Use \ to escape a space or operator, as in ^fleet\ north$.",
             ],
-        )
-    } else {
-        (
+        ),
+        Search::Tabs => (
+            "Tab search syntax",
+            [
+                "ckpttls matches Cockpit tools by letters in order.",
+                "'cockpit matches a literal substring. 'tools' matches a whole word.",
+                r"^cockpit matches the start of a title. ^tab\ 2$ matches the second tab.",
+                "!logs excludes a term. tools | build matches either term.",
+                "Add Window 2 to limit results to that window.",
+            ],
+        ),
+        _ => (
             "Command search syntax",
             [
                 "rnmtb matches Rename tab by letters in order.",
@@ -1264,7 +1276,7 @@ fn search_help(height: f64, profiles: bool) -> View {
                 "!recent excludes a term. tab | pane matches either term.",
                 r"Use \ to escape a space or operator, as in ^rename\ tab.",
             ],
-        )
+        ),
     };
     let children = std::iter::once(KeyedView::new("heading", TextBlock::new().text(heading)))
         .chain(tips.into_iter().enumerate().map(|(index, text)| {
@@ -1370,10 +1382,10 @@ pub(super) fn view(
         TextTrimming::None
     };
     let help_button = if mode.supports_search_syntax() {
-        let topic = if mode.is_profiles() {
-            "profile"
-        } else {
-            "command"
+        let topic = match mode {
+            Search::Profiles(_) => "profile",
+            Search::Tabs => "tab",
+            _ => "command",
         };
         let verb = if show_help { "Hide" } else { "Show" };
         Button::new()
@@ -1633,7 +1645,7 @@ pub(super) fn view(
         StackPanel::new().spacing(6.0).children((
             search,
             if show_help {
-                search_help(help_height, mode.is_profiles())
+                search_help(help_height, mode)
             } else {
                 View::empty()
             },
@@ -1697,9 +1709,17 @@ mod tests {
         assert_eq!(abbreviated.len(), 1);
         assert_eq!(abbreviated[0].id, CommandId::FocusTab(12, 11));
 
-        let selected = search_tabs("  Bld  window 2  tab 2  ", 1, Some(8), windows);
+        let selected = search_tabs("  Bld  window 2  tab 2  ", 1, Some(8), windows.clone());
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].id, CommandId::FocusTab(2, 10));
+
+        let selected = search_tabs(r"Window 2 ^b ^tab\ 2$ !other", 1, Some(8), windows.clone());
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].id, CommandId::FocusTab(2, 10));
+        let named = search_tabs(r"^west\ coast$ 'build'", 1, Some(8), windows.clone());
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].id, CommandId::FocusTab(12, 11));
+        assert!(search_tabs("window 2 window 12", 1, Some(8), windows).is_empty());
     }
 
     #[test]
