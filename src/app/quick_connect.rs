@@ -490,6 +490,12 @@ pub(super) fn view(
                 Button::new()
                     .on_click(context.callback(move |_| Message::CloseTab(id.to_string())))
                     .content("Cancel"),
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .on_click(
+                        context.callback(|_| Message::ImportConfig(config_import::Action::Show)),
+                    )
+                    .content("OpenSSH aliases…"),
             )),
     ));
     ScrollViewer::new().content(

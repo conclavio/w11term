@@ -122,6 +122,7 @@ pub enum Action {
     Preview(TabId),
     Read(TabId, u64, Result<ImportReport, String>),
     Select(TabId, u64, Option<usize>),
+    Connect(TabId, u64, usize),
     Save(TabId, u64, usize),
     OpenGroup(TabId, u64),
     Group(TabId, u64, group::Change),
@@ -337,6 +338,38 @@ impl TerminalApp {
                     page.status.clear();
                 }
             }
+            Action::Connect(id, revision, selected) => {
+                if self.tabs.active_id() != Some(id) {
+                    return;
+                }
+                let Some(page) = self.import_page_mut(id) else {
+                    return;
+                };
+                if page.revision != revision
+                    || page.selected != Some(selected)
+                    || page.picking.is_some()
+                    || page.group.is_some()
+                {
+                    return;
+                }
+                let Some(alias) = page.alias() else { return };
+                let Some(mut options) = alias.options.clone() else {
+                    return;
+                };
+                let label = format!("{} · OpenSSH", alias.name);
+                if let Err(error) = options.prepare_profile_connection(self.store.path()) {
+                    self.import_page_mut(id).unwrap().status = format!("{error:#}");
+                    return;
+                }
+                self.import_page_mut(id).unwrap().status.clear();
+                self.tabs.insert(live_tab(
+                    label,
+                    Source::Ssh(options),
+                    self.appearance.read().unwrap().pane_preferences(),
+                ));
+                self.sync_selection(context);
+                self.activate(context);
+            }
             Action::Save(id, revision, selected) => {
                 let Some(page) = self.import_page_mut(id) else {
                     return;
@@ -503,18 +536,29 @@ impl TerminalApp {
             let exists = self.catalog.profiles.contains_key(&alias.name)
                 || self.catalog.local.contains_key(&alias.name);
             fields.push(KeyedView::new(
-                "save",
-                Button::new()
-                    .style(ButtonStyle::Accent)
-                    .is_enabled(alias.options.is_some() && !exists)
-                    .on_click(context.callback(move |_| {
-                        Message::ImportConfig(Action::Save(id, revision, selected))
-                    }))
-                    .content(if exists {
-                        "Profile already exists"
-                    } else {
-                        "Save profile"
-                    }),
+                "alias-actions",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        Button::new()
+                            .style(ButtonStyle::Accent)
+                            .is_enabled(alias.options.is_some() && page.picking.is_none())
+                            .on_click(context.callback(move |_| {
+                                Message::ImportConfig(Action::Connect(id, revision, selected))
+                            }))
+                            .content("Connect once"),
+                        Button::new()
+                            .is_enabled(alias.options.is_some() && !exists)
+                            .on_click(context.callback(move |_| {
+                                Message::ImportConfig(Action::Save(id, revision, selected))
+                            }))
+                            .content(if exists {
+                                "Profile already exists"
+                            } else {
+                                "Save profile"
+                            }),
+                    )),
             ));
         }
         if !page.status.is_empty() {

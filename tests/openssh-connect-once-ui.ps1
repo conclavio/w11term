@@ -1,0 +1,82 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+
+$env:USERPROFILE = Join-Path $State 'ssh-home'
+$null = [IO.Directory]::CreateDirectory((Join-Path $env:USERPROFILE '.ssh'))
+$isAdmin = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+$known = if ($isAdmin) { Join-Path $env:W11TERM_DATA_DIR 'known_hosts' } else { Join-Path $env:USERPROFILE '.ssh/known_hosts' }
+$config = Join-Path $State 'config'
+$originalConfig = [IO.File]::ReadAllText($config)
+$originalCatalog = [IO.File]::ReadAllText($profiles)
+$peer = ($originalCatalog | ConvertFrom-Json).profiles.'palette-ssh'
+$endpoint = "$($peer.user)@$($peer.host):$($peer.port)"
+$trustAlias = 'one-time-config.test'
+$pin = [IO.File]::ReadAllText((Join-Path $State 'host-key-fingerprint'))
+$edit = [System.Windows.Automation.ControlType]::Edit
+$tabItem = [System.Windows.Automation.ControlType]::TabItem
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$dot = [char]0xb7
+
+function Click([string]$Name) {
+    Invoke-Button (Wait-Until "enabled '$Name' button" {
+        $control = Find-Element $Name $button
+        if ($control -and $control.Current.IsEnabled) { $control }
+    })
+}
+function Field([string]$Name) {
+    (Wait-Until $Name { Find-Element $Name $edit }).GetCurrentPattern($value)
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--demo','--profiles',('"' + $profiles + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    Run-Palette ('Quick connect' + [char]0x2026)
+    $draft = 'draft@example.test'
+    (Field 'SSH destination').SetValue($draft)
+    Click ('OpenSSH aliases' + [char]0x2026)
+    (Field 'OpenSSH config path').SetValue($config)
+    Click 'Preview hosts'
+    foreach ($name in 'blocked-route','blocked-trust') {
+        Select-NativeComboItem 'Host alias' $name
+        $null = Wait-Until "blocked OpenSSH alias '$name'" { Find-Element "Cannot import $name" }
+        if ((Find-Element 'Connect once' $button).Current.IsEnabled) { throw "The unsafe alias '$name' can connect" }
+    }
+
+    Select-NativeComboItem 'Host alias' 'palette-ssh'
+    $null = Wait-Until 'the connection preview uses the selected config despite the matching profile name' {
+        $connection = Find-Element 'Connect once' $button
+        $save = Find-Element 'Profile already exists' $button
+        $connection -and $save -and $connection.Current.IsEnabled -and !$save.Current.IsEnabled
+    }
+    if (@((Sessions)).Count -ne 1 -or (Find-Element 'Accept and save' $button)) {
+        throw 'Previewing the OpenSSH config attempted a connection'
+    }
+    Click 'Connect once'
+    $null = Wait-Until 'host-key verification uses the reviewed alias and peer fingerprint' {
+        (Find-Element "Connecting to $($peer.host):$($peer.port)`nSave the host key as $trustAlias") -and
+            (Find-Element "ssh-ed25519`n$pin")
+    }
+    Click 'Accept and save'
+    $pane = Wait-Until 'active one-time OpenSSH tab' {
+        (Sessions | Where-Object { $_.active -and $_.label -ceq "palette-ssh $dot OpenSSH" }).id
+    }
+    Wait-Text $pane 'ready'
+    Send-Remote $pane 'one-time alias echo'
+    if (!(Test-Path -LiteralPath $known) -or !([IO.File]::ReadAllText($known).Contains("$trustAlias ssh-ed25519 "))) {
+        throw 'The accepted host key was not recorded under the reviewed alias'
+    }
+
+    $preview = Wait-Until 'OpenSSH preview tab is still open' { Find-Element 'Import OpenSSH config' $tabItem }
+    $preview.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $null = Wait-Until 'the preview still shows the selected alias' { Find-Element 'Profile already exists' $button }
+    Run-Palette ('Quick connect' + [char]0x2026)
+    if ((Field 'SSH destination').Current.Value -cne $draft) { throw 'Opening the alias changed the Quick Connect draft' }
+    if ([IO.File]::ReadAllText($profiles) -cne $originalCatalog -or [IO.File]::ReadAllText($config) -cne $originalConfig) {
+        throw 'The one-time connection changed the profiles catalog or OpenSSH config'
+    }
+} finally {
+    Close-FixtureApp $app
+}

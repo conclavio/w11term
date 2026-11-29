@@ -4660,6 +4660,61 @@ async fn native_quick_connect_verifies_the_host_without_saving_a_profile() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "connects using a reviewed OpenSSH alias and a real private key without saving a profile"]
+async fn native_openssh_alias_connects_once_with_the_reviewed_identity() {
+    use russh::keys::{Algorithm, PrivateKey, ssh_key::LineEnding};
+
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, opens, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+    let identity = state.path().join("one time identity");
+    fs::write(
+        &identity,
+        key.to_openssh(LineEnding::LF).unwrap().as_bytes(),
+    )
+    .unwrap();
+    fs::write(
+        remote.path().join("authorized-key"),
+        key.public_key().to_openssh().unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        state.path().join("host-key-fingerprint"),
+        ssh.host_key.as_ref().unwrap(),
+    )
+    .unwrap();
+    let key_path = identity.to_str().unwrap().replace('\\', "/");
+    fs::write(
+        state.path().join("config"),
+        format!(
+            r#"Host blocked-route
+    ProxyCommand unused %h
+Host blocked-trust
+    StrictHostKeyChecking no
+Host palette-ssh
+    HostName {}
+    Port {}
+    User {}
+    HostKeyAlias one-time-config.test
+    IdentityFile "{key_path}"
+"#,
+            ssh.host, ssh.port, ssh.user,
+        ),
+    )
+    .unwrap();
+
+    drive_mixed_gui("openssh-connect-once-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "saves an unsaved SSH pane as a reusable profile without replacing its connection"]
 async fn native_saving_an_ssh_profile_keeps_the_original_live_pane() {
     let accepted = Arc::new(AtomicUsize::new(0));
