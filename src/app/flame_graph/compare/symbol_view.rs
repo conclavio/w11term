@@ -12,7 +12,7 @@ pub enum Action {
     Select(Arc<SymbolComparison>, usize),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::app::flame_graph) struct ViewState {
     pub open: bool,
     pub results: Option<Arc<SymbolComparison>>,
@@ -28,6 +28,28 @@ impl ViewState {
         self.results = Some(results);
         self.page = 0;
         self.selected = self.page_rows().next();
+    }
+
+    pub(super) fn swap_sources(&mut self, profiles: [Arc<Profile>; 2]) {
+        let Some(results) = &self.results else {
+            return;
+        };
+        let swapped = Arc::new(SymbolComparison::new(
+            profiles,
+            results.query(),
+            results.sort(),
+        ));
+        let selected = self.selected_symbol().and_then(|symbol| {
+            swapped
+                .changes()
+                .iter()
+                .position(|change| swapped.symbol(change) == symbol)
+        });
+        self.set_results(swapped);
+        if let Some(index) = selected {
+            self.page = index / PAGE_SIZE;
+            self.selected = Some(index);
+        }
     }
 
     fn page_count(&self) -> usize {

@@ -52,6 +52,7 @@ pub enum Outcome {
         install_baseline: bool,
     },
     ComparisonFiltered(FilteredComparison),
+    ComparisonSwapped(Box<compare::ViewState>),
     ComparisonSymbols(Arc<SymbolComparison>),
     ComparisonCallPaths(compare::call_paths::Results),
     ComparisonReport(ProfileSide, report::Verified),
@@ -208,6 +209,24 @@ impl Panel {
         if let Some(loaded) = &mut self.loaded {
             loaded.report = report;
         }
+    }
+
+    fn back_from_comparison(&mut self) {
+        if let Some(source) = self
+            .comparison
+            .take()
+            .and_then(|view| view.swapped_baseline())
+        {
+            if let Some(loaded) = self.loaded.as_mut().filter(|loaded| {
+                Arc::ptr_eq(&loaded.profile, &source.profile) && loaded.path == source.path
+            }) {
+                loaded.report = source.report;
+            } else {
+                self.activity = None;
+                self.load_saved(source);
+            }
+        }
+        self.status = None;
     }
 
     fn visible_graph(&self) -> Option<&Loaded> {
@@ -1020,9 +1039,26 @@ impl TerminalApp {
                     return;
                 };
                 match action {
-                    compare::Action::Back => {
-                        panel.comparison = None;
-                        panel.status = None;
+                    compare::Action::Back => panel.back_from_comparison(),
+                    compare::Action::Swap(revision) => {
+                        if !panel.open || !Arc::ptr_eq(view.results.comparison(), &revision) {
+                            return;
+                        }
+                        let snapshot = view.clone();
+                        let ticket = panel.begin("Swapping CPU profiles…");
+                        let rejected = message(Action::Finished(
+                            ticket.clone(),
+                            Err("CPU comparison worker unavailable".into()),
+                        ));
+                        ctx.spawn_background_with_rejection(
+                            move |scope| {
+                                let outcome = (!scope.is_cancelled()).then(|| {
+                                    Outcome::ComparisonSwapped(Box::new(snapshot.swapped()))
+                                });
+                                message(Action::Finished(ticket, Ok(outcome)))
+                            },
+                            rejected,
+                        );
                     }
                     compare::Action::Query(query) => view.query = query,
                     compare::Action::Page(forward) => view.page(forward),
@@ -1205,6 +1241,9 @@ impl TerminalApp {
                         if let Some(comparison) = &mut panel.comparison {
                             comparison.filtered(results);
                         }
+                    }
+                    Ok(Some(Outcome::ComparisonSwapped(view))) => {
+                        panel.comparison = Some(*view);
                     }
                     Ok(Some(Outcome::ComparisonSymbols(results))) => {
                         if let Some(comparison) = &mut panel.comparison {

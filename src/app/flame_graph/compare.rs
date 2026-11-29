@@ -12,6 +12,7 @@ const REVIEW_OTHER_ROWS: usize = 10;
 
 pub enum Action {
     Back,
+    Swap(Arc<Comparison>),
     Query(String),
     Filter,
     Export,
@@ -25,6 +26,7 @@ pub enum Action {
     CallerPaths(call_paths::Action),
 }
 
+#[derive(Clone)]
 pub struct ViewState {
     pub query: String,
     pub results: FilteredComparison,
@@ -33,6 +35,7 @@ pub struct ViewState {
     selected: Option<usize>,
     pub(super) symbols: symbol_view::ViewState,
     call_paths: Option<call_paths::ViewState>,
+    swapped: bool,
 }
 
 impl ViewState {
@@ -51,7 +54,43 @@ impl ViewState {
             page: 0,
             symbols: symbol_view::ViewState::default(),
             call_paths: None,
+            swapped: false,
         }
+    }
+
+    pub(super) fn swapped(mut self) -> Self {
+        let original = self.results.comparison();
+        let [before, after] = original.profiles();
+        let [before_path, after_path] = original.paths();
+        let profiles = [after.clone(), before.clone()];
+        let comparison = Arc::new(Comparison::new(
+            profiles.clone(),
+            [after_path.clone(), before_path.clone()],
+        ));
+        let results = comparison.filter(self.results.query());
+        let selected = self.selected.and_then(|id| {
+            let [before, after] = original.changes().get(id)?.frame_ids();
+            results
+                .indices()
+                .iter()
+                .position(|&id| comparison.changes()[id].frame_ids() == [after, before])
+        });
+        self.filtered(results);
+        if let Some(index) = selected {
+            self.page = index / PAGE_SIZE;
+            self.selected = Some(self.results.indices()[index]);
+        }
+        self.symbols.swap_sources(profiles.clone());
+        if let Some(paths) = &mut self.call_paths {
+            paths.swap_sources(profiles);
+        }
+        self.capture_context.reports.swap(0, 1);
+        self.swapped = !self.swapped;
+        self
+    }
+
+    pub(super) fn swapped_baseline(&self) -> Option<ProfileSource> {
+        self.swapped.then(|| self.source(ProfileSide::Before))
     }
 
     pub(super) fn capture_settings_expanded(&mut self, expanded: bool) {
@@ -288,6 +327,10 @@ impl ViewState {
             ctx.callback(move |_| message(super::Action::Compare(action())))
         };
         let comparison = self.results.comparison();
+        let swap_revision = comparison.clone();
+        let swap = ctx.callback(move |_| {
+            message(super::Action::Compare(Action::Swap(swap_revision.clone())))
+        });
         let showing_symbols = self.symbols.open;
         let showing_paths = self.call_paths.is_some();
         let mut fields = vec![
@@ -297,6 +340,13 @@ impl ViewState {
                     .is_enabled(idle)
                     .on_click(send(|| Action::Back))
                     .content("Back to flame graph"),
+            ),
+            KeyedView::new(
+                "compare-swap",
+                Button::new()
+                    .is_enabled(idle)
+                    .on_click(swap)
+                    .content("Swap profiles"),
             ),
             text("compare-before", source(comparison, 0)),
             text("compare-after", source(comparison, 1)),
@@ -705,6 +755,25 @@ mod tests {
         state.filtered(state.results.comparison().filter("replacement"));
         assert_eq!(state.page_count(), 1);
         assert_eq!(state.selected, Some(0));
+    }
+
+    #[test]
+    fn swapping_keeps_the_selected_stack_when_a_rank_tie_reorders_rows() {
+        let mut state = compare("job;left 1\njob;keep 1", "job;right 1\njob;keep 1");
+        state.filtered(state.results.comparison().filter("job"));
+        state.query = "draft".into();
+        assert_eq!(state.selected, Some(0));
+        let original = state.results.comparison();
+        let selected = original.changes()[0].stack(original);
+
+        let state = state.swapped();
+        assert_eq!(state.results.query(), "job");
+        assert_eq!(state.query, "draft");
+        assert_eq!(state.selected, Some(1));
+        let reversed = state.results.comparison();
+        let change = &reversed.changes()[1];
+        assert_eq!(change.stack(reversed), selected);
+        assert_eq!(reversed.delta(change), "-50.00 pp");
     }
 
     #[test]

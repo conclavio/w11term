@@ -12,6 +12,7 @@ pub enum Action {
     Select(Arc<CallPathComparison>, usize),
 }
 
+#[derive(Clone)]
 pub struct Results {
     query: String,
     sort: HotspotSort,
@@ -33,6 +34,7 @@ impl Results {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct ViewState {
     query: String,
     sort: HotspotSort,
@@ -60,6 +62,27 @@ impl ViewState {
         self.page = 0;
         self.selected = 0;
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub(super) fn swap_sources(&mut self, profiles: [Arc<Profile>; 2]) {
+        let Some(results) = &self.results else {
+            return;
+        };
+        let swapped = Results::compare(profiles, results.query.clone(), results.sort);
+        let selected = self.comparison().and_then(|active| {
+            let [before, after] = active.changes().get(self.selected)?.frame_ids();
+            swapped
+                .comparison
+                .as_ref()?
+                .changes()
+                .iter()
+                .position(|change| change.frame_ids() == [after, before])
+        });
+        self.set_results(swapped);
+        if let Some(index) = selected {
+            self.page = index / PAGE_SIZE;
+            self.selected = index;
+        }
     }
 
     pub(super) fn comparison(&self) -> Option<&Arc<CallPathComparison>> {

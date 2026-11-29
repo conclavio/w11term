@@ -319,19 +319,35 @@ try {
         $query -and $query.GetCurrentPattern($valuePattern).Current.Value -ceq 'hot_loop' -and
             (Find-Element "-50.00 pp${dot}worker${arrow}main${arrow}hot_loop" $listItem)
     }
+    Click-GraphButton 'Swap profiles'
+    $null = Wait-Until 'the selected caller stays open with reversed sample shares' {
+        $row = Find-Element "+50.00 pp${dot}worker${arrow}main${arrow}hot_loop" $listItem
+        $row -and $row.GetCurrentPattern($selectionItem).Current.IsSelected
+    }
     Click-GraphButton 'Back to symbols'
-    $null = Wait-Until 'returning restores the symbol ranking and filter' {
+    $null = Wait-Until 'returning restores the reversed symbol ranking and filter' {
         $query = Find-Element 'Filter changed CPU symbols' $editType
         $query -and $query.GetCurrentPattern($valuePattern).Current.Value -ceq 'HOT_LOOP' -and
             (Find-Element "1 changed symbol${dot}Page 1 of 1") -and
-            (Find-Element "Inclusive${dot}Before 3 samples (75.00%)${dot}After 5 samples (25.00%)${dot}-50.00 pp")
+            (Find-Element "Inclusive${dot}Before 5 samples (25.00%)${dot}After 3 samples (75.00%)${dot}+50.00 pp")
     }
     Click-GraphButton 'Compare by call stack'
     $null = Wait-Until 'switching back restores the exact stack filter and selection' {
         $stackFilter = Find-Element 'Filter changed call stacks' $editType
         $stackFilter -and $stackFilter.GetCurrentPattern($valuePattern).Current.Value -ceq 'read_file' -and
             (Find-Element "1 of 3 changed stacks${dot}Page 1 of 1") -and
-            (Find-Element "Before 3 samples (75.00%)${dot}After 5 samples (25.00%)${dot}-50.00 pp")
+            (Find-Element "Before 5 samples (25.00%)${dot}After 3 samples (75.00%)${dot}+50.00 pp")
+    }
+    $reversePath = Join-Path $State 'swapped CPU comparison.json'
+    $reverseBytes = [Convert]::ToBase64String((Save-CpuComparison $reversePath))
+    $reverseCli = Join-Path $State 'offline swapped CPU comparison.json'
+    $null = & $Cli compare-cpu-profiles $after $folded --filter MAIN --output-file $reverseCli
+    if ($LASTEXITCODE -ne 0 -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($reverseCli)) -cne $reverseBytes) {
+        throw 'The swapped stack comparison differs from the offline comparison'
+    }
+    Click-GraphButton 'Swap profiles'
+    $null = Wait-Until 'swapping again restores the selected stack and its original shares' {
+        Find-Element "Before 3 samples (75.00%)${dot}After 5 samples (25.00%)${dot}-50.00 pp"
     }
 
     Click-GraphButton 'Differential flame graph'
@@ -581,6 +597,18 @@ try {
     $null = & $Cli compare-cpu-symbols $callers $newCallers --sort inclusive --symbol lookup --limit 500 --output-file $offline
     if ($LASTEXITCODE -ne 0 -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($offline)) -cne $nativeBytes) {
         throw 'Windows and CLI caller comparison reports differ'
+    }
+    Click-GraphButton 'Swap profiles'
+    $null = Wait-Until 'swapping keeps the selected caller on its page' {
+        $row = Find-Element "-1.96 pp${dot}app${arrow}render${arrow}lookup" $listItem
+        $row -and $row.GetCurrentPattern($selectionItem).Current.IsSelected -and
+            (Find-Element "33 of 34 caller paths changed${dot}Page 3 of 3") -and
+            (Find-Element "Self${dot}Before 4 samples (7.84%)${dot}After 3 samples (5.88%)${dot}-1.96 pp")
+    }
+    Click-GraphButton 'Back to flame graph'
+    $null = Wait-Until 'the new baseline opens as its own flame graph' {
+        (Find-Element 'changed symbol callers.folded') -and
+            (Find-Element "All samples${dot}51 samples${dot}100.0% of capture")
     }
 } finally {
     if ($app) { Close-FixtureApp $app }

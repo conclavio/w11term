@@ -3,6 +3,7 @@ use crate::app::flame_graph::{Action as ViewerAction, message, report, text};
 use crate::app::*;
 use w11term::ssh::CpuProfileCaptureReport;
 
+#[derive(Clone)]
 pub(super) struct Context {
     pub(super) reports: [Option<report::Source>; 2],
     pub(super) expanded: bool,

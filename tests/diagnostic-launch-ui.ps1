@@ -318,9 +318,19 @@ try {
             [FixtureDialog]::SameFile($before.capture_report, $beforeCpuReport) -and
             [FixtureDialog]::SameFile($after.capture_report, $afterCpuReport)
     }
+    Invoke-Button (Find-Element 'Swap profiles' $button)
+    $null = Wait-Until 'the verified CPU sources reverse roles together' {
+        (Find-Element "Before${dot}candidate CPU.folded${dot}6 samples") -and
+            (Find-Element "After${dot}baseline CPU.folded${dot}5 samples") -and
+            (Find-Element $differentCpuSampling)
+    }
     Invoke-Button (Find-Element 'Back to flame graph' $button)
-    $null = Wait-Until 'the standalone baseline keeps the verified report after leaving the comparison' {
-        (Find-Element '5 samples') -and (Find-Element 'CPU profile capture report')
+    $null = Wait-Until 'the new baseline keeps its verified capture report after leaving the comparison' {
+        (Find-Element '6 samples') -and (Find-Element 'CPU profile capture report')
+    }
+    Set-NativeExpansion 'CPU profile capture report' $true
+    $null = Wait-Until 'the reopened graph uses the candidate report frequency' {
+        Find-Element "2 seconds${dot}79 Hz${dot}Frame pointers${dot}cpu-clock:u"
     }
     Close-Artifact
 
@@ -773,8 +783,29 @@ try {
     }
 
     Search-SavedDiagnostics 'cpdpr ^packet\ excerpts$ pinned after.pcapng$ !moved'
-    $result = "$pairLabel    Packet excerpts${dot}Pinned${dot}$folder"
-    $null = Wait-Until 'the pinned pair matches title, kind and member path' { Find-Element $result $button }
+    $prefix = "$pairLabel    Packet excerpts${dot}Pinned${dot}"
+    $expectedFolder = [FixtureDialog]::DirectoryPath($folder)
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $buttons = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+    $seen = [System.Collections.Generic.List[string]]::new()
+    try {
+        $null = Wait-Until 'the pinned pair matches title, kind and member path' {
+            $seen.Clear()
+            foreach ($item in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons)) {
+                $label = $item.Current.Name
+                if ($label -like '*Packet excerpts*') { $seen.Add($label) }
+                if (!$label.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
+                $reportedFolder = $label.Substring($prefix.Length)
+                if ([IO.Directory]::Exists($reportedFolder) -and
+                    [FixtureDialog]::DirectoryPath($reportedFolder) -ieq $expectedFolder) {
+                    return $true
+                }
+            }
+        }
+    } catch {
+        throw "$_ Expected directory [$expectedFolder]. Observed excerpt results [$($seen -join ' | ')]."
+    }
     $null = Press-FocusedKey 13
     $null = Wait-Until 'Enter closes the history picker' { !(Find-Element 'Search saved diagnostics') }
     Wait-ExcerptComparison

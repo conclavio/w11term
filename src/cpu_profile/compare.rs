@@ -253,6 +253,10 @@ impl FilteredComparison {
         &self.indices
     }
 
+    pub fn query(&self) -> &str {
+        &self.filter
+    }
+
     pub fn matches_query(&self, query: &str) -> bool {
         self.filter == symbol_query(query)
     }
