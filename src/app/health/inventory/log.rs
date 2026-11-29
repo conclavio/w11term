@@ -2,28 +2,40 @@ use super::*;
 use crate::app::log_text::{self, Query};
 use std::{borrow::Cow, cell::OnceCell};
 use w11term::sftp::TransferCancel;
+use w11term::ssh::health::LogFollowState;
 
 const PAGE_LINES: usize = 32;
 const DISPLAY_COLUMNS: usize = 2048;
 const MATCH_CONTEXT: usize = 3;
+const FOLLOW_POLL_MS: u32 = 200;
 
-pub struct Snapshot(Arc<[Box<str>]>);
+pub struct Snapshot {
+    lines: Arc<[Arc<str>]>,
+    first: usize,
+    shortened: bool,
+}
 
 impl Snapshot {
     pub(super) fn new(output: &str) -> Self {
-        Self(if output.trim().is_empty() {
-            Arc::default()
-        } else {
-            triage::display_output(output)
-                .lines()
-                .map(Box::from)
-                .collect()
-        })
+        Self {
+            lines: if output.trim().is_empty() {
+                Arc::default()
+            } else {
+                triage::display_output(output)
+                    .lines()
+                    .map(Arc::from)
+                    .collect()
+            },
+            first: 0,
+            shortened: false,
+        }
     }
 }
 
 #[derive(Clone)]
 pub enum Action {
+    StartFollow,
+    PauseFollow,
     Query(String),
     Regex(bool),
     MatchCase(bool),
@@ -49,6 +61,11 @@ struct Matches {
     index: usize,
 }
 
+struct Follow {
+    stream: LogFollow,
+    _timer: Option<crate::ui_timer::RetryTimer>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Hit {
     line: usize,
@@ -70,11 +87,15 @@ pub(super) struct Document {
     error: Option<String>,
     first: usize,
     page_view: OnceCell<View>,
+    follow: Option<Follow>,
+    follow_status: Option<String>,
+    scroll_to_end: bool,
+    end: ElementRef<Grid>,
 }
 
 impl Document {
     pub(super) fn new(snapshot: Snapshot) -> Self {
-        let first = snapshot.0.len().saturating_sub(PAGE_LINES);
+        let first = snapshot.lines.len().saturating_sub(PAGE_LINES);
         Self {
             snapshot,
             visit: Arc::new(()),
@@ -84,6 +105,10 @@ impl Document {
             error: None,
             first,
             page_view: OnceCell::new(),
+            follow: None,
+            follow_status: None,
+            scroll_to_end: false,
+            end: ElementRef::new(),
         }
     }
 
@@ -94,7 +119,67 @@ impl Document {
     }
 
     pub(super) fn can_search(&self) -> bool {
-        !self.snapshot.0.is_empty()
+        !self.snapshot.lines.is_empty()
+    }
+
+    pub(super) fn can_follow(&self, visit: &Arc<()>) -> bool {
+        Arc::ptr_eq(visit, &self.visit) && self.follow.is_none()
+    }
+
+    pub(super) fn start_follow(&mut self, stream: LogFollow, ctx: &ComponentContext<TerminalApp>) {
+        self.invalidate_search();
+        self.page_view.take();
+        self.follow_status = Some("Starting live follow…".into());
+        let sender = ctx.sender();
+        let timer = crate::ui_timer::RetryTimer::with_next_delay(FOLLOW_POLL_MS, move || {
+            sender.send(Message::Health(crate::app::health::Action::Poll));
+            FOLLOW_POLL_MS
+        })
+        .ok();
+        self.follow = Some(Follow {
+            stream,
+            _timer: timer,
+        });
+    }
+
+    pub(super) fn pause_follow(&mut self) {
+        if self.follow.take().is_some() {
+            self.scroll_to_end = false;
+            self.follow_status = Some("Live follow paused".into());
+        }
+    }
+
+    pub(super) fn poll_follow(&mut self) {
+        if self.scroll_to_end && self.end.request_bring_into_view() {
+            self.scroll_to_end = false;
+        }
+        let Some(update) = self.follow.as_mut().and_then(|follow| follow.stream.poll()) else {
+            return;
+        };
+        if let Some(snapshot) = update.snapshot
+            && !Arc::ptr_eq(&self.snapshot.lines, &snapshot.lines)
+        {
+            self.snapshot = Snapshot {
+                lines: snapshot.lines,
+                first: snapshot.first,
+                shortened: snapshot.shortened,
+            };
+            self.first = self.snapshot.lines.len().saturating_sub(PAGE_LINES);
+            self.page_view.take();
+            self.scroll_to_end = true;
+        }
+        self.follow_status = Some(match update.state {
+            LogFollowState::Starting => "Starting live follow…".into(),
+            LogFollowState::Following => "Following live output".into(),
+            LogFollowState::Ended => {
+                self.follow = None;
+                "Live log ended".into()
+            }
+            LogFollowState::Failed(error) => {
+                self.follow = None;
+                triage::display_output(&error)
+            }
+        });
     }
 
     fn invalidate_search(&mut self) {
@@ -119,7 +204,14 @@ impl Document {
         action: Action,
         ctx: &ComponentContext<TerminalApp>,
     ) {
-        if !Arc::ptr_eq(&self.visit, visit) || !self.can_search() {
+        if !Arc::ptr_eq(&self.visit, visit) {
+            return;
+        }
+        if matches!(action, Action::PauseFollow) {
+            self.pause_follow();
+            return;
+        }
+        if !self.can_search() {
             return;
         }
         let before = (self.first, self.selected());
@@ -137,6 +229,7 @@ impl Document {
                 self.invalidate_search();
             }
             Action::Find if self.search.is_none() && !self.query.text.is_empty() => {
+                self.pause_follow();
                 let visit = self.visit.clone();
                 let ticket = Arc::new(());
                 let cancel = TransferCancel::default();
@@ -152,7 +245,7 @@ impl Document {
                     ticket: ticket.clone(),
                     cancel: cancel.clone(),
                 });
-                let lines = self.snapshot.0.clone();
+                let lines = self.snapshot.lines.clone();
                 let query = self.query.clone();
                 ctx.spawn_background_with_rejection(
                     move |_| {
@@ -189,10 +282,12 @@ impl Document {
                 };
                 self.reveal_match();
             }
-            Action::Page(true) if self.first + PAGE_LINES < self.snapshot.0.len() => {
+            Action::Page(true) if self.first + PAGE_LINES < self.snapshot.lines.len() => {
+                self.pause_follow();
                 self.first += PAGE_LINES;
             }
             Action::Page(false) => {
+                self.pause_follow();
                 self.first = self.first.saturating_sub(PAGE_LINES);
             }
             _ => {}
@@ -202,10 +297,29 @@ impl Document {
         }
     }
 
+    pub(super) fn follow_button(&self, available: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        let (name, glyph, action) = if self.follow.is_some() {
+            ("Pause follow", "\u{e769}", Action::PauseFollow)
+        } else {
+            ("Follow log", "\u{e768}", Action::StartFollow)
+        };
+        let visit = self.visit.clone();
+        title_tools::button(name)
+            .grid_column(1)
+            .is_enabled(available || self.follow.is_some())
+            .on_click(
+                ctx.callback(move |_| {
+                    message(super::Action::Document(visit.clone(), action.clone()))
+                }),
+            )
+            .content(
+                FontIcon::new()
+                    .glyph(glyph)
+                    .tooltip_with(title_tools::below(name)),
+            )
+    }
+
     pub(super) fn view(&self, labels: &Labels, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
-        if !self.can_search() {
-            return vec![KeyedView::new("log-empty", caption(labels.no_log))];
-        }
         let dispatch = || {
             let visit = self.visit.clone();
             move |action| message(super::Action::Document(visit.clone(), action))
@@ -217,12 +331,32 @@ impl Document {
                 .on_click(ctx.callback(move |_| send(action.clone())))
                 .content(label)
         };
+        let mut body = Vec::new();
+        if let Some(status) = &self.follow_status {
+            body.push(KeyedView::new("log-follow-status", caption(status)));
+        }
+        if self.snapshot.first != 0 {
+            body.push(KeyedView::new(
+                "log-retention",
+                caption("Older lines dropped from the live buffer"),
+            ));
+        }
+        if self.snapshot.shortened {
+            body.push(KeyedView::new(
+                "log-shortened",
+                caption("Long live log lines are shortened"),
+            ));
+        }
+        if !self.can_search() {
+            body.push(KeyedView::new("log-empty", caption(labels.no_log)));
+            return body;
+        }
         let edit_query = dispatch();
         let edit_regex = dispatch();
         let edit_case = dispatch();
         let search_name = format!("Find in {}", labels.log_name.to_lowercase());
-        let last = (self.first + PAGE_LINES).min(self.snapshot.0.len());
-        let mut body = vec![
+        let last = (self.first + PAGE_LINES).min(self.snapshot.lines.len());
+        body.extend([
             KeyedView::new(
                 "log-search",
                 TextBox::new()
@@ -259,7 +393,7 @@ impl Document {
                         ),
                     )),
             ),
-        ];
+        ]);
         if let Some(matches) = &self.matches
             && let Some(hit) = matches.selected()
         {
@@ -269,7 +403,7 @@ impl Document {
                     "Match {} of {} · line {}",
                     matches.index + 1,
                     matches.hits.len(),
-                    hit.line + 1
+                    self.snapshot.first + hit.line + 1
                 )),
             ));
             body.push(KeyedView::new(
@@ -303,9 +437,9 @@ impl Document {
             "log-range",
             caption(&format!(
                 "Lines {}–{} of {}",
-                self.first + 1,
-                last,
-                self.snapshot.0.len()
+                self.snapshot.first + self.first + 1,
+                self.snapshot.first + last,
+                self.snapshot.first + self.snapshot.lines.len()
             )),
         ));
         let selected = self.selected();
@@ -313,7 +447,7 @@ impl Document {
             format!("log-{}-{selected:?}", self.first),
             self.page_view
                 .get_or_init(|| {
-                    let displayed: Vec<_> = self.snapshot.0[self.first..last]
+                    let displayed: Vec<_> = self.snapshot.lines[self.first..last]
                         .iter()
                         .enumerate()
                         .map(|(offset, line)| {
@@ -325,17 +459,26 @@ impl Document {
                         .max_height(320.0)
                         .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
                         .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                        .content(log_text::view(
-                            labels.log_name,
-                            "ssh-inventory-log",
-                            self.first,
-                            displayed.iter().map(|text| text.as_ref()),
-                            selected.map(|hit| hit.line),
-                        ))
+                        .content(
+                            StackPanel::new().children((
+                                log_text::view(
+                                    labels.log_name,
+                                    "ssh-inventory-log",
+                                    self.snapshot.first + self.first,
+                                    displayed.iter().map(|text| text.as_ref()),
+                                    selected.map(|hit| self.snapshot.first + hit.line),
+                                ),
+                                Grid::new()
+                                    .element_ref(&self.end)
+                                    .height(1.0)
+                                    .width(1.0)
+                                    .horizontal_alignment(HorizontalAlignment::Left),
+                            )),
+                        )
                 })
                 .clone(),
         ));
-        if self.snapshot.0.len() > PAGE_LINES {
+        if self.snapshot.lines.len() > PAGE_LINES {
             body.push(KeyedView::new(
                 "log-pages",
                 StackPanel::new()
@@ -345,7 +488,7 @@ impl Document {
                         button("Earlier lines", self.first > 0, Action::Page(false)),
                         button(
                             "Later lines",
-                            last < self.snapshot.0.len(),
+                            last < self.snapshot.lines.len(),
                             Action::Page(true),
                         ),
                     )),
@@ -374,7 +517,7 @@ fn display_line(line: &str, focus: Option<Hit>) -> Cow<'_, str> {
     }
 }
 
-fn find(lines: &[Box<str>], query: &Query, cancel: &TransferCancel) -> anyhow::Result<Vec<Hit>> {
+fn find(lines: &[Arc<str>], query: &Query, cancel: &TransferCancel) -> anyhow::Result<Vec<Hit>> {
     let pattern = query.compile().context("Invalid log search")?;
     let mut matches = Vec::new();
     for (index, line) in lines.iter().enumerate() {
@@ -404,7 +547,7 @@ mod tests {
         };
         let cancel = TransferCancel::default();
         let matching_lines = |query: &Query| {
-            find(&snapshot.0, query, &cancel)
+            find(&snapshot.lines, query, &cancel)
                 .unwrap()
                 .into_iter()
                 .map(|hit| hit.line)
@@ -417,7 +560,7 @@ mod tests {
         query.regex = true;
         assert_eq!(matching_lines(&query), [1]);
         query.text = "[".into();
-        assert!(find(&snapshot.0, &query, &cancel).is_err());
+        assert!(find(&snapshot.lines, &query, &cancel).is_err());
     }
 
     #[test]

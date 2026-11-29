@@ -31,6 +31,15 @@ struct Peer {
     reject: bool,
 }
 
+#[cfg(feature = "ui-smoke")]
+fn trace_live_log(root: &Path, event: &str) -> anyhow::Result<()> {
+    let mut trace = fs::OpenOptions::new()
+        .append(true)
+        .open(root.join("live-log-trace"))?;
+    writeln!(trace, "{event}")?;
+    Ok(())
+}
+
 const PERF_DATA_FIXTURE: &[u8] = b"PERFILE2\0\xff\r\nraw perf fixture\0";
 static CONTROL_PIPE_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const SYSCALL_FIXTURE: &[u8] =
@@ -334,6 +343,58 @@ impl server::Handler for Peer {
         command: &[u8],
         s: &mut server::Session,
     ) -> anyhow::Result<()> {
+        #[cfg(feature = "ui-smoke")]
+        if self.root.join("live-log-trace").is_file()
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("exec env LC_ALL=C ")
+        {
+            let docker = command.contains("docker container logs ");
+            let exact = if docker {
+                let selected = fs::read_to_string(self.root.join("docker-id"))?;
+                command
+                    == format!(
+                        "exec env LC_ALL=C docker container logs --timestamps --tail=200 --follow -- {selected}"
+                    )
+            } else {
+                command
+                    == "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow --unit='worker@demo.service'"
+            };
+            trace_live_log(&self.root, &format!("follow {c} {command}"))?;
+            if !exact {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            s.channel_success(c)?;
+            let handle = s.handle();
+            let root = self.root.clone();
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(20), async {
+                    let mut sent = 0;
+                    if docker {
+                        handle
+                            .extended_data(c, 1, b"docker follow stderr\n".to_vec())
+                            .await
+                            .ok()?;
+                    }
+                    loop {
+                        if fs::read_to_string(root.join("live-log-trace")).is_ok_and(|trace| {
+                            trace.lines().any(|line| line == format!("close {c}"))
+                        }) {
+                            return Some(());
+                        }
+                        if let Ok(bytes) = fs::read(root.join("live-log-output"))
+                            && bytes.len() > sent
+                        {
+                            handle.data(c, bytes[sent..].to_vec()).await.ok()?;
+                            sent = bytes.len();
+                        }
+                        tokio::time::sleep(Duration::from_millis(15)).await;
+                    }
+                })
+                .await;
+            });
+            return Ok(());
+        }
         #[cfg(feature = "ui-smoke")]
         if let Some((_, arguments)) = std::str::from_utf8(command)
             .ok()
@@ -1164,6 +1225,10 @@ impl server::Handler for Peer {
     }
     async fn channel_close(&mut self, c: ChannelId, _: &mut server::Session) -> anyhow::Result<()> {
         #[cfg(feature = "ui-smoke")]
+        if self.root.join("live-log-trace").is_file() {
+            trace_live_log(&self.root, &format!("close {c}"))?;
+        }
+        #[cfg(feature = "ui-smoke")]
         if self.root.join("health-trace").is_file() {
             writeln!(
                 fs::OpenOptions::new()
@@ -1173,6 +1238,18 @@ impl server::Handler for Peer {
             )?;
         }
         self.forwarded.remove(&c);
+        Ok(())
+    }
+    #[cfg(feature = "ui-smoke")]
+    async fn signal(
+        &mut self,
+        c: ChannelId,
+        signal: russh::Sig,
+        _: &mut server::Session,
+    ) -> anyhow::Result<()> {
+        if matches!(signal, russh::Sig::TERM) && self.root.join("live-log-trace").is_file() {
+            trace_live_log(&self.root, &format!("term {c}"))?;
+        }
         Ok(())
     }
     async fn subsystem_request(

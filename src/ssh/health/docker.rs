@@ -1,4 +1,4 @@
-use super::{Target, triage};
+use super::{LogFollow, Target, triage};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{collections::HashSet, time::Duration};
@@ -29,9 +29,14 @@ impl ContainerId {
         &self.0
     }
 
-    fn logs_command(&self) -> String {
+    fn logs_command(&self, follow: bool) -> String {
+        let (exec, follow) = if follow {
+            ("exec env ", " --follow")
+        } else {
+            ("", "")
+        };
         format!(
-            "LC_ALL=C docker container logs --timestamps --tail={CONTAINER_LOG_LINES} -- {}",
+            "{exec}LC_ALL=C docker container logs --timestamps --tail={CONTAINER_LOG_LINES}{follow} -- {}",
             self.full()
         )
     }
@@ -89,13 +94,17 @@ impl Target {
     ) -> Result<String> {
         let bytes = self.read_output(
             "SSH Docker container logs",
-            id.logs_command(),
+            id.logs_command(false),
             DEADLINE,
             256 * 1024,
             cancel,
             true,
         )?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    pub fn follow_container_logs(self, id: ContainerId) -> LogFollow {
+        self.follow_log("SSH Docker container logs", id.logs_command(true), true)
     }
 }
 
@@ -151,8 +160,14 @@ mod tests {
         assert!(
             rows[0]
                 .id
-                .logs_command()
+                .logs_command(false)
                 .ends_with(&format!("--tail=200 -- {restart}"))
+        );
+        assert_eq!(
+            rows[0].id.logs_command(true),
+            format!(
+                "exec env LC_ALL=C docker container logs --timestamps --tail=200 --follow -- {restart}"
+            )
         );
         assert_eq!(rows[1].state, "exited");
         assert!(ContainerId::parse("a".repeat(12)).is_err());

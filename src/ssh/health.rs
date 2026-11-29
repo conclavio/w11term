@@ -6,8 +6,10 @@ use tokio::sync::{oneshot, watch};
 
 mod disk;
 mod docker;
+mod follow;
 pub use disk::{RemotePath, Usage as DiskUsage};
 pub use docker::{CONTAINER_LOG_LINES, Container, ContainerId};
+pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 mod processes;
 mod services;
 pub use processes::{Process, ProcessSample, Processes};

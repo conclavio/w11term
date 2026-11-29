@@ -1,0 +1,381 @@
+use super::Target;
+use anyhow::{Context, Result, bail, ensure};
+use russh::{Channel, ChannelMsg, Sig, client};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
+use tokio::{
+    sync::{oneshot, watch},
+    time::{Instant, MissedTickBehavior},
+};
+
+const START_TIMEOUT: Duration = Duration::from_secs(7);
+const STOP_TIMEOUT: Duration = Duration::from_millis(500);
+const PUBLISH_INTERVAL: Duration = Duration::from_millis(200);
+const MAX_INPUT_PER_SECOND: usize = 1024 * 1024;
+const MAX_LINE: usize = 16 * 1024;
+const MAX_LINES: usize = 2_000;
+const MAX_TEXT: usize = 256 * 1024;
+const MAX_DIAGNOSTIC: usize = 4096;
+
+#[derive(Clone)]
+pub enum LogFollowState {
+    Starting,
+    Following,
+    Ended,
+    Failed(String),
+}
+
+#[derive(Clone)]
+pub struct LogFollowSnapshot {
+    /// Zero-based offset of the first retained line in this follow session.
+    pub first: usize,
+    pub lines: Arc<[Arc<str>]>,
+    pub shortened: bool,
+}
+
+#[derive(Clone)]
+pub struct LogFollowUpdate {
+    pub state: LogFollowState,
+    pub snapshot: Option<LogFollowSnapshot>,
+}
+
+/// Dropping a follow request stops its sibling SSH channel.
+pub struct LogFollow {
+    _cancel: oneshot::Sender<()>,
+    updates: watch::Receiver<LogFollowUpdate>,
+}
+
+impl LogFollow {
+    pub fn poll(&mut self) -> Option<LogFollowUpdate> {
+        match self.updates.has_changed() {
+            Ok(false) => None,
+            Ok(true) => Some(self.updates.borrow_and_update().clone()),
+            Err(_) => {
+                let mut last = self.updates.borrow_and_update().clone();
+                if matches!(
+                    last.state,
+                    LogFollowState::Starting | LogFollowState::Following
+                ) {
+                    last.state =
+                        LogFollowState::Failed("The log follower stopped unexpectedly".into());
+                }
+                Some(last)
+            }
+        }
+    }
+}
+
+impl Target {
+    pub(super) fn follow_log(
+        self,
+        operation: &'static str,
+        command: String,
+        combined: bool,
+    ) -> LogFollow {
+        let (cancel, canceled) = oneshot::channel();
+        let (sender, updates) = watch::channel(LogFollowUpdate {
+            state: LogFollowState::Starting,
+            snapshot: None,
+        });
+        super::super::NETWORK.spawn(async move {
+            let mut output = Output::new(sender);
+            let result = self
+                .run_follow(operation, command, combined, canceled, &mut output)
+                .await;
+            let state = match result {
+                Ok(()) => LogFollowState::Ended,
+                Err(error) => LogFollowState::Failed(format!("{error:#}")),
+            };
+            output.publish(Some(state));
+        });
+        LogFollow {
+            _cancel: cancel,
+            updates,
+        }
+    }
+
+    async fn run_follow(
+        self,
+        operation: &'static str,
+        command: String,
+        combined: bool,
+        mut cancel: oneshot::Receiver<()>,
+        output: &mut Output,
+    ) -> Result<()> {
+        let Self { link, mut lease } = self;
+        let deadline = Instant::now() + START_TIMEOUT;
+        let mut session = tokio::select! {
+            biased;
+            _ = &mut cancel => return Ok(()),
+            _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
+            // The shared opener closes a channel if the peer confirms it after this request ends.
+            opened = tokio::time::timeout_at(deadline, link.open_shell()) => {
+                opened.with_context(|| format!("Opening SSH channel for {operation} timed out"))??
+            }
+        };
+        let channel = session.channel();
+        let (interrupted, result) = tokio::select! {
+            biased;
+            _ = &mut cancel => (true, Ok(())),
+            _ = lease.changed() => (true, Err(anyhow::anyhow!("The selected SSH connection closed or changed"))),
+            result = stream(channel, operation, command, combined, deadline, output) => (false, result),
+        };
+        if interrupted || result.is_err() {
+            // Stop a quiet server-side process as well as retiring the SSH channel.
+            let _ = tokio::time::timeout(STOP_TIMEOUT, channel.signal(Sig::TERM)).await;
+        }
+        // The session guard sends close when it is dropped.
+        result
+    }
+}
+
+async fn stream(
+    channel: &mut Channel<client::Msg>,
+    operation: &str,
+    command: String,
+    combined: bool,
+    start_deadline: Instant,
+    output: &mut Output,
+) -> Result<()> {
+    tokio::time::timeout_at(start_deadline, channel.exec(true, command))
+        .await
+        .with_context(|| format!("Starting {operation} follow timed out"))??;
+    let mut tick = tokio::time::interval(PUBLISH_INTERVAL);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut started = false;
+    let mut exit_status = None;
+    let mut eof = false;
+    let mut window = Instant::now();
+    let mut input_bytes = 0;
+    let mut stdout = LineBuffer::default();
+    let mut stderr = LineBuffer::default();
+    let mut diagnostic = Vec::new();
+    loop {
+        let message = tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(start_deadline), if !started => bail!("Starting {operation} follow timed out"),
+            _ = tick.tick() => {
+                output.publish(None);
+                continue;
+            }
+            message = channel.wait() => message,
+        };
+        match message {
+            Some(ChannelMsg::Success) if !started => {
+                started = true;
+                output.publish(Some(LogFollowState::Following));
+            }
+            Some(ChannelMsg::Data { data }) => {
+                check_rate(&mut window, &mut input_bytes, data.len())?;
+                stdout.input(&data, &mut output.tail);
+            }
+            Some(ChannelMsg::ExtendedData { data, .. }) => {
+                check_rate(&mut window, &mut input_bytes, data.len())?;
+                diagnostic
+                    .extend_from_slice(&data[..data.len().min(MAX_DIAGNOSTIC - diagnostic.len())]);
+                if combined {
+                    stderr.input(&data, &mut output.tail);
+                }
+            }
+            Some(ChannelMsg::Failure) => {
+                bail!("The server rejected the SSH exec request for {operation} follow")
+            }
+            Some(ChannelMsg::ExitStatus {
+                exit_status: status,
+            }) => exit_status = Some(status),
+            Some(ChannelMsg::Eof) => eof = true,
+            Some(ChannelMsg::Close) | None => break,
+            _ => {}
+        }
+        if eof && exit_status.is_some() {
+            break;
+        }
+    }
+    stdout.complete(&mut output.tail);
+    stderr.complete(&mut output.tail);
+    let status = exit_status
+        .with_context(|| format!("{operation} follow channel closed without a status"))?;
+    if status != 0 {
+        let message = String::from_utf8_lossy(&diagnostic);
+        let message = message.trim();
+        if message.is_empty() {
+            bail!("{operation} follow failed (exit {status})");
+        }
+        bail!("{operation} follow failed (exit {status}). {message}");
+    }
+    Ok(())
+}
+
+fn check_rate(window: &mut Instant, total: &mut usize, input: usize) -> Result<()> {
+    if window.elapsed() >= Duration::from_secs(1) {
+        *window = Instant::now();
+        *total = 0;
+    }
+    *total += input;
+    ensure!(
+        *total <= MAX_INPUT_PER_SECOND,
+        "Log follow stopped after exceeding 1 MiB of SSH output in one second"
+    );
+    Ok(())
+}
+
+struct Output {
+    sender: watch::Sender<LogFollowUpdate>,
+    tail: Tail,
+    last_count: usize,
+}
+
+impl Output {
+    fn new(sender: watch::Sender<LogFollowUpdate>) -> Self {
+        Self {
+            sender,
+            tail: Tail::default(),
+            last_count: 0,
+        }
+    }
+
+    fn publish(&mut self, state: Option<LogFollowState>) {
+        if state.is_none() && self.last_count == self.tail.count() {
+            return;
+        }
+        self.sender.send_modify(|update| {
+            if let Some(state) = state {
+                update.state = state;
+            }
+            if self.last_count != self.tail.count() {
+                update.snapshot = Some(self.tail.snapshot());
+                self.last_count = self.tail.count();
+            }
+        });
+    }
+}
+
+#[derive(Default)]
+struct LineBuffer {
+    bytes: Vec<u8>,
+    shortened: bool,
+}
+
+impl LineBuffer {
+    fn input(&mut self, data: &[u8], tail: &mut Tail) {
+        for part in data.split_inclusive(|&byte| byte == b'\n') {
+            let (line, newline) = part
+                .strip_suffix(b"\n")
+                .map_or((part, false), |line| (line, true));
+            let count = line.len().min(MAX_LINE - self.bytes.len());
+            self.bytes.extend_from_slice(&line[..count]);
+            self.shortened |= count != line.len();
+            if newline {
+                self.push(tail);
+            }
+        }
+    }
+
+    fn complete(&mut self, tail: &mut Tail) {
+        if !self.bytes.is_empty() {
+            self.push(tail);
+        }
+    }
+
+    fn push(&mut self, tail: &mut Tail) {
+        let line = self.bytes.strip_suffix(b"\r").unwrap_or(&self.bytes);
+        let line = String::from_utf8_lossy(line);
+        let mut text = crate::triage_comparison::display_output(&line);
+        if self.shortened {
+            text.push('…');
+        }
+        tail.push(text.into(), self.shortened);
+        self.bytes.clear();
+        self.shortened = false;
+    }
+}
+
+#[derive(Default)]
+struct Tail {
+    lines: VecDeque<Arc<str>>,
+    first: usize,
+    bytes: usize,
+    shortened: bool,
+}
+
+impl Tail {
+    fn count(&self) -> usize {
+        self.first + self.lines.len()
+    }
+
+    fn push(&mut self, line: Arc<str>, shortened: bool) {
+        self.bytes += line.len() + 1;
+        self.lines.push_back(line);
+        self.shortened |= shortened;
+        while self.lines.len() > MAX_LINES || self.bytes > MAX_TEXT {
+            let removed = self
+                .lines
+                .pop_front()
+                .expect("tail contains the appended line");
+            self.bytes -= removed.len() + 1;
+            self.first += 1;
+        }
+    }
+
+    fn snapshot(&self) -> LogFollowSnapshot {
+        LogFollowSnapshot {
+            first: self.first,
+            lines: self.lines.iter().cloned().collect(),
+            shortened: self.shortened,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_split_utf8_and_keeps_partial_output_streams_separate() {
+        let mut tail = Tail::default();
+        let mut stdout = LineBuffer::default();
+        let mut stderr = LineBuffer::default();
+        stdout.input(&[0xe9, 0x9b], &mut tail);
+        stderr.input(b"stderr\n", &mut tail);
+        stdout.input(&[0xaa, b'\r', b'\n'], &mut tail);
+        stdout.input(b"\nlast", &mut tail);
+        stdout.complete(&mut tail);
+        assert_eq!(
+            tail.lines.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
+            ["stderr", "雪", "", "last"]
+        );
+    }
+
+    #[test]
+    fn bounds_long_lines_and_retained_text_without_resetting_line_numbers() {
+        let mut buffer = LineBuffer::default();
+        let mut tail = Tail::default();
+        buffer.input(&vec![b'x'; 3 * MAX_LINE], &mut tail);
+        buffer.input(b"\n", &mut tail);
+        assert_eq!(tail.lines[0].len(), MAX_LINE + '…'.len_utf8());
+        assert!(tail.shortened);
+        for _ in 0..(MAX_LINES * 2) {
+            buffer.input(b"line\n", &mut tail);
+        }
+        assert_eq!(tail.lines.len(), MAX_LINES);
+        assert_eq!(tail.first, MAX_LINES + 1);
+        buffer.input(&vec![b'a'; MAX_LINE], &mut tail);
+        for _ in 0..24 {
+            buffer.input(b"\n", &mut tail);
+            buffer.input(&vec![b'a'; MAX_LINE], &mut tail);
+        }
+        buffer.complete(&mut tail);
+        assert!(tail.bytes <= MAX_TEXT);
+        assert_eq!(tail.first + tail.lines.len(), 4_026);
+    }
+
+    #[test]
+    fn input_rate_limit_allows_a_new_window_but_reports_an_overrun() {
+        let mut window = Instant::now();
+        let mut bytes = 0;
+        assert!(check_rate(&mut window, &mut bytes, MAX_INPUT_PER_SECOND).is_ok());
+        assert!(check_rate(&mut window, &mut bytes, 1).is_err());
+        window -= Duration::from_secs(2);
+        assert!(check_rate(&mut window, &mut bytes, 7).is_ok());
+        assert_eq!(bytes, 7);
+    }
+}

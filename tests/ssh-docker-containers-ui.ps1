@@ -2,11 +2,14 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $trace = Join-Path $fixture 'docker-trace'
 $mode = Join-Path $fixture 'docker-mode'
 $release = Join-Path $fixture 'docker-release'
+$followTrace = Join-Path $fixture 'live-log-trace'
+$followOutput = Join-Path $fixture 'live-log-output'
 
 function Click-Docker([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
@@ -81,6 +84,35 @@ try {
     $null = Wait-Until 'the same filter returns from logs' { Find-Element '1 of 2 containers' }
     Click-Docker 'Back to Health'
     $null = Wait-Until 'systemd remains accessible from Health' { Find-Element 'Systemd services' $button }
+    [IO.File]::WriteAllText($mode, 'ok')
+    Click-Docker 'Docker containers'
+    $null = Wait-Until 'Docker inventory reopened for follow' { Find-Element 'Logs for web' $button }
+    Click-Docker 'Logs for web'
+    $null = Wait-Until 'reopened container snapshot' { Has-BothStreams }
+    Click-Docker 'Follow log'
+    $channel = Wait-LiveLogChannel $followTrace 1
+    $null = Wait-Until 'both Docker streams appear in follow mode' {
+        $log = Find-Element 'Container logs'
+        if ($log) {
+            $text = $log.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+            $text.Contains('docker follow stdout') -and $text.Contains('docker follow stderr')
+        }
+    }
+    $burst = (1..2200 | ForEach-Object { "docker volume line $_" }) -join "`n"
+    [IO.File]::AppendAllText($followOutput, "$burst`n")
+    Assert-LiveShell 'shell-during-docker-follow/'
+    $null = Wait-Until 'bounded live viewer scrolls to the newest lines' {
+        $log = Find-Element 'Container logs'
+        if ($log -and (Find-Element 'Older lines dropped from the live buffer')) {
+            $text = $log.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+            $scroll = Find-NativeVerticalScroll $log
+            $text.Contains('docker volume line 2200') -and $scroll -and $scroll.Current.VerticalScrollPercent -ge 99.5
+        }
+    }
+    $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
+    $null = Wait-Until 'PowerShell becomes the active pane' { (Sessions | Where-Object id -eq $local).active }
+    Wait-LiveLogClose $followTrace $channel
+    if (Find-Element 'Container logs') { throw 'The old container log survived switching to PowerShell' }
     Click-Docker 'Close SSH Health'
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

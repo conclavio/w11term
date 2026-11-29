@@ -548,7 +548,12 @@ impl TerminalApp {
             .children((
                 Grid::new()
                     .margin(10.0)
-                    .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
+                    .columns([
+                        GridLength::Star(1.0),
+                        GridLength::Auto,
+                        GridLength::Auto,
+                        GridLength::Auto,
+                    ])
                     .children((
                         StackPanel::new().spacing(3.0).children((
                             TextBlock::new()
@@ -557,8 +562,9 @@ impl TerminalApp {
                                 .font_size(18.0),
                             caption(&triage::display_output(endpoint)),
                         )),
+                        inventory.map_or_else(View::empty, |view| view.follow_button(ctx)),
                         title_tools::button(refresh)
-                            .grid_column(1)
+                            .grid_column(2)
                             .is_enabled(
                                 health.connection.is_some()
                                     && inventory.map_or_else(
@@ -582,7 +588,7 @@ impl TerminalApp {
                                     .tooltip_with(title_tools::below(refresh)),
                             ),
                         title_tools::button(close)
-                            .grid_column(2)
+                            .grid_column(3)
                             .on_click(ctx.callback(|_| Message::Health(Action::Close)))
                             .content(
                                 FontIcon::new()

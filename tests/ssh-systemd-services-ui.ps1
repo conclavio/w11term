@@ -2,11 +2,14 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $trace = Join-Path $fixture 'services-trace'
 $mode = Join-Path $fixture 'services-mode'
 $release = Join-Path $fixture 'services-release'
+$followTrace = Join-Path $fixture 'live-log-trace'
+$followOutput = Join-Path $fixture 'live-log-output'
 
 function Click-Service([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
@@ -87,7 +90,34 @@ try {
             (Find-Element ('Previous result ' + [char]0xb7 + ' The server rejected the SSH exec request for SSH service journal'))
     }
     Assert-LiveShell 'shell-after-journal-denial/'
+    Click-Service 'Follow log'
+    $firstChannel = Wait-LiveLogChannel $followTrace 1
+    $null = Wait-Until 'follow starts with the current tail' {
+        (Find-Element 'Following live output') -and (Has-JournalText 'initial journal follow line')
+    }
+    Assert-LiveShell 'shell-during-journal-follow/'
+    [IO.File]::AppendAllText($followOutput, "appended journal entry`n")
+    $null = Wait-Until 'a later journal batch is visible' { Has-JournalText 'appended journal entry' }
+    Click-Service 'Pause follow'
+    Wait-LiveLogClose $followTrace $firstChannel
+    [IO.File]::AppendAllText($followOutput, "new entry while paused`n")
+    $null = Wait-Until 'the paused document is retained' { Find-Element 'Live follow paused' }
+    if (Has-JournalText 'new entry while paused') { throw 'A paused document accepted live output' }
+    $field = Wait-Until 'paused journal search field' { Find-Element 'Find in service journal' }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('appended journal entry')
+    Click-Service 'Find'
+    $null = Wait-Until 'retained journal lines are searchable' { Find-Element "Match 1 of 1${dot}line 2" }
+    Click-Service 'Follow log'
+    $secondChannel = Wait-LiveLogChannel $followTrace 2
+    $null = Wait-Until 'resume shows output received during pause without duplicates' {
+        $log = Find-Element 'Service journal'
+        if ($log) {
+            $text = $log.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+            $text.Contains('new entry while paused') -and [regex]::Matches($text, 'appended journal entry').Count -eq 1
+        }
+    }
     Click-Service 'Back to services'
+    Wait-LiveLogClose $followTrace $secondChannel
     $null = Wait-Until 'return to the same service filter' { Find-Element '1 of 4 services' }
     Click-Service 'Close SSH Health'
 } catch {

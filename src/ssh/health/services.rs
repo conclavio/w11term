@@ -1,4 +1,4 @@
-use super::{Target, triage};
+use super::{LogFollow, Target, triage};
 use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::sync::oneshot;
@@ -34,13 +34,18 @@ impl ServiceUnit {
         !self.0.ends_with("@.service")
     }
 
-    fn journal_command(&self) -> Result<String> {
+    fn journal_command(&self, follow: bool) -> Result<String> {
         ensure!(
             self.has_journal(),
             "Select a running or installed service instance"
         );
+        let (exec, follow) = if follow {
+            ("exec env ", " --follow")
+        } else {
+            ("", "")
+        };
         Ok(format!(
-            "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines={JOURNAL_LINES} --unit={}",
+            "{exec}LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines={JOURNAL_LINES}{follow} --unit={}",
             triage::quote(self.name())
         ))
     }
@@ -89,12 +94,16 @@ impl Target {
     ) -> Result<String> {
         let bytes = self.read_blocking(
             "SSH service journal",
-            unit.journal_command()?,
+            unit.journal_command(false)?,
             QUERY_DEADLINE,
             256 * 1024,
             cancel,
         )?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    pub fn follow_service_journal(self, unit: ServiceUnit) -> Result<LogFollow> {
+        Ok(self.follow_log("SSH service journal", unit.journal_command(true)?, false))
     }
 }
 
@@ -221,7 +230,7 @@ mod tests {
         }
         let unit = ServiceUnit::parse(r"worker@mount\x2dapp.service")?;
         assert!(
-            unit.journal_command()?
+            unit.journal_command(false)?
                 .ends_with(r"--unit='worker@mount\x2dapp.service'")
         );
         Ok(())

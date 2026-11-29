@@ -1,6 +1,7 @@
 use super::*;
 use w11term::ssh::health::{
-    CONTAINER_LOG_LINES, Container, ContainerId, JOURNAL_LINES, Service, ServiceUnit,
+    CONTAINER_LOG_LINES, Container, ContainerId, JOURNAL_LINES, LogFollow, Service, ServiceUnit,
+    Target,
 };
 
 mod log;
@@ -78,6 +79,13 @@ impl LogTarget {
         match self {
             Self::Service(unit) => unit.has_journal(),
             Self::Container(_) => true,
+        }
+    }
+
+    fn follow(&self, target: Target) -> anyhow::Result<LogFollow> {
+        match self {
+            Self::Service(unit) => target.follow_service_journal(unit.clone()),
+            Self::Container(id) => Ok(target.follow_container_logs(id.clone())),
         }
     }
 }
@@ -231,6 +239,12 @@ impl Browser {
 
     pub(super) fn has_search_field(&self) -> bool {
         self.listing() || self.log.as_ref().is_some_and(log::Document::can_search)
+    }
+
+    pub(super) fn follow_button(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        self.log
+            .as_ref()
+            .map_or_else(View::empty, |log| log.follow_button(!self.pending(), ctx))
     }
 
     pub(super) fn pending(&self) -> bool {
@@ -397,6 +411,10 @@ impl TerminalApp {
             self.health.inventory = Some(Browser::new(kind));
             return;
         }
+        if let Action::Document(visit, log::Action::StartFollow) = action {
+            self.follow_health_log(&visit, ctx);
+            return;
+        }
         let Some(browser) = self.health.inventory.as_mut() else {
             return;
         };
@@ -412,7 +430,12 @@ impl TerminalApp {
                 self.health.inventory = None;
                 self.health.next_sample = None;
             }
-            Action::Refresh if !browser.pending() => browser.started = false,
+            Action::Refresh if !browser.pending() => {
+                if let Some(log) = browser.log.as_mut() {
+                    log.pause_follow();
+                }
+                browser.started = false;
+            }
             Action::Filter(query) if browser.listing() && browser.query != query => {
                 browser.query = query;
                 browser.page = 0;
@@ -465,11 +488,51 @@ impl TerminalApp {
         }
     }
 
+    fn follow_health_log(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
+        let Some((browser, connection)) = self
+            .health
+            .inventory
+            .as_ref()
+            .zip(self.health.connection)
+            .filter(|(browser, _)| !browser.pending())
+        else {
+            return;
+        };
+        let Some((source, document)) = browser.selected.as_ref().zip(browser.log.as_ref()) else {
+            return;
+        };
+        if !document.can_follow(visit) {
+            return;
+        }
+        let result = self
+            .triage_session()
+            .filter(|session| session.pane_id == connection.pane)
+            .context("The selected SSH pane changed")
+            .and_then(|session| session.health_target(connection.generation))
+            .and_then(|target| source.0.follow(target));
+        let browser = self.health.inventory.as_mut().unwrap();
+        match result {
+            Ok(stream) => {
+                browser.error = None;
+                browser.log.as_mut().unwrap().start_follow(stream, ctx);
+            }
+            Err(error) => browser.error = Some(format!("{error:#}")),
+        }
+    }
+
     pub(super) fn reconcile_inventory(
         &mut self,
         connection: Connection,
         ctx: &ComponentContext<Self>,
     ) {
+        if let Some(log) = self
+            .health
+            .inventory
+            .as_mut()
+            .and_then(|browser| browser.log.as_mut())
+        {
+            log.poll_follow();
+        }
         if self
             .health
             .inventory

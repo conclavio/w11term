@@ -6138,6 +6138,12 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     fs::write(root.join("services-mode"), "hold").unwrap();
     fs::write(root.join("services-trace"), []).unwrap();
     fs::write(root.join("pty-trace"), []).unwrap();
+    fs::write(root.join("live-log-trace"), []).unwrap();
+    fs::write(
+        root.join("live-log-output"),
+        "initial journal follow line\n",
+    )
+    .unwrap();
     fs::write(
         root.join("services-output"),
         concat!(
@@ -6185,6 +6191,7 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         2
     );
     assert_eq!(pty.lines().count(), 1);
+    assert_follow_channels(root, shell, 2);
     server.abort();
 }
 
@@ -6210,6 +6217,8 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-mode"), "hold").unwrap();
     fs::write(root.join("docker-trace"), []).unwrap();
     fs::write(root.join("pty-trace"), []).unwrap();
+    fs::write(root.join("live-log-trace"), []).unwrap();
+    fs::write(root.join("live-log-output"), "docker follow stdout\n").unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-docker-containers-ui.ps1", &ssh, state.path());
@@ -6225,10 +6234,27 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     let logs = format!("--tail=200 -- {selected}");
     assert_eq!(
         trace.lines().filter(|line| line.ends_with(&logs)).count(),
-        2
+        3
     );
     assert!(!trace.contains(&sibling));
+    assert_follow_channels(root, shell, 1);
     server.abort();
+}
+
+fn assert_follow_channels(root: &Path, shell: &str, expected: usize) {
+    let trace = fs::read_to_string(root.join("live-log-trace")).unwrap();
+    let channels: Vec<_> = trace
+        .lines()
+        .filter_map(|line| line.strip_prefix("follow "))
+        .filter_map(|line| line.split_once(' '))
+        .map(|(channel, _)| channel)
+        .collect();
+    assert_eq!(channels.len(), expected);
+    for channel in channels {
+        assert_ne!(channel, shell);
+        assert!(trace.lines().any(|line| line == format!("term {channel}")));
+        assert!(trace.lines().any(|line| line == format!("close {channel}")));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
