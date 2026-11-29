@@ -1,7 +1,6 @@
 use super::*;
 use std::cell::OnceCell;
-use w11term::quick_connect_history::Store;
-use w11term::workspace::SshStartup;
+use w11term::{options::SshCommand, quick_connect_history::Store, workspace::SshStartup};
 
 pub(super) const LABEL: &str = "Quick connect…";
 pub(super) const FROM_SELECTION: &str = "Quick connect from selected address";
@@ -27,6 +26,8 @@ pub(super) struct Draft {
 struct FormActions {
     address: Callback<String>,
     directory: Callback<String>,
+    authentication: Callback<Option<usize>>,
+    review: Callback<()>,
     connect: Callback<()>,
 }
 
@@ -35,6 +36,7 @@ pub enum Action {
     Focus(TabId, u8),
     Address(TabId, String),
     Directory(TabId, String),
+    ReviewSshCommand(TabId),
     Recent(TabId, String),
     Authentication(TabId, Option<usize>),
     Identity(TabId, String),
@@ -173,6 +175,7 @@ impl TerminalApp {
             Action::Focus(id, attempt) => return self.focus_quick_connect(*id, *attempt, context),
             Action::Address(id, _)
             | Action::Directory(id, _)
+            | Action::ReviewSshCommand(id)
             | Action::Recent(id, _)
             | Action::Authentication(id, _)
             | Action::Identity(id, _)
@@ -196,6 +199,21 @@ impl TerminalApp {
             Action::Directory(_, value) if draft.directory != value => {
                 draft.directory = value;
                 draft.error = None;
+            }
+            Action::ReviewSshCommand(_) if active && SshCommand::recognizes(&draft.destination) => {
+                match SshCommand::parse(&draft.destination) {
+                    Ok(command) => {
+                        draft.destination = command.destination;
+                        if let Some(identity) = command.identity {
+                            draft.identity = identity;
+                            draft.certificate.clear();
+                            draft.authentication = PRIVATE_KEY_AUTH;
+                        }
+                        draft.error = None;
+                    }
+                    Err(error) => draft.error = Some(format!("{error:#}")),
+                }
+                self.focus_quick_connect(id, 0, context);
             }
             Action::Recent(_, label) if active => {
                 let result = Store::user().and_then(|store| {
@@ -235,7 +253,7 @@ impl TerminalApp {
                 draft.agent_pipe = value;
                 draft.error = None;
             }
-            Action::Connect(_) if active => {
+            Action::Connect(_) if active && !SshCommand::recognizes(&draft.destination) => {
                 let result =
                     SshOptions::from_destination(&draft.destination).and_then(|mut options| {
                         options.authentication = ssh_authentication(
@@ -303,8 +321,19 @@ pub(super) fn view(
         address: context.callback(move |value| Message::QuickConnect(Action::Address(id, value))),
         directory: context
             .callback(move |value| Message::QuickConnect(Action::Directory(id, value))),
+        authentication: context
+            .callback(move |value| Message::QuickConnect(Action::Authentication(id, value))),
+        review: context.callback(move |_| Message::QuickConnect(Action::ReviewSshCommand(id))),
         connect: context.callback(move |_| Message::QuickConnect(Action::Connect(id))),
     });
+    let has_command = SshCommand::recognizes(&draft.destination);
+    let review = if has_command {
+        Button::new()
+            .on_click(actions.review.clone())
+            .content("Review SSH command")
+    } else {
+        View::empty()
+    };
     let recent = if draft.recent.is_empty() {
         View::empty()
     } else {
@@ -346,11 +375,12 @@ pub(super) fn view(
                         TextBox::new()
                             .automation_name("SSH destination")
                             .element_ref(&draft.input)
-                            .placeholder_text("user@host:port or ssh://user@host:port")
+                            .placeholder_text("user@host:port, ssh:// URL, or ssh command")
                             .text(&draft.destination)
                             .on_text_changed(actions.address.clone()),
                         recent,
                     )),
+                review,
             )),
         ),
         KeyedView::new(
@@ -373,9 +403,7 @@ pub(super) fn view(
                     .items_source(SSH_AUTH_LABELS)
                     .selected_index(draft.authentication)
                     .horizontal_alignment(HorizontalAlignment::Stretch)
-                    .on_selection_changed(context.callback(move |value| {
-                        Message::QuickConnect(Action::Authentication(id, value))
-                    })),
+                    .on_selection_changed(actions.authentication.clone()),
             )),
         ),
     ];
@@ -456,7 +484,7 @@ pub(super) fn view(
             .children((
                 Button::new()
                     .style(ButtonStyle::Accent)
-                    .is_enabled(!draft.destination.trim().is_empty())
+                    .is_enabled(!has_command && !draft.destination.trim().is_empty())
                     .on_click(actions.connect.clone())
                     .content("Connect"),
                 Button::new()

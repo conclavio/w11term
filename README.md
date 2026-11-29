@@ -785,6 +785,8 @@ To connect once, open **+ → New Profile…**, enter the SSH details and choose
 
 For a shorter route, choose **+ → Quick connect…** or search for it in the command palette. Paste an explicit address such as `play@conclav.io:6792`, `ssh://play@conclav.io:6792`, or `user@[2001:db8::1]:2222`, choose authentication, and select **Connect**. Quick Connect uses the existing host-key and authentication prompts. It leaves the profile catalog untouched.
 
+You can also paste `ssh -p 6792 -i "C:\Keys\game key" play@conclav.io` into **SSH destination** and select **Review SSH command**. Quick Connect reads the destination and the `-p`, `-l`, `-i` and `-o IdentityFile=path` options into the editable form. Quoted paths are literal. Review the result and choose **Connect** to start the native SSH session. Other options and remote commands are rejected. [OpenSSH command reference](https://man.openbsd.org/ssh)
+
 To open a Unix shell in a specific folder, enter an absolute path such as `/srv/my project` in **Remote starting directory**. The path is literal, including spaces. Leave the field blank for the server's default shell startup. A starting directory requires the server to accept SSH exec requests, and it can be retained by saving the pane in a workspace.
 
 **Recent addresses** lists the last 12 distinct destinations submitted through Quick Connect. Choose one to fill the editable destination field, then select **Connect** when ready. The history survives restarts and stores addresses only. Use **Clear recent addresses** to empty it.

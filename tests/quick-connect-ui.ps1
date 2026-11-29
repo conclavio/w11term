@@ -107,7 +107,29 @@ try {
     Run-Palette $label
     $address = Address
     if ($address.Current.Value -cne "ssh://$endpoint/path") { throw 'The palette did not reopen the current draft' }
-    $address.SetValue("ssh://$endpoint")
+    $unsupported = "ssh ssh://$endpoint uptime"
+    $address.SetValue($unsupported)
+    Click 'Review SSH command'
+    $null = Wait-Until 'remote command is rejected' {
+        Find-Element 'Enter one SSH destination and omit the remote command'
+    }
+    if ((Address).Current.Value -cne $unsupported -or (Find-Element 'Connect' $button).Current.IsEnabled) {
+        throw 'The rejected command changed the draft or enabled Connect'
+    }
+
+    $identityFile = Join-Path $State 'example private key'
+    (Address).SetValue(('ssh -o IdentityFile="{0}" -p {1} ssh://{2}@{3}' -f $identityFile,$peer.port,$peer.user,$peer.host))
+    Click 'Review SSH command'
+    $null = Wait-Until 'review fills both the address and the literal Windows key path' {
+        $destination = Find-Element 'SSH destination' $edit
+        $keyField = Find-Element 'Private key file' $edit
+        $destination -and $keyField -and
+            $destination.GetCurrentPattern($value).Current.Value -ceq "ssh://$endpoint" -and
+            $keyField.GetCurrentPattern($value).Current.Value -ceq $identityFile
+    }
+    if ([IO.File]::Exists($recentHistory) -or (Find-Element 'Accept and save' $button)) {
+        throw 'Reviewing an SSH command recorded a destination or attempted SSH'
+    }
 
     $authentication = Wait-Until 'authentication selector' { Find-Element 'Authentication' $combo }
     $expand = [System.Windows.Automation.ExpandCollapsePattern]::Pattern

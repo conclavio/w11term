@@ -14,11 +14,13 @@ use std::{
 mod group_prompt;
 mod local;
 mod profile_text_size;
+mod ssh_command;
 mod ssh_destination;
 mod tab_color;
 pub use group_prompt::GroupPromptPattern;
 pub use local::LocalOptions;
 pub use profile_text_size::ProfileTextSize;
+pub use ssh_command::SshCommand;
 pub use tab_color::TabColor;
 
 /// Base colors for a new terminal pane. Applications can override them with OSC.

@@ -4,6 +4,14 @@ use std::{borrow::Cow, net::Ipv6Addr, num::NonZeroU16};
 impl SshOptions {
     /// Resolve an explicit SSH address without consulting a profile or inferring a user.
     pub fn from_destination(input: &str) -> Result<Self> {
+        Self::destination_with(input, None, None)
+    }
+
+    pub(super) fn destination_with(
+        input: &str,
+        login: Option<&str>,
+        port: Option<u16>,
+    ) -> Result<Self> {
         let input = input.trim();
         let (uri, authority) = match input.split_once("://") {
             Some((scheme, rest)) => {
@@ -20,23 +28,34 @@ impl SshOptions {
                 && (!uri || !authority.contains('\\')),
             "Enter an SSH address without spaces, a path, query, or fragment"
         );
-        let (user, address) = authority
-            .rsplit_once('@')
-            .context("Enter an explicit user@host or ssh://user@host address")?;
-        ensure!(
-            !user.contains(':') && (!uri || !user.contains('@')),
-            "Enter an SSH username. Supply passwords through the authentication prompt"
-        );
-        let user = decode(user, uri)?;
+        let (user, address) = if let Some((user, address)) = authority.rsplit_once('@') {
+            ensure!(login.is_none(), "Specify the SSH username only once");
+            ensure!(
+                !user.contains(':') && (!uri || !user.contains('@')),
+                "Enter an SSH username. Supply passwords through the authentication prompt"
+            );
+            (decode(user, uri)?, address)
+        } else {
+            (
+                Cow::Borrowed(
+                    login.context("Enter an explicit user@host or ssh://user@host address")?,
+                ),
+                authority,
+            )
+        };
         ensure!(
             !user.is_empty() && !user.chars().any(|ch| ch.is_whitespace() || ch.is_control()),
             "Enter a nonempty SSH username without spaces or control characters"
         );
-        let (host, port) = parse_host(address, uri)?;
+        let (host, explicit_port) = parse_host(address, uri)?;
+        ensure!(
+            port.is_none() || explicit_port.is_none(),
+            "Specify the SSH port only once"
+        );
         Ok(Self {
             host: host.into_owned(),
             user: user.into_owned(),
-            port,
+            port: explicit_port.or(port).unwrap_or_else(default_port),
             terminal_type: Default::default(),
             scrollback_lines: Default::default(),
             color_scheme: Default::default(),
@@ -79,7 +98,7 @@ fn decode(value: &str, uri: bool) -> Result<Cow<'_, str>> {
         .context("The SSH address must contain valid UTF-8")
 }
 
-fn parse_host(input: &str, uri: bool) -> Result<(Cow<'_, str>, u16)> {
+fn parse_host(input: &str, uri: bool) -> Result<(Cow<'_, str>, Option<u16>)> {
     let (host, explicit_port, bracketed) = if let Some(input) = input.strip_prefix('[') {
         let (host, end) = input
             .split_once(']')
@@ -122,17 +141,18 @@ fn parse_host(input: &str, uri: bool) -> Result<(Cow<'_, str>, u16)> {
             "Use [IPv6] in an SSH URL or when specifying a port"
         );
     }
-    let port = explicit_port.map_or(Ok(default_port()), |port| {
-        ensure!(
-            port.bytes().all(|byte| byte.is_ascii_digit()),
-            "SSH port must be between 1 and 65535"
-        );
-        Ok(port
-            .parse::<NonZeroU16>()
-            .context("SSH port must be between 1 and 65535")?
-            .get())
-    })?;
-    Ok((host, port))
+    Ok((host, explicit_port.map(parse_port).transpose()?))
+}
+
+pub(super) fn parse_port(port: &str) -> Result<u16> {
+    ensure!(
+        port.bytes().all(|byte| byte.is_ascii_digit()),
+        "SSH port must be between 1 and 65535"
+    );
+    Ok(port
+        .parse::<NonZeroU16>()
+        .context("SSH port must be between 1 and 65535")?
+        .get())
 }
 
 #[cfg(test)]
