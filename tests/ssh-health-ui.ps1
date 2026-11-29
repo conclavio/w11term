@@ -30,9 +30,18 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled) {
         "memory${tick}SwapFree${tick}786432",
         "mount${tick}21${tick}/${tick}ext4", "mount${tick}22${tick}/data\040archive${tick}xfs",
         "mount${tick}42${tick}/net${tick}nfs4",
-        "space${tick}10000000000${tick}2100000000${tick}7900000000${tick}/",
-        'end'
+        "space${tick}10000000000${tick}2100000000${tick}7900000000${tick}/"
     )
+    if ($Second -or $Cooled) {
+        $lines += @(
+            "pressure${tick}cpu${tick}some avg10=15.25 avg60=5.00 avg300=3.00 total=550000",
+            "pressure${tick}cpu${tick}full avg10=99.99 avg60=90.00 avg300=80.00 total=900000",
+            "pressure${tick}memory${tick}some avg10=2.50 avg60=1.20 avg300=0.60 total=51000",
+            "pressure${tick}memory${tick}full avg10=0.00 avg60=0.05 avg300=0.02 total=2500",
+            "pressure${tick}io${tick}some avg10=7.25 avg60=2.00 avg300=0.75 total=123450"
+        )
+    }
+    $lines += 'end'
     [IO.File]::WriteAllText((Join-Path $fixture 'health-sample'), ($lines -join "`n") + "`n")
 }
 
@@ -100,11 +109,26 @@ try {
     [IO.File]::WriteAllText($release, '')
     $null = Wait-Until 'the first reading appears without inventing CPU utilization' {
         (Find-Element 'CPU') -and (Find-Element ('Measuring' + [char]0x2026)) -and
-            (Find-Element '5.0 GiB available of 8.0 GiB')
+            (Find-Element '5.0 GiB available of 8.0 GiB') -and
+            (Find-Element 'Pressure data unavailable')
     }
     Write-Snapshot -Second
     Click-Health 'Refresh SSH Health'
     $null = Wait-Until 'the combined CPU usage uses two snapshots' { Find-Element '25%' }
+    $dot = ' ' + [char]0xb7 + ' '
+    $null = Wait-Until 'the pressure summary names all three resources' {
+        Find-Element "10 s${dot}CPU 15.25%${dot}Memory 2.50%${dot}I/O 7.25%"
+    }
+    Set-NativeExpansion 'Pressure stalls' $true
+    $null = Wait-Until 'pressure details preserve windows, zero, and unavailable readings' {
+        (Find-Element "CPU some${dot}10 s${dot}15.25%") -and
+            (Find-Element "CPU some${dot}5 min${dot}3.00%") -and
+            (Find-Element "Memory full${dot}10 s${dot}0.00%") -and
+            (Find-Element "Memory full${dot}1 min${dot}0.05%") -and
+            (Find-Element "I/O full${dot}10 s${dot}unavailable") -and
+            !(Find-Element 'CPU full') -and !(Find-Element '99.99%')
+    }
+    Set-NativeExpansion 'Pressure stalls' $false
     if (Get-ProcessProbes) { throw 'Health requested process data while CPU and Memory were collapsed' }
 
     Remove-Item -LiteralPath $release -ErrorAction Stop
@@ -112,7 +136,6 @@ try {
     Set-NativeExpansion 'CPU' $true
     $null = Wait-Until 'expanding CPU requests process data' { Get-ProcessProbes | Select-Object -First 1 }
     Assert-LiveShell $remote 'shell-live-during-process-scan/'
-    $dot = ' ' + [char]0xb7 + ' '
     $null = Wait-Until 'the quiet aggregate shows its hot and idle logical CPUs' {
         (Find-Element 'CPU 0') -and (Find-Element 'CPU 7') -and
             (Find-Element '100%') -and (Find-Element '0%') -and

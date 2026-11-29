@@ -14,8 +14,10 @@ pub use disk::{RemotePath, Usage as DiskUsage};
 pub use docker::{CONTAINER_LOG_LINES, Container, ContainerId};
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use log_range::LogRange;
+mod pressure;
 mod processes;
 mod services;
+pub use pressure::{PressureStalls, ResourceStalls};
 pub use processes::{Process, ProcessSample, Processes};
 pub use services::{JOURNAL_LINES, Service, ServiceUnit};
 
@@ -179,6 +181,7 @@ pub struct Snapshot {
     pub cpu: CpuTicks,
     pub cores: BTreeMap<u32, CpuTicks>,
     pub memory: Memory,
+    pub pressure: PressureStalls,
     pub mounts: Vec<Mount>,
     pub processes: Processes,
 }
@@ -239,6 +242,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
     let mut mounts = BTreeMap::new();
     let mut spaces = BTreeMap::new();
     let mut processes = processes::Decoder::default();
+    let mut pressure = PressureStalls::default();
     for raw_line in body.split(|&byte| byte == b'\n') {
         let line = String::from_utf8_lossy(raw_line);
         let mut fields = line.split('\t');
@@ -332,6 +336,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
                     },
                 );
             }
+            "pressure" => pressure.record(fields),
             kind @ ("process-units" | "process" | "process-end") => {
                 processes.record(kind, fields)?
             }
@@ -350,6 +355,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
         cpu: cpu.context("Missing aggregate CPU counters")?,
         cores,
         memory: memory(meminfo)?,
+        pressure,
         mounts,
         processes: processes.finish()?,
     })
@@ -387,6 +393,7 @@ mod tests {
             mount\t17\t/\text4\nmount\t21\t/media/New\\040Drive\txfs\nmount\t28\t/net\tnfs4\n\
             space\t100\t50\t40\t/\nspace\t500\t123\t377\t/media/New Drive\nend\n").unwrap();
         assert_eq!(snapshot.uptime_seconds, 124);
+        assert!(!snapshot.pressure.available());
         assert_eq!(snapshot.cores.keys().copied().collect::<Vec<_>>(), [4]);
         assert_eq!(snapshot.memory.used(), 4096 * 1024);
         assert_eq!(snapshot.memory.cache, 1280 * 1024);
@@ -401,6 +408,31 @@ mod tests {
         assert_eq!(snapshot.mounts[1].path.display(), "/media/New Drive");
         assert_eq!(snapshot.mounts[1].space.as_ref().unwrap().total, 500);
         assert!(snapshot.mounts[2].space.is_none());
+    }
+
+    #[test]
+    fn optional_stall_records_keep_zero_and_distinguish_missing_windows() {
+        let snapshot = parse(
+            b"w11term-health-v1\n\
+            uptime\t42\nload\t1\t2\t3\ncpu\tcpu\t10\t0\t20\t50\nmemory\tMemTotal\t8096\n\
+            pressure\tcpu\tfull avg10=99.99 avg60=20.00 avg300=10.00 total=1\n\
+            pressure\tcpu\tsome avg10=15.25 avg60=3.00 avg300=0.00 total=6000\n\
+            pressure\tmemory\tsome avg60=4.50 avg10=6.25 avg300=1.00 total=7000\n\
+            pressure\tmemory\tfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n\
+            pressure\tio\tsome avg10=NaN avg60=0 avg300=0 total=0\n\
+            pressure\tio\tsome avg10=-1 avg60=0 avg300=0 total=0\n\
+            pressure\tio\tsome avg10=10 avg60=0 avg300=100.01 total=0\n\
+            pressure\tio\tsome avg10=0 avg10=1 avg60=0 avg300=0 total=0\n\
+            pressure\tio\tfull avg10=0 avg60=0 total=0\n\
+            pressure\tirq\tfull avg10=10 avg60=0 avg300=0 total=0\nend\n",
+        )
+        .unwrap();
+
+        assert_eq!(snapshot.pressure.cpu_some, Some([15.25, 3.0, 0.0]));
+        assert_eq!(snapshot.pressure.memory.some, Some([6.25, 4.5, 1.0]));
+        assert_eq!(snapshot.pressure.memory.full, Some([0.0; 3]));
+        assert_eq!(snapshot.pressure.io, ResourceStalls::default());
+        assert!(snapshot.pressure.available());
     }
 
     #[test]

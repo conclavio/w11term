@@ -45,9 +45,44 @@ class HealthProbe(unittest.TestCase):
             expected.add((fields[0], fields[4], after.split()[0]))
         self.assertEqual({tuple(fields) for fields in records[b"mount"]}, expected)
 
+        expected_pressure = set()
+        for resource in (b"cpu", b"memory", b"io"):
+            try:
+                entries = (Path("/proc/pressure") / resource.decode()).read_bytes().splitlines()
+            except OSError:
+                continue
+            for entry in entries:
+                kind = entry.partition(b" ")[0]
+                if kind in (b"some", b"full"):
+                    expected_pressure.add((resource, kind))
+        seen_pressure = set()
+        for resource, line in records.get(b"pressure", []):
+            kind, *fields = line.split()
+            averages = dict(field.split(b"=", 1) for field in fields)
+            for window in (b"avg10", b"avg60", b"avg300"):
+                self.assertTrue(0.0 <= float(averages[window]) <= 100.0)
+            seen_pressure.add((resource, kind))
+        self.assertEqual(seen_pressure, expected_pressure)
+
         for size, used, available, path in records.get(b"space", []):
             self.assertTrue(path.startswith(b"/"))
             self.assertGreaterEqual(min(map(int, (size, used, available))), 0)
+
+    def test_pressure_files_are_optional(self):
+        with tempfile.TemporaryDirectory(prefix="w11term-pressure-") as directory:
+            cpu = b"some avg10=12.34 avg60=5.60 avg300=1.23 total=123456"
+            (Path(directory) / "cpu").write_bytes(cpu + b"\n")
+            probe = (ROOT / "src/ssh/health-probe.sh").read_bytes().replace(
+                b"/proc/pressure/", os.fsencode(directory) + b"/"
+            )
+            lines = subprocess.run(
+                ["/bin/sh"], input=probe, capture_output=True, check=True, timeout=7
+            ).stdout.splitlines()
+            self.assertEqual(lines[-1], b"end")
+            self.assertEqual(
+                [line for line in lines if line.startswith(b"pressure\t")],
+                [b"pressure\tcpu\t" + cpu],
+            )
 
     def test_process_rows_preserve_identity_and_sanitize_the_linux_comm_field(self):
         comm_path = Path("/proc/self/comm")

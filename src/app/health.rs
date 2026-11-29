@@ -6,6 +6,7 @@ mod cpu_history;
 mod disk;
 mod inventory;
 mod inventory_control;
+mod pressure;
 mod width;
 
 pub(super) const LABEL: &str = "SSH Health";
@@ -22,6 +23,7 @@ enum Resource {
     Cpu,
     Memory,
     Disk,
+    Pressure,
 }
 
 pub enum Action {
@@ -65,7 +67,7 @@ pub(super) struct Panel {
     pub(super) open: bool,
     connection: Option<Connection>,
     endpoint: Option<String>,
-    expanded: [bool; 3],
+    expanded: [bool; 4],
     timer: Option<crate::ui_timer::RetryTimer>,
     pending: Option<Pending>,
     next_sample: Option<Instant>,
@@ -613,7 +615,7 @@ fn health_resources(
     health: &Panel,
     reading: &Reading,
     ctx: &ViewContext<TerminalApp>,
-) -> [KeyedView; 5] {
+) -> [KeyedView; 6] {
     let snapshot = &reading.snapshot;
     let expand = |resource: Resource, label: &str, caption: String, content: &dyn Fn() -> View| {
         let index = resource as usize;
@@ -698,6 +700,12 @@ fn health_resources(
                 |disk| disk.view(ctx),
             )
         }),
+        expand(
+            Resource::Pressure,
+            "Pressure stalls",
+            pressure::summary(&snapshot.pressure),
+            &|| pressure::view(&snapshot.pressure),
+        ),
         KeyedView::new(
             "load",
             detail(

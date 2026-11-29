@@ -18,6 +18,17 @@ awk 'FILENAME == "/proc/uptime" { printf "uptime\t%s\n", $1 }
      FILENAME == "/proc/self/mountinfo" {
          for (i = 7; i < NF; i++)
              if ($i == "-") { printf "mount\t%s\t%s\t%s\n", $1, $5, $(i + 1); break }
+     }
+     END {
+         split("cpu memory io", pressure_resources, " ")
+         for (resource_index = 1; resource_index <= 3; resource_index++) {
+             resource = pressure_resources[resource_index]
+             path = "/proc/pressure/" resource
+             for (row = 0; row < 2 && (getline entry < path) > 0; row++) {
+                 if (entry ~ /^(some|full) /) printf "pressure\t%s\t%s\n", resource, entry
+             }
+             close(path)
+         }
      }' /proc/uptime /proc/loadavg /proc/stat /proc/meminfo /proc/self/mountinfo
 
 # The inventory above includes remote mounts. Only ask local filesystems for
