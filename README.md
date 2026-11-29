@@ -926,12 +926,12 @@ and each jump. Profiles store it in the optional `host_key_alias` field.
 
 Open **SSH Health** from the tab menu, then choose **Systemd services**. The view combines installed service files and loaded units with failed services first. Filter by unit name, state, or description. Choose a service to read up to 200 recent journal entries, then use **Back to services** to return to the same filter.
 
-The list and journal run as read-only requests on sibling channels of the pane’s existing SSH connection. Journal access follows the SSH account’s existing permissions. Use the refresh icon to update the current list or journal.
+The list and journal run as read-only requests on sibling channels of the pane’s existing SSH connection. Journal access follows the SSH account’s existing permissions. Use the refresh icon to update the current list or journal. **Find in service journal** searches every line of the captured snapshot, including earlier pages. Use **Regex** or **Match case** to refine the search, then **Previous match** and **Next match** to move between matching lines.
 ## Inspect Docker containers
 
 Open **SSH Health** from the tab menu and choose **Docker containers**. The list includes stopped containers and shows the image, state, status, and port mappings. Filter by any of these fields, the name, or the ID.
 
-Choose a container to view up to 200 recent timestamped log entries from stdout and stderr. The view shows the full ID used for every refresh. Queries use the Docker CLI and daemon configured for the remote SSH account.
+Choose a container to view up to 200 recent timestamped log entries from stdout and stderr. The viewer shows the full ID used for every refresh and supports the same local search as the service journal. Both views show selectable monospace text, snapshot line numbers, and timestamp and severity highlighting. Queries use the Docker CLI and daemon configured for the remote SSH account.
 ## Forward a local port
 
 If a development server on the SSH host listens on `127.0.0.1:8000`, open the command palette in its SSH pane and choose **Forward a local port…**. Enter `8000` as the remote port. Leave the Windows port empty to have Windows assign one, or enter a specific port. Review the Windows and remote endpoints shown above **Start forwarding**. Once the forward starts, choose **Copy address** to use the Windows endpoint in your browser or TCP client. You can close the manager while the forward is running. For example, if Windows assigns port `54210`, visit `http://127.0.0.1:54210/` for an HTTP service.

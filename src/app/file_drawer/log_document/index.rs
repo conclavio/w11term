@@ -1,5 +1,6 @@
+use crate::app::log_text::Query;
 use anyhow::{Context, Result, ensure};
-use regex::{Regex, RegexBuilder};
+use regex::Regex;
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Take, Write},
@@ -12,7 +13,6 @@ const STRIDE: usize = 256;
 pub(super) const PAGE_LINES: usize = 48;
 const LINE_LIMIT: usize = 64 * 1024;
 const DISPLAY_LIMIT: usize = 2048;
-const QUERY_LIMIT: usize = 4096;
 
 pub(super) struct Index {
     // The capture and each subsequent request have exclusive use of the
@@ -69,29 +69,6 @@ pub struct Page {
     pub(super) first: usize,
     pub(super) lines: Vec<String>,
     pub(super) matched: Option<usize>,
-}
-
-#[derive(Clone, Default, Eq, PartialEq)]
-pub(super) struct Query {
-    pub(super) text: String,
-    pub(super) regex: bool,
-    pub(super) match_case: bool,
-}
-
-impl Query {
-    fn compile(&self) -> Result<Regex> {
-        ensure!(!self.text.is_empty(), "Enter text to find");
-        ensure!(self.text.len() <= QUERY_LIMIT, "Search is limited to 4 KiB");
-        let pattern = if self.regex {
-            self.text.clone()
-        } else {
-            regex::escape(&self.text)
-        };
-        Ok(RegexBuilder::new(&pattern)
-            .case_insensitive(!self.match_case)
-            .size_limit(1024 * 1024)
-            .build()?)
-    }
 }
 
 #[derive(Clone, Copy)]

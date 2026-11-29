@@ -6151,7 +6151,12 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     .unwrap();
     fs::write(
         root.join("journal-output"),
-        "2026-11-29T04:14:12-0800 worker[42]: exact service marker\n",
+        format!(
+            "2026-11-29T04:14:12-0800 worker[42]: Worker [ready] first\n{}\
+             2026-11-29T04:14:12-0800 worker[42]: WORKER [READY] last\n\
+             2026-11-29T04:14:12-0800 worker[42]: exact service marker\n",
+            "2026-11-29T04:14:12-0800 worker[42]: periodic message\n".repeat(64)
+        ),
     )
     .unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -6171,6 +6176,13 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         trace
             .lines()
             .any(|line| line.ends_with("--lines=200 --unit='worker@demo.service'"))
+    );
+    assert_eq!(
+        trace
+            .lines()
+            .filter(|line| line.starts_with("journal "))
+            .count(),
+        2
     );
     assert_eq!(pty.lines().count(), 1);
     server.abort();

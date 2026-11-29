@@ -3,6 +3,8 @@ use w11term::ssh::health::{
     CONTAINER_LOG_LINES, Container, ContainerId, JOURNAL_LINES, Service, ServiceUnit,
 };
 
+mod log;
+
 const PAGE: usize = 20;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -87,12 +89,13 @@ pub enum Action {
     Filter(String),
     Page(usize),
     Log(Arc<()>, LogTarget),
+    Document(Arc<()>, log::Action),
     Finished(Arc<()>, Result<Data, String>),
 }
 
 pub enum Data {
     List(Vec<Row>),
-    Log(String),
+    Log(log::Snapshot),
 }
 
 pub struct Row {
@@ -150,7 +153,7 @@ pub(super) struct Browser {
     rows: Vec<Row>,
     matches: Vec<usize>,
     selected: Option<(LogTarget, String)>,
-    log: Option<String>,
+    log: Option<log::Document>,
     pending: Option<(Arc<()>, oneshot::Sender<()>)>,
     started: bool,
     error: Option<String>,
@@ -226,6 +229,10 @@ impl Browser {
         self.selected.is_none()
     }
 
+    pub(super) fn has_search_field(&self) -> bool {
+        self.listing() || self.log.as_ref().is_some_and(log::Document::can_search)
+    }
+
     pub(super) fn pending(&self) -> bool {
         self.pending.is_some()
     }
@@ -260,15 +267,8 @@ impl Browser {
                     caption(&format!("ID {}", id.full())).is_text_selection_enabled(true),
                 ));
             }
-            if let Some(text) = &self.log {
-                body.push(KeyedView::new(
-                    "log",
-                    TextBlock::new()
-                        .automation_name(labels.log_name)
-                        .is_text_selection_enabled(true)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .text(text),
-                ));
+            if let Some(log) = &self.log {
+                body.extend(log.view(labels, ctx));
             }
         } else {
             self.listing_view(&mut body, labels, ctx);
@@ -387,7 +387,7 @@ impl Browser {
 }
 
 impl TerminalApp {
-    pub(super) fn health_inventory_action(&mut self, action: Action) {
+    pub(super) fn health_inventory_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         if !self.health.open {
             return;
         }
@@ -433,6 +433,11 @@ impl TerminalApp {
                     browser.error = None;
                 }
             }
+            Action::Document(visit, action) => {
+                if let Some(log) = browser.log.as_mut() {
+                    log.update(&visit, action, ctx);
+                }
+            }
             Action::Finished(ticket, result)
                 if browser
                     .pending
@@ -446,13 +451,12 @@ impl TerminalApp {
                         browser.rows = rows;
                         browser.update_matches();
                     }
-                    Ok(Data::Log(text)) => {
-                        let text = triage::display_output(&text);
-                        browser.log = Some(if text.trim().is_empty() {
-                            browser.kind.labels().no_log.into()
+                    Ok(Data::Log(snapshot)) => {
+                        if let Some(log) = &mut browser.log {
+                            log.replace(snapshot);
                         } else {
-                            text
-                        });
+                            browser.log = Some(log::Document::new(snapshot));
+                        }
                     }
                     Err(error) => browser.error = Some(error),
                 }
@@ -502,10 +506,10 @@ impl TerminalApp {
                 let response = match (selection, kind) {
                     (Some(LogTarget::Service(unit)), _) => target
                         .service_journal_blocking(unit, canceled)
-                        .map(Data::Log),
-                    (Some(LogTarget::Container(id)), _) => {
-                        target.container_logs_blocking(id, canceled).map(Data::Log)
-                    }
+                        .map(|text| Data::Log(log::Snapshot::new(&text))),
+                    (Some(LogTarget::Container(id)), _) => target
+                        .container_logs_blocking(id, canceled)
+                        .map(|text| Data::Log(log::Snapshot::new(&text))),
                     (None, Kind::Systemd) => target
                         .services_blocking(canceled)
                         .map(|rows| Data::List(rows.into_iter().map(Row::from).collect())),

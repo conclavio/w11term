@@ -55,6 +55,16 @@ try {
     $null = Wait-Until 'stdout and stderr appear in SSH arrival order' { Has-BothStreams }
     $id = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
     $null = Wait-Until 'full selected container ID is visible' { Find-Element "ID $id" }
+    $query = Wait-Until 'container log search field' { Find-Element 'Find in container logs' }
+    $query.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('docker (stdout|stderr)$')
+    $regex = Wait-Until 'log regex toggle' { Find-Element 'Regex' ([System.Windows.Automation.ControlType]::CheckBox) }
+    $regex.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Click-Docker 'Find'
+    $dot = ' ' + [char]0xb7 + ' '
+    $null = Wait-Until 'regex searches both streams in one snapshot' { Find-Element "Match 1 of 3${dot}line 1" }
+    Click-Docker 'Next match'
+    $stderrMatch = "Match 2 of 3${dot}line 2"
+    $null = Wait-Until 'next match reaches the stderr line' { Find-Element $stderrMatch }
     [IO.File]::WriteAllText($mode, 'daemon-denied')
     Click-Docker 'Refresh container logs'
     $null = Wait-Until 'daemon error is visible and prior logs are retained' {
@@ -64,7 +74,7 @@ try {
             [System.Windows.Automation.ControlType]::Text)
         $names = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition) |
             ForEach-Object { $_.Current.Name })
-        ($names -like '*daemon permission denied*') -and (Has-BothStreams)
+        ($names -like '*daemon permission denied*') -and (Find-Element $stderrMatch) -and (Has-BothStreams)
     }
     Assert-LiveShell 'shell-after-docker-log-denial/'
     Click-Docker 'Back to containers'

@@ -50,7 +50,7 @@ try {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $pane = (Control @('list')).sessions[0]
     $null = Control @('wait-for-text','--pane',"$($pane.id)",'--timeout','15','src/trace.rs')
-    Run-Palette 'Open files here'
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Open files here' -Submenu 'Panes')
     Click 'server.log'
     Invoke-SftpEntryAction ('Open full log' + [char]0x2026)
     Wait-Log 'end-of-log'

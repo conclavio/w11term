@@ -77,7 +77,7 @@ impl Panel {
             && self
                 .inventory
                 .as_ref()
-                .is_some_and(inventory::Browser::listing)
+                .is_some_and(inventory::Browser::has_search_field)
     }
 
     pub(super) fn close(&mut self) {
@@ -382,7 +382,7 @@ impl TerminalApp {
             Action::Disk(action) if self.health.inventory.is_none() => {
                 self.health_disk_action(action, ctx)
             }
-            Action::Inventory(action) => self.health_inventory_action(action),
+            Action::Inventory(action) => self.health_inventory_action(action, ctx),
             Action::Sample(ticket, result)
                 if self
                     .health

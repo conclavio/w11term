@@ -21,6 +21,11 @@ function Assert-LiveShell([string]$Marker) {
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3',$Marker)
 }
 
+function Has-JournalText([string]$Marker) {
+    $result = Find-Element 'Service journal'
+    $result -and $result.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains($Marker)
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -55,14 +60,29 @@ try {
     if (Find-Element 'Journal for sshd.service' $button) { throw 'The service filter retained unrelated units' }
     Click-Service 'Journal for worker@demo.service'
     $null = Wait-Until 'journal for the exact unit is rendered' {
-        $result = Find-Element 'Service journal'
-        $result -and $result.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains('exact service marker')
+        Has-JournalText 'exact service marker'
     }
+    $field = Wait-Until 'journal search field' { Find-Element 'Find in service journal' }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('worker [ready]')
+    Click-Service 'Find'
+    $dot = ' ' + [char]0xb7 + ' '
+    $firstMatch = "Match 1 of 2${dot}line 1"
+    $lastMatch = "Match 2 of 2${dot}line 66"
+    $null = Wait-Until 'literal search goes to the earlier page' {
+        (Find-Element $firstMatch) -and (Has-JournalText 'Worker [ready] first')
+    }
+    Click-Service 'Next match'
+    $null = Wait-Until 'next match goes to the end of the snapshot' {
+        $range = 'Lines 63' + [char]0x2013 + '67 of 67'
+        (Find-Element $lastMatch) -and (Find-Element $range) -and (Has-JournalText 'WORKER [READY] last')
+    }
+    Click-Service 'Previous match'
+    $null = Wait-Until 'previous match restores the earlier line' { Find-Element $firstMatch }
     [IO.File]::WriteAllText($mode, 'reject')
     Click-Service 'Refresh service journal'
     $null = Wait-Until 'journal denial is reported without clearing the saved output' {
         $result = Find-Element 'Service journal'
-        $result -and (([IO.File]::ReadAllLines($trace) | Where-Object { $_ -like 'journal *' }).Count -ge 2) -and
+        $result -and (Find-Element $firstMatch) -and (([IO.File]::ReadAllLines($trace) | Where-Object { $_ -like 'journal *' }).Count -ge 2) -and
             (Find-Element 'Refresh service journal' $button).Current.IsEnabled -and
             (Find-Element ('Previous result ' + [char]0xb7 + ' The server rejected the SSH exec request for SSH service journal'))
     }

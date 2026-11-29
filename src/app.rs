@@ -100,6 +100,7 @@ mod keyboard_copy;
 mod keyboard_hints;
 #[cfg(feature = "ui-smoke")]
 mod local_smoke;
+mod log_text;
 mod openrouter_assistance;
 mod packet_capture;
 mod pane_broadcast;
