@@ -379,8 +379,18 @@ try {
     $null = Wait-Until 'Escape closes the cross-tab run picker' { !(Find-Element $runField $edit) }
     Wait-Tab $westTab
     Choose-GroupCommand $runSearch
-    (Field $runField).SetValue('east-probe')
+    Press-Key 0x75 # F6 enables fuzzy run search.
+    $null = Wait-CheckBox 'Fuzzy group run search' On
+    (Field $runField).SetValue('fltes ^east-probe$ #10 !west')
+    $null = Wait-Until 'a fuzzy filter still requires an exact run number' { Find-Element 'No matching group runs' }
+    $eastRunQuery = 'fltes ^east-probe$ #1 !west'
+    (Field $runField).SetValue($eastRunQuery)
     $null = Wait-Until 'the background running command can be selected' { Find-Element $eastRun $button }
+    Press-Key 0x70 # F1 explains the operators without clearing the filter.
+    $null = Wait-Until 'group run syntax is visible' { Find-Element 'Group run search syntax' }
+    Expect-Field $runField $eastRunQuery
+    Press-Key 0x70
+    $null = Wait-Until 'the group run syntax closes' { !(Find-Element 'Group run search syntax') }
     Press-Key 13
     Wait-Tab $eastTab
     $null = Wait-Until 'Enter opens the original background run' {
@@ -406,6 +416,14 @@ try {
     $null = Wait-Until 'a retained run without an alert is omitted' { Find-Element 'No matching armed SSH output alerts' }
     (Field $alertField).SetValue('WITNESS EAST #1')
     $null = Wait-Until 'the alert can be found by its saved query and run' { Find-Element $alertRow $button }
+    (Wait-CheckBox 'Fuzzy armed output alert search' Off).Toggle()
+    $null = Wait-CheckBox 'Fuzzy armed output alert search' On
+    (Field $alertField).SetValue('fltes #1 ^other\ rule$')
+    $null = Wait-Until 'a different alert rule is excluded' { Find-Element 'No matching armed SSH output alerts' }
+    (Field $alertField).SetValue('fltes #1 ^release\ witness$ !west')
+    $null = Wait-Until 'a fuzzy group name and exact saved rule find the armed alert' {
+        Find-Element $alertRow $button
+    }
     Press-Key 13
     Wait-Tab $eastTab
     $null = Wait-Until 'opening the alert preserves the paused view of the same run' {

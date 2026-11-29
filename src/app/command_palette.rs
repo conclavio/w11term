@@ -71,12 +71,24 @@ impl Search {
                 | Self::Workspaces
                 | Self::ClosedTabs
                 | Self::CommandHistory
-                | Self::RunningCommands
                 | Self::Bookmarks(..)
                 | Self::SavedManuals
                 | Self::SavedCommands(_)
                 | Self::Profiles(_)
-        )
+        ) || self.fuzzy_search_label().is_some()
+    }
+
+    pub(super) fn fuzzy_search_label(self) -> Option<&'static str> {
+        match self {
+            Self::RunningCommands => Some("Fuzzy running command search"),
+            Self::GroupRuns(_) | Self::WindowGroupRuns(WindowRunScope::All) => {
+                Some("Fuzzy group run search")
+            }
+            Self::WindowGroupRuns(WindowRunScope::ArmedOutputAlerts) => {
+                Some("Fuzzy armed output alert search")
+            }
+            _ => None,
+        }
     }
 
     fn placeholder(self) -> &'static str {
@@ -1085,17 +1097,6 @@ impl TerminalApp {
             .collect()
     }
 
-    pub(super) fn group_run_rows(&self, group: TabId, query: &str) -> Vec<Row> {
-        self.group_run_choices(group, query)
-            .map(|(run, label)| Row {
-                id: CommandId::GroupRun(group, run),
-                label: format!("Run {run} · {label}"),
-                chord: String::new(),
-                enabled: true,
-            })
-            .collect()
-    }
-
     pub(super) fn run_palette_command(&mut self, id: CommandId, ctx: &ComponentContext<Self>) {
         let manual_lookup = match &id {
             CommandId::OpenSavedManual(_) => self.take_saved_manual_lookup(),
@@ -1395,6 +1396,26 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 r"Use \ to escape a space or operator, as in ^pane\ 2$.",
             ],
         ),
+        Search::GroupRuns(_) | Search::WindowGroupRuns(WindowRunScope::All) => (
+            "Group run search syntax",
+            [
+                "Press F6 or check Fuzzy search to use search operators.",
+                "prb matches probe by letters in order. ^deploy matches a command prefix.",
+                "#3 matches run 3 exactly. #3 | #12 matches either run. !#3 excludes run 3.",
+                "'probe' matches a whole word. !debug excludes a term.",
+                r"Use \ to escape a space or operator. Type '#3 for literal text.",
+            ],
+        ),
+        Search::WindowGroupRuns(WindowRunScope::ArmedOutputAlerts) => (
+            "Armed output alert search syntax",
+            [
+                "Press F6 or check Fuzzy search to use search operators.",
+                "dply matches deploy by letters in order in a group name or command.",
+                "#3 matches run 3 exactly. #3 | #12 matches either run. !#3 excludes run 3.",
+                "'ready' matches a whole word. !debug excludes a term.",
+                r"Use \ to escape rule punctuation, as in \^ready\$.",
+            ],
+        ),
         Search::Bookmarks(..) => (
             "Scrollback bookmark search syntax",
             [
@@ -1500,7 +1521,9 @@ pub(super) fn view(
     let search_height = if mode == Search::CommandHistory {
         if narrow_history { 340.0 } else { 268.0 }
     } else if mode == Search::RunningCommands {
-        running.map_or(296.0, pane_picker::Picker::running_controls_height)
+        running.map_or(332.0, pane_picker::Picker::running_controls_height)
+    } else if mode.fuzzy_search_label().is_some() {
+        192.0
     } else if mode == Search::ClosedTabs && !rows.is_empty() {
         196.0
     } else if mode == Search::Window {
@@ -1570,6 +1593,8 @@ pub(super) fn view(
             Search::ClosedTabs => "closed tab",
             Search::CommandHistory => "command history",
             Search::RunningCommands => "running command",
+            Search::GroupRuns(_) | Search::WindowGroupRuns(WindowRunScope::All) => "group run",
+            Search::WindowGroupRuns(WindowRunScope::ArmedOutputAlerts) => "armed output alert",
             Search::Bookmarks(..) => "scrollback bookmark",
             Search::SavedManuals => "saved manual",
             Search::SavedCommands(_) => "saved command",
@@ -1816,8 +1841,10 @@ pub(super) fn view(
     let running_controls = running.map_or_else(View::empty, |picker| {
         picker.running_command_controls(app, ctx)
     });
-    let running_search_control =
-        running.map_or_else(View::empty, |picker| picker.running_search_control(ctx));
+    let fuzzy_search_control = app
+        .picker
+        .as_ref()
+        .map_or_else(View::empty, |picker| picker.fuzzy_search_control(ctx));
     let reopen_window = if mode == Search::ClosedTabs && !rows.is_empty() {
         let group = app
             .picker
@@ -1861,7 +1888,7 @@ pub(super) fn view(
                 View::empty()
             },
             history_controls,
-            running_search_control,
+            fuzzy_search_control,
             StackPanel::new().spacing(4.0).keyed_children(results),
             reopen_window,
             pin,

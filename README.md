@@ -231,6 +231,8 @@ Choose **Find run…** in the results or **Find group run…** in the command pa
 
 Use **Find group runs across tabs…** in the command palette from any tab to see retained runs in the current window. Search by group tab title, command or exact run number. Active runs appear first, with their host progress updated while the picker is open. Enter opens the result in its original group tab. Escape leaves your current tab in place.
 
+In **Find run…** or **Find group runs across tabs…**, press **F6** for optional fuzzy search. Try `prb #3 !debug` to find run 3 with a command such as **probe** and exclude debug runs. `#3 | #12` accepts either run number. Press **F1** for syntax help.
+
 While a verified command runs, its result shows elapsed time. On completion it shows **Shell time**, the interval between the shell markers as received by w11term. Network and output buffering can affect that interval. Timing is available when the shell reports the start of command output and the command can be matched to the submission.
 
 Choose **Live output…** on a submission to follow recent output from all its hosts, newest first. Each line identifies its source and lets you focus that pane. **Pause output** freezes the available history while the shells continue, and **Resume output** catches up to the newest retained lines. The combined feed keeps 128 lines. Selecting a host can recover lines that a burst from another host pushed out of the combined feed. Each host can retain up to 128 lines, with a shared budget of 512 additional lines per run. The view marks skipped or shortened output. It shows completed text lines from verified shell markers and the final line when the command ends. For prompt-only appliances or a full transcript, open the source pane or its command history.
@@ -248,6 +250,8 @@ While a run is active, enter a search and choose **Notify on next match**. The a
 Choose **View matching output** in the Attention inbox for the matched line and up to two nearby lines on each side from the same host. If that history has expired, the view shows the saved alert excerpt. From there, return to the inbox or open the original run results while they are retained.
 
 From the command palette, choose **Find armed SSH output alerts…** to review alerts across group tabs in the current window. Search by saved query, host scope, tab title, command, or run number such as `#4`. Enter opens the run, preserving its Live output view if it is already open for that run. Alerts leave the picker when they fire, are cancelled, or the run settles.
+
+**F6** also enables fuzzy search in the armed alerts picker. Combine a group or command abbreviation with literal rule text, for example `dply \^ready\$` to find deploy alerts whose saved rules contain `^ready$`.
 
 Choose **Send options → Send with alert…** to catch a match from the start of a command. Review the command and recipients, set the search rule, then choose **Send with alert**. w11term rechecks the command and prompts and arms the alert before dispatch, including for queued and canary runs.
 

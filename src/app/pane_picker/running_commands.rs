@@ -95,21 +95,6 @@ impl OutputPreview {
 }
 
 impl Picker {
-    pub(in crate::app) fn running_search_control(&self, ctx: &ViewContext<TerminalApp>) -> View {
-        if self.reviewing_running_interrupt() {
-            return View::empty();
-        }
-        let launch = self.launch.clone();
-        CheckBox::new()
-            .automation_name("Fuzzy running command search")
-            .is_checked(self.running_fuzzy)
-            .on_is_checked_changed(
-                ctx.callback(move |checked| Message::RunningFuzzy(launch.clone(), checked)),
-            )
-            .content("Fuzzy search")
-            .tooltip_with(title_tools::below("Fuzzy search · F6"))
-    }
-
     pub(super) fn selected_running_command(&self) -> Option<(u64, RunningCommandTarget)> {
         if self.mode != Mode::Commands(Search::RunningCommands) {
             return None;
@@ -188,33 +173,6 @@ impl Picker {
 impl TerminalApp {
     pub(in crate::app) fn open_running_commands(&mut self, ctx: &ComponentContext<Self>) {
         self.start_picker(Mode::Commands(Search::RunningCommands), ctx);
-    }
-
-    pub(in crate::app) fn toggle_running_fuzzy(&mut self, ctx: &ComponentContext<Self>) {
-        if let Some(picker) = &self.picker {
-            let launch = picker.launch.clone();
-            self.set_running_fuzzy(&launch, !picker.running_fuzzy, ctx);
-        }
-    }
-
-    pub(in crate::app) fn set_running_fuzzy(
-        &mut self,
-        launch: &Arc<()>,
-        enabled: bool,
-        ctx: &ComponentContext<Self>,
-    ) {
-        let Some(picker) = self.picker.as_mut().filter(|picker| {
-            picker.mode == Mode::Commands(Search::RunningCommands)
-                && Arc::ptr_eq(&picker.launch, launch)
-                && !picker.reviewing_running_interrupt()
-                && picker.running_fuzzy != enabled
-        }) else {
-            return;
-        };
-        picker.running_fuzzy = enabled;
-        self.refresh_open_commands();
-        self.refresh_running_command_output(false);
-        self.focus_picker_input(0, ctx);
     }
 
     pub(in crate::app) fn refresh_running_commands(&mut self, launch: &Arc<()>) {

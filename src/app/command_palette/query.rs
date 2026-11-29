@@ -24,13 +24,14 @@ enum MatchMode {
     Prefix,
     Suffix,
     Whole,
+    RunId(u64),
 }
 
 #[derive(Clone, Copy)]
 enum Match {
     Literal { column: usize, start: usize },
     Fuzzy { column: usize, score: i64 },
-    Excluded,
+    Constraint,
 }
 
 struct Field<'a> {
@@ -64,7 +65,7 @@ impl<'a> Field<'a> {
 impl Query {
     pub(super) fn new(input: &str) -> Self {
         let folded = input.to_lowercase();
-        Self::from_tokens(tokenize(&folded), |_| true)
+        Self::from_tokens(tokenize(&folded), |_| true, false)
     }
 
     pub(in crate::app) fn within_window(input: &str) -> Option<(Option<u64>, String, Self)> {
@@ -79,7 +80,7 @@ impl Query {
                 .iter()
                 .copied()
                 .eq("window".chars().map(|ch| (ch, false)))
-                && let Some(id) = tokens.peek().and_then(|token| window_id(token))
+                && let Some(id) = tokens.peek().and_then(|token| numeric_id(token))
             {
                 tokens.next();
                 if scope.replace(id).is_some_and(|previous| previous != id) {
@@ -97,22 +98,26 @@ impl Query {
         Some((
             scope,
             ranking,
-            Self::from_tokens(terms.into_iter(), super::fuzzy::can_abbreviate_name),
+            Self::from_tokens(terms.into_iter(), super::fuzzy::can_abbreviate_name, false),
         ))
     }
 
-    fn from_tokens(tokens: impl Iterator<Item = Token>, can_fuzz: fn(&str) -> bool) -> Self {
+    fn from_tokens(
+        tokens: impl Iterator<Item = Token>,
+        can_fuzz: fn(&str) -> bool,
+        run_ids: bool,
+    ) -> Self {
         let mut tokens = tokens.peekable();
         let is_bar = |token: &Token| token.as_slice() == [('|', false)];
         let mut groups = Vec::new();
         while let Some(first) = tokens.next() {
-            let mut group = vec![Term::new(&first)];
+            let mut group = vec![Term::new(&first, run_ids)];
             // A standalone bar joins its neighboring terms into one alternative group.
             while tokens.next_if(is_bar).is_some() {
                 let Some(next) = tokens.next_if(|token| !is_bar(token)) else {
                     break;
                 };
-                group.push(Term::new(&next));
+                group.push(Term::new(&next, run_ids));
             }
             groups.push(group);
         }
@@ -124,6 +129,11 @@ impl Query {
             can_fuzz: super::fuzzy::can_abbreviate_name,
             ..Self::new(input)
         }
+    }
+
+    pub(in crate::app) fn group_runs(input: &str) -> Self {
+        let folded = input.to_lowercase();
+        Self::from_tokens(tokenize(&folded), super::fuzzy::can_abbreviate_name, true)
     }
 
     pub(in crate::app) fn is_empty(&self) -> bool {
@@ -150,12 +160,29 @@ impl Query {
         self.match_fields(
             &mut fields.map(|(text, folded, abbreviate)| Field::new(text, folded, abbreviate)),
             None,
+            None,
         )
     }
 
     pub(in crate::app) fn rank_text_fields<T: AsRef<str>>(
         &self,
         fields: impl Iterator<Item = (T, bool)>,
+    ) -> Option<Rank> {
+        self.rank_fields_with_run(fields, None)
+    }
+
+    pub(in crate::app) fn rank_group_run<const N: usize>(
+        &self,
+        run: u64,
+        fields: [(&str, bool); N],
+    ) -> Option<Rank> {
+        self.rank_fields_with_run(fields.into_iter(), Some(run))
+    }
+
+    fn rank_fields_with_run<T: AsRef<str>>(
+        &self,
+        fields: impl Iterator<Item = (T, bool)>,
+        run: Option<u64>,
     ) -> Option<Rank> {
         if self.is_empty() {
             return Some(Default::default());
@@ -170,7 +197,7 @@ impl Query {
             .iter()
             .map(|(text, folded, abbreviate)| Field::new(text.as_ref(), folded, *abbreviate))
             .collect();
-        self.match_fields(&mut fields, None)
+        self.match_fields(&mut fields, None, run)
     }
 
     pub(super) fn highlights(&self, label: &str, chord: &str) -> Highlights {
@@ -187,7 +214,7 @@ impl Query {
             let (text, abbreviate) = fields[index];
             Field::new(text, &folded[index], abbreviate)
         });
-        let result = self.match_fields(&mut fields, Some(&mut ranges));
+        let result = self.match_fields(&mut fields, Some(&mut ranges), None);
         if result.is_some() {
             ranges
         } else {
@@ -199,16 +226,19 @@ impl Query {
         &self,
         fields: &mut [Field<'_>],
         mut ranges: Option<&mut [Vec<Range<usize>>]>,
+        run: Option<u64>,
     ) -> Option<Rank> {
         let mut fuzzy_terms = 0;
         let mut total_score = 0;
         for group in &self.groups {
             let (term, matched) = group
                 .iter()
-                .filter_map(|term| Some((term, term.find(fields, (self.can_fuzz)(&term.text))?)))
+                .filter_map(|term| {
+                    Some((term, term.find(fields, (self.can_fuzz)(&term.text), run)?))
+                })
                 .min_by_key(|(_, matched)| match matched {
                     Match::Literal { .. } => (0, Reverse(0)),
-                    Match::Excluded => (1, Reverse(0)),
+                    Match::Constraint => (1, Reverse(0)),
                     Match::Fuzzy { score, .. } => (2, Reverse(*score)),
                 })?;
             if let Match::Fuzzy { score, .. } = matched {
@@ -225,7 +255,7 @@ impl Query {
                             .letters()
                             .score(&term.text, Some(&mut ranges[column]));
                     }
-                    Match::Excluded => (),
+                    Match::Constraint => (),
                 }
             }
         }
@@ -233,7 +263,7 @@ impl Query {
     }
 }
 
-fn window_id(token: &[(char, bool)]) -> Option<u64> {
+fn numeric_id(token: &[(char, bool)]) -> Option<u64> {
     if token.iter().any(|&(_, escaped)| escaped) {
         return None;
     }
@@ -246,9 +276,16 @@ fn window_id(token: &[(char, bool)]) -> Option<u64> {
 }
 
 impl Term {
-    fn new(original: &[(char, bool)]) -> Self {
+    fn new(original: &[(char, bool)], run_ids: bool) -> Self {
         let excluded = original.starts_with(&[('!', false)]);
         let token = if excluded { &original[1..] } else { original };
+        if run_ids && let Some(id) = token.strip_prefix(&[('#', false)]).and_then(numeric_id) {
+            return Self {
+                text: String::new(),
+                mode: MatchMode::RunId(id),
+                excluded,
+            };
+        }
         let (mode, text) = if let Some(quoted) = token.strip_prefix(&[('\'', false)]) {
             if let Some(word) = quoted.strip_suffix(&[('\'', false)]) {
                 (MatchMode::Word, word)
@@ -283,13 +320,16 @@ impl Term {
         }
     }
 
-    fn find(&self, fields: &mut [Field<'_>], can_fuzz: bool) -> Option<Match> {
+    fn find(&self, fields: &mut [Field<'_>], can_fuzz: bool, run: Option<u64>) -> Option<Match> {
+        if let MatchMode::RunId(id) = self.mode {
+            return ((run == Some(id)) != self.excluded).then_some(Match::Constraint);
+        }
         let literal = fields.iter().enumerate().find_map(|(column, field)| {
             let start = self.mode.literal(field.folded, &self.text)?;
             Some(Match::Literal { column, start })
         });
         if self.excluded {
-            return literal.is_none().then_some(Match::Excluded);
+            return literal.is_none().then_some(Match::Constraint);
         }
         literal.or_else(|| {
             if self.mode == MatchMode::Fuzzy && can_fuzz {
@@ -316,6 +356,7 @@ impl MatchMode {
             Self::Prefix => field.starts_with(text).then_some(0),
             Self::Suffix => field.strip_suffix(text).map(str::len),
             Self::Whole => (field == text).then_some(0),
+            Self::RunId(_) => None,
             Self::Word => field.match_indices(text).find_map(|(start, matched)| {
                 let end = start + matched.len();
                 let word = |c: char| c.is_alphanumeric() || c == '_';
@@ -385,6 +426,33 @@ mod tests {
         assert!(!matches("!pane$", "Open pane", ""));
         assert!(matches("!rst", "Restart pane", ""));
         assert!(!matches("!shift", "Open tab", "Ctrl+Shift+N"));
+    }
+
+    #[test]
+    fn group_run_numbers_match_ids_independently_of_shell_and_alert_text() {
+        let fields = [
+            ("Fleet East", true),
+            ("deploy probe #30", true),
+            ("^READY$", false),
+        ];
+        let rank = |query, run| Query::group_runs(query).rank_group_run(run, fields);
+        assert!(rank("fltes prb #3 !#30", 3).is_some());
+        assert!(rank("fltes prb #3 !#30", 30).is_none());
+        assert!(rank("#30", 3).is_none());
+        assert!(rank("'#30", 3).is_some());
+        assert!(rank("#3 | #30 ^deploy", 30).is_some());
+        assert!(rank("#3 | #30 ^deploy", 4).is_none());
+        assert!(rank(r"^deploy !#8 \^ready\$", 3).is_some());
+        assert!(rank(r"^deploy !#8 \^ready\$", 8).is_none());
+        assert!(
+            rank("rdy", 3).is_none(),
+            "alert patterns remain literal fields"
+        );
+        assert!(
+            Query::names_and_details("#30")
+                .rank_text_fields(fields.into_iter())
+                .is_some()
+        );
     }
 
     #[test]

@@ -1015,6 +1015,15 @@ try {
     $null = Wait-Until 'only the matching run is offered' {
         (Find-Element "Run 2${dot}both" $button) -and !(Find-Element "Run 3${dot}while-slow" $button)
     }
+    Press-Key 0x75 # F6 enables fuzzy matching in this group's run picker.
+    $null = Wait-CheckBox 'Fuzzy group run search' On
+    $runQuery = (Find-Element $runSearch $edit).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $runQuery.SetValue('bth #20')
+    $null = Wait-Until 'the command does not match the wrong run ID' { Find-Element 'No matching group runs' }
+    $runQuery.SetValue('bth #2 !while')
+    $null = Wait-Until 'the abbreviated command and exact ID still select the earlier run' {
+        (Find-Element "Run 2${dot}both" $button) -and !(Find-Element "Run 3${dot}while-slow" $button)
+    }
     Press-Key 13
     $null = Wait-Until 'run search jumps to the earlier submission' { Find-Element "Submitted${dot}both" }
     if ((Command-Editor).Current.Value -cne 'draft before withheld retry') { throw 'Choosing a run changed the draft' }

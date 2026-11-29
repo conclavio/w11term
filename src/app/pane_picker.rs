@@ -394,13 +394,38 @@ pub(super) struct Picker {
     window_history: window_history::Search,
     selected: usize,
     preview: Option<Preview>,
-    running_fuzzy: bool,
+    fuzzy_search: bool,
     running_output: Option<running_commands::OutputPreview>,
     running_interrupt: running_interrupt::State,
     _running_timer: Option<crate::ui_timer::RetryTimer>,
 }
 
 impl Picker {
+    fn fuzzy_search_label(&self) -> Option<&'static str> {
+        let Mode::Commands(search) = self.mode else {
+            return None;
+        };
+        if self.reviewing_running_interrupt() {
+            return None;
+        }
+        search.fuzzy_search_label()
+    }
+
+    pub(super) fn fuzzy_search_control(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        let Some(label) = self.fuzzy_search_label() else {
+            return View::empty();
+        };
+        let launch = self.launch.clone();
+        CheckBox::new()
+            .automation_name(label)
+            .is_checked(self.fuzzy_search)
+            .on_is_checked_changed(
+                ctx.callback(move |checked| Message::PickerFuzzy(launch.clone(), checked)),
+            )
+            .content("Fuzzy search")
+            .tooltip_with(title_tools::below("Fuzzy search · F6"))
+    }
+
     pub(super) fn palette_pin_callback(&self, ctx: &ViewContext<TerminalApp>) -> Callback<()> {
         self.palette_pin
             .get_or_init(|| {
@@ -1247,15 +1272,15 @@ impl TerminalApp {
     }
 
     fn picker_command_rows(&self, mode: Mode, query: &str) -> Vec<command_palette::Row> {
+        let fuzzy = self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.mode == mode && picker.fuzzy_search);
         match mode {
             Mode::Commands(command_palette::Search::Tabs) => self.tab_search_rows(query),
             Mode::Commands(command_palette::Search::Windows) => self.window_search_rows(query),
             Mode::Commands(command_palette::Search::ClosedTabs) => self.closed_tab_rows(query),
             Mode::Commands(command_palette::Search::RunningCommands) => {
-                let fuzzy = self
-                    .picker
-                    .as_ref()
-                    .is_some_and(|picker| picker.mode == mode && picker.running_fuzzy);
                 self.running_command_rows(query, fuzzy)
             }
             Mode::Commands(command_palette::Search::CommandHistory) => {
@@ -1297,10 +1322,10 @@ impl TerminalApp {
                 self.group_recent_command_rows(group, query)
             }
             Mode::Commands(command_palette::Search::GroupRuns(group)) => {
-                self.group_run_rows(group, query)
+                self.group_run_rows(group, query, fuzzy)
             }
             Mode::Commands(command_palette::Search::WindowGroupRuns(scope)) => {
-                self.window_group_run_rows(scope, query)
+                self.window_group_run_rows(scope, query, fuzzy)
             }
             _ => self.command_rows(query),
         }
@@ -1333,6 +1358,32 @@ impl TerminalApp {
             picker.palette_search_help = !picker.palette_search_help;
             self.focus_picker_input(0, ctx);
         }
+    }
+
+    pub(super) fn toggle_picker_fuzzy(&mut self, ctx: &ComponentContext<Self>) {
+        if let Some(picker) = &self.picker {
+            let launch = picker.launch.clone();
+            self.set_picker_fuzzy(&launch, !picker.fuzzy_search, ctx);
+        }
+    }
+
+    pub(super) fn set_picker_fuzzy(
+        &mut self,
+        launch: &Arc<()>,
+        enabled: bool,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(picker) = self.picker.as_mut().filter(|picker| {
+            Arc::ptr_eq(&picker.launch, launch)
+                && picker.fuzzy_search_label().is_some()
+                && picker.fuzzy_search != enabled
+        }) else {
+            return;
+        };
+        picker.fuzzy_search = enabled;
+        self.refresh_open_commands();
+        self.refresh_running_command_output(false);
+        self.focus_picker_input(0, ctx);
     }
 
     pub(super) fn toggle_palette_pin(
@@ -1568,7 +1619,7 @@ impl TerminalApp {
             window_history: window_history::Search::default(),
             selected,
             preview: None,
-            running_fuzzy: false,
+            fuzzy_search: false,
             running_output: None,
             running_interrupt: Default::default(),
             _running_timer: running_timer,
@@ -1588,6 +1639,9 @@ impl TerminalApp {
             Mode::Commands(command_palette::Search::RunningCommands) => {
                 PickerStage::RunningCommands
             }
+            Mode::Commands(
+                command_palette::Search::GroupRuns(_) | command_palette::Search::WindowGroupRuns(_),
+            ) => PickerStage::GroupRuns,
             _ if mode.supports_search_syntax() => PickerStage::SearchSyntax,
             Mode::Commands(_) => PickerStage::Commands,
             _ => PickerStage::Search,
