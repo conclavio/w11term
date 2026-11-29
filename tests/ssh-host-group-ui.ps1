@@ -69,7 +69,7 @@ function Set-GroupReadiness([bool]$Required) {
     $null = Wait-CheckBox $label $after
     Set-NativeExpansion 'Dispatch settings' $false
 }
-function Submit([string]$Text, [string]$ButtonName) {
+function Set-DispatchDraft([string]$Text, [string]$ButtonName) {
     # Observe the invalid draft first so an enabled control belongs to the new
     # command after the queued UI Automation text edit reaches the app.
     (Command-Editor).SetValue('')
@@ -78,10 +78,13 @@ function Submit([string]$Text, [string]$ButtonName) {
         $entry -and !$entry.Current.IsEnabled
     }
     (Command-Editor).SetValue($Text)
-    Invoke-Button (Wait-Until "enabled $ButtonName" {
+    Wait-Until "enabled $ButtonName" {
         $entry = Find-Element $ButtonName $button
         if ($entry -and $entry.Current.IsEnabled) { $entry }
-    })
+    }
+}
+function Submit([string]$Text, [string]$ButtonName) {
+    Invoke-Button (Set-DispatchDraft $Text $ButtonName)
     $null = Wait-Until "submission for '$Text'" { Find-Element "Submitted$dot$Text" }
 }
 function Outcome([string]$Target, [string]$Status) {
@@ -247,14 +250,14 @@ try {
         (Find-Element "Focus pane $west" $button) -and !(Find-Element "Focus pane $east" $button) -and
             !(Find-Element "Reconnect SSH pane $west" $button)
     }
-    $roster = Roster-Snapshot
-    $eastRoster = $roster.hosts | Where-Object pane_id -eq $east
-    $westRoster = $roster.hosts | Where-Object pane_id -eq $west
-    if ($roster.scope -cne 'window' -or $roster.filter.state -cne 'connecting' -or $roster.counts.hosts -ne 2 -or
-        $roster.counts.shown -ne 1 -or $eastRoster.shown -or $eastRoster.prompt_verification -cne 'shell_markers' -or
-        !$westRoster.shown -or $westRoster.connected -or $westRoster.state -cne 'connecting' -or
-        $null -ne ($roster.hosts | Where-Object pane_id -eq $local)) {
-        throw 'The CLI roster did not preserve the live filter and SSH pane states'
+    $null = Wait-Until 'the CLI roster reflects the connecting filter and both SSH pane states' {
+        $roster = Roster-Snapshot
+        $eastRoster = $roster.hosts | Where-Object pane_id -eq $east
+        $westRoster = $roster.hosts | Where-Object pane_id -eq $west
+        $roster.scope -ceq 'window' -and $roster.filter.state -ceq 'connecting' -and $roster.counts.hosts -eq 2 -and
+            $roster.counts.shown -eq 1 -and !$eastRoster.shown -and $eastRoster.prompt_verification -ceq 'shell_markers' -and
+            $westRoster.shown -and !$westRoster.connected -and $westRoster.state -ceq 'connecting' -and
+            $null -eq ($roster.hosts | Where-Object pane_id -eq $local)
     }
     Remove-Item -LiteralPath $westShellGate
     Select-ComboValue $hostStateFilter 'All host states'
@@ -1692,7 +1695,7 @@ try {
     Wait-CommandDraft 'unsent recent witness'
     Set-HostFilter ''
     $sendRecorded = 'Send and record' + [char]0x2026
-    (Command-Editor).SetValue('record-fast')
+    $null = Set-DispatchDraft 'record-fast' 'Send to 2 hosts'
     Invoke-NativeMenuAction 'Send options' $sendRecorded
     $dialog = Wait-Until 'record-before-send file picker' { Find-OwnedDialog 'Record SSH group output' }
     $null = Wait-Until 'cancel recording before dispatch' { [FixtureDialog]::ClickButton($dialog, 2) }
@@ -1922,7 +1925,7 @@ try {
     $null = Wait-Until 'return to the recorded burst results' { Find-Element "Submitted${dot}record-fast" }
 
     $beforeCollision = [IO.File]::ReadAllText($burstPath)
-    (Command-Editor).SetValue('never-send-on-collision')
+    $null = Set-DispatchDraft 'never-send-on-collision' 'Send to 2 hosts'
     Invoke-NativeMenuAction 'Send options' $sendRecorded
     $dialog = Wait-Until 'recording file picker for collision' { Find-OwnedDialog 'Record SSH group output' }
     $null = Wait-Until 'choose the existing capture' { [FixtureDialog]::SetFilename($dialog, $burstPath, $nextName) }
@@ -1939,7 +1942,7 @@ try {
     Select-ComboValue $hostStateFilter 'Ready'
     $null = Wait-CheckBox $eastName On
     $null = Wait-CheckBox $westName On
-    (Command-Editor).SetValue('never-send-with-stale-prompt')
+    $null = Set-DispatchDraft 'never-send-with-stale-prompt' 'Send to 2 hosts'
     Invoke-NativeMenuAction 'Send options' $sendRecorded
     $dialog = Wait-Until 'file picker before a host changes prompt state' { Find-OwnedDialog 'Record SSH group output' }
     Send-Raw $west 'alt'
@@ -1954,7 +1957,7 @@ try {
     Select-ComboValue $hostStateFilter 'All host states'
     Set-GroupReadiness $false
     Pane-Status $west "Connected$($dot)Alternate screen"
-    (Command-Editor).SetValue('record-one')
+    $null = Set-DispatchDraft 'record-one' 'Send to 2 hosts'
     Invoke-NativeMenuAction 'Send options' $sendRecorded
     $dialog = Wait-Until 'file picker for a group with an unavailable host' { Find-OwnedDialog 'Record SSH group output' }
     $withheldPath = Join-Path $env:W11TERM_EXPORT_SMOKE_DIR 'withheld.txt'

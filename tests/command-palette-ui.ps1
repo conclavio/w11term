@@ -50,8 +50,8 @@ try {
     Invoke-Button (Get-NativeMenuAction 'Tab menu' ('Command palette' + [char]0x2026 + '    F7') -VisibleItem)
     $field = Wait-PickerEditor 'Search commands' 'the tab menu command palette action'
     $powerShellAction = 'New tab with Palette PowerShell ' + [char]0xb7 + ' Local'
-    $button = Search-Command $field 'new palette powershell' $powerShellAction
-    Invoke-Button $button
+    $null = Search-Command $field 'new palette powershell' $powerShellAction
+    Invoke-PaletteResult $powerShellAction
     $local = Wait-Until 'new PowerShell pane' { ((Control @('list')).sessions | Where-Object label -eq 'Palette PowerShell').id }
     Wait-Focus $local
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
@@ -94,8 +94,15 @@ try {
     }
     Press-Key 13
     Wait-Focus $remote
+    $null = Wait-Until 'keyboard routing returns to the SSH pane' {
+        $name = 'Terminal ' + [char]0xb7 + ' palette-ssh'
+        $doc = Find-Element $name ([System.Windows.Automation.ControlType]::Document)
+        $doc -and $doc.Current.AutomationId -ceq "w11term-pane-$remote" -and !(Find-Element 'Search commands')
+    }
     foreach ($c in 'ter'.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','10','after')
+} catch {
+    throw ($_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace)
 } finally {
     if (!$app.HasExited) {
         $null = $app.CloseMainWindow()

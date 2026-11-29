@@ -145,18 +145,7 @@ function Accept-GroupCommandWithEnter([string]$Command) {
 }
 function Choose-GroupCommand([string]$Command) {
     Open-GroupCommandSearch $Command
-    $null = Wait-Until "invoke group command '$Command'" {
-        try {
-            $item = Find-Element $Command $button
-            if ($item -and $item.Current.IsEnabled) {
-                Invoke-Button $item
-                return $true
-            }
-        } catch {
-            if ($_.Exception.GetBaseException() -isnot [System.Windows.Automation.ElementNotAvailableException]) { throw }
-        }
-    }
-    $null = Wait-Until 'the group command closes the palette' { !(Find-Element 'Search commands' $edit) }
+    Invoke-PaletteResult $Command
 }
 function Select-TabSearchResult([string]$Query, [string]$Title) {
     (Field 'Search tabs').SetValue($Query)
