@@ -922,6 +922,10 @@ The OpenSSH importer reads `HostKeyAlias` independently for the destination
 and each jump. Profiles store it in the optional `host_key_alias` field.
 [OpenSSH HostKeyAlias](https://man.openbsd.org/ssh_config#HostKeyAlias)
 
+## Check recent CPU usage
+
+Open **SSH Health** and expand **CPU** to see recent utilization for the whole host and each logical core. The newest reading is on the right. Each five-second slot keeps its highest measured utilization, with dots for missing samples. Hover over a chart to read its values and peak. History covers two minutes and starts fresh when the selected SSH connection changes.
+
 ## Resize SSH Health
 
 Open **SSH Health** from the tab menu. Drag the divider along the sidebar’s left edge, or use **SSH Health sidebar width** in its header to narrow, widen, or reset it with the keyboard. w11term remembers the width between launches and fits it to smaller windows so the terminal stays visible.

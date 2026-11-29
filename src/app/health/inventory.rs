@@ -512,6 +512,7 @@ impl TerminalApp {
         }
         if let Action::Open(kind) = action {
             self.health.pending = None;
+            self.health.cpu_history.interrupt();
             self.health.disk = None;
             self.health.inventory = Some(Browser::new(kind));
             return;

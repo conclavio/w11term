@@ -12,14 +12,15 @@ $diskTrace = Join-Path $fixture 'disk-trace'
 $diskRelease = Join-Path $fixture 'disk-release'
 $tick = [char]9
 
-function Write-Snapshot([switch]$Second) {
-    $totalUser = if ($Second) { 1200 } else { 1000 }
-    $totalIdle = if ($Second) { 3000 } else { 2400 }
+function Write-Snapshot([switch]$Second, [switch]$Cooled) {
+    $totalUser = if ($Second -or $Cooled) { 1200 } else { 1000 }
+    $totalIdle = if ($Cooled) { 3800 } elseif ($Second) { 3000 } else { 2400 }
     $lines = @('w11term-health-v1', "uptime${tick}86461.10", "load${tick}0.24${tick}0.40${tick}0.32",
         "cpu${tick}cpu${tick}${totalUser}${tick}0${tick}0${tick}$totalIdle")
     foreach ($core in 0..7) {
-        $busy = if ($Second -and $core -lt 2) { 150 } else { 50 }
-        $idle = if ($Second -and $core -ge 2) { 250 } else { 150 }
+        $busy = if (($Second -or $Cooled) -and $core -lt 2) { 150 } else { 50 }
+        $idle = if (($Second -or $Cooled) -and $core -ge 2) { 250 } else { 150 }
+        if ($Cooled) { $idle += 100 }
         $lines += "cpu${tick}cpu${core}${tick}${busy}${tick}0${tick}0${tick}$idle"
     }
     $lines += @(
@@ -111,9 +112,13 @@ try {
     Set-NativeExpansion 'CPU' $true
     $null = Wait-Until 'expanding CPU requests process data' { Get-ProcessProbes | Select-Object -First 1 }
     Assert-LiveShell $remote 'shell-live-during-process-scan/'
+    $dot = ' ' + [char]0xb7 + ' '
     $null = Wait-Until 'the quiet aggregate shows its hot and idle logical CPUs' {
         (Find-Element 'CPU 0') -and (Find-Element 'CPU 7') -and
-            (Find-Element '100%') -and (Find-Element '0%')
+            (Find-Element '100%') -and (Find-Element '0%') -and
+            (Find-Element "Total CPU history${dot}Peak 25%" -Visible) -and
+            (Find-Element "CPU 0 history${dot}Peak 100%") -and
+            (Find-Element "CPU 7 history${dot}Peak 0%")
     }
     [IO.File]::WriteAllText($mode, 'sample')
     [IO.File]::WriteAllText($release, '')
@@ -121,7 +126,13 @@ try {
         Find-Element ('Waiting for a second process sample' + [char]0x2026)
     }
     Write-ProcessSnapshot -Second
+    Write-Snapshot -Cooled
     Click-Health 'Refresh SSH Health'
+    $null = Wait-Until 'the current CPU cools off while history retains the spike' {
+        (Find-Element '0%') -and !(Find-Element '25%') -and
+            (Find-Element "Total CPU history${dot}Peak 25%" -Visible) -and
+            (Find-Element "CPU 0 history${dot}Peak 100%")
+    }
     $null = Wait-Until 'ranked CPU can exceed one busy logical CPU and reports partial data' {
         (Find-Element 'checker busy (PID 22)') -and (Find-Element '160.0% CPU') -and
             (Find-Element 'Partial process sample')
@@ -213,6 +224,7 @@ try {
     $null = Wait-Until 'leaving the SSH pane retires its readings and closes the tool channel' {
         (Find-Element 'Select a connected Linux SSH pane') -and
             !(Find-Element '5.0 GiB available of 8.0 GiB') -and
+            !(Find-Element "Total CPU history${dot}Peak 25%" -Visible) -and
             ((Get-Content -LiteralPath $trace) -contains "close $channel")
     }
     Click-Health 'Close SSH Health'

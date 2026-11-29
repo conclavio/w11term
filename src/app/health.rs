@@ -2,6 +2,7 @@ use super::*;
 use tokio::sync::oneshot;
 use w11term::ssh::health::{Process, Processes, Snapshot};
 
+mod cpu_history;
 mod disk;
 mod inventory;
 mod inventory_control;
@@ -45,6 +46,7 @@ struct Pending {
 struct Reading {
     snapshot: Snapshot,
     cpu: Option<u8>,
+    cpu_window: cpu_history::Window,
     cores: VirtualSource,
     mounts: VirtualSource,
     rankings: Option<Rankings>,
@@ -68,6 +70,7 @@ pub(super) struct Panel {
     pending: Option<Pending>,
     next_sample: Option<Instant>,
     last_process_start: Option<Instant>,
+    cpu_history: cpu_history::History,
     reading: Option<Reading>,
     error: Option<String>,
     disk: Option<disk::Navigation>,
@@ -105,6 +108,7 @@ impl Panel {
         self.disk = None;
         self.next_sample = None;
         self.last_process_start = None;
+        self.cpu_history = cpu_history::History::default();
         self.error = None;
     }
 
@@ -157,8 +161,14 @@ impl Panel {
                 {
                     self.disk = None;
                 }
+                let sample = self.cpu_history.observe(
+                    now,
+                    &snapshot,
+                    self.reading.as_ref().map(|reading| &reading.snapshot),
+                );
                 self.reading = Some(Reading::new(
                     *snapshot,
+                    sample,
                     self.reading.as_ref(),
                     connection,
                     ctx.sender(),
@@ -171,6 +181,7 @@ impl Panel {
                 });
             }
             Err(error) => {
+                self.cpu_history.interrupt();
                 self.error = Some(error);
                 self.next_sample = Some(now + RETRY);
             }
@@ -181,21 +192,13 @@ impl Panel {
 impl Reading {
     fn new(
         snapshot: Snapshot,
+        sample: cpu_history::Sample,
         previous: Option<&Self>,
         connection: Connection,
         sender: LocalSender<Message>,
     ) -> Self {
         let before = previous.map(|reading| &reading.snapshot);
-        let cpu = before.and_then(|before| snapshot.cpu.utilization(before.cpu));
-        let cores = rows(
-            snapshot.cores.iter().map(|(&id, &ticks)| {
-                let usage = before
-                    .and_then(|before| before.cores.get(&id))
-                    .and_then(|&before| ticks.utilization(before));
-                (format!("CPU {id}"), percent(usage))
-            }),
-            previous.map(|before| &before.cores),
-        );
+        let cores = cpu_history::core_rows(sample.cores, sample.window.clone(), previous);
         let mounts = disk::mount_rows(
             &snapshot.mounts,
             previous.map(|before| &before.mounts),
@@ -243,7 +246,8 @@ impl Reading {
         };
         Self {
             snapshot,
-            cpu,
+            cpu: sample.total,
+            cpu_window: sample.window,
             cores,
             mounts,
             rankings,
@@ -306,28 +310,6 @@ fn process_ranking(reading: &Reading, cpu: bool) -> View {
                 KeyedView::new(index.to_string(), detail(label, value))
             })),
         )
-}
-
-// The current rows keep no state of their own. Their position is their key
-// so value updates preserve the viewport between samples.
-fn rows(
-    data: impl IntoIterator<Item = (String, String)>,
-    old: Option<&VirtualSource>,
-) -> VirtualSource {
-    let data: Vec<_> = data.into_iter().collect();
-    let len = data.len();
-    let revision = old.map_or(0, |old| {
-        old.key_revision().wrapping_add(u64::from(old.len() != len))
-    });
-    VirtualSource::new(
-        revision,
-        len,
-        |index| index.to_string(),
-        move |index| {
-            let (label, value) = &data[index];
-            detail(label, value)
-        },
-    )
 }
 
 fn percent(value: Option<u8>) -> String {
@@ -671,6 +653,7 @@ fn health_resources(
     [
         expand(Resource::Cpu, "CPU", percent(reading.cpu), &|| {
             StackPanel::new().children((
+                reading.cpu_window.overview(),
                 ItemsRepeater::new().virtual_source(reading.cores.clone()),
                 process_ranking(reading, true),
             ))
