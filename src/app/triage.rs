@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use w11term::diagnostic_history::Kind as ArtifactKind;
 use w11term::ssh::{CaptureStop, TriagePlan, TriageReport, TriageResource, TriageSampleStatus};
 pub(super) use w11term::triage_comparison::display_output;
-use w11term::triage_comparison::status_label;
+use w11term::triage_comparison::{Comparison as TriageComparison, status_label};
 
 pub(super) const LABEL: &str = "Linux performance triage";
 mod compare;
@@ -21,9 +21,10 @@ pub enum Action {
     OpenReport(Option<PathBuf>),
     SaveReport,
     CompareReport,
+    SwapComparison(Arc<TriageComparison>),
     BackFromComparison,
     ExportComparison,
-    ComparisonChange(Arc<TriageReport>, usize),
+    ComparisonChange(Arc<TriageComparison>, usize),
     Sample(usize),
     Resource(usize),
     Finding(usize),
@@ -701,7 +702,20 @@ impl TerminalApp {
                     panel.evidence_line = finding.stdout_line;
                 }
             }
-            Action::BackFromComparison if panel.pending.is_none() => panel.comparison = None,
+            Action::SwapComparison(revision) if panel.pending.is_none() => {
+                if let Some(comparison) = &mut panel.comparison {
+                    comparison.swap(&revision);
+                }
+            }
+            Action::BackFromComparison if panel.pending.is_none() => {
+                if let Some((report, path)) = panel
+                    .comparison
+                    .take()
+                    .and_then(|comparison| comparison.swapped_baseline())
+                {
+                    panel.load_report(report, path, None);
+                }
+            }
             Action::ExportComparison if panel.pending.is_none() => {
                 if let Some(comparison) = panel.comparison.as_ref().map(|view| view.model.clone()) {
                     self.begin_comparison_export(

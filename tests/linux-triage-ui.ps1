@@ -199,6 +199,31 @@ try {
         [Convert]::ToBase64String([IO.File]::ReadAllBytes("$jsonBase.json"))) {
         throw 'CLI triage comparison JSON differs from the Windows export'
     }
+    Click 'Swap reports'
+    $null = Wait-Until 'swapping reverses the selected CPU change and keeps its evidence' {
+        (Find-Element "Before${dot}after triage.json") -and (Find-Element "After${dot}captured.json") -and
+            (Find-Element "Peak CPU busy${dot}-32.0 pp") -and
+            (Find-Element "Before${dot}84% user + system") -and (Find-Element "After${dot}52% user + system") -and
+            (Find-Element '3 0 0 8 70 14 14 1 1') -and (Find-Element '3 0 0 8 40 12 46 1 1')
+    }
+    $swappedPath = Join-Path $State 'swapped triage comparison.txt'
+    Click ('Export comparison' + [char]0x2026)
+    $save = Wait-Until 'owned swapped comparison export dialog' { Find-OwnedDialog 'Save Linux triage comparison' }
+    $null = Wait-Until 'enter the swapped comparison export path' {
+        [FixtureDialog]::SetFilename($save, $swappedPath, 'linux-triage-comparison.txt') -or
+            [FixtureDialog]::SetCommonDialogFilename($save, $swappedPath)
+    }
+    $null = Wait-Until 'save the swapped report' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'the swapped report is published' { [IO.File]::Exists($swappedPath) }
+    $cliSwapped = Join-Path $State 'offline swapped triage.txt'
+    $null = & $Cli compare-linux-triage $afterReport $report --format text --output-file $cliSwapped
+    if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText($swappedPath) -cne [IO.File]::ReadAllText($cliSwapped)) {
+        throw 'The swapped triage export differs from reversed CLI inputs'
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'swapping again restores the original selected evidence' {
+        (Find-Element "Before${dot}52% user + system") -and (Find-Element "After${dot}84% user + system")
+    }
     Click ('Review comparison with OpenRouter' + [char]0x2026)
     $null = Wait-Until 'comparison remains open beside the paired review preview' {
         $field = Find-Element 'OpenRouter request preview' ([System.Windows.Automation.ControlType]::Edit)
@@ -245,8 +270,14 @@ try {
         (Find-Element "Before${dot}captured.json") -and (Find-Element "After${dot}after triage.json") -and
         (Find-Element "Before${dot}Permission denied${dot}Exit 1") -and (Find-Element "After${dot}OK${dot}Exit 0")
     }
+    Click 'Swap reports'
+    $null = Wait-Until 'the new baseline is selected before returning to its report' {
+        (Find-Element "Before${dot}after triage.json") -and (Find-Element "Before${dot}OK${dot}Exit 0")
+    }
     Click 'Back to report'
-    $null = Wait-Until 'triage returns to the baseline report' { Find-Element '7 of 10 checks complete' }
+    $null = Wait-Until 'triage returns to the new baseline report' {
+        (Find-Element '8 of 10 checks complete') -and !(Find-Element 'Triage report changes')
+    }
 } finally {
     Close-FixtureApp $app
 }
