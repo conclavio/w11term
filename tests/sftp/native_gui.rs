@@ -6246,6 +6246,56 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "saves a frozen SSH log snapshot through the native dialog and preserves source details"]
+async fn native_ssh_health_log_export_freezes_the_displayed_capture() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let id = "a".repeat(64);
+    let container =
+        json!({"ID":id,"Names":"web","Image":"nginx","State":"running","Status":"Up","Ports":""});
+    fs::write(root.join("docker-id"), id).unwrap();
+    fs::write(root.join("docker-list"), container.to_string()).unwrap();
+    let mut live = String::from("2026-07-01T00:06:00.000000010Z frozen first line 雪\n");
+    for line in 2..=68 {
+        use std::fmt::Write as _;
+        writeln!(&mut live, "retained event {line}").unwrap();
+    }
+    fs::write(root.join("live-log-output"), &live).unwrap();
+    for (name, value) in [
+        ("docker-mode", "ok"),
+        ("docker-trace", ""),
+        ("live-log-trace", ""),
+        ("log-history-mode", "ok"),
+        ("log-history-trace", ""),
+        ("services-mode", "ok"),
+        ("services-trace", ""),
+        (
+            "services-output",
+            "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded active running Demo worker\ninstalled\nworker@demo.service enabled enabled\nend\n",
+        ),
+        (
+            "journal-output",
+            "2026-11-28T18:20:00+0000 recent journal record\n",
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-log-export-ui.ps1", &ssh, state.path());
+    let exported = fs::read_to_string(state.path().join("docker-snapshot.txt")).unwrap();
+    assert_eq!(
+        exported.split_once("\n\n").unwrap().1,
+        format!("docker follow stderr\n{live}"),
+    );
+    let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    assert_eq!(trace.lines().count(), 1, "export reused the loaded range");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "drags the native SSH Health sidebar and restores its width after restart"]
 async fn native_ssh_health_sidebar_width_persists_and_fits_the_window() {
     let accepted = Arc::new(AtomicUsize::new(0));

@@ -4,6 +4,7 @@ use std::{borrow::Cow, cell::OnceCell};
 use w11term::sftp::TransferCancel;
 use w11term::ssh::health::LogFollowState;
 
+mod export;
 mod time;
 use time::TimestampFormat;
 
@@ -12,10 +13,12 @@ const DISPLAY_COLUMNS: usize = 2048;
 const MATCH_CONTEXT: usize = 3;
 const FOLLOW_POLL_MS: u32 = 200;
 
+#[derive(Clone)]
 pub struct Snapshot {
     lines: Arc<[Arc<str>]>,
     first: usize,
     shortened: bool,
+    from_follow: bool,
 }
 
 impl Snapshot {
@@ -31,6 +34,7 @@ impl Snapshot {
             },
             first: 0,
             shortened: false,
+            from_follow: false,
         }
     }
 }
@@ -38,6 +42,7 @@ impl Snapshot {
 #[derive(Clone)]
 pub enum Action {
     StartFollow,
+    Save,
     PauseFollow,
     LocalTimestamps(bool),
     Query(String),
@@ -170,6 +175,7 @@ impl Document {
                 lines: snapshot.lines,
                 first: snapshot.first,
                 shortened: snapshot.shortened,
+                from_follow: true,
             };
             self.first = self.snapshot.lines.len().saturating_sub(PAGE_LINES);
             self.page_view.take();

@@ -329,6 +329,7 @@ impl Browser {
         &self,
         eligible: bool,
         change_allowed: bool,
+        save_allowed: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let labels = self.kind.labels();
@@ -377,9 +378,12 @@ impl Browser {
                 body.push(KeyedView::new("inventory-action", actions));
             }
             if self.action_review.is_none() {
+                let save = self.log.as_ref().map_or_else(View::empty, |log| {
+                    log.save_button(save_allowed && !self.pending(), ctx)
+                });
                 body.push(KeyedView::new(
                     "log-history",
-                    self.history.view(&self.visit, !self.pending(), ctx),
+                    self.history.view(&self.visit, !self.pending(), save, ctx),
                 ));
             }
             if let Some(log) = &self.log {
@@ -512,9 +516,14 @@ impl TerminalApp {
             self.health.inventory = Some(Browser::new(kind));
             return;
         }
-        if let Action::Document(visit, log::Action::StartFollow) = action {
-            self.follow_health_log(&visit, ctx);
-            return;
+        match &action {
+            Action::Document(visit, log::Action::StartFollow) => {
+                return self.follow_health_log(visit, ctx);
+            }
+            Action::Document(visit, log::Action::Save) => {
+                return self.save_health_log(visit, ctx);
+            }
+            _ => {}
         }
         let Some(browser) = self.health.inventory.as_mut() else {
             return;

@@ -68,6 +68,7 @@ pub enum Subject {
     SshHostList,
     SshGroupDefinition,
     SshLoginReport(u64),
+    SshLogSnapshot,
 }
 
 impl Subject {
@@ -102,6 +103,7 @@ impl Subject {
             Self::SshHostList => "SSH host list".into(),
             Self::SshGroupDefinition => "SSH group definition".into(),
             Self::SshLoginReport(_) => "SSH login report".into(),
+            Self::SshLogSnapshot => "SSH log snapshot".into(),
         }
     }
 
@@ -172,6 +174,7 @@ impl Subject {
             Self::SshLoginReport(sequence) => {
                 file_picker::Purpose::SshLoginReport(format!("ssh-login-results-{sequence}.txt"))
             }
+            Self::SshLogSnapshot => file_picker::Purpose::SshLogSnapshot,
         })
     }
 }

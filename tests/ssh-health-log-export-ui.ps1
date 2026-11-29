@@ -1,0 +1,130 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
+
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$liveOutput = Join-Path $fixture 'live-log-output'
+$followTrace = Join-Path $fixture 'live-log-trace'
+$containerId = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
+$source = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'palette-ssh'
+$endpoint = "$($source.user)@$($source.host):$($source.port)"
+$title = 'Save SSH log snapshot'
+$suggestion = 'ssh-log-snapshot.txt'
+$save = 'Save log snapshot' + [char]0x2026
+$range = 'Time range' + [char]0x2026
+$dot = ' ' + [char]0xb7 + ' '
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$textPattern = [System.Windows.Automation.TextPattern]::Pattern
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+
+function Click-Log([string]$Name) {
+    $scroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $item = Find-Element $Name $button
+        if (!$item -or !$item.Current.IsEnabled) { return }
+        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
+        else { $item }
+    })
+}
+
+function Displayed-Log {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $byId = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'ssh-inventory-log')
+    $doc = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $byId)
+    $pattern = $null
+    if ($doc -and $doc.TryGetCurrentPattern($textPattern, [ref]$pattern)) {
+        $pattern.DocumentRange.GetText(-1)
+    }
+}
+
+function Open-Save {
+    Click-Log $save
+    Wait-OwnedDialog $title
+}
+
+function Save-To([IntPtr]$Dialog, [string]$Path) {
+    $null = Wait-Until 'choose the snapshot destination' {
+        [FixtureDialog]::SetFilename($Dialog, $Path, $suggestion)
+    }
+    $null = Wait-Until 'accept the snapshot destination' { [FixtureDialog]::ClickButton($Dialog, 1) }
+    Wait-Until 'the complete UTF-8 snapshot file exists' {
+        if ([IO.File]::Exists($Path)) { [IO.File]::ReadAllText($Path, $utf8) }
+    }
+}
+
+function Set-RangeField([string]$Name, [string]$Text) {
+    $item = Wait-Until "'$Name' field" { Find-Element $Name }
+    $item.GetCurrentPattern($value).SetValue($Text)
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $remote = (Control @('list')).sessions[0].id
+    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Click-Log 'Docker containers'
+    Click-Log 'Logs for web'
+    $clock = Wait-Until 'log clock option' {
+        Find-Element 'Windows local timestamps' ([System.Windows.Automation.ControlType]::CheckBox)
+    }
+    $clock.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Click-Log 'Follow log'
+    $channel = Wait-LiveLogChannel $followTrace 1
+    $null = Wait-Until 'the live log has several pages' {
+        $view = Displayed-Log
+        $view -and $view.Contains('retained event 68') -and !$view.Contains('frozen first line')
+    }
+
+    $dialog = Open-Save
+    $null = Wait-Until 'cancel the first save' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'the canceled dialog closes' { !(Find-OwnedDialog $title) }
+    if ([IO.File]::Exists((Join-Path $State $suggestion))) { throw 'Cancel wrote a snapshot' }
+
+    $dialog = Open-Save
+    [IO.File]::AppendAllText($liveOutput, "arrived after the dialog opened$([char]10)")
+    $null = Wait-Until 'the viewer keeps following during save' {
+        $view = Displayed-Log
+        $view -and $view.Contains('arrived after the dialog opened')
+    }
+    $docker = Save-To $dialog (Join-Path $State 'docker-snapshot.txt')
+    foreach ($expected in "SSH $endpoint", 'Docker logs for web', "Container ID $containerId",
+              'Retained live output', 'Original log timestamps', '2026-07-01T00:06:00.000000010Z frozen first line',
+              'retained event 68') {
+        if (!$docker.Contains($expected)) { throw "Docker snapshot omitted '$expected'" }
+    }
+    if ($docker.Contains('arrived after the dialog opened')) { throw 'The saved snapshot changed after opening the dialog' }
+
+    Click-Log 'Back to containers'
+    Wait-LiveLogClose $followTrace $channel
+    Click-Log 'Back to Health'
+    Click-Log 'Systemd services'
+    Click-Log 'Journal for worker@demo.service'
+    Click-Log $range
+    Set-RangeField 'Log range from' '2026-07-01T00:05:00Z'
+    Set-RangeField 'Log range before' '2026-07-01T00:10:00Z'
+    Click-Log 'Load range'
+    $null = Wait-Until 'historical journal loaded' {
+        $view = Displayed-Log
+        $view -and $view.Contains('historical journal record')
+    }
+    $journal = Save-To (Open-Save) (Join-Path $State 'journal-snapshot.txt')
+    $from = Local-LogTimestamp '2026-07-01T00:05:00Z'
+    $before = Local-LogTimestamp '2026-07-01T00:10:00Z'
+    $stamp = Local-LogTimestamp '2026-07-01T00:05:03Z'
+    foreach ($expected in "SSH $endpoint", 'Systemd journal for worker@demo.service',
+              "From $from${dot}Before $before", 'Log timestamps in Windows local time', "$stamp historical journal record") {
+        if (!$journal.Contains($expected)) { throw "Journal snapshot omitted '$expected'" }
+    }
+    if ($journal.Contains('recent journal record')) { throw 'Historical export included a previous snapshot' }
+} catch {
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+} finally {
+    Close-FixtureApp $app
+}

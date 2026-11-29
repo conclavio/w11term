@@ -508,6 +508,7 @@ impl TerminalApp {
             body.extend(inventory.view(
                 health.connection.is_some(),
                 self.control_connection().is_some() && !health.inventory_control.busy(),
+                self.export.pending.is_none(),
                 ctx,
             ));
         } else {

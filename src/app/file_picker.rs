@@ -66,6 +66,7 @@ pub(super) enum Purpose {
     WindowCommandHistory,
     GroupReport(String),
     SshLoginReport(String),
+    SshLogSnapshot,
     GroupJsonReport(String),
     GroupRunComparison(String),
     FolderComparison,
@@ -1043,6 +1044,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::WindowCommandHistory
             | Purpose::GroupReport(_)
             | Purpose::SshLoginReport(_)
+            | Purpose::SshLogSnapshot
             | Purpose::GroupJsonReport(_)
             | Purpose::GroupRunComparison(_)
             | Purpose::FolderComparison
@@ -1090,6 +1092,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshLoginReport(suggestion) => {
                         (w!("Save SSH login report"), suggestion.as_str(), w!("txt"))
                     }
+                    Purpose::SshLogSnapshot => (
+                        w!("Save SSH log snapshot"),
+                        "ssh-log-snapshot.txt",
+                        w!("txt"),
+                    ),
                     Purpose::GroupJsonReport(suggestion) => (
                         w!("Save SSH group results as JSON"),
                         suggestion.as_str(),

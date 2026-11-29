@@ -135,6 +135,7 @@ impl History {
         &self,
         visit: &Arc<()>,
         available: bool,
+        save: View,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         if let Some(draft) = &self.draft {
@@ -160,6 +161,7 @@ impl History {
                     } else {
                         View::empty()
                     },
+                    save,
                 )),
         ))
     }
