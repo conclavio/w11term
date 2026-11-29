@@ -804,6 +804,9 @@ impl server::Handler for Peer {
                 response
             };
             let release = self.root.join("health-release");
+            if mode == "hold" {
+                fs::write(self.root.join("health-ready"), [])?;
+            }
             tokio::spawn(async move {
                 if mode == "hold"
                     && tokio::time::timeout(Duration::from_secs(12), async {

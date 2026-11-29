@@ -2091,6 +2091,14 @@ $comparisonExit = $LASTEXITCODE
 ($json | ConvertFrom-Json).change_check
 ```
 
+### Collect an SSH Health snapshot
+
+Run `w11term-cli ssh-health-snapshot --pane ID [--connection-generation N] [--processes] [--output-file PATH]` against a connected Linux SSH pane. The command takes two bounded readings on sibling SSH channels and waits one second between them. The interactive pane remains available and the command leaves focus and the sidebar alone. Add `--processes` to include process CPU and resident memory.
+
+The reply includes `pane` and `connection_generation`. It includes the versioned `snapshot` object by default. With `--output-file`, it writes the snapshot to a new JSON file and returns `snapshot_path`. The file opens in the SSH Health viewer and uses Windows-local offsets for both sample timestamps. A requested generation must match the pane's current authenticated connection. Closing or replacing that connection interrupts collection.
+
+The direct request uses `verb: "ssh-health-snapshot"` with `pane`, optional `connection_generation`, optional `processes` (default false), and optional absolute `output_file`.
+
 ### Collect Linux performance triage
 
 In the Windows app, open **More → Diagnostics → Linux performance triage** or find it in the command palette. Select a connected SSH pane to review the endpoint and checks, then choose **Run triage**. Choose a resource under **Findings by resource**, then select a finding to see its source sample and output line when available. **Save report** writes a new JSON file. **Open report** reopens that format from the app, including reports collected by the CLI.

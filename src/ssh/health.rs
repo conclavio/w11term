@@ -20,9 +20,11 @@ pub use log_range::LogRange;
 pub use network::{NetworkSample, PacketProblemReading, PacketProblems};
 mod pressure;
 mod processes;
+mod report;
 mod services;
 pub use pressure::{PressureStalls, ResourceStalls};
 pub use processes::{Process, ProcessSample, Processes};
+pub use report::{Report, ReportSample};
 pub use services::{JOURNAL_LINES, Service, ServiceUnit};
 
 const PROBE: &str = include_str!("health-probe.sh");
@@ -45,6 +47,15 @@ fn bytes_per_second(delta: u128, elapsed: Duration) -> Option<u64> {
 pub struct Target {
     link: ConnectionShare,
     lease: watch::Receiver<()>,
+    generation: u64,
+}
+
+impl std::fmt::Debug for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SshHealthTarget")
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Target {
@@ -52,15 +63,33 @@ impl Target {
         let (link, lease) = slot
             .forward_lease(generation)
             .context("The pane no longer has that authenticated SSH connection")?;
-        Ok(Self { link, lease })
+        Ok(Self {
+            link,
+            lease,
+            generation,
+        })
+    }
+
+    pub fn connection_generation(&self) -> u64 {
+        self.generation
     }
 
     /// Cancel if the pane retires this session or the sidebar drops its sender.
     pub fn sample_blocking(
         self,
         include_processes: bool,
-        cancel: oneshot::Receiver<()>,
+        mut cancel: oneshot::Receiver<()>,
     ) -> Result<Snapshot> {
+        super::NETWORK.block_on(async {
+            tokio::select! {
+                biased;
+                _ = &mut cancel => bail!("SSH Health was canceled"),
+                result = self.sample(include_processes) => result,
+            }
+        })
+    }
+
+    async fn sample(&self, include_processes: bool) -> Result<Snapshot> {
         let (deadline, limit, args) = if include_processes {
             (
                 PROCESS_DEADLINE,
@@ -71,7 +100,11 @@ impl Target {
             (DEADLINE, MAX_OUTPUT, "")
         };
         let command = format!("/bin/sh -c {}{args}", triage::quote(PROBE));
-        parse(&self.read_blocking("SSH Health", command, deadline, limit, cancel)?)
+        parse(
+            &self
+                .read_on_connection("SSH Health", command, deadline, limit, false)
+                .await?,
+        )
     }
 
     fn read_blocking(
@@ -95,24 +128,48 @@ impl Target {
         combined: bool,
     ) -> Result<Vec<u8>> {
         super::NETWORK.block_on(async move {
-            let Self { link, mut lease } = self;
-            let sample = async {
-                let _permit = link.lock_health().await;
-                let mut stdout = Vec::new();
-                if combined {
-                    triage::read_diagnostic_streams(&link, operation, command, limit, &mut stdout, None, true).await?;
-                } else {
-                    triage::read_diagnostic(&link, operation, command, limit, &mut stdout, None).await?;
-                }
-                Ok(stdout)
-            };
             tokio::select! {
                 biased;
                 _ = &mut cancel => bail!("{operation} was canceled"),
-                _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
-                response = tokio::time::timeout(deadline, sample) => response.with_context(|| format!("{operation} timed out"))?,
+                result = self.read_on_connection(operation, command, deadline, limit, combined) => result,
             }
         })
+    }
+
+    async fn read_on_connection(
+        &self,
+        operation: &'static str,
+        command: String,
+        deadline: Duration,
+        limit: usize,
+        combined: bool,
+    ) -> Result<Vec<u8>> {
+        let mut lease = self.lease.clone();
+        let link = &self.link;
+        let sample = async {
+            let _permit = link.lock_health().await;
+            let mut stdout = Vec::new();
+            if combined {
+                triage::read_diagnostic_streams(
+                    link,
+                    operation,
+                    command,
+                    limit,
+                    &mut stdout,
+                    None,
+                    true,
+                )
+                .await?;
+            } else {
+                triage::read_diagnostic(link, operation, command, limit, &mut stdout, None).await?;
+            }
+            Ok(stdout)
+        };
+        tokio::select! {
+            biased;
+            _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
+            response = tokio::time::timeout(deadline, sample) => response.with_context(|| format!("{operation} timed out"))?,
+        }
     }
 }
 
@@ -200,6 +257,29 @@ pub struct Snapshot {
     pub block_io: Option<BlockIoSample>,
     pub mounts: Vec<Mount>,
     pub processes: Processes,
+}
+
+pub struct CpuUsage {
+    pub total: Option<u8>,
+    pub cores: std::sync::Arc<[(u32, Option<u8>)]>,
+}
+
+impl Snapshot {
+    pub fn cpu_usage(&self, previous: Option<&Self>) -> CpuUsage {
+        let previous = previous.filter(|before| self.uptime_seconds >= before.uptime_seconds);
+        let total = previous.and_then(|before| self.cpu.utilization(before.cpu));
+        let cores = self
+            .cores
+            .iter()
+            .map(|(&id, &ticks)| {
+                let utilization = previous
+                    .and_then(|before| before.cores.get(&id))
+                    .and_then(|before| ticks.utilization(*before));
+                (id, utilization)
+            })
+            .collect();
+        CpuUsage { total, cores }
+    }
 }
 
 fn cpu_ticks(fields: &mut std::str::Split<'_, char>) -> Result<CpuTicks> {

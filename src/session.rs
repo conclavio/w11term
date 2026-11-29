@@ -78,6 +78,10 @@ pub enum Command {
         generation: Option<std::num::NonZeroU64>,
         reply: tokio::sync::oneshot::Sender<Result<ssh::TriageTarget, String>>,
     },
+    SshHealthTarget {
+        generation: Option<std::num::NonZeroU64>,
+        reply: tokio::sync::oneshot::Sender<Result<ssh::health::Target, String>>,
+    },
     Inspect(bool),
     WatchRunningCommand(RunningCommandTarget, bool),
     ReadRunningOutput(
@@ -1257,6 +1261,7 @@ async fn run(
                         Some(Command::Raw(_, reply) | Command::ScopedRaw { reply, .. }) => { let _ = reply.send(Err("No active terminal connection; input was not sent".into())); continue; }
                         Some(Command::Sftp(job)) => { let _ = job.reply.send(Err("No active terminal connection; SFTP operation was not started".into())); continue; }
                         Some(Command::TriageTarget { reply, .. }) => { let _ = reply.send(Err("An active SSH connection is required for Linux performance diagnostics".into())); continue; }
+                        Some(Command::SshHealthTarget { reply, .. }) => { let _ = reply.send(Err("An active SSH connection is required for SSH Health".into())); continue; }
                         Some(Command::NotificationReply(_)) => continue,
                         Some(Command::Focus(focused)) => { terminal.set_focus_without_reporting(focused); continue; }
                         Some(Command::Key {..} | Command::DetailedKey {..} | Command::Composed(_) | Command::Text(_) | Command::Paste(_) | Command::Mouse(_) | Command::MouseLeave { .. }) => continue,
@@ -1552,6 +1557,16 @@ async fn run(
                                 "Linux triage requires an SSH pane outside a game session");
                             let generation = generation.map_or(connection_generation, std::num::NonZeroU64::get);
                             ssh::TriageTarget::new(&published_ssh, generation)
+                        })();
+                        let _ = reply.send(result.map_err(|error| format!("{error:#}")));
+                        Ok(())
+                    }
+                    Some(Command::SshHealthTarget { generation, reply }) => {
+                        let result = (|| -> anyhow::Result<_> {
+                            anyhow::ensure!(is_ssh && !player.read().unwrap().rustmush,
+                                "SSH Health requires a Linux SSH pane outside a game session");
+                            let generation = generation.map_or(connection_generation, std::num::NonZeroU64::get);
+                            ssh::health::Target::new(&published_ssh, generation)
                         })();
                         let _ = reply.send(result.map_err(|error| format!("{error:#}")));
                         Ok(())

@@ -82,6 +82,44 @@ async fn publish_cpu_profile(
 }
 
 impl Registry {
+    pub(super) async fn ssh_health_snapshot(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+        processes: bool,
+        output_file: Option<PathBuf>,
+    ) -> Result<Value> {
+        if let Some(path) = &output_file {
+            diagnostic_destination(path, "SSH Health snapshot")?;
+        }
+        let (reply, response) = oneshot::channel();
+        self.pane(pane)?
+            .input
+            .send(Command::SshHealthTarget { generation, reply })
+            .context("The selected pane is closed")?;
+        let target = tokio::time::timeout(TIMEOUT, response)
+            .await
+            .context("The pane did not respond to the SSH Health request")?
+            .context("The selected pane is closed")?
+            .map_err(anyhow::Error::msg)?;
+        let connection_generation = target.connection_generation();
+        let report = target.collect_report(processes).await?;
+        if let Some(path) = output_file {
+            let path = tokio::task::spawn_blocking(move || -> Result<_> {
+                crate::transcript::save_with(&path, false, |file| report.write(file))?;
+                Ok(path)
+            })
+            .await??;
+            Ok(
+                json!({ "pane": pane, "connection_generation": connection_generation, "snapshot_path": path }),
+            )
+        } else {
+            Ok(
+                json!({ "pane": pane, "connection_generation": connection_generation, "snapshot": report.document() }),
+            )
+        }
+    }
+
     pub(super) async fn linux_triage(
         &self,
         pane: u64,

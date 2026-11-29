@@ -100,17 +100,7 @@ impl History {
     ) -> Sample {
         let consecutive = self.advance(at, snapshot.uptime_seconds);
         let previous = previous.filter(|_| consecutive);
-        let total = previous.and_then(|before| snapshot.cpu.utilization(before.cpu));
-        let cores: Arc<[_]> = snapshot
-            .cores
-            .iter()
-            .map(|(&id, &ticks)| {
-                let usage = previous
-                    .and_then(|before| before.cores.get(&id))
-                    .and_then(|&before| ticks.utilization(before));
-                (id, usage)
-            })
-            .collect();
+        let w11term::ssh::health::CpuUsage { total, cores } = snapshot.cpu_usage(previous);
         self.add(
             total,
             cores

@@ -38,7 +38,75 @@ try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $remote = (Control @('list')).sessions[0].id
-    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    $ready = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    $generation = $ready.connection_generation
+    $controlSnapshot = Join-Path $State 'control-health.json'
+    $capture = $null
+    $initial = @{}
+    foreach ($name in 'health-sample', 'health-process-sample') {
+        $initial[$name] = [IO.File]::ReadAllBytes((Join-Path $fixture $name))
+    }
+    try {
+        [IO.File]::WriteAllText($mode, 'hold')
+        $start = [Diagnostics.ProcessStartInfo]::new($Cli)
+        $start.Arguments = @(
+            '--pid',"$($app.Id)",'ssh-health-snapshot','--pane',"$remote",'--connection-generation',"$generation",
+            '--processes','--output-file',('"' + $controlSnapshot + '"')
+        ) -join ' '
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $capture = [Diagnostics.Process]::Start($start)
+        $snapshotResponse = $capture.StandardOutput.ReadToEndAsync()
+        $snapshotError = $capture.StandardError.ReadToEndAsync()
+        $null = Wait-Until 'the first control snapshot sample is held remotely' {
+            [IO.File]::Exists((Join-Path $fixture 'health-ready'))
+        }
+        $null = Control @('send-text','--pane',"$remote",'--no-paste','health-snapshot-shell-still-live')
+        $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3','health-snapshot-shell-still-live')
+        Set-Reading 'selected'
+        [IO.File]::WriteAllText($mode, 'sample')
+        [IO.File]::WriteAllText((Join-Path $fixture 'health-release'), '')
+        $null = Wait-Until 'the control snapshot command completes' {
+            $capture.HasExited -and $snapshotResponse.IsCompleted -and $snapshotError.IsCompleted
+        }
+        $replyText = $snapshotResponse.GetAwaiter().GetResult()
+        $reportReply = $replyText | ConvertFrom-Json
+        if ($capture.ExitCode -ne 0 -or -not $reportReply.ok) {
+            throw "Control snapshot capture failed: $replyText $($snapshotError.GetAwaiter().GetResult())"
+        }
+        $controlReport = [IO.File]::ReadAllText($controlSnapshot) | ConvertFrom-Json
+        if ($reportReply.result.connection_generation -ne $generation -or
+            !( [FixtureDialog]::SameFile($reportReply.result.snapshot_path, $controlSnapshot) ) -or
+            $controlReport.kind -cne 'w11term-ssh-health' -or $controlReport.cpu.total_percent -ne 50 -or
+            $controlReport.network.interfaces[0].receive_bytes_per_second -ne 2048 -or
+            $controlReport.processes.entries[0].cpu_tenths_percent -ne 1600) {
+            throw 'Control snapshot did not preserve the two samples, rates, and verified generation'
+        }
+        if (Find-Element 'SSH Health panel') { throw 'Control capture opened the Health sidebar' }
+    } finally {
+        if ($capture) {
+            if (-not $capture.HasExited) { $capture.Kill() }
+            $capture.Dispose()
+        }
+        [IO.File]::WriteAllText($mode, 'sample')
+        foreach ($name in $initial.Keys) {
+            [IO.File]::WriteAllBytes((Join-Path $fixture $name), $initial[$name])
+        }
+    }
+    $inline = Control @('ssh-health-snapshot','--pane',"$remote")
+    if ($inline.snapshot.kind -cne 'w11term-ssh-health' -or $inline.snapshot.processes.state -cne 'not_requested' -or
+        $inline.snapshot.stale -or !$inline.snapshot.previous_sampled_at) {
+        throw 'Inline control snapshot metadata did not match the default sampling mode'
+    }
+    $rejected = & $Cli --pid $app.Id ssh-health-snapshot --pane $remote --connection-generation ($generation + 1) | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $rejected.ok) { throw 'Control snapshot accepted a different generation' }
+    $savedBytes = [IO.File]::ReadAllText($controlSnapshot)
+    $existing = & $Cli --pid $app.Id ssh-health-snapshot --pane $remote --output-file $controlSnapshot | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $existing.ok -or [IO.File]::ReadAllText($controlSnapshot) -cne $savedBytes) {
+        throw 'Control snapshot overwrote an existing report'
+    }
     Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
     Click-HealthSnapshot 'Processes'
     $null = Wait-Until 'baseline process reading' { Find-Element 'CPU for PID 42 unavailable' }
@@ -155,7 +223,7 @@ try {
     }
 
     Close-FixtureApp $app
-    $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--open-health-snapshot',('"' + $selectedPath + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'snapshot-launch.log')
+    $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--open-health-snapshot',('"' + $controlSnapshot + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'snapshot-launch.log')
     $window = Wait-InputWindow
     $null = Wait-Until 'offline snapshot has a control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $null = Wait-Until 'offline launch opens the snapshot' { Find-Element '6.0 MiB available of 8.0 MiB' }

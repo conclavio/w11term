@@ -101,7 +101,9 @@ impl Target {
         mut cancel: oneshot::Receiver<()>,
         output: &mut Output,
     ) -> Result<()> {
-        let Self { link, mut lease } = self;
+        let Self {
+            link, mut lease, ..
+        } = self;
         let deadline = Instant::now() + START_TIMEOUT;
         let mut session = tokio::select! {
             biased;

@@ -45,6 +45,7 @@ pub(super) fn parse(
     let mut playback = None;
     let mut overwrite = false;
     let mut output_path = None;
+    let mut processes = false;
     let mut exit_token = None;
     let mut attempt_token = None;
     let mut retry_token = None;
@@ -110,6 +111,7 @@ pub(super) fn parse(
                             | "ssh-group-queue"
                             | "interrupt-ssh-group-command"
                             | "interrupt-command"
+                            | "ssh-health-snapshot"
                     ) =>
             {
                 ensure!(pane.is_none(), "specify --pane only once");
@@ -395,7 +397,13 @@ pub(super) fn parse(
             {
                 overwrite = true
             }
-            "--output-file" if command_detail || verb == "linux-triage" => {
+            "--processes" if verb == "ssh-health-snapshot" => {
+                ensure!(!processes, "specify --processes only once");
+                processes = true;
+            }
+            "--output-file"
+                if command_detail || matches!(verb, "linux-triage" | "ssh-health-snapshot") =>
+            {
                 ensure!(output_path.is_none(), "specify --output-file only once");
                 let path = value(&mut args)?;
                 ensure!(
@@ -445,7 +453,11 @@ pub(super) fn parse(
             "--connection-generation"
                 if matches!(
                     verb,
-                    "disconnect-ssh-shell" | "wait-for-text" | "wait-command" | "linux-triage"
+                    "disconnect-ssh-shell"
+                        | "wait-for-text"
+                        | "wait-command"
+                        | "linux-triage"
+                        | "ssh-health-snapshot"
                 ) =>
             {
                 ensure!(
@@ -844,6 +856,17 @@ pub(super) fn parse(
         }
         "inspect" => Request::Inspect {
             pane: pane.context("--pane is required")?,
+        },
+        "ssh-health-snapshot" => Request::SshHealthSnapshot {
+            pane: pane
+                .filter(|pane| *pane > 0)
+                .context("provide a positive --pane ID")?,
+            connection_generation: connection_generation
+                .map(std::num::NonZeroU64::try_from)
+                .transpose()
+                .context("--connection-generation requires a positive integer")?,
+            processes,
+            output_file: output_file.map(|file| file.path),
         },
         "preview-linux-triage" => Request::LinuxTriage {
             pane: pane
@@ -1275,6 +1298,43 @@ mod tests {
         assert!(disconnect(&["--pane", "2"]).is_err());
         assert!(disconnect(&["--connection-generation", "7"]).is_err());
         assert!(disconnect(&["--pane", "2", "--connection-generation", "0"]).is_err());
+    }
+
+    #[test]
+    fn parses_health_snapshots_with_optional_generation_processes_and_destination() {
+        let invoke = |args: &[&str]| {
+            parse(
+                "ssh-health-snapshot",
+                args.iter().map(|arg| arg.to_string()),
+                None,
+                None,
+            )
+            .map(|invocation| invocation.request)
+        };
+        assert!(matches!(
+            invoke(&["--pane", "7"]).unwrap(),
+            Request::SshHealthSnapshot {
+                pane: 7,
+                connection_generation: None,
+                processes: false,
+                output_file: None
+            }
+        ));
+        assert!(
+            matches!(invoke(&["--pane", "7", "--connection-generation", "2", "--processes", "--output-file", "health.json"]).unwrap(),
+            Request::SshHealthSnapshot { pane: 7, connection_generation: Some(generation), processes: true, output_file: Some(path) }
+                if generation.get() == 2 && path.is_absolute())
+        );
+        for args in [
+            &[][..],
+            &["--pane", "0"],
+            &["--pane", "7", "--pane", "9"],
+            &["--pane", "7", "--connection-generation", "0"],
+            &["--pane", "7", "--processes", "--processes"],
+            &["--pane", "7", "--overwrite"],
+        ] {
+            assert!(invoke(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

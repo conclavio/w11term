@@ -62,6 +62,15 @@ pub type CapturePng =
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "verb", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Request {
+    SshHealthSnapshot {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<std::num::NonZeroU64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        processes: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_file: Option<PathBuf>,
+    },
     LinuxTriage {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1532,6 +1541,15 @@ impl Registry {
                 }
                 Ok(result)
             }
+            Request::SshHealthSnapshot {
+                pane,
+                connection_generation,
+                processes,
+                output_file,
+            } => {
+                self.ssh_health_snapshot(pane, connection_generation, processes, output_file)
+                    .await
+            }
             Request::LinuxTriage {
                 pane,
                 connection_generation,
@@ -2615,7 +2633,8 @@ async fn serve(
             Ok(r) => {
                 let is_wait = matches!(
                     r,
-                    Request::WaitForText { .. }
+                    Request::SshHealthSnapshot { .. }
+                        | Request::WaitForText { .. }
                         | Request::WaitCommand { .. }
                         | Request::WaitCommandCapture { .. }
                         | Request::WaitRunningOutput { .. }
@@ -2997,6 +3016,7 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
     tokio::time::timeout(
         Duration::from_secs(match request {
             Request::OpenDiagnostic { .. } => DIAGNOSTIC_OPEN_TIMEOUT.as_secs() + 5,
+            Request::SshHealthSnapshot { .. } => TIMEOUT.as_secs() + 20,
             Request::LinuxTriage { .. } => crate::ssh::triage::DEADLINE.as_secs() + 20,
             Request::CapturePackets { .. } => crate::ssh::triage::packet_capture::CONTROL_SECONDS,
             Request::CaptureSyscalls { .. } => crate::ssh::triage::syscall_capture::CONTROL_SECONDS,

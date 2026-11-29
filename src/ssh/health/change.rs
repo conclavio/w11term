@@ -46,7 +46,7 @@ pub enum ChangeOutcome {
 impl Target {
     pub(super) fn change_blocking(self, command: String) -> ChangeOutcome {
         super::super::NETWORK.block_on(async move {
-            let Self { link, mut lease } = self;
+            let Self { link, mut lease, .. } = self;
             let deadline = Instant::now() + OPEN_TIMEOUT;
             let mut session = tokio::select! {
                 biased;
