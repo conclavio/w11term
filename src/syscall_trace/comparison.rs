@@ -1,4 +1,4 @@
-use super::{CaptureCoverage, CapturePresetMismatch, Outcome, Trace, argument_values};
+use super::{CaptureCoverage, CapturePresetMismatch, Event, Outcome, Trace, argument_values};
 use serde::Serialize;
 use std::{
     collections::{HashMap, VecDeque},
@@ -332,6 +332,32 @@ impl Comparison {
             })
         };
         self.timing_anchor([find(0)?, find(1)?])
+    }
+
+    /// Find reliably aligned, timed pairs in working-run order, including unchanged calls.
+    pub fn search_timing_anchors(&self, query: &str, limit: usize) -> Vec<TimingAnchor> {
+        let mut sources = Vec::new();
+        let mut text = Vec::new();
+        for term in query.split_whitespace() {
+            if let Some(source) = source_selector(term) {
+                sources.push(source);
+            } else {
+                text.push(term.to_lowercase());
+            }
+        }
+        self.paired_events
+            .iter()
+            .enumerate()
+            .filter_map(|(working, failing)| {
+                let events = [working, (*failing)?.get() as usize - 1];
+                let calls = [0, 1].map(|side| &self.traces[side].events[events[side]]);
+                if !source_matches(calls, &sources) || !anchor_text_matches(calls, &text) {
+                    return None;
+                }
+                self.timing_anchor(events)
+            })
+            .take(limit)
+            .collect()
     }
 
     fn timing_anchor(&self, events: [usize; 2]) -> Option<TimingAnchor> {
@@ -680,6 +706,34 @@ impl Comparison {
             self.rows.push(row);
         }
     }
+}
+
+fn source_selector(term: &str) -> Option<(usize, u32)> {
+    let (file, line) = term.split_once(':')?;
+    let (file, line) = (file.parse().ok()?, line.parse().ok()?);
+    (file > 0 && line > 0).then_some((file, line))
+}
+
+fn source_matches(calls: [&Event; 2], sources: &[(usize, u32)]) -> bool {
+    sources.iter().all(|source| {
+        calls
+            .iter()
+            .flat_map(|call| call.originals())
+            .any(|raw| (raw.source_number(), raw.line) == *source)
+    })
+}
+
+fn anchor_text_matches(calls: [&Event; 2], text: &[String]) -> bool {
+    if text.is_empty() {
+        return true;
+    }
+    let fields = calls.map(|call| [call.name.to_lowercase(), call.resource.to_lowercase()]);
+    text.iter().all(|term| {
+        fields
+            .iter()
+            .flatten()
+            .any(|field| field.contains(term.as_str()))
+    })
 }
 
 fn missing_terms<'a>(row: &Row, terms: &'a [String]) -> Vec<&'a str> {
@@ -1453,6 +1507,37 @@ mod tests {
         assert_eq!(matches("access enoent"), [(0, Some(0))]);
         assert_eq!(matches("access eacces"), [(0, Some(1))]);
         assert!(matches("access eacces /different/path").is_empty());
+    }
+
+    #[test]
+    fn searches_reliable_timing_anchors_across_unchanged_calls_and_source_lines() {
+        let working = trace(concat!(
+            "21 1700000000.000000 execve(\"/bin/diag\", [\"diag\"], NULL) = 0\n",
+            "21 1700000000.003000 access(\"/tmp/phase\", R_OK) = 0\n",
+            "21 access(\"/tmp/untimed\", R_OK) = 0\n",
+            "21 1700000000.008000 access(\"/tmp/final\", R_OK) = 0\n",
+        ));
+        let failing = trace(concat!(
+            "87 1800000000.000000 execve(\"/bin/diag\", [\"diag\"], NULL) = 0\n",
+            "87 1800000000.005000 access(\"/tmp/phase\", R_OK) = 0\n",
+            "87 1800000000.006000 access(\"/tmp/untimed\", R_OK) = 0\n",
+            "87 1800000000.009000 access(\"/tmp/final\", R_OK) = -1 ENOENT (Missing)\n",
+        ));
+        let comparison = Comparison::build(working, failing);
+        assert_eq!(comparison.rows().len(), 1);
+        let positions = |query, limit| {
+            comparison
+                .search_timing_anchors(query, limit)
+                .iter()
+                .map(|anchor| [anchor.event(0), anchor.event(1)])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(positions("ACCESS /tmp/PHASE 1:2", 10), [[1, 1]]);
+        assert_eq!(positions("1:4", 10), [[3, 3]]);
+        assert!(positions("access 1:3", 10).is_empty());
+        assert!(positions("/tmp/phase 1:4", 10).is_empty());
+        assert!(positions("", 0).is_empty());
+        assert_eq!(positions("", 2), [[0, 0], [1, 1]]);
     }
 
     #[test]

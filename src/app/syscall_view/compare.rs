@@ -10,6 +10,7 @@ mod coverage;
 mod report;
 mod time_window;
 mod timing;
+mod timing_picker;
 
 const ROWS: usize = 40;
 fn limit_notice(compare: &Comparison, include_timing: bool) -> Option<&'static str> {
@@ -35,6 +36,7 @@ pub enum Action {
     OpenEvidence(TabId, usize),
     SetTimingAnchor(TabId),
     ClearTimingAnchor(TabId),
+    TimingPicker(timing_picker::Action),
     Timing(TabId, bool),
     Kind(TabId, Option<ComparisonKind>),
     Alignment(TabId, Option<ComparisonAlignment>),
@@ -120,6 +122,7 @@ pub(super) struct ViewState {
     sample: usize,
     anchor: Option<ComparisonTimingAnchor>,
     aggregate: aggregate::ViewState,
+    timing_picker: timing_picker::ViewState,
     coverage_expanded: bool,
 }
 
@@ -163,6 +166,7 @@ impl TerminalApp {
             }
             Action::Aggregate(action) => self.syscall_aggregate_action(action, ctx),
             Action::Coverage(action) => self.syscall_coverage_action(action, ctx),
+            Action::TimingPicker(action) => self.syscall_timing_picker_action(action, ctx),
             Action::Rebuilt(tab, ticket, result) => {
                 if let Some(page) = self.syscall_page(tab)
                     && page.finish(&ticket)
@@ -179,6 +183,7 @@ impl TerminalApp {
                             state.compare = Some(rebuilt.compare);
                             state.applied = rebuilt.applied;
                             state.anchor = rebuilt.anchor;
+                            state.timing_picker = Default::default();
                             if rebuilt.swapped {
                                 state.aggregate = Default::default();
                             }
@@ -383,8 +388,11 @@ impl TerminalApp {
 
     fn comparison_input(&mut self, tab: TabId) -> Option<&mut ViewState> {
         let page = self.syscall_page(tab)?;
-        (page.comparison.open && !page.comparison.aggregate.open && page.pending.is_none())
-            .then_some(&mut page.comparison)
+        (page.comparison.open
+            && !page.comparison.aggregate.open
+            && !page.comparison.timing_picker.open
+            && page.pending.is_none())
+        .then_some(&mut page.comparison)
     }
 
     fn rebuild_syscall_comparison(
@@ -832,6 +840,9 @@ impl ViewState {
         if self.aggregate.open {
             return self.aggregate.view(tab, header, idle, ctx);
         }
+        if self.timing_picker.open {
+            return self.timing_picker.view(tab, comparison, header, idle, ctx);
+        }
         header.push(KeyedView::new(
             "compare-actions",
             StackPanel::new()
@@ -1238,6 +1249,12 @@ impl ViewState {
                         .is_enabled(idle && self.anchor.is_some())
                         .on_click(ctx.callback(move |_| message(Action::ClearTimingAnchor(tab))))
                         .content("Use run starts"),
+                    Button::new()
+                        .is_enabled(idle)
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::TimingPicker(timing_picker::Action::Open(tab)))
+                        }))
+                        .content("Find timing reference…"),
                 )),
         ));
         if let Some(anchor) = self.anchor {

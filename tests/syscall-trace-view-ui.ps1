@@ -797,6 +797,7 @@ try {
 21 1700000000.001000 access("/tmp/settings", R_OK) = 0
 21 1700000000.003000 access("/tmp/settings", R_OK) = 0
 21 1700000000.005000 access("/tmp/settings", R_OK) = 0
+21 1700000000.006000 access("/tmp/phase-ready", R_OK) = 0
 21 1700000000.007000 access("/tmp/untimed", R_OK) = 0
 '@ + [char]10)
     [IO.File]::WriteAllText($windowAfter, @'
@@ -804,6 +805,7 @@ try {
 77 1800000000.001500 access("/tmp/settings", R_OK) = -1 ENOENT (Missing)
 77 1800000000.003000 access("/tmp/settings", R_OK) = -1 EACCES (Denied)
 77 1800000000.005000 access("/tmp/settings", R_OK) = -1 EPERM (Forbidden)
+77 1800000000.006500 access("/tmp/phase-ready", R_OK) = 0
 77 access("/tmp/untimed", R_OK) = -1 EROFS (Read-only)
 '@ + [char]10)
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','syscall-trace',
@@ -870,6 +872,42 @@ try {
     $null = Wait-Until 'clearing the bounds retains the applied errno filter' {
         $left = Raw-Text $workingId
         (Find-Element 'Evidence 1 of 3') -and $left -and $left.Contains('ENOENT')
+    }
+    Apply-ChangeFilter ''
+    Apply-TimeWindow '-3' '-3'
+    $null = Wait-Until 'a negative run-relative window has no matching calls' {
+        Find-Element 'No changes match the filter.'
+    }
+    $findReference = 'Find timing reference' + [char]0x2026
+    Click $findReference
+    Set-TraceField 'Find aligned syscall pairs' 'access /tmp/untimed'
+    Click 'Search timing references'
+    $null = Wait-Until 'a pair without usable time cannot be a timing reference' {
+        (Find-Element 'No reliably aligned pairs with usable times match.') -and
+            !(Find-Element 'Use timing reference' $button).Current.IsEnabled
+    }
+    Click 'Back to syscall comparison'
+    $null = Wait-Until 'closing the picker preserves the comparison window' {
+        Find-Element 'No changes match the filter.'
+    }
+    Click $findReference
+    Set-TraceField 'Find aligned syscall pairs' 'ACCESS /tmp/'
+    Click 'Search timing references'
+    $phase = Wait-Until 'an unchanged phase marker is available in the picker' {
+        Find-TraceGroup "*access*/tmp/phase-ready*Working 1:5${dot}Failing 1:5"
+    }
+    $phase.GetCurrentPattern($select).Select()
+    $null = Wait-Until 'the unchanged phase marker is selected' {
+        $item = Find-TraceGroup '*access*/tmp/phase-ready*'
+        $item -and $item.GetCurrentPattern($select).Current.IsSelected
+    }
+    Click 'Use timing reference'
+    $null = Wait-Until 'the unchanged phase marker reanchors the active time window' {
+        $right = Raw-Text $failingId
+        (Find-Element "Timing reference${dot}access${dot}Working time window failing.strace line 5${dot}Failing time window working.strace line 5") -and
+            (Find-Element 'Evidence 2 of 3') -and $right -and
+            $right.Contains('-3.000 ms from timing reference') -and
+            !(Find-TraceGroup '*Changed result*access*/tmp/phase-ready*')
     }
 } finally {
     Close-FixtureApp $app
