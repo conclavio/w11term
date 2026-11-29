@@ -1,6 +1,6 @@
 use super::*;
 use crate::workspace_window::shortcut;
-use std::{fmt::Write as _, path::PathBuf};
+use std::{borrow::Cow, fmt::Write as _, path::PathBuf};
 use w11term::workspace::{WorkspaceFile, WorkspaceIdentity};
 
 #[derive(Default)]
@@ -20,6 +20,30 @@ pub struct ImportDraft {
     name: String,
     layout: Workspace,
     summary: String,
+    profiles: Option<Result<import_profiles::Draft, String>>,
+}
+
+impl ImportDraft {
+    fn mapped_layout(&self) -> anyhow::Result<Cow<'_, Workspace>> {
+        match &self.profiles {
+            Some(Ok(review)) => review.mapped_layout(&self.layout),
+            _ => Ok(Cow::Borrowed(&self.layout)),
+        }
+    }
+
+    fn refresh_summary(&mut self) -> anyhow::Result<()> {
+        self.summary = summarize(self.mapped_layout()?.as_ref());
+        Ok(())
+    }
+
+    fn refresh_profiles(&mut self, path: &Path) -> anyhow::Result<()> {
+        match self.profiles.as_mut() {
+            Some(Ok(review)) => review.refresh(&self.layout, path)?,
+            Some(review) => *review = Ok(import_profiles::Draft::load(&self.layout, path)?),
+            None => return Ok(()),
+        }
+        self.refresh_summary()
+    }
 }
 
 pub enum Action {
@@ -27,6 +51,8 @@ pub enum Action {
     Export,
     CreateShortcut,
     Name(String),
+    SelectProfile(Arc<()>, String, Option<usize>),
+    RefreshProfiles,
     Save,
     Cancel,
     Finished(Arc<()>, Result<Option<Outcome>, String>),
@@ -39,7 +65,7 @@ pub enum Outcome {
 }
 
 enum Transfer {
-    Import,
+    Import(PathBuf),
     Export(WorkspaceFile),
     Shortcut {
         filename: String,
@@ -68,16 +94,43 @@ impl TerminalApp {
                 }
                 return;
             }
+            Action::SelectProfile(generation, name, index) => {
+                if let Some(draft) = &mut page.transfer.review
+                    && let Some(Ok(review)) = &mut draft.profiles
+                    && review.select(&generation, name, index)
+                {
+                    page.status = draft
+                        .refresh_summary()
+                        .err()
+                        .map_or_else(String::new, |err| format!("{err:#}"));
+                }
+                return;
+            }
+            Action::RefreshProfiles => {
+                if let Some(draft) = &mut page.transfer.review {
+                    page.status = draft
+                        .refresh_profiles(&profiles)
+                        .err()
+                        .map_or_else(String::new, |err| format!("{err:#}"));
+                }
+                return;
+            }
             Action::Save => {
                 let Some(draft) = &page.transfer.review else {
                     return;
                 };
                 let name = draft.name.trim().to_owned();
-                match WorkspaceStore::open()
-                    .and_then(|store| store.save_checked(&name, &draft.layout, None, |_| Ok(())))
-                {
-                    Ok(()) => {
-                        page.workspaces.insert(name.clone(), (&draft.layout).into());
+                let result = (|| -> anyhow::Result<search::Metadata> {
+                    if let Some(Ok(review)) = &draft.profiles {
+                        review.check_current(&profiles)?;
+                    }
+                    let layout = draft.mapped_layout()?;
+                    WorkspaceStore::open()?.save_checked(&name, &layout, None, |_| Ok(()))?;
+                    Ok(layout.as_ref().into())
+                })();
+                match result {
+                    Ok(metadata) => {
+                        page.workspaces.insert(name.clone(), metadata);
                         page.transfer.review = None;
                         page.query.clear();
                         page.status = format!("Imported workspace {name}");
@@ -115,7 +168,7 @@ impl TerminalApp {
                 }
                 return;
             }
-            Action::Import => Transfer::Import,
+            Action::Import => Transfer::Import(profiles),
             Action::Export => {
                 let Some(file) = page.editor.as_ref().and_then(manage::Editor::export_file) else {
                     return;
@@ -142,7 +195,7 @@ impl TerminalApp {
             return;
         }
         let (purpose, status) = match &action {
-            Transfer::Import => (
+            Transfer::Import(_) => (
                 file_picker::Purpose::WorkspaceFile { save: false },
                 "Choosing a workspace file…",
             ),
@@ -176,14 +229,20 @@ impl TerminalApp {
                     }
                     let path = selection.path;
                     Ok(Some(match action {
-                        Transfer::Import => {
+                        Transfer::Import(profiles_path) => {
                             let WorkspaceFile { name, layout, .. } = WorkspaceFile::open(&path)?;
                             let summary = summarize(&layout);
+                            let profiles =
+                                layout.referenced_ssh_profiles().next().is_some().then(|| {
+                                    import_profiles::Draft::load(&layout, &profiles_path)
+                                        .map_err(|error| format!("{error:#}"))
+                                });
                             Outcome::Import(ImportDraft {
                                 path,
                                 name,
                                 layout,
                                 summary,
+                                profiles,
                             })
                         }
                         Transfer::Export(document) => {
@@ -279,6 +338,29 @@ pub(super) fn view(
     status: &str,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
+    let profiles = if let Some(review) = &draft.profiles {
+        let rows = match review {
+            Ok(review) => review.rows(id, ctx),
+            Err(error) => vec![KeyedView::new(
+                "profiles-error",
+                TextBlock::new()
+                    .text(format!("Could not load SSH profiles. {error}"))
+                    .text_wrapping(TextWrapping::Wrap),
+            )],
+        };
+        StackPanel::new().spacing(8.0).children((
+            TextBlock::new().text("SSH profiles").font_size(18.0),
+            StackPanel::new().spacing(8.0).keyed_children(rows),
+            Button::new()
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .on_click(ctx.callback(move |_| {
+                    Message::Workspace(WorkspaceAction::Transfer(id, Action::RefreshProfiles))
+                }))
+                .content("Refresh SSH profiles"),
+        ))
+    } else {
+        View::empty()
+    };
     ScrollViewer::new().content(
         StackPanel::new()
             .margin(24.0)
@@ -303,6 +385,7 @@ pub(super) fn view(
                     draft.layout.tabs.len(),
                     draft.layout.pane_count()
                 )),
+                profiles,
                 TextBlock::new()
                     .text(&draft.summary)
                     .text_wrapping(TextWrapping::Wrap)

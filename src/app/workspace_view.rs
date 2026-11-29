@@ -5,6 +5,7 @@ use w11term::workspace::{
 };
 
 mod duplicate;
+mod import_profiles;
 mod manage;
 mod save;
 pub(super) mod search;

@@ -1,11 +1,13 @@
 use super::*;
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct MissingProfile {
+pub struct ProfileReference {
     pub name: String,
     pub panes: usize,
     pub replacements: Vec<String>,
 }
+
+pub type MissingProfile = ProfileReference;
 
 impl SavedSource {
     pub(crate) fn ssh_profile(&self) -> Option<&str> {
@@ -45,19 +47,32 @@ impl Workspace {
         &self,
         profiles: &BTreeMap<String, SshOptions>,
     ) -> Result<Vec<MissingProfile>> {
-        let mut missing = BTreeMap::new();
+        self.profile_references_where(profiles, |name| !profiles.contains_key(name))
+    }
+
+    /// List named SSH references and the profiles compatible with every pane
+    /// that uses each name, including when the original name is available.
+    pub fn profile_references(
+        &self,
+        profiles: &BTreeMap<String, SshOptions>,
+    ) -> Result<Vec<ProfileReference>> {
+        self.profile_references_where(profiles, |_| true)
+    }
+
+    fn profile_references_where(
+        &self,
+        profiles: &BTreeMap<String, SshOptions>,
+        include: impl Fn(&str) -> bool,
+    ) -> Result<Vec<ProfileReference>> {
+        let mut references = BTreeMap::new();
         for tab in &self.tabs {
             tab.layout.visit(0, &mut |pane| {
-                let Some(name) = pane
-                    .source
-                    .ssh_profile()
-                    .filter(|name| !profiles.contains_key(*name))
-                else {
+                let Some(name) = pane.source.ssh_profile().filter(|name| include(name)) else {
                     return Ok(());
                 };
-                let row = missing
+                let row = references
                     .entry(name.to_owned())
-                    .or_insert_with(|| MissingProfile {
+                    .or_insert_with(|| ProfileReference {
                         name: name.to_owned(),
                         panes: 0,
                         replacements: profiles.keys().cloned().collect(),
@@ -73,7 +88,7 @@ impl Workspace {
                 Ok(())
             })?;
         }
-        Ok(missing.into_values().collect())
+        Ok(references.into_values().collect())
     }
 
     /// Apply explicit SSH profile mappings to a layout in memory. Wrapped

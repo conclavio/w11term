@@ -606,6 +606,9 @@ function Test-ManageWorkspace {
         $document.layout.tabs[0].layout.ratio -ne 0.375 -or $document.layout.tabs[0].focused -ne 1) {
         throw 'The exported file does not describe the selected workspace'
     }
+    $document.layout.tabs[0].layout.first.source.value = 'origin cockpit'
+    $portableText = $document | ConvertTo-Json -Depth 40
+    [IO.File]::WriteAllText($portable, $portableText)
 
     Invoke-WorkspaceButton $manager 'Back'
     Invoke-WorkspaceButton $manager ('Import workspace' + [char]0x2026)
@@ -618,7 +621,8 @@ function Test-ManageWorkspace {
     $null = Wait-Until 'review shows the workspace before saving' {
         (Find-Here $manager 'Review imported workspace') -and
             (Find-Here $manager ('2 tabs ' + [char]0xb7 + ' 3 panes')) -and
-            (Find-Here $manager 'Imported workspace name')
+            (Find-Here $manager 'Imported workspace name') -and
+            (Find-Here $manager 'Imported SSH profile origin cockpit')
     }
     Invoke-WorkspaceButton $manager 'Save imported workspace'
     $collision = 'Workspace two-windows already exists. Review it before replacing it.'
@@ -626,6 +630,37 @@ function Test-ManageWorkspace {
     $field = Find-Here $manager 'Imported workspace name'
     $field.GetCurrentPattern($value).SetValue('Portable cockpit')
     $null = Wait-Until 'the reviewed name is updated' { !(Find-Here $manager $collision) }
+    $profileText = [IO.File]::ReadAllText($profiles)
+    $profileDocument = $profileText | ConvertFrom-Json
+    $target = $profileDocument.profiles.'window-ssh'
+    $targetHost = if ($target.host.Contains(':') -and !$target.host.StartsWith('[')) { "[$($target.host)]" } else { $target.host }
+    $label = "window-ssh $([char]0xb7) $($target.user)@$($targetHost):$($target.port)"
+    Select-NativeComboItem 'Imported SSH profile origin cockpit' $label
+    $null = Wait-Until 'the preview shows the replacement profile' {
+        Get-NativeTextLabels | Where-Object { $_.Contains('SSH profile window-ssh') }
+    }
+    try {
+        $target.user = 'changed-import-user'
+        [IO.File]::WriteAllText($profiles, ($profileDocument | ConvertTo-Json -Depth 40))
+        Invoke-WorkspaceButton $manager 'Save imported workspace'
+        $null = Wait-Until 'the changed SSH profile requires another review' {
+            Find-Here $manager 'SSH profile window-ssh changed. Refresh SSH profiles and review the selection before saving.'
+        }
+        if (([IO.File]::ReadAllText($catalog) | ConvertFrom-Json).workspaces.'Portable cockpit') {
+            throw 'A workspace was saved using a stale SSH profile selection'
+        }
+        Invoke-WorkspaceButton $manager 'Refresh SSH profiles'
+        $null = Wait-Until 'refresh removes the stale selection' {
+            Find-Here $manager ("origin cockpit $([char]0xb7) 1 pane $([char]0xb7) Missing profile")
+        }
+    } finally {
+        [IO.File]::WriteAllText($profiles, $profileText)
+    }
+    Invoke-WorkspaceButton $manager 'Refresh SSH profiles'
+    Select-NativeComboItem 'Imported SSH profile origin cockpit' $label
+    $null = Wait-Until 'the replacement is selected in the refreshed preview' {
+        Get-NativeTextLabels | Where-Object { $_.Contains('SSH profile window-ssh') }
+    }
     Invoke-WorkspaceButton $manager 'Save imported workspace'
     $null = Wait-Until 'the imported workspace is listed' {
         (Find-Here $manager 'Imported workspace Portable cockpit') -and (Find-Here $manager 'Switch to workspace Portable cockpit')
@@ -633,7 +668,11 @@ function Test-ManageWorkspace {
     $saved = (Get-Content -Raw -LiteralPath $catalog | ConvertFrom-Json).workspaces
     if (($saved.'Portable cockpit' | ConvertTo-Json -Depth 40 -Compress) -cne
         ($saved.'two-windows' | ConvertTo-Json -Depth 40 -Compress)) {
-        throw 'Importing the recipe changed the saved layout'
+        $savedName = $saved.'Portable cockpit'.tabs[0].layout.first.source.value
+        throw "Importing the recipe changed the saved layout. Saved SSH profile '$savedName'."
+    }
+    if ([IO.File]::ReadAllText($portable) -cne $portableText) {
+        throw 'Importing the remapped workspace changed the portable file'
     }
     if (@((Control @('list')).sessions).Count -ne 4) { throw 'Importing started new terminal sessions' }
     Invoke-WorkspaceButton $manager 'Manage workspace two-windows'

@@ -21,7 +21,7 @@ mod profile_repair;
 mod startup;
 pub use portable::WorkspaceFile;
 pub use preview::WorkspacePreview;
-pub use profile_repair::MissingProfile;
+pub use profile_repair::{MissingProfile, ProfileReference};
 pub use startup::SshStartup;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
