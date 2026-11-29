@@ -32,6 +32,63 @@ try {
     }
     $invoke.Invoke()
     $null = Wait-Until 'Settings page opened by the original flyout item' { Find-Element 'Edit profile palette-ssh' $button }
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $search = Wait-Until 'Settings search editor' { Find-Element 'Search settings' $edit }
+    $search.GetCurrentPattern($value).SetValue('copyOnSelect')
+    $condition = [System.Windows.Automation.AndCondition]::new(
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, 'Automatically copy selection'),
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty, $true)
+    )
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $toggle = Wait-Until 'copy-on-select setting is visible without unrelated settings' {
+        $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+        if ($item -and !$item.Current.IsOffscreen -and !(Find-Element 'Edit profile palette-ssh' $button)) {
+            $item.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+        }
+    }
+    $toggle.Toggle()
+    $null = Wait-Until 'editing a filtered setting saves its value' {
+        if (Test-Path -LiteralPath $env:W11TERM_SETTINGS_PATH) {
+            $appearance = Get-Content -LiteralPath $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json
+            $appearance.interaction.copyOnSelect -eq $false
+        }
+    }
+
+    $search = Find-Element 'Search settings' $edit
+    $search.GetCurrentPattern($value).SetValue('no matching option 7e82b')
+    $null = Wait-Until 'a settings search with no matches has a visible status' {
+        Find-Element 'No settings match this search.' -Visible
+    }
+    $shortcutQuery = 'command palette f7'
+    $search.GetCurrentPattern($value).SetValue($shortcutQuery)
+    Invoke-Button (Wait-Until 'a shortcut query finds Keyboard' { Find-Element 'Keyboard' $button -Visible })
+    $shortcuts = Wait-Until 'Keyboard receives the query from Settings' {
+        $item = Find-Element 'Search keyboard shortcuts' $edit
+        if ($item -and $item.GetCurrentPattern($value).Current.Value -ceq $shortcutQuery) { $item }
+    }
+    $null = Wait-Until 'only the matching shortcut is editable' {
+        (Find-Element 'Edit Command palette' $button -Visible) -and !(Find-Element 'Edit Close pane' $button)
+    }
+    $shortcuts.GetCurrentPattern($value).SetValue('focus left')
+    $null = Wait-Until 'Keyboard can refine its own query' {
+        (Find-Element 'Edit Focus left' $button -Visible) -and !(Find-Element 'Edit Command palette' $button)
+    }
+    Invoke-Button (Find-Element 'Edit Focus left' $button)
+    $null = Wait-Until 'the filtered shortcut opens its editor' {
+        Find-Element 'Shortcut for Focus left' $edit -Visible
+    }
+    Invoke-Button (Find-Element 'Cancel' $button)
+    $null = Wait-Until 'cancelling a shortcut edit keeps its filter' {
+        (Find-Element 'Edit Focus left' $button -Visible) -and !(Find-Element 'Edit Command palette' $button)
+    }
+    Invoke-Button (Find-Element 'Back to settings' $button)
+    $search = Wait-Until 'Back restores the Settings query' {
+        $item = Find-Element 'Search settings' $edit
+        if ($item -and $item.GetCurrentPattern($value).Current.Value -ceq $shortcutQuery) { $item }
+    }
+    $search.GetCurrentPattern($value).SetValue('')
+    $null = Wait-Until 'clearing search restores the profile controls' { Find-Element 'Edit profile palette-ssh' $button }
 } finally {
     if (!$app.HasExited) {
         $null = $app.CloseMainWindow()

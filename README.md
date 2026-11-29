@@ -61,6 +61,8 @@ Terminal applications can request the pane's light or dark preference with `CSI 
 
 In **Settings → Profiles**, use **Filter profiles** to find a profile by name or SSH address, then choose **Edit…**. Use the up and down arrow buttons to arrange SSH and local shell profiles together. Each move takes one step in the full catalog order, even while the list is filtered. The **+** menu, split submenus, command palette, and remote session browser use that order. Changes are saved immediately in `profiles.json` and appear in other open windows when you switch to them.
 
+Use **Search settings** to find controls by label or terms such as `copyOnSelect`, `OSC 52`, or `startup workspace`. You can edit a setting directly in the filtered list. Searches for a keyboard action or its assigned chord open a filtered list when you choose **Keyboard**. Returning to Settings restores the original query.
+
 In the same section, set **Startup profile** to a saved SSH or local shell profile. The choice applies to launches without a target and becomes the fallback when you choose a startup workspace. Choose **Terminal lab** for the built-in demo. Explicit launches use their requested target.
 
 Use the pin button beside an SSH or local profile to keep that profile in the **+** menu. Pinned profiles follow the catalog order. Open **Other profiles** or use **Find Profile…** for the rest. The pins are saved in the current profile catalog and follow profile renames.

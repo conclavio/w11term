@@ -1,14 +1,17 @@
 use super::*;
-use w11term::shortcuts::{Action, BINDINGS, Shortcuts};
+use settings_search::Query;
+use w11term::shortcuts::{Action, BINDINGS, Binding, Shortcuts};
 
 #[derive(Default)]
 pub(super) struct KeyboardPage {
+    filter: String,
     draft: Option<(Action, String)>,
     error: Option<String>,
 }
 pub enum Edit {
     Show,
     Back,
+    Filter(String),
     Select(Action),
     Text(Action, String),
     Save(Action),
@@ -27,10 +30,20 @@ impl TerminalApp {
             return;
         };
         match edit {
-            Edit::Show => {
-                *page = Some(SettingsEditor::Keyboard(KeyboardPage::default()));
+            Edit::Show if page.is_none() => {
+                let query = Query::new(&self.settings_filter);
+                let filter = if query.keyboard_section() {
+                    String::new()
+                } else {
+                    self.settings_filter.clone()
+                };
+                *page = Some(SettingsEditor::Keyboard(KeyboardPage {
+                    filter,
+                    ..KeyboardPage::default()
+                }));
                 return;
             }
+            Edit::Show => return,
             Edit::Back => {
                 *page = None;
                 return;
@@ -40,6 +53,12 @@ impl TerminalApp {
         let Some(SettingsEditor::Keyboard(page)) = page.as_mut() else {
             return;
         };
+        if let Edit::Filter(filter) = edit {
+            if page.draft.is_none() {
+                page.filter = filter;
+            }
+            return;
+        }
         let mut appearance = self.appearance.read().unwrap().clone();
         let action = match edit {
             Edit::Select(action) => {
@@ -68,7 +87,7 @@ impl TerminalApp {
                 return;
             }
             Edit::Save(action) | Edit::Clear(action) | Edit::Default(action) => action,
-            Edit::Show | Edit::Back => unreachable!(),
+            Edit::Show | Edit::Back | Edit::Filter(_) => unreachable!(),
         };
         let Some((current, input)) = &page.draft else {
             return;
@@ -99,6 +118,23 @@ impl TerminalApp {
         }
     }
 }
+
+fn shortcut_caption(shortcuts: &Shortcuts, binding: &Binding) -> String {
+    shortcuts
+        .get(binding)
+        .map_or_else(|| "Unassigned".to_owned(), String::from)
+}
+
+fn matches_shortcut(query: &Query, binding: &Binding, caption: &str) -> bool {
+    query.matches(&[binding.label, caption])
+}
+
+pub(super) fn matches_any(query: &Query, shortcuts: &Shortcuts) -> bool {
+    BINDINGS
+        .iter()
+        .any(|binding| matches_shortcut(query, binding, &shortcut_caption(shortcuts, binding)))
+}
+
 pub(super) fn keyboard_view(
     page: &KeyboardPage,
     shortcuts: &Shortcuts,
@@ -172,11 +208,22 @@ pub(super) fn keyboard_view(
             ));
         }
     } else {
+        let query = Query::new(&page.filter);
+        rows.push(KeyedView::new(
+            "filter",
+            TextBox::new()
+                .automation_name("Search keyboard shortcuts")
+                .placeholder_text("Search by action or shortcut")
+                .text(&page.filter)
+                .on_text_changed(ctx.callback(|filter| Message::Keyboard(Edit::Filter(filter)))),
+        ));
+        let first_result = rows.len();
         for binding in BINDINGS {
             let action = binding.action;
-            let current = shortcuts
-                .get(binding)
-                .map_or_else(|| "Unassigned".to_string(), String::from);
+            let current = shortcut_caption(shortcuts, binding);
+            if !matches_shortcut(&query, binding, &current) {
+                continue;
+            }
             rows.push(KeyedView::new(
                 binding.id,
                 Grid::new()
@@ -200,6 +247,12 @@ pub(super) fn keyboard_view(
                     )),
             ));
         }
+        if rows.len() == first_result {
+            rows.push(KeyedView::new(
+                "no-results",
+                TextBlock::new().text("No keyboard shortcuts match this search."),
+            ));
+        }
     }
     ScrollViewer::new().content(
         StackPanel::new()
@@ -208,4 +261,32 @@ pub(super) fn keyboard_view(
             .spacing(10.0)
             .keyed_children(rows),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_search_uses_the_current_binding_and_its_label() {
+        let mut shortcuts = Shortcuts::default();
+        let binding = Action::CommandPalette.binding();
+        assert!(matches_any(&Query::new("palette command"), &shortcuts));
+        assert!(matches_any(&Query::new("Ctrl+Shift+K"), &shortcuts));
+
+        shortcuts
+            .set(Action::CommandPalette, Some("F7".parse().unwrap()))
+            .unwrap();
+        let caption = shortcut_caption(&shortcuts, binding);
+        assert!(matches_shortcut(
+            &Query::new("palette f7"),
+            binding,
+            &caption
+        ));
+        assert!(!matches_shortcut(
+            &Query::new("Ctrl+Shift+K"),
+            binding,
+            &caption
+        ));
+    }
 }

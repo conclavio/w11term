@@ -75,6 +75,7 @@ mod profile_forwards;
 mod profile_jumps;
 mod profile_tools;
 mod saved_commands;
+mod settings_search;
 mod shell_setup;
 mod tool_profile_audit;
 mod word_delimiters;
@@ -1361,6 +1362,7 @@ pub struct TerminalApp {
     profile_error: Option<String>,
     profile_action_error: Option<String>,
     profile_filter: String,
+    settings_filter: String,
     width: f64,
     selection_pending: bool,
     selection_epoch: u64,
@@ -1568,6 +1570,7 @@ pub enum Message {
     MoveProfile(String, isize, Arc<[String]>),
     SetProfilePin(String, bool),
     FilterProfiles(String),
+    FilterSettings(String),
     StartupProfile(String),
     ClearStartupWorkspace,
     WindowActivation(bool),
@@ -2679,48 +2682,8 @@ impl TerminalApp {
         }
     }
 
-    fn settings_view(&self, id: TabId, context: &ViewContext<Self>) -> View {
-        let appearance = self.appearance.read().unwrap().clone();
-        let mut children:Vec<View>=vec![
-            TextBlock::new().text("Settings").font_size(26.0).into(),
-            Button::new().on_click(context.callback(|_| Message::OpenRouter(openrouter_assistance::Action::Show(
-                    w11term::openrouter::Task::Draft,
-                )))).content(openrouter_assistance::LABEL),
-            self.windows_release.view(context),
-            TextBlock::new().text("Terminal font").font_size(18.0).into(),
-            ComboBox::new().width(360.0).automation_name("Terminal font")
-                .items_source(self.fonts.iter().cloned())
-                .selected_index(self.fonts.iter().position(|font|font==&appearance.font_family))
-                .on_selection_changed(context.callback(Message::Font)).into(),
-            TextBlock::new().text("Installed Cascadia Code, Cascadia Mono, Consolas, JetBrains Mono, Monaspace and Fira Code fonts.").text_wrapping(TextWrapping::Wrap).into(),
-            TextBlock::new().text("Programming ligatures").into(),
-            ToggleSwitch::new().automation_name("Programming ligatures").is_on(appearance.ligatures).on_toggled(context.callback(Message::Ligatures)).into(),
-            TextBlock::new().text("Used by fonts with ligature support, such as Cascadia Code, JetBrains Mono and Fira Code.").text_wrapping(TextWrapping::Wrap).into(),
-            TextBlock::new().text("Follow Windows text size").into(),
-            ToggleSwitch::new().automation_name("Follow Windows text size").is_on(appearance.follow_windows_text_size)
-                .on_toggled(context.callback(Message::FollowWindowsTextSize)).into(),
-            TextBlock::new().text("Default cursor style").into(),
-            ComboBox::new().width(260.0).automation_name("Default cursor style")
-                .items_source(DefaultCursorStyle::CHOICES.iter().map(|(_, label)| *label))
-                .selected_index(DefaultCursorStyle::CHOICES.iter().position(|(style, _)| *style == appearance.default_cursor_style))
-                .on_selection_changed(context.callback(Message::DefaultCursorStyle)).into(),
-            TextBlock::new().text("Cursor guide").into(),
-            ComboBox::new().width(260.0).automation_name("Cursor guide")
-                .items_source(CursorGuide::CHOICES.iter().map(|(_, label)| *label))
-                .selected_index(CursorGuide::CHOICES.iter().position(|(mode, _)| *mode == appearance.cursor_guide))
-                .on_selection_changed(context.callback(Message::CursorGuide)).into(),
-            TextBlock::new().text("Applies to all tabs. Changes are saved automatically.").into(),
-        ];
-        let mut profiles: Vec<View> =
-            vec![TextBlock::new().text("Profiles").font_size(20.0).into()];
-        profiles.push(
-            Button::new()
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .on_click(context.callback(move |_| {
-                    Message::ToolProfileAudit(id, tool_profile_audit::Action::Open)
-                }))
-                .content("Audit SSH tool profiles"),
-        );
+    fn settings_startup_profile(&self, context: &ViewContext<Self>) -> View {
+        let mut profiles = Vec::new();
         let order: Arc<[String]> = self.catalog.profile_order.as_slice().into();
         let startup = self.catalog.startup_profile.as_deref();
         let startup_choices: Vec<_> = std::iter::once((None, LAB.to_owned()))
@@ -2749,8 +2712,12 @@ impl TerminalApp {
         } else {
             "Startup profile"
         };
-        profiles.push(TextBlock::new().text(startup_heading).into());
-        profiles.push(
+        profiles.push(KeyedView::new(
+            "heading",
+            TextBlock::new().text(startup_heading),
+        ));
+        profiles.push(KeyedView::new(
+            "startup-profile",
             Button::new()
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .automation_name(format!("{startup_heading}, {startup_label}"))
@@ -2769,24 +2736,31 @@ impl TerminalApp {
                     startup_items,
                     context.callback(Message::StartupProfile),
                 )),
-        );
+        ));
         if self.catalog.startup_workspace.is_some() {
-            profiles.push(
+            profiles.push(KeyedView::new(
+                "clear-workspace",
                 Button::new()
                     .horizontal_alignment(HorizontalAlignment::Left)
                     .is_enabled(self.profile_error.is_none())
                     .on_click(context.callback(|_| Message::ClearStartupWorkspace))
                     .content("Clear startup workspace"),
-            );
+            ));
         }
-        profiles.push(
+        StackPanel::new().spacing(8.0).keyed_children(profiles)
+    }
+
+    fn settings_saved_profiles(&self, context: &ViewContext<Self>) -> View {
+        let order: Arc<[String]> = self.catalog.profile_order.as_slice().into();
+        let mut profiles = Vec::new();
+        profiles.push(KeyedView::new(
+            "profile-filter",
             TextBox::new()
                 .automation_name("Filter profiles")
                 .placeholder_text("Filter by profile name or SSH address")
                 .text(&self.profile_filter)
-                .on_text_changed(context.callback(Message::FilterProfiles))
-                .into(),
-        );
+                .on_text_changed(context.callback(Message::FilterProfiles)),
+        ));
         let query = profile_query::Query::new(&self.profile_filter);
         let mut rows = Vec::with_capacity(order.len());
         for (index, name) in order.iter().enumerate() {
@@ -2860,221 +2834,33 @@ impl TerminalApp {
             ));
         }
         if rows.is_empty() {
-            profiles.push(
-                TextBlock::new()
-                    .text(if query.is_empty() {
-                        "No saved profiles yet."
-                    } else {
-                        "No profiles match this filter."
-                    })
-                    .into(),
-            );
+            profiles.push(KeyedView::new(
+                "no-profiles",
+                TextBlock::new().text(if query.is_empty() {
+                    "No saved profiles yet."
+                } else {
+                    "No profiles match this filter."
+                }),
+            ));
         } else {
             if !query.is_empty() {
-                profiles.push(
-                    TextBlock::new()
-                        .text(format!(
-                            "Showing {} of {} profiles",
-                            rows.len(),
-                            order.len()
-                        ))
-                        .into(),
-                );
+                profiles.push(KeyedView::new(
+                    "profile-count",
+                    TextBlock::new().text(format!(
+                        "Showing {} of {} profiles",
+                        rows.len(),
+                        order.len()
+                    )),
+                ));
             }
-            profiles.push(StackPanel::new().spacing(8.0).keyed_children(rows));
+            profiles.push(KeyedView::new(
+                "profile-rows",
+                StackPanel::new().spacing(8.0).keyed_children(rows),
+            ));
         }
-        profiles.push(
-            Button::new()
-                .on_click(
-                    context.callback(|_| Message::LocalProfile(local_profile::Action::Open(None))),
-                )
-                .content("New local shell profile…"),
-        );
-        for error in self.profile_error.iter().chain(&self.profile_action_error) {
-            profiles.push(
-                TextBlock::new()
-                    .text(error)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .foreground(Color::rgb(255, 150, 130))
-                    .into(),
-            );
-        }
-        profiles.push(
-            Button::new()
-                .on_click(context.callback(|_| Message::ProfileMenu(NEW_PROFILE.into())))
-                .content("New Profile…"),
-        );
-        profiles.push(
-            Button::new()
-                .on_click(context.callback(|_| Message::ImportConfig(config_import::Action::Show)))
-                .content("Import OpenSSH config…"),
-        );
-        children.splice(1..1, profiles);
-        children.insert(
-            1,
-            Button::new()
-                .on_click(context.callback(|_| Message::SavedCommands(saved_commands::Edit::Show)))
-                .content("Saved commands"),
-        );
-        children.insert(
-            1,
-            Button::new()
-                .on_click(context.callback(|_| Message::Patterns(pattern_settings::Edit::Show)))
-                .content("Hint patterns"),
-        );
-        children.insert(
-            1,
-            Button::new()
-                .automation_name("Keyboard")
-                .on_click(context.callback(|_| Message::Keyboard(keyboard_settings::Edit::Show)))
-                .content("Keyboard"),
-        );
-        children.push(
-            TextBlock::new()
-                .text(format!(
-                    "Font size: {}  ·  Ctrl++ / Ctrl+- / Ctrl+0",
-                    appearance.font_size
-                ))
-                .into(),
-        );
-        children.push(TextBlock::new().text("Interaction").font_size(20.0).into());
-        children.push(
-            Button::new()
-                .on_click(
-                    context.callback(|_| Message::WordDelimiters(word_delimiters::Edit::Show)),
-                )
-                .content("Word selection delimiters…"),
-        );
-        for (field, label, value) in [
-            (
-                InteractionField::CopyOnSelect,
-                "Automatically copy selection",
-                appearance.interaction.copy_on_select,
-            ),
-            (
-                InteractionField::TrimBlock,
-                "Remove trailing whitespace in block selections",
-                appearance.interaction.trim_block_selection,
-            ),
-            (
-                InteractionField::TrimPaste,
-                "Trim trailing whitespace on paste",
-                appearance.interaction.trim_paste,
-            ),
-            (
-                InteractionField::LargePasteWarning,
-                "Warn about large pastes",
-                appearance.interaction.large_paste_warning,
-            ),
-            (
-                InteractionField::Snap,
-                "Snap window resizing to the character grid",
-                appearance.interaction.snap_to_grid_on_resize,
-            ),
-            (
-                InteractionField::ApplicationTabTitles,
-                "Use application titles for tabs",
-                appearance.interaction.application_tab_titles,
-            ),
-            (
-                InteractionField::FailedCommandMarks,
-                "Mark failed commands on the scrollbar",
-                appearance.interaction.failed_command_marks,
-            ),
-            (
-                InteractionField::StickyCommandContext,
-                "Show command context in scrollback",
-                appearance.interaction.sticky_command_context,
-            ),
-            (
-                InteractionField::VisualBell,
-                "Show a visual bell",
-                appearance.interaction.visual_bell,
-            ),
-            (
-                InteractionField::ScrollZoom,
-                "Ctrl+scroll to zoom",
-                appearance.interaction.scroll_to_zoom,
-            ),
-            (
-                InteractionField::DetectUrls,
-                "Detect URLs (Ctrl+click to open)",
-                appearance.interaction.detect_urls,
-            ),
-            (
-                InteractionField::Osc52,
-                "Allow remote clipboard copy (OSC 52)",
-                appearance.interaction.osc52,
-            ),
-            (
-                InteractionField::Osc52ForegroundOnly,
-                "Limit OSC 52 to the foreground pane",
-                appearance.interaction.osc52_foreground_only,
-            ),
-        ] {
-            children.push(
-                StackPanel::new().spacing(4.0).children((
-                    TextBlock::new().text(label),
-                    ToggleSwitch::new()
-                        .automation_name(label)
-                        .is_on(value)
-                        .on_toggled(
-                            context.callback(move |value| Message::Interaction(field, value)),
-                        ),
-                )),
-            );
-        }
-        children.push(TextBlock::new().text("Multiline paste warning").into());
-        children.push(
-            ComboBox::new()
-                .automation_name("Multiline paste warning")
-                .items_source(MULTILINE_PASTE_CHOICES.map(|(_, label)| label))
-                .selected_index(
-                    MULTILINE_PASTE_CHOICES.iter().position(|(mode, _)| {
-                        *mode == appearance.interaction.multi_line_paste_warning
-                    }),
-                )
-                .on_selection_changed(context.callback(Message::MultilinePasteWarning))
-                .into(),
-        );
-        children.push(TextBlock::new().text("Automatic warns when the application will receive multiple lines without bracketed paste. Raw paste always sends text without brackets.").text_wrapping(TextWrapping::Wrap).into());
-        children.push(TextBlock::new().text("Clipboard copies contain plain text only. Alt+drag selects a block. Hold Shift to select or paste over a mouse-reporting TUI.").text_wrapping(TextWrapping::Wrap).into());
-        children.push(TextBlock::new().text("Tab switcher").into());
-        children.push(
-            ComboBox::new()
-                .width(360.0)
-                .items_source(["In tab order", "Most recently used", "Disabled"])
-                .selected_index(Some(match appearance.interaction.tab_switcher_mode {
-                    TabSwitcherMode::InOrder => 0,
-                    TabSwitcherMode::Mru => 1,
-                    TabSwitcherMode::Disabled => 2,
-                }))
-                .on_selection_changed(context.callback(Message::TabMode))
-                .into(),
-        );
-        if let Some(error) = &self.appearance_error {
-            children.push(
-                TextBlock::new()
-                    .text(error.clone())
-                    .foreground(Color::rgb(255, 150, 130))
-                    .text_wrapping(TextWrapping::Wrap)
-                    .into(),
-            );
-        }
-        ScrollViewer::new().content(
-            StackPanel::new()
-                .spacing(16.0)
-                .margin(32.0)
-                .max_width(720.0)
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .keyed_children(
-                    children
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, view)| KeyedView::new(index.to_string(), view)),
-                ),
-        )
+        StackPanel::new().spacing(8.0).keyed_children(profiles)
     }
+
     fn publish_panes(&self) {
         self.publish_pane_search_entries();
         let titles = tab_title::followed_headers(
@@ -4017,6 +3803,9 @@ impl TerminalApp {
         if let Some(id) = existing {
             self.tabs.select(id);
         } else {
+            if settings {
+                self.settings_filter.clear();
+            }
             self.tabs.insert(AppTab {
                 label: if settings {
                     "Settings".into()
@@ -6033,6 +5822,7 @@ impl Component for TerminalApp {
             profile_error,
             profile_action_error: None,
             profile_filter: String::new(),
+            settings_filter: String::new(),
             width: client_size.0,
             window_height: client_size.1,
             client_size,
@@ -6189,8 +5979,11 @@ impl Component for TerminalApp {
                 | Message::WindowActivation(_)
                 | Message::TabTitle(_)
                 | Message::Files(..)
-                | Message::Keyboard(keyboard_settings::Edit::Text(..))
+                | Message::Keyboard(
+                    keyboard_settings::Edit::Text(..) | keyboard_settings::Edit::Filter(..)
+                )
                 | Message::FilterProfiles(_)
+                | Message::FilterSettings(..)
                 | Message::Patterns(
                     pattern_settings::Edit::Name(_) | pattern_settings::Edit::Expression(_)
                 )
@@ -7966,6 +7759,14 @@ impl Component for TerminalApp {
                     Some(Page::Settings(None))
                 ) {
                     self.profile_filter = query;
+                }
+            }
+            Message::FilterSettings(query) => {
+                if matches!(
+                    self.tabs.active().map(|tab| &tab.page),
+                    Some(Page::Settings(None))
+                ) {
+                    self.settings_filter = query;
                 }
             }
             Message::MoveProfile(name, delta, order) => {
