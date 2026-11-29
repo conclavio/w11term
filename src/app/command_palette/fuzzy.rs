@@ -150,17 +150,20 @@ pub(in crate::app) fn can_abbreviate_name(word: &str) -> bool {
 
 pub(in crate::app) fn rank_names<'a>(
     names: impl Iterator<Item = &'a str>,
-    address: &str,
+    literal_detail: &str,
     words: &[&str],
 ) -> Option<(usize, Reverse<i64>)> {
+    if words.is_empty() {
+        return Some(Default::default());
+    }
     let names: Vec<_> = names.collect();
     let literals: Vec<_> = names.iter().map(|name| name.to_lowercase()).collect();
-    let address = address.to_lowercase();
+    let literal_detail = literal_detail.to_lowercase();
     let mut labels = None;
     rank_terms(
         words,
         can_abbreviate_name,
-        |word| address.contains(word) || literals.iter().any(|name| name.contains(word)),
+        |word| literal_detail.contains(word) || literals.iter().any(|name| name.contains(word)),
         |word| {
             let labels = labels.get_or_insert_with(|| {
                 names

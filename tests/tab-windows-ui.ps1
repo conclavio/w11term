@@ -155,7 +155,10 @@ function Open-WindowSearch([IntPtr]$Hwnd, [string]$Query, [string]$Result) {
     $window = $Hwnd
     Press-Key 0x70 # F1, fixture Find window shortcut
     $field = Wait-PickerEditor 'Search windows' "F1 for '$Query'"
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
+    $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $value.SetValue('w11term fixture search with no matching window')
+    $null = Wait-Until 'window search renders an empty result' { Find-Here $Hwnd 'No matching windows' }
+    $value.SetValue($Query)
     $null = Wait-Until "window search result '$Result'" { Find-Here $Hwnd $Result }
 }
 
@@ -2479,7 +2482,9 @@ try {
         return
     }
     Write-Output "Moving split from source $origin"
-    if ($FirstClose -eq 'Context') {
+    if ($FirstClose -in 'Search','WindowName','WindowSearch') {
+        $null = Control @('move-tab','--pane',"$($ssh.id)",'--new-window')
+    } elseif ($FirstClose -eq 'Context') {
         $window = $origin
         Expect-Focus $origin $anchor.id 'The source shell is active before opening the background tab menu' -PrepareWindow
         Press-Key 0x79 # F10 enters copy mode on the source shell.
@@ -2700,14 +2705,14 @@ try {
         $null = [TabFixtureWindows]::ShowWindowAsync($destination, 7)
         $null = Wait-Until 'inactive destination window minimizes' { [TabFixtureWindows]::IsIconic($destination) }
         $result = "Window ${newOwner}${separator}Production Fleet    Destination PowerShell"
-        Open-WindowSearch $origin 'fleet destination' $result
+        Open-WindowSearch $origin 'PrdFlt DstPS' $result
         $window = $origin
         Press-Key 27
         $null = Wait-Until 'Escape dismisses Find window' { !(Find-Here $origin 'Search windows') }
         Expect-Focus $origin $anchor.id 'Escape leaves the original window active'
         if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Escape restored the destination window' }
 
-        Open-WindowSearch $origin 'Production Fleet' $result
+        Open-WindowSearch $origin "Window $newOwner DstPS" $result
         Press-Key 13
         Expect-Focus $destination $helper.id 'Find window restores the last active PowerShell tab'
         if ([TabFixtureWindows]::IsIconic($destination)) { throw 'The destination did not restore' }
@@ -2744,7 +2749,7 @@ try {
             throw 'Renaming the detached window changed the source window title'
         }
         $tabResult = "Cockpit tools    Window ${newOwner}${separator}${name}${separator}Tab 1"
-        Open-TabSearch $origin 'fleet cockpit' $tabResult
+        Open-TabSearch $origin 'PrdFlt CkptTls' $tabResult
         $window = $origin
         Press-Key 27
         $null = Wait-Until 'tab search closes before finding a pane by window name' {
@@ -2790,7 +2795,7 @@ try {
         $last = $origin
     } elseif ($FirstClose -eq 'Search') {
         $join = [char]0x00b7
-        $splitQuery = "Window $newOwner cockpit"
+        $splitQuery = "Window $newOwner CkptTls"
         $splitResult = "Cockpit tools    Window $newOwner $join Tab 1"
         Open-TabSearch $origin $splitQuery $splitResult
         $window = $origin

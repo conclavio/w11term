@@ -402,6 +402,7 @@ fn search_tabs(
     let Some((window_filter, query)) = tab_windows::window_query(query) else {
         return Vec::new();
     };
+    let words: Vec<_> = query.split_whitespace().collect();
     let mut matches = Vec::new();
     for tab_windows::WindowEntries {
         window,
@@ -415,39 +416,38 @@ fn search_tabs(
         let sibling = window != source;
         let window_label =
             (sibling || name.is_some()).then(|| tab_windows::window_label(window, name.as_ref()));
-        let name_query = name.as_ref().map(|name| name.as_str().to_lowercase());
+        let name = name.as_ref().map(|name| name.as_str());
         for (index, tab) in entries.iter().enumerate() {
-            let title = tab.title.to_lowercase();
             let position = format!("Tab {}", index + 1);
+            let names = std::iter::once(tab.title.as_str()).chain(name);
+            let Some(rank) = fuzzy::rank_names(names, &position, &words) else {
+                continue;
+            };
+            let title = tab.title.to_lowercase();
             let position_query = position.to_lowercase();
-            let terms = format!("{title} {position_query}");
-            if query.split_whitespace().all(|word| {
-                terms.contains(word) || name_query.as_ref().is_some_and(|name| name.contains(word))
-            }) {
-                let rank = (
+            matches.push((
+                (
+                    rank,
                     title != query,
                     position_query != query,
                     !title.starts_with(&query),
                     sibling,
-                );
-                matches.push((
-                    rank,
-                    Row {
-                        id: CommandId::FocusTab(window, tab.group),
-                        label: tab.title.clone(),
-                        chord: match (
-                            window_label.as_deref(),
-                            !sibling && Some(tab.group) == active,
-                        ) {
-                            (Some(label), true) => format!("{label} · {position} · Current"),
-                            (Some(label), false) => format!("{label} · {position}"),
-                            (None, true) => format!("{position} · Current"),
-                            (None, false) => position,
-                        },
-                        enabled: true,
+                ),
+                Row {
+                    id: CommandId::FocusTab(window, tab.group),
+                    label: tab.title.clone(),
+                    chord: match (
+                        window_label.as_deref(),
+                        !sibling && Some(tab.group) == active,
+                    ) {
+                        (Some(label), true) => format!("{label} · {position} · Current"),
+                        (Some(label), false) => format!("{label} · {position}"),
+                        (None, true) => format!("{position} · Current"),
+                        (None, false) => position,
                     },
-                ));
-            }
+                    enabled: true,
+                },
+            ));
         }
     }
     matches.sort_by_key(|(rank, _)| *rank);
@@ -1544,9 +1544,38 @@ mod tests {
         assert_eq!(named.len(), 1);
         assert_eq!(named[0].id, CommandId::FocusTab(12, 11));
 
-        let selected = search_tabs("  BUILD  window 2  tab 2  ", 1, Some(8), windows);
+        let abbreviated = search_tabs("WstCst Bld", 1, Some(8), windows.clone());
+        assert_eq!(abbreviated.len(), 1);
+        assert_eq!(abbreviated[0].id, CommandId::FocusTab(12, 11));
+
+        let selected = search_tabs("  Bld  window 2  tab 2  ", 1, Some(8), windows);
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].id, CommandId::FocusTab(2, 10));
+    }
+
+    #[test]
+    fn tab_search_ranks_literal_matches_ahead_of_abbreviations() {
+        let windows = [tab_windows::WindowEntries {
+            window: 1,
+            name: None,
+            entries: [
+                SearchTab {
+                    group: 8,
+                    title: "Build logs".into(),
+                },
+                SearchTab {
+                    group: 9,
+                    title: "Last blg".into(),
+                },
+            ]
+            .into(),
+        }];
+
+        let rows = search_tabs("blg", 1, Some(8), windows);
+        assert_eq!(
+            rows.iter().map(|row| &row.id).collect::<Vec<_>>(),
+            [&CommandId::FocusTab(1, 9), &CommandId::FocusTab(1, 8)]
+        );
     }
 
     #[test]

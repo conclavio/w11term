@@ -118,24 +118,26 @@ fn search_windows<'a>(
     let Some((filter, query)) = window_query(query) else {
         return Vec::new();
     };
+    let words: Vec<_> = query.split_whitespace().collect();
     let mut matches = Vec::new();
     for (window, name, active_title) in windows {
         if filter.is_some_and(|id| id != window) {
             continue;
         }
         let label = window_label(window, name);
-        let label_lower = label.to_lowercase();
-        let title_lower = active_title.to_lowercase();
-        if !query
-            .split_whitespace()
-            .all(|word| label_lower.contains(word) || title_lower.contains(word))
-        {
+        let names = name.map(TabTitle::as_str).into_iter().chain([active_title]);
+        let Some(rank) = command_palette::fuzzy::rank_names(names, &label, &words) else {
             continue;
-        }
+        };
         let current = window == source;
         let exact_name = name.is_some_and(|name| name.as_str().to_lowercase() == query);
         matches.push((
-            (!exact_name, title_lower != query, current),
+            (
+                rank,
+                !exact_name,
+                active_title.to_lowercase() != query,
+                current,
+            ),
             command_palette::Row {
                 id: command_palette::CommandId::FocusWindow(window),
                 label,
@@ -1806,6 +1808,10 @@ mod tests {
         assert_eq!(rows[0].label, "Window 2 · Production Fleet");
         assert_eq!(rows[0].chord, "Build logs");
 
+        let rows = search_windows("prdflt BLG", 1, windows);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, CommandId::FocusWindow(2));
+
         let rows = search_windows("window 2 build", 1, windows);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, CommandId::FocusWindow(2));
@@ -1816,6 +1822,10 @@ mod tests {
         assert_eq!(rows[0].id, CommandId::FocusWindow(2));
         assert_eq!(rows[1].id, CommandId::FocusWindow(1));
         assert_eq!(rows[1].chord, "Local console · Current");
+
+        let rows = search_windows("blg", 1, [(2, None, "Build logs"), (12, None, "Old blg")]);
+        assert_eq!(rows[0].id, CommandId::FocusWindow(12));
+        assert_eq!(rows[1].id, CommandId::FocusWindow(2));
     }
 
     #[test]
