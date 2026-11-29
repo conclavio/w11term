@@ -3,6 +3,7 @@
 from pathlib import Path
 import os
 import subprocess
+import tempfile
 import unittest
 
 
@@ -65,6 +66,61 @@ class HealthProbe(unittest.TestCase):
         self.assertEqual(entry[2], own[19])
         self.assertEqual(entry[6], b"wk) x?end?z")
         self.assertIn(b"process-end\tcomplete", lines)
+
+    def disk_probe(self, path, mount_id=None):
+        if mount_id is None:
+            mount_id = subprocess.check_output(
+                ["findmnt", "--noheadings", "--raw", "--output", "ID", "--target", path],
+                text=True,
+            ).strip()
+        encoded = "".join(f"\\0{byte:03o}" for byte in os.fsencode(path))
+        return subprocess.run(
+            ["/bin/bash", ROOT / "src/ssh/health-disk-probe.sh", mount_id, encoded],
+            capture_output=True,
+            timeout=8,
+        )
+
+    def test_disk_probe_keeps_raw_names_and_refuses_a_changed_mount_or_symlink(self):
+        with tempfile.TemporaryDirectory(prefix="w11term disk '") as directory:
+            directory = os.fsencode(Path(directory).resolve())
+            child = directory + b"/logs\t2025\n\xff"
+            os.mkdir(child)
+            with open(child + b"/allocated", "wb") as file:
+                file.write(b"x" * 131072)
+            link = directory + b"/linked"
+            os.symlink(child, link)
+
+            result = self.disk_probe(directory)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            records = result.stdout.split(b"\0")
+            self.assertEqual(records[0], b"w11term-health-disk-v1")
+            self.assertEqual(records[-2], b"disk-end=complete")
+            usage = {path: int(size) for size, path in (
+                entry.split(b"\t", 1) for entry in records[1:-2] if entry
+            )}
+            self.assertIn(directory, usage)
+            self.assertGreaterEqual(usage[child], os.stat(child + b"/allocated").st_blocks * 512)
+            self.assertNotIn(link, usage)
+
+            mismatch = self.disk_probe(directory, "0")
+            self.assertEqual(mismatch.returncode, 2)
+            self.assertIn(b"selected mount changed", mismatch.stderr)
+            refused = self.disk_probe(link)
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn(b"symbolic link", refused.stderr)
+
+    def test_disk_probe_caps_large_directory_lists(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for index in range(1028):
+                (Path(directory) / str(index)).mkdir()
+            result = self.disk_probe(Path(directory).resolve())
+            self.assertEqual(result.returncode, 0, result.stderr)
+            records = result.stdout.split(b"\0")
+            rows = [row for row in records if b"\t" in row]
+            self.assertGreater(len(rows), 0)
+            self.assertLessEqual(len(rows), 1025)
+            root = os.fsencode(Path(directory).resolve())
+            self.assertFalse(any(row.split(b"\t", 1)[1] == root for row in rows))
 
 
 if __name__ == "__main__":

@@ -335,6 +335,73 @@ impl server::Handler for Peer {
         s: &mut server::Session,
     ) -> anyhow::Result<()> {
         #[cfg(feature = "ui-smoke")]
+        if let Some((_, arguments)) = std::str::from_utf8(command)
+            .ok()
+            .filter(|command| command.starts_with("/bin/bash -c '# w11term-health-disk-v1"))
+            .and_then(|command| command.rsplit_once(" w11term-health-disk "))
+            && let Ok(mode) = fs::read_to_string(self.root.join("disk-mode"))
+        {
+            let (mount, argument) = arguments.split_once(' ').unwrap();
+            let encoded = argument
+                .strip_prefix('\'')
+                .unwrap()
+                .strip_suffix('\'')
+                .unwrap();
+            let mut directory = Vec::new();
+            let (chunks, remainder) = encoded.as_bytes().as_chunks::<5>();
+            anyhow::ensure!(remainder.is_empty(), "invalid fixture path");
+            for chunk in chunks {
+                anyhow::ensure!(chunk.starts_with(b"\\0"), "invalid fixture octal byte");
+                directory.push(u8::from_str_radix(std::str::from_utf8(&chunk[2..])?, 8)?);
+            }
+            let directory = String::from_utf8(directory)?;
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("disk-trace"))?,
+                "scan {c} {mount} {directory}"
+            )?;
+            let header = b"w11term-health-disk-v1\0".as_slice();
+            let payload = match (mount, directory.as_str()) {
+                ("22", "/data archive") => [
+                    header,
+                    b"2147483648\t/data archive/media\0",
+                    b"3221225472\t/data archive/logs\0",
+                    b"5368709120\t/data archive\0",
+                    b"\0disk-end=complete\0",
+                ]
+                .concat(),
+                ("22", "/data archive/logs") => [
+                    header,
+                    b"4096\t/data archive/logs/old\0",
+                    b"\0disk-end=partial\0",
+                ]
+                .concat(),
+                _ => anyhow::bail!("unexpected disk scan target {mount} {directory}"),
+            };
+            s.channel_success(c)?;
+            let handle = s.handle();
+            let release = self.root.join("disk-release");
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(12), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, payload).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if command.starts_with(b"/bin/sh -c '# w11term-health-v1")
             && let Ok(mode) = fs::read_to_string(self.root.join("health-mode"))
         {

@@ -2,6 +2,8 @@ use super::*;
 use tokio::sync::oneshot;
 use w11term::ssh::health::{Process, Processes, Snapshot};
 
+mod disk;
+
 pub(super) const LABEL: &str = "SSH Health";
 const POLL: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(15);
@@ -25,6 +27,7 @@ pub enum Action {
     Refresh,
     Expanded(usize, bool),
     Sample(Arc<()>, Result<Box<Snapshot>, String>),
+    Disk(disk::Action),
 }
 
 struct Pending {
@@ -61,6 +64,8 @@ pub(super) struct Panel {
     last_process_start: Option<Instant>,
     reading: Option<Reading>,
     error: Option<String>,
+    disk: Option<disk::Navigation>,
+    disk_revision: u64,
 }
 
 impl Panel {
@@ -75,6 +80,7 @@ impl Panel {
         self.endpoint = endpoint;
         self.pending = None;
         self.reading = None;
+        self.disk = None;
         self.next_sample = None;
         self.last_process_start = None;
         self.error = None;
@@ -92,6 +98,9 @@ impl Panel {
     fn set_expanded(&mut self, index: usize, open: bool) {
         let was_sampling_processes = self.wants_processes();
         self.expanded[index] = open;
+        if index == Resource::Disk as usize && !open {
+            self.disk = None;
+        }
         match (was_sampling_processes, self.wants_processes()) {
             (false, true) => self.next_sample = Some(self.next_process_sample(Instant::now())),
             (true, false)
@@ -107,11 +116,31 @@ impl Panel {
         }
     }
 
-    fn finish(&mut self, result: Result<Box<Snapshot>, String>, included_processes: bool) {
+    fn finish(
+        &mut self,
+        result: Result<Box<Snapshot>, String>,
+        included_processes: bool,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        let Some(connection) = self.connection else {
+            return;
+        };
         let now = Instant::now();
         match result {
             Ok(snapshot) => {
-                self.reading = Some(Reading::new(*snapshot, self.reading.as_ref()));
+                if self
+                    .disk
+                    .as_ref()
+                    .is_some_and(|disk| !disk.mount_exists(&snapshot.mounts))
+                {
+                    self.disk = None;
+                }
+                self.reading = Some(Reading::new(
+                    *snapshot,
+                    self.reading.as_ref(),
+                    connection,
+                    ctx.sender(),
+                ));
                 self.error = None;
                 self.next_sample = Some(if !included_processes && self.wants_processes() {
                     self.next_process_sample(now)
@@ -128,7 +157,12 @@ impl Panel {
 }
 
 impl Reading {
-    fn new(snapshot: Snapshot, previous: Option<&Self>) -> Self {
+    fn new(
+        snapshot: Snapshot,
+        previous: Option<&Self>,
+        connection: Connection,
+        sender: LocalSender<Message>,
+    ) -> Self {
         let before = previous.map(|reading| &reading.snapshot);
         let cpu = before.and_then(|before| snapshot.cpu.utilization(before.cpu));
         let cores = rows(
@@ -140,20 +174,11 @@ impl Reading {
             }),
             previous.map(|before| &before.cores),
         );
-        let mounts = rows(
-            snapshot.mounts.iter().map(|mount| {
-                let path = diagnostics::safe_text(&mount.path).replace('\t', "\\t");
-                let filesystem = diagnostics::safe_text(&mount.filesystem);
-                let detail = mount.space.as_ref().map_or(filesystem.clone(), |space| {
-                    format!(
-                        "{filesystem} · {} free of {}",
-                        bytes(space.available),
-                        bytes(space.total)
-                    )
-                });
-                (path, detail)
-            }),
+        let mounts = disk::mount_rows(
+            &snapshot.mounts,
             previous.map(|before| &before.mounts),
+            connection,
+            sender,
         );
         let rankings = match &snapshot.processes {
             Processes::Sample(sample) => {
@@ -339,6 +364,7 @@ impl TerminalApp {
             Action::Close => self.health.close(),
             Action::Refresh => self.health.next_sample = None,
             Action::Expanded(index, open) => self.health.set_expanded(index, open),
+            Action::Disk(action) => self.health_disk_action(action, ctx),
             Action::Sample(ticket, result)
                 if self
                     .health
@@ -347,7 +373,7 @@ impl TerminalApp {
                     .is_some_and(|pending| Arc::ptr_eq(&pending.ticket, &ticket)) =>
             {
                 let included_processes = self.health.pending.take().unwrap().include_processes;
-                self.health.finish(result, included_processes);
+                self.health.finish(result, included_processes, ctx);
             }
             _ => {}
         }
@@ -387,6 +413,11 @@ impl TerminalApp {
         if self.health.pending.is_some()
             || self
                 .health
+                .disk
+                .as_ref()
+                .is_some_and(disk::Navigation::scanning)
+            || self
+                .health
                 .next_sample
                 .is_some_and(|next| Instant::now() < next)
         {
@@ -398,7 +429,7 @@ impl TerminalApp {
         let target = match session.health_target(connection.generation) {
             Ok(target) => target,
             Err(error) => {
-                self.health.finish(Err(error.to_string()), false);
+                self.health.finish(Err(error.to_string()), false, ctx);
                 return;
             }
         };
@@ -539,7 +570,7 @@ fn health_resources(
         .mounts
         .iter()
         .rev()
-        .find(|item| item.path == "/")
+        .find(|item| item.path.is_root())
         .and_then(|item| item.space.as_ref())
         .and_then(|space| space.used_percent())
         .map_or_else(
@@ -586,9 +617,14 @@ fn health_resources(
             },
         ),
         expand(Resource::Disk, "Disk", disk, &|| {
-            ItemsRepeater::new()
-                .virtual_source(reading.mounts.clone())
-                .into()
+            health.disk.as_ref().map_or_else(
+                || {
+                    ItemsRepeater::new()
+                        .virtual_source(reading.mounts.clone())
+                        .into()
+                },
+                |disk| disk.view(ctx),
+            )
         }),
         KeyedView::new(
             "load",

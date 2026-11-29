@@ -7,6 +7,9 @@ $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $trace = Join-Path $fixture 'health-trace'
 $mode = Join-Path $fixture 'health-mode'
 $release = Join-Path $fixture 'health-release'
+$diskMode = Join-Path $fixture 'disk-mode'
+$diskTrace = Join-Path $fixture 'disk-trace'
+$diskRelease = Join-Path $fixture 'disk-release'
 $tick = [char]9
 
 function Write-Snapshot([switch]$Second) {
@@ -145,6 +148,43 @@ try {
     $null = Wait-Until 'disk includes local and remote mountpoints' {
         (Find-Element '/data archive') -and (Find-Element '/net') -and (Find-Element 'nfs4')
     }
+    if (Get-Content -LiteralPath $diskTrace) { throw 'Disk scanned before selecting a mount' }
+    [IO.File]::WriteAllText($diskMode, 'hold')
+    Click-Health 'Scan disk /data archive'
+    $null = Wait-Until 'mount ID and path reach the tool-only disk channel' {
+        Get-Content -LiteralPath $diskTrace | Where-Object { $_ -match '^scan [0-9]+ 22 /data archive$' }
+    }
+    Assert-LiveShell $remote 'shell-live-during-disk-scan/'
+    [IO.File]::WriteAllText($diskMode, 'sample')
+    [IO.File]::WriteAllText($diskRelease, '')
+    $null = Wait-Until 'largest directories are sorted by allocated bytes' {
+        $logs = Find-Element 'Scan directory logs' $button -Visible
+        $media = Find-Element 'Scan directory media' $button -Visible
+        $logs -and $media -and $logs.Current.BoundingRectangle.Top -lt $media.Current.BoundingRectangle.Top
+    }
+    Click-Health 'Scan directory logs'
+    $null = Wait-Until 'a partial child scan still shows finished directories' {
+        (Find-Element 'Partial disk scan') -and (Find-Element 'Scan directory old' $button)
+    }
+    Click-Health 'Up'
+    $null = Wait-Until 'Up rescans the parent on the same mount' {
+        (Find-Element 'Scan directory logs' $button) -and
+            @(Get-Content -LiteralPath $diskTrace | Where-Object { $_ -match '^scan [0-9]+ 22 /data archive$' }).Count -eq 2
+    }
+    Remove-Item -LiteralPath $diskRelease -ErrorAction Stop
+    [IO.File]::WriteAllText($diskMode, 'hold')
+    Click-Health 'Rescan'
+    $scan = Wait-Until 'the rescan is held before cancellation' {
+        $requests = @(Get-Content -LiteralPath $diskTrace | Where-Object { $_ -match '^scan [0-9]+ 22 /data archive$' })
+        if ($requests.Count -eq 3) { $requests[-1] }
+    }
+    $scanChannel = $scan.Split(' ')[1]
+    Click-Health 'Stop disk scan'
+    $null = Wait-Until 'Stop closes only the disk scan channel' {
+        (Find-Element 'Disk scan stopped') -and ((Get-Content -LiteralPath $trace) -contains "close $scanChannel")
+    }
+    Click-Health 'Mounts'
+    $null = Wait-Until 'the mount list returns without starting a scan' { Find-Element 'Scan disk /data archive' $button }
     Set-NativeExpansion 'Disk' $false
 
     [IO.File]::WriteAllText($mode, 'reject')

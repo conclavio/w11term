@@ -4,6 +4,8 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::sync::{oneshot, watch};
 
+mod disk;
+pub use disk::{RemotePath, Usage as DiskUsage};
 mod processes;
 pub use processes::{Process, ProcessSample, Processes};
 
@@ -32,35 +34,50 @@ impl Target {
     pub fn sample_blocking(
         self,
         include_processes: bool,
-        mut cancel: oneshot::Receiver<()>,
+        cancel: oneshot::Receiver<()>,
     ) -> Result<Snapshot> {
+        let (deadline, limit, args) = if include_processes {
+            (
+                PROCESS_DEADLINE,
+                PROCESS_MAX_OUTPUT,
+                " w11term-health processes",
+            )
+        } else {
+            (DEADLINE, MAX_OUTPUT, "")
+        };
+        let command = format!("/bin/sh -c {}{args}", triage::quote(PROBE));
+        parse(&self.read_blocking("SSH Health", command, deadline, limit, cancel)?)
+    }
+
+    fn read_blocking(
+        self,
+        operation: &'static str,
+        command: String,
+        deadline: Duration,
+        limit: usize,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<Vec<u8>> {
         super::NETWORK.block_on(async move {
             let Self { link, mut lease } = self;
-            let (deadline, limit, args) = if include_processes {
-                (PROCESS_DEADLINE, PROCESS_MAX_OUTPUT, " w11term-health processes")
-            } else {
-                (DEADLINE, MAX_OUTPUT, "")
-            };
             let sample = async {
                 let _permit = link.lock_health().await;
-                let command = format!("/bin/sh -c {}{args}", triage::quote(PROBE));
                 let mut stdout = Vec::new();
                 triage::read_diagnostic(
                     &link,
-                    "SSH Health",
+                    operation,
                     command,
                     limit,
                     &mut stdout,
                     None,
                 )
                 .await?;
-                parse(&stdout)
+                Ok(stdout)
             };
             tokio::select! {
                 biased;
-                _ = &mut cancel => bail!("SSH Health sampling was canceled"),
+                _ = &mut cancel => bail!("{operation} was canceled"),
                 _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
-                response = tokio::time::timeout(deadline, sample) => response.context("SSH Health probe timed out")?,
+                response = tokio::time::timeout(deadline, sample) => response.with_context(|| format!("{operation} timed out"))?,
             }
         })
     }
@@ -132,7 +149,7 @@ impl Space {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Mount {
     pub id: u32,
-    pub path: String,
+    pub path: RemotePath,
     pub filesystem: String,
     pub space: Option<Space>,
 }
@@ -160,7 +177,7 @@ fn cpu_ticks(fields: &mut std::str::Split<'_, char>) -> Result<CpuTicks> {
     Ok(CpuTicks(ticks))
 }
 
-fn memory(fields: BTreeMap<&str, u64>) -> Result<Memory> {
+fn memory(fields: BTreeMap<String, u64>) -> Result<Memory> {
     let total = *fields.get("MemTotal").context("Missing memory total")?;
     ensure!(total != 0, "Invalid memory total");
     let free = *fields.get("MemFree").context("Missing free memory")?;
@@ -191,33 +208,10 @@ fn memory(fields: BTreeMap<&str, u64>) -> Result<Memory> {
     })
 }
 
-fn mount_path(encoded: &str) -> String {
-    let mut bytes = Vec::with_capacity(encoded.len());
-    let mut source = encoded.as_bytes();
-    while let Some((&first, rest)) = source.split_first() {
-        let decoded = source.get(..4).and_then(|escape| match escape {
-            b"\\040" => Some(b' '),
-            b"\\011" => Some(b'\t'),
-            b"\\012" => Some(b'\n'),
-            b"\\134" => Some(b'\\'),
-            _ => None,
-        });
-        if let Some(byte) = decoded {
-            bytes.push(byte);
-            source = &source[4..];
-        } else {
-            bytes.push(first);
-            source = rest;
-        }
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
 fn parse(raw: &[u8]) -> Result<Snapshot> {
-    let text = String::from_utf8_lossy(raw);
-    let text = text
-        .strip_prefix("w11term-health-v1\n")
-        .and_then(|text| text.strip_suffix("end\n"))
+    let body = raw
+        .strip_prefix(b"w11term-health-v1\n")
+        .and_then(|raw| raw.strip_suffix(b"\nend\n"))
         .context("Incomplete or unsupported Linux Health reply")?;
     let mut uptime_seconds = None;
     let mut load = None;
@@ -227,7 +221,8 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
     let mut mounts = BTreeMap::new();
     let mut spaces = BTreeMap::new();
     let mut processes = processes::Decoder::default();
-    for line in text.lines() {
+    for raw_line in body.split(|&byte| byte == b'\n') {
+        let line = String::from_utf8_lossy(raw_line);
         let mut fields = line.split('\t');
         match fields.next().context("Missing Health record type")? {
             "uptime" => {
@@ -271,14 +266,17 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
                 let field = fields.next().context("Missing memory field")?;
                 let kib: u64 = fields.next().context("Missing memory amount")?.parse()?;
                 meminfo.insert(
-                    field,
+                    field.to_owned(),
                     kib.checked_mul(1024).context("Invalid memory amount")?,
                 );
             }
             "mount" => {
                 let id = fields.next().context("Missing mount ID")?.parse()?;
-                let path = fields.next().context("Missing mount path")?;
-                ensure!(path.starts_with('/'), "Invalid mount path");
+                let path = raw_line
+                    .split(|&byte| byte == b'\t')
+                    .nth(2)
+                    .context("Missing mount path")?;
+                let _ = fields.next();
                 let filesystem = fields.next().context("Missing filesystem type")?.to_owned();
                 ensure!(
                     mounts.len() < MAX_MOUNTS,
@@ -290,7 +288,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
                             id,
                             Mount {
                                 id,
-                                path: mount_path(path),
+                                path: RemotePath::mount(path)?,
                                 filesystem,
                                 space: None
                             }
@@ -303,8 +301,8 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
                 let total = fields.next().context("Missing filesystem size")?.parse()?;
                 let used = fields.next().context("Missing used space")?.parse()?;
                 let available = fields.next().context("Missing available space")?.parse()?;
-                let path = line
-                    .splitn(5, '\t')
+                let path = raw_line
+                    .splitn(5, |&byte| byte == b'\t')
                     .nth(4)
                     .context("Missing filesystem path")?;
                 spaces.insert(
@@ -325,7 +323,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
     let mut mounts: Vec<_> = mounts.into_values().collect();
     // A path may refer to multiple mounts. df reports the visible mount only.
     for item in mounts.iter_mut().rev() {
-        item.space = spaces.remove(item.path.as_str());
+        item.space = spaces.remove(item.path.as_bytes());
     }
     mounts.sort_by(|a, b| a.path.cmp(&b.path).then(a.id.cmp(&b.id)));
     Ok(Snapshot {
@@ -382,7 +380,7 @@ mod tests {
             snapshot.mounts[0].space.as_ref().unwrap().used_percent(),
             Some(56)
         );
-        assert_eq!(snapshot.mounts[1].path, "/media/New Drive");
+        assert_eq!(snapshot.mounts[1].path.display(), "/media/New Drive");
         assert_eq!(snapshot.mounts[1].space.as_ref().unwrap().total, 500);
         assert!(snapshot.mounts[2].space.is_none());
     }
@@ -391,5 +389,11 @@ mod tests {
     fn truncated_frames_and_nonfinite_loads_are_rejected() {
         assert!(parse(b"w11term-health-v1\nuptime\t12\n").is_err());
         assert!(parse(b"w11term-health-v1\nload\tNaN\t0\t0\nend\n").is_err());
+    }
+
+    #[test]
+    fn mount_inventory_keeps_non_utf8_path_bytes_for_navigation() {
+        let snapshot = parse(b"w11term-health-v1\nuptime\t1.0\nload\t0\t0\t0\ncpu\tcpu\t1\t2\t3\t4\nmemory\tMemTotal\t8\nmemory\tMemFree\t4\nmount\t8\t/a\\040b\xff\tfuse\nend\n").unwrap();
+        assert_eq!(snapshot.mounts[0].path.as_bytes(), b"/a b\xff");
     }
 }
