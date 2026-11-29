@@ -418,6 +418,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.json"),
                             }),
                         ),
+                        Kind::HealthSnapshot => (w!("Open SSH Health snapshot"), None),
                         Kind::SyscallTrace => (w!("Choose failing syscall trace"), None),
                         Kind::PacketCapture => (
                             w!("Choose after packet capture"),

@@ -11,7 +11,9 @@ mod network;
 mod pressure;
 mod process_list;
 mod report;
+mod saved;
 mod width;
+pub(super) use saved::{TITLE as SAVED_TITLE, recognizes as recognizes_snapshot};
 
 pub(super) const LABEL: &str = "SSH Health";
 const POLL: Duration = Duration::from_secs(5);
@@ -45,6 +47,8 @@ pub enum Action {
     Processes(process_list::Action),
     CaptureInterface(flame_graph::Connection, String),
     SaveSnapshot(flame_graph::Connection),
+    SavedExpanded(Arc<()>, usize, bool),
+    SavedLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
     Resize(u64, width::Action),
 }
 
@@ -80,6 +84,7 @@ struct Rankings {
 #[derive(Default)]
 pub(super) struct Panel {
     pub(super) open: bool,
+    saved: Option<saved::ViewState>,
     connection: Option<Connection>,
     endpoint: Option<String>,
     expanded: [bool; 6],
@@ -109,8 +114,20 @@ impl Panel {
                     .is_some_and(inventory::Browser::has_search_field))
     }
 
-    pub(super) fn close(&mut self) {
+    pub(super) fn showing_snapshot(&self) -> bool {
+        self.open && self.saved.is_some()
+    }
+
+    pub(super) fn snapshot_ticket(&self) -> Option<Arc<()>> {
+        self.saved.as_ref().and_then(saved::ViewState::pending)
+    }
+
+    pub(super) fn close(&mut self, control: &mut diagnostics::ControlOpen) {
+        if let Some(ticket) = self.snapshot_ticket() {
+            control.cancel(&ticket);
+        }
         self.open = false;
+        self.saved = None;
         self.resize.close();
         self.timer = None;
         self.inventory = None;
@@ -456,9 +473,14 @@ fn caption(value: &str) -> TextBlock {
 }
 
 impl TerminalApp {
+    pub(super) fn close_health(&mut self) {
+        self.health.close(&mut self.diagnostic_control);
+    }
+
     pub(super) fn health_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         match action {
-            Action::Open if !self.health.open => {
+            Action::Open if !self.health.open || self.health.saved.is_some() => {
+                self.close_health();
                 self.command_reference.close();
                 self.set_diagnostics_drawer(None);
                 self.health.open = true;
@@ -469,7 +491,13 @@ impl TerminalApp {
                 })
                 .ok();
             }
-            Action::Close => self.health.close(),
+            Action::Close => {
+                let saved = self.health.showing_snapshot();
+                self.close_health();
+                if saved {
+                    self.close_empty_diagnostics_window(ctx);
+                }
+            }
             Action::Refresh => self.health.next_sample = None,
             Action::Expanded(index, open) => self.health.set_expanded(index, open),
             Action::Disk(action)
@@ -498,6 +526,19 @@ impl TerminalApp {
             Action::Processes(action) if self.health.open => self.health.process_action(action),
             Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
             Action::SaveSnapshot(source) => self.save_health_snapshot(source, ctx),
+            Action::SavedExpanded(visit, index, open) => {
+                if let Some(saved::ViewState::Ready {
+                    visit: current,
+                    expanded,
+                    ..
+                }) = &mut self.health.saved
+                    && Arc::ptr_eq(current, &visit)
+                    && let Some(value) = expanded.get_mut(index)
+                {
+                    *value = open;
+                }
+            }
+            Action::SavedLoaded(ticket, result) => self.health_snapshot_loaded(ticket, result, ctx),
             Action::Resize(epoch, action) => self.resize_health(epoch, action),
             Action::Sample(ticket, result)
                 if self
@@ -523,7 +564,10 @@ impl TerminalApp {
             || self.flame_graph.open
             || self.packet_capture.open
         {
-            self.health.close();
+            self.close_health();
+            return;
+        }
+        if self.health.saved.is_some() {
             return;
         }
         let connection = self.triage_session().and_then(|session| {
@@ -600,6 +644,9 @@ impl TerminalApp {
 
     fn health_view(&self, ctx: &ViewContext<Self>) -> View {
         let health = &self.health;
+        if let Some(saved) = &health.saved {
+            return saved.view(ctx);
+        }
         let inventory = health.inventory.as_ref();
         let processes = health.processes.as_ref();
         let (title, refresh) = if let Some(inventory) = inventory {

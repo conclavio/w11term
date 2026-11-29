@@ -197,7 +197,9 @@ impl Recent {
     }
 
     fn baseline_menu(&self, entry: &Entry) -> BaselineMenu {
-        if entry.artifact.packet_excerpt_pair().is_some() {
+        if !entry.artifact.kind.supports_comparison()
+            || entry.artifact.packet_excerpt_pair().is_some()
+        {
             return BaselineMenu::Unavailable;
         }
         match self.baseline.as_ref() {
@@ -211,7 +213,8 @@ impl Recent {
 }
 
 fn can_compare_history(before: &Artifact, after: &Artifact) -> bool {
-    before.kind == after.kind
+    before.kind.supports_comparison()
+        && before.kind == after.kind
         && before != after
         && before.packet_excerpt_pair().is_none()
         && after.packet_excerpt_pair().is_none()
@@ -368,7 +371,7 @@ fn diagnostic_file_menu(
             "Copy paths"
         };
         let mut items = Vec::new();
-        if matches!(baseline, BaselineMenu::Unavailable) {
+        if entry.artifact.packet_excerpt_pair().is_some() {
             items.extend([
                 MenuItem::item("open-before", "Open Before capture"),
                 MenuItem::item("open-after", "Open After capture"),
@@ -467,6 +470,7 @@ fn display_filename(path: &Path) -> String {
 fn artifact_kind(artifact: &Artifact) -> &'static str {
     match artifact.kind {
         Kind::TriageReport => "Linux triage report",
+        Kind::HealthSnapshot => "SSH Health snapshot",
         Kind::CpuProfile => "Folded CPU profile",
         Kind::PacketCapture if artifact.packet_excerpt_pair().is_some() => "Packet excerpts",
         Kind::PacketCapture => "Packet capture",
@@ -625,6 +629,7 @@ impl TerminalApp {
         match kind {
             Kind::CpuProfile => self.flame_graph.pending.clone(),
             Kind::TriageReport => self.triage.pending.clone(),
+            Kind::HealthSnapshot => self.health.snapshot_ticket(),
             Kind::PacketCapture => self.packet_capture.pending.clone(),
             Kind::SyscallTrace => match &self.tabs.active()?.page {
                 Page::SyscallTrace(page) => page.pending.clone(),
@@ -868,6 +873,7 @@ impl TerminalApp {
                 self.compare_saved_diagnostics(&before.artifact, &after.artifact, ctx);
                 return;
             }
+            Kind::HealthSnapshot => return,
         };
         self.note_comparison_busy(started);
     }
@@ -940,6 +946,7 @@ impl TerminalApp {
             return;
         }
         match (artifact.kind, artifact.paths.as_slice()) {
+            (Kind::HealthSnapshot, [path]) => self.open_saved_health_snapshot(path.clone(), ctx),
             (Kind::TriageReport, [path]) => {
                 self.set_diagnostics_drawer(Some(Drawer::Triage));
                 self.triage_action(triage::Action::OpenReport(Some(path.clone())), ctx);
@@ -1039,6 +1046,7 @@ impl TerminalApp {
 
     pub(super) fn diagnostics_title(&self) -> Option<&'static str> {
         [
+            (self.health.showing_snapshot(), health::SAVED_TITLE),
             (self.packet_capture.open, packet_capture::LABEL),
             (self.flame_graph.open, flame_graph::LABEL),
             (self.triage.open, triage::LABEL),
@@ -1221,6 +1229,7 @@ impl TerminalApp {
             let comparison = &row.comparison;
             let kind = match comparison.kind {
                 Kind::TriageReport => "Linux triage reports",
+                Kind::HealthSnapshot => "SSH Health snapshots",
                 Kind::CpuProfile => "CPU profiles",
                 Kind::PacketCapture => "Packet captures",
                 Kind::SyscallTrace => "Syscall traces",

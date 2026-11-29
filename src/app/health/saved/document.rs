@@ -1,0 +1,522 @@
+use super::super::{bytes, diagnostics};
+use anyhow::{Context, Result, ensure};
+use chrono::DateTime;
+use serde::Deserialize;
+use std::{fs::File, io::Read, path::Path, sync::Arc};
+
+const KIND: &str = "w11term-ssh-health";
+const MAX_BYTES: u64 = 8 * 1024 * 1024;
+pub(super) const SECTIONS: usize = 7;
+
+#[derive(Deserialize)]
+struct Marker {
+    kind: Option<String>,
+    schema_version: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct Snapshot {
+    endpoint: Endpoint,
+    sampled_at: String,
+    previous_sampled_at: Option<String>,
+    stale: bool,
+    uptime_seconds: u64,
+    load_average: Load,
+    cpu: Cpu,
+    memory: Memory,
+    pressure: Pressure,
+    mounts: Vec<Mount>,
+    block_io: Option<Collection<Disk>>,
+    network: Option<Network>,
+    processes: Processes,
+}
+
+#[derive(Deserialize)]
+struct Endpoint {
+    user: String,
+    host: String,
+    port: u16,
+}
+
+#[derive(Deserialize)]
+struct Load {
+    one_minute: f64,
+    five_minutes: f64,
+    fifteen_minutes: f64,
+}
+
+#[derive(Deserialize)]
+struct Cpu {
+    total_percent: Option<u8>,
+    logical_cpus: Vec<Core>,
+}
+
+#[derive(Deserialize)]
+struct Core {
+    id: u32,
+    percent: Option<u8>,
+}
+
+#[derive(Deserialize)]
+struct Memory {
+    total_bytes: u64,
+    used_bytes: u64,
+    available_bytes: u64,
+    free_bytes: u64,
+    cache_bytes: u64,
+    buffers_bytes: u64,
+    in_use_excluding_cache_bytes: u64,
+    swap_total_bytes: u64,
+    swap_free_bytes: u64,
+}
+
+#[derive(Deserialize)]
+struct Pressure {
+    windows_seconds: [u32; 3],
+    cpu_some_percent: Option<[f64; 3]>,
+    memory_some_percent: Option<[f64; 3]>,
+    memory_full_percent: Option<[f64; 3]>,
+    io_some_percent: Option<[f64; 3]>,
+    io_full_percent: Option<[f64; 3]>,
+}
+
+#[derive(Deserialize)]
+struct Mount {
+    path: String,
+    filesystem: String,
+    device_number: Option<String>,
+    space: Option<Space>,
+}
+
+#[derive(Deserialize)]
+struct Space {
+    total_bytes: u64,
+    available_bytes: u64,
+}
+
+#[derive(Deserialize)]
+struct Collection<T> {
+    partial: bool,
+    devices: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct Disk {
+    name: String,
+    device_number: String,
+    in_flight: u32,
+    interval: Option<DiskInterval>,
+}
+
+#[derive(Deserialize)]
+struct DiskInterval {
+    read_bytes_per_second: u64,
+    write_bytes_per_second: u64,
+    busy_percent: u8,
+}
+
+#[derive(Deserialize)]
+struct Network {
+    partial: bool,
+    interfaces: Vec<Interface>,
+}
+
+#[derive(Deserialize)]
+struct Interface {
+    name: String,
+    receive_bytes_per_second: Option<u64>,
+    transmit_bytes_per_second: Option<u64>,
+    packet_problems: Packets,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum Packets {
+    Unavailable,
+    Measuring,
+    Counted {
+        receive_errors: u64,
+        receive_drops: u64,
+        transmit_errors: u64,
+        transmit_drops: u64,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum Processes {
+    NotRequested,
+    Unavailable,
+    Complete { entries: Vec<Process> },
+    Partial { entries: Vec<Process> },
+}
+
+#[derive(Deserialize)]
+struct Process {
+    pid: u32,
+    name: String,
+    resident_bytes: u64,
+    cpu_tenths_percent: Option<u64>,
+}
+
+pub(super) struct Document {
+    pub(super) endpoint: String,
+    pub(super) sampled_at: String,
+    pub(super) previous_sampled_at: Option<String>,
+    pub(super) stale: bool,
+    pub(super) host_summary: String,
+    pub(super) sections: [Section; SECTIONS],
+}
+
+pub(super) struct Section {
+    pub(super) title: &'static str,
+    pub(super) summary: String,
+    pub(super) rows: Arc<[(String, String)]>,
+}
+
+impl Section {
+    fn new(
+        title: &'static str,
+        summary: impl Into<String>,
+        rows: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
+        Self {
+            title,
+            summary: summary.into(),
+            rows: rows.into_iter().collect(),
+        }
+    }
+}
+
+pub(in crate::app) fn recognizes(path: &Path) -> bool {
+    read_bounded(path)
+        .ok()
+        .and_then(|data| serde_json::from_slice::<Marker>(&data).ok())
+        .is_some_and(|marker| marker.kind.as_deref() == Some(KIND))
+}
+
+fn read_bounded(path: &Path) -> Result<Vec<u8>> {
+    let metadata = path
+        .metadata()
+        .context("Reading the snapshot file information")?;
+    ensure!(
+        metadata.is_file(),
+        "Choose a local SSH Health snapshot file"
+    );
+    ensure!(
+        metadata.len() <= MAX_BYTES,
+        "SSH Health snapshot exceeds 8 MiB"
+    );
+    let mut data = Vec::new();
+    File::open(path)
+        .context("Opening SSH Health snapshot")?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut data)
+        .context("Reading SSH Health snapshot")?;
+    ensure!(
+        data.len() as u64 <= MAX_BYTES,
+        "SSH Health snapshot exceeds 8 MiB"
+    );
+    Ok(data)
+}
+
+impl Document {
+    pub(super) fn open(path: &Path) -> Result<Self> {
+        Self::parse(&read_bounded(path)?)
+    }
+
+    fn parse(data: &[u8]) -> Result<Self> {
+        let marker: Marker = serde_json::from_slice(data).context("Invalid SSH Health snapshot")?;
+        ensure!(
+            marker.kind.as_deref() == Some(KIND),
+            "Choose an exported SSH Health snapshot"
+        );
+        let version = marker
+            .schema_version
+            .context("Missing SSH Health snapshot version")?;
+        ensure!(
+            version == 1,
+            "Unsupported SSH Health snapshot version {version}"
+        );
+        let snapshot: Snapshot =
+            serde_json::from_slice(data).context("Invalid SSH Health snapshot")?;
+        ensure!(
+            snapshot.cpu.logical_cpus.len() <= 4096
+                && snapshot.mounts.len() <= 2048
+                && snapshot
+                    .block_io
+                    .as_ref()
+                    .is_none_or(|disk| disk.devices.len() <= 512)
+                && snapshot
+                    .network
+                    .as_ref()
+                    .is_none_or(|network| network.interfaces.len() <= 512)
+                && match &snapshot.processes {
+                    Processes::Complete { entries } | Processes::Partial { entries } =>
+                        entries.len() <= 4096,
+                    _ => true,
+                },
+            "SSH Health snapshot contains too many readings"
+        );
+        snapshot.document()
+    }
+}
+
+impl Snapshot {
+    fn document(&self) -> Result<Document> {
+        let stamp = |text: &str| {
+            DateTime::parse_from_rfc3339(text)
+                .map(|time| time.format("%Y-%m-%d %H:%M:%S %:z").to_string())
+                .context("Invalid SSH Health sample timestamp")
+        };
+        let seconds = self.uptime_seconds;
+        let host_summary = format!(
+            "Uptime {}d {:02}h {:02}m · Load {:.2} / {:.2} / {:.2}",
+            seconds / 86_400,
+            seconds / 3600 % 24,
+            seconds / 60 % 60,
+            self.load_average.one_minute,
+            self.load_average.five_minutes,
+            self.load_average.fifteen_minutes
+        );
+        Ok(Document {
+            endpoint: diagnostics::ssh_endpoint(
+                &display(&self.endpoint.user),
+                &display(&self.endpoint.host),
+                self.endpoint.port,
+            ),
+            sampled_at: stamp(&self.sampled_at)?,
+            previous_sampled_at: self.previous_sampled_at.as_deref().map(stamp).transpose()?,
+            stale: self.stale,
+            host_summary,
+            sections: [
+                self.cpu(),
+                self.memory(),
+                self.pressure(),
+                self.mounts(),
+                self.disks(),
+                self.network(),
+                self.processes(),
+            ],
+        })
+    }
+
+    fn cpu(&self) -> Section {
+        Section::new(
+            "CPU",
+            percent(self.cpu.total_percent),
+            self.cpu
+                .logical_cpus
+                .iter()
+                .map(|core| (format!("CPU {}", core.id), percent(core.percent))),
+        )
+    }
+
+    fn memory(&self) -> Section {
+        let memory = &self.memory;
+        let rows = [
+            ("Used (from available)", bytes(memory.used_bytes)),
+            ("Free", bytes(memory.free_bytes)),
+            ("Cache and reclaimable memory", bytes(memory.cache_bytes)),
+            ("Buffers", bytes(memory.buffers_bytes)),
+            (
+                "In use excluding cache and buffers",
+                bytes(memory.in_use_excluding_cache_bytes),
+            ),
+            (
+                "Swap free",
+                format!(
+                    "{} of {}",
+                    bytes(memory.swap_free_bytes),
+                    bytes(memory.swap_total_bytes)
+                ),
+            ),
+        ];
+        Section::new(
+            "Memory",
+            format!(
+                "{} available of {}",
+                bytes(memory.available_bytes),
+                bytes(memory.total_bytes)
+            ),
+            rows.map(|(label, reading)| (label.into(), reading)),
+        )
+    }
+
+    fn pressure(&self) -> Section {
+        let pressure = &self.pressure;
+        let readings = [
+            ("CPU some", pressure.cpu_some_percent),
+            ("Memory some", pressure.memory_some_percent),
+            ("Memory full", pressure.memory_full_percent),
+            ("I/O some", pressure.io_some_percent),
+            ("I/O full", pressure.io_full_percent),
+        ];
+        let available = readings
+            .iter()
+            .any(|(_, measurement)| measurement.is_some());
+        let [short, medium, long] = pressure.windows_seconds;
+        let summary = if available {
+            format!("{short} s / {medium} s / {long} s")
+        } else {
+            "Unavailable".into()
+        };
+        Section::new(
+            "Pressure stalls",
+            summary,
+            readings.into_iter().map(|(label, reading)| {
+                let text = reading.map_or_else(
+                    || "Unavailable".into(),
+                    |[a, b, c]| format!("{a:.2}% / {b:.2}% / {c:.2}%"),
+                );
+                (label.into(), text)
+            }),
+        )
+    }
+
+    fn mounts(&self) -> Section {
+        Section::new(
+            "Mounts",
+            format!("{} mountpoints", self.mounts.len()),
+            self.mounts.iter().map(|mount| {
+                let mut reading = display(&mount.filesystem);
+                if let Some(number) = &mount.device_number {
+                    reading.push_str(&format!(" · Device {}", display(number)));
+                }
+                if let Some(space) = &mount.space {
+                    reading.push_str(&format!(
+                        " · {} free of {}",
+                        bytes(space.available_bytes),
+                        bytes(space.total_bytes)
+                    ));
+                }
+                (display(&mount.path), reading)
+            }),
+        )
+    }
+
+    fn disks(&self) -> Section {
+        let Some(disks) = &self.block_io else {
+            return Section::new("Disk I/O", "Unavailable", []);
+        };
+        Section::new(
+            "Disk I/O",
+            coverage(disks.devices.len(), "device", "devices", disks.partial),
+            disks.devices.iter().map(|disk| {
+                let io = disk.interval.as_ref().map_or_else(
+                    || "Interval unavailable".into(),
+                    |interval| {
+                        format!(
+                            "{}% busy · Read {}/s · Write {}/s",
+                            interval.busy_percent,
+                            bytes(interval.read_bytes_per_second),
+                            bytes(interval.write_bytes_per_second)
+                        )
+                    },
+                );
+                (
+                    display(&disk.name),
+                    format!(
+                        "Device {} · {} in flight\n{io}",
+                        display(&disk.device_number),
+                        disk.in_flight
+                    ),
+                )
+            }),
+        )
+    }
+
+    fn network(&self) -> Section {
+        let Some(network) = &self.network else {
+            return Section::new("Network", "Unavailable", []);
+        };
+        Section::new("Network", coverage(network.interfaces.len(), "interface", "interfaces", network.partial), network.interfaces.iter().map(|link| {
+            let rate = |reading: Option<u64>| reading.map_or_else(|| "—".into(), |value| format!("{}/s", bytes(value)));
+            let packets = match link.packet_problems {
+                Packets::Unavailable => "Packet counters unavailable".into(),
+                Packets::Measuring => "Comparable packet sample unavailable".into(),
+                Packets::Counted {receive_errors, receive_drops, transmit_errors, transmit_drops} =>
+                    format!("RX errors {receive_errors}, drops {receive_drops} · TX errors {transmit_errors}, drops {transmit_drops}")
+            };
+            (display(&link.name), format!("RX {} · TX {}\n{packets}", rate(link.receive_bytes_per_second), rate(link.transmit_bytes_per_second)))
+        }))
+    }
+
+    fn processes(&self) -> Section {
+        let (entries, partial) = match &self.processes {
+            Processes::NotRequested => return Section::new("Processes", "Not collected", []),
+            Processes::Unavailable => return Section::new("Processes", "Unavailable", []),
+            Processes::Complete { entries } => (entries, false),
+            Processes::Partial { entries } => (entries, true),
+        };
+        Section::new(
+            "Processes",
+            coverage(entries.len(), "process", "processes", partial),
+            entries.iter().map(|process| {
+                let cpu = process.cpu_tenths_percent.map_or_else(
+                    || "CPU unavailable".into(),
+                    |usage| format!("{}.{}% CPU", usage / 10, usage % 10),
+                );
+                (
+                    format!("{} (PID {})", display(&process.name), process.pid),
+                    format!("{cpu} · {} resident", bytes(process.resident_bytes)),
+                )
+            }),
+        )
+    }
+}
+
+pub(super) fn display(value: &str) -> String {
+    let mut chars = value.chars();
+    let mut short: String = chars.by_ref().take(384).collect();
+    if chars.next().is_some() {
+        short.push('…');
+    }
+    diagnostics::safe_text(&short)
+}
+
+fn percent(value: Option<u8>) -> String {
+    value.map_or_else(|| "Unavailable".into(), |value| format!("{value}%"))
+}
+
+fn coverage(count: usize, singular: &str, plural: &str, partial: bool) -> String {
+    let subject = if count == 1 { singular } else { plural };
+    let suffix = if partial { " · Partial" } else { "" };
+    format!("{count} {subject}{suffix}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_other_versions_before_interpreting_the_readings() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            file.path(),
+            br#"{"kind":"w11term-ssh-health","schema_version":8}"#,
+        )
+        .unwrap();
+        assert!(recognizes(file.path()));
+        let error = Document::open(file.path()).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "Unsupported SSH Health snapshot version 8"
+        );
+    }
+
+    #[test]
+    fn bounds_file_reads_and_rejects_a_different_report_kind() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            file.path(),
+            br#"{"kind":"another-report","schema_version":1}"#,
+        )
+        .unwrap();
+        assert!(!recognizes(file.path()));
+        assert!(Document::open(file.path()).is_err());
+        file.as_file().set_len(MAX_BYTES + 1).unwrap();
+        let error = Document::open(file.path()).err().unwrap();
+        assert_eq!(error.to_string(), "SSH Health snapshot exceeds 8 MiB");
+    }
+}

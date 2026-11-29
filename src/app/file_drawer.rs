@@ -3622,7 +3622,7 @@ impl TerminalApp {
             )
         {
             self.command_reference.close();
-            self.health.close();
+            self.health.close(&mut self.diagnostic_control);
             self.diagnostics_open = false;
             self.triage.open = false;
             self.packet_capture.open = false;

@@ -1759,6 +1759,7 @@ Use `w11term.exe` to launch directly into the corresponding offline viewer. Path
 ```powershell
 .\w11term.exe --open-cpu-profile '.\worker profile.folded'
 .\w11term.exe --open-triage-report '.\linux-triage.json'
+.\w11term.exe --open-health-snapshot '.\ssh-health.json'
 .\w11term.exe --open-packet-capture '.\capture.pcapng'
 .\w11term.exe --open-syscall-trace '.\run.321' --open-syscall-trace '.\run.322'
 ```
@@ -1773,6 +1774,8 @@ To start in the comparison view, supply the Before or Working files with the `--
 ```
 
 Use `open-diagnostic` to open files in a running instance. Get the target ID with `list-windows`. The control command preserves desktop focus and returns the window ID, artifact kind, and whether it loaded a comparison. A load error produces a failed reply. Repeat `--file` or `--compare-with` for the parts of a split syscall trace.
+
+For saved SSH Health readings, use `open-diagnostic --window ID --kind health-snapshot --file PATH`. The viewer uses the recorded SSH endpoint and sample offset and opens the report offline.
 
 With `--kind syscall-trace`, use `--working-report PATH` to attach the capture report for a single `--file` trace. Use `--failing-report PATH` for a single `--compare-with` trace. The viewer checks each report against the bytes it loads and includes the capture outcome and preset from the first view. Direct `open-diagnostic` requests use `working_report` and `failing_report` with absolute paths. The same flags work with `w11term --open-syscall-trace` when launching a diagnostic window directly.
 

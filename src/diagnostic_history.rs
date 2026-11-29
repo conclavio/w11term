@@ -21,12 +21,17 @@ const LABEL: &str = "recent diagnostics files";
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
     TriageReport,
+    HealthSnapshot,
     CpuProfile,
     PacketCapture,
     SyscallTrace,
 }
 
 impl Kind {
+    pub fn supports_comparison(self) -> bool {
+        self != Self::HealthSnapshot
+    }
+
     pub(crate) fn max_paths(self) -> usize {
         if self == Self::SyscallTrace {
             MAX_PATHS
@@ -111,7 +116,8 @@ impl SavedComparison {
     }
 
     fn valid(&self) -> bool {
-        self.sides[0] != self.sides[1]
+        self.kind.supports_comparison()
+            && self.sides[0] != self.sides[1]
             && self
                 .sides
                 .iter()

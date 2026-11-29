@@ -302,6 +302,15 @@ impl TerminalApp {
                 }
             }
             Action::Finished(subject, result) if self.export.pending == Some(subject) => {
+                if subject == Subject::SshHealthSnapshot
+                    && let Ok(Some(path)) = &result
+                {
+                    self.remember_diagnostic(
+                        w11term::diagnostic_history::Kind::HealthSnapshot,
+                        [path.clone()],
+                        context,
+                    );
+                }
                 self.export.finish(subject, result);
             }
             Action::Dismiss => {
