@@ -215,6 +215,18 @@ try {
     $null = Wait-Until 'second page of filtered results' { (Find-Element '2 / 2') -and (Button 'build-37.log') -and !(Button 'build-00.log') }
     Set-Filter $query
     $null = Wait-Until 'new query starts on its first page' { (Find-Element '1 match') -and (Button $target) }
+    $fuzzy = 'Fuzzy filename filter'
+    (Wait-CheckBox $fuzzy Off).Toggle()
+    $null = Wait-CheckBox $fuzzy On
+    Set-Filter 'bld ^build-37.log$ !-36'
+    $null = Wait-Until 'an abbreviated filename from the last page matches by its whole name' {
+        (Find-Element '1 match') -and (Button 'build-37.log') -and !(Button 'build-36.log')
+    }
+    $fuzzyQuery = '^zz- ' + $query + ' .txt$ !backup'
+    Set-Filter $fuzzyQuery
+    $null = Wait-Until 'a fuzzy query keeps the bracketed Unicode name and excludes the decoy' {
+        (Find-Element '1 match') -and (Button $target) -and !(Button $decoy)
+    }
 
     # Another actor adds a matching file. Its arrival in the UI proves the
     # refresh completed before we assert the same-directory filtering policy.
@@ -226,7 +238,8 @@ try {
         (Find-Element '2 matches') -and (Button $added) -and !(Button $decoy)
     }
     $null = Open-Filter
-    if ((Filter-Value) -cne $query) { throw 'Refresh changed the query' }
+    if ((Filter-Value) -cne $fuzzyQuery) { throw 'Refresh changed the query' }
+    $null = Wait-CheckBox $fuzzy On
     Set-Filter 'nested'
     Click 'nested/'
     Click 'Open folder'
@@ -236,6 +249,7 @@ try {
     Check-PathCopy 'Copy directory path' "$parent/nested"
     $null = Open-Filter
     if ((Filter-Value) -cne '') { throw 'Child directory retained a filter from its parent' }
+    $null = Wait-CheckBox $fuzzy Off
     Click 'Done'
     Click 'Back'
     $null = Wait-Until 'parent directory restored' { Find-Element $parent }

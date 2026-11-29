@@ -132,6 +132,19 @@ try {
     $filter = Wait-Until 'filter edit' { Find-Element 'Filter filenames' ([System.Windows.Automation.ControlType]::Edit) }
     $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('review')
     $null = Wait-Until 'four cached matches' { Find-Element '4 matches' }
+    Click 'Show filename filter search syntax'
+    $null = Wait-Until 'filename syntax help opens' { Find-Element 'Filename filter syntax' }
+    Click 'Hide filename filter search syntax'
+    $null = Wait-Until 'filename syntax help closes' { !(Find-Element 'Filename filter syntax') }
+    (Wait-CheckBox 'Fuzzy filename filter' Off).Toggle()
+    $null = Wait-CheckBox 'Fuzzy filename filter' On
+    $query = $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $query.SetValue('rvw ^zz- .log$')
+    $null = Wait-Until 'the fuzzy prefix leaves the selected file' {
+        (Find-Element '1 match') -and (Find-Element 'Selected entry actions' $button).Current.IsEnabled
+    }
+    $query.SetValue('rvw')
+    $null = Wait-Until 'four cached matches by abbreviation' { Find-Element '4 matches' }
     Click 'Done'
     Wait-Order @($folder,$target,'yy-review.log','aa-review.log')
     # Grow a different file after listing. Largest first must still use cached sizes.
