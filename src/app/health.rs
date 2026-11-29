@@ -4,7 +4,6 @@ use w11term::diagnostic_text::bytes;
 use w11term::ssh::health::{Process, Processes, Snapshot};
 
 mod block_io;
-mod cpu_history;
 mod disk;
 mod inventory;
 mod inventory_control;
@@ -12,6 +11,7 @@ mod network;
 mod pressure;
 mod process_list;
 mod report;
+mod resource_history;
 mod saved;
 mod width;
 pub(super) use saved::artifact_kind as saved_artifact_kind;
@@ -71,7 +71,7 @@ struct Reading {
     previous_timestamp: Option<chrono::DateTime<chrono::FixedOffset>>,
     cpu: Option<u8>,
     core_usage: Arc<[(u32, Option<u8>)]>,
-    cpu_window: cpu_history::Window,
+    history: resource_history::Window,
     cores: VirtualSource,
     mounts: disk::MountRows,
     network: Option<network::Rows>,
@@ -101,7 +101,7 @@ pub(super) struct Panel {
     pending: Option<Pending>,
     next_sample: Option<Instant>,
     last_process_start: Option<Instant>,
-    cpu_history: cpu_history::History,
+    history: resource_history::History,
     reading: Option<Reading>,
     error: Option<String>,
     disk: Option<disk::Navigation>,
@@ -167,7 +167,7 @@ impl Panel {
         self.device_mounts = None;
         self.next_sample = None;
         self.last_process_start = None;
-        self.cpu_history = cpu_history::History::default();
+        self.history = resource_history::History::default();
         self.error = None;
         self.baseline_picker = None;
         self.baseline_error = None;
@@ -279,7 +279,7 @@ impl Panel {
                 {
                     self.disk = None;
                 }
-                let sample = self.cpu_history.observe(
+                let sample = self.history.observe(
                     now,
                     &snapshot,
                     self.reading
@@ -304,7 +304,7 @@ impl Panel {
                 });
             }
             Err(error) => {
-                self.cpu_history.interrupt();
+                self.history.interrupt();
                 self.error = Some(error);
                 self.next_sample = Some(now + RETRY);
             }
@@ -315,13 +315,14 @@ impl Panel {
 impl Reading {
     fn new(
         snapshot: Arc<Snapshot>,
-        sample: cpu_history::Sample,
+        sample: resource_history::Sample,
         previous: Option<&Self>,
         connection: Connection,
         sender: LocalSender<Message>,
     ) -> Self {
         let before = previous.map(|reading| &reading.snapshot);
-        let cores = cpu_history::core_rows(sample.cores.clone(), sample.window.clone(), previous);
+        let cores =
+            resource_history::core_rows(sample.cores.clone(), sample.window.clone(), previous);
         let network = snapshot
             .network
             .as_ref()
@@ -385,7 +386,7 @@ impl Reading {
             previous_timestamp: previous.map(|before| before.timestamp),
             cpu: sample.total,
             core_usage: sample.cores,
-            cpu_window: sample.window,
+            history: sample.window,
             cores,
             mounts,
             network,
@@ -911,7 +912,7 @@ fn health_resources(
     [
         expand(Resource::Cpu, "CPU", percent(reading.cpu), &|| {
             StackPanel::new().children((
-                reading.cpu_window.overview(),
+                reading.history.cpu_overview(),
                 ItemsRepeater::new().virtual_source(reading.cores.clone()),
                 process_ranking(reading, true),
             ))
@@ -926,6 +927,7 @@ fn health_resources(
             ),
             &|| {
                 StackPanel::new().children((
+                    reading.history.memory_overview(),
                     detail("Used (from available)", &bytes(memory.used())),
                     detail("Free", &bytes(memory.free)),
                     detail("Cache and reclaimable memory", &bytes(memory.cache)),

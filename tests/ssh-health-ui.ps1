@@ -23,11 +23,13 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced) {
         if ($Cooled) { $idle += 100 }
         $lines += "cpu${tick}cpu${core}${tick}${busy}${tick}0${tick}0${tick}$idle"
     }
+    $availableMemory = if ($Second) { 2097152 } else { 5242880 }
+    $swapFreeMemory = if ($Second) { 262144 } else { 786432 }
     $lines += @(
-        "memory${tick}MemTotal${tick}8388608", "memory${tick}MemAvailable${tick}5242880",
+        "memory${tick}MemTotal${tick}8388608", "memory${tick}MemAvailable${tick}$availableMemory",
         "memory${tick}MemFree${tick}2097152", "memory${tick}Buffers${tick}131072",
         "memory${tick}Cached${tick}2097152", "memory${tick}SwapTotal${tick}1048576",
-        "memory${tick}SwapFree${tick}786432",
+        "memory${tick}SwapFree${tick}$swapFreeMemory",
         "mount${tick}21${tick}/${tick}ext4${tick}8:0", "mount${tick}22${tick}/data\040archive${tick}xfs${tick}259:0",
         "mount${tick}23${tick}/archive-bind${tick}xfs${tick}259:0", "mount${tick}42${tick}/net${tick}nfs4${tick}0:50",
         "space${tick}10000000000${tick}2100000000${tick}7900000000${tick}/"
@@ -225,12 +227,15 @@ try {
         (Find-Element 'checker busy (PID 22)') -and (Find-Element '160.0% CPU') -and
             (Find-Element 'Partial process sample')
     }
-    Set-NativeExpansion 'Memory' $true
-    $null = Wait-Until 'memory opens its counters and swap' {
-        (Find-Element 'Free') -and (Find-Element 'Cache and reclaimable memory') -and
-            (Find-Element '256.0 MiB of 1.0 GiB')
-    }
     Set-NativeExpansion 'CPU' $false
+    Set-NativeExpansion 'Memory' $true
+    $null = Wait-Until 'memory and swap charts retain earlier peaks alongside current readings' {
+        (Find-Element 'Free') -and (Find-Element 'Cache and reclaimable memory') -and
+            (Find-Element '5.0 GiB available of 8.0 GiB') -and
+            (Find-Element '256.0 MiB of 1.0 GiB') -and
+            (Find-Element "RAM used history${dot}Peak 75%") -and
+            (Find-Element "Swap used history${dot}Peak 75%")
+    }
     $null = Wait-Until 'memory ranks by reported RSS while CPU is collapsed' {
         (Find-Element 'database (PID 33)') -and (Find-Element '500.0 MiB resident') -and
             (Find-Element 'Resident memory includes shared pages')
@@ -332,6 +337,7 @@ try {
             !(Find-Element 'Disk I/O') -and
             !(Find-Element '5.0 GiB available of 8.0 GiB') -and
             !(Find-Element "Total CPU history${dot}Peak 25%" -Visible) -and
+            !(Find-Element "RAM used history${dot}Peak 75%") -and
             ((Get-Content -LiteralPath $trace) -contains "close $channel")
     }
     Click-Health 'Close SSH Health'

@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::VecDeque;
+use w11term::ssh::health::Memory;
 
 const SLOTS: usize = 24;
 const LONG_INTERVAL: Duration = Duration::from_secs(12);
@@ -19,6 +20,31 @@ struct Slot {
     number: u64,
     total: Option<u8>,
     cores: BTreeMap<u32, u8>,
+    memory: MemoryUsage,
+}
+
+#[derive(Clone, Copy, Default)]
+struct MemoryUsage {
+    ram: Option<u8>,
+    swap: Option<u8>,
+}
+
+impl MemoryUsage {
+    fn new(memory: &Memory) -> Self {
+        Self {
+            ram: used_percentage(memory.used(), memory.total),
+            swap: used_percentage(
+                memory.swap_total.saturating_sub(memory.swap_free),
+                memory.swap_total,
+            ),
+        }
+    }
+}
+
+fn used_percentage(used: u64, total: u64) -> Option<u8> {
+    let used = u128::from(used.min(total));
+    let total = u128::from(total);
+    (total != 0).then(|| ((used * 100 + total / 2) / total) as u8)
 }
 
 #[derive(Clone)]
@@ -58,9 +84,18 @@ impl History {
             .is_some_and(|previous| at.saturating_duration_since(previous) <= LONG_INTERVAL)
     }
 
-    fn add(&mut self, total: Option<u8>, cores: impl Iterator<Item = (u32, u8)>) {
+    fn add(
+        &mut self,
+        total: Option<u8>,
+        cores: impl Iterator<Item = (u32, u8)>,
+        memory: MemoryUsage,
+    ) {
         let mut cores = cores.peekable();
-        if total.is_none() && cores.peek().is_none() {
+        if total.is_none()
+            && cores.peek().is_none()
+            && memory.ram.is_none()
+            && memory.swap.is_none()
+        {
             return;
         }
         if self
@@ -72,11 +107,14 @@ impl History {
                 number: self.slot,
                 total,
                 cores: cores.collect(),
+                memory,
             }));
             return;
         }
         let slot = Arc::make_mut(self.measured.back_mut().unwrap());
         slot.total = slot.total.max(total);
+        slot.memory.ram = slot.memory.ram.max(memory.ram);
+        slot.memory.swap = slot.memory.swap.max(memory.swap);
         for (id, usage) in cores {
             slot.cores
                 .entry(id)
@@ -106,6 +144,7 @@ impl History {
             cores
                 .iter()
                 .filter_map(|&(id, usage)| usage.map(|usage| (id, usage))),
+            MemoryUsage::new(&snapshot.memory),
         );
         Sample {
             total,
@@ -116,48 +155,74 @@ impl History {
 }
 
 impl Window {
-    fn series(&self, core: Option<u32>) -> [Option<u8>; SLOTS] {
+    fn series(&self, reading: impl Fn(&Slot) -> Option<u8>) -> [Option<u8>; SLOTS] {
         let mut series = [None; SLOTS];
         for slot in &*self.measured {
             let offset = (self.latest - slot.number) as usize;
-            series[SLOTS - 1 - offset] = match core {
-                Some(id) => slot.cores.get(&id).copied(),
-                None => slot.total,
-            };
+            series[SLOTS - 1 - offset] = reading(slot);
         }
         series
     }
 
-    pub(super) fn overview(&self) -> View {
+    fn cpu_series(&self, core: Option<u32>) -> [Option<u8>; SLOTS] {
+        self.series(|slot| match core {
+            Some(id) => slot.cores.get(&id).copied(),
+            None => slot.total,
+        })
+    }
+
+    pub(super) fn cpu_overview(&self) -> View {
         StackPanel::new().spacing(3.0).children((
             TextBlock::new().text("Recent CPU usage"),
             caption("Last 2 minutes · Dots mark missing intervals"),
-            self.chart("Total CPU", None, 13.0),
+            self.cpu_chart("Total CPU", None, 13.0),
         ))
     }
 
-    fn chart(&self, name: &str, core: Option<u32>, font_size: f64) -> View {
-        let points = self.series(core);
-        let Some(peak) = points.iter().copied().flatten().max() else {
-            return if core.is_none() {
+    fn cpu_chart(&self, name: &str, core: Option<u32>, font_size: f64) -> View {
+        chart(name, self.cpu_series(core), font_size).unwrap_or_else(|| {
+            if core.is_none() {
                 caption("Waiting for CPU history…").into()
             } else {
                 View::empty()
+            }
+        })
+    }
+
+    pub(super) fn memory_overview(&self) -> View {
+        let row = |name, points| {
+            let Some(plot) = chart(name, points, 12.0) else {
+                return View::empty();
             };
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .column_spacing(6.0)
+                .children((caption(name), Border::new().grid_column(1).content(plot)))
         };
-        let plot: String = points
-            .into_iter()
-            .map(|point| match point {
-                None => '·',
-                Some(0) => '_',
-                Some(usage) => HEIGHTS[(usize::from(usage) * HEIGHTS.len()).div_ceil(100) - 1],
-            })
-            .collect();
-        let observed = points.iter().position(Option::is_some).unwrap_or(SLOTS);
-        let samples: Vec<_> = points[observed..]
-            .iter()
-            .map(|point| point.map_or_else(|| "–".into(), |usage| format!("{usage}%")))
-            .collect();
+        StackPanel::new().spacing(3.0).children((
+            caption("Last 2 minutes · Dots mark missing intervals"),
+            row("RAM used", self.series(|slot| slot.memory.ram)),
+            row("Swap used", self.series(|slot| slot.memory.swap)),
+        ))
+    }
+}
+
+fn chart(name: &str, points: [Option<u8>; SLOTS], font_size: f64) -> Option<View> {
+    let peak = points.iter().copied().flatten().max()?;
+    let plot: String = points
+        .into_iter()
+        .map(|point| match point {
+            None => '·',
+            Some(0) => '_',
+            Some(usage) => HEIGHTS[(usize::from(usage) * HEIGHTS.len()).div_ceil(100) - 1],
+        })
+        .collect();
+    let observed = points.iter().position(Option::is_some).unwrap_or(SLOTS);
+    let samples: Vec<_> = points[observed..]
+        .iter()
+        .map(|point| point.map_or_else(|| "–".into(), |usage| format!("{usage}%")))
+        .collect();
+    Some(
         RichTextBlock::new()
             .automation_name(format!("{name} history · Peak {peak}%"))
             .font_family("Consolas")
@@ -174,8 +239,8 @@ impl Window {
             .tooltip_with(title_tools::below(format!(
                 "{name} history · Peak {peak}%\nOldest to newest\n{}",
                 samples.join("  ")
-            )))
-    }
+            ))),
+    )
 }
 
 pub(super) fn core_rows(
@@ -208,7 +273,7 @@ pub(super) fn core_rows(
                     detail(&name, &percent(value)),
                     Border::new()
                         .grid_column(1)
-                        .content(window.chart(&name, Some(id), 11.0)),
+                        .content(window.cpu_chart(&name, Some(id), 11.0)),
                 ))
         },
     )
@@ -224,28 +289,36 @@ mod tests {
         let mut history = History::default();
         assert!(!history.advance(start, 500));
         assert!(history.advance(start + Duration::from_secs(1), 501));
-        history.add(Some(25), [(2, 100), (7, 0)].into_iter());
+        history.add(
+            Some(25),
+            [(2, 100), (7, 0)].into_iter(),
+            MemoryUsage::default(),
+        );
         let frozen = history.window();
-        history.add(Some(12), [(2, 0), (7, 17)].into_iter());
-        assert_eq!(history.window().series(None)[SLOTS - 1], Some(25));
-        assert_eq!(history.window().series(Some(7))[SLOTS - 1], Some(17));
-        assert_eq!(frozen.series(Some(7))[SLOTS - 1], Some(0));
+        history.add(
+            Some(12),
+            [(2, 0), (7, 17)].into_iter(),
+            MemoryUsage::default(),
+        );
+        assert_eq!(history.window().cpu_series(None)[SLOTS - 1], Some(25));
+        assert_eq!(history.window().cpu_series(Some(7))[SLOTS - 1], Some(17));
+        assert_eq!(frozen.cpu_series(Some(7))[SLOTS - 1], Some(0));
 
         history.interrupt();
         assert!(!history.advance(start + Duration::from_secs(6), 506));
         assert!(history.advance(start + Duration::from_secs(11), 511));
-        history.add(Some(0), [(7, 0)].into_iter());
+        history.add(Some(0), [(7, 0)].into_iter(), MemoryUsage::default());
         let window = history.window();
         assert_eq!(
-            &window.series(None)[SLOTS - 3..],
+            &window.cpu_series(None)[SLOTS - 3..],
             &[Some(25), None, Some(0)]
         );
         assert_eq!(
-            &window.series(Some(2))[SLOTS - 3..],
+            &window.cpu_series(Some(2))[SLOTS - 3..],
             &[Some(100), None, None]
         );
         assert_eq!(
-            &window.series(Some(7))[SLOTS - 3..],
+            &window.cpu_series(Some(7))[SLOTS - 3..],
             &[Some(17), None, Some(0)]
         );
     }
@@ -256,15 +329,68 @@ mod tests {
         let mut history = History::default();
         assert!(!history.advance(start, 900));
         assert!(history.advance(start + Duration::from_secs(5), 905));
-        history.add(Some(80), std::iter::empty());
+        history.add(Some(80), std::iter::empty(), MemoryUsage::default());
         assert!(!history.advance(start + Duration::from_secs(25), 925));
-        assert_eq!(history.window().series(None)[SLOTS - 5], Some(80));
+        assert_eq!(history.window().cpu_series(None)[SLOTS - 5], Some(80));
         assert!(!history.advance(start + Duration::from_secs(125), 1025));
-        assert_eq!(history.window().series(None), [None; SLOTS]);
+        assert_eq!(history.window().cpu_series(None), [None; SLOTS]);
 
         assert!(history.advance(start + Duration::from_secs(130), 1030));
-        history.add(Some(30), std::iter::empty());
+        history.add(Some(30), std::iter::empty(), MemoryUsage::default());
         assert!(!history.advance(start + Duration::from_secs(135), 3));
-        assert_eq!(history.window().series(None), [None; SLOTS]);
+        assert_eq!(history.window().cpu_series(None), [None; SLOTS]);
+    }
+
+    #[test]
+    fn memory_peaks_survive_cooling_and_distinguish_disabled_swap_from_idle_swap() {
+        let start = Instant::now();
+        let mut history = History::default();
+        let mut memory = Memory {
+            total: 8,
+            available: 5,
+            free: 0,
+            buffers: 0,
+            cache: 0,
+            swap_total: 4,
+            swap_free: 4,
+        };
+        history.advance(start, 10);
+        history.add(None, std::iter::empty(), MemoryUsage::new(&memory));
+        let initial = history.window();
+        assert_eq!(initial.series(|slot| slot.memory.ram)[SLOTS - 1], Some(38));
+        assert_eq!(initial.series(|slot| slot.memory.swap)[SLOTS - 1], Some(0));
+        assert_eq!(initial.cpu_series(None)[SLOTS - 1], None);
+
+        memory.available = 2;
+        memory.swap_free = 1;
+        history.advance(start + Duration::from_secs(1), 11);
+        history.add(None, std::iter::empty(), MemoryUsage::new(&memory));
+        memory.available = 5;
+        memory.swap_total = 0;
+        memory.swap_free = 0;
+        history.advance(start + Duration::from_secs(2), 12);
+        history.add(None, std::iter::empty(), MemoryUsage::new(&memory));
+        history.advance(start + Duration::from_secs(11), 21);
+        history.add(None, std::iter::empty(), MemoryUsage::new(&memory));
+        let cooled = history.window();
+        assert_eq!(
+            &cooled.series(|slot| slot.memory.ram)[SLOTS - 3..],
+            &[Some(75), None, Some(38)]
+        );
+        assert_eq!(
+            &cooled.series(|slot| slot.memory.swap)[SLOTS - 3..],
+            &[Some(75), None, None]
+        );
+
+        history.advance(start + Duration::from_secs(16), 1);
+        assert_eq!(
+            history.window().series(|slot| slot.memory.swap),
+            [None; SLOTS]
+        );
+        assert_eq!(
+            history.window().series(|slot| slot.memory.ram),
+            [None; SLOTS]
+        );
+        assert_eq!(used_percentage(u64::MAX, u64::MAX), Some(100));
     }
 }
