@@ -82,6 +82,12 @@ function Click([string]$Name) {
     })
 }
 
+function Open-DiagnosticFromPalette([string]$Name) {
+    Click 'Command palette'
+    Set-TraceField 'Search commands' $Name
+    Invoke-PaletteResult $Name
+}
+
 function Open-Trace([string]$Text, [string]$Start = $openLabel) {
     Click $Start
     $dialog = Wait-Until 'owned trace file dialog' { Find-OwnedDialog 'Open syscall trace' }
@@ -108,10 +114,6 @@ function Set-TraceField([string]$Name, [string]$Text) {
         try {
             $current = Find-Element $Name $edit -Visible
             if (!$current -or !$current.Current.IsEnabled) { return }
-            if (!$current.Current.HasKeyboardFocus) {
-                $current.SetFocus()
-                return
-            }
             $provider = $current.GetCurrentPattern($value)
             if ($provider.Current.Value -ceq $Text) { return $true }
             $provider.SetValue($Text)
@@ -179,10 +181,21 @@ function Save-Comparison([string]$Destination, [switch]$Json) {
     $null = Wait-Until 'comparison save dialog closes' { !(Find-OwnedDialog 'Save syscall comparison') }
 }
 
+function Load-ComparisonSettings([string]$Source) {
+    Click ('Load comparison settings' + [char]0x2026)
+    $title = 'Load syscall comparison settings'
+    $dialog = Wait-Until 'owned comparison settings dialog' { Find-OwnedDialog $title }
+    $null = Wait-Until 'enter saved comparison report' {
+        [FixtureDialog]::SetFilename($dialog, $Source, '')
+    }
+    $null = Wait-Until 'confirm comparison settings import' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'comparison settings dialog closes' { !(Find-OwnedDialog $title) }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--demo','--profiles',('"' + $profiles + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
-    Run-Palette 'Syscall trace viewer'
+    Open-DiagnosticFromPalette 'Syscall trace viewer'
     Open-Trace $trace
     $readGroup = Wait-Until 'two adjacent reads grouped with aggregate timing' {
         Find-TraceGroup "*PID 501*read*3</tmp/retry>*2$times*0.005 ms in calls*"
@@ -528,7 +541,7 @@ try {
         throw 'Custom timing comparisons differ between the native export and CLI'
     }
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($trace)) -cne $before) { throw 'The viewer changed the original trace' }
-    Run-Palette 'Diagnostics overview'
+    Open-DiagnosticFromPalette 'Diagnostics overview'
     $recent = Wait-Until 'split trace remembered as a recent file set' {
         $item = Find-Element 'Reopen clock trace.601' $button
         if (!$item) { $item = Find-Element 'Reopen clock trace.602' $button }
@@ -553,7 +566,7 @@ try {
         (Find-Element 'Files merged by time of day') -and (Find-TraceGroup '*PID 602*close*+30.000 ms*') -and
         $raw -and $raw.Contains('clock trace.601')
     }
-    Run-Palette 'Diagnostics overview'
+    Open-DiagnosticFromPalette 'Diagnostics overview'
     Choose-DiagnosticFileAction 'working diag.strace' 'Use as baseline'
     $null = Wait-Until 'saved syscall baseline selected' { Find-Element "Baseline${dot}working diag.strace" }
     Choose-DiagnosticFileAction 'failing diag.strace' 'Compare with baseline'
@@ -915,6 +928,60 @@ try {
             (Find-Element 'Evidence 2 of 3') -and $right -and
             $right.Contains('-3.000 ms from timing reference') -and
             !(Find-TraceGroup '*Changed result*access*/tmp/phase-ready*')
+    }
+
+    $savedSettings = Join-Path $State 'recorded comparison settings.json'
+    $settingsArgs = @('compare-syscall-traces','--working',$windowAfter,'--failing',$windowBefore,
+        '--filter','EACCES','--change-kind','result','--alignment','reliable','--working-pid','77','--failing-pid','21',
+        '--include-timing','--min-timing-ms','0.200001','--min-timing-percent','19','--anchor','1:5,1:5',
+        '--time-from-ms','-3.000001','--time-through-ms','-3','--output-file',$savedSettings)
+    $null = & $Cli @settingsArgs
+    if ($LASTEXITCODE -ne 0 -or ![IO.File]::Exists($savedSettings)) {
+        throw 'Could not create the comparison report for the settings import'
+    }
+    Click 'Use run starts'
+    Set-TraceField 'Filter syscall changes' 'ENOENT'
+    Load-ComparisonSettings $savedSettings
+    $null = Wait-Until 'settings import restores the filter, exact timing, and reanchored evidence' {
+        $left = Raw-Text $workingId
+        $query = Find-Element 'Filter syscall changes' $edit
+        $minimum = Find-Element 'Minimum timing change (ms)' $edit
+        (Find-Element 'Loaded comparison settings') -and $left -and $left.Contains('EACCES') -and
+            (Find-Element 'Evidence 2 of 3') -and
+            (Find-Element "Applied timing thresholds${dot}0.200001 ms and 19% of the slower call") -and
+            $query -and $query.GetCurrentPattern($value).Current.Value -ceq 'EACCES' -and
+            $minimum -and $minimum.GetCurrentPattern($value).Current.Value -ceq '0.200001'
+    }
+    $restoredSettings = Join-Path $State 'restored comparison settings.json'
+    Save-Comparison $restoredSettings -Json
+    $null = Wait-Until 'restored settings JSON export' { [IO.File]::Exists($restoredSettings) }
+    $restored = [IO.File]::ReadAllText($restoredSettings) | ConvertFrom-Json
+    if ($restored.filter -cne 'EACCES' -or $restored.change_kind -cne 'result' -or
+        $restored.alignment_filter -cne 'reliable' -or $restored.working_pid_filter -ne 77 -or
+        $restored.failing_pid_filter -ne 21 -or !$restored.include_timing -or
+        $restored.timing_thresholds.minimum_delta_ns -ne 200001 -or
+        $restored.timing_thresholds.minimum_slower_percent -ne 19 -or
+        $restored.time_window.from_ns -ne -3000001 -or $restored.time_window.through_ns -ne -3000000 -or
+        $restored.timing_anchor.working.line -ne 5 -or $restored.timing_anchor.failing.line -ne 5 -or
+        $restored.changes.Count -ne 1 -or $restored.changes[0].working_evidence.errno -cne 'EACCES') {
+        throw 'The viewer did not round-trip the applied report options'
+    }
+    Click 'Use run starts'
+    Load-ComparisonSettings $restoredSettings
+    $null = Wait-Until 'a settings report exported by the viewer also restores the anchor' {
+        (Find-Element 'Loaded comparison settings') -and (Find-Element 'Evidence 2 of 3')
+    }
+    $badSettings = Join-Path $State 'unresolvable comparison settings.json'
+    $restored.timing_anchor.working.line = 999
+    $restored.filter = 'ENOENT'
+    [IO.File]::WriteAllText($badSettings, ($restored | ConvertTo-Json -Depth 16))
+    Load-ComparisonSettings $badSettings
+    $null = Wait-Until 'unresolvable report keeps the previous working settings' {
+        $left = Raw-Text $workingId
+        $query = Find-Element 'Filter syscall changes' $edit
+        (Find-Element "Could not load comparison settings${dot}The report's timing reference must identify a reliably aligned call with a usable time in each trace") -and
+            $left -and $left.Contains('EACCES') -and
+            $query -and $query.GetCurrentPattern($value).Current.Value -ceq 'EACCES'
     }
 
     $processBefore = Join-Path $State 'process working.strace'

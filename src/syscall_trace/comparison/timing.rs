@@ -39,6 +39,12 @@ impl TimeWindow {
         self.through_ns.is_none_or(|through| through >= 0)
     }
 
+    /// Return each exact bound as millisecond text, with a blank for an open endpoint.
+    pub fn bounds_ms(self) -> [String; 2] {
+        [self.from_ns, self.through_ns]
+            .map(|bound| bound.map(milliseconds_text).unwrap_or_default())
+    }
+
     pub(super) fn valid_report_window(self) -> bool {
         (self.from_ns.is_some() || self.through_ns.is_some())
             && self
@@ -67,8 +73,7 @@ fn signed_milliseconds(text: &str) -> Result<i128> {
 impl fmt::Display for TimeWindow {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(from) = self.from_ns {
-            write!(output, "From ")?;
-            write_milliseconds(output, from)?;
+            write!(output, "From {} ms", milliseconds_text(from))?;
         }
         if let Some(through) = self.through_ns {
             let label = if self.from_ns.is_some() {
@@ -76,29 +81,24 @@ impl fmt::Display for TimeWindow {
             } else {
                 "Through "
             };
-            write!(output, "{label}")?;
-            write_milliseconds(output, through)?;
+            write!(output, "{label}{} ms", milliseconds_text(through))?;
         }
         Ok(())
     }
 }
 
-fn write_milliseconds(output: &mut fmt::Formatter<'_>, ns: i128) -> fmt::Result {
+fn milliseconds_text(ns: i128) -> String {
     let magnitude = ns.unsigned_abs();
     let unit = u128::from(NS_PER_MS);
-    if ns < 0 {
-        write!(output, "-")?;
-    }
-    write!(output, "{}", magnitude / unit)?;
+    let sign = if ns < 0 { "-" } else { "" };
+    let whole = magnitude / unit;
     let fraction = magnitude % unit;
-    if fraction != 0 {
-        write!(
-            output,
-            ".{}",
-            format!("{fraction:06}").trim_end_matches('0')
-        )?;
+    if fraction == 0 {
+        format!("{sign}{whole}")
+    } else {
+        let fraction = format!("{fraction:06}");
+        format!("{sign}{whole}.{}", fraction.trim_end_matches('0'))
     }
-    write!(output, " ms")
 }
 
 /// A matched call must meet both thresholds to count as a timing-only change.
@@ -135,6 +135,14 @@ impl TimingThresholds {
         Ok(thresholds)
     }
 
+    pub fn minimum_delta_ms(self) -> String {
+        milliseconds_text(i128::from(self.minimum_delta_ns))
+    }
+
+    pub fn minimum_slower_percent(self) -> u8 {
+        self.minimum_slower_percent
+    }
+
     pub(super) fn matches(self, working_ns: u64, failing_ns: u64) -> bool {
         let delta = working_ns.abs_diff(failing_ns);
         delta != 0
@@ -155,18 +163,10 @@ impl TimingThresholds {
 
 impl fmt::Display for TimingThresholds {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(output, "{}", self.minimum_delta_ns / NS_PER_MS)?;
-        let fraction = self.minimum_delta_ns % NS_PER_MS;
-        if fraction != 0 {
-            write!(
-                output,
-                ".{}",
-                format!("{fraction:06}").trim_end_matches('0')
-            )?;
-        }
         write!(
             output,
-            " ms and {}% of the slower call",
+            "{} ms and {}% of the slower call",
+            self.minimum_delta_ms(),
             self.minimum_slower_percent
         )
     }

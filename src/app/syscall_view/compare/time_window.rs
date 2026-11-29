@@ -7,6 +7,12 @@ pub(super) struct Draft {
 }
 
 impl Draft {
+    pub(super) fn restore(&mut self, window: Option<ComparisonTimeWindow>) {
+        self.values = window
+            .map(ComparisonTimeWindow::bounds_ms)
+            .unwrap_or_default();
+    }
+
     pub(super) fn update(&mut self, index: usize, text: String) {
         if let Some(value) = self.values.get_mut(index) {
             *value = text.chars().take(32).collect();

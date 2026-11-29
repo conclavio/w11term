@@ -4,13 +4,7 @@ use super::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
-    collections::BTreeMap,
-    fs::File,
-    io::{BufReader, Write},
-    num::NonZeroU32,
-    path,
-    path::PathBuf,
-    process::ExitCode,
+    collections::BTreeMap, io::Write, num::NonZeroU32, path, path::PathBuf, process::ExitCode,
     sync::Arc,
 };
 use w11term::{
@@ -398,10 +392,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
                 && time_through.is_none(),
             "--options-from-report cannot be combined with explicit comparison options"
         );
-        let input = BufReader::new(
-            File::open(file).with_context(|| format!("Opening comparison report {file}"))?,
-        );
-        ComparisonOptions::read_report(input)?
+        ComparisonOptions::open_report(path::Path::new(file))?
     } else {
         let window = ComparisonTimeWindow::parse(time_from, time_through)?;
         let scope = ComparisonScope::new(include_timing, change_kind)

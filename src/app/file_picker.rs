@@ -104,6 +104,7 @@ pub(super) enum Purpose {
     OpenSyscallTrace(PathBuf),
     SaveSyscallTrace(PathBuf),
     SyscallComparison,
+    OpenSyscallComparisonSettings(PathBuf),
     SyscallSummaryComparison,
     CpuComparison,
     TriageComparison,
@@ -304,6 +305,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::ComparePacketCapture(_)
                 | Purpose::WiresharkExecutable(_)
                 | Purpose::OpenSyscallTrace(_)
+                | Purpose::OpenSyscallComparisonSettings(_)
                 | Purpose::FlameGraph { export: false, .. }
                 | Purpose::SshConfig(_)
                 | Purpose::DotfilesBundle(_)
@@ -344,6 +346,19 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             Purpose::SyscallComparison | Purpose::TriageComparison | Purpose::PacketComparison
         );
         let cookie = match purpose {
+            Purpose::OpenSyscallComparisonSettings(trace_path) => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(w!("Load syscall comparison settings"))?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("JSON comparison report (*.json)"),
+                    pszSpec: w!("*.json"),
+                }])?;
+                options |= FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT;
+                if let Some(folder) = trace_path.parent() {
+                    local_folder(&dialog, folder);
+                }
+                None
+            }
             Purpose::SaveSyscallTrace(path) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 dialog.SetTitle(w!("Save syscall trace"))?;

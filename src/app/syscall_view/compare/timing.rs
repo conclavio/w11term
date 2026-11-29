@@ -6,6 +6,17 @@ pub(super) struct Draft {
 }
 
 impl Draft {
+    pub(super) fn restore(&mut self, thresholds: TimingThresholds) {
+        self.values = if thresholds == TimingThresholds::default() {
+            Default::default()
+        } else {
+            [
+                thresholds.minimum_delta_ms(),
+                thresholds.minimum_slower_percent().to_string(),
+            ]
+        };
+    }
+
     pub(super) fn update(&mut self, index: usize, text: String) {
         if let Some(value) = self.values.get_mut(index) {
             *value = text.chars().take(32).collect();

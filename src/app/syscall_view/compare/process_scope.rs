@@ -12,6 +12,11 @@ pub(super) struct Draft {
 }
 
 impl Draft {
+    pub(super) fn restore(&mut self, pids: [Option<NonZeroU32>; 2]) {
+        self.applied = pids;
+        self.values = pids.map(|pid| pid.map(|pid| pid.to_string()).unwrap_or_default());
+    }
+
     pub(super) fn update(&mut self, side: usize, text: String) {
         if let Some(value) = self.values.get_mut(side) {
             *value = text.chars().take(32).collect();

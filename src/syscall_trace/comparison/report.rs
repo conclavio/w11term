@@ -7,7 +7,8 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeSeq};
 use std::{
     borrow::Cow,
-    io::{self, BufWriter, Read, Write},
+    fs::File,
+    io::{self, BufReader, BufWriter, Read, Write},
     num::NonZeroU32,
     path::Path,
 };
@@ -23,6 +24,12 @@ pub struct Options {
 }
 
 impl Options {
+    pub fn open_report(path: &Path) -> Result<Self> {
+        let file = File::open(path)
+            .with_context(|| format!("Opening comparison report {}", path.display()))?;
+        Self::read_report(BufReader::new(file))
+    }
+
     /// Read only the options. Source names, change rows and prior check results are ignored.
     pub fn read_report(input: impl Read) -> Result<Self> {
         let report: SavedOptions =

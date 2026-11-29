@@ -9,6 +9,7 @@ mod aggregate;
 mod coverage;
 mod process_scope;
 mod report;
+mod restore;
 mod time_window;
 mod timing;
 mod timing_picker;
@@ -58,6 +59,7 @@ pub enum Action {
         Result<AppliedFilter, String>,
     ),
     Export(TabId),
+    Restore(restore::Action),
     OpenRouter(TabId),
     Aggregate(aggregate::Action),
     Coverage(coverage::Action),
@@ -172,6 +174,7 @@ impl TerminalApp {
             Action::Aggregate(action) => self.syscall_aggregate_action(action, ctx),
             Action::Coverage(action) => self.syscall_coverage_action(action, ctx),
             Action::TimingPicker(action) => self.syscall_timing_picker_action(action, ctx),
+            Action::Restore(action) => self.syscall_restore_settings_action(action, ctx),
             Action::Rebuilt(tab, ticket, result) => {
                 if let Some(page) = self.syscall_page(tab)
                     && page.finish(&ticket)
@@ -944,12 +947,25 @@ impl ViewState {
                         .on_click(ctx.callback(move |_| message(Action::Filter(tab))))
                         .content("Apply change filter"),
                     self.match_filters(tab, idle, ctx),
-                    Button::new()
+                    StackPanel::new()
                         .grid_row(1)
                         .grid_column(1)
-                        .is_enabled(idle)
-                        .on_click(ctx.callback(move |_| message(Action::Export(tab))))
-                        .content("Export comparison…"),
+                        .orientation(Orientation::Horizontal)
+                        .spacing(4.0)
+                        .children((
+                            Button::new()
+                                .is_enabled(idle)
+                                .on_click(ctx.callback(move |_| message(Action::Export(tab))))
+                                .content("Export comparison…"),
+                            Button::new()
+                                .is_enabled(idle)
+                                .automation_name(restore::LOAD_LABEL)
+                                .on_click(ctx.callback(move |_| {
+                                    message(Action::Restore(restore::Action::Open(tab)))
+                                }))
+                                .content(FontIcon::new().glyph("\u{e8b7}"))
+                                .tooltip_with(crate::app::title_tools::below(restore::LOAD_LABEL)),
+                        )),
                     Button::new()
                         .grid_row(1)
                         .grid_column(2)
