@@ -7,6 +7,7 @@ mod disk;
 mod inventory;
 mod inventory_control;
 mod pressure;
+mod process_list;
 mod width;
 
 pub(super) const LABEL: &str = "SSH Health";
@@ -36,6 +37,7 @@ pub enum Action {
     Disk(disk::Action),
     Inventory(inventory::Action),
     Control(inventory_control::Action),
+    Processes(process_list::Action),
     Resize(u64, width::Action),
 }
 
@@ -60,6 +62,7 @@ struct Rankings {
     memory: Vec<(String, String)>,
     cpu_partial: bool,
     memory_partial: bool,
+    process_rows: Arc<[process_list::Row]>,
 }
 
 #[derive(Default)]
@@ -78,6 +81,7 @@ pub(super) struct Panel {
     disk: Option<disk::Navigation>,
     disk_revision: u64,
     inventory: Option<inventory::Browser>,
+    processes: Option<process_list::Browser>,
     inventory_control: inventory_control::Operations,
     resize: width::Resize,
 }
@@ -85,10 +89,11 @@ pub(super) struct Panel {
 impl Panel {
     pub(super) fn has_inventory_filter(&self) -> bool {
         self.connection.is_some()
-            && self
-                .inventory
-                .as_ref()
-                .is_some_and(inventory::Browser::has_search_field)
+            && (self.processes.is_some()
+                || self
+                    .inventory
+                    .as_ref()
+                    .is_some_and(inventory::Browser::has_search_field))
     }
 
     pub(super) fn close(&mut self) {
@@ -96,6 +101,7 @@ impl Panel {
         self.resize.close();
         self.timer = None;
         self.inventory = None;
+        self.processes = None;
         self.select(None, None);
     }
 
@@ -103,6 +109,9 @@ impl Panel {
         self.connection = connection;
         if let Some(inventory) = &mut self.inventory {
             inventory.reset();
+        }
+        if let Some(processes) = &mut self.processes {
+            *processes = process_list::Browser::new(None);
         }
         self.endpoint = endpoint;
         self.pending = None;
@@ -115,7 +124,9 @@ impl Panel {
     }
 
     fn wants_processes(&self) -> bool {
-        self.expanded[Resource::Cpu as usize] || self.expanded[Resource::Memory as usize]
+        self.processes.is_some()
+            || self.expanded[Resource::Cpu as usize]
+            || self.expanded[Resource::Memory as usize]
     }
 
     fn next_process_sample(&self, now: Instant) -> Instant {
@@ -129,6 +140,10 @@ impl Panel {
         if index == Resource::Disk as usize && !open {
             self.disk = None;
         }
+        self.adjust_process_sampling(was_sampling_processes);
+    }
+
+    fn adjust_process_sampling(&mut self, was_sampling_processes: bool) {
         match (was_sampling_processes, self.wants_processes()) {
             (false, true) => self.next_sample = Some(self.next_process_sample(Instant::now())),
             (true, false)
@@ -142,6 +157,52 @@ impl Panel {
             }
             _ => {}
         }
+    }
+
+    fn process_action(&mut self, action: process_list::Action) {
+        use process_list::Action;
+        let was = self.wants_processes();
+        match action {
+            Action::Open
+                if self.connection.is_some()
+                    && self.inventory.is_none()
+                    && self.processes.is_none() =>
+            {
+                self.disk = None;
+                self.processes = Some(process_list::Browser::new(self.reading.as_ref()));
+            }
+            Action::Back(visit)
+                if self
+                    .processes
+                    .as_ref()
+                    .is_some_and(|browser| Arc::ptr_eq(&browser.visit, &visit)) =>
+            {
+                self.processes = None;
+            }
+            Action::Filter(visit, query) => {
+                if let Some(browser) = self.process_browser(&visit) {
+                    browser.filter(query);
+                }
+            }
+            Action::Order(visit, order) => {
+                if let Some(browser) = self.process_browser(&visit) {
+                    browser.order(order);
+                }
+            }
+            Action::Page(visit, page) => {
+                if let Some(browser) = self.process_browser(&visit) {
+                    browser.page(page);
+                }
+            }
+            _ => {}
+        }
+        self.adjust_process_sampling(was);
+    }
+
+    fn process_browser(&mut self, visit: &Arc<()>) -> Option<&mut process_list::Browser> {
+        self.processes
+            .as_mut()
+            .filter(|browser| Arc::ptr_eq(&browser.visit, visit))
     }
 
     fn finish(
@@ -175,6 +236,9 @@ impl Panel {
                     connection,
                     ctx.sender(),
                 ));
+                if let Some(browser) = &mut self.processes {
+                    browser.replace(self.reading.as_ref());
+                }
                 self.error = None;
                 self.next_sample = Some(if !included_processes && self.wants_processes() {
                     self.next_process_sample(now)
@@ -213,19 +277,18 @@ impl Reading {
                     Processes::Sample(previous) => Some(previous),
                     _ => None,
                 });
-                let cpu = previous
-                    .and_then(|previous| sample.top_cpu(previous))
-                    .map(|ranked| {
-                        ranked
-                            .into_iter()
-                            .map(|(process, usage)| {
-                                (
-                                    process_label(process),
-                                    format!("{}.{}% CPU", usage / 10, usage % 10),
-                                )
-                            })
-                            .collect()
-                    });
+                let measurements = sample.readings(previous);
+                let cpu = measurements.top_cpu().map(|ranked| {
+                    ranked
+                        .into_iter()
+                        .map(|(process, usage)| {
+                            (
+                                process_label(process),
+                                format!("{}.{}% CPU", usage / 10, usage % 10),
+                            )
+                        })
+                        .collect()
+                });
                 let memory = sample
                     .top_memory()
                     .into_iter()
@@ -242,6 +305,10 @@ impl Reading {
                     cpu_partial: sample.partial
                         || previous.is_some_and(|previous| previous.partial),
                     memory_partial: sample.partial,
+                    process_rows: measurements
+                        .iter()
+                        .map(|(process, cpu)| process_list::Row::from_reading(process, cpu))
+                        .collect(),
                 })
             }
             _ => None,
@@ -375,6 +442,7 @@ impl TerminalApp {
             }
             Action::Inventory(action) => self.health_inventory_action(action, ctx),
             Action::Control(action) => self.health_control_action(action, ctx),
+            Action::Processes(action) if self.health.open => self.health.process_action(action),
             Action::Resize(epoch, action) => self.resize_health(epoch, action),
             Action::Sample(ticket, result)
                 if self
@@ -478,7 +546,14 @@ impl TerminalApp {
     fn health_view(&self, ctx: &ViewContext<Self>) -> View {
         let health = &self.health;
         let inventory = health.inventory.as_ref();
-        let refresh = inventory.map_or("Refresh SSH Health", inventory::Browser::refresh_label);
+        let processes = health.processes.as_ref();
+        let (title, refresh) = if let Some(inventory) = inventory {
+            (inventory.title(), inventory.refresh_label())
+        } else if processes.is_some() {
+            (process_list::TITLE, process_list::REFRESH)
+        } else {
+            ("Health", "Refresh SSH Health")
+        };
         let close = "Close SSH Health";
         let endpoint = health
             .endpoint
@@ -495,36 +570,44 @@ impl TerminalApp {
                 self.export.pending.is_none(),
                 ctx,
             ));
+        } else if let Some(processes) = processes {
+            body.extend(sampling_label(health));
+            body.extend(processes.view(health.connection.is_some(), ctx));
         } else {
-            let open = |kind, label| {
+            let open = |column, label, accessible, action: fn() -> Message| {
                 Button::new()
+                    .grid_column(column)
+                    .automation_name(accessible)
                     .style(ButtonStyle::Subtle)
                     .is_enabled(health.connection.is_some())
-                    .on_click(ctx.callback(move |_| {
-                        Message::Health(Action::Inventory(inventory::Action::Open(kind)))
-                    }))
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .padding(Thickness::xy(5.0, 4.0))
+                    .on_click(ctx.callback(move |_| action()))
                     .content(label)
             };
             body.push(KeyedView::new(
                 "inventories",
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(4.0)
+                Grid::new()
+                    .columns([GridLength::STAR; 3])
+                    .column_spacing(4.0)
                     .children((
-                        open(inventory::Kind::Systemd, "Systemd services"),
-                        open(inventory::Kind::Docker, "Docker containers"),
+                        open(0, "Processes", process_list::TITLE, || {
+                            Message::Health(Action::Processes(process_list::Action::Open))
+                        }),
+                        open(1, "Services", "Systemd services", || {
+                            Message::Health(Action::Inventory(inventory::Action::Open(
+                                inventory::Kind::Systemd,
+                            )))
+                        }),
+                        open(2, "Containers", "Docker containers", || {
+                            Message::Health(Action::Inventory(inventory::Action::Open(
+                                inventory::Kind::Docker,
+                            )))
+                        }),
                     )),
             ));
+            body.extend(sampling_label(health));
             if let Some(reading) = &health.reading {
-                let status = if health.error.is_some() {
-                    "Stale · Last sampled"
-                } else {
-                    "Last sampled"
-                };
-                body.push(KeyedView::new(
-                    "last-sampled",
-                    caption(&format!("{status} {}", reading.timestamp)),
-                ));
                 body.extend(health_resources(health, reading, ctx));
             } else if health.pending.is_some() {
                 body.push(KeyedView::new(
@@ -532,12 +615,14 @@ impl TerminalApp {
                     caption("Collecting host health…"),
                 ));
             }
-            if let Some(error) = &health.error {
-                body.insert(
-                    0,
-                    KeyedView::new("health-error", caption(&triage::display_output(error))),
-                );
-            }
+        }
+        if inventory.is_none()
+            && let Some(error) = &health.error
+        {
+            body.insert(
+                0,
+                KeyedView::new("health-error", caption(&triage::display_output(error))),
+            );
         }
         Grid::new()
             .rows([GridLength::Auto, GridLength::Star(1.0)])
@@ -554,7 +639,7 @@ impl TerminalApp {
                     .children((
                         StackPanel::new().spacing(3.0).children((
                             TextBlock::new()
-                                .text(inventory.map_or("Health", inventory::Browser::title))
+                                .text(title)
                                 .automation_name("SSH Health panel")
                                 .font_size(18.0),
                             caption(&triage::display_output(endpoint)),
@@ -609,6 +694,19 @@ impl TerminalApp {
                     .content(StackPanel::new().spacing(7.0).keyed_children(body)),
             ))
     }
+}
+
+fn sampling_label(health: &Panel) -> Option<KeyedView> {
+    let reading = health.reading.as_ref()?;
+    let status = if health.error.is_some() {
+        "Stale · Last sampled"
+    } else {
+        "Last sampled"
+    };
+    Some(KeyedView::new(
+        "last-sampled",
+        caption(&format!("{status} {}", reading.timestamp)),
+    ))
 }
 
 fn health_resources(

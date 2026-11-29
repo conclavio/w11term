@@ -926,6 +926,10 @@ and each jump. Profiles store it in the optional `host_key_alias` field.
 
 Open **SSH Health** and expand **CPU** to see recent utilization for the whole host and each logical core. The newest reading is on the right. Each five-second slot keeps its highest measured utilization, with dots for missing samples. Hover over a chart to read its values and peak. History covers two minutes and starts fresh when the selected SSH connection changes.
 
+## Find Linux processes
+
+Open **Processes** in SSH Health to browse the latest process sample. Filter by name or enter a PID for an exact match. Sort by CPU usage, resident memory, PID, or name. The view keeps your filter and sort order as samples refresh. A dash means a process still needs two comparable CPU readings. A partial reading can omit processes when the scan reaches its time or output bounds.
+
 ## Inspect Linux pressure stalls
 
 Open **Pressure stalls** in SSH Health to see how often workloads waited on CPU, memory, or I/O. The table shows the kernel’s 10-second, 1-minute, and 5-minute averages. **Some** measures time when at least one task stalled. **Full** measures time when all non-idle tasks stalled and is shown for memory and I/O. A dash marks a reading the host did not report. These metrics share the existing Health refresh. [Linux pressure stall information](https://docs.kernel.org/accounting/psi.html)

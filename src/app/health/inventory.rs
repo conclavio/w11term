@@ -514,6 +514,7 @@ impl TerminalApp {
             self.health.pending = None;
             self.health.cpu_history.interrupt();
             self.health.disk = None;
+            self.health.processes = None;
             self.health.inventory = Some(Browser::new(kind));
             return;
         }

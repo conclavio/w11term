@@ -1,5 +1,10 @@
 use anyhow::{Context, Result, bail, ensure};
-use std::{cmp::Reverse, collections::BTreeMap, num::NonZeroU64, time::Duration};
+use std::{
+    cmp::Reverse,
+    collections::BTreeMap,
+    num::{NonZeroU64, NonZeroU128},
+    time::Duration,
+};
 
 const PROCESS_LIMIT: usize = 4096;
 const RANKING_LIMIT: usize = 10;
@@ -34,42 +39,83 @@ struct Units {
     page_size: NonZeroU64,
 }
 
-impl ProcessSample {
-    /// CPU usage in tenths of a percent, where 100% is one logical CPU.
-    pub fn top_cpu(&self, previous: &Self) -> Option<Vec<(&Process, u64)>> {
-        if self.units.clock_hz != previous.units.clock_hz {
-            return None;
-        }
-        let elapsed = self.units.uptime.checked_sub(previous.units.uptime)?;
-        let denominator = elapsed
-            .as_nanos()
-            .checked_mul(u128::from(self.units.clock_hz.get()))?;
-        if denominator == 0 {
+impl Process {
+    pub fn start_ticks(&self) -> u64 {
+        self.started
+    }
+}
+
+pub struct ProcessReadings<'a> {
+    entries: Vec<(&'a Process, Option<u64>)>,
+    comparable: bool,
+}
+
+impl<'a> ProcessReadings<'a> {
+    /// CPU usage in tenths of a percent. A missing value needs a comparable sample.
+    pub fn iter(&self) -> impl Iterator<Item = (&'a Process, Option<u64>)> + '_ {
+        self.entries.iter().copied()
+    }
+
+    pub fn top_cpu(&self) -> Option<Vec<(&'a Process, u64)>> {
+        if !self.comparable {
             return None;
         }
         let mut ranked: Vec<_> = self
-            .processes
-            .values()
-            .filter_map(|process| {
-                let before = previous.processes.get(&process.pid)?;
-                if process.started != before.started {
-                    return None;
-                }
-                let ticks = process.total_ticks.checked_sub(before.total_ticks)?;
-                let scaled = u128::from(ticks) * 1_000_000_000_000;
-                let quotient = scaled / denominator;
-                let round_up = u128::from(scaled % denominator >= denominator.div_ceil(2));
-                let usage = u64::try_from(quotient + round_up).ok()?;
-                Some((process, usage))
+            .iter()
+            .filter_map(|(process, usage)| {
+                usage
+                    .filter(|usage| *usage != 0)
+                    .map(|usage| (process, usage))
             })
             .collect();
-        if ranked.is_empty() && !self.processes.is_empty() {
-            return None;
-        }
-        ranked.retain(|(_, usage)| *usage != 0);
         ranked.sort_unstable_by_key(|(process, usage)| (Reverse(*usage), process.pid));
         ranked.truncate(RANKING_LIMIT);
         Some(ranked)
+    }
+}
+
+impl ProcessSample {
+    pub fn readings(&self, previous: Option<&Self>) -> ProcessReadings<'_> {
+        let interval = previous.and_then(|before| {
+            if self.units.clock_hz != before.units.clock_hz {
+                return None;
+            }
+            let elapsed = self.units.uptime.checked_sub(before.units.uptime)?;
+            let denominator = elapsed
+                .as_nanos()
+                .checked_mul(u128::from(self.units.clock_hz.get()))?;
+            NonZeroU128::new(denominator).map(|denominator| (before, denominator))
+        });
+        let entries: Vec<_> = self
+            .processes
+            .values()
+            .map(|process| {
+                let usage = interval.and_then(|(before, denominator)| {
+                    let old = before.processes.get(&process.pid)?;
+                    if process.started != old.started {
+                        return None;
+                    }
+                    let ticks = process.total_ticks.checked_sub(old.total_ticks)?;
+                    let scaled = u128::from(ticks) * 1_000_000_000_000;
+                    let denominator = denominator.get();
+                    let quotient = scaled / denominator;
+                    let round_up = u128::from(scaled % denominator >= denominator.div_ceil(2));
+                    u64::try_from(quotient + round_up).ok()
+                });
+                (process, usage)
+            })
+            .collect();
+        let comparable = interval.is_some()
+            && (entries.is_empty() || entries.iter().any(|(_, usage)| usage.is_some()));
+        ProcessReadings {
+            entries,
+            comparable,
+        }
+    }
+
+    /// CPU usage in tenths of a percent, where 100% is one logical CPU.
+    pub fn top_cpu(&self, previous: &Self) -> Option<Vec<(&Process, u64)>> {
+        self.readings(Some(previous)).top_cpu()
     }
 
     pub fn top_memory(&self) -> Vec<&Process> {
@@ -204,6 +250,7 @@ mod tests {
             "process\t9\t30\t50\t5\t1000\ta (worker)\n",
             "process\t2\t32\t10\t5\t100\told\n",
             "process\t3\t35\t20\t2\t9000\tdatabase\n",
+            "process\t5\t40\t8\t1\t0\tidle\n",
             "process-end\tcomplete"
         ));
         let after = sample(concat!(
@@ -212,6 +259,7 @@ mod tests {
             "process\t2\t36\t900\t15\t100\treused\n",
             "process\t3\t35\t23\t4\t9000\tdatabase\n",
             "process\t4\t50\t1500\t1\t1\tnew\n",
+            "process\t5\t40\t8\t1\t0\tidle\n",
             "process-end\tpartial"
         ));
         assert!(after.partial);
@@ -221,6 +269,19 @@ mod tests {
                 .map(|(process, usage)| (process.pid, *usage))
                 .collect::<Vec<_>>(),
             [(9, 1500), (3, 50)]
+        );
+        let rows = after.readings(Some(&before));
+        assert_eq!(
+            rows.iter()
+                .map(|(process, usage)| (process.pid, usage))
+                .collect::<Vec<_>>(),
+            [
+                (2, None),
+                (3, Some(50)),
+                (4, None),
+                (5, Some(0)),
+                (9, Some(1500))
+            ]
         );
         let memory = after.top_memory();
         assert_eq!(memory[0].pid, 3);

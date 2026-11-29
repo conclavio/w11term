@@ -382,6 +382,70 @@ async fn native_ssh_health_samples_without_blocking_the_shell() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "browses and refreshes the full process sample in the native SSH Health sidebar"]
+async fn native_ssh_health_processes_filter_rank_and_refresh() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("pty-trace", ""),
+        (
+            "health-sample",
+            "w11term-health-v1\nuptime\t100.5\nload\t0.1\t0.2\t0.3\ncpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\nend\n",
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let helpers: String = (100..125)
+        .map(|pid| {
+            let name = if pid == 124 {
+                "Late audit task"
+            } else {
+                "helper"
+            };
+            format!("process\t{pid}\t10\t1\t0\t2\t{name}\n")
+        })
+        .collect();
+    let baseline = format!(
+        "process-units\t100.50\t100\t4096\n\
+         process\t22\t7\t20\t10\t256\tworker alpha\n\
+         process\t222\t12\t25\t5\t128000\tworker beta\n\
+         process\t444\t40\t10\t0\t1024\told process\n\
+         {helpers}process-end\tcomplete\n"
+    );
+    let second = format!(
+        "process-units\t101.50\t100\t4096\n\
+         process\t22\t7\t170\t20\t256\tworker alpha\n\
+         process\t222\t12\t25\t5\t128000\tworker beta\n\
+         process\t444\t60\t950\t0\t1024\treplacement process\n\
+         {helpers}process-end\tpartial\n"
+    );
+    fs::write(root.join("health-process-sample"), baseline).unwrap();
+    fs::write(root.join("health-process-sample-second"), second).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-processes-ui.ps1", &ssh, state.path());
+
+    let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(pty.lines().count(), 1);
+    let trace = fs::read_to_string(root.join("health-trace")).unwrap();
+    let scans: Vec<_> = trace
+        .lines()
+        .filter_map(|line| line.strip_prefix("process-probe "))
+        .collect();
+    assert!(scans.len() >= 2, "{trace}");
+    assert!(scans.into_iter().all(|channel| channel != pty.trim()));
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "collects a reviewed SSH triage report and reopens it without an SSH pane"]
 async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
     let transports = Arc::new(AtomicUsize::new(0));
