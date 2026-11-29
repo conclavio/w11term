@@ -91,6 +91,10 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         packet_capture::COMPARE_VERB => {
             (packet_capture::COMPARE_HELP, packet_capture::compare_files)
         }
+        packet_capture::COMPARE_EXCERPTS_VERB => (
+            packet_capture::COMPARE_EXCERPTS_HELP,
+            packet_capture::compare_excerpts,
+        ),
         packet_capture::CLIP_VERB => (packet_capture::CLIP_HELP, packet_capture::clip_file),
         packet_capture::VERIFY_REPORT_VERB => (
             packet_capture::VERIFY_REPORT_HELP,

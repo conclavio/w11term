@@ -74,6 +74,13 @@ impl CaptureExcerptPair {
 
     /// Verify a pair's manifest before restoring its clocks. Older pairs open directly.
     pub fn open(paths: [PathBuf; 2]) -> Result<[LocalCapture; 2]> {
+        Self::scan(paths, None)
+    }
+
+    pub(super) fn scan(
+        paths: [PathBuf; 2],
+        offsets: Option<Range<i128>>,
+    ) -> Result<[LocalCapture; 2]> {
         let [before, after] = &paths;
         ensure!(
             before.is_absolute() && after.is_absolute(),
@@ -85,12 +92,13 @@ impl CaptureExcerptPair {
             && let Some(manifest) =
                 manifest::Manifest::read(folder).context("Reading the packet excerpt manifest")?
         {
-            return manifest.open(paths);
+            return manifest.scan(paths, offsets);
         }
         let [before, after] = paths;
         Ok([
-            LocalCapture::open(before).context("Opening the before capture")?,
-            LocalCapture::open(after).context("Opening the after capture")?,
+            LocalCapture::scan(before, offsets.clone(), None, None)
+                .context("Opening the before capture")?,
+            LocalCapture::scan(after, offsets, None, None).context("Opening the after capture")?,
         ])
     }
 }

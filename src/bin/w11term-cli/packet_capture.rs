@@ -52,6 +52,11 @@ pub(super) const COMPARE_HELP: &str = concat!(
     "w11term-cli compare-packet-captures BEFORE AFTER [--elapsed-ns START:END] ",
     "[--format json|text] [--output-file PATH]",
 );
+pub(super) const COMPARE_EXCERPTS_VERB: &str = "compare-packet-excerpts";
+pub(super) const COMPARE_EXCERPTS_HELP: &str = concat!(
+    "w11term-cli compare-packet-excerpts FOLDER [--elapsed-ns START:END] ",
+    "[--format json|text] [--output-file PATH]",
+);
 pub(super) const CLIP_VERB: &str = "clip-packet-capture";
 pub(super) const CLIP_HELP: &str = concat!(
     "w11term-cli clip-packet-capture FILE [--elapsed-ns START:END] ",
@@ -124,22 +129,41 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
     let before = args.next().context("provide the before capture file")?;
     let after = args.next().context("provide the after capture file")?;
     let options = report_options(COMPARE_VERB, args)?;
-    let text = match options.format {
-        None | Some("json") => false,
-        Some("text") => true,
-        Some(_) => bail!("--format requires json or text"),
-    };
-    let paths = [path::absolute(before)?, path::absolute(after)?];
-    let comparison = if let Some(elapsed) = options.elapsed_ns {
-        PacketCaptureComparison::compare_elapsed(paths, parse_elapsed(elapsed)?)?
-    } else {
+    write_comparison(options, stdout, |elapsed| {
+        let paths = [path::absolute(before)?, path::absolute(after)?];
+        if let Some(elapsed) = elapsed {
+            return PacketCaptureComparison::compare_elapsed(paths, elapsed);
+        }
         let [before_path, after_path] = paths;
         let before = LocalPacketCapture::open(before_path)
             .with_context(|| format!("Opening before capture {before}"))?;
         let after = LocalPacketCapture::open(after_path)
             .with_context(|| format!("Opening after capture {after}"))?;
-        PacketCaptureComparison::new(&before, &after)
+        Ok(PacketCaptureComparison::new(&before, &after))
+    })
+}
+
+pub(super) fn compare_excerpts(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let mut args = args.iter();
+    let folder = args.next().context("provide the packet excerpt folder")?;
+    let options = report_options(COMPARE_EXCERPTS_VERB, args)?;
+    write_comparison(options, stdout, |elapsed| {
+        PacketCaptureComparison::compare_excerpt_folder(&path::absolute(folder)?, elapsed)
+            .with_context(|| format!("Comparing packet excerpts in {folder}"))
+    })
+}
+
+fn write_comparison(
+    options: ReportOptions<'_>,
+    stdout: &mut dyn Write,
+    compare: impl FnOnce(Option<Range<i128>>) -> Result<PacketCaptureComparison>,
+) -> Result<()> {
+    let text = match options.format {
+        None | Some("json") => false,
+        Some("text") => true,
+        Some(_) => bail!("--format requires json or text"),
     };
+    let comparison = compare(options.elapsed_ns.map(parse_elapsed).transpose()?)?;
     offline::write_report(stdout, options.output_file, |output| {
         if text {
             comparison.write_report(output)
@@ -232,9 +256,13 @@ fn report_options<'a>(
             continue;
         }
         let target = match flag.as_str() {
-            "--format" if verb == COMPARE_VERB => &mut options.format,
+            "--format" if matches!(verb, COMPARE_VERB | COMPARE_EXCERPTS_VERB) => {
+                &mut options.format
+            }
             "--filter-conversations" if verb == INSPECT_VERB => &mut options.conversation_filter,
-            "--elapsed-ns" if matches!(verb, COMPARE_VERB | CLIP_VERB) => &mut options.elapsed_ns,
+            "--elapsed-ns" if matches!(verb, COMPARE_VERB | COMPARE_EXCERPTS_VERB | CLIP_VERB) => {
+                &mut options.elapsed_ns
+            }
             "--output-file" => &mut options.output_file,
             _ => bail!("unknown option {flag} for {verb}"),
         };

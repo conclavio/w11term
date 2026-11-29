@@ -1435,6 +1435,16 @@ try {
         (Find-Element 'Elapsed time from the recorded capture origins') -and
             (Find-Element "After${dot}0 of 0 packets timestamped") -and $openBoth -and $openBoth.Current.IsEnabled
     }
+    $guiPairReport = Join-Path $State 'reopened packet pair'
+    Save-PacketComparison $guiPairReport -Json
+    $null = Wait-Until 'the reopened pair comparison report is saved' { [IO.File]::Exists("$guiPairReport.json") }
+    $cliPairReport = Join-Path $State 'reopened packet pair CLI.json'
+    $null = & $Cli compare-packet-excerpts (Split-Path -Parent $pairedBefore) --output-file $cliPairReport
+    if ($LASTEXITCODE -ne 0 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes("$guiPairReport.json")) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliPairReport))) {
+        throw 'The CLI and viewer disagree on the reopened packet pair'
+    }
     Click 'Return to diagnostics overview'
     Invoke-ExcerptHistoryAction $pairLabel 'Open After capture'
     $null = Wait-Until 'the history menu can open the After excerpt by itself' {

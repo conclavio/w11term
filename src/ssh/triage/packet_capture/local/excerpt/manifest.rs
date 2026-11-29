@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
     io::{ErrorKind, Read, Write},
+    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -63,13 +64,17 @@ impl Manifest {
         Ok(Some(manifest))
     }
 
-    pub(super) fn open(self, [before, after]: [PathBuf; 2]) -> Result<[LocalCapture; 2]> {
+    pub(super) fn scan(
+        self,
+        [before, after]: [PathBuf; 2],
+        offsets: Option<Range<i128>>,
+    ) -> Result<[LocalCapture; 2]> {
         Ok([
             self.before
-                .open(before)
+                .scan(before, offsets.clone())
                 .context("Opening the before capture")?,
             self.after
-                .open(after)
+                .scan(after, offsets)
                 .context("Opening the after capture")?,
         ])
     }
@@ -87,7 +92,7 @@ impl CaptureFile {
         })
     }
 
-    fn open(self, path: PathBuf) -> Result<LocalCapture> {
+    fn scan(self, path: PathBuf, offsets: Option<Range<i128>>) -> Result<LocalCapture> {
         let origin = self
             .origin_unix_ns
             .as_deref()
@@ -95,7 +100,7 @@ impl CaptureFile {
             .transpose()?;
         let sha256 = normalize_sha256(&self.sha256)?;
         let file = open_local_verified(&path, self.bytes, &sha256)?;
-        LocalCapture::scan_file(path, file, None, None, origin)
+        LocalCapture::scan_file(path, file, offsets, None, origin)
     }
 }
 

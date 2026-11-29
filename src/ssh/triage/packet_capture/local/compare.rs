@@ -1,4 +1,7 @@
-use super::{CaptureExcerptPlan, LocalCapture, SourceStamp, ip_protocol_label, summary::Traffic};
+use super::{
+    CaptureExcerptPair, CaptureExcerptPlan, LocalCapture, SourceStamp, ip_protocol_label,
+    summary::Traffic,
+};
 use crate::prompts::sanitize_single_line;
 use anyhow::{Context, Result, ensure};
 use serde::{Serialize, Serializer};
@@ -10,7 +13,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     num::NonZeroU128,
     ops::Range,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 mod protocols;
@@ -152,6 +155,20 @@ impl CaptureComparison {
         Self::scan_elapsed(paths, offsets, [None; 2], [None; 2])
     }
 
+    /// Compare a portable pair using the recorded clocks when a manifest is present.
+    pub fn compare_excerpt_folder(folder: &Path, offsets: Option<Range<i128>>) -> Result<Self> {
+        ensure!(
+            offsets.as_ref().is_none_or(|range| !range.is_empty()),
+            "Choose a nonempty elapsed interval"
+        );
+        let paths = CaptureExcerptPair::paths_in(folder)?;
+        let [before, after] = CaptureExcerptPair::scan(paths, offsets.clone())?;
+        match offsets {
+            Some(offsets) => Self::from_elapsed_scans([&before, &after], offsets),
+            None => Ok(Self::new(&before, &after)),
+        }
+    }
+
     pub fn prepare_excerpt(
         &self,
         source: usize,
@@ -224,7 +241,10 @@ impl CaptureComparison {
             .context("Scanning the before capture")?;
         let after = LocalCapture::scan(after_path, Some(offsets.clone()), stamps[1], origins[1])
             .context("Scanning the after capture")?;
-        let sources = [&before, &after];
+        Self::from_elapsed_scans([&before, &after], offsets)
+    }
+
+    fn from_elapsed_scans(sources: [&LocalCapture; 2], offsets: Range<i128>) -> Result<Self> {
         let window = ComparedWindow::new(sources, offsets)?;
         Ok(Self::from_scans(sources, Some(window)))
     }

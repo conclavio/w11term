@@ -26,6 +26,16 @@ fn compare(directory: &Path, before: &str, after: &str, options: &[&str]) -> Out
         .unwrap()
 }
 
+fn compare_excerpts(directory: &Path, folder: &str, options: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+        .current_dir(directory)
+        .env_remove("LOCALAPPDATA")
+        .args(["compare-packet-excerpts", folder])
+        .args(options)
+        .output()
+        .unwrap()
+}
+
 fn clip(directory: &Path, input: &str, elapsed: &str, destination: &str) -> Output {
     clip_with(directory, input, destination, &["--elapsed-ns", elapsed])
 }
@@ -123,6 +133,11 @@ fn moved_excerpts_preserve_original_clocks_and_verify_both_captures() {
     let paths = PacketCaptureExcerptPair::paths_in(&relocated).unwrap();
     let [before, after] = PacketCaptureExcerptPair::open(paths.clone()).unwrap();
     let reopened = PacketCaptureComparison::new(&before, &after);
+    let full = compare_excerpts(root.path(), "relocated pair", &[]);
+    assert!(full.status.success(), "{full:?}");
+    let mut expected = Vec::new();
+    reopened.write_json(&mut expected).unwrap();
+    assert_eq!(full.stdout, expected);
     let timeline = reopened.timeline.as_ref().unwrap();
     assert!(timeline.uses_recorded_origins);
     assert_eq!(timeline.before_origin_unix_ns, Some(10_125_000_000));
@@ -146,6 +161,20 @@ fn moved_excerpts_preserve_original_clocks_and_verify_both_captures() {
     let window = scoped.window.as_ref().unwrap();
     assert_eq!(window.before.start_unix_ns, 11_625_000_000);
     assert_eq!(window.after.start_unix_ns, 42_000_000_000);
+    let elapsed = compare_excerpts(
+        root.path(),
+        "relocated pair",
+        &[
+            "--elapsed-ns",
+            "1500000000:2500000000",
+            "--output-file",
+            "window.json",
+        ],
+    );
+    assert!(elapsed.status.success(), "{elapsed:?}");
+    let mut expected = Vec::new();
+    scoped.write_json(&mut expected).unwrap();
+    assert_eq!(fs::read(root.path().join("window.json")).unwrap(), expected);
     let nested = scoped
         .prepare_paired_excerpts(
             paths.clone(),
@@ -174,6 +203,22 @@ fn moved_excerpts_preserve_original_clocks_and_verify_both_captures() {
         .err()
         .expect("same-size changes must fail verification");
     assert!(format!("{error:#}").contains("Opening the after capture: File SHA-256 differs"));
+    let rejected = compare_excerpts(
+        root.path(),
+        "relocated pair",
+        &[
+            "--elapsed-ns",
+            "1500000000:2500000000",
+            "--output-file",
+            "rejected.json",
+        ],
+    );
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr)
+            .contains("Opening the after capture: File SHA-256 differs")
+    );
+    assert!(!root.path().join("rejected.json").exists());
 
     fs::write(&paths[1], original_after).unwrap();
     let manifest_path = relocated.join("w11term-packet-excerpts.json");
@@ -184,6 +229,39 @@ fn moved_excerpts_preserve_original_clocks_and_verify_both_captures() {
         .err()
         .expect("impossible clocks must be rejected");
     assert!(format!("{error:#}").contains("clock origin is outside the timestamp range"));
+}
+
+#[test]
+fn offline_excerpt_command_reads_legacy_folders_and_never_replaces_reports() {
+    let root = tempfile::tempdir().unwrap();
+    let pair = root.path().join("older excerpts");
+    fs::create_dir(&pair).unwrap();
+    fs::write(
+        pair.join("before.pcap"),
+        raw_capture_at([(10, 0, [1]), (12, 0, [2])]),
+    )
+    .unwrap();
+    fs::write(
+        pair.join("after.pcap"),
+        raw_capture_at([(20, 0, [3]), (22, 0, [4])]),
+    )
+    .unwrap();
+    let options = ["--elapsed-ns", "0:1000000000", "--format", "text"];
+    let files = compare(&pair, "before.pcap", "after.pcap", &options);
+    assert!(files.status.success(), "{files:?}");
+    let legacy = compare_excerpts(root.path(), "older excerpts", &options);
+    assert!(legacy.status.success(), "{legacy:?}");
+    assert_eq!(legacy.stdout, files.stdout);
+
+    let report = root.path().join("comparison.txt");
+    fs::write(&report, b"existing report").unwrap();
+    let existing = compare_excerpts(
+        root.path(),
+        "older excerpts",
+        &["--format", "text", "--output-file", "comparison.txt"],
+    );
+    assert!(!existing.status.success());
+    assert_eq!(fs::read(report).unwrap(), b"existing report");
 }
 
 fn raw_capture(packets: impl IntoIterator<Item = impl AsRef<[u8]>>) -> Vec<u8> {
