@@ -1,6 +1,6 @@
 use super::{
     command_reference, cpu_profile, dotfile_profiles, dotfiles, packet_capture, syscall_capture,
-    tool_bundles, triage,
+    tool_bundles, triage, workspace_file,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -100,6 +100,9 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             packet_capture::SAVE_SETTINGS_HELP,
             packet_capture::save_settings,
         ),
+        workspace_file::EXPORT_VERB => (workspace_file::EXPORT_HELP, workspace_file::export),
+        workspace_file::INSPECT_VERB => (workspace_file::INSPECT_HELP, workspace_file::inspect),
+        workspace_file::IMPORT_VERB => (workspace_file::IMPORT_HELP, workspace_file::import),
         _ => return None,
     };
     Some(run_command(args, help, |args, output| {

@@ -81,6 +81,25 @@ The reply contains `name`, `window_id`, and `tabs` in saved order. Each tab cont
 & $ctl --pid 12345 rename-workspace --name 'Fleet Ops' --to 'Production Ops'
 ```
 
+Export, inspect, and import individual workspace files offline.
+
+```powershell
+& $ctl export-workspace --name 'Fleet Ops' --output-file '.\fleet-ops.json'
+& $ctl inspect-workspace-file '.\fleet-ops.json' --profiles '.\profiles.json'
+& $ctl import-workspace '.\fleet-ops.json' --name 'Fleet Ops copy'
+```
+
+Export writes a new portable workspace JSON file. It refuses an existing destination. Inspect
+validates the file and returns the same layout and required SSH profile names as `get-workspace`,
+plus the absolute `file_path`. With `--profiles PATH`, `profile_check` gives the absolute
+`profiles_path` and sorted `missing_ssh_profiles`. Otherwise, `profile_check` is null.
+
+Import saves a new catalog entry with the name from the file unless you supply `--name`. It
+refuses an existing name. A workspace can be imported before its SSH profiles are available.
+Import saves the launch recipe for later use. Export and import return `name`, the absolute
+`file_path`, `tab_count`, and `pane_count` in the JSON reply. Both use the local workspace catalog
+under `W11TERM_DATA_DIR` when set, or the app’s normal data directory.
+
 `resize` routes to the window that owns the pane, including after a live tab transfer. Closing one window leaves the process pipe and the remaining windows’ sessions accessible.
 
 `split-pane --pane ID --profile NAME --axis columns|rows [--activate]` starts a fresh session to the right of the pane (`columns`) or below it (`rows`). The command targets the pane's current tab and window, including background tabs and panes moved between windows. The reply includes `source_pane`, the new `pane`, `tab_id`, `window_id`, `axis`, and `active`.
