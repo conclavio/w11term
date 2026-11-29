@@ -288,6 +288,7 @@ async fn run(first_close: &str, expected_wire: &[u8]) {
     }
     if first_close == "ProfileWindow" {
         shortcuts["always_on_top"] = json!("F13");
+        shortcuts["focus_mode"] = json!("F14");
     }
     fs::write(
         state.path().join("appearance.json"),

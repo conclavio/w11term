@@ -150,6 +150,7 @@ pub struct Windows {
     saved_profiles: BTreeMap<String, Placement>,
     pub grid: Option<(usize, usize)>,
     fullscreen: Option<NormalWindow>,
+    focus_mode: bool,
 }
 struct NormalWindow {
     placement: WINDOWPLACEMENT,
@@ -172,11 +173,25 @@ impl Windows {
             saved_profiles: profiles.clone(),
             profiles,
             fullscreen: None,
+            focus_mode: false,
             grid: None,
         }
     }
     pub fn fullscreen(&self) -> bool {
         self.fullscreen.is_some()
+    }
+    pub fn focus_mode(&self) -> bool {
+        self.focus_mode
+    }
+    pub fn toggle_focus_mode(&mut self) {
+        self.focus_mode = !self.focus_mode;
+        self.grid = None;
+    }
+    pub fn observe_grid(&mut self, grid: Option<(usize, usize)>) {
+        // A compact viewport is larger than the one used by the next launch.
+        if !self.focus_mode {
+            self.grid = grid;
+        }
     }
     pub fn always_on_top(&self) -> Option<bool> {
         self.scope.hwnd().map(is_topmost)
@@ -374,6 +389,22 @@ impl Windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_mode_waits_for_a_normal_viewport_before_saving_grid_cells() {
+        let mut window = Windows::default();
+        window.observe_grid(Some((124, 32)));
+        window.toggle_focus_mode();
+        assert!(window.focus_mode());
+        window.observe_grid(Some((124, 33)));
+        assert_eq!(window.grid, None);
+
+        window.toggle_focus_mode();
+        assert!(!window.focus_mode());
+        assert_eq!(window.grid, None);
+        window.observe_grid(Some((124, 32)));
+        assert_eq!(window.grid, Some((124, 32)));
+    }
 
     #[test]
     fn grid_correction_rejects_minimized_and_invalid_extents() {

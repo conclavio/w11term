@@ -198,6 +198,7 @@ impl WheelPanes {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shortcut {
     Fullscreen,
+    FocusMode,
     AlwaysOnTop,
     RememberWindow,
     BeginResize,
@@ -2281,6 +2282,7 @@ impl From<Action> for Shortcut {
             Action::MovePaneToExistingTab => Self::MovePaneToExistingTab,
             Action::Workspaces => Self::Workspaces,
             Action::CommandPalette => Self::CommandPalette,
+            Action::FocusMode => Self::FocusMode,
             Action::AlwaysOnTop => Self::AlwaysOnTop,
             Action::PanePicker => Self::PanePicker,
             Action::FindTab => Self::FindTab,

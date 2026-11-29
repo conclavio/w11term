@@ -795,6 +795,8 @@ The More menu displays **On**/**Off** for fullscreen, mute, game mode, alternate
 
 Use **More → Always on top** or the command palette to keep the current window above ordinary windows. The action shows its current state, works from any tab, and lasts until you turn it off or close that window. Assign a shortcut under **Settings → Keyboard**. [Windows window positioning](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos)
 
+Choose **More → Enter focus mode** or look up the action in the command palette to hide the current window's tab strip and toolbar. The compact title bar keeps **Exit focus mode** and the Windows caption controls. Tab and pane shortcuts still work, and **F11** can toggle fullscreen independently. Focus mode resets when the window closes. Assign a shortcut under **Settings → Keyboard → Toggle focus mode**.
+
 Choose **More → Terminal inspector** to see the focused pane’s cell grid, text area in physical pixels, DPI, in-band resize subscription, primary or alternate screen, mouse and keyboard modes, bracketed paste and synchronized output. The panel follows focus across splits and tabs. It reads the local parser, so it can show a pending synchronized update while the terminal still displays the last committed frame. Close it with **×** or the More menu. To inspect a background pane, run `w11term-cli inspect --pane ID`. [Control protocol and example](CONTROL.md#live-pane-inspection)
 
 When shell integration reports a command start, the inspector shows the running command, its starting directory when available, and a live elapsed time. The control reply supplies the full shell-reported command line and its capture ID. When the command finishes, look up that ID in command history.

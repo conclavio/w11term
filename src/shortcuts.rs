@@ -37,6 +37,7 @@ pub enum Action {
     MovePaneToNewWindow,
     MovePaneToExistingTab,
     CommandPalette,
+    FocusMode,
     AlwaysOnTop,
     PanePicker,
     FindTab,
@@ -196,6 +197,7 @@ pub const BINDINGS: &[Binding] = &[
         0x4b,
         CTRL_SHIFT,
     ),
+    Binding::new(FocusMode, "focus_mode", "Toggle focus mode", 0, Mods::NONE),
     Binding::new(AlwaysOnTop, "always_on_top", "Always on top", 0, Mods::NONE),
     Binding::new(PanePicker, "pane_picker", "Find pane", 0x50, CTRL_SHIFT),
     Binding::new(FindTab, "find_tab", "Find tab", 0, Mods::NONE),
@@ -588,22 +590,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn always_on_top_has_an_optional_window_shortcut() {
+    fn window_presentation_actions_have_optional_window_shortcuts() {
         let mut shortcuts = Shortcuts::default();
-        let binding = AlwaysOnTop.binding();
-        assert!(shortcuts.get(binding).is_none());
-        shortcuts
-            .set(AlwaysOnTop, Some("F13".parse().unwrap()))
-            .unwrap();
-        let keymap = shortcuts.keymap().unwrap();
-        assert_eq!(
-            keymap.resolve(0x7c, Mods::NONE, false, false),
-            Some(AlwaysOnTop)
-        );
-        assert_eq!(
-            keymap.resolve(0x7c, Mods::NONE, true, false),
-            Some(AlwaysOnTop)
-        );
+        for (action, chord, key) in [(AlwaysOnTop, "F13", 0x7c), (FocusMode, "F14", 0x7d)] {
+            assert!(shortcuts.get(action.binding()).is_none());
+            shortcuts.set(action, Some(chord.parse().unwrap())).unwrap();
+            let keymap = shortcuts.keymap().unwrap();
+            for terminal in [false, true] {
+                assert_eq!(
+                    keymap.resolve(key, Mods::NONE, terminal, false),
+                    Some(action)
+                );
+            }
+        }
     }
     #[test]
     fn defaults_roundtrip_and_must_not_steal_altgr_or_editor_input() {

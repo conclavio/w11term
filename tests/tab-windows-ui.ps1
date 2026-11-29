@@ -83,7 +83,10 @@ function Use-Window([IntPtr]$Hwnd) {
         $until = [DateTime]::UtcNow.AddMilliseconds(400)
         while ([TabFixtureWindows]::GetForegroundWindow() -ne $Hwnd -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 20 }
         if ([TabFixtureWindows]::GetForegroundWindow() -ne $Hwnd) {
-            $focusable = Wait-Until 'focusable button in the fixture HWND' { Find-Here $Hwnd 'New tab' }
+            $focusable = Wait-Until 'focusable button in the fixture HWND' {
+                $normal = Find-Here $Hwnd 'New tab'
+                if ($normal) { $normal } else { Find-Here $Hwnd 'Exit focus mode' }
+            }
             try { $focusable.SetFocus() } catch [System.Management.Automation.MethodInvocationException] {
                 # The HWND restore below handles a declined UI Automation focus request.
             }
@@ -108,11 +111,12 @@ function Use-Window([IntPtr]$Hwnd) {
 function Run-WindowCommand([IntPtr]$Hwnd, [string]$Action) {
     Use-Window $Hwnd
     $window = $Hwnd
-    # These tests exercise commands in the chosen window. Activate its native
-    # palette control so opening the picker does not depend on keyboard routing.
+    # Use the native palette controls when the window's toolbar is visible.
     $launcher = Find-Here $Hwnd 'Command palette'
     if ($launcher -and $launcher.Current.IsEnabled -and !$launcher.Current.IsOffscreen) {
         Invoke-Button $launcher
+    } elseif (Find-Here $Hwnd 'Exit focus mode') {
+        Press-Key 0x76 # F7 in the fixture's keymap
     } else {
         $menuLabel = 'Command palette' + [char]0x2026 + '    F7'
         Invoke-Button (Get-NativeMenuAction 'Tab menu' $menuLabel)
@@ -486,6 +490,8 @@ function Test-ProfileInNewWindow {
     Run-WindowCommand $origin 'Always on top: On    F13'
     $null = Wait-Until 'the palette clears the source topmost state' { ![TabFixtureWindows]::IsTopmost($origin) }
 
+    Test-WindowFocusMode $localWindow
+
     Run-WindowCommand $localWindow 'Settings'
     $null = Wait-Until 'PowerShell window opens Settings' { Find-Here $localWindow 'Search settings' }
     $window = $localWindow
@@ -508,6 +514,69 @@ function Test-ProfileInNewWindow {
     Expect-Text $remote.id 'fresh-window/'
     Close-FixtureWindow $localWindow
     Close-FixtureWindow $remoteWindow
+}
+
+function Test-WindowFocusMode([IntPtr]$Sibling) {
+    $window = $origin
+    $bounds = [TabFixtureWindows]::Bounds($origin)
+    $terminal = 'Terminal ' + [char]0xb7 + ' window-ssh'
+    $document = [System.Windows.Automation.ControlType]::Document
+    $normalArea = (Wait-Until 'the source terminal document' { Find-Here $origin $terminal $document }).Current.BoundingRectangle
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Enter focus mode    F14')
+    $null = Wait-Until 'focus mode hides the source tab strip and toolbar' {
+        (Find-Here $origin 'Exit focus mode') -and !(Find-Here $origin 'Tab menu') -and
+            !(Find-Here $origin 'Cockpit tools' ([System.Windows.Automation.ControlType]::TabItem))
+    }
+    try {
+        $null = Wait-Until 'the compact title bar gives the pane more height' {
+            $pane = Find-Here $origin $terminal $document
+            $pane -and $pane.Current.BoundingRectangle.Height -gt $normalArea.Height
+        }
+    } catch {
+        $pane = Find-Here $origin $terminal $document
+        throw "$_ Normal height $($normalArea.Height), focused height $($pane.Current.BoundingRectangle.Height)."
+    }
+    if ([TabFixtureWindows]::Bounds($origin) -cne $bounds -or ![TabFixtureWindows]::HasCaptionStyle($origin) -or
+        !(Find-Here $Sibling 'Tab menu') -or [TabFixtureWindows]::GetForegroundWindow() -ne $origin) {
+        throw 'Focus mode changed the window geometry, removed its caption, or changed another window'
+    }
+    if ([TabFixtureWindows]::OwnedBy($app.Id) -notcontains $origin) {
+        throw "Focus mode changed the native window identity. Title '$([TabFixtureWindows]::Title($origin))'."
+    }
+    Expect-Focus $origin $ssh.id 'Entering focus mode keeps the active SSH pane'
+    Open-TabSearch $origin 'source powershell' 'Source PowerShell    Tab 2'
+    Press-Key 13
+    Expect-Focus $origin $anchor.id 'Find tab works with the tab strip hidden'
+    Open-TabSearch $origin 'cockpit tools' 'Cockpit tools    Tab 1'
+    Press-Key 13
+    Expect-Focus $origin $ssh.id 'Find tab restores the remembered pane in focus mode'
+    Run-WindowCommand $origin 'Exit focus mode    F14'
+    $null = Wait-Until 'the palette restores the real tab strip' { Find-Here $origin 'Tab menu' }
+    Expect-Focus $origin $ssh.id 'Restoring the tab strip keeps the selected pane'
+
+    Press-Key 0x7d # F14, fixture focus mode binding
+    $null = Wait-Until 'the remapped key enters focus mode' { Find-Here $origin 'Exit focus mode' }
+    Press-Key 0x7a # F11
+    $null = Wait-Until 'fullscreen can be combined with focus mode' {
+        ![TabFixtureWindows]::HasCaptionStyle($origin) -and (Find-Here $origin 'Exit focus mode')
+    }
+    Press-Key 0x7d
+    $null = Wait-Until 'leaving focus mode retains fullscreen' {
+        ![TabFixtureWindows]::HasCaptionStyle($origin) -and (Find-Here $origin 'Tab menu')
+    }
+    Press-Key 0x7d
+    $null = Wait-Until 'entering focus mode retains fullscreen' {
+        ![TabFixtureWindows]::HasCaptionStyle($origin) -and (Find-Here $origin 'Exit focus mode')
+    }
+    Press-Key 0x7a
+    $null = Wait-Until 'leaving fullscreen retains focus mode' {
+        [TabFixtureWindows]::HasCaptionStyle($origin) -and (Find-Here $origin 'Exit focus mode')
+    }
+    Invoke-Button (Find-Here $origin 'Exit focus mode' ([System.Windows.Automation.ControlType]::Button))
+    $null = Wait-Until 'the title bar exit restores the normal chrome and bounds' {
+        (Find-Here $origin 'Tab menu') -and [TabFixtureWindows]::Bounds($origin) -ceq $bounds
+    }
+    Expect-Focus $origin $ssh.id 'Leaving both presentation modes keeps the same SSH pane'
 }
 
 function Test-WorkspaceInNewWindow {

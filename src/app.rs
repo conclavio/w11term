@@ -1153,6 +1153,7 @@ fn tab_menu_message(label: String) -> Message {
         "Paste" => Message::Paste,
         "Paste raw (no bracketed paste)" => Message::PasteRaw,
         "Fullscreen (F11)" => Message::Shortcut(Shortcut::Fullscreen),
+        "Enter focus mode" | "Exit focus mode" => Message::Shortcut(Shortcut::FocusMode),
         "Always on top" => Message::Shortcut(Shortcut::AlwaysOnTop),
         "Mute" => Message::TogglePlayer("mute".into()),
         "Game mode (suppress key repeat)" => Message::TogglePlayer("game_mode".into()),
@@ -3292,6 +3293,7 @@ impl TerminalApp {
                 return;
             }
             if windows.restore(name).is_ok()
+                && !windows.focus_mode()
                 && matches!(self.tabs.active().map(|tab| &tab.page), Some(Page::Terminal(tab))
                     if tab.pane_font_size.get().is_none())
                 && let Some(placement) = windows.profiles.get(name)
@@ -4264,7 +4266,24 @@ impl TerminalApp {
         on_click
     }
 
-    fn header_view(&self, context: &ViewContext<Self>, application_titles: bool) -> View {
+    fn recording_title_content(&self) -> View {
+        self.recording_indicator()
+            .map_or_else(View::empty, |message| {
+                TextBlock::new()
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .automation_name(&message)
+                    .text(&message)
+                    .text_trimming(TextTrimming::CharacterEllipsis)
+                    .tooltip_with(title_tools::below(message))
+            })
+    }
+
+    fn header_view(
+        &self,
+        context: &ViewContext<Self>,
+        application_titles: bool,
+        active_title: &str,
+    ) -> View {
         self.publish_tab_search_entries(application_titles);
         let unread_tabs = self.unread_tab_counts();
         let mut progress = BTreeMap::new();
@@ -4293,6 +4312,40 @@ impl TerminalApp {
                 .chain(programs.values().map(|(_, s)| taskbar::program_progress(s)))
                 .fold(wezterm_term::Progress::None, taskbar::most_important);
             self.taskbar.borrow_mut().show(hwnd, state);
+        }
+        if self.windows.borrow().focus_mode() {
+            let title = self
+                .window_name
+                .as_ref()
+                .map_or(active_title, |name| name.as_str());
+            return TitleBar::new()
+                .preferred_height(WindowTitleBarHeight::Standard)
+                .height(32.0)
+                .slots([
+                    SlotView::new(
+                        TitleBarSlot::Content,
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .spacing(12.0)
+                            .children((
+                                TextBlock::new()
+                                    .max_width(self.width * 0.45)
+                                    .vertical_alignment(VerticalAlignment::Center)
+                                    .text_trimming(TextTrimming::CharacterEllipsis)
+                                    .text(title),
+                                self.recording_title_content(),
+                            )),
+                    ),
+                    SlotView::new(
+                        TitleBarSlot::RightHeader,
+                        Button::new()
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .style(ButtonStyle::Subtle)
+                            .on_click(context.callback(|_| Message::Shortcut(Shortcut::FocusMode)))
+                            .content("Exit focus mode"),
+                    ),
+                ]);
         }
         let headers = self.tabs.headers();
         let window_items = self.tab_window_items();
@@ -4422,17 +4475,7 @@ impl TerminalApp {
                     TitleBarSlot::Content,
                     Border::new()
                         .width(layout.content_width - layout.tab_width)
-                        .content(self.recording_indicator().map_or_else(
-                            View::empty,
-                            |message| -> View {
-                                TextBlock::new()
-                                    .vertical_alignment(VerticalAlignment::Center)
-                                    .automation_name(&message)
-                                    .text(&message)
-                                    .text_trimming(TextTrimming::CharacterEllipsis)
-                                    .tooltip_with(title_tools::below(message))
-                            },
-                        )),
+                        .content(self.recording_title_content()),
                 ),
                 SlotView::new(TitleBarSlot::RightHeader, right_header),
             ])
@@ -4654,6 +4697,15 @@ impl TerminalApp {
                 "fullscreen",
                 "Fullscreen (F11)",
                 Some(self.windows.borrow().fullscreen()),
+            ),
+            self.binding_menu(
+                "focus-mode",
+                if self.windows.borrow().focus_mode() {
+                    "Exit focus mode"
+                } else {
+                    "Enter focus mode"
+                },
+                KeyAction::FocusMode,
             ),
             self.binding_menu_enabled(
                 "always-on-top",
@@ -6817,7 +6869,7 @@ impl Component for TerminalApp {
                     if activate || previous.is_none() {
                         if explicit_grid {
                             self.initial_grid.set(Some((cols, rows)));
-                            self.windows.borrow_mut().grid = Some((cols, rows));
+                            self.windows.borrow_mut().observe_grid(Some((cols, rows)));
                         }
                         self.activate(context);
                     } else {
@@ -7600,6 +7652,11 @@ impl Component for TerminalApp {
                     if let Err(error) = self.windows.borrow_mut().toggle() {
                         log::warn!("Fullscreen: {error:#}");
                     }
+                    self.invalidator.invalidate();
+                }
+                Shortcut::FocusMode => {
+                    self.windows.borrow_mut().toggle_focus_mode();
+                    self.sync_selection(context);
                     self.invalidator.invalidate();
                 }
                 Shortcut::AlwaysOnTop => {
@@ -8499,7 +8556,7 @@ impl Component for TerminalApp {
         context.on_window_size(context.callback(Message::WindowSize));
         let cached_header = self.header.borrow().clone();
         let header = cached_header.unwrap_or_else(|| {
-            let header = self.header_view(context, application_titles);
+            let header = self.header_view(context, application_titles, title.as_ref());
             *self.header.borrow_mut() = Some(header.clone());
             header
         });
