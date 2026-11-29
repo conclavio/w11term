@@ -115,9 +115,5 @@ try {
     $saved = Saved-Delimiters
     if ($saved -cne $default) { throw "Saved delimiters '$saved' differ from restored default '$default'" }
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

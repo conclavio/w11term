@@ -112,9 +112,5 @@ try {
     $null = Wait-Until 'removed command absent from palette' { Find-Element 'No matching commands' }
     if (Find-Element $insert $buttons) { throw 'Removed command still appears in palette' }
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

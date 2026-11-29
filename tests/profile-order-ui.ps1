@@ -170,10 +170,6 @@ for ($launch = 1; $launch -le 2; $launch++) {
             $null = Control @('wait-for-text','--pane',"$local",'--timeout','10','ordered-local-42')
         }
     } finally {
-        if (!$app.HasExited) {
-            $null = $app.CloseMainWindow()
-            if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-        }
-        $app.Dispose()
+        Close-FixtureApp $app
     }
 }

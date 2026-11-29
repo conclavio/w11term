@@ -86,9 +86,5 @@ try {
     if ($originalScreen.Contains('child-live') -or $originalScreen.Contains('workspace-command-started') -or
         $childScreen.Contains('parent-live') -or $childScreen.Contains('current-reported')) { throw 'The two SSH channels mixed output or input' }
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

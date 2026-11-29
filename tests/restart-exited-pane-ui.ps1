@@ -186,9 +186,5 @@ try {
         if (!$waiter.HasExited) { $waiter.Kill(); $null = $waiter.WaitForExit(5000) }
         $waiter.Dispose()
     }
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

@@ -127,9 +127,5 @@ try {
     }
     throw ($failure.Exception.Message + [Environment]::NewLine + $failure.ScriptStackTrace)
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

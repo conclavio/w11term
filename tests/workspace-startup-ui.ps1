@@ -43,10 +43,6 @@ foreach ($mode in @('profile', 'workspace')) {
         $null = Wait-Until 'workspace saved' { Find-Element 'Saved recipe' }
         if ((Get-Item -LiteralPath $Trace).Length -ne 0) { throw 'Editing the live pane dispatched a command' }
     } finally {
-        if (!$app.HasExited) {
-            $null = $app.CloseMainWindow()
-            if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-        }
-        $app.Dispose()
+        Close-FixtureApp $app
     }
 }

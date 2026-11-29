@@ -146,9 +146,5 @@ try {
     Press-Key 13
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','10','find-local-42')
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

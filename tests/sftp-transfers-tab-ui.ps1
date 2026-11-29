@@ -306,9 +306,5 @@ try {
     [IO.File]::Delete($betaGate)
     if ($alphaTrace) { $alphaTrace.Dispose() }
     if ($betaTrace) { $betaTrace.Dispose() }
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

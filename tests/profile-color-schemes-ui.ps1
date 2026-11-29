@@ -90,11 +90,7 @@ for ($launch=1; $launch -le 2; $launch++) {
         } catch { $diskState = "Profile catalog unavailable: $_" }
         try { $uiState = Editor-State } catch { $uiState = "UI diagnostics unavailable: $_" }
     } finally {
-        if (!$app.HasExited) {
-            $null = $app.CloseMainWindow()
-            if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-        }
-        $app.Dispose()
+        Close-FixtureApp $app
     }
     if ($failure) {
         try { $details = [IO.File]::ReadAllText($log) } catch { $details = "GUI log unavailable: $_" }

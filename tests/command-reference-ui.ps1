@@ -571,9 +571,5 @@ try {
         throw "Login must preserve the removal even when the saved profile still includes mdd: $($sync | ConvertTo-Json -Depth 5 -Compress)"
     }
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

@@ -113,9 +113,5 @@ try {
     $search.GetCurrentPattern($value).SetValue('')
     $null = Wait-Until 'clearing search restores the profile controls' { Find-Element 'Edit profile palette-ssh' $button }
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

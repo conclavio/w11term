@@ -112,9 +112,5 @@ try {
     } catch {}
     throw "$($failure.Exception.Message)$([char]10)$($failure.ScriptStackTrace)$([char]10)Window text: $details"
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

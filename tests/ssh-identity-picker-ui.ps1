@@ -637,9 +637,5 @@ try {
         [FixtureDialog]::SameFile($revision, $tools.bundle) -and !$tools.manifest_sha256
     }
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

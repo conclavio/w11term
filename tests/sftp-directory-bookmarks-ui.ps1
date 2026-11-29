@@ -157,10 +157,6 @@ for ($launch = 1; $launch -le 2; $launch++) {
         $details = Get-Content -LiteralPath (Join-Path $State "gui-$launch.log") -Raw -ErrorAction SilentlyContinue
         throw "$failure (launch $launch) at $($failure.ScriptStackTrace). GUI: $details"
     } finally {
-        if (!$app.HasExited) {
-            $null = $app.CloseMainWindow()
-            if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-        }
-        $app.Dispose()
+        Close-FixtureApp $app
     }
 }

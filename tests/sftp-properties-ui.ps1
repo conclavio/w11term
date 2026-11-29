@@ -213,9 +213,5 @@ try {
     $metadata = Get-Content -LiteralPath (Join-Path $fixture 'properties-trace') -Raw -ErrorAction SilentlyContinue
     throw "$($failure.Exception.Message) at $($failure.ScriptStackTrace). Transfer packets: $packets Metadata packets: $metadata"
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

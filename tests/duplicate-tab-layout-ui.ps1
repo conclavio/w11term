@@ -124,9 +124,5 @@ try {
     Wait-Focus $sourceSsh.id
     if (@(Sessions).Count -ne 2) { throw 'The disabled action created a session' }
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

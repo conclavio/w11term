@@ -176,9 +176,5 @@ try {
     $null = Control @('wait-for-text','--pane',"$localPane",'--timeout','15','history-local-alive')
     [IO.File]::WriteAllText((Join-Path $State 'observed-command-ids'), "$firstId,$freshId")
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

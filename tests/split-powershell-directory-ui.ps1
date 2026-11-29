@@ -130,9 +130,5 @@ function global:prompt { [string][char]27 + ']9;9;"' + $PWD.Path + '"' + [char]7
     $null = Control @('send-text','--pane',"$remote",'--no-paste','directory-split-ssh-live')
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','directory-split-ssh-live')
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

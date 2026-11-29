@@ -114,9 +114,5 @@ try {
     Type-Text 'after-control-close/'
     Wait-Text $sourceSsh.id 'after-control-close/'
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

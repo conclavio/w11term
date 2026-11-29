@@ -178,10 +178,6 @@ for ($launch=1; $launch -le 2; $launch++) {
         throw "Launch $launch failed: $failure at $($failure.ScriptStackTrace). $diagnostics"
     } finally {
         if ($reader) { $reader.Dispose() }
-        if (!$app.HasExited) {
-            $null = $app.CloseMainWindow()
-            if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-        }
-        $app.Dispose()
+        Close-FixtureApp $app
     }
 }

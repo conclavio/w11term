@@ -204,9 +204,5 @@ try {
     throw "$($_.Exception.Message)`nDrawer status: $status`n$($_.ScriptStackTrace)"
 } finally {
     [IO.File]::Delete($renameGate)
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }
