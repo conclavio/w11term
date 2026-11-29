@@ -1,5 +1,5 @@
 use super::*;
-use command_palette::{CommandId, Row, Search};
+use command_palette::{CommandId, Row, Search, query::Query};
 use tokio::sync::oneshot::{self, error::TryRecvError};
 use w11term::{
     events::RunningCommandTarget,
@@ -95,6 +95,21 @@ impl OutputPreview {
 }
 
 impl Picker {
+    pub(in crate::app) fn running_search_control(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        if self.reviewing_running_interrupt() {
+            return View::empty();
+        }
+        let launch = self.launch.clone();
+        CheckBox::new()
+            .automation_name("Fuzzy running command search")
+            .is_checked(self.running_fuzzy)
+            .on_is_checked_changed(
+                ctx.callback(move |checked| Message::RunningFuzzy(launch.clone(), checked)),
+            )
+            .content("Fuzzy search")
+            .tooltip_with(title_tools::below("Fuzzy search · F6"))
+    }
+
     pub(super) fn selected_running_command(&self) -> Option<(u64, RunningCommandTarget)> {
         if self.mode != Mode::Commands(Search::RunningCommands) {
             return None;
@@ -175,6 +190,33 @@ impl TerminalApp {
         self.start_picker(Mode::Commands(Search::RunningCommands), ctx);
     }
 
+    pub(in crate::app) fn toggle_running_fuzzy(&mut self, ctx: &ComponentContext<Self>) {
+        if let Some(picker) = &self.picker {
+            let launch = picker.launch.clone();
+            self.set_running_fuzzy(&launch, !picker.running_fuzzy, ctx);
+        }
+    }
+
+    pub(in crate::app) fn set_running_fuzzy(
+        &mut self,
+        launch: &Arc<()>,
+        enabled: bool,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(picker) = self.picker.as_mut().filter(|picker| {
+            picker.mode == Mode::Commands(Search::RunningCommands)
+                && Arc::ptr_eq(&picker.launch, launch)
+                && !picker.reviewing_running_interrupt()
+                && picker.running_fuzzy != enabled
+        }) else {
+            return;
+        };
+        picker.running_fuzzy = enabled;
+        self.refresh_open_commands();
+        self.refresh_running_command_output(false);
+        self.focus_picker_input(0, ctx);
+    }
+
     pub(in crate::app) fn refresh_running_commands(&mut self, launch: &Arc<()>) {
         if self.picker.as_ref().is_some_and(|picker| {
             picker.mode == Mode::Commands(Search::RunningCommands)
@@ -224,8 +266,9 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn running_command_rows(&self, query: &str) -> Vec<Row> {
+    pub(super) fn running_command_rows(&self, query: &str, fuzzy: bool) -> Vec<Row> {
         let needle = query.trim().to_lowercase();
+        let pattern = fuzzy.then(|| Query::names_and_details(query));
         let mut rows = Vec::new();
         for tab in self.tabs.entries().iter().map(|entry| &entry.value) {
             let Page::Terminal(live) = &tab.page else {
@@ -238,39 +281,56 @@ impl TerminalApp {
             let name = tab
                 .pane_name()
                 .map_or(tab.label.as_str(), |name| name.as_str());
-            let source = match &live.source {
-                Source::Ssh(ssh) => format!(
-                    "{name} · {}@{}:{} · Pane {pane}",
-                    ssh.user, ssh.host, ssh.port
-                ),
-                _ => format!("{name} · Pane {pane}"),
+            let endpoint = match &live.source {
+                Source::Ssh(ssh) => Some(format!("{}@{}:{}", ssh.user, ssh.host, ssh.port)),
+                _ => None,
             };
-            let matches = needle.is_empty()
-                || source.to_lowercase().contains(&needle)
-                || tab
-                    .profile_name()
-                    .is_some_and(|profile| profile.to_lowercase().contains(&needle))
-                || running
-                    .command
-                    .as_deref()
-                    .is_some_and(|command| command.to_lowercase().contains(&needle))
-                || running
-                    .reported_directory
-                    .as_deref()
-                    .and_then(|directory| {
-                        directory_split::Directory::reported(&live.source, directory)
-                    })
-                    .is_some_and(|directory| directory.display().to_lowercase().contains(&needle));
-            if !matches {
-                continue;
-            }
+            let pane_label = format!("Pane {pane}");
+            let source = if let Some(endpoint) = &endpoint {
+                format!("{name} · {endpoint} · {pane_label}")
+            } else {
+                format!("{name} · {pane_label}")
+            };
+            let rank = if needle.is_empty() {
+                Default::default()
+            } else {
+                let profile = tab.profile_name().unwrap_or_default();
+                let command = running.command.as_deref().unwrap_or_default();
+                let directory = running.reported_directory.as_deref().and_then(|directory| {
+                    directory_split::Directory::reported(&live.source, directory)
+                });
+                let directory = directory.as_ref().map(|d| d.display()).unwrap_or_default();
+                if let Some(pattern) = &pattern {
+                    let Some(rank) = pattern.rank_text_fields(
+                        [
+                            (command, true),
+                            (name, true),
+                            (profile, true),
+                            (endpoint.as_deref().unwrap_or_default(), false),
+                            (&pane_label, false),
+                            (&directory, false),
+                        ]
+                        .into_iter(),
+                    ) else {
+                        continue;
+                    };
+                    rank
+                } else if [source.as_str(), profile, command, &directory]
+                    .iter()
+                    .any(|field| field.to_lowercase().contains(&needle))
+                {
+                    Default::default()
+                } else {
+                    continue;
+                }
+            };
             let started = running.started_at();
             let command = running.command.as_deref().map_or_else(
                 || "Command line unavailable".into(),
                 inspector::target_label,
             );
             rows.push((
-                (started, pane),
+                (rank, started, pane),
                 Row {
                     id: CommandId::FocusRunningCommand(
                         pane,

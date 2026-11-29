@@ -241,7 +241,7 @@ try {
     Run-Palette ('Find running commands' + [char]0x2026)
     Wait-PickerEditor 'Search running commands' 'the running command picker'
     $field = Find-Element 'Search running commands' ([System.Windows.Automation.ControlType]::Edit)
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('HISTORY_INSPECT_GATE')
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('$env:W11TERM_HISTORY_INSPECT_GATE)) {')
     $null = Wait-Until 'the background PowerShell command appears with elapsed time' {
         $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
             Where-Object { $_.Current.Name.StartsWith($diagnostic) -and $_.Current.Name -match '    [0-9]+ s$' } |

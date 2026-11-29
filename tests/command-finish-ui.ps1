@@ -65,7 +65,21 @@ try {
     Run-Palette ('Find running commands' + [char]0x2026)
     Wait-PickerEditor 'Search running commands' 'the background SSH command picker'
     $field = Find-Element 'Search running commands' ([System.Windows.Automation.ControlType]::Edit)
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('build')
+    $query = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $fuzzy = 'Fuzzy running command search'
+    $null = Wait-CheckBox $fuzzy Off
+    $query.SetValue('bld ^palette-ssh$ ^test@ !archive')
+    $null = Wait-Until 'an abbreviation without fuzzy search has no match' { Find-Element 'No matching running commands' }
+    Press-Key 0x70 # F1 shows the running command search syntax.
+    $null = Wait-Until 'visible running command search help' { Find-Element 'Running command search syntax' }
+    Press-Key 0x70
+    $null = Wait-Until 'closed running command search help' { !(Find-Element 'Running command search syntax') }
+    Press-Key 0x75 # F6 enables fuzzy search.
+    $null = Wait-CheckBox $fuzzy On
+    $null = Wait-Until 'the abbreviation matches by exact profile and SSH user' { Find-Element 'Show recent command output' }
+    $query.SetValue('bld ^palette-ssh$ !^test@')
+    $null = Wait-Until 'the excluded SSH user has no match' { Find-Element 'No matching running commands' }
+    $query.SetValue('bld ^palette-ssh$ ^test@ !archive')
     $preview = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'recent-command-output')
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
@@ -95,6 +109,9 @@ try {
     $null = Wait-Until 'closing the preview removes the output text' {
         !$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $preview)
     }
+    (Wait-CheckBox $fuzzy On).Toggle()
+    $null = Wait-Until 'returning to literal matching hides the abbreviation result' { Find-Element 'No matching running commands' }
+    $query.SetValue('build')
     $armSelected = 'Notify when selected command finishes'
     $cancelSelected = 'Cancel selected command notification'
     Invoke-Button (Wait-Until 'arm the selected SSH command' { Find-Element $armSelected })

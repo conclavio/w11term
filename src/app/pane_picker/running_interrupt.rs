@@ -92,9 +92,9 @@ impl Picker {
                 0.0
             };
             let controls = if self.running_output_open() {
-                404.0
+                440.0
             } else {
-                296.0
+                332.0
             };
             outcome + controls
         }

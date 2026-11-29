@@ -71,6 +71,7 @@ impl Search {
                 | Self::Workspaces
                 | Self::ClosedTabs
                 | Self::CommandHistory
+                | Self::RunningCommands
                 | Self::Bookmarks(..)
                 | Self::SavedManuals
                 | Self::SavedCommands(_)
@@ -1384,6 +1385,16 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 r"Use \ to escape a space or operator. Switch off Fuzzy search to match retained output.",
             ],
         ),
+        Search::RunningCommands => (
+            "Running command search syntax",
+            [
+                "Press F6 or check Fuzzy search to use search operators.",
+                "gst matches git status by letters in order. 'status' matches a whole word.",
+                "^git matches a command prefix. :2290$ matches the end of an SSH address.",
+                "!debug excludes a term. build | test matches either term.",
+                r"Use \ to escape a space or operator, as in ^pane\ 2$.",
+            ],
+        ),
         Search::Bookmarks(..) => (
             "Scrollback bookmark search syntax",
             [
@@ -1558,6 +1569,7 @@ pub(super) fn view(
             Search::Workspaces => "workspace",
             Search::ClosedTabs => "closed tab",
             Search::CommandHistory => "command history",
+            Search::RunningCommands => "running command",
             Search::Bookmarks(..) => "scrollback bookmark",
             Search::SavedManuals => "saved manual",
             Search::SavedCommands(_) => "saved command",
@@ -1804,6 +1816,8 @@ pub(super) fn view(
     let running_controls = running.map_or_else(View::empty, |picker| {
         picker.running_command_controls(app, ctx)
     });
+    let running_search_control =
+        running.map_or_else(View::empty, |picker| picker.running_search_control(ctx));
     let reopen_window = if mode == Search::ClosedTabs && !rows.is_empty() {
         let group = app
             .picker
@@ -1847,6 +1861,7 @@ pub(super) fn view(
                 View::empty()
             },
             history_controls,
+            running_search_control,
             StackPanel::new().spacing(4.0).keyed_children(results),
             reopen_window,
             pin,

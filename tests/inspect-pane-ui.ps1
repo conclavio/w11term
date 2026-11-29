@@ -345,10 +345,15 @@ try {
     }
     Press-Key 0x79 # F10 reviews the current capture
     $null = Wait-Until 'a separate review names the source pane' { Find-Element "Send Ctrl+C to pane ${remote}?" }
+    if (Find-Element 'Fuzzy running command search' ([System.Windows.Automation.ControlType]::CheckBox)) {
+        throw 'Fuzzy search can be edited during interrupt review'
+    }
+    Press-Key 0x75 # F6 cannot change the filter during interrupt review.
     Press-Key 0x1b
     $null = Wait-Until 'Escape cancels only the review' {
         !(Find-Element 'Send Ctrl+C' $button) -and (Find-Element 'Search running commands')
     }
+    $null = Wait-CheckBox 'Fuzzy running command search' Off
     if ((Count-PeerInterrupts) -ne ($beforeInterrupt + 1)) { throw 'Cancelled review sent Ctrl+C' }
 
     $interrupt = Wait-Until 'the interrupt action is enabled' {

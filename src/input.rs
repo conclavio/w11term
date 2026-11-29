@@ -265,6 +265,7 @@ pub enum Shortcut {
     PickerCancel,
     PickerHistoryOption(HistoryPickerOption),
     PickerSaveHistory,
+    PickerRunningFuzzy,
     PickerWatchRunningCommand,
     PickerRunningOutput,
     PickerReviewRunningInterrupt,
@@ -1693,7 +1694,8 @@ impl State {
                         | PickerStage::SearchSyntax
                         | PickerStage::PaneSearch
                         | PickerStage::ClosedTabs
-                        | PickerStage::CommandHistory,
+                        | PickerStage::CommandHistory
+                        | PickerStage::RunningCommands,
                         0x70,
                     ) if modifiers().is_empty() => Shortcut::PickerSearchHelp,
                     (PickerStage::Palette, 0x0d) if modifiers() == KeyModifiers::CTRL => {
@@ -1765,6 +1767,9 @@ impl State {
                     }
                     (PickerStage::CommandHistory, 0x53) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerSaveHistory
+                    }
+                    (PickerStage::RunningCommands, 0x75) if modifiers().is_empty() => {
+                        Shortcut::PickerRunningFuzzy
                     }
                     (PickerStage::RunningCommands, 0x77) if modifiers().is_empty() => {
                         Shortcut::PickerWatchRunningCommand

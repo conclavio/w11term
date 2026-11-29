@@ -1472,6 +1472,7 @@ pub enum Message {
     PickerQuery(String),
     OpenRunningCommands,
     RunningCommandsTick(Arc<()>),
+    RunningFuzzy(Arc<()>, bool),
     RunningInterrupt(pane_picker::RunningInterruptAction),
     WatchRunningCommand(Arc<()>, u64, w11term::events::RunningCommandTarget, bool),
     WindowHistory(pane_picker::WindowHistoryAction),
@@ -6140,6 +6141,7 @@ impl Component for TerminalApp {
                 )
                 | Message::PickerQuery(..)
                 | Message::RunningCommandsTick(..)
+                | Message::RunningFuzzy(..)
                 | Message::RunningInterrupt(..)
                 | Message::WatchRunningCommand(..)
                 | Message::WindowHistory(..)
@@ -6423,6 +6425,9 @@ impl Component for TerminalApp {
             Message::PickerQuery(query) => self.filter_picker(query, context),
             Message::OpenRunningCommands => self.open_running_commands(context),
             Message::RunningCommandsTick(launch) => self.refresh_running_commands(&launch),
+            Message::RunningFuzzy(launch, enabled) => {
+                self.set_running_fuzzy(&launch, enabled, context);
+            }
             Message::RunningInterrupt(action) => {
                 self.running_interrupt(action, context);
                 self.focus_picker_input(0, context);
@@ -7659,6 +7664,7 @@ impl Component for TerminalApp {
                 }
                 Shortcut::PickerHistoryOption(option) => self.cycle_window_history(option, context),
                 Shortcut::PickerSaveHistory => self.save_window_history(context),
+                Shortcut::PickerRunningFuzzy => self.toggle_running_fuzzy(context),
                 Shortcut::PickerWatchRunningCommand => self.toggle_selected_running_command_watch(),
                 Shortcut::PickerRunningOutput => self.toggle_running_command_output(),
                 Shortcut::PickerReviewRunningInterrupt => {

@@ -394,6 +394,7 @@ pub(super) struct Picker {
     window_history: window_history::Search,
     selected: usize,
     preview: Option<Preview>,
+    running_fuzzy: bool,
     running_output: Option<running_commands::OutputPreview>,
     running_interrupt: running_interrupt::State,
     _running_timer: Option<crate::ui_timer::RetryTimer>,
@@ -1251,7 +1252,11 @@ impl TerminalApp {
             Mode::Commands(command_palette::Search::Windows) => self.window_search_rows(query),
             Mode::Commands(command_palette::Search::ClosedTabs) => self.closed_tab_rows(query),
             Mode::Commands(command_palette::Search::RunningCommands) => {
-                self.running_command_rows(query)
+                let fuzzy = self
+                    .picker
+                    .as_ref()
+                    .is_some_and(|picker| picker.mode == mode && picker.running_fuzzy);
+                self.running_command_rows(query, fuzzy)
             }
             Mode::Commands(command_palette::Search::CommandHistory) => {
                 let options = self
@@ -1563,6 +1568,7 @@ impl TerminalApp {
             window_history: window_history::Search::default(),
             selected,
             preview: None,
+            running_fuzzy: false,
             running_output: None,
             running_interrupt: Default::default(),
             _running_timer: running_timer,
@@ -1579,10 +1585,10 @@ impl TerminalApp {
             Mode::Focus | Mode::Destination { .. } | Mode::HostRoster(_) => PickerStage::PaneSearch,
             Mode::Commands(command_palette::Search::ClosedTabs) => PickerStage::ClosedTabs,
             Mode::Commands(command_palette::Search::CommandHistory) => PickerStage::CommandHistory,
-            _ if mode.supports_search_syntax() => PickerStage::SearchSyntax,
             Mode::Commands(command_palette::Search::RunningCommands) => {
                 PickerStage::RunningCommands
             }
+            _ if mode.supports_search_syntax() => PickerStage::SearchSyntax,
             Mode::Commands(_) => PickerStage::Commands,
             _ => PickerStage::Search,
         }));
