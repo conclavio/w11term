@@ -1522,12 +1522,19 @@ function Test-ControlMove {
         $result.ssh_transport_id -ne $initialSsh.ssh_transport_id) {
         throw 'The move reply did not preserve the live SSH connection in its target tab'
     }
-    $null = Wait-Until 'the sibling selects the moved pane while the source window keeps desktop focus' {
-        $windows = (Control @('list-windows')).windows
-        $dest = $windows | Where-Object window_id -eq $local.window_id
-        $source = $windows | Where-Object window_id -eq $ssh.window_id
-        $dest.active_tab_title -ceq 'window-ssh' -and !$dest.active -and $source.active -and
-            [TabFixtureWindows]::GetForegroundWindow() -eq $origin
+    try {
+        $null = Wait-Until 'the sibling selects the moved pane while the source window keeps desktop focus' {
+            $windows = (Control @('list-windows')).windows
+            $dest = $windows | Where-Object window_id -eq $local.window_id
+            $source = $windows | Where-Object window_id -eq $ssh.window_id
+            $dest.active_tab_title -ceq 'window-ssh' -and !$dest.active -and $source.active -and
+                [FixtureMessages]::HasForegroundInput($origin)
+        }
+    } catch {
+        $foreground = [TabFixtureWindows]::Describe([TabFixtureWindows]::GetForegroundWindow())
+        $focus = [TabFixtureWindows]::Describe([FixtureMessages]::ForegroundFocus())
+        $windows = (Control @('list-windows')).windows | ConvertTo-Json -Compress
+        throw "$_ Source HWND $origin, destination HWND $child. Foreground $foreground. Keyboard focus $focus. Windows $windows"
     }
     Expect-Text $ssh.id 'before-cli-move/'
     $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','after-cli-move/')
@@ -2076,7 +2083,7 @@ function Test-ControlWorkspaceWindow {
         $pane = (Control @('list')).sessions | Where-Object id -eq $remote
         if ($pane.active -and $pane.visible) {
             Use-Window $child
-            [TabFixtureWindows]::GetForegroundWindow() -eq $child
+            [FixtureMessages]::HasForegroundInput($child)
         }
     }
     Expect-Text $remote 'ready'

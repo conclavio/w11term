@@ -35,16 +35,22 @@ function Click([string]$Name) {
     })
 }
 function Set-Field([string]$Name, [string]$Text) {
-    $field = Wait-Until "'$Name' field" { Find-Element $Name $edit }
-    $field.SetFocus()
-    $field = Wait-Until "'$Name' editor focused" {
-        $current = Find-Element $Name $edit -Visible
-        if ($current -and $current.Current.HasKeyboardFocus) { $current }
+    $null = Wait-Until "'$Name' accepts '$Text'" {
+        try {
+            $field = Find-Element $Name $edit -Visible
+            if (!$field -or !$field.Current.IsEnabled) { return }
+            $provider = $field.GetCurrentPattern($value)
+            if ([string]$provider.Current.Value -ceq $Text) { return $true }
+            $provider.SetValue($Text)
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
     }
-    $field.GetCurrentPattern($value).SetValue($Text)
-    $null = Wait-Until "'$Name' contains the entered value" {
-        (Find-Element $Name $edit).GetCurrentPattern($value).Current.Value -ceq $Text
-    }
+}
+function Open-CommandReference {
+    Press-Key 0x76 # F7 in the fixture keymap
+    Set-Field 'Search commands' 'Command reference'
+    Invoke-PaletteResult 'Command reference'
 }
 function Search([string]$Command, [string]$Platform) {
     Set-Field 'Search command reference' $Command
@@ -107,7 +113,7 @@ try {
     $window = Wait-InputWindow
     $localPane = ((Control @('list')).sessions | Where-Object label -eq 'Palette PowerShell').id
     Wait-Text $localPane 'PS '
-    Run-Palette 'Command reference'
+    Open-CommandReference
     $null = Wait-Until 'offline TLDR catalogue' { Find-Element "Bundled TLDR pages${dot}v2.3" }
     $null = Wait-Until 'reference search has keyboard focus' {
         $field = Find-Element 'Search command reference' $edit
@@ -455,7 +461,7 @@ try {
     }
     $null = Control @('focus-pane','--pane',"$remotePane")
     Wait-Focus $remotePane
-    Run-Palette 'Command reference'
+    Open-CommandReference
     $null = Wait-Until 'rollback invalidates the previously seen launcher' {
         (Find-Element 'netwatch') -and !(Find-Element '/.local/bin/netwatch')
     }
@@ -495,7 +501,7 @@ try {
     if ([IO.File]::ReadAllText($manualFile) -cne $saved) { throw 'Cancel changed the saved file' }
     Click 'Close command reference'
     $null = Wait-Until 'closed command reference before reload' { !(Find-Element 'Search command reference' $edit) }
-    Run-Palette 'Command reference'
+    Open-CommandReference
     $null = Wait-Until 'the offline catalogue displays the edited page after reopening' { Find-Element 'Crew runbook updated' }
     Search 'ip' 'Linux'
     Set-Field 'Search command reference' 'crew rotation'
@@ -505,10 +511,21 @@ try {
     if ([IO.File]::ReadAllText($wire)) { throw 'Browsing or editing a manual wrote to the SSH shell' }
     Search 'ip' 'Linux'
     Click 'Edit example 1'
+    Set-Field 'Edit command example' ''
+    $null = Wait-Until 'the empty command draft cannot be inserted' {
+        $insert = Find-Element 'Insert into terminal' $button
+        $insert -and !$insert.Current.IsEnabled
+    }
     Set-Field 'Edit command example' 'ip address'
     Click 'Insert into terminal'
-    $null = Wait-Until 'edited example reaches SSH' {
-        try { [IO.File]::ReadAllText($wire) -ceq 'ip address' } catch [IO.IOException] { $false }
+    try {
+        $null = Wait-Until 'edited example reaches SSH' {
+            try { [IO.File]::ReadAllText($wire) -ceq 'ip address' } catch [IO.IOException] { $false }
+        }
+    } catch {
+        $received = [IO.File]::ReadAllText($wire) | ConvertTo-Json -Compress
+        $draft = Find-Element 'Edit command example' $edit
+        throw "$_ Received: $received. Draft still open: $([bool]$draft)."
     }
 
     $selector = Find-Element 'Command reference platform' $combo
@@ -533,7 +550,7 @@ try {
         throw "Unexpected pinned bundle sync on a new login: $($sync | ConvertTo-Json -Depth 5 -Compress)"
     }
     Wait-Focus $reconnected
-    Run-Palette 'Command reference'
+    Open-CommandReference
     Select-InstalledTool 'mdd'
     Click 'Review removing mdd from portable'
     $beforeRemoval = [IO.File]::ReadAllText($selectorPath)
