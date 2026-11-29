@@ -1161,11 +1161,11 @@ impl TerminalApp {
         else {
             return Vec::new();
         };
-        let query = query.trim().to_lowercase();
+        let pattern = command_palette::query::Query::names_and_details(query);
         let live = frame
             .first_stable_row
             .saturating_add_unsigned(frame.scroll_offset);
-        entries
+        let mut matches: Vec<_> = entries
             .iter()
             .rev()
             .filter(|entry| frame.scrollback_bookmarks.binary_search(&entry.row).is_ok())
@@ -1180,20 +1180,25 @@ impl TerminalApp {
                 } else {
                     format!("Screen row {}", live.abs_diff(entry.row) + 1)
                 };
-                let text = format!("{label} {chord}").to_lowercase();
-                query
-                    .split_whitespace()
-                    .all(|word| text.contains(word))
-                    .then(|| command_palette::Row {
+                let rank = pattern.rank_fields([
+                    (label, &label.to_lowercase(), true),
+                    (&chord, &chord.to_lowercase(), false),
+                ])?;
+                Some((
+                    rank,
+                    command_palette::Row {
                         id: command_palette::CommandId::OpenScrollbackBookmark(
                             origin, screen, entry.row,
                         ),
                         label: label.to_owned(),
                         chord,
                         enabled: true,
-                    })
+                    },
+                ))
             })
-            .collect()
+            .collect();
+        matches.sort_by_key(|(rank, _)| *rank);
+        matches.into_iter().map(|(_, row)| row).collect()
     }
 
     pub(super) fn open_group_recent_commands(

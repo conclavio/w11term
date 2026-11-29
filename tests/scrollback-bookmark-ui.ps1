@@ -91,8 +91,22 @@ try {
     } catch {
         throw "$_ Visible buttons: $((Buttons) -join ', ')"
     }
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('missing-marker')
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $field.GetCurrentPattern($value).SetValue('missing-marker')
     $null = Wait-Until 'empty bookmark search' { Find-Element 'No matching scrollback bookmarks' }
+    $query = "^deploy 'alpha' | 'omega' back$"
+    $field.GetCurrentPattern($value).SetValue($query)
+    $null = Wait-Until 'alternatives and the position suffix keep both marked lines' {
+        (Bookmark-Button 'Deploy Alpha checkpoint') -and (Bookmark-Button 'Deploy Omega checkpoint')
+    }
+    Press-Key 0x70 # F1 opens syntax help.
+    $null = Wait-Until 'syntax help keeps the query' {
+        (Find-Element 'Scrollback bookmark search syntax') -and
+            (Find-Element $picker).GetCurrentPattern($value).Current.Value -ceq $query
+    }
+    Press-Key 0x70
+    $null = Wait-Until 'syntax help closes' { !(Find-Element 'Scrollback bookmark search syntax') }
+    $null = Wait-PickerEditor $picker 'closing bookmark syntax help'
     Press-Key 27
     $null = Wait-Until 'bookmark search closes without scrolling' {
         !(Find-Element $picker) -and (Visible) -ceq $before
@@ -100,7 +114,7 @@ try {
 
     Run-Palette $find
     $field = Wait-PickerEditor $picker 'Find scrollback bookmark'
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('ALPHA checkpoint')
+    $field.GetCurrentPattern($value).SetValue('^deploy dplalph !omega')
     $null = Wait-Until 'filtered Alpha bookmark' {
         (Bookmark-Button 'Deploy Alpha checkpoint') -and !(Bookmark-Button 'Deploy Omega checkpoint')
     }

@@ -63,6 +63,7 @@ impl Search {
                 | Self::Workspaces
                 | Self::ClosedTabs
                 | Self::CommandHistory
+                | Self::Bookmarks(..)
                 | Self::Profiles(_)
         )
     }
@@ -1330,6 +1331,16 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 r"Use \ to escape a space or operator. Switch off Fuzzy search to match retained output.",
             ],
         ),
+        Search::Bookmarks(..) => (
+            "Scrollback bookmark search syntax",
+            [
+                "dplalph matches Deploy Alpha by letters in order.",
+                "'deploy matches a literal substring. 'alpha' matches a whole word.",
+                "^deploy matches the start of the marked line. back$ matches lines in scrollback.",
+                "!omega excludes a term. alpha | omega matches either term.",
+                r"Use \ to escape a space or operator, as in ^deploy\ alpha.",
+            ],
+        ),
         _ => (
             "Command search syntax",
             [
@@ -1474,6 +1485,7 @@ pub(super) fn view(
             Search::Workspaces => "workspace",
             Search::ClosedTabs => "closed tab",
             Search::CommandHistory => "command history",
+            Search::Bookmarks(..) => "scrollback bookmark",
             _ => "command",
         };
         search_help_button(
@@ -1526,7 +1538,7 @@ pub(super) fn view(
         ));
     let pattern = match mode {
         Search::Window => Some(query::Query::new(query)),
-        Search::Profiles(_) => Some(query::Query::names_and_details(query)),
+        Search::Profiles(_) | Search::Bookmarks(..) => Some(query::Query::names_and_details(query)),
         _ => None,
     }
     .filter(|query| !query.is_empty());
