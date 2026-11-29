@@ -38,7 +38,10 @@ function Set-LaunchField([string]$Name, [string]$Value) {
 function Open-LaunchedProfile {
     Click-LaunchButton 'Open folded stacks'
     $dialog = Wait-OwnedDialog 'Open folded stacks'
-    $null = Wait-Until 'enter the standalone profile path' { [FixtureDialog]::SetFilename($dialog, $folded, '') }
+    $null = Wait-Until 'enter the standalone profile path' {
+        [FixtureDialog]::SetFilename($dialog, $folded, '') -or
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $folded)
+    }
     $null = Wait-Until 'open the standalone profile' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'opening a standalone profile clears the capture actions' {
         (Find-Element 'launched workload.folded') -and
@@ -52,7 +55,8 @@ function Verify-LaunchedReport([string]$Path) {
     Click-LaunchButton ('Verify capture report' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Open CPU profile report'
     $null = Wait-Until 'choose the CPU profile report' {
-        [FixtureDialog]::SetFilename($dialog, $Path, [IO.Path]::GetFileName($reportPath))
+        [FixtureDialog]::SetFilename($dialog, $Path, [IO.Path]::GetFileName($reportPath)) -or
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $Path)
     }
     $null = Wait-Until 'confirm the CPU profile report' { [FixtureDialog]::ClickButton($dialog, 1) }
 }
@@ -61,7 +65,8 @@ function Save-LaunchedReport([string]$Path) {
     Click-LaunchButton ('Save capture report' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Save CPU profile report'
     $null = Wait-Until 'choose the command capture report destination' {
-        [FixtureDialog]::SetFilename($dialog, $Path, [IO.Path]::GetFileName($Path))
+        [FixtureDialog]::SetFilename($dialog, $Path, [IO.Path]::GetFileName($Path)) -or
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $Path)
     }
     $null = Wait-Until 'confirm the command capture report destination' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'command capture report is saved' { Find-Element 'Saved CPU profile report' }
@@ -71,7 +76,8 @@ function Save-CpuSettings([string]$Path) {
     Click-LaunchButton ('Save settings' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Save CPU capture settings'
     $null = Wait-Until 'choose the CPU settings destination' {
-        [FixtureDialog]::SetFilename($dialog, $Path, 'cpu-capture-settings.json')
+        [FixtureDialog]::SetFilename($dialog, $Path, 'cpu-capture-settings.json') -or
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $Path)
     }
     $null = Wait-Until 'confirm the CPU settings destination' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'CPU settings saved' {
@@ -88,8 +94,11 @@ function Find-SamplingComparison {
 function Find-RememberedReport([string]$ProfilePath, [string]$ReportPath) {
     if (![IO.File]::Exists($historyPath)) { return }
     $history = [IO.File]::ReadAllText($historyPath) | ConvertFrom-Json
-    $entry = $history.entries | Where-Object { $_.paths[0] -eq $ProfilePath }
-    $entry.capture_report -and [FixtureDialog]::SameFile($entry.capture_report, $ReportPath)
+    $history.entries | Where-Object {
+        $_.kind -eq 'cpu-profile' -and $_.capture_report -and
+            [FixtureDialog]::SameFile($ProfilePath, $_.paths[0]) -and
+            [FixtureDialog]::SameFile($ReportPath, $_.capture_report)
+    } | Select-Object -First 1
 }
 
 function Wait-LaunchedDraft {
@@ -167,7 +176,8 @@ try {
     Click-LaunchButton ('Load settings' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Open CPU capture settings'
     $null = Wait-Until 'select the saved command settings' {
-        [FixtureDialog]::SetFilename($dialog, $draftSettings, '')
+        [FixtureDialog]::SetFilename($dialog, $draftSettings, '') -or
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $draftSettings)
     }
     $null = Wait-Until 'load the saved command settings' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'command settings loaded' { Find-Element 'Loaded CPU capture settings' }
@@ -180,7 +190,8 @@ try {
     Click-LaunchButton 'Record CPU profile'
     $dialog = Wait-Until 'owned CPU profile destination dialog' { Find-OwnedDialog 'Save CPU profile' }
     $null = Wait-Until 'enter a destination for folded samples' {
-        [FixtureDialog]::SetFilename($dialog, $folded, 'cpu-profile.folded')
+        [FixtureDialog]::SetFilename($dialog, $folded, 'cpu-profile.folded') -or
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $folded)
     }
     if ([IO.File]::Exists($marker)) { throw 'The workload started before destination confirmation' }
     $null = Wait-Until 'confirm recording destination' { [FixtureDialog]::ClickButton($dialog, 1) }
@@ -261,7 +272,8 @@ try {
         throw 'The repeated workload started before destination approval'
     }
     $null = Wait-Until 'enter a new destination for the repeated profile' {
-        [FixtureDialog]::SetFilename($dialog, $repeated, 'cpu-profile.folded')
+        [FixtureDialog]::SetFilename($dialog, $repeated, 'cpu-profile.folded') -or
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $repeated)
     }
     $null = Wait-Until 'confirm the repeated profile destination' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the repeated workload starts' { [IO.File]::Exists($marker) }
