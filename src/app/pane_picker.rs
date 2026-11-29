@@ -7,10 +7,12 @@ pub(in crate::app) use running_interrupt::Action as RunningInterruptAction;
 pub(in crate::app) use running_interrupt::Pending as PendingRunningInterrupt;
 mod text_search;
 mod window_history;
+mod workspace_search;
 pub use text_search::Action as TextAction;
 pub use text_search::RemoteReveal;
 pub use window_history::Action as WindowHistoryAction;
 pub(super) use window_history::WindowHistoryReturn;
+pub(super) use workspace_search::Action as WorkspaceSearchAction;
 pub(super) const FIND_TEXT_LABEL: &str = "Find in all panes…";
 
 struct Preview {
@@ -345,6 +347,7 @@ pub(super) struct Picker {
     commands: Vec<command_palette::Row>,
     bookmarks: Option<Result<Vec<BookmarkEntry>, &'static str>>,
     saved_manuals: Option<Result<command_reference::SavedManualLookup, String>>,
+    workspaces: workspace_search::State,
     text: text_search::Results,
     window_history: window_history::Search,
     selected: usize,
@@ -1164,6 +1167,12 @@ impl TerminalApp {
                 .and_then(|picker| picker.saved_manuals.as_ref()?.as_ref().ok())
                 .map(|lookup| lookup.rows(query))
                 .unwrap_or_default(),
+            Mode::Commands(command_palette::Search::Workspaces) => self
+                .picker
+                .as_ref()
+                .filter(|picker| picker.mode == mode)
+                .map(|picker| picker.workspaces.rows(&self.catalog.profiles, query))
+                .unwrap_or_default(),
             Mode::Commands(command_palette::Search::GroupLibrary(group)) => {
                 self.group_saved_command_rows(group, query)
             }
@@ -1345,7 +1354,9 @@ impl TerminalApp {
             if matches!(
                 mode,
                 Mode::Commands(
-                    command_palette::Search::Window | command_palette::Search::Profiles(_)
+                    command_palette::Search::Window
+                        | command_palette::Search::Profiles(_)
+                        | command_palette::Search::Workspaces
                 )
             ) {
                 self.refresh_profiles();
@@ -1401,6 +1412,7 @@ impl TerminalApp {
             commands,
             bookmarks: None,
             saved_manuals: None,
+            workspaces: workspace_search::State::default(),
             text: text_search::Results::default(),
             window_history: window_history::Search::default(),
             selected,

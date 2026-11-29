@@ -247,6 +247,7 @@ pub enum Shortcut {
     PanePicker,
     FindTab,
     FindWindow,
+    FindWorkspace,
     FindClosedTab,
     FindCommandHistory,
     FindAllPanes,
@@ -1916,6 +1917,7 @@ impl State {
                             | Shortcut::PanePicker
                             | Shortcut::FindTab
                             | Shortcut::FindWindow
+                            | Shortcut::FindWorkspace
                             | Shortcut::FindClosedTab
                             | Shortcut::FindCommandHistory
                             | Shortcut::FindAllPanes
@@ -1924,9 +1926,10 @@ impl State {
                         self.picker = Some(match shortcut {
                             Shortcut::FindCommandHistory => PickerStage::CommandHistory,
                             Shortcut::FindClosedTab => PickerStage::ClosedTabs,
-                            Shortcut::CommandPalette | Shortcut::FindTab | Shortcut::FindWindow => {
-                                PickerStage::Commands
-                            }
+                            Shortcut::CommandPalette
+                            | Shortcut::FindTab
+                            | Shortcut::FindWindow
+                            | Shortcut::FindWorkspace => PickerStage::Commands,
                             _ => PickerStage::Search,
                         });
                         self.local_held.insert(slot, false);
@@ -2267,6 +2270,7 @@ impl From<Action> for Shortcut {
             Action::PanePicker => Self::PanePicker,
             Action::FindTab => Self::FindTab,
             Action::FindWindow => Self::FindWindow,
+            Action::FindWorkspace => Self::FindWorkspace,
             Action::FindClosedTab => Self::FindClosedTab,
             Action::FindCommandHistory => Self::FindCommandHistory,
             Action::Find => Self::Find,

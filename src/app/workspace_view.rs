@@ -6,7 +6,7 @@ use w11term::workspace::{
 mod duplicate;
 mod manage;
 mod save;
-mod search;
+pub(super) mod search;
 mod transfer;
 pub(super) use duplicate::{ClosedPane, ClosedTab, ClosedTabWindow, PreparedTabLayout};
 #[cfg(feature = "ui-smoke")]
@@ -157,12 +157,9 @@ pub(super) struct WorkspacePage {
 
 impl WorkspacePage {
     fn reload_workspaces(&mut self) {
-        match WorkspaceStore::open().and_then(|store| store.load()) {
-            Ok(catalog) => {
-                self.workspaces = catalog
-                    .into_iter()
-                    .map(|(name, layout)| (name, (&layout).into()))
-                    .collect();
+        match search::load() {
+            Ok(index) => {
+                self.workspaces = index;
                 self.status.clear();
             }
             Err(error) => self.status = format!("{error:#}"),

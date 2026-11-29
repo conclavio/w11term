@@ -1466,6 +1466,7 @@ pub enum Message {
         Arc<()>,
         Result<command_reference::SavedManualLookup, String>,
     ),
+    WorkspaceSearch(pane_picker::WorkspaceSearchAction),
     PickerChoose(u64),
     PlacePane(TabId, pane_picker::PlacementTarget, Direction),
     PickerFocus(u8),
@@ -6157,6 +6158,7 @@ impl Component for TerminalApp {
                 | Message::WindowSearchChanged
                 | Message::BookmarksRead(..)
                 | Message::SavedManualsRead(..)
+                | Message::WorkspaceSearch(..)
                 | Message::PickerFocus(..)
                 | Message::PickerFocusAfterMenu(..)
                 | Message::PaneRatio(..)
@@ -6442,6 +6444,7 @@ impl Component for TerminalApp {
             Message::PickerFrame(pane, generation) => self.picker_frame(pane, generation, context),
             Message::BookmarksRead(launch, entries) => self.bookmarks_received(&launch, entries),
             Message::SavedManualsRead(launch, result) => self.saved_manuals_read(&launch, result),
+            Message::WorkspaceSearch(action) => self.workspace_search_action(action, context),
             Message::PickerChoose(pane) => self.choose_picker_pane(pane, context),
             Message::PlacePane(source, target, side) => {
                 self.place_pane(source, target, side, context)
@@ -7618,6 +7621,7 @@ impl Component for TerminalApp {
                 Shortcut::PanePicker => self.open_picker(context),
                 Shortcut::FindTab => self.open_tab_search(context),
                 Shortcut::FindWindow => self.open_window_picker(context),
+                Shortcut::FindWorkspace => self.open_workspace_search(context),
                 Shortcut::FindClosedTab => self.open_closed_tab_search(context),
                 Shortcut::FindCommandHistory => self.open_window_command_history(context),
                 Shortcut::FindAllPanes => self.open_text_picker(context),

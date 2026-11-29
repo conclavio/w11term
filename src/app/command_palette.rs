@@ -33,6 +33,7 @@ pub(super) enum Search {
     Window,
     Tabs,
     Windows,
+    Workspaces,
     ClosedTabs,
     CommandHistory,
     RunningCommands,
@@ -55,6 +56,7 @@ impl Search {
             Self::Window => "Search commands",
             Self::Tabs => "Search tabs",
             Self::Windows => "Search windows",
+            Self::Workspaces => "Search workspaces",
             Self::ClosedTabs => "Search closed tabs",
             Self::CommandHistory => "Search commands across panes",
             Self::RunningCommands => "Search running commands",
@@ -95,6 +97,8 @@ impl Search {
             Self::GroupRuns(_) | Self::WindowGroupRuns(_) => "No matching group runs",
             Self::Tabs => "No matching tabs",
             Self::Windows => "No matching windows",
+            Self::Workspaces if query.trim().is_empty() => "No saved workspaces",
+            Self::Workspaces => "No matching workspaces",
             Self::ClosedTabs if query.trim().is_empty() => "No recently closed tab layouts",
             Self::ClosedTabs => "No matching closed tabs",
             Self::CommandHistory if query.trim().is_empty() => {
@@ -136,6 +140,7 @@ pub enum CommandId {
     FindScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen),
     OpenScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen, isize),
     FindSavedManuals,
+    SwitchWorkspace(String),
     OpenSavedManual(w11term::saved_reference_pages::Entry),
     SelectAll(Option<clipboard_paste::Origin>),
     PaneFind(Option<clipboard_paste::Origin>, Shortcut),
@@ -757,7 +762,7 @@ impl TerminalApp {
                 None => {
                     // Pane commands absent from the native menu require a different layout or source.
                     let enabled = match shortcut {
-                        Shortcut::NewTab => true,
+                        Shortcut::NewTab | Shortcut::FindWorkspace => true,
                         Shortcut::CloseTab => tab_count > 0 && !self.active_tab_is_pinned(),
                         Shortcut::ClosePane => self.can_close_active_pane(),
                         Shortcut::Find | Shortcut::FindNext | Shortcut::FindPrevious => {
@@ -1018,9 +1023,14 @@ impl TerminalApp {
             }
             _ => None,
         };
-        self.close_picker(ctx);
+        if !matches!(id, CommandId::SwitchWorkspace(_)) {
+            self.close_picker(ctx);
+        }
         let message = match id {
             CommandId::FindSavedManuals => return self.open_saved_manual_search(ctx),
+            CommandId::SwitchWorkspace(name) => {
+                return self.switch_workspace_from_picker(name, ctx);
+            }
             CommandId::OpenSavedManual(entry) => {
                 if let Some(lookup) = manual_lookup {
                     self.open_saved_manual_from_palette(lookup, entry);
@@ -1244,16 +1254,29 @@ pub(super) fn view(
     } else {
         0
     };
-    let header_height = if recent_count == 0 { 0.0 } else { 44.0 };
+    let workspace_status = app
+        .picker
+        .as_ref()
+        .and_then(pane_picker::Picker::workspace_status);
+    let header_height = if recent_count == 0 { 0.0 } else { 44.0 }
+        + if workspace_status.is_some() {
+            28.0
+        } else {
+            0.0
+        };
     let page =
         ((app.window_height - search_height - header_height) / 40.0).clamp(1.0, 10.0) as usize;
     let first = selected / page * page;
     let search_label = mode.placeholder();
-    let split_details = matches!(mode, Search::Windows | Search::SavedManuals);
+    let split_details = matches!(
+        mode,
+        Search::Windows | Search::Workspaces | Search::SavedManuals
+    );
     let trimming = if matches!(
         mode,
         Search::Tabs
             | Search::Windows
+            | Search::Workspaces
             | Search::ClosedTabs
             | Search::CommandHistory
             | Search::RunningCommands
@@ -1278,6 +1301,7 @@ pub(super) fn view(
                     Search::Profiles(
                         ProfileDestination::Tab | ProfileDestination::Split { .. },
                     ) => "Search by profile name or SSH address",
+                    Search::Workspaces => "Name, tab, pane, profile or SSH host",
                     _ => search_label,
                 })
                 .automation_name(search_label)
@@ -1288,6 +1312,7 @@ pub(super) fn view(
                 .automation_name(match mode {
                     Search::Tabs => "Close tab search",
                     Search::Windows => "Close window search",
+                    Search::Workspaces => "Close workspace search",
                     Search::CommandHistory => "Close command history search",
                     Search::RunningCommands
                         if running
@@ -1308,6 +1333,14 @@ pub(super) fn view(
         .then(|| query::Query::new(query))
         .filter(|query| !query.is_empty());
     let mut results = Vec::new();
+    if let Some(status) = workspace_status {
+        results.push(KeyedView::new(
+            "workspace-status",
+            TextBlock::new()
+                .text(status)
+                .text_wrapping(TextWrapping::Wrap),
+        ));
+    }
     for (index, row) in rows.iter().enumerate().skip(first).take(page) {
         if recent_count > 0 && (index == first || index == recent_count) {
             let section = if index < recent_count {
@@ -1364,7 +1397,7 @@ pub(super) fn view(
             );
         results.push(KeyedView::new(index, button));
     }
-    if rows.is_empty() {
+    if rows.is_empty() && workspace_status.is_none() {
         results.push(KeyedView::new(
             "empty",
             TextBlock::new().text(
@@ -1397,6 +1430,7 @@ pub(super) fn view(
                         .automation_name(match mode {
                             Search::Tabs => "Previous tabs",
                             Search::Windows => "Previous windows",
+                            Search::Workspaces => "Previous workspaces",
                             Search::Profiles(_) => "Previous profiles",
                             _ => "Previous commands",
                         })
@@ -1412,6 +1446,7 @@ pub(super) fn view(
                         .automation_name(match mode {
                             Search::Tabs => "Next tabs",
                             Search::Windows => "Next windows",
+                            Search::Workspaces => "Next workspaces",
                             Search::Profiles(_) => "Next profiles",
                             _ => "Next commands",
                         })

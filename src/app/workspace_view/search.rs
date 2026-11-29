@@ -2,26 +2,40 @@ use crate::app::{command_palette::fuzzy::rank_names, host_groups::ssh_address};
 use std::collections::{BTreeMap, BTreeSet};
 use w11term::{
     options::SshOptions,
-    workspace::{SavedSource, Workspace},
+    workspace::{SavedSource, Workspace, WorkspaceStore},
 };
 
-pub(super) type Index = BTreeMap<String, Metadata>;
+pub(in crate::app) type Index = BTreeMap<String, Metadata>;
 
 #[derive(Default)]
-pub(super) struct Metadata {
+pub(in crate::app) struct Metadata {
     labels: BTreeSet<String>,
     ssh_profiles: BTreeSet<String>,
     ssh_addresses: BTreeSet<String>,
+    tab_count: usize,
+    pane_count: usize,
+}
+
+pub(in crate::app) fn load() -> anyhow::Result<Index> {
+    Ok(WorkspaceStore::open()?
+        .load()?
+        .into_iter()
+        .map(|(name, layout)| (name, (&layout).into()))
+        .collect())
 }
 
 impl From<&Workspace> for Metadata {
     fn from(workspace: &Workspace) -> Self {
-        let mut entry = Self::default();
+        let mut entry = Self {
+            tab_count: workspace.tabs.len(),
+            ..Self::default()
+        };
         for tab in &workspace.tabs {
             entry
                 .labels
                 .extend(tab.title.iter().map(|title| title.as_str().to_owned()));
             for pane in tab.layout.panes() {
+                entry.pane_count += 1;
                 entry
                     .labels
                     .extend(pane.pane_name.iter().map(|name| name.as_str().to_owned()));
@@ -36,6 +50,16 @@ impl From<&Workspace> for Metadata {
 }
 
 impl Metadata {
+    pub(in crate::app) fn summary(&self) -> String {
+        let tabs = if self.tab_count == 1 { "tab" } else { "tabs" };
+        let panes = if self.pane_count == 1 {
+            "pane"
+        } else {
+            "panes"
+        };
+        format!("{} {tabs} · {} {panes}", self.tab_count, self.pane_count)
+    }
+
     fn add_ssh_destination(&mut self, source: &SavedSource) {
         match source {
             SavedSource::SavedProfile(name)
@@ -75,7 +99,7 @@ fn address(ssh: &SshOptions) -> String {
     ssh_address(&ssh.user, &ssh.host, ssh.port)
 }
 
-pub(super) fn matching_names<'a>(
+pub(in crate::app) fn matching_names<'a>(
     index: &'a Index,
     profiles: &BTreeMap<String, SshOptions>,
     query: &str,
@@ -178,7 +202,8 @@ mod tests {
         })
         .unwrap();
         layout.tabs[0].title = Some("Build dashboard".to_owned().try_into().unwrap());
-        let index = BTreeMap::from([("Night operations".into(), (&layout).into())]);
+        let index: Index = BTreeMap::from([("Night operations".into(), (&layout).into())]);
+        assert_eq!(index["Night operations"].summary(), "1 tab · 2 panes");
         let options = serde_json::from_value(json!({
             "auth": "none",
             "host": "build.example.test",
