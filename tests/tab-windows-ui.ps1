@@ -2348,9 +2348,8 @@ function Test-WorkspaceReplacement {
 }
 
 function Test-MoveAllTerminalTabs {
-    Use-Window $origin
     $window = $origin
-    Expect-Focus $origin $ssh.id 'The SSH pane is focused before moving tabs'
+    Expect-Focus $origin $ssh.id 'The SSH pane is focused before moving tabs' -PrepareWindow
     Type-In $origin 'before-bulk/'
     Expect-Text $ssh.id 'before-bulk/'
     Run-WindowCommand $origin 'Pin tab'
