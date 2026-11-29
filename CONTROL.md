@@ -1870,6 +1870,8 @@ In a comparison, choose **Save both…** beside the conversation excerpt action 
 
 The pair appears as one **Before + After** entry in Diagnostics history. Choose it to compare the two excerpts again in the original order. The entry's menu can pin the pair, copy both paths, or open one capture on its own. A reopened pair uses the timestamps available in the saved excerpts for its timeline.
 
+To open a shared pair, choose **Open paired packet excerpts…** in Diagnostics overview, drop the folder onto the saved diagnostics area, or run `w11term --open-packet-excerpts "path\to\folder"`. Keep one `before.pcap` or `before.pcapng` and one `after.pcap` or `after.pcapng` in the folder. You can rename or move the folder. Opening it adds the pair at its new location to Diagnostics history.
+
 ```powershell
 $summary = & $ctl inspect-packet-capture '.\loopback.pcap' | ConvertFrom-Json
 $summary.packets

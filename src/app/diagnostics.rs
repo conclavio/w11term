@@ -472,6 +472,12 @@ impl TerminalApp {
                     ctx,
                 );
             }
+            DiagnosticLaunch::PacketExcerptFolder(folder) => {
+                self.compare_saved_packet_captures(
+                    packet_capture::SavedComparison::ExcerptFolder(folder),
+                    ctx,
+                );
+            }
         }
     }
 

@@ -100,7 +100,10 @@ pub(super) enum Purpose {
         save: bool,
     },
     SavePacketExcerpt(PathBuf, &'static str),
-    PacketExcerptFolder(PathBuf),
+    PacketExcerptFolder {
+        path: PathBuf,
+        save: bool,
+    },
     WiresharkExecutable(PathBuf),
     OpenSyscallTrace(PathBuf),
     SaveSyscallTrace(PathBuf),
@@ -301,7 +304,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::VerifyRawPerfData(_)
                 | Purpose::CompareTriageReport(_)
                 | Purpose::OpenPacketCapture(_)
-                | Purpose::PacketExcerptFolder(_)
+                | Purpose::PacketExcerptFolder { .. }
                 | Purpose::CaptureReport { save: false, .. }
                 | Purpose::CaptureSettings { save: false, .. }
                 | Purpose::ComparePacketCapture(_)
@@ -558,8 +561,12 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 None
             }
-            Purpose::PacketExcerptFolder(path) => {
-                dialog.SetTitle(w!("Choose a folder for paired packet excerpts"))?;
+            Purpose::PacketExcerptFolder { path, save } => {
+                dialog.SetTitle(if save {
+                    w!("Choose a folder for paired packet excerpts")
+                } else {
+                    w!("Open paired packet excerpts")
+                })?;
                 options |= FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 if let Some(folder) = path.parent() {
                     local_folder(&dialog, folder);

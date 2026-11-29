@@ -1243,6 +1243,7 @@ pub enum DiagnosticLaunch {
         before: CaptureFiles,
         after: Option<CaptureFiles>,
     },
+    PacketExcerptFolder(PathBuf),
 }
 
 impl DiagnosticLaunch {
@@ -1345,7 +1346,9 @@ impl DiagnosticLaunch {
             Self::Open(before) | Self::Compare { before, .. } => before.kind,
             Self::SyscallWithReports { .. } => DiagnosticKind::SyscallTrace,
             Self::CpuWithReports { .. } => DiagnosticKind::CpuProfile,
-            Self::PacketWithReports { .. } => DiagnosticKind::PacketCapture,
+            Self::PacketWithReports { .. } | Self::PacketExcerptFolder(_) => {
+                DiagnosticKind::PacketCapture
+            }
         }
     }
 
@@ -1356,6 +1359,7 @@ impl DiagnosticLaunch {
                 | Self::SyscallWithReports { after: Some(_), .. }
                 | Self::CpuWithReports { after: Some(_), .. }
                 | Self::PacketWithReports { after: Some(_), .. }
+                | Self::PacketExcerptFolder(_)
         )
     }
 }
@@ -1388,6 +1392,7 @@ impl Options {
         let mut args = args.into_iter();
         let mut source = Source::Demo;
         let mut diagnostic = None;
+        let mut packet_excerpt_folder = None;
         let mut comparison_paths = Vec::new();
         let mut capture_reports = DiagnosticReports::default();
         let mut profile = None;
@@ -1443,7 +1448,7 @@ impl Options {
             match arg.as_str() {
                 "--help" | "-h" => {
                     println!(
-                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
+                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
                     );
                     return Ok(None);
                 }
@@ -1458,6 +1463,10 @@ impl Options {
                 "--replay-timed" => {
                     source = Source::TimedReplay(value(&mut args, &arg)?.into());
                     profile = None;
+                }
+                "--open-packet-excerpts" => {
+                    ensure!(packet_excerpt_folder.is_none(), "Specify {arg} only once");
+                    packet_excerpt_folder = Some(launch_file_path(&mut args, &arg)?);
                 }
                 "--compare-with" => {
                     ensure!(
@@ -1567,6 +1576,14 @@ impl Options {
             }
         }
         ensure!(
+            packet_excerpt_folder.is_none()
+                || (diagnostic.is_none()
+                    && comparison_paths.is_empty()
+                    && capture_reports.syscall.iter().all(Option::is_none)
+                    && capture_reports.capture.iter().all(Option::is_none)),
+            "--open-packet-excerpts cannot be combined with other diagnostic or report options"
+        );
+        ensure!(
             diagnostic.is_some() || comparison_paths.is_empty(),
             "--compare-with requires a saved baseline from an --open-* option"
         );
@@ -1580,7 +1597,8 @@ impl Options {
         );
         let diagnostic = diagnostic
             .map(|before| DiagnosticLaunch::from_paths(before, comparison_paths, capture_reports))
-            .transpose()?;
+            .transpose()?
+            .or_else(|| packet_excerpt_folder.map(DiagnosticLaunch::PacketExcerptFolder));
         let workspace_launch = workspace_name.is_some() || workspace_shortcut.is_some();
         ensure!(
             !workspace_launch || workspace_import.is_none(),
@@ -2333,6 +2351,41 @@ mod tests {
         }
         let oversized = [flag, "run.32"].repeat(DiagnosticKind::SyscallTrace.max_paths() + 1);
         assert!(parse(&oversized).is_err());
+    }
+
+    #[test]
+    fn packet_excerpt_launch_accepts_one_folder_and_no_other_diagnostic_source() {
+        let open = "--open-packet-excerpts";
+        let parse = |args: &[&str]| {
+            Options::parse_from(
+                ["--profiles", "profiles.json"]
+                    .into_iter()
+                    .chain(args.iter().copied())
+                    .map(str::to_owned),
+            )
+        };
+        let options = parse(&[open, "copied packet pair"]).unwrap().unwrap();
+        assert_eq!(options.initial_profile, None);
+        let launch = options.diagnostic.unwrap();
+        assert_eq!(launch.kind(), DiagnosticKind::PacketCapture);
+        assert!(launch.is_comparison());
+        assert_eq!(
+            launch,
+            DiagnosticLaunch::PacketExcerptFolder(
+                std::path::absolute("copied packet pair").unwrap()
+            )
+        );
+        for invalid in [
+            &[open][..],
+            &[open, ""],
+            &[open, "pair", open, "another pair"],
+            &["--open-packet-capture", "before.pcap", open, "pair"],
+            &[open, "pair", "--compare-with", "after.pcap"],
+            &[open, "pair", "--before-report", "before.json"],
+            &[open, "pair", "--profile", "Local"],
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid:?}");
+        }
     }
 
     #[test]

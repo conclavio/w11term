@@ -5,8 +5,9 @@ use std::path::PathBuf;
 
 pub enum Action {
     Browse,
+    BrowseExcerptFolder,
     BrowseComparison,
-    Picked(Arc<()>, Result<Option<(Pick, Artifact)>, String>),
+    Picked(Arc<()>, Result<Option<Selection>, String>),
     Dropped(DroppedData),
     #[cfg(feature = "ui-smoke")]
     DropFixture(PathBuf),
@@ -16,6 +17,11 @@ pub enum Pick {
     Open,
     Baseline,
     Candidate(Artifact),
+}
+
+pub enum Selection {
+    Files(Pick, Artifact),
+    ExcerptFolder(PathBuf),
 }
 
 fn message(action: Action) -> Message {
@@ -90,8 +96,12 @@ impl TerminalApp {
                             .is_enabled(idle)
                             .on_click(ctx.callback(|_| message(Action::Browse)))
                             .content("Open saved diagnostic…"),
+                        Button::new()
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(|_| message(Action::BrowseExcerptFolder)))
+                            .content("Open paired packet excerpts…"),
                         TextBlock::new()
-                            .text("Drop a saved diagnostic here")
+                            .text("Drop a diagnostic file or packet excerpt folder here")
                             .text_wrapping(TextWrapping::Wrap),
                     )),
                 ),
@@ -125,19 +135,18 @@ impl TerminalApp {
             return;
         }
         let selection = match action {
-            Action::Browse | Action::BrowseComparison => {
-                let pick = if matches!(action, Action::BrowseComparison) {
-                    Pick::Baseline
-                } else {
-                    Pick::Open
-                };
+            Action::Browse | Action::BrowseComparison | Action::BrowseExcerptFolder => {
                 let path = self
                     .diagnostics_recent
                     .entries
                     .first()
                     .map(|row| row.entry.artifact.paths[0].clone())
                     .unwrap_or_else(|| self.store.path().into());
-                self.browse_diagnostic(path, pick, ctx);
+                match action {
+                    Action::BrowseExcerptFolder => self.browse_packet_excerpts(path, ctx),
+                    Action::BrowseComparison => self.browse_diagnostic(path, Pick::Baseline, ctx),
+                    _ => self.browse_diagnostic(path, Pick::Open, ctx),
+                }
                 return;
             }
             Action::Picked(ticket, result) => {
@@ -154,13 +163,21 @@ impl TerminalApp {
             Action::Dropped(DroppedData::StorageItems(items))
                 if self.diagnostics_recent.file_picker.is_none() =>
             {
-                let paths = items
+                let paths: Vec<_> = items
                     .into_iter()
                     .map(|item| PathBuf::from(item.path))
                     .collect();
-                picked_artifact(paths, DiagnosticStage::Open)
-                    .map(|artifact| artifact.map(|artifact| (Pick::Open, artifact)))
-                    .map_err(|error| format!("{error:#}"))
+                self.resolve_diagnostic_selection(ctx, move || {
+                    if let [path] = paths.as_slice()
+                        && path.is_absolute()
+                        && path.is_dir()
+                    {
+                        return Ok(Some(Selection::ExcerptFolder(path.clone())));
+                    }
+                    Ok(picked_artifact(paths, DiagnosticStage::Open)?
+                        .map(|artifact| Selection::Files(Pick::Open, artifact)))
+                });
+                return;
             }
             Action::Dropped(_) => return,
             #[cfg(feature = "ui-smoke")]
@@ -191,7 +208,7 @@ impl TerminalApp {
             }
         };
         match selection {
-            Ok(Some((Pick::Open, artifact))) => {
+            Ok(Some(Selection::Files(Pick::Open, artifact))) => {
                 if artifact.kind != Kind::SyscallTrace
                     && self.diagnostic_ticket(artifact.kind).is_some()
                 {
@@ -202,10 +219,18 @@ impl TerminalApp {
                 self.diagnostics_recent.status = None;
                 self.open_diagnostic_artifact(&artifact, ctx);
             }
-            Ok(Some((Pick::Baseline, before))) => {
+            Ok(Some(Selection::ExcerptFolder(folder))) => {
+                self.diagnostics_recent.status = None;
+                let started = self.compare_saved_packet_captures(
+                    packet_capture::SavedComparison::ExcerptFolder(folder),
+                    ctx,
+                );
+                self.note_comparison_busy(started);
+            }
+            Ok(Some(Selection::Files(Pick::Baseline, before))) => {
                 self.browse_diagnostic(before.paths[0].clone(), Pick::Candidate(before), ctx);
             }
-            Ok(Some((Pick::Candidate(before), after))) => {
+            Ok(Some(Selection::Files(Pick::Candidate(before), after))) => {
                 self.diagnostics_recent.status = None;
                 self.compare_saved_diagnostics(&before, &after, ctx);
             }
@@ -218,6 +243,36 @@ impl TerminalApp {
         let Some(owner) = self.keyboard.hwnd().map(|hwnd| hwnd.0 as usize) else {
             return;
         };
+        self.resolve_diagnostic_selection(ctx, move || {
+            let stage = match &pick {
+                Pick::Open => DiagnosticStage::Open,
+                Pick::Baseline => DiagnosticStage::Baseline,
+                Pick::Candidate(before) => DiagnosticStage::Candidate(before.kind),
+            };
+            let paths = file_picker::pick_paths(
+                owner,
+                file_picker::Purpose::OpenDiagnostic { path, stage },
+            )?;
+            Ok(picked_artifact(paths, stage)?.map(|artifact| Selection::Files(pick, artifact)))
+        });
+    }
+
+    fn browse_packet_excerpts(&mut self, path: PathBuf, ctx: &ComponentContext<Self>) {
+        let Some(owner) = self.keyboard.hwnd().map(|hwnd| hwnd.0 as usize) else {
+            return;
+        };
+        self.resolve_diagnostic_selection(ctx, move || {
+            let purpose = file_picker::Purpose::PacketExcerptFolder { path, save: false };
+            Ok(file_picker::pick(owner, purpose)?
+                .map(|folder| Selection::ExcerptFolder(folder.path)))
+        });
+    }
+
+    fn resolve_diagnostic_selection(
+        &mut self,
+        ctx: &ComponentContext<Self>,
+        resolve: impl FnOnce() -> Result<Option<Selection>> + Send + 'static,
+    ) {
         let state = &mut self.diagnostics_recent;
         if state.file_picker.is_some() {
             return;
@@ -227,25 +282,14 @@ impl TerminalApp {
         state.status = None;
         let rejected = message(Action::Picked(
             ticket.clone(),
-            Err("Diagnostic file picker unavailable".into()),
+            Err("Diagnostic file selection unavailable".into()),
         ));
         ctx.spawn_background_with_rejection(
             move |cancel| {
                 let result = if cancel.is_cancelled() {
                     Ok(None)
                 } else {
-                    let stage = match &pick {
-                        Pick::Open => DiagnosticStage::Open,
-                        Pick::Baseline => DiagnosticStage::Baseline,
-                        Pick::Candidate(before) => DiagnosticStage::Candidate(before.kind),
-                    };
-                    file_picker::pick_paths(
-                        owner,
-                        file_picker::Purpose::OpenDiagnostic { path, stage },
-                    )
-                    .and_then(|paths| picked_artifact(paths, stage))
-                    .map(|artifact| artifact.map(|artifact| (pick, artifact)))
-                    .map_err(|error| format!("{error:#}"))
+                    resolve().map_err(|error| format!("{error:#}"))
                 };
                 message(Action::Picked(ticket, result))
             },

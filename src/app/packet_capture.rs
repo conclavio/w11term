@@ -84,6 +84,7 @@ pub enum PairDestination {
 pub(super) enum SavedComparison {
     Captures([CaptureInput; 2]),
     ExcerptPair([PathBuf; 2]),
+    ExcerptFolder(PathBuf),
 }
 
 #[derive(Clone, Copy)]
@@ -1295,6 +1296,10 @@ impl TerminalApp {
                     paths.map(CaptureInput::from),
                     ComparisonSource::SavedExcerptPair,
                 ),
+                SavedComparison::ExcerptFolder(folder) => (
+                    PacketCaptureExcerptPair::paths_in(&folder)?.map(CaptureInput::from),
+                    ComparisonSource::SavedExcerptPair,
+                ),
             };
             let before = OpenedCapture::open(before).context("Opening the before capture")?;
             compare_captures(before, after, source).map(Some)
@@ -1711,8 +1716,10 @@ impl TerminalApp {
         let ticket = self.packet_capture.begin("Saving paired packet excerpts…");
         work(ctx, ticket, move || {
             let plan = prepare()?;
-            let purpose =
-                file_picker::Purpose::PacketExcerptFolder(plan.before_source().to_owned());
+            let purpose = file_picker::Purpose::PacketExcerptFolder {
+                path: plan.before_source().to_owned(),
+                save: true,
+            };
             let Some(folder) = file_picker::pick(owner, purpose)? else {
                 return Ok(None);
             };

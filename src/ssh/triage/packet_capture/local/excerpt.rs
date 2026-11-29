@@ -47,6 +47,50 @@ pub struct CaptureExcerptPair {
     pub excerpts: [CaptureExcerpt; 2],
 }
 
+const PAIR_SIDES: [&str; 2] = ["before", "after"];
+
+impl CaptureExcerptPair {
+    /// Locate the two captures in an exported pair, in comparison order.
+    pub fn paths_in(folder: &Path) -> Result<[PathBuf; 2]> {
+        ensure!(
+            folder.is_absolute(),
+            "Choose an absolute packet excerpt folder"
+        );
+        ensure!(
+            folder
+                .metadata()
+                .context("Opening the packet excerpt folder")?
+                .is_dir(),
+            "Choose a directory containing a pair of packet excerpts"
+        );
+        let [before, after] = PAIR_SIDES;
+        Ok([find_excerpt(folder, before)?, find_excerpt(folder, after)?])
+    }
+}
+
+fn find_excerpt(folder: &Path, side: &str) -> Result<PathBuf> {
+    let mut found = None;
+    for format in [Format::Pcap, Format::PcapNg] {
+        let path = folder.join(format!("{side}.{}", format.extension()));
+        let metadata = match path.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error).with_context(|| format!("Reading {}", path.display())),
+        };
+        ensure!(
+            metadata.is_file(),
+            "Expected a capture file at {}",
+            path.display()
+        );
+        ensure!(
+            found.is_none(),
+            "The excerpt folder contains both {side}.pcap and {side}.pcapng"
+        );
+        found = Some(path);
+    }
+    found.with_context(|| format!("The excerpt folder needs {side}.pcap or {side}.pcapng"))
+}
+
 impl CaptureExcerptPairPlan {
     pub(super) fn new(plans: [CaptureExcerptPlan; 2]) -> Self {
         Self(plans)
@@ -67,10 +111,9 @@ impl CaptureExcerptPairPlan {
             .and_then(|name| name.strip_prefix(PREFIX))
             .context("Naming the packet excerpt folder")?;
         let folder = parent.join(format!("packet-excerpts-{suffix}"));
-        let names = [
-            format!("before.{}", self.0[0].extension()),
-            format!("after.{}", self.0[1].extension()),
-        ];
+        let names = std::array::from_fn::<_, 2, _>(|index| {
+            format!("{}.{}", PAIR_SIDES[index], self.0[index].extension())
+        });
         let [before, after] = self.0;
         let mut before = before
             .save_with_empty(stage.path().join(&names[0]), true)
@@ -169,10 +212,7 @@ impl CaptureExcerptPlan {
     }
 
     pub fn extension(&self) -> &'static str {
-        match self.format {
-            Format::Pcap => "pcap",
-            Format::PcapNg => "pcapng",
-        }
+        self.format.extension()
     }
 
     pub fn save(self, destination: PathBuf) -> Result<CaptureExcerpt> {
@@ -247,6 +287,15 @@ impl CaptureExcerptPlan {
             path: destination,
             packets,
         })
+    }
+}
+
+impl Format {
+    fn extension(&self) -> &'static str {
+        match self {
+            Self::Pcap => "pcap",
+            Self::PcapNg => "pcapng",
+        }
     }
 }
 
@@ -364,4 +413,49 @@ fn write_classic(
         }
     }
     Ok(packets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_only_unambiguous_capture_files_in_before_after_order() {
+        let folder = tempfile::tempdir().unwrap();
+        let before = folder.path().join("before.pcapng");
+        let after = folder.path().join("after.pcap");
+        let duplicate = folder.path().join("before.pcap");
+        File::create(&before).unwrap();
+        assert!(
+            CaptureExcerptPair::paths_in(folder.path())
+                .unwrap_err()
+                .to_string()
+                .contains("needs after.pcap")
+        );
+        File::create(&after).unwrap();
+        File::create(folder.path().join("notes.txt")).unwrap();
+        assert_eq!(
+            CaptureExcerptPair::paths_in(folder.path()).unwrap(),
+            [before.clone(), after.clone()]
+        );
+        assert!(CaptureExcerptPair::paths_in(&before).is_err());
+        assert!(CaptureExcerptPair::paths_in(Path::new("relative")).is_err());
+
+        File::create(&duplicate).unwrap();
+        assert!(
+            CaptureExcerptPair::paths_in(folder.path())
+                .unwrap_err()
+                .to_string()
+                .contains("contains both before.pcap and before.pcapng")
+        );
+        std::fs::remove_file(duplicate).unwrap();
+        std::fs::remove_file(&after).unwrap();
+        std::fs::create_dir(&after).unwrap();
+        assert!(
+            CaptureExcerptPair::paths_in(folder.path())
+                .unwrap_err()
+                .to_string()
+                .contains("Expected a capture file")
+        );
+    }
 }

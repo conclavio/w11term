@@ -207,6 +207,16 @@ function Wait-VerifiedPacketComparison {
     }
 }
 
+function Wait-ExcerptComparison([switch]$Reversed) {
+    $before = if ($Reversed) { "before.pcapng${dot}PCAPNG" } else { "before.pcap${dot}PCAP" }
+    $after = if ($Reversed) { "after.pcap${dot}PCAP" } else { "after.pcapng${dot}PCAPNG" }
+    $change = if ($Reversed) { '-' } else { '+' }
+    $null = Wait-Until 'the copied excerpts open in Before and After order' {
+        (Find-Element "Before${dot}$before") -and (Find-Element "After${dot}$after") -and
+            (Find-Element "Capture change${dot}${change}1 packets${dot}${change}20 captured bytes${dot}+0 truncated${dot}${change}20 original bytes")
+    }
+}
+
 function Verify-PacketDigest([string]$CapturePath, [string]$ReportPath) {
     Invoke-Button (Wait-Until 'verify the packet capture' { Find-Element ('Verify capture report' + [char]0x2026) $button })
     $dialog = Wait-OwnedDialog 'Open packet capture report'
@@ -622,6 +632,56 @@ try {
     Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
     Choose-DiagnosticFileAction 'candidate packets.pcapng' 'Compare with baseline'
     $null = Wait-Until 'restoring the report restores the After verification' { Find-Element 'After verified capture report' }
+    Close-Artifact
+
+    $folder = Join-Path $State 'Copied packet pair'
+    $reversed = Join-Path $State 'Moved packet evidence'
+    $ambiguous = Join-Path $State 'Ambiguous packet pair'
+    foreach ($directory in @($folder, $reversed, $ambiguous)) {
+        $null = [IO.Directory]::CreateDirectory($directory)
+    }
+    [IO.File]::Copy($beforePackets, (Join-Path $folder 'before.pcap'))
+    [IO.File]::Copy($afterPackets, (Join-Path $folder 'after.pcapng'))
+    [IO.File]::Copy($afterPackets, (Join-Path $reversed 'before.pcapng'))
+    [IO.File]::Copy($beforePackets, (Join-Path $reversed 'after.pcap'))
+    [IO.File]::Copy($beforePackets, (Join-Path $ambiguous 'before.pcap'))
+    [IO.File]::Copy($beforePackets, (Join-Path $ambiguous 'after.pcap'))
+    [IO.File]::Copy($afterPackets, (Join-Path $ambiguous 'before.pcapng'))
+
+    Open-Artifact @('--open-packet-excerpts','"Copied packet pair"') 'Packet capture'
+    Wait-ExcerptComparison
+    $null = Wait-Until 'the imported pair enters history in order' {
+        $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
+        $entry = Find-RecentArtifact $recent.entries @('Copied packet pair\before.pcap','Copied packet pair\after.pcapng')
+        $entry -and [FixtureDialog]::SameFile($entry.paths[0], (Join-Path $folder 'before.pcap'))
+    }
+    Close-Artifact
+    Open-Artifact @('--open-packet-capture','"saved packets.pcap"') 'Packet capture'
+    $null = Wait-Until 'the original capture is the most recent picker location' {
+        (Find-Element "PCAP${dot}24 bytes") -and [FixtureDialog]::SameFile(
+            ([IO.File]::ReadAllText($history) | ConvertFrom-Json).entries[0].paths[0],
+            (Join-Path $State 'saved packets.pcap'))
+    }
+    Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
+    Invoke-Button (Wait-Until 'open paired packet excerpts button' {
+        Find-Element ('Open paired packet excerpts' + [char]0x2026) $button
+    })
+    $dialog = Wait-Until 'owned packet excerpt folder picker' { Find-OwnedDialog 'Open paired packet excerpts' }
+    Select-DialogItem $dialog 'Copied packet pair'
+    $null = Wait-Until 'accept the packet excerpt folder' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-ExcerptComparison
+
+    Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
+    [IO.File]::WriteAllText($dropFixture, (ConvertTo-Json -InputObject @($ambiguous) -Compress))
+    Invoke-Button (Wait-Until 'drop an ambiguous packet excerpt folder' { Find-Element 'Drop fixture diagnostic' $button })
+    $null = Wait-Until 'the ambiguous replacement is rejected' {
+        Find-Element 'The excerpt folder contains both before.pcap and before.pcapng'
+    }
+    Wait-ExcerptComparison
+    Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
+    [IO.File]::WriteAllText($dropFixture, (ConvertTo-Json -InputObject @($reversed) -Compress))
+    Invoke-Button (Wait-Until 'drop a copied packet excerpt folder' { Find-Element 'Drop fixture diagnostic' $button })
+    Wait-ExcerptComparison -Reversed
 } finally {
     Close-Artifact
 }
