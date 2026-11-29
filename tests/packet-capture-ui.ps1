@@ -570,10 +570,17 @@ try {
     }
     $cliPair = & $Cli clip-packet-captures $conversationCapture $olderCapture --ip-pair '192.0.2.1,192.0.2.2' --output-dir $State | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$cliPair.ok) { throw 'The CLI could not save both excerpts' }
+    $archive = Join-Path $State 'shared packet pair.zip'
+    $null = & $Cli pack-packet-excerpts $paired --output-file $archive
+    if ($LASTEXITCODE -ne 0) { throw 'Could not archive the GUI packet pair' }
+    $unpacked = & $Cli unpack-packet-excerpts $archive --output-dir $State | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$unpacked.ok) { throw 'Could not unpack the shared GUI pair' }
     foreach ($name in @('before.pcap', 'after.pcapng', 'w11term-packet-excerpts.json')) {
-        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $paired $name))) -cne
-            [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $cliPair.result.folder $name)))) {
-            throw "The CLI and viewer produced different files for $name"
+        $expected = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $paired $name)))
+        foreach ($folder in @($cliPair.result.folder, $unpacked.result.folder)) {
+            if ($expected -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $folder $name)))) {
+                throw "The CLI or ZIP round trip changed $name"
+            }
         }
     }
     $pairLabel = "Before + After${dot}" + [IO.Path]::GetFileName($paired)

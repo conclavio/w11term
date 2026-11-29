@@ -10,8 +10,8 @@ use std::{
     sync::Arc,
 };
 
-const FILE_NAME: &str = "w11term-packet-excerpts.json";
-const MAX_BYTES: u64 = 16 * 1024;
+pub(super) const FILE_NAME: &str = "w11term-packet-excerpts.json";
+pub(super) const MAX_BYTES: u64 = 16 * 1024;
 // This covers the PCAPNG signed seconds offset plus the full range of unsigned ticks in ns.
 const MAX_ORIGIN_NS: u128 = 1 << 96;
 
@@ -59,6 +59,10 @@ impl Manifest {
     }
 
     pub(super) fn read(folder: &Path) -> Result<Option<Self>> {
+        Ok(Self::read_document(folder)?.map(|(manifest, _)| manifest))
+    }
+
+    pub(super) fn read_document(folder: &Path) -> Result<Option<(Self, Vec<u8>)>> {
         let file = match File::open(folder.join(FILE_NAME)) {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -79,7 +83,7 @@ impl Manifest {
             clip.validate()
                 .context("Reading packet excerpt clip criteria")?;
         }
-        Ok(Some(manifest))
+        Ok(Some((manifest, bytes)))
     }
 
     pub(super) fn scan(
@@ -109,6 +113,10 @@ impl Manifest {
 }
 
 impl CaptureFile {
+    pub(super) fn byte_count(&self) -> u64 {
+        self.bytes
+    }
+
     fn from_file(path: &Path, origin: Option<i128>) -> Result<Self> {
         let file = File::open(path)?;
         let bytes = file.metadata()?.len();

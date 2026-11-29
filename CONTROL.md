@@ -1878,6 +1878,8 @@ To open a shared pair, choose **Open paired packet excerpts…** in Diagnostics 
 
 For an offline report from that folder, use `w11term-cli compare-packet-excerpts FOLDER [--elapsed-ns START:END] [--format json|text] [--output-file PATH]`. The command verifies both captures when the manifest is present and uses the original clocks for the timeline and any requested elapsed window. Output defaults to JSON on standard output.
 
+Use `w11term-cli pack-packet-excerpts FOLDER --output-file pair.zip` to share the captures and their manifest as one ZIP. Use `w11term-cli unpack-packet-excerpts pair.zip --output-dir DIR` to validate the ZIP and publish a new pair folder. Open or compare the folder shown in the JSON reply with the usual commands. Both operations verify the capture digests when the manifest is present. Each archived capture has a 1 GiB limit.
+
 ```powershell
 $summary = & $ctl inspect-packet-capture '.\loopback.pcap' | ConvertFrom-Json
 $summary.packets

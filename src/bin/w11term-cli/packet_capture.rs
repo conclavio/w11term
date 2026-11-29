@@ -8,9 +8,9 @@ use std::{
 };
 use w11term::control::{PacketCaptureOptions, Reply, Request};
 use w11term::ssh::{
-    LocalPacketCapture, PacketCaptureComparison, PacketCaptureExcerptPairPlan,
-    PacketCaptureExcerptPlan, PacketConversationEndpoints, PacketConversationQuery,
-    open_capture_in_wireshark, verify_packet_capture_report,
+    LocalPacketCapture, PacketCaptureComparison, PacketCaptureExcerptPair,
+    PacketCaptureExcerptPairPlan, PacketCaptureExcerptPlan, PacketConversationEndpoints,
+    PacketConversationQuery, open_capture_in_wireshark, verify_packet_capture_report,
 };
 
 pub(super) const HELP: &str = concat!(
@@ -72,6 +72,13 @@ pub(super) const CLIP_EXCERPTS_HELP: &str = concat!(
     "w11term-cli clip-packet-excerpts FOLDER [--elapsed-ns START:END] ",
     "[--ip-pair A,B | --tcp-pair A:PORT,B:PORT | --udp-pair A:PORT,B:PORT] --output-dir DIR",
 );
+
+pub(super) const PACK_EXCERPTS_VERB: &str = "pack-packet-excerpts";
+pub(super) const PACK_EXCERPTS_HELP: &str =
+    "w11term-cli pack-packet-excerpts FOLDER --output-file PATH";
+pub(super) const UNPACK_EXCERPTS_VERB: &str = "unpack-packet-excerpts";
+pub(super) const UNPACK_EXCERPTS_HELP: &str =
+    "w11term-cli unpack-packet-excerpts ZIP --output-dir DIR";
 
 pub(super) const VERIFY_REPORT_VERB: &str = "verify-packet-capture-report";
 pub(super) const VERIFY_REPORT_HELP: &str =
@@ -224,6 +231,24 @@ pub(super) fn clip_excerpts(args: &[String], stdout: &mut dyn Write) -> Result<(
     })
 }
 
+pub(super) fn pack_excerpts(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let mut args = args.iter();
+    let folder = args.next().context("provide the packet excerpt folder")?;
+    let options = report_options(PACK_EXCERPTS_VERB, args)?;
+    let destination = path::absolute(options.output_file.context("provide --output-file PATH")?)?;
+    PacketCaptureExcerptPair::pack_folder(&path::absolute(folder)?, &destination)?;
+    write_excerpt_reply(serde_json::json!({"path": destination}), stdout)
+}
+
+pub(super) fn unpack_excerpts(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let mut args = args.iter();
+    let archive = args.next().context("provide the packet excerpt ZIP")?;
+    let options = report_options(UNPACK_EXCERPTS_VERB, args)?;
+    let destination = path::absolute(options.output_dir.context("provide --output-dir DIR")?)?;
+    let pair = PacketCaptureExcerptPair::unpack_archive(&path::absolute(archive)?, &destination)?;
+    write_excerpt_reply(pair, stdout)
+}
+
 fn clip_pair(
     options: ReportOptions<'_>,
     stdout: &mut dyn Write,
@@ -294,6 +319,7 @@ fn report_options<'a>(
 ) -> Result<ReportOptions<'a>> {
     let mut options = ReportOptions::default();
     let paired_clip = matches!(verb, CLIP_CAPTURES_VERB | CLIP_EXCERPTS_VERB);
+    let directory_output = paired_clip || verb == UNPACK_EXCERPTS_VERB;
     let clip = verb == CLIP_VERB || paired_clip;
     while let Some(flag) = args.next() {
         if verb == INSPECT_VERB && flag == "--all-conversations" {
@@ -320,8 +346,8 @@ fn report_options<'a>(
             "--elapsed-ns" if clip || matches!(verb, COMPARE_VERB | COMPARE_EXCERPTS_VERB) => {
                 &mut options.elapsed_ns
             }
-            "--output-file" if !paired_clip => &mut options.output_file,
-            "--output-dir" if paired_clip => &mut options.output_dir,
+            "--output-file" if !directory_output => &mut options.output_file,
+            "--output-dir" if directory_output => &mut options.output_dir,
             _ => bail!("unknown option {flag} for {verb}"),
         };
         ensure!(target.is_none(), "specify {flag} only once");

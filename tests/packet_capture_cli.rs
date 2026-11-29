@@ -50,13 +50,169 @@ fn clip_with(directory: &Path, input: &str, destination: &str, options: &[&str])
         .unwrap()
 }
 
-fn clip_pair(directory: &Path, args: &[&str]) -> Output {
+fn packet_cli(directory: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
         .current_dir(directory)
         .env_remove("LOCALAPPDATA")
         .args(args)
         .output()
         .unwrap()
+}
+
+fn write_packet_zip<'a>(path: &Path, entries: impl IntoIterator<Item = (&'a str, &'a [u8])>) {
+    use std::io::Write;
+
+    let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    for (name, bytes) in entries {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[test]
+fn an_offline_zip_round_trip_keeps_the_complete_packet_pair() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let before = raw_ip_capture([(0xc0000201, 0xc0000202)]);
+    fs::write(root.join("before source.pcap"), &before).unwrap();
+    let outside = raw_ip_capture([(0xc0000203, 0xc0000204)]);
+    fs::write(root.join("after source.pcap"), outside).unwrap();
+    let clipped = packet_cli(
+        root,
+        &[
+            "clip-packet-captures",
+            "before source.pcap",
+            "after source.pcap",
+            "--ip-pair",
+            "192.0.2.1,192.0.2.2",
+            "--output-dir",
+            ".",
+        ],
+    );
+    assert!(clipped.status.success(), "{clipped:?}");
+    let reply: Value = serde_json::from_slice(&clipped.stdout).unwrap();
+    let folder = reply["result"]["folder"].as_str().unwrap();
+    let pack = [
+        "pack-packet-excerpts",
+        folder,
+        "--output-file",
+        "share pair.zip",
+    ];
+    let packed = packet_cli(root, &pack);
+    assert!(packed.status.success(), "{packed:?}");
+    let archive = root.join("share pair.zip");
+    let original = fs::read(&archive).unwrap();
+    let existing = packet_cli(root, &pack);
+    assert!(!existing.status.success());
+    assert_eq!(fs::read(&archive).unwrap(), original);
+
+    let unpacked = packet_cli(
+        root,
+        &[
+            "unpack-packet-excerpts",
+            "share pair.zip",
+            "--output-dir",
+            ".",
+        ],
+    );
+    assert!(unpacked.status.success(), "{unpacked:?}");
+    let reply: Value = serde_json::from_slice(&unpacked.stdout).unwrap();
+    let result = &reply["result"];
+    assert_eq!(result["excerpts"][0]["packets"], 1);
+    assert_eq!(result["excerpts"][1]["packets"], 0);
+    let restored = result["folder"].as_str().unwrap();
+    assert_ne!(folder, restored);
+    for name in ["before.pcap", "after.pcap", "w11term-packet-excerpts.json"] {
+        assert_eq!(
+            fs::read(Path::new(folder).join(name)).unwrap(),
+            fs::read(Path::new(restored).join(name)).unwrap()
+        );
+    }
+    let original_report = compare_excerpts(root, folder, &[]);
+    let restored_report = compare_excerpts(root, restored, &[]);
+    assert!(original_report.status.success(), "{original_report:?}");
+    assert!(restored_report.status.success(), "{restored_report:?}");
+    assert_eq!(original_report.stdout, restored_report.stdout);
+
+    let path = Path::new(folder).join("before.pcap");
+    let mut modified = before;
+    *modified.last_mut().unwrap() ^= 1;
+    fs::write(path, &modified).unwrap();
+    let failed = packet_cli(
+        root,
+        &[
+            "pack-packet-excerpts",
+            folder,
+            "--output-file",
+            "changed.zip",
+        ],
+    );
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("File SHA-256 differs"));
+    assert!(!root.join("changed.zip").exists());
+
+    let after = fs::read(Path::new(folder).join("after.pcap")).unwrap();
+    let manifest = fs::read(Path::new(folder).join("w11term-packet-excerpts.json")).unwrap();
+    write_packet_zip(
+        &root.join("mismatched.zip"),
+        [
+            ("before.pcap", modified.as_slice()),
+            ("after.pcap", after.as_slice()),
+            ("w11term-packet-excerpts.json", manifest.as_slice()),
+        ],
+    );
+    let destination = root.join("extract here");
+    fs::create_dir(&destination).unwrap();
+    let failed = packet_cli(
+        root,
+        &[
+            "unpack-packet-excerpts",
+            "mismatched.zip",
+            "--output-dir",
+            "extract here",
+        ],
+    );
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("File SHA-256 differs"));
+    assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+}
+
+#[test]
+fn unpack_rejects_ambiguous_and_unexpected_entries_without_publishing() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let parent = root.join("extract here");
+    fs::create_dir(&parent).unwrap();
+    let capture = raw_ip_capture([(0xc0000201, 0xc0000202)]);
+    for (names, expected) in [
+        (
+            ["before.pcap", "after.pcap", "before.pcapng"],
+            "the same excerpt role",
+        ),
+        (
+            ["before.pcap", "after.pcap", "nested/notes.txt"],
+            "Unexpected packet excerpt ZIP entry",
+        ),
+    ] {
+        write_packet_zip(
+            &root.join("test.zip"),
+            names.map(|name| (name, capture.as_slice())),
+        );
+        let output = packet_cli(
+            root,
+            &[
+                "unpack-packet-excerpts",
+                "test.zip",
+                "--output-dir",
+                "extract here",
+            ],
+        );
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(expected));
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+    }
 }
 
 #[test]
@@ -77,7 +233,7 @@ fn offline_pair_clip_keeps_original_clocks_and_checks_an_existing_pair() {
     )
     .unwrap();
     fs::create_dir(root.join("exports")).unwrap();
-    let run = clip_pair(
+    let run = packet_cli(
         root,
         &[
             "clip-packet-captures",
@@ -122,7 +278,7 @@ fn offline_pair_clip_keeps_original_clocks_and_checks_an_existing_pair() {
         "--output-dir",
         "exports",
     ];
-    let run = clip_pair(root, &narrower);
+    let run = packet_cli(root, &narrower);
     assert!(run.status.success(), "{run:?}");
     let receipt: Value = serde_json::from_slice(&run.stdout).unwrap();
     let result = &receipt["result"];
@@ -182,7 +338,7 @@ fn offline_pair_clip_keeps_original_clocks_and_checks_an_existing_pair() {
     let mut tampered = fs::read(&source).unwrap();
     *tampered.last_mut().unwrap() ^= 1;
     fs::write(source, tampered).unwrap();
-    let failed = clip_pair(root, &narrower);
+    let failed = packet_cli(root, &narrower);
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("File SHA-256 differs"));
     assert_eq!(fs::read_dir(root.join("exports")).unwrap().count(), 2);
@@ -208,7 +364,7 @@ fn offline_pair_clip_leaves_no_output_when_one_source_fails() {
         "--output-dir",
         "exports",
     ];
-    let failed = clip_pair(root, &args);
+    let failed = packet_cli(root, &args);
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("Saving the After excerpt"));
     assert_eq!(fs::read_dir(root.join("exports")).unwrap().count(), 0);
@@ -218,7 +374,7 @@ fn offline_pair_clip_leaves_no_output_when_one_source_fails() {
         raw_capture_at(std::iter::empty::<(u32, u32, [u8; 1])>()),
     )
     .unwrap();
-    let missing_clock = clip_pair(root, &args);
+    let missing_clock = packet_cli(root, &args);
     assert!(!missing_clock.status.success());
     assert!(
         String::from_utf8_lossy(&missing_clock.stderr)

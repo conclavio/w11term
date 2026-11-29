@@ -104,6 +104,14 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             packet_capture::CLIP_EXCERPTS_HELP,
             packet_capture::clip_excerpts,
         ),
+        packet_capture::PACK_EXCERPTS_VERB => (
+            packet_capture::PACK_EXCERPTS_HELP,
+            packet_capture::pack_excerpts,
+        ),
+        packet_capture::UNPACK_EXCERPTS_VERB => (
+            packet_capture::UNPACK_EXCERPTS_HELP,
+            packet_capture::unpack_excerpts,
+        ),
         packet_capture::VERIFY_REPORT_VERB => (
             packet_capture::VERIFY_REPORT_HELP,
             packet_capture::verify_report,

@@ -13,6 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod archive;
 mod manifest;
 mod selection;
 pub use selection::ExcerptSelection;
@@ -187,16 +188,10 @@ impl CaptureExcerptPairPlan {
     }
 
     pub fn save(self, parent: &Path) -> Result<CaptureExcerptPair> {
-        ensure!(parent.is_absolute(), "Choose an absolute export folder");
-        const PREFIX: &str = ".w11term-packet-excerpts-";
-        let stage = tempfile::Builder::new().prefix(PREFIX).tempdir_in(parent)?;
-        let suffix = stage
-            .path()
-            .file_name()
-            .and_then(std::ffi::OsStr::to_str)
-            .and_then(|name| name.strip_prefix(PREFIX))
-            .context("Naming the packet excerpt folder")?;
-        let folder = parent.join(format!("packet-excerpts-{suffix}"));
+        publish_pair(parent, |stage| self.write_pair(stage))
+    }
+
+    fn write_pair(self, stage: &Path) -> Result<[CaptureExcerpt; 2]> {
         let names = std::array::from_fn::<_, 2, _>(|index| {
             format!("{}.{}", PAIR_SIDES[index], self.plans[index].extension())
         });
@@ -210,42 +205,48 @@ impl CaptureExcerptPairPlan {
             }
             None => ([None, None], self.clip_history),
         };
-        let (mut before, before_origin) = before
-            .save_with_empty(
-                stage.path().join(&names[0]),
-                true,
-                self.origins[0],
-                before_file,
-            )
+        let (before, before_origin) = before
+            .save_with_empty(stage.join(&names[0]), true, self.origins[0], before_file)
             .context("Saving the Before excerpt")?;
-        let (mut after, after_origin) = after
-            .save_with_empty(
-                stage.path().join(&names[1]),
-                true,
-                self.origins[1],
-                after_file,
-            )
+        let (after, after_origin) = after
+            .save_with_empty(stage.join(&names[1]), true, self.origins[1], after_file)
             .context("Saving the After excerpt")?;
         let origins = [before_origin, after_origin];
         clip_history.push(ExcerptSelection::new(conversation, times, origins));
-        manifest::Manifest::save(
-            stage.path(),
-            [&before.path, &after.path],
-            origins,
-            clip_history,
-        )
-        .context("Saving the packet excerpt manifest")?;
-        crate::local_files::publish_new_directory(stage.path(), &folder)
-            .with_context(|| format!("Publishing paired excerpts in {}", folder.display()))?;
-        // The old staging name is free after the move. Disarm its cleanup.
-        let _ = stage.keep();
-        before.path = folder.join(&names[0]);
-        after.path = folder.join(&names[1]);
-        Ok(CaptureExcerptPair {
-            folder,
-            excerpts: [before, after],
-        })
+        manifest::Manifest::save(stage, [&before.path, &after.path], origins, clip_history)
+            .context("Saving the packet excerpt manifest")?;
+        Ok([before, after])
     }
+}
+
+fn publish_pair(
+    parent: &Path,
+    write: impl FnOnce(&Path) -> Result<[CaptureExcerpt; 2]>,
+) -> Result<CaptureExcerptPair> {
+    ensure!(parent.is_absolute(), "Choose an absolute export folder");
+    const PREFIX: &str = ".w11term-packet-excerpts-";
+    let stage = tempfile::Builder::new().prefix(PREFIX).tempdir_in(parent)?;
+    let suffix = stage
+        .path()
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .and_then(|name| name.strip_prefix(PREFIX))
+        .context("Naming the packet excerpt folder")?;
+    let folder = parent.join(format!("packet-excerpts-{suffix}"));
+    let mut excerpts = write(stage.path())?;
+    for excerpt in &mut excerpts {
+        excerpt.path = folder.join(
+            excerpt
+                .path
+                .file_name()
+                .context("Naming a packet excerpt")?,
+        );
+    }
+    crate::local_files::publish_new_directory(stage.path(), &folder)
+        .with_context(|| format!("Publishing paired excerpts in {}", folder.display()))?;
+    // The old staging name is free after the move. Disarm its cleanup.
+    let _ = stage.keep();
+    Ok(CaptureExcerptPair { folder, excerpts })
 }
 
 impl CaptureExcerptPlan {
