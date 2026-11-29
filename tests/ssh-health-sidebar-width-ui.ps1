@@ -189,7 +189,7 @@ try {
     $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
     Show-CursorWindow
     Resize-HealthFixture 860
-    $null = Open-Health
+    Run-Palette 'SSH Health' -Enter
     $null = Wait-Until 'next launch restores the preferred width' {
         [Math]::Abs((Get-HealthWidth) - $saved) -lt 4
     }
