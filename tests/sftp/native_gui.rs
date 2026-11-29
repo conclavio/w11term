@@ -6090,3 +6090,40 @@ async fn native_sftp_log_document_searches_and_follows() {
     assert_eq!(channels.load(Ordering::Relaxed), 2);
     server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "renders Markdown over the native SFTP preview and keeps the original source for editing"]
+async fn native_sftp_markdown_preview_renders_and_preserves_source() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let parent = remote.path().join("shell directory");
+    fs::create_dir_all(&parent).unwrap();
+    let source = concat!(
+        "# Operations guide\n\n",
+        "Check **the host** and [Project docs](https://example.com/guide).\n\n",
+        "7. Verify the build\n8. Install the update\n\n",
+        "| Host | Port |\n|---|---:|\n| edge | 2222 |\n\n",
+        "```sh\n  cargo test\n```\n\n",
+        "![tracker](https://example.invalid/pixel) [unsafe](<javascript:alert(1)>)\n\n",
+        "<img src=\"https://example.invalid/raw\">\n",
+    );
+    let path = parent.join("Deployment.MD");
+    fs::write(&path, source).unwrap();
+    let trace = remote.path().join("transfer-trace");
+    fs::write(&trace, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("markdown-source"), source).unwrap();
+    fs::write(state.path().join("markdown-path"), path.to_str().unwrap()).unwrap();
+    drive_mixed_gui("sftp-markdown-preview-ui.ps1", &ssh, state.path());
+    let wire = fs::read_to_string(trace).unwrap();
+    assert_eq!(
+        wire.matches("OPEN /shell directory/Deployment.MD").count(),
+        1
+    );
+    assert_eq!(wire.lines().filter(|line| *line == "CLOSE").count(), 1);
+    assert!(!wire.contains("WRITE"));
+    assert_eq!(fs::read_to_string(path).unwrap(), "# Server file changed\n");
+    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    server.abort();
+}

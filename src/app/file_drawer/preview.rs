@@ -48,6 +48,7 @@ pub(super) struct EntryPreview {
     kind: PreviewKind,
     content: Contents,
     text_match: Option<MatchPreview>,
+    markdown: Option<markdown::Preview>,
     full_text: bool,
     checksum_available: bool,
     permissions: Permissions,
@@ -406,7 +407,10 @@ impl EntryPreview {
                     .text_match
                     .as_ref()
                     .filter(|hits| text_compare.is_none() && !hits.lines.is_empty());
+                let markdown = self.markdown.as_ref().filter(|_| self.editable());
+                let formatted = markdown.filter(|markdown| markdown.shown);
                 let body = match &self.content {
+                    Contents::Ready(_) if let Some(markdown) = formatted => markdown.view(),
                     Contents::Loading => TextBlock::new()
                         .text(match self.kind {
                             PreviewKind::Text => "Loading preview…",
@@ -479,6 +483,8 @@ impl EntryPreview {
                 let serial = self.serial;
                 let body_key = if text_compare.is_some() {
                     "text-comparison".to_owned()
+                } else if formatted.is_some() {
+                    "markdown".to_owned()
                 } else if self.full_text {
                     "full-document".to_owned()
                 } else if let Some(hits) = matches {
@@ -486,7 +492,42 @@ impl EntryPreview {
                 } else {
                     "document".to_owned()
                 };
-                let mut fields = vec![KeyedView::new(body_key, body)];
+                let mut fields = Vec::new();
+                if let Some(markdown) = markdown {
+                    let toggle = |label: &str, formatted, selected| {
+                        Button::new()
+                            .automation_name(format!("Markdown {label}"))
+                            .style(if selected {
+                                ButtonStyle::Accent
+                            } else {
+                                ButtonStyle::Subtle
+                            })
+                            .on_click(context.callback(move |_| {
+                                Message::Files(FileAction::Markdown(
+                                    pane,
+                                    generation,
+                                    serial,
+                                    markdown::Action::Show(formatted),
+                                ))
+                            }))
+                            .content(label)
+                    };
+                    fields.push(KeyedView::new(
+                        "markdown-mode",
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(6.0)
+                            .children((
+                                toggle(
+                                    "Source",
+                                    false,
+                                    !markdown.shown && (matches.is_none() || self.full_text),
+                                ),
+                                toggle("Preview", true, markdown.shown),
+                            )),
+                    ));
+                }
+                fields.push(KeyedView::new(body_key, body));
                 if matches!(self.kind, PreviewKind::Text | PreviewKind::Checksum(_))
                     && matches!(self.content, Contents::Ready(_))
                 {
@@ -569,7 +610,7 @@ impl EntryPreview {
                             )),
                     ));
                 }
-                if let Some(hits) = matches {
+                if let Some(hits) = matches.filter(|_| formatted.is_none()) {
                     if !self.full_text && hits.lines.len() > 1 {
                         let nav_button = |label, forward, enabled| {
                             Button::new()
@@ -611,7 +652,8 @@ impl EntryPreview {
                                 "Back to match"
                             }),
                     ));
-                } else if text_compare.is_none() && self.text_match.is_some() {
+                } else if formatted.is_none() && text_compare.is_none() && self.text_match.is_some()
+                {
                     fields.insert(
                         0,
                         KeyedView::new(
@@ -977,12 +1019,15 @@ impl FileDrawer {
         };
         self.end_filter_edit();
         self.dialog_serial = self.dialog_serial.wrapping_add(1);
+        let markdown = (kind == PreviewKind::Text && markdown::file_name(target.name()))
+            .then(markdown::Preview::default);
         self.preview = Some(EntryPreview {
             serial: self.dialog_serial,
             target,
             kind,
             content: Contents::Loading,
             text_match: None,
+            markdown,
             full_text: false,
             checksum_available: false,
             permissions: Permissions::Unavailable,
@@ -1373,6 +1418,66 @@ impl FileDrawer {
         } else {
             self.status = notice;
         }
+    }
+
+    pub(super) fn markdown_action(
+        &mut self,
+        pane: u64,
+        serial: u64,
+        action: markdown::Action,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        let Some(preview) = self
+            .preview
+            .as_mut()
+            .filter(|preview| preview.serial == serial)
+        else {
+            return;
+        };
+        let (Contents::Ready(text), Some(markdown)) = (&preview.content, &mut preview.markdown)
+        else {
+            return;
+        };
+        match action {
+            markdown::Action::Show(shown) if preview.comparison.is_none() => {
+                markdown.shown = shown;
+                if !shown {
+                    preview.full_text = true;
+                } else if markdown.result.is_none() && !markdown.parsing {
+                    markdown.parsing = true;
+                    let source = text.clone();
+                    let cancel = preview.cancel.clone();
+                    let generation = self.generation;
+                    let parsed = move |result| {
+                        Message::Files(FileAction::Markdown(
+                            pane,
+                            generation,
+                            serial,
+                            markdown::Action::Parsed(result),
+                        ))
+                    };
+                    context.spawn_background_with_rejection(
+                        move |_| {
+                            parsed(
+                                markdown::Document::parse(&source, &cancel)
+                                    .map(Arc::new)
+                                    .map_err(|error| format!("{error:#}")),
+                            )
+                        },
+                        parsed(Err(
+                            "Markdown preview worker unavailable. Reopen the file to try again."
+                                .into(),
+                        )),
+                    );
+                }
+            }
+            markdown::Action::Parsed(result) if markdown.parsing => {
+                markdown.parsing = false;
+                markdown.result = Some(result);
+            }
+            _ => return,
+        }
+        preview.view.take();
     }
 
     pub(super) fn show_full_preview(&mut self, serial: u64, full: bool) {

@@ -31,6 +31,7 @@ mod history;
 mod link_target;
 mod listing;
 mod log_document;
+mod markdown;
 mod options;
 mod preview;
 mod properties;
@@ -153,6 +154,7 @@ pub enum FileAction {
     SetTailFollow(u64, u64, u64, bool),
     PollTail(u64, u64, u64),
     Log(u64, u64, u64, log_document::Action),
+    Markdown(u64, u64, u64, markdown::Action),
     ClosePreview(u64, u64, u64),
     OpenLinkTarget(u64, u64, u64),
     LinkTargetListed(u64, u64, u64, Result<link_target::Listing, String>),
@@ -3544,6 +3546,7 @@ impl TerminalApp {
             | SetTailFollow(id, ..)
             | PollTail(id, ..)
             | Log(id, ..)
+            | Markdown(id, ..)
             | ClosePreview(id, ..)
             | OpenLinkTarget(id, ..)
             | LinkTargetListed(id, ..)
@@ -3657,6 +3660,7 @@ impl TerminalApp {
             Tick(_)
                 | Picked(..)
                 | ComparisonReady(..)
+                | Markdown(_, _, _, markdown::Action::Parsed(_))
                 | Log(
                     _,
                     _,
@@ -3728,6 +3732,7 @@ impl TerminalApp {
                     | Sort(..)
                     | OptionsExpanded(..)
                     | Log(..)
+                    | Markdown(..)
                     | ShowTransfer(..)
             );
         if !editor_typing
@@ -3904,6 +3909,11 @@ impl TerminalApp {
                     }
                 }
                 Log(..) => {}
+                Markdown(_, generation, serial, action) => {
+                    if generation == files.generation {
+                        files.markdown_action(pane, serial, action, context);
+                    }
+                }
                 TextReference(_, generation, action) => {
                     if may_open_dialog && generation == files.generation {
                         files.reference_action(pane, action, session, context)?;
