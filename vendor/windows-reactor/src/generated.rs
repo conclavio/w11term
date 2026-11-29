@@ -5341,6 +5341,7 @@ pub mod public {
     pub struct RichTextBlock {
         paragraphs: Property<RichText>,
         font_size: Property<f64>,
+        font_family: Property<String>,
         is_text_selection_enabled: Property<bool>,
         text_wrapping: Property<TextWrapping>,
         element_state: Option<std::rc::Rc<ElementState>>,
@@ -5363,6 +5364,10 @@ pub mod public {
                 "RichTextBlock FontSize must be finite and positive",
             );
             self.font_size = Property::from(value);
+            self
+        }
+        pub fn font_family(mut self, value: impl Into<String>) -> Self {
+            self.font_family = Property::Set(value.into());
             self
         }
         pub fn is_text_selection_enabled(mut self, value: impl Into<Option<bool>>) -> Self {
@@ -8205,6 +8210,7 @@ pub mod public {
                     let RichTextBlock {
                         paragraphs,
                         font_size,
+                        font_family,
                         is_text_selection_enabled,
                         text_wrapping,
                         element_state,
@@ -8215,6 +8221,7 @@ pub mod public {
                             RichTextBlockMountedProps {
                                 paragraphs,
                                 font_size,
+                                font_family,
                                 is_text_selection_enabled,
                                 text_wrapping,
                             },
@@ -8703,6 +8710,7 @@ pub mod public {
                 (Self::RichTextBlock(value), MountedProps::RichTextBlock(mounted)) => {
                     true && value.paragraphs == mounted.paragraphs
                         && f64_property_eq(&value.font_size, &mounted.font_size)
+                        && value.font_family == mounted.font_family
                         && value.is_text_selection_enabled == mounted.is_text_selection_enabled
                         && value.text_wrapping == mounted.text_wrapping
                 }
@@ -11249,6 +11257,13 @@ impl MountedPropsExt for MountedProps {
                     },
                 );
                 visit(
+                    PropertyId::RichTextBlockFontFamily,
+                    match &values.font_family {
+                        Property::Inherited => None,
+                        Property::Set(value) => Some(PropertyValueRef::Str(value.as_str())),
+                    },
+                );
+                visit(
                     PropertyId::RichTextBlockIsTextSelectionEnabled,
                     match &values.is_text_selection_enabled {
                         Property::Inherited => None,
@@ -13755,6 +13770,7 @@ impl PartialEq for RichEditBoxMountedProps {
 pub(crate) struct RichTextBlockMountedProps {
     paragraphs: Property<RichText>,
     font_size: Property<f64>,
+    font_family: Property<String>,
     is_text_selection_enabled: Property<bool>,
     text_wrapping: Property<TextWrapping>,
 }
@@ -13762,6 +13778,7 @@ impl PartialEq for RichTextBlockMountedProps {
     fn eq(&self, other: &Self) -> bool {
         true && self.paragraphs == other.paragraphs
             && f64_property_eq(&self.font_size, &other.font_size)
+            && self.font_family == other.font_family
             && self.is_text_selection_enabled == other.is_text_selection_enabled
             && self.text_wrapping == other.text_wrapping
     }
@@ -14154,6 +14171,7 @@ pub enum PropertyId {
     RichEditBoxIsEnabled,
     RichTextBlockBlocks,
     RichTextBlockFontSize,
+    RichTextBlockFontFamily,
     RichTextBlockIsTextSelectionEnabled,
     RichTextBlockTextWrapping,
     ViewboxStretch,
@@ -18284,6 +18302,17 @@ const RICH_TEXT_BLOCK_PROPERTIES: &[PropertyDescriptor] = &[
         name: "FontSize",
         field: "font_size",
         value: "F64",
+        interface: "Microsoft.UI.Xaml.Controls.IRichTextBlock",
+        clearable: true,
+        feedback: None,
+        feedback_contract: None,
+        observes_feedback: false,
+    },
+    PropertyDescriptor {
+        id: PropertyId::RichTextBlockFontFamily,
+        name: "FontFamily",
+        field: "font_family",
+        value: "Str",
         interface: "Microsoft.UI.Xaml.Controls.IRichTextBlock",
         clearable: true,
         feedback: None,

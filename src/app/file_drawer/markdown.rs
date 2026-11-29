@@ -290,6 +290,7 @@ fn append_inlines(nodes: &[Node], bold: bool, italic: bool, out: &mut Vec<RichTe
             text,
             is_bold: bold,
             is_italic: italic,
+            foreground: None,
         })
     };
     for node in nodes {

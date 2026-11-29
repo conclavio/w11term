@@ -28,6 +28,16 @@ function Wait-Log([string]$Marker) {
     }
 }
 
+function Expect-LogStyle {
+    $field = Wait-Until 'selectable log text' { Find-Element 'Log lines' }
+    $document = $field.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange
+    $font = $document.GetAttributeValue([System.Windows.Automation.TextPattern]::FontNameAttribute)
+    if ($font -cne 'Consolas') { throw "Unexpected log font: $font" }
+    $foreground = $document.GetAttributeValue([System.Windows.Automation.TextPattern]::ForegroundColorAttribute)
+    if ($foreground -ne [System.Windows.Automation.TextPattern]::MixedAttributeValue) {
+        throw "Expected different foreground colors in the log runs, got $foreground"
+    }
+}
 function Search([string]$Text) {
     $field = Wait-Until 'log query field' { Find-Element 'Find in log snapshot' }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
@@ -44,6 +54,7 @@ try {
     Click 'server.log'
     Invoke-SftpEntryAction ('Open full log' + [char]0x2026)
     Wait-Log 'end-of-log'
+    Expect-LogStyle
     $null = Wait-Until 'last page has 10,000 lines' { Find-Element ("Lines 9985" + [char]0x2013 + "10000 of 10000") }
     Search '[redacted]'
     $null = Wait-Until 'whole-file match on first line' { Find-Element 'Match on line 1' }

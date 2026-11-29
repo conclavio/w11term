@@ -559,7 +559,7 @@ Choose **Tail text file…** in the listing or search results to read up to 200 
 
 Choose **Follow tail** to refresh about once a second and keep new output in view. The last snapshot stays visible while the file is temporarily unavailable during rotation. **Pause follow** stops the automatic reads and keeps the snapshot available to select and copy. Closing the tail also stops the reads.
 
-Choose **Open full log…** from the file actions, search results, or a paused tail. It opens on the newest page with selectable text, line numbers, and emphasis on common timestamps and severity labels. **Find** searches the captured text with optional regex and case matching. **Previous match** and **Next match** jump between matching lines.
+Choose **Open full log…** from the file actions, search results, or a paused tail. It opens on the newest page with selectable monospace text, aligned line numbers, and color for common timestamps and severity labels. **Find** searches the captured text with optional regex and case matching. **Previous match** and **Next match** jump between matching lines.
 
 Choose **Follow log** to jump to the end and read appended bytes as the log grows. **Pause follow** keeps your current position while checks for new output continue. Paging or searching also pauses follow. A shorter file or a changed byte sample at the saved boundaries marks a log change. Resuming follow after such a change opens the current file and restarts line numbering. The viewer uses a temporary local file and supports up to 256 MiB. Very long lines are shortened for display, and lines over 64 KiB are skipped during search. The lightweight **Follow tail** view continues to work for larger files.
 

@@ -9,6 +9,12 @@ use w11term::sftp::{LogChange, LogOutput, LogReport, LogVersion};
 mod index;
 
 const POLL_MS: u32 = 1500;
+const LOG_FONT: &str = "Consolas";
+const MUTED: Color = Color::rgb(160, 175, 190);
+const MATCH: Color = Color::rgb(134, 199, 255);
+const ERROR: Color = Color::rgb(255, 157, 161);
+const WARNING: Color = Color::rgb(247, 203, 119);
+const INFO: Color = Color::rgb(131, 211, 181);
 
 #[derive(Clone)]
 pub enum Action {
@@ -633,7 +639,8 @@ fn page_view(page: &Page, end: &ElementRef<Grid>) -> View {
         text.push(RichTextInline::Run(RichTextRun {
             text: format!("{:>7}  ", number + 1),
             is_bold: matched,
-            is_italic: false,
+            foreground: Some(if matched { MATCH } else { MUTED }),
+            ..Default::default()
         }));
         text.extend(
             line_runs(line, matched)
@@ -650,6 +657,7 @@ fn page_view(page: &Page, end: &ElementRef<Grid>) -> View {
                 RichTextBlock::new()
                     .automation_id("sftp-log-lines")
                     .automation_name("Log lines")
+                    .font_family(LOG_FONT)
                     .font_size(13.0)
                     .text_wrapping(TextWrapping::NoWrap)
                     .is_text_selection_enabled(true)
@@ -708,6 +716,7 @@ fn line_runs(line: &str, matched: bool) -> Vec<RichTextRun> {
             text: line[..time_end].to_owned(),
             is_bold: matched,
             is_italic: true,
+            foreground: Some(MUTED),
         });
     }
     let header = body
@@ -716,7 +725,17 @@ fn line_runs(line: &str, matched: bool) -> Vec<RichTextRun> {
         .map_or(body, |(end, _)| &body[..end]);
     let tail = if let Some(severity) = SEVERITY.find(header) {
         runs.push(run(&body[..severity.start()], matched));
-        runs.push(run(severity.as_str(), true));
+        let label = severity.as_str();
+        let color = match label.to_ascii_lowercase().as_str() {
+            "error" | "critical" | "fatal" => ERROR,
+            "warning" | "warn" => WARNING,
+            "info" => INFO,
+            _ => MUTED,
+        };
+        runs.push(RichTextRun {
+            foreground: Some(color),
+            ..run(label, true)
+        });
         &body[severity.end()..]
     } else {
         body
@@ -729,6 +748,39 @@ fn run(text: &str, is_bold: bool) -> RichTextRun {
     RichTextRun {
         text: text.to_owned(),
         is_bold,
-        is_italic: false,
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn styles_timestamps_and_log_levels_and_preserves_the_original_text() {
+        let line = "2026-11-29T18:12:14Z gateway ERROR client timed out";
+        let runs = line_runs(line, true);
+        assert_eq!(
+            runs.iter().map(|run| run.text.as_str()).collect::<String>(),
+            line
+        );
+        assert_eq!(runs[0].text, "2026-11-29T18:12:14Z");
+        assert_eq!(runs[0].foreground, Some(MUTED));
+        assert_eq!(runs[2].text, "ERROR");
+        assert_eq!(runs[2].foreground, Some(ERROR));
+        assert!(runs.iter().all(|run| run.is_bold));
+
+        for (label, color) in [("Warning", WARNING), ("INFO", INFO), ("TRACE", MUTED)] {
+            let line = format!("{label} report");
+            let runs = line_runs(&line, false);
+            assert!(
+                runs.iter()
+                    .any(|run| run.text == label && run.foreground == Some(color))
+            );
+            assert!(
+                runs.iter()
+                    .any(|run| run.text == " report" && run.foreground.is_none())
+            );
+        }
     }
 }
