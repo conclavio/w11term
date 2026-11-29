@@ -1,5 +1,7 @@
 use super::*;
+use std::cell::OnceCell;
 use w11term::quick_connect_history::Store;
+use w11term::workspace::SshStartup;
 
 pub(super) const LABEL: &str = "Quick connect…";
 pub(super) const FROM_SELECTION: &str = "Quick connect from selected address";
@@ -9,6 +11,7 @@ const MAX_ADDRESS_BYTES: usize = 2048;
 #[derive(Default)]
 pub(super) struct Draft {
     destination: String,
+    directory: String,
     pub(super) authentication: usize,
     pub(super) identity: String,
     pub(super) certificate: String,
@@ -16,14 +19,22 @@ pub(super) struct Draft {
     agent_pipe: String,
     pub(super) error: Option<String>,
     input: ElementRef<TextBox>,
+    actions: OnceCell<FormActions>,
     recent: Vec<String>,
-    recent_callback: std::cell::OnceCell<Callback<String>>,
+    recent_callback: OnceCell<Callback<String>>,
+}
+
+struct FormActions {
+    address: Callback<String>,
+    directory: Callback<String>,
+    connect: Callback<()>,
 }
 
 pub enum Action {
     FromSelection(Option<clipboard_paste::Origin>),
     Focus(TabId, u8),
     Address(TabId, String),
+    Directory(TabId, String),
     Recent(TabId, String),
     Authentication(TabId, Option<usize>),
     Identity(TabId, String),
@@ -161,6 +172,7 @@ impl TerminalApp {
             Action::FromSelection(origin) => return self.quick_connect_selection(*origin, context),
             Action::Focus(id, attempt) => return self.focus_quick_connect(*id, *attempt, context),
             Action::Address(id, _)
+            | Action::Directory(id, _)
             | Action::Recent(id, _)
             | Action::Authentication(id, _)
             | Action::Identity(id, _)
@@ -179,6 +191,10 @@ impl TerminalApp {
         match action {
             Action::Address(_, value) if draft.destination != value => {
                 draft.destination = value;
+                draft.error = None;
+            }
+            Action::Directory(_, value) if draft.directory != value => {
+                draft.directory = value;
                 draft.error = None;
             }
             Action::Recent(_, label) if active => {
@@ -231,18 +247,39 @@ impl TerminalApp {
                         options.agent_pipe =
                             ssh_agent_pipe(&options.authentication, &draft.agent_pipe)?;
                         options.prepare_profile_connection(self.store.path())?;
-                        Ok(options)
+                        let startup = (!draft.directory.is_empty())
+                            .then(|| {
+                                SshStartup::new(&options, draft.directory.clone(), String::new())
+                            })
+                            .transpose()?;
+                        Ok((options, startup))
                     });
                 match result {
-                    Ok(options) => {
+                    Ok((options, startup)) => {
                         if let Err(error) =
                             Store::user().and_then(|store| store.remember(&draft.destination))
                         {
                             log::warn!("Could not remember the SSH destination. {error:#}");
                         }
                         let policy = self.appearance.read().unwrap().pane_preferences();
-                        let source = Source::Ssh(options);
-                        *tab = live_tab(source_label(&source), source, policy);
+                        *tab = if let Some(startup) = startup {
+                            let session = Session::start_workspace_ssh(
+                                options.clone(),
+                                TerminalSize::default(),
+                                policy,
+                                startup.clone(),
+                            );
+                            let source = Source::Ssh(options);
+                            let mut tab =
+                                live_tab_for_session(source_label(&source), source, session);
+                            if let Page::Terminal(live) = &mut tab.page {
+                                live.startup = Some(Box::new(startup));
+                            }
+                            tab
+                        } else {
+                            let source = Source::Ssh(options);
+                            live_tab(source_label(&source), source, policy)
+                        };
                         self.sync_selection(context);
                         self.activate(context);
                     }
@@ -260,6 +297,14 @@ pub(super) fn view(
     can_browse: bool,
     context: &ViewContext<TerminalApp>,
 ) -> View {
+    // Changing either native edit field can republish the form while the other
+    // field's change or a click on Connect is still queued.
+    let actions = draft.actions.get_or_init(|| FormActions {
+        address: context.callback(move |value| Message::QuickConnect(Action::Address(id, value))),
+        directory: context
+            .callback(move |value| Message::QuickConnect(Action::Directory(id, value))),
+        connect: context.callback(move |_| Message::QuickConnect(Action::Connect(id))),
+    });
     let recent = if draft.recent.is_empty() {
         View::empty()
     } else {
@@ -303,11 +348,20 @@ pub(super) fn view(
                             .element_ref(&draft.input)
                             .placeholder_text("user@host:port or ssh://user@host:port")
                             .text(&draft.destination)
-                            .on_text_changed(context.callback(move |value| {
-                                Message::QuickConnect(Action::Address(id, value))
-                            })),
+                            .on_text_changed(actions.address.clone()),
                         recent,
                     )),
+            )),
+        ),
+        KeyedView::new(
+            "directory",
+            StackPanel::new().spacing(5.0).children((
+                TextBlock::new().text("Remote starting directory (optional)"),
+                TextBox::new()
+                    .automation_name("Remote starting directory")
+                    .placeholder_text("/home/me/project")
+                    .text(&draft.directory)
+                    .on_text_changed(actions.directory.clone()),
             )),
         ),
         KeyedView::new(
@@ -403,7 +457,7 @@ pub(super) fn view(
                 Button::new()
                     .style(ButtonStyle::Accent)
                     .is_enabled(!draft.destination.trim().is_empty())
-                    .on_click(context.callback(move |_| Message::QuickConnect(Action::Connect(id))))
+                    .on_click(actions.connect.clone())
                     .content("Connect"),
                 Button::new()
                     .on_click(context.callback(move |_| Message::CloseTab(id.to_string())))

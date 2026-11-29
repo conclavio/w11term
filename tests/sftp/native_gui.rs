@@ -4641,14 +4641,21 @@ async fn native_osc52_scope_admits_only_the_selected_foreground_pane() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "opens an SSH URI from the native Quick Connect form and from the launch CLI"]
+#[ignore = "opens an SSH URI from Quick Connect with a starting directory and from the launch CLI"]
 async fn native_quick_connect_verifies_the_host_without_saving_a_profile() {
-    let (Source::Ssh(ssh), _remote, opens, server) = fixture_connections(false, 2).await else {
+    let (Source::Ssh(ssh), remote, opens, server) = fixture_connections(false, 2).await else {
         unreachable!()
     };
     let state = tempfile::tempdir().unwrap();
+    let trace = remote.path().join("workspace-exec.bin");
+    fs::write(&trace, []).unwrap();
     drive_mixed_gui("quick-connect-ui.ps1", &ssh, state.path());
     assert_eq!(opens.load(Ordering::Relaxed), 2);
+    let expected =
+        w11term::workspace::SshStartup::new(&ssh, "/srv/Pilot's Work".into(), String::new())
+            .unwrap()
+            .exec_request();
+    assert_eq!(fs::read_to_string(trace).unwrap(), expected);
     server.abort();
 }
 
