@@ -7,13 +7,21 @@ use std::{
 };
 use w11term::ssh::health::saved::Document;
 
-fn compare(directory: &Path, args: &[&str]) -> Output {
+fn run(directory: &Path, verb: &str, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
         .current_dir(directory)
-        .arg("compare-ssh-health")
+        .arg(verb)
         .args(args)
         .output()
         .unwrap()
+}
+
+fn compare(directory: &Path, args: &[&str]) -> Output {
+    run(directory, "compare-ssh-health", args)
+}
+
+fn check(directory: &Path, args: &[&str]) -> Output {
+    run(directory, "check-ssh-health", args)
 }
 
 fn sample(available_mib: u64, sampled_at: &str) -> Value {
@@ -152,4 +160,124 @@ fn writes_a_reopenable_comparison_and_can_render_it_after_inputs_are_removed() {
             .unwrap()
             .contains("Change +2.0 MiB")
     );
+    let checked = check(
+        directory.path(),
+        &["comparison.json", "--max-memory-drop-mib", "0"],
+    );
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let report: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(report["outcome"], "passed");
+    assert_eq!(report["checks"][0]["observed"], 0);
+}
+
+#[test]
+fn checks_exact_limits_and_saves_a_report_for_exceeded_budgets() {
+    let directory = tempfile::tempdir().unwrap();
+    let timestamp = "2026-01-15T07:30:00+00:00";
+    let mut before = sample(6, timestamp);
+    before["cpu"]["total_percent"] = json!(20);
+    before["pressure"]["io_full_percent"] = json!([0.1, 30.0, 40.0]);
+    let mut after = sample(5, timestamp);
+    after["cpu"]["total_percent"] = json!(35);
+    after["pressure"]["windows_seconds"] = json!([60, 10, 300]);
+    after["pressure"]["io_full_percent"] = json!([32.0, 0.3, 38.0]);
+    write(&directory.path().join("before.json"), &before);
+    write(&directory.path().join("after.json"), &after);
+
+    let at_limits = check(
+        directory.path(),
+        &[
+            "before.json",
+            "after.json",
+            "--max-cpu-increase-pp",
+            "15",
+            "--max-memory-drop-mib",
+            "1",
+            "--max-io-full-increase-pp",
+            "0.20",
+        ],
+    );
+    assert!(
+        at_limits.status.success(),
+        "{}",
+        String::from_utf8_lossy(&at_limits.stderr)
+    );
+    let passed: Value = serde_json::from_slice(&at_limits.stdout).unwrap();
+    assert_eq!(passed["outcome"], "passed");
+    assert_eq!(passed["checks"][0]["observed"], 1500);
+    assert_eq!(passed["checks"][1]["observed"], 1024 * 1024);
+    assert_eq!(passed["checks"][2]["metric"], "io-full-10s-increase");
+    assert_eq!(passed["checks"][2]["observed"], 20);
+
+    let exceeded = check(
+        directory.path(),
+        &[
+            "before.json",
+            "after.json",
+            "--max-cpu-increase-pp",
+            "14.99",
+            "--max-memory-drop-mib",
+            "0",
+            "--max-io-full-increase-pp",
+            "0.19",
+            "--output-file",
+            "budget.json",
+        ],
+    );
+    assert_eq!(exceeded.status.code(), Some(2));
+    let report: Value =
+        serde_json::from_slice(&fs::read(directory.path().join("budget.json")).unwrap()).unwrap();
+    assert_eq!(report["outcome"], "exceeded");
+    assert!(
+        report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|check| check["outcome"] == "exceeded")
+    );
+}
+
+#[test]
+fn distinguishes_an_inconclusive_check_from_an_observed_regression() {
+    let directory = tempfile::tempdir().unwrap();
+    let timestamp = "2026-01-15T07:30:00+00:00";
+    let before = sample(6, timestamp);
+    let mut after = sample(5, timestamp);
+    after["cpu"]["total_percent"] = Value::Null;
+    write(&directory.path().join("before.json"), &before);
+    write(&directory.path().join("after.json"), &after);
+    let run = |memory_limit| {
+        check(
+            directory.path(),
+            &[
+                "before.json",
+                "after.json",
+                "--max-cpu-increase-pp",
+                "0",
+                "--max-memory-drop-mib",
+                memory_limit,
+            ],
+        )
+    };
+    let missing = run("1");
+    assert_eq!(missing.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(report["outcome"], "inconclusive");
+    assert_eq!(report["reason"], "missing-reading");
+    assert_eq!(report["checks"][0]["before"], 0);
+    assert!(report["checks"][0]["after"].is_null());
+    assert!(report["checks"][0]["observed"].is_null());
+    assert_eq!(run("0").status.code(), Some(2));
+
+    after["stale"] = json!(true);
+    write(&directory.path().join("after.json"), &after);
+    let stale = run("0");
+    assert_eq!(stale.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&stale.stdout).unwrap();
+    assert_eq!(report["reason"], "stale-snapshot");
+    assert_eq!(report["checks"][1]["outcome"], "exceeded");
 }

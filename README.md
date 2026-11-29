@@ -966,7 +966,7 @@ In the live **SSH Health** header, choose **Compare with saved SSH Health snapsh
 
 Use **Save reopenable SSH Health comparison…** to keep both frozen inputs in one JSON file. Reopen it through **Diagnostics overview → Open saved diagnostic…**, recent diagnostics, or `w11term --open-health-comparison PATH`. The file embeds both readings and their source names, so it travels independently of the original snapshot files.
 
-Use `w11term-cli compare-ssh-health BEFORE AFTER` to compare snapshots offline in a script. It writes Markdown by default, with `--changes-only` available to focus on differences. [SSH Health comparison commands](CONTROL.md#open-ssh-diagnostics)
+Use `w11term-cli compare-ssh-health BEFORE AFTER` to compare snapshots offline in a script. It writes Markdown by default, with `--changes-only` available to focus on differences. Use `check-ssh-health` to enforce budgets for CPU, memory, and I/O pressure regressions. [SSH Health comparison commands](CONTROL.md#open-ssh-diagnostics)
 
 ## Inspect systemd services
 

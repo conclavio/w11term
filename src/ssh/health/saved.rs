@@ -8,6 +8,8 @@ use std::{fs::File, io::Read, path::Path, sync::Arc};
 
 mod archive;
 pub use archive::Archive;
+mod check;
+pub use check::{Budget, Metric, Outcome, Report as CheckReport};
 mod compare;
 mod markdown;
 

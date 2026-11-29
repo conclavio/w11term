@@ -49,6 +49,9 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             syscall_capture::compare_summaries,
         ));
     }
+    if verb == health::CHECK_VERB {
+        return Some(run_command(args, health::CHECK_HELP, health::check_files));
+    }
     let (help, command): (&str, OfflineCommand) = match verb.as_str() {
         command_reference::VERB => (command_reference::HELP, command_reference::lookup),
         dotfiles::VERB => (dotfiles::HELP, dotfiles::save),
@@ -250,6 +253,32 @@ impl CaptureReportPaths {
             settings,
         })
     }
+}
+
+pub(super) fn parse_percentage_points(flag: &str, value: &str) -> Result<u16> {
+    let invalid =
+        || anyhow::anyhow!("{flag} requires a number from 0 to 100 with up to two decimal places");
+    let (whole, fraction) = value
+        .split_once('.')
+        .map_or((value, ""), |(whole, fraction)| (whole, fraction));
+    let decimal_places = fraction.len();
+    if whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || decimal_places > 2
+        || (decimal_places == 0 && value.contains('.'))
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err(invalid());
+    }
+    let whole = whole.parse::<u8>().map_err(|_| invalid())?;
+    let hundredths = match decimal_places {
+        0 => 0,
+        1 => fraction.parse::<u16>()? * 10,
+        _ => fraction.parse::<u16>()?,
+    };
+    let hundredths = u16::from(whole) * 100 + hundredths;
+    ensure!(hundredths <= 10_000, invalid());
+    Ok(hundredths)
 }
 
 pub(super) fn write_report(

@@ -43,7 +43,7 @@ impl Entry {
 }
 
 impl Archive {
-    pub(super) fn open(path: &Path) -> Result<Self> {
+    pub fn open(path: &Path) -> Result<Self> {
         let data = read_bounded(path, ARCHIVE_BYTES, "SSH Health comparison exceeds 17 MiB")?;
         let marker: Marker =
             serde_json::from_slice(&data).context("Invalid SSH Health comparison")?;
@@ -67,7 +67,7 @@ impl Archive {
         Ok(archive)
     }
 
-    pub(super) fn from_files(before: &Path, after: &Path) -> Result<Self> {
+    pub fn from_files(before: &Path, after: &Path) -> Result<Self> {
         Ok(Self {
             kind: KIND.into(),
             schema_version: VERSION,
@@ -88,7 +88,7 @@ impl Archive {
         })
     }
 
-    pub(super) fn document(self) -> Result<Document> {
+    pub(super) fn snapshots(&self) -> Result<[Snapshot; 2]> {
         let before = self
             .before
             .snapshot()
@@ -97,6 +97,11 @@ impl Archive {
             .after
             .snapshot()
             .context("Opening After SSH Health snapshot")?;
+        Ok([before, after])
+    }
+
+    pub(super) fn document(self) -> Result<Document> {
+        let [before, after] = self.snapshots()?;
         let mut document = compare::build(&before, &after)?;
         document.archive = Some(Arc::new(self));
         Ok(document)
