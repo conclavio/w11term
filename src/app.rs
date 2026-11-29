@@ -422,7 +422,7 @@ enum Page {
     LocalForwards(local_forwards::Panel),
     ForwardOverview(String),
     SharedFolders(folder_shares::Panel),
-    Attention(attention::AttentionPage),
+    Attention(attention::AttentionState),
     SftpTransfers(Option<file_drawer::TransferId>),
     CommandHistory(command_history::HistoryPage),
     HostGroup(Box<host_groups::HostGroup>),
@@ -1083,7 +1083,9 @@ fn tab_menu_message(label: String) -> Message {
         pane_text_size::INCREASE => Message::PaneTextSize(pane_text_size::Change::Increase),
         pane_text_size::DECREASE => Message::PaneTextSize(pane_text_size::Change::Decrease),
         pane_text_size::RESET => Message::PaneTextSize(pane_text_size::Change::Reset),
-        "Attention inbox" => Message::Attention(attention::Action::Open),
+        "Attention inbox" => {
+            Message::Attention(attention::Action::Open(attention::InboxScope::Window))
+        }
         sftp_transfers::LABEL => Message::SftpTransfers(sftp_transfers::Action::Open),
         host_groups::LABEL => Message::HostGroup(host_groups::Action::Open),
         host_groups::NEW_TAB_LABEL => Message::HostGroup(host_groups::Action::NewTab),

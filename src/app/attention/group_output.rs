@@ -19,7 +19,7 @@ impl TerminalApp {
         else {
             return;
         };
-        if !matches!(self.active_attention(), Some(AttentionPage::Inbox)) {
+        if !self.active_inbox_includes(target) {
             return;
         }
         let Some(excerpt) = self.inbox.read_group_output_notice(target) else {
@@ -104,7 +104,9 @@ impl TerminalApp {
                     .orientation(Orientation::Horizontal)
                     .children((
                         Button::new()
-                            .on_click(ctx.callback(|_| Message::Attention(Action::Open)))
+                            .on_click(ctx.callback(move |_| {
+                                Message::Attention(Action::BackFromGroupOutput(target))
+                            }))
                             .content("Back to inbox"),
                         Button::new()
                             .is_enabled(self.group_run_retained(tab, submission))

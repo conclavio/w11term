@@ -4,6 +4,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 . (Join-Path $PSScriptRoot 'support/cursor-cell.ps1')
+. (Join-Path $PSScriptRoot 'support/tab-context.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"split_right":"F8"}}')
@@ -126,9 +127,37 @@ try {
 
     Send-Output $left (Notice 'i=left-read' 'Left ready')
     Send-Output $right (Notice 'i=right-read' 'Right ready')
-    Open-Inbox 2
     Wait-TabAlerts 'Palette PowerShell' '1 unread alert'
     Wait-TabAlerts 'palette-ssh' '1 unread alert'
+    Wait-Focus $right
+    $leftUnread = @('Unread','palette-ssh',"Pane $left",'Left ready') -join $dot
+    $leftRead = @('Read','palette-ssh',"Pane $left",'Left ready') -join $dot
+    $rightUnread = @('Unread','palette-ssh',"Pane $right",'Right ready') -join $dot
+    $scopeTitle = 'Alerts for Palette PowerShell'
+    Invoke-Button (Open-Context 'Palette PowerShell' 'Show tab alerts')
+    $null = Wait-Until 'the clicked background tab owns the scoped inbox' {
+        (Find-Element $scopeTitle $text -Visible) -and (Find-Element $leftUnread $button -Visible) -and
+            !(Find-Element $rightUnread $button) -and !(Find-Element 'Clear inbox' $button)
+    }
+    Invoke-Button (Wait-Until 'mark the displayed tab read' { Find-Element 'Mark tab read' $button -Visible })
+    Wait-TabAlerts 'Palette PowerShell' ''
+    Wait-TabAlerts 'palette-ssh' '1 unread alert'
+    $null = Wait-Until 'marking a tab read keeps its alert in history' { Find-Element $leftRead $button -Visible }
+
+    Invoke-Button (Find-Element 'Show all alerts' $button -Visible)
+    $null = Wait-Until 'the all-alerts view restores notices from both tabs' {
+        !(Find-Element $scopeTitle $text) -and (Find-Element $leftRead $button -Visible) -and
+            (Find-Element $rightUnread $button -Visible)
+    }
+
+    Invoke-Button (Open-Context 'Palette PowerShell' 'Show tab alerts')
+    $null = Wait-Until 'the PowerShell tab scope reopens' { Find-Element $scopeTitle $text -Visible }
+    $null = Control @('move-pane','--pane',"$left",'--target-pane',"$right",'--direction','left')
+    $null = Wait-Until 'a moved pane leaves its previous alert scope' {
+        (Find-Element $scopeTitle $text -Visible) -and (Find-Element 'No alerts for this tab' $text -Visible) -and
+            !(Find-Element $leftRead $button)
+    }
+    Invoke-Button (Find-Element 'Show all alerts' $button -Visible)
     Invoke-Button (Wait-Until 'mark all inbox alerts as read' { Find-Element 'Mark all read' $button -Visible })
     Wait-TabAlerts 'Palette PowerShell' ''
     Wait-TabAlerts 'palette-ssh' ''

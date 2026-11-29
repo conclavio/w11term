@@ -6,23 +6,29 @@ mod group_output;
 
 pub(super) const LONG_COMMANDS: &str = "Notify for long commands";
 
+fn notice_tab(
+    target: NoticeTarget,
+    group_for_pane: impl FnOnce(u64) -> Option<TabId>,
+) -> Option<TabId> {
+    match target {
+        NoticeTarget::Pane { pane, .. } | NoticeTarget::SftpTransfer { pane, .. } => {
+            group_for_pane(pane)
+        }
+        NoticeTarget::GroupRun { tab, .. }
+        | NoticeTarget::GroupCanary { tab, .. }
+        | NoticeTarget::GroupOutput { tab, .. }
+        | NoticeTarget::GroupOutputMissing { tab, .. }
+        | NoticeTarget::GroupLogins { tab, .. } => Some(tab),
+    }
+}
+
 fn unread_tabs(
     targets: impl IntoIterator<Item = NoticeTarget>,
     group_for_pane: impl Fn(u64) -> Option<TabId>,
 ) -> BTreeMap<TabId, usize> {
     let mut counts = BTreeMap::new();
     for target in targets {
-        let tab = match target {
-            NoticeTarget::Pane { pane, .. } | NoticeTarget::SftpTransfer { pane, .. } => {
-                group_for_pane(pane)
-            }
-            NoticeTarget::GroupRun { tab, .. }
-            | NoticeTarget::GroupCanary { tab, .. }
-            | NoticeTarget::GroupOutput { tab, .. }
-            | NoticeTarget::GroupOutputMissing { tab, .. }
-            | NoticeTarget::GroupLogins { tab, .. } => Some(tab),
-        };
-        if let Some(tab) = tab {
+        if let Some(tab) = notice_tab(target, &group_for_pane) {
             *counts.entry(tab).or_default() += 1;
         }
     }
@@ -43,8 +49,14 @@ pub(super) fn set_long_commands(origin: Option<clipboard_paste::Origin>, enabled
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum InboxScope {
+    Window,
+    Tab(TabId),
+}
+
 pub enum Action {
-    Open,
+    Open(InboxScope),
     WatchCommand(bool),
     LongCommands(clipboard_paste::Origin, bool),
     Visit {
@@ -63,6 +75,7 @@ pub enum Action {
     },
     VisitGroup(NoticeTarget),
     ViewGroupOutput(NoticeTarget),
+    BackFromGroupOutput(NoticeTarget),
     ViewCommand {
         pane: u64,
         sequence: u64,
@@ -80,7 +93,7 @@ pub enum Action {
         offered: Arc<[FailedLogin]>,
         reconnect: bool,
     },
-    MarkAllRead,
+    MarkRead(InboxScope),
     Clear,
 }
 
@@ -89,7 +102,12 @@ pub enum LoginReportAction {
     Save,
 }
 
-pub(super) enum AttentionPage {
+pub(super) struct AttentionState {
+    scope: InboxScope,
+    page: AttentionPage,
+}
+
+enum AttentionPage {
     Inbox,
     GroupOutput(group_output::MatchView),
     Logins {
@@ -103,14 +121,28 @@ pub(super) enum AttentionPage {
 }
 
 impl TerminalApp {
+    fn notice_pane_group(&self, pane: u64) -> Option<TabId> {
+        self.tabs
+            .entries()
+            .iter()
+            .find(|entry| entry.value.pane_id() == Some(pane))
+            .map(|entry| entry.group_id())
+    }
+
     pub(super) fn unread_tab_counts(&self) -> BTreeMap<TabId, usize> {
         unread_tabs(self.inbox.unread_targets(), |pane| {
-            self.tabs
-                .entries()
-                .iter()
-                .find(|entry| entry.value.pane_id() == Some(pane))
-                .map(|entry| entry.group_id())
+            self.notice_pane_group(pane)
         })
+    }
+
+    fn inbox_includes(&self, scope: InboxScope, target: NoticeTarget) -> bool {
+        match scope {
+            InboxScope::Window => true,
+            InboxScope::Tab(group) => {
+                self.tabs.group_focus(group).is_some()
+                    && notice_tab(target, |pane| self.notice_pane_group(pane)) == Some(group)
+            }
+        }
     }
 
     pub(super) fn handle_attention(&mut self, action: Action, ctx: &ComponentContext<Self>) {
@@ -138,7 +170,15 @@ impl TerminalApp {
                 }
                 return;
             }
-            Action::Open => {
+            Action::Open(scope) => {
+                if matches!(scope, InboxScope::Tab(group) if self.tabs.group_focus(group).is_none())
+                {
+                    return;
+                }
+                let state = AttentionState {
+                    scope,
+                    page: AttentionPage::Inbox,
+                };
                 let existing = self
                     .tabs
                     .entries()
@@ -149,13 +189,13 @@ impl TerminalApp {
                     if let Some(Page::Attention(page)) =
                         self.tabs.get_mut(id).map(|tab| &mut tab.page)
                     {
-                        *page = AttentionPage::Inbox;
+                        *page = state;
                     }
                     self.tabs.select(id);
                 } else {
                     self.tabs.insert(AppTab {
                         label: "Attention inbox".into(),
-                        page: Page::Attention(AttentionPage::Inbox),
+                        page: Page::Attention(state),
                     });
                 }
             }
@@ -243,6 +283,13 @@ impl TerminalApp {
                 _ => return,
             },
             Action::ViewGroupOutput(target) => self.open_group_output_match(target),
+            Action::BackFromGroupOutput(target) => {
+                if matches!(self.active_attention(), Some(AttentionPage::GroupOutput(output)) if output.target == target)
+                {
+                    self.set_attention(AttentionPage::Inbox);
+                }
+                return;
+            }
             Action::ViewCommand { pane, sequence } => {
                 if let Some(link) = self.inbox.command_link(pane, sequence)
                     && self.open_command_history(pane, Some(link), ctx)
@@ -252,7 +299,7 @@ impl TerminalApp {
                 return;
             }
             Action::ViewLoginResults(target) => {
-                if matches!(self.active_attention(), Some(AttentionPage::Inbox))
+                if self.active_inbox_includes(target)
                     && self.inbox.group_login_notice(target).is_some()
                     && self.inbox.mark_target_read(target)
                 {
@@ -313,12 +360,17 @@ impl TerminalApp {
                     return;
                 }
             }
-            Action::MarkAllRead => {
-                self.inbox.mark_all_read();
+            Action::MarkRead(scope) => {
+                if self.active_inbox_scope() == Some(scope) {
+                    self.inbox
+                        .mark_read_matching(|target| self.inbox_includes(scope, target));
+                }
                 return;
             }
             Action::Clear => {
-                self.inbox.clear();
+                if self.active_inbox_scope() == Some(InboxScope::Window) {
+                    self.inbox.clear();
+                }
                 return;
             }
         }
@@ -350,13 +402,13 @@ impl TerminalApp {
         };
         title_tools::button(&name)
             .width(title_tools::INBOX_WIDTH)
-            .on_click(ctx.callback(|_| Message::Attention(Action::Open)))
+            .on_click(ctx.callback(|_| Message::Attention(Action::Open(InboxScope::Window))))
             .content(content)
             .tooltip_with(title_tools::below(name))
     }
 
-    pub(super) fn attention_view(&self, page: &AttentionPage, ctx: &ViewContext<Self>) -> View {
-        match page {
+    pub(super) fn attention_view(&self, state: &AttentionState, ctx: &ViewContext<Self>) -> View {
+        match &state.page {
             AttentionPage::Inbox => {}
             AttentionPage::GroupOutput(output) => return self.group_output_match_view(output, ctx),
             AttentionPage::Logins { target, changed } => {
@@ -366,9 +418,16 @@ impl TerminalApp {
                 return self.login_reconnect_view(*target, offered, ctx);
             }
         }
-        let rows = self.inbox.rows();
+        let scope = state.scope;
+        let mut rows = self.inbox.rows();
+        rows.retain(|row| self.inbox_includes(scope, row.target));
         let content = if rows.is_empty() {
-            TextBlock::new().text("No bells or notifications").into()
+            TextBlock::new()
+                .text(match scope {
+                    InboxScope::Window => "No bells or notifications",
+                    InboxScope::Tab(_) => "No alerts for this tab",
+                })
+                .into()
         } else {
             ScrollViewer::new().content(StackPanel::new().spacing(4.0).keyed_children(
                 rows.iter().map(|row| {
@@ -566,12 +625,49 @@ impl TerminalApp {
                 }),
             ))
         };
+        let (scope_label, mark_read, scope_action) = match scope {
+            InboxScope::Window => (
+                View::empty(),
+                "Mark all read",
+                Button::new()
+                    .is_enabled(!rows.is_empty())
+                    .on_click(ctx.callback(|_| Message::Attention(Action::Clear)))
+                    .content("Clear inbox"),
+            ),
+            InboxScope::Tab(group) => {
+                let follow_titles = self
+                    .appearance
+                    .read()
+                    .unwrap()
+                    .interaction
+                    .application_tab_titles;
+                let caption = self.tabs.group_focus(group).map_or_else(
+                    || "The source tab is closed".into(),
+                    |entry| format!("Alerts for {}", self.tab_label(entry, follow_titles)),
+                );
+                (
+                    TextBlock::new()
+                        .text(caption)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .into(),
+                    "Mark tab read",
+                    Button::new()
+                        .on_click(
+                            ctx.callback(|_| Message::Attention(Action::Open(InboxScope::Window))),
+                        )
+                        .content("Show all alerts"),
+                )
+            }
+        };
         Grid::new()
             .margin(16.0)
             .row_spacing(12.0)
             .rows([GridLength::Auto, GridLength::Auto, GridLength::STAR])
             .children((
-                TextBlock::new().text("Attention inbox").font_size(24.0),
+                StackPanel::new().spacing(4.0).children((
+                    TextBlock::new().text("Attention inbox").font_size(24.0),
+                    scope_label,
+                )),
                 StackPanel::new()
                     .grid_row(1)
                     .orientation(Orientation::Horizontal)
@@ -579,12 +675,11 @@ impl TerminalApp {
                     .children((
                         Button::new()
                             .is_enabled(rows.iter().any(|row| row.unread))
-                            .on_click(ctx.callback(|_| Message::Attention(Action::MarkAllRead)))
-                            .content("Mark all read"),
-                        Button::new()
-                            .is_enabled(!rows.is_empty())
-                            .on_click(ctx.callback(|_| Message::Attention(Action::Clear)))
-                            .content("Clear inbox"),
+                            .on_click(
+                                ctx.callback(move |_| Message::Attention(Action::MarkRead(scope))),
+                            )
+                            .content(mark_read),
+                        scope_action,
                     )),
                 Border::new().grid_row(2).content(content),
             ))
@@ -596,16 +691,30 @@ impl TerminalApp {
 
     fn active_attention(&self) -> Option<&AttentionPage> {
         match &self.tabs.active()?.page {
-            Page::Attention(page) => Some(page),
+            Page::Attention(state) => Some(&state.page),
             _ => None,
         }
+    }
+
+    fn active_inbox_scope(&self) -> Option<InboxScope> {
+        match &self.tabs.active()?.page {
+            Page::Attention(state) if matches!(state.page, AttentionPage::Inbox) => {
+                Some(state.scope)
+            }
+            _ => None,
+        }
+    }
+
+    fn active_inbox_includes(&self, target: NoticeTarget) -> bool {
+        self.active_inbox_scope()
+            .is_some_and(|scope| self.inbox_includes(scope, target))
     }
 
     fn set_attention(&mut self, next: AttentionPage) {
         if let Some(id) = self.tabs.active_id()
             && let Some(Page::Attention(page)) = self.tabs.get_mut(id).map(|tab| &mut tab.page)
         {
-            *page = next;
+            page.page = next;
         }
     }
 

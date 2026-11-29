@@ -4,6 +4,7 @@ use bulk_tab_close::{Offer, Scope};
 const RENAME: &str = "Rename tab…";
 const PIN: &str = "Pin tab";
 const UNPIN: &str = "Unpin tab";
+const SHOW_ALERTS: &str = "Show tab alerts";
 const CLOSE: &str = "Close tab";
 
 #[derive(Default)]
@@ -85,6 +86,9 @@ impl TerminalApp {
                 MenuItem::item("pin", if pinned { UNPIN } else { PIN }),
             ]);
             items.extend(window_items.iter().cloned());
+        }
+        if matches!(page, Page::Terminal(_) | Page::HostGroup(_)) {
+            items.push(MenuItem::item("attention", SHOW_ALERTS));
             items.push(MenuItem::separator("close-separator"));
         }
         items.push(command_menu_item("close", CLOSE, !pinned));
@@ -114,10 +118,15 @@ impl TerminalApp {
             self.close_user_tab(entry, context);
             return;
         }
-        if !matches!(
-            self.tabs.get(entry).map(|tab| &tab.page),
-            Some(Page::Terminal(_))
-        ) {
+        let page = self.tabs.get(entry).map(|tab| &tab.page);
+        if label == SHOW_ALERTS && matches!(page, Some(Page::Terminal(_) | Page::HostGroup(_))) {
+            self.handle_attention(
+                attention::Action::Open(attention::InboxScope::Tab(group)),
+                context,
+            );
+            return;
+        }
+        if !matches!(page, Some(Page::Terminal(_))) {
             return;
         }
         if let Some(window) = tab_windows::menu_window(label) {

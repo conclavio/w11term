@@ -699,6 +699,8 @@ The **Inbox** button beside the tab menu shows how many bells and terminal notif
 
 Tabs also show an unread count. A split tab combines alerts from its panes, and the count follows a pane when you move it. Hover over the tab for the exact count when its marker shows **9+**. Select an alert in the Inbox to acknowledge it.
 
+Right-click a terminal or SSH group tab and choose **Show tab alerts** to see its recent alerts. **Mark tab read** acknowledges alerts from that tab. **Show all alerts** returns to the window-wide Inbox.
+
 SSH applications can send Kitty OSC 99 notifications to the Attention inbox, including multipart titles and bodies and action buttons. Run this in a remote shell to send a title followed by a body.
 
 ```sh

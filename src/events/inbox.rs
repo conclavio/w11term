@@ -607,8 +607,15 @@ impl Inbox {
     }
 
     pub fn mark_all_read(&self) {
+        self.mark_read_matching(|_| true);
+    }
+
+    /// The predicate runs while the inbox is locked.
+    pub fn mark_read_matching(&self, mut includes: impl FnMut(NoticeTarget) -> bool) {
         for row in &mut self.state.lock().unwrap().rows {
-            row.unread = false;
+            if row.unread && includes(row.target) {
+                row.unread = false;
+            }
         }
     }
 
