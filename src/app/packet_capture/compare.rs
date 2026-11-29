@@ -48,9 +48,16 @@ pub enum Change {
     CompareWholeCaptures,
     LimitElapsedInterval(bool),
     Open(ConversationSelection),
+    OpenBoth(BothSelection),
     SaveConversationExcerpt(ConversationSelection),
     Export,
     OpenRouter,
+}
+
+#[derive(Clone)]
+pub enum BothSelection {
+    Conversation(ConversationSelection),
+    Timeline(RangeInclusive<usize>),
 }
 
 #[derive(Clone)]
@@ -265,11 +272,11 @@ impl Comparison {
         Arc::ptr_eq(revision, &self.revision).then(|| Arc::clone(self.visible_model()))
     }
 
-    fn requested_pair(
+    fn requested_endpoints(
         &self,
         revision: &Arc<()>,
         selection: &ConversationSelection,
-    ) -> Option<(PathBuf, PacketConversationEndpoints, Option<Range<i128>>)> {
+    ) -> Option<PacketConversationEndpoints> {
         if !Arc::ptr_eq(revision, &self.revision)
             || selection.list != self.list_generation
             || selection.row != self.selected
@@ -278,16 +285,62 @@ impl Comparison {
         {
             return None;
         }
-        let pair = self.row(self.page * ROWS_PER_PAGE + selection.row?)?;
+        self.row(self.page * ROWS_PER_PAGE + selection.row?)
+            .map(|pair| pair.endpoints)
+    }
+
+    fn requested_pair(
+        &self,
+        revision: &Arc<()>,
+        selection: &ConversationSelection,
+    ) -> Option<(PathBuf, PacketConversationEndpoints, Option<Range<i128>>)> {
+        let endpoints = self.requested_endpoints(revision, selection)?;
         let bounds = match &selection.elapsed {
             Some(range) => Some(self.source_interval(selection.source, range.clone())?),
             None => None,
         };
-        Some((
-            self.paths.get(selection.source)?.clone(),
-            pair.endpoints,
-            bounds,
-        ))
+        Some((self.paths.get(selection.source)?.clone(), endpoints, bounds))
+    }
+
+    fn both_intervals(
+        &self,
+        elapsed: Option<&RangeInclusive<usize>>,
+    ) -> Option<[Option<Range<i128>>; 2]> {
+        match elapsed {
+            Some(range) => Some([
+                Some(self.source_interval(0, range.clone())?),
+                Some(self.source_interval(1, range.clone())?),
+            ]),
+            None => Some([None, None]),
+        }
+    }
+
+    pub(super) fn both_viewer_request(
+        &self,
+        revision: &Arc<()>,
+        selection: BothSelection,
+    ) -> Option<ComparisonViewerRequest> {
+        if !Arc::ptr_eq(revision, &self.revision) {
+            return None;
+        }
+        let (endpoints, elapsed) = match &selection {
+            BothSelection::Conversation(selection) => (
+                Some(self.requested_endpoints(revision, selection)?),
+                selection.elapsed.as_ref(),
+            ),
+            BothSelection::Timeline(range)
+                if self.timeline_expanded
+                    && self.selected_timeline_range().as_ref() == Some(range) =>
+            {
+                (None, Some(range))
+            }
+            BothSelection::Timeline(_) => return None,
+        };
+        Some(ComparisonViewerRequest {
+            captures: self.paths.clone(),
+            endpoints,
+            intervals: self.both_intervals(elapsed)?,
+        })
     }
 
     pub(super) fn pair_excerpt_job(
@@ -815,6 +868,8 @@ impl Comparison {
                     "The selected capture has no timestamped records to align the interval.",
                 ));
             }
+            let can_open_both =
+                idle && self.selected.is_some() && self.both_intervals(elapsed.as_ref()).is_some();
             let selection = ConversationSelection {
                 list,
                 row: self.selected,
@@ -824,11 +879,23 @@ impl Comparison {
             let can_open = idle && self.selected.is_some() && can_scope;
             fields.extend([
                 KeyedView::new(
-                    "open-conversation",
-                    Button::new()
-                        .is_enabled(can_open)
-                        .on_click(action(Change::Open(selection.clone())))
-                        .content("Open conversation in Wireshark"),
+                    "open-conversations",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            Button::new()
+                                .is_enabled(can_open)
+                                .on_click(action(Change::Open(selection.clone())))
+                                .content("Open conversation in Wireshark"),
+                            Button::new()
+                                .is_enabled(can_open_both)
+                                .automation_name("Open both conversations in Wireshark")
+                                .on_click(action(Change::OpenBoth(BothSelection::Conversation(
+                                    selection.clone(),
+                                ))))
+                                .content("Open both"),
+                        )),
                 ),
                 KeyedView::new(
                     "save-conversation-excerpt",

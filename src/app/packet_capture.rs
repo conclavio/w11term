@@ -10,8 +10,9 @@ use w11term::{
         CaptureReportDetails, CaptureReportVerification, CaptureStop, LocalPacketCapture,
         PacketCapture, PacketCaptureComparison, PacketCaptureExcerpt, PacketCaptureExcerptPlan,
         PacketCaptureInterfaces, PacketCapturePlan, PacketConversationEndpoints, ip_protocol_label,
-        open_capture_in_wireshark, open_capture_interval_in_wireshark,
-        open_capture_pair_in_wireshark, verify_packet_capture_report,
+        open_capture_comparison_in_wireshark, open_capture_in_wireshark,
+        open_capture_interval_in_wireshark, open_capture_pair_in_wireshark,
+        verify_packet_capture_report,
     },
 };
 
@@ -104,6 +105,7 @@ pub enum Outcome {
     ComparedElapsed(Arc<()>, RangeInclusive<usize>, Arc<PacketCaptureComparison>),
     Wireshark(PathBuf),
     Opened,
+    OpenedBoth,
 }
 
 #[derive(Clone, Copy)]
@@ -119,6 +121,12 @@ enum FileChoice {
 enum WiresharkFilter {
     Interval(Range<i128>),
     Conversation(PacketConversationEndpoints, Option<Range<i128>>),
+}
+
+struct ComparisonViewerRequest {
+    captures: [PathBuf; 2],
+    endpoints: Option<PacketConversationEndpoints>,
+    intervals: [Option<Range<i128>>; 2],
 }
 
 enum LoadedCapture {
@@ -1242,6 +1250,12 @@ fn default_wireshark() -> Option<PathBuf> {
         .find(|path| path.is_absolute() && path.is_file())
 }
 
+fn resolve_wireshark(configured: Option<PathBuf>) -> anyhow::Result<PathBuf> {
+    configured
+        .or_else(default_wireshark)
+        .context("Wireshark was not found. Choose its executable to open the capture.")
+}
+
 impl TerminalApp {
     pub(super) fn compare_saved_packet_captures(
         &mut self,
@@ -1489,6 +1503,16 @@ impl TerminalApp {
                 };
                 self.save_capture_excerpt(prepare, ctx);
             }
+            Action::Comparison(revision, compare::Change::OpenBoth(selection)) => {
+                let Some(request) = panel
+                    .comparison
+                    .as_ref()
+                    .and_then(|comparison| comparison.both_viewer_request(&revision, selection))
+                else {
+                    return;
+                };
+                self.open_packet_comparison_viewers(request, ctx);
+            }
             Action::Comparison(revision, change) => {
                 if let Some((capture, filter)) = panel
                     .comparison
@@ -1586,9 +1610,7 @@ impl TerminalApp {
         let configured = self.packet_capture.wireshark.clone();
         let ticket = self.packet_capture.begin("Opening Wireshark…");
         work(ctx, ticket, move || {
-            let executable = configured
-                .or_else(default_wireshark)
-                .context("Wireshark was not found. Choose its executable to open the capture.")?;
+            let executable = resolve_wireshark(configured)?;
             match filter {
                 None => open_capture_in_wireshark(&capture, &executable),
                 Some(WiresharkFilter::Interval(interval)) => {
@@ -1599,6 +1621,27 @@ impl TerminalApp {
                 }
             }?;
             Ok(Some(Outcome::Opened))
+        });
+    }
+
+    fn open_packet_comparison_viewers(
+        &mut self,
+        request: ComparisonViewerRequest,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let configured = self.packet_capture.wireshark.clone();
+        let ticket = self
+            .packet_capture
+            .begin("Opening both captures in Wireshark…");
+        work(ctx, ticket, move || {
+            let executable = resolve_wireshark(configured)?;
+            open_capture_comparison_in_wireshark(
+                request.captures.each_ref().map(PathBuf::as_path),
+                &executable,
+                request.endpoints,
+                request.intervals,
+            )?;
+            Ok(Some(Outcome::OpenedBoth))
         });
     }
 
@@ -2024,6 +2067,9 @@ impl TerminalApp {
                 }
             }
             Ok(Some(Outcome::Opened)) => panel.status = Some("Opened capture in Wireshark".into()),
+            Ok(Some(Outcome::OpenedBoth)) => {
+                panel.status = Some("Opened both captures in Wireshark".into());
+            }
             Ok(_) => (),
             Err(error) => panel.status = Some(error),
         }

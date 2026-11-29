@@ -223,6 +223,20 @@ impl Comparison {
                         .content(format!("Save {label} excerpt…")),
                 ));
             }
+            let revision = Arc::clone(&self.revision);
+            let can_open_both = self.both_intervals(Some(&selected)).is_some();
+            fields.push(KeyedView::new(
+                "open-both-intervals",
+                Button::new()
+                    .is_enabled(idle && can_open_both)
+                    .on_click(ctx.callback(move |_| {
+                        message(Action::Comparison(
+                            revision.clone(),
+                            Change::OpenBoth(BothSelection::Timeline(selected.clone())),
+                        ))
+                    }))
+                    .content("Open both intervals in Wireshark"),
+            ));
         }
         let revision = Arc::clone(&self.revision);
         Some(KeyedView::new(

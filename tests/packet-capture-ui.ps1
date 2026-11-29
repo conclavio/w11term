@@ -327,6 +327,20 @@ function Open-Conversation([string]$Label, [string]$Filter) {
     }
 }
 
+function Open-BothInWireshark([string]$Action, [string]$Before, [string]$BeforeFilter, [string]$After, [string]$AfterFilter) {
+    $beforePath = $Before + '.filter'
+    $afterPath = $After + '.filter'
+    foreach ($path in @($beforePath, $afterPath)) {
+        if ([IO.File]::Exists($path)) { Remove-Item -LiteralPath $path -ErrorAction Stop }
+    }
+    Click $Action
+    $null = Wait-Until 'both original captures reach Wireshark with their expected filters' {
+        (Find-Element 'Opened both captures in Wireshark') -and
+            [IO.File]::Exists($beforePath) -and [IO.File]::ReadAllText($beforePath) -ceq $BeforeFilter -and
+            [IO.File]::Exists($afterPath) -and [IO.File]::ReadAllText($afterPath) -ceq $AfterFilter
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -515,6 +529,22 @@ try {
         $filterPath = $conversationCapture + '.filter'
         [IO.File]::Exists($filterPath) -and [IO.File]::ReadAllText($filterPath) -ceq $ipv4Filter
     }
+    $openBoth = 'Open both conversations in Wireshark'
+    Open-BothInWireshark $openBoth $conversationCapture $ipv4Filter $olderCapture $ipv4Filter
+    Remove-Item -LiteralPath ($conversationCapture + '.filter') -ErrorAction Stop
+    $parked = Join-Path $State 'temporarily unavailable after capture.pcapng'
+    [IO.File]::Move($olderCapture, $parked)
+    try {
+        Click $openBoth
+        $null = Wait-Until 'both captures are checked before starting Wireshark' {
+            Find-Element 'Preparing the After capture for Wireshark: The saved capture file is unavailable'
+        }
+        if ([IO.File]::Exists($conversationCapture + '.filter')) {
+            throw 'Before was launched even though After failed validation'
+        }
+    } finally {
+        [IO.File]::Move($parked, $olderCapture)
+    }
     Set-Field 'Filter conversations' '2001:0DB8::/32'
     $null = Wait-Until 'IPv6 network filtering narrows the view before exporting' {
         (Find-Element 'Matching conversations 1 of 3') -and
@@ -614,7 +644,11 @@ try {
             '(frame.time >= "1970-01-01T00:00:01.262144000Z" && frame.time < "1970-01-01T00:00:01.524288000Z")'
         [IO.File]::Exists($filterPath) -and [IO.File]::ReadAllText($filterPath) -ceq $expected
     }
+    $beforeTimeFilter = 'frame.time >= "1970-01-01T00:00:01.262144000Z" && frame.time < "1970-01-01T00:00:01.524288000Z"'
+    $afterTimeFilter = 'frame.time >= "1970-01-01T00:00:02.262144000Z" && frame.time < "1970-01-01T00:00:02.524288000Z"'
+    Open-BothInWireshark $openBoth $conversationCapture "($ipv4Filter) && ($beforeTimeFilter)" $slowerCapture "($ipv4Filter) && ($afterTimeFilter)"
     $expander = Open-PacketSection 'comparison-packet-timeline'
+    Open-BothInWireshark 'Open both intervals in Wireshark' $conversationCapture $beforeTimeFilter $slowerCapture $afterTimeFilter
     $intervals = Wait-CaptureCombo 'Compared timeline intervals'
     $intervals.SetFocus()
     $intervals.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
@@ -836,6 +870,7 @@ try {
     $null = Wait-Until 'the Before capture opens with the same TCP pair filter' {
         [IO.File]::Exists($transportFilterPath) -and [IO.File]::ReadAllText($transportFilterPath) -ceq $tcpPortFilter
     }
+    Open-BothInWireshark $openBoth $protocolCapture $tcpPortFilter $olderCapture $tcpPortFilter
     Click 'Back to capture'
     Select-Capture $manyIpCapture
     $null = Wait-Until 'the many-IP capture is loaded' { Test-CaptureFile $manyIpCapture }
@@ -952,8 +987,10 @@ try {
     (Wait-CheckBox $elapsedLabel ([System.Windows.Automation.ToggleState]::Off)).Toggle()
     $null = Wait-Until 'elapsed filtering is unavailable for a capture without a timestamp origin' {
         $open = Find-Element 'Open conversation in Wireshark' $button
+        $both = Find-Element $openBoth $button
         (Find-Element 'The selected capture has no timestamped records to align the interval.') -and
-            $open -and !$open.Current.IsEnabled -and ![IO.File]::Exists($emptyCapture + '.filter')
+            $open -and !$open.Current.IsEnabled -and $both -and !$both.Current.IsEnabled -and
+            ![IO.File]::Exists($emptyCapture + '.filter')
     }
     (Wait-CheckBox $elapsedLabel ([System.Windows.Automation.ToggleState]::On)).Toggle()
     Click 'Open conversation in Wireshark'
@@ -961,6 +998,7 @@ try {
         $filterPath = $emptyCapture + '.filter'
         [IO.File]::Exists($filterPath) -and [IO.File]::ReadAllText($filterPath) -ceq $ipv4Filter
     }
+    Open-BothInWireshark $openBoth $manyPortsCapture $ipv4Filter $emptyCapture $ipv4Filter
     Click 'Back to capture'
     Click 'Return to diagnostics overview'
     Click 'CPU flame graph'

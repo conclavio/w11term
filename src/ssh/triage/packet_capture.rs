@@ -508,6 +508,35 @@ pub fn open_capture_pair_in_wireshark(
     launch_wireshark(path, executable, Some(&filter))
 }
 
+/// Open the same comparison scope in two Wireshark processes on their original clocks.
+pub fn open_capture_comparison_in_wireshark(
+    paths: [&Path; 2],
+    executable: &Path,
+    endpoints: Option<ConversationEndpoints>,
+    intervals: [Option<Range<i128>>; 2],
+) -> Result<[u32; 2]> {
+    let prepare = |path, interval| {
+        let filter = match (endpoints, interval) {
+            (Some(endpoints), interval) => Some(wireshark_pair_filter(endpoints, interval)?),
+            (None, Some(interval)) => Some(wireshark_interval_filter(interval)?),
+            (None, None) => None,
+        };
+        wireshark_command(path, executable, filter.as_deref())
+    };
+    let [before_bounds, after_bounds] = intervals;
+    let mut before =
+        prepare(paths[0], before_bounds).context("Preparing the Before capture for Wireshark")?;
+    let mut after =
+        prepare(paths[1], after_bounds).context("Preparing the After capture for Wireshark")?;
+    let before = before
+        .spawn()
+        .context("Opening the Before capture in Wireshark")?;
+    let after = after
+        .spawn()
+        .context("Opened Before in Wireshark. Could not open After")?;
+    Ok([before.id(), after.id()])
+}
+
 fn wireshark_pair_filter(
     endpoints: ConversationEndpoints,
     interval: Option<Range<i128>>,
@@ -609,6 +638,14 @@ fn wireshark_interval_filter(interval: Range<i128>) -> Result<String> {
 }
 
 fn launch_wireshark(path: &Path, executable: &Path, filter: Option<&str>) -> Result<u32> {
+    Ok(wireshark_command(path, executable, filter)?.spawn()?.id())
+}
+
+fn wireshark_command(
+    path: &Path,
+    executable: &Path,
+    filter: Option<&str>,
+) -> Result<std::process::Command> {
     ensure!(
         executable.is_absolute()
             && executable
@@ -631,7 +668,7 @@ fn launch_wireshark(path: &Path, executable: &Path, filter: Option<&str>) -> Res
     if let Some(filter) = filter {
         command.arg("-Y").arg(filter);
     }
-    Ok(command.spawn()?.id())
+    Ok(command)
 }
 
 fn command(
