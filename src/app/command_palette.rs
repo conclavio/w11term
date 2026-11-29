@@ -18,6 +18,7 @@ pub(super) const FIND_COMMAND_HISTORY_LABEL: &str = "Find command history…";
 pub(super) const FIND_RUNNING_COMMANDS_LABEL: &str = "Find running commands…";
 pub(super) const FIND_BOOKMARK_LABEL: &str = "Find scrollback bookmark…";
 pub(super) const FIND_SAVED_MANUAL_LABEL: &str = "Find saved manual…";
+const FIND_SAVED_COMMAND_LABEL: &str = "Find saved command…";
 pub(super) const FIND_PROFILE_LABEL: &str = "Find profile…";
 pub(super) const WINDOW_PROFILE_LABEL: &str = "Open profile in new window…";
 pub(super) const SPLIT_RIGHT_PROFILE_LABEL: &str = "Find profile to split right…";
@@ -32,6 +33,12 @@ pub enum ProfileDestination {
     Split { axis: Axis, origin: TabId },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SavedCommandTarget {
+    Pane(Option<clipboard_paste::Origin>),
+    Group(TabId),
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Search {
     Window,
@@ -42,7 +49,7 @@ pub(super) enum Search {
     CommandHistory,
     RunningCommands,
     Profiles(ProfileDestination),
-    GroupLibrary(TabId),
+    SavedCommands(SavedCommandTarget),
     GroupRecent(TabId),
     GroupRuns(TabId),
     WindowGroupRuns(WindowRunScope),
@@ -66,6 +73,7 @@ impl Search {
                 | Self::CommandHistory
                 | Self::Bookmarks(..)
                 | Self::SavedManuals
+                | Self::SavedCommands(_)
                 | Self::Profiles(_)
         )
     }
@@ -90,7 +98,7 @@ impl Search {
             }) => "Search profiles to split below",
             Self::Bookmarks(..) => "Search scrollback bookmarks",
             Self::SavedManuals => "Search saved manuals",
-            Self::GroupLibrary(_) => "Search saved commands",
+            Self::SavedCommands(_) => "Search saved commands",
             Self::GroupRecent(_) => "Search recent group commands",
             Self::GroupRuns(_) => "Search group runs",
             Self::WindowGroupRuns(WindowRunScope::All) => "Search group runs across tabs",
@@ -102,7 +110,8 @@ impl Search {
 
     fn empty(self, query: &str) -> &'static str {
         match self {
-            Self::GroupLibrary(_) if query.is_empty() => "Add saved commands in Settings.",
+            Self::SavedCommands(_) if query.trim().is_empty() => "Add saved commands in Settings.",
+            Self::SavedCommands(_) => "No matching saved commands",
             Self::GroupRecent(_) if query.is_empty() => {
                 "Commands submitted in this tab will appear here."
             }
@@ -161,6 +170,7 @@ pub enum CommandId {
     FindScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen),
     OpenScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen, isize),
     FindSavedManuals,
+    FindSavedCommands(SavedCommandTarget),
     SwitchWorkspace(String),
     OpenSavedManual(w11term::saved_reference_pages::Entry),
     SelectAll(Option<clipboard_paste::Origin>),
@@ -226,6 +236,17 @@ pub(super) struct Row {
     pub(super) label: String,
     pub(super) chord: String,
     pub enabled: bool,
+}
+
+impl Row {
+    fn saved_command_name(&self) -> Option<&str> {
+        match &self.id {
+            CommandId::SavedCommand(_, entry) | CommandId::GroupSavedCommand(_, entry) => {
+                Some(&entry.name)
+            }
+            _ => None,
+        }
+    }
 }
 
 pub(super) fn saved_manual_fields(row: &Row) -> [(&str, bool); 3] {
@@ -320,30 +341,21 @@ fn menu_rows(items: Vec<MenuItem>, profiles: bool, rows: &mut Vec<Row>) {
     }
 }
 
-pub(super) fn filter(rows: Vec<Row>, query: &str) -> Vec<Row> {
-    filter_rows(rows, query, false)
-}
-
 fn filter_commands(rows: Vec<Row>, query: &str) -> Vec<Row> {
-    filter_rows(rows, query, true)
-}
-
-fn filter_rows(rows: Vec<Row>, query: &str, allow_fuzzy: bool) -> Vec<Row> {
-    let pattern = allow_fuzzy.then(|| query::Query::new(query));
+    let pattern = query::Query::new(query);
     let query = query.trim().to_lowercase();
-    let words: Vec<_> = query.split_whitespace().collect();
     let mut matches: Vec<_> = rows
         .into_iter()
         .filter_map(|row| {
             let label = row.label.to_lowercase();
             let chord = row.chord.to_lowercase();
-            let rank = if let Some(pattern) = &pattern {
-                pattern.rank(&row.label, &label, &chord)?
+            let saved_name = row
+                .saved_command_name()
+                .map(|name| (name, name.to_lowercase()));
+            let rank = if let Some((name, folded)) = &saved_name {
+                pattern.rank_fields([(name, folded, true), (&row.label, &label, true)])?
             } else {
-                words
-                    .iter()
-                    .all(|word| label.contains(word) || chord.contains(word))
-                    .then_some(Default::default())?
+                pattern.rank(&row.label, &label, &chord)?
             };
             let group = [
                 "new tab with ",
@@ -363,8 +375,11 @@ fn filter_rows(rows: Vec<Row>, query: &str, allow_fuzzy: bool) -> Vec<Row> {
                 // Choosing a disabled literal match must not run a looser match on Enter.
                 rank.0 != 0,
                 !row.enabled,
-                label != query,
-                !label.starts_with(&query),
+                label != query && saved_name.as_ref().is_none_or(|(_, name)| *name != query),
+                !label.starts_with(&query)
+                    && saved_name
+                        .as_ref()
+                        .is_none_or(|(_, name)| !name.starts_with(&query)),
                 rank,
                 fuzzy_length,
                 group.map_or(label, str::to_owned),
@@ -959,8 +974,19 @@ impl TerminalApp {
                 }),
             );
         }
-        if let Some(group) = self.host_group_command_target() {
-            rows.extend(self.group_saved_rows(group));
+        let group = self.host_group_command_target();
+        let target = group.map_or_else(
+            || SavedCommandTarget::Pane(self.saved_command_origin()),
+            SavedCommandTarget::Group,
+        );
+        rows.push(Row {
+            id: CommandId::FindSavedCommands(target),
+            label: FIND_SAVED_COMMAND_LABEL.into(),
+            chord: String::new(),
+            enabled: self.saved_command_target_ready(target),
+        });
+        rows.extend(self.saved_command_rows(target));
+        if let Some(group) = group {
             rows.extend(self.roster_commands(group).into_iter().map(|command| Row {
                 label: command.label().into(),
                 id: CommandId::SshRoster(group, command),
@@ -1002,14 +1028,6 @@ impl TerminalApp {
                     enabled: true,
                 }));
             }
-        } else {
-            let origin = self.saved_command_origin();
-            rows.extend(self.saved_commands.entries().iter().map(|entry| Row {
-                id: CommandId::SavedCommand(origin, entry.clone()),
-                label: format!("Insert command · {}", entry.name),
-                chord: String::new(),
-                enabled: origin.is_some(),
-            }));
         }
         self.pinned_palette_actions.add_unavailable(&mut rows);
         let mut rows = filter_commands(rows, query);
@@ -1020,20 +1038,39 @@ impl TerminalApp {
         rows
     }
 
-    fn group_saved_rows(&self, group: TabId) -> impl Iterator<Item = Row> + '_ {
-        self.saved_commands.entries().iter().map(move |entry| Row {
-            id: CommandId::GroupSavedCommand(group, entry.clone()),
-            label: format!("Load group command · {}", entry.name),
-            chord: String::new(),
-            enabled: true,
+    fn saved_command_target_ready(&self, target: SavedCommandTarget) -> bool {
+        match target {
+            SavedCommandTarget::Pane(origin) => {
+                origin.is_some() && self.saved_command_origin() == origin
+            }
+            SavedCommandTarget::Group(group) => self.host_group_command_target() == Some(group),
+        }
+    }
+
+    fn saved_command_rows(&self, target: SavedCommandTarget) -> impl Iterator<Item = Row> + '_ {
+        let enabled = self.saved_command_target_ready(target);
+        self.saved_commands.entries().iter().map(move |entry| {
+            let (action, id) = match target {
+                SavedCommandTarget::Pane(origin) => (
+                    "Insert command",
+                    CommandId::SavedCommand(origin, entry.clone()),
+                ),
+                SavedCommandTarget::Group(group) => (
+                    "Load group command",
+                    CommandId::GroupSavedCommand(group, entry.clone()),
+                ),
+            };
+            Row {
+                id,
+                label: format!("{action} · {}", entry.name),
+                chord: String::new(),
+                enabled,
+            }
         })
     }
 
-    pub(super) fn group_saved_command_rows(&self, group: TabId, query: &str) -> Vec<Row> {
-        if self.host_group_command_target() != Some(group) {
-            return Vec::new();
-        }
-        filter(self.group_saved_rows(group).collect(), query)
+    pub(super) fn saved_library_rows(&self, target: SavedCommandTarget, query: &str) -> Vec<Row> {
+        filter_commands(self.saved_command_rows(target).collect(), query)
     }
 
     pub(super) fn group_recent_command_rows(&self, group: TabId, query: &str) -> Vec<Row> {
@@ -1075,6 +1112,12 @@ impl TerminalApp {
         let message = match id {
             CommandId::UnavailablePin(_) => return,
             CommandId::FindSavedManuals => return self.open_saved_manual_search(ctx),
+            CommandId::FindSavedCommands(target) => {
+                if self.saved_command_target_ready(target) {
+                    self.open_saved_command_library(target, ctx);
+                }
+                return;
+            }
             CommandId::SwitchWorkspace(name) => {
                 return self.switch_workspace_from_picker(name, ctx);
             }
@@ -1361,6 +1404,16 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 r"Use \ to escape a space or operator, as in ^team\ rg\ notes$.",
             ],
         ),
+        Search::SavedCommands(_) => (
+            "Saved command search syntax",
+            [
+                "stschk matches Status check by letters in order.",
+                "'check' matches a whole word. ^status matches the start of a saved name.",
+                r"^status\ check$ matches the full name.",
+                "!backup excludes a term. status | logs accepts either term.",
+                "Enter inserts the command in the shell or loads it into the group draft for review.",
+            ],
+        ),
         _ => (
             "Command search syntax",
             [
@@ -1507,6 +1560,7 @@ pub(super) fn view(
             Search::CommandHistory => "command history",
             Search::Bookmarks(..) => "scrollback bookmark",
             Search::SavedManuals => "saved manual",
+            Search::SavedCommands(_) => "saved command",
             _ => "command",
         };
         search_help_button(
@@ -1552,13 +1606,14 @@ pub(super) fn view(
                     Search::Profiles(_) => "Close profile search",
                     Search::Bookmarks(..) => "Close bookmark search",
                     Search::SavedManuals => "Close saved manual search",
+                    Search::SavedCommands(_) => "Close saved command search",
                     _ => "Close command palette",
                 })
                 .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerCancel)))
                 .content(TextBlock::new().text("×")),
         ));
     let pattern = match mode {
-        Search::Window => Some(query::Query::new(query)),
+        Search::Window | Search::SavedCommands(_) => Some(query::Query::new(query)),
         Search::Profiles(_) | Search::Bookmarks(..) | Search::SavedManuals => {
             Some(query::Query::names_and_details(query))
         }
@@ -1625,6 +1680,16 @@ pub(super) fn view(
                             .map(|range| (range.start + offset)..(range.end + offset)),
                     );
                     [label, platform]
+                } else if let Some(name) = row.saved_command_name()
+                    && let Some(prefix) = row.label.strip_suffix(name)
+                {
+                    let [name, mut label] =
+                        query.highlight_fields([(name, true), (&row.label, true)]);
+                    label.extend(
+                        name.into_iter()
+                            .map(|range| (range.start + prefix.len())..(range.end + prefix.len())),
+                    );
+                    [label, Vec::new()]
                 } else {
                     query.highlights(&row.label, &row.chord)
                 }
@@ -1795,6 +1860,34 @@ pub(super) fn view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_command_operators_match_the_name_and_leave_the_command_text_intact() {
+        let group = |name: &str| Row {
+            id: CommandId::GroupSavedCommand(
+                1,
+                w11term::saved_commands::Entry {
+                    name: name.into(),
+                    text: "printf '%s' '!ready' | cat".into(),
+                },
+            ),
+            label: format!("Load group command · {name}"),
+            chord: String::new(),
+            enabled: true,
+        };
+        let rows = || vec![group("Status check"), group("Status backup")];
+        for query in [r"^status\ check$", "^status stschk !backup"] {
+            let result = filter_commands(rows(), query);
+            assert_eq!(result.len(), 1);
+            let CommandId::GroupSavedCommand(1, entry) = &result[0].id else {
+                panic!("expected a saved group command");
+            };
+            assert_eq!(entry.name, "Status check");
+            assert_eq!(entry.text, "printf '%s' '!ready' | cat");
+        }
+        assert!(filter_commands(rows(), r"\!ready").is_empty());
+        assert_eq!(filter_commands(rows(), "^load").len(), 2);
+    }
 
     #[test]
     fn tab_search_disambiguates_duplicate_titles_and_exact_window_numbers() {
@@ -2037,7 +2130,7 @@ mod tests {
             false,
             &mut rows,
         );
-        let labels = filter(rows, "with")
+        let labels = filter_commands(rows, "with")
             .into_iter()
             .map(|r| r.label)
             .collect::<Vec<_>>();
@@ -2066,7 +2159,7 @@ mod tests {
             false,
             &mut rows,
         );
-        let found = filter(rows, "WEST ops");
+        let found = filter_commands(rows, "WEST ops");
         assert_eq!(found.len(), 1);
         let CommandId::Menu(callback) = &found[0].id else {
             panic!("expected menu command")
@@ -2096,7 +2189,7 @@ mod tests {
             false,
             &mut rows,
         );
-        let found = filter(rows, "duplicate layout");
+        let found = filter_commands(rows, "duplicate layout");
         assert_eq!(found.len(), 1);
         assert!(!found[0].enabled);
         assert!(found[0].label.contains("Select a terminal tab"));
@@ -2144,7 +2237,6 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].label, "Rename tab…");
         assert_eq!(filter_commands(vec![row("Édit pane", true)], "Ét").len(), 1);
-        assert!(filter(vec![row("Rename tab…", true)], "rnmtb").is_empty());
 
         let label = format!("{} PowerShell", "a".repeat(1200));
         let query = format!("{}psh", "a".repeat(70));
@@ -2163,14 +2255,14 @@ mod tests {
             false,
             &mut rows,
         );
-        let found = filter(rows, " FOCUS ");
+        let found = filter_commands(rows, " FOCUS ");
         assert_eq!(found.len(), 2);
         assert_eq!(
             (found[0].label.as_str(), found[0].chord.as_str()),
             ("Focus right", "F8")
         );
         assert!(!found[1].enabled);
-        let found = filter(found, "f9  left");
+        let found = filter_commands(found, "f9  left");
         assert_eq!(
             found[0].id,
             CommandId::Shortcut(Shortcut::FocusPane(Direction::Left))

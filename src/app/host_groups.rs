@@ -1668,7 +1668,10 @@ impl TerminalApp {
             }
             Action::OpenSavedCommands(id) => {
                 if self.host_group_command_target() == Some(id) {
-                    self.open_group_command_library(id, ctx);
+                    self.open_saved_command_library(
+                        command_palette::SavedCommandTarget::Group(id),
+                        ctx,
+                    );
                 }
             }
             Action::OpenRecentCommands(id) => {

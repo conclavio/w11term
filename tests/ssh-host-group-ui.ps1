@@ -1498,10 +1498,17 @@ try {
             (Find-Element "Load group command${dot}Fleet uptime" $button) -and
             !(Find-Element 'SSH host group' $button)) { $provider }
     }
-    $librarySearch.SetValue('FLEET HEALTH')
+    $query = '^fleet flthlth !uptime'
+    $librarySearch.SetValue($query)
     $null = Wait-Until 'the library shows only the matching saved command' {
         (Find-Element $saved $button) -and !(Find-Element "Load group command${dot}Fleet uptime" $button)
     }
+    Press-Key 0x70
+    $null = Wait-Until 'the group library syntax guide keeps the selected result' {
+        (Find-Element 'Saved command search syntax') -and (Find-Element $saved $button)
+    }
+    Press-Key 0x70
+    $null = Wait-Until 'the group library syntax guide closes' { !(Find-Element 'Saved command search syntax') }
     Save-FixtureCommand 'show  fleet-health'
     Click $saved
     Click ("This saved command changed. Open the palette again.  " + [char]0xb7 + '  Dismiss')

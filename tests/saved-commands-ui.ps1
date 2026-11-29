@@ -9,6 +9,7 @@ $profiles = Join-Path $State 'profiles.json'
 $buttons = [System.Windows.Automation.ControlType]::Button
 $edits = [System.Windows.Automation.ControlType]::Edit
 $insert = 'Insert command ' + [char]0xb7 + ' Status check'
+$findSaved = 'Find saved command' + [char]0x2026
 
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled button '$Name'" {
@@ -28,15 +29,34 @@ function Select-Pane([string]$Label, [int]$Pane) {
     Wait-Focus $Pane
 }
 
-function Insert-Command {
-    $search = Open-Palette 'Status check'
-    $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('status check')
+function Insert-Command([switch]$Library) {
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    if ($Library) {
+        Run-Palette $findSaved
+        $editor = 'Search saved commands'
+        $search = Wait-PickerEditor $editor 'the saved command action'
+        $query = 'stschk !backup'
+    } else {
+        $editor = 'Search commands'
+        $search = Open-Palette 'Status check'
+        $query = '^status\ check$'
+    }
+    $search.GetCurrentPattern($value).SetValue($query)
     $null = Wait-Until 'saved command result' {
         $row = Find-Element $insert $buttons
         if ($row -and $row.Current.IsEnabled) { $row }
     }
+    if ($Library) {
+        Press-Key 0x70 # F1 opens saved command search help.
+        $null = Wait-Until 'syntax help keeps the query and selected command' {
+            (Find-Element 'Saved command search syntax') -and (Find-Element $insert $buttons) -and
+                (Find-Element $editor $edits).GetCurrentPattern($value).Current.Value -ceq $query
+        }
+        Press-Key 0x70
+        $null = Wait-Until 'syntax help closes' { !(Find-Element 'Saved command search syntax') }
+    }
     Press-Key 13
-    $null = Wait-Until 'command palette closes' { !(Find-Element 'Search commands' $edits) }
+    $null = Wait-Until 'command search closes' { !(Find-Element $editor $edits) }
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', 'palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -76,7 +96,7 @@ try {
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','10','saved-47')
 
     Select-Pane 'palette-ssh' $remote
-    Insert-Command
+    Insert-Command -Library
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','10','saved-')
 
     Run-Palette 'Settings'

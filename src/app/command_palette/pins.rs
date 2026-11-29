@@ -44,6 +44,7 @@ impl Row {
             CommandId::ScrollToBookmark(_, false) => "next_bookmark",
             CommandId::FindScrollbackBookmark(..) => "find_scrollback_bookmark",
             CommandId::FindSavedManuals => "find_saved_manuals",
+            CommandId::FindSavedCommands(_) => "find_saved_commands",
             CommandId::SelectAll(_) => "select_all",
             CommandId::CopySelection(_) => "copy_selection",
             CommandId::SharedFolders(_) => "shared_folders",

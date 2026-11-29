@@ -934,13 +934,13 @@ impl TerminalApp {
         self.start_picker(Mode::Commands(command_palette::Search::Window), ctx);
     }
 
-    pub(super) fn open_group_command_library(
+    pub(super) fn open_saved_command_library(
         &mut self,
-        group: TabId,
+        target: command_palette::SavedCommandTarget,
         ctx: &ComponentContext<Self>,
     ) {
         self.start_picker(
-            Mode::Commands(command_palette::Search::GroupLibrary(group)),
+            Mode::Commands(command_palette::Search::SavedCommands(target)),
             ctx,
         );
     }
@@ -1285,8 +1285,8 @@ impl TerminalApp {
                 .filter(|picker| picker.mode == mode)
                 .map(|picker| picker.workspaces.rows(&self.catalog, query))
                 .unwrap_or_default(),
-            Mode::Commands(command_palette::Search::GroupLibrary(group)) => {
-                self.group_saved_command_rows(group, query)
+            Mode::Commands(command_palette::Search::SavedCommands(target)) => {
+                self.saved_library_rows(target, query)
             }
             Mode::Commands(command_palette::Search::GroupRecent(group)) => {
                 self.group_recent_command_rows(group, query)
@@ -1508,7 +1508,7 @@ impl TerminalApp {
             if matches!(
                 mode,
                 Mode::Commands(
-                    command_palette::Search::Window | command_palette::Search::GroupLibrary(_)
+                    command_palette::Search::Window | command_palette::Search::SavedCommands(_)
                 )
             ) {
                 self.reload_saved_commands();
