@@ -1868,7 +1868,7 @@ Select a conversation and choose **Save conversation excerpt…** or **Save port
 
 In a comparison, choose **Save both…** beside the conversation excerpt action or **Save both interval excerpts…** in the timeline. Choose a parent folder. w11term creates a new `packet-excerpts-…` folder with separate Before and After files in their original formats, using each capture's own timestamp bounds. A side with zero matches becomes a readable empty capture. The folder is published after both source scans and both writes succeed. [PCAPNG format](https://www.ietf.org/archive/id/draft-ietf-opsawg-pcapng-06.html)
 
-To save a pair offline, use `w11term-cli clip-packet-captures BEFORE AFTER --output-dir DIR` with `--elapsed-ns START:END`, an IP, TCP or UDP pair filter, or both. An elapsed filter requires a clock on each side. Use `w11term-cli clip-packet-excerpts FOLDER --output-dir DIR` with the same filters to narrow an exported pair. It verifies the source manifest when present and keeps the recorded clocks. The JSON reply gives `result.folder` and both `result.excerpts` in Before/After order, including their paths and packet counts.
+To save a pair offline, use `w11term-cli clip-packet-captures BEFORE AFTER --output-dir DIR` with `--elapsed-ns START:END`, an IP, TCP or UDP pair filter, or both. An elapsed filter requires a clock on each side. Use `w11term-cli clip-packet-excerpts FOLDER|ZIP --output-dir DIR` with the same filters to narrow a shared pair. It verifies the source manifest when present and keeps the recorded clocks. The JSON reply gives `result.folder` and both `result.excerpts` in Before/After order, including their paths and packet counts.
 
 The pair appears as one **Before + After** entry in Diagnostics history. Choose it to compare the two excerpts again in the original order. The entry's menu can pin the pair, copy both paths, or open one capture on its own. New exports include `w11term-packet-excerpts.json` alongside the two captures. Keep it with the files to preserve each original capture's elapsed zero, even when there are no packets near that point in an excerpt. w11term verifies the byte counts and SHA-256 digests before using those clocks. Pairs without a manifest use each excerpt's own first timestamped packet.
 
@@ -1876,7 +1876,7 @@ Expand **Exported clip criteria** in a reopened comparison to see the filters us
 
 To open a shared pair, choose **Open paired packet excerpts…** in Diagnostics overview, drop the folder onto the saved diagnostics area, or run `w11term --open-packet-excerpts "path\to\folder"`. Keep one `before.pcap` or `before.pcapng` and one `after.pcap` or `after.pcapng` in the folder. You can rename or move the folder. Opening it adds the pair at its new location to Diagnostics history.
 
-For an offline report from that folder, use `w11term-cli compare-packet-excerpts FOLDER [--elapsed-ns START:END] [--format json|text] [--output-file PATH]`. The command verifies both captures when the manifest is present and uses the original clocks for the timeline and any requested elapsed window. Output defaults to JSON on standard output.
+For an offline report, use `w11term-cli compare-packet-excerpts FOLDER|ZIP [--elapsed-ns START:END] [--format json|text] [--output-file PATH]`. The command verifies both captures when the manifest is present and uses the original clocks for the timeline and any requested elapsed window. Output defaults to JSON on standard output. Comparing or clipping an excerpt ZIP uses temporary storage for the source files.
 
 Use `w11term-cli pack-packet-excerpts FOLDER --output-file pair.zip` to share the captures and their manifest as one ZIP. Use `w11term-cli unpack-packet-excerpts pair.zip --output-dir DIR` to validate the ZIP and publish a new pair folder. Open or compare the folder shown in the JSON reply with the usual commands. Both operations verify the capture digests when the manifest is present. Each archived capture has a 1 GiB limit.
 
@@ -1886,6 +1886,8 @@ In Diagnostics overview, choose **Save pair as ZIP…** from the pair's file men
 $summary = & $ctl inspect-packet-capture '.\loopback.pcap' | ConvertFrom-Json
 $summary.packets
 & $ctl inspect-packet-capture '.\loopback.pcap' --output-file '.\capture-summary.json'
+& $ctl compare-packet-excerpts '.\pair.zip' --format text
+& $ctl clip-packet-excerpts '.\pair.zip' --elapsed-ns '0:5000000000' --output-dir '.'
 ```
 
 Choose **List capture interfaces** to see the devices that tcpdump reports for the selected SSH connection. Selecting a device fills the editable interface field. You can also type a name directly. From the CLI, `w11term-cli [--pid PID] list-packet-interfaces --pane ID` returns device names, details, and the connection generation. [tcpdump device listing](https://github.com/the-tcpdump-group/tcpdump/blob/master/tcpdump.1.in)

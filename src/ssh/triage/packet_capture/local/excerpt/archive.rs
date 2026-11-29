@@ -63,35 +63,8 @@ impl CaptureExcerptPair {
 
     /// Return the validated captures at their published paths for immediate comparison.
     pub fn unpack_and_open(archive: &Path, parent: &Path) -> Result<(PathBuf, [LocalCapture; 2])> {
-        ensure!(
-            archive.is_absolute(),
-            "Choose an absolute packet excerpt ZIP path"
-        );
-        let file = File::open(archive).context("Opening the packet excerpt ZIP")?;
-        let metadata = file.metadata()?;
-        ensure!(metadata.is_file(), "Choose a packet excerpt ZIP file");
-        let stamp = SourceStamp::from(&metadata);
-        ensure!(
-            stamp.bytes <= MAX_ZIP_BYTES,
-            "The packet excerpt ZIP exceeds the archive size limit"
-        );
-        let mut archive =
-            ZipArchive::new(BufReader::new(file)).context("Reading the packet excerpt ZIP")?;
-        ensure!(
-            (2..=3).contains(&archive.len()) && !archive.has_duplicate_names(),
-            "The packet excerpt ZIP needs two unique captures and at most one manifest"
-        );
-        ensure!(
-            !archive.has_overlapping_entries()?,
-            "Overlapping packet excerpt ZIP entries"
-        );
         publish_pair(parent, |stage, folder| {
-            unpack_entries(&mut archive, stage)?;
-            let file = archive.into_inner();
-            ensure!(
-                stamp == SourceStamp::from(&file.get_ref().metadata()?),
-                "The packet excerpt ZIP changed during extraction"
-            );
+            extract_archive(archive, stage)?;
             let mut captures = Self::open(Self::paths_in(stage)?)?;
             for capture in &mut captures {
                 capture.path = published_capture_path(&capture.path, folder)?;
@@ -99,6 +72,65 @@ impl CaptureExcerptPair {
             Ok((folder.to_owned(), captures))
         })
     }
+
+    /// Use an existing pair folder or an archive extracted for the duration of the operation.
+    /// The operation should verify the manifest before using the captures, as for any pair folder.
+    pub fn with_source_folder<T>(
+        source: &Path,
+        operation: impl FnOnce(&Path) -> Result<T>,
+    ) -> Result<T> {
+        ensure!(
+            source.is_absolute(),
+            "Choose an absolute packet excerpt folder or ZIP path"
+        );
+        let metadata = source
+            .metadata()
+            .context("Opening the packet excerpt folder or ZIP")?;
+        if metadata.is_dir() {
+            return operation(source);
+        }
+        ensure!(
+            metadata.is_file(),
+            "Choose a packet excerpt folder or ZIP file"
+        );
+        let stage = tempfile::Builder::new()
+            .prefix("w11term-packet-zip-")
+            .tempdir()
+            .context("Creating temporary storage for the packet excerpt ZIP")?;
+        extract_archive(source, stage.path())?;
+        operation(stage.path())
+    }
+}
+
+fn extract_archive(path: &Path, destination: &Path) -> Result<()> {
+    ensure!(
+        path.is_absolute(),
+        "Choose an absolute packet excerpt ZIP path"
+    );
+    let file = File::open(path).context("Opening the packet excerpt ZIP")?;
+    let metadata = file.metadata()?;
+    ensure!(metadata.is_file(), "Choose a packet excerpt ZIP file");
+    let stamp = SourceStamp::from(&metadata);
+    ensure!(
+        stamp.bytes <= MAX_ZIP_BYTES,
+        "The packet excerpt ZIP exceeds the archive size limit"
+    );
+    let mut archive =
+        ZipArchive::new(BufReader::new(file)).context("Reading the packet excerpt ZIP")?;
+    ensure!(
+        (2..=3).contains(&archive.len()) && !archive.has_duplicate_names(),
+        "The packet excerpt ZIP needs two unique captures and at most one manifest"
+    );
+    ensure!(
+        !archive.has_overlapping_entries()?,
+        "Overlapping packet excerpt ZIP entries"
+    );
+    unpack_entries(&mut archive, destination)?;
+    ensure!(
+        stamp == SourceStamp::from(&archive.into_inner().get_ref().metadata()?),
+        "The packet excerpt ZIP changed during extraction"
+    );
+    Ok(())
 }
 
 fn write_archive<'a>(

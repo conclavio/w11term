@@ -54,7 +54,7 @@ pub(super) const COMPARE_HELP: &str = concat!(
 );
 pub(super) const COMPARE_EXCERPTS_VERB: &str = "compare-packet-excerpts";
 pub(super) const COMPARE_EXCERPTS_HELP: &str = concat!(
-    "w11term-cli compare-packet-excerpts FOLDER [--elapsed-ns START:END] ",
+    "w11term-cli compare-packet-excerpts FOLDER|ZIP [--elapsed-ns START:END] ",
     "[--format json|text] [--output-file PATH]",
 );
 pub(super) const CLIP_VERB: &str = "clip-packet-capture";
@@ -69,7 +69,7 @@ pub(super) const CLIP_CAPTURES_HELP: &str = concat!(
 );
 pub(super) const CLIP_EXCERPTS_VERB: &str = "clip-packet-excerpts";
 pub(super) const CLIP_EXCERPTS_HELP: &str = concat!(
-    "w11term-cli clip-packet-excerpts FOLDER [--elapsed-ns START:END] ",
+    "w11term-cli clip-packet-excerpts FOLDER|ZIP [--elapsed-ns START:END] ",
     "[--ip-pair A,B | --tcp-pair A:PORT,B:PORT | --udp-pair A:PORT,B:PORT] --output-dir DIR",
 );
 
@@ -162,11 +162,15 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
 
 pub(super) fn compare_excerpts(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     let mut args = args.iter();
-    let folder = args.next().context("provide the packet excerpt folder")?;
+    let source = args
+        .next()
+        .context("provide the packet excerpt folder or ZIP")?;
     let options = report_options(COMPARE_EXCERPTS_VERB, args)?;
     write_comparison(options, stdout, |elapsed| {
-        PacketCaptureComparison::compare_excerpt_folder(&path::absolute(folder)?, elapsed)
-            .with_context(|| format!("Comparing packet excerpts in {folder}"))
+        PacketCaptureExcerptPair::with_source_folder(&path::absolute(source)?, |folder| {
+            PacketCaptureComparison::compare_excerpt_folder(folder, elapsed)
+        })
+        .with_context(|| format!("Comparing packet excerpts in {source}"))
     })
 }
 
@@ -213,21 +217,27 @@ pub(super) fn clip_captures(args: &[String], stdout: &mut dyn Write) -> Result<(
     let before = args.next().context("provide the before capture file")?;
     let after = args.next().context("provide the after capture file")?;
     let options = report_options(CLIP_CAPTURES_VERB, args)?;
-    clip_pair(options, stdout, |endpoints, elapsed| {
+    clip_pair(options, stdout, |endpoints, elapsed, output| {
         PacketCaptureExcerptPairPlan::from_captures(
             [path::absolute(before)?, path::absolute(after)?],
             endpoints,
             elapsed,
-        )
+        )?
+        .save(output)
     })
 }
 
 pub(super) fn clip_excerpts(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     let mut args = args.iter();
-    let folder = args.next().context("provide the packet excerpt folder")?;
+    let source = args
+        .next()
+        .context("provide the packet excerpt folder or ZIP")?;
     let options = report_options(CLIP_EXCERPTS_VERB, args)?;
-    clip_pair(options, stdout, |endpoints, elapsed| {
-        PacketCaptureExcerptPairPlan::from_folder(&path::absolute(folder)?, endpoints, elapsed)
+    clip_pair(options, stdout, |endpoints, elapsed, output| {
+        PacketCaptureExcerptPair::with_source_folder(&path::absolute(source)?, |folder| {
+            PacketCaptureExcerptPairPlan::from_folder(folder, endpoints, elapsed)?.save(output)
+        })
+        .with_context(|| format!("Clipping packet excerpts in {source}"))
     })
 }
 
@@ -252,10 +262,11 @@ pub(super) fn unpack_excerpts(args: &[String], stdout: &mut dyn Write) -> Result
 fn clip_pair(
     options: ReportOptions<'_>,
     stdout: &mut dyn Write,
-    prepare: impl FnOnce(
+    save: impl FnOnce(
         Option<PacketConversationEndpoints>,
         Option<Range<i128>>,
-    ) -> Result<PacketCaptureExcerptPairPlan>,
+        &Path,
+    ) -> Result<PacketCaptureExcerptPair>,
 ) -> Result<()> {
     let output = path::absolute(options.output_dir.context("provide --output-dir DIR")?)?;
     let elapsed = options.elapsed_ns.map(parse_elapsed).transpose()?;
@@ -263,7 +274,7 @@ fn clip_pair(
         .pair
         .map(|(kind, value)| parse_clip_pair(kind, value))
         .transpose()?;
-    let pair = prepare(endpoints, elapsed)?.save(&output)?;
+    let pair = save(endpoints, elapsed, &output)?;
     write_excerpt_reply(pair, stdout)
 }
 

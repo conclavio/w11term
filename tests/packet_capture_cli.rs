@@ -108,6 +108,34 @@ fn an_offline_zip_round_trip_keeps_the_complete_packet_pair() {
     assert!(!existing.status.success());
     assert_eq!(fs::read(&archive).unwrap(), original);
 
+    let temporary = root.join("temporary workspace");
+    fs::create_dir(&temporary).unwrap();
+    let run_from_zip = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .current_dir(root)
+            .env_remove("LOCALAPPDATA")
+            .env("TMP", &temporary)
+            .env("TEMP", &temporary)
+            .env("TMPDIR", &temporary)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(fs::read_dir(&temporary).unwrap().count(), 0);
+        output
+    };
+    for options in [
+        &[][..],
+        &["--elapsed-ns", "0:1000000000", "--format", "text"],
+    ] {
+        let mut args = vec!["compare-packet-excerpts", "share pair.zip"];
+        args.extend_from_slice(options);
+        let archived = run_from_zip(&args);
+        let expanded = compare_excerpts(root, folder, options);
+        assert!(archived.status.success(), "{archived:?}");
+        assert!(expanded.status.success(), "{expanded:?}");
+        assert_eq!(archived.stdout, expanded.stdout);
+    }
+
     let unpacked = packet_cli(
         root,
         &[
@@ -177,6 +205,31 @@ fn an_offline_zip_round_trip_keeps_the_complete_packet_pair() {
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("File SHA-256 differs"));
     assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+
+    for args in [
+        &[
+            "compare-packet-excerpts",
+            "mismatched.zip",
+            "--output-file",
+            "failed.json",
+        ][..],
+        &[
+            "clip-packet-excerpts",
+            "mismatched.zip",
+            "--elapsed-ns",
+            "0:1000000000",
+            "--output-dir",
+            "extract here",
+        ],
+    ] {
+        let failed = run_from_zip(args);
+        assert!(!failed.status.success());
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("File SHA-256 differs"));
+        assert!(failed.stdout.is_empty());
+    }
+    assert!(!root.join("failed.json").exists());
+    assert_eq!(fs::read_dir(root.join("extract here")).unwrap().count(), 0);
+    assert_eq!(fs::read(archive).unwrap(), original);
 }
 
 #[test]
@@ -270,15 +323,20 @@ fn offline_pair_clip_keeps_original_clocks_and_checks_an_existing_pair() {
     });
     assert_eq!(report["clip_history"], json!([first_clip]));
 
-    let narrower = [
-        "clip-packet-excerpts",
-        folder,
-        "--elapsed-ns",
-        "1000000000:2000000000",
-        "--output-dir",
-        "exports",
-    ];
-    let run = packet_cli(root, &narrower);
+    let narrow_pair = |source, output| {
+        packet_cli(
+            root,
+            &[
+                "clip-packet-excerpts",
+                source,
+                "--elapsed-ns",
+                "1000000000:2000000000",
+                "--output-dir",
+                output,
+            ],
+        )
+    };
+    let run = narrow_pair(folder, "exports");
     assert!(run.status.success(), "{run:?}");
     let receipt: Value = serde_json::from_slice(&run.stdout).unwrap();
     let result = &receipt["result"];
@@ -298,6 +356,27 @@ fn offline_pair_clip_keeps_original_clocks_and_checks_an_existing_pair() {
     let history = json!([first_clip, {"before":next_window, "after":next_window}]);
     assert_eq!(manifest["clip_history"], history);
     let narrower_folder = result["folder"].as_str().unwrap();
+    let packed = packet_cli(
+        root,
+        &[
+            "pack-packet-excerpts",
+            folder,
+            "--output-file",
+            "portable.zip",
+        ],
+    );
+    assert!(packed.status.success(), "{packed:?}");
+    fs::create_dir(root.join("zip exports")).unwrap();
+    let run = narrow_pair("portable.zip", "zip exports");
+    assert!(run.status.success(), "{run:?}");
+    let receipt: Value = serde_json::from_slice(&run.stdout).unwrap();
+    let archive_folder = receipt["result"]["folder"].as_str().unwrap();
+    for name in ["before.pcap", "after.pcap", "w11term-packet-excerpts.json"] {
+        assert_eq!(
+            fs::read(Path::new(archive_folder).join(name)).unwrap(),
+            fs::read(Path::new(narrower_folder).join(name)).unwrap()
+        );
+    }
     let report = compare_excerpts(
         root,
         narrower_folder,
@@ -338,7 +417,7 @@ fn offline_pair_clip_keeps_original_clocks_and_checks_an_existing_pair() {
     let mut tampered = fs::read(&source).unwrap();
     *tampered.last_mut().unwrap() ^= 1;
     fs::write(source, tampered).unwrap();
-    let failed = packet_cli(root, &narrower);
+    let failed = narrow_pair(folder, "exports");
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("File SHA-256 differs"));
     assert_eq!(fs::read_dir(root.join("exports")).unwrap().count(), 2);
