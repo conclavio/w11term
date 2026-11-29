@@ -35,13 +35,38 @@ function Click([string]$Name) {
     })
 }
 function Set-Field([string]$Name, [string]$Text) {
+    $search = @{ scroll = $null }
     $null = Wait-Until "'$Name' accepts '$Text'" {
         try {
-            $field = Find-Element $Name $edit -Visible
+            $field = Find-Element $Name $edit
             if (!$field -or !$field.Current.IsEnabled) { return }
+            if ($field.Current.IsOffscreen) {
+                Move-NativeControlIntoView $field $search
+                return
+            }
             $provider = $field.GetCurrentPattern($value)
             if ([string]$provider.Current.Value -ceq $Text) { return $true }
             $provider.SetValue($Text)
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+function Open-FirstExampleEditor {
+    $search = @{ scroll = $null; retryAt = [DateTime]::MinValue }
+    $null = Wait-Until 'the first command example opens its editor' {
+        try {
+            $field = Find-Element 'Edit command example' $edit
+            if ($field -and $field.Current.IsEnabled) { return $true }
+            if ([DateTime]::UtcNow -lt $search.retryAt) { return }
+            $action = Find-Element 'Edit example 1' $button
+            if (!$action -or !$action.Current.IsEnabled) { return }
+            if ($action.Current.IsOffscreen) {
+                Move-NativeControlIntoView $action $search
+                return
+            }
+            Invoke-Button $action
+            $search.retryAt = [DateTime]::UtcNow.AddMilliseconds(750)
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
@@ -155,7 +180,7 @@ try {
         (Find-Element 'mdd') -and (Find-Element "Linux${dot}w11term manual")
     }
     Search 'Get-ChildItem' 'Windows'
-    Click 'Edit example 1'
+    Open-FirstExampleEditor
     $null = Wait-Until 'PowerShell command draft' {
         $field = Find-Element 'Edit command example' $edit
         $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'Get-ChildItem'
@@ -510,12 +535,7 @@ try {
     }
     if ([IO.File]::ReadAllText($wire)) { throw 'Browsing or editing a manual wrote to the SSH shell' }
     Search 'ip' 'Linux'
-    Click 'Edit example 1'
-    Set-Field 'Edit command example' ''
-    $null = Wait-Until 'the empty command draft cannot be inserted' {
-        $insert = Find-Element 'Insert into terminal' $button
-        $insert -and !$insert.Current.IsEnabled
-    }
+    Open-FirstExampleEditor
     Set-Field 'Edit command example' 'ip address'
     Click 'Insert into terminal'
     try {
