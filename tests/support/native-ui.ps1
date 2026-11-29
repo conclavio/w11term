@@ -228,8 +228,8 @@ function Get-NativeMenuAction([string]$TriggerName, [string]$Name, [string]$Subm
     $menu = [System.Windows.Automation.ControlType]::MenuItem
     try {
         Invoke-Button (Wait-Until "'$TriggerName' button" {
-            $trigger = Find-Element $TriggerName $button -Visible
-            if ($trigger -and $trigger.Current.IsEnabled) { return $trigger }
+            $visibleTrigger = Find-Element $TriggerName $button -Visible
+            if ($visibleTrigger -and $visibleTrigger.Current.IsEnabled) { return $visibleTrigger }
             if ($Reveal) { & $Reveal }
         })
     } catch {

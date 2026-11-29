@@ -202,10 +202,7 @@ function Find-RecentArtifact($Entries, [string[]]$Names) {
 }
 
 function Start-SavedComparison {
-    Invoke-Button (Wait-Until 'comparison picker is enabled' {
-        $start = Find-Element ('Compare saved diagnostics' + [char]0x2026) $button
-        if ($start -and $start.Current.IsEnabled) { $start }
-    })
+    Invoke-Button (Get-NativeMenuAction 'More diagnostic file actions' ('Compare saved diagnostics' + [char]0x2026))
 }
 
 function Wait-PacketComparison {
@@ -354,9 +351,10 @@ try {
             (Find-Element $differentCpuSampling)
     }
     Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
-    Invoke-Button (Wait-Until 'forgetting the reopened comparison is available' {
-        $forget = Find-Element "Forget comparison $cpuPair" $button
-        if ($forget -and $forget.Current.IsEnabled) { $forget }
+    $comparisonActions = "Comparison actions for $cpuPair"
+    $search = @{scroll = $null}
+    Invoke-Button (Get-NativeMenuAction $comparisonActions 'Forget comparison' -Reveal {
+        Move-NativeControlIntoView (Find-Element $comparisonActions $button) $search
     })
     $null = Wait-Until 'forgetting removes the comparison and keeps its saved files' {
         $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
@@ -404,6 +402,19 @@ try {
     Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
     $browse = Wait-Until 'open a diagnostic directly from the overview' {
         Find-Element ('Open saved diagnostic' + [char]0x2026) $button
+    }
+    $overflow = Wait-Until 'the file overflow shares the open button row' {
+        $more = Find-Element 'More diagnostic file actions' $button -Visible
+        if ($more) {
+            $openRect = $browse.Current.BoundingRectangle
+            $moreRect = $more.Current.BoundingRectangle
+            if ($openRect.Height -gt 0 -and $moreRect.Height -gt 0 -and
+                $openRect.Right -le $moreRect.Left -and $moreRect.Top -lt $openRect.Bottom -and
+                $openRect.Top -lt $moreRect.Bottom) { $more }
+        }
+    }
+    if ($overflow.Current.BoundingRectangle.Width -gt ($overflow.Current.BoundingRectangle.Height * 1.1)) {
+        throw 'The file overflow is wider than an icon button'
     }
     Invoke-Button $browse
     $picker = Wait-Until 'owned diagnostic picker' { Find-OwnedDialog 'Open saved diagnostic' }
@@ -763,9 +774,7 @@ try {
             (Join-Path $State 'saved packets.pcap'))
     }
     Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
-    Invoke-Button (Wait-Until 'open paired packet excerpts button' {
-        Find-Element ('Open paired packet excerpts' + [char]0x2026) $button
-    })
+    Invoke-Button (Get-NativeMenuAction 'More diagnostic file actions' ('Open paired packet excerpts' + [char]0x2026))
     $dialog = Wait-Until 'owned packet excerpt folder picker' { Find-OwnedDialog 'Open paired packet excerpts' }
     Select-DialogItem $dialog 'Copied packet pair'
     $null = Wait-Until 'accept the packet excerpt folder' { [FixtureDialog]::ClickButton($dialog, 1) }

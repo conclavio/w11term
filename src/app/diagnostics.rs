@@ -83,13 +83,14 @@ fn remembered_packet_capture(entry: &Entry) -> packet_capture::CaptureInput {
 #[derive(Default)]
 pub(super) struct Recent {
     entries: Vec<RecentRow>,
-    comparisons: Vec<Arc<SavedComparison>>,
+    comparisons: Vec<ComparisonRow>,
     baseline: Option<Arc<Entry>>,
     edits: VecDeque<Edit>,
     pending: bool,
     status: Option<String>,
     catalog_error: Option<String>,
     file_picker: Option<Arc<()>>,
+    file_menu: RefCell<Option<Menu>>,
 }
 
 type ControlReply = tokio::sync::oneshot::Sender<Result<serde_json::Value, String>>;
@@ -125,6 +126,11 @@ struct RecentRow {
     menu: RefCell<Option<(BaselineMenu, Menu)>>,
 }
 
+struct ComparisonRow {
+    comparison: Arc<SavedComparison>,
+    menu: RefCell<Option<Menu>>,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum BaselineMenu {
     Unavailable,
@@ -143,7 +149,24 @@ impl Recent {
                 return;
             }
         };
-        self.comparisons = catalog.comparisons.into_iter().map(Arc::new).collect();
+        let mut comparisons = std::mem::take(&mut self.comparisons);
+        self.comparisons = catalog
+            .comparisons
+            .into_iter()
+            .map(|comparison| {
+                if let Some(index) = comparisons
+                    .iter()
+                    .position(|row| *row.comparison == comparison)
+                {
+                    comparisons.swap_remove(index)
+                } else {
+                    ComparisonRow {
+                        comparison: Arc::new(comparison),
+                        menu: RefCell::new(None),
+                    }
+                }
+            })
+            .collect();
         let mut previous = std::mem::take(&mut self.entries);
         self.entries = catalog
             .entries
@@ -282,6 +305,45 @@ fn ssh_endpoint(user: &str, host: &str, port: u16) -> String {
     } else {
         format!("{user}@{host}:{port}")
     }
+}
+
+fn overview_action(label: &str, name: &str, glyph: &str, action: Callback<()>) -> View {
+    Button::new()
+        .style(ButtonStyle::Subtle)
+        .automation_name(name)
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .horizontal_content_alignment(HorizontalAlignment::Stretch)
+        .padding(Thickness::xy(6.0, 4.0))
+        .min_height(34.0)
+        .on_click(action)
+        .content(
+            Grid::new()
+                .columns([GridLength::Pixel(18.0), GridLength::Star(1.0)])
+                .column_spacing(8.0)
+                .children((
+                    FontIcon::new().glyph(glyph),
+                    TextBlock::new()
+                        .grid_column(1)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .text(label)
+                        .text_trimming(TextTrimming::CharacterEllipsis)
+                        .tooltip_with(title_tools::below(label)),
+                )),
+        )
+}
+
+fn overview_caption(text: &str) -> TextBlock {
+    TextBlock::new()
+        .text(text)
+        .font_size(12.0)
+        .foreground(Color::rgb(184, 184, 184))
+}
+
+fn overview_row_caption(text: &str) -> View {
+    overview_caption(text)
+        .margin(Thickness::new(32.0, 0.0, 0.0, 0.0))
+        .text_trimming(TextTrimming::CharacterEllipsis)
+        .tooltip_with(title_tools::below(text))
 }
 
 fn diagnostic_file_menu(
@@ -819,6 +881,7 @@ impl TerminalApp {
             .diagnostics_recent
             .comparisons
             .iter()
+            .map(|row| &row.comparison)
             .find(|comparison| comparison.same_sources(selected))
         else {
             return;
@@ -1024,40 +1087,29 @@ impl TerminalApp {
             }
             None => "Select a connected Linux SSH pane to run diagnostics.".into(),
         };
-        let row = |label: &str, hint: &str, action: fn() -> Message| {
+        let tool = |label: &str, glyph: &str, action: fn() -> Message| {
             KeyedView::new(
                 label,
-                StackPanel::new().spacing(3.0).children((
-                    Button::new()
-                        .on_click(ctx.callback(move |_| action()))
-                        .content(label),
-                    TextBlock::new()
-                        .text(hint)
-                        .text_wrapping(TextWrapping::Wrap),
-                )),
+                overview_action(label, label, glyph, ctx.callback(move |_| action())),
             )
         };
-        let rows = [
-            row(
-                triage::LABEL,
-                "Collect or open a Linux performance report.",
-                || Message::Triage(triage::Action::Open),
+        let tools = [
+            KeyedView::new(
+                "diagnostic-tools-heading",
+                TextBlock::new().text("Tools").font_size(16.0),
             ),
-            row(
-                flame_graph::LABEL,
-                "Profile CPU activity or open folded stacks.",
-                || Message::FlameGraph(flame_graph::Action::Open),
-            ),
-            row(
-                packet_capture::LABEL,
-                "Record packets and save a Wireshark capture.",
-                || Message::PacketCapture(packet_capture::Action::Open),
-            ),
-            row(
-                syscall_view::LABEL,
-                "Record, inspect, or compare Linux syscall traces.",
-                || Message::SyscallView(syscall_view::Action::Show),
-            ),
+            tool(triage::LABEL, "\u{e9d9}", || {
+                Message::Triage(triage::Action::Open)
+            }),
+            tool(flame_graph::LABEL, "\u{e9d2}", || {
+                Message::FlameGraph(flame_graph::Action::Open)
+            }),
+            tool(packet_capture::LABEL, "\u{e968}", || {
+                Message::PacketCapture(packet_capture::Action::Open)
+            }),
+            tool(syscall_view::LABEL, "\u{e8fd}", || {
+                Message::SyscallView(syscall_view::Action::Show)
+            }),
         ];
         let activity = self.diagnostics_activity_rows(ctx);
         let pinned = self.diagnostics_stored_rows(true, ctx);
@@ -1086,44 +1138,52 @@ impl TerminalApp {
                 )
             })
         });
+        let close = "Close diagnostics overview";
         Grid::new()
-            .rows([GridLength::Auto, GridLength::Star(1.0)])
+            .rows([GridLength::Auto, GridLength::Auto, GridLength::Star(1.0)])
             .children((
                 Grid::new()
                     .columns([GridLength::Star(1.0), GridLength::Auto])
                     .column_spacing(8.0)
-                    .margin(12.0)
+                    .margin(Thickness::new(12.0, 10.0, 12.0, 8.0))
                     .children((
-                        TextBlock::new()
-                            .automation_name("Diagnostics overview panel")
-                            .text("Diagnostics")
-                            .font_size(18.0),
-                        Button::new()
+                        StackPanel::new().spacing(2.0).children((
+                            TextBlock::new()
+                                .automation_name("Diagnostics overview panel")
+                                .text("Diagnostics")
+                                .font_size(18.0),
+                            overview_caption(&triage::display_output(&destination))
+                                .text_wrapping(TextWrapping::Wrap),
+                        )),
+                        title_tools::button(close)
                             .grid_column(1)
-                            .automation_name("Close diagnostics overview")
                             .on_click(ctx.callback(|_| Message::Diagnostics(Action::Close)))
-                            .content("Close"),
+                            .content(
+                                FontIcon::new()
+                                    .glyph("\u{e8bb}")
+                                    .tooltip_with(title_tools::below(close)),
+                            ),
                     )),
-                Border::new().grid_row(1).padding(12.0).content(
-                    ScrollViewer::new().content(
-                        StackPanel::new().spacing(12.0).keyed_children(
-                            std::iter::once(KeyedView::new(
-                                "target",
-                                TextBlock::new()
-                                    .text(triage::display_output(&destination))
-                                    .text_wrapping(TextWrapping::Wrap),
-                            ))
-                            .chain(status)
-                            .chain(self.diagnostics_file_actions(ctx))
-                            .chain(baseline)
-                            .chain(activity)
-                            .chain(pinned)
-                            .chain(self.diagnostics_comparison_rows(ctx))
-                            .chain(rows)
-                            .chain(recent),
+                Border::new()
+                    .grid_row(1)
+                    .margin(Thickness::new(12.0, 0.0, 12.0, 8.0))
+                    .content(self.diagnostics_file_toolbar(ctx)),
+                Border::new()
+                    .grid_row(2)
+                    .padding(Thickness::new(12.0, 0.0, 12.0, 12.0))
+                    .content(
+                        ScrollViewer::new().content(
+                            StackPanel::new().spacing(5.0).keyed_children(
+                                status
+                                    .chain(baseline)
+                                    .chain(activity)
+                                    .chain(self.diagnostics_comparison_rows(ctx))
+                                    .chain(tools)
+                                    .chain(pinned)
+                                    .chain(recent),
+                            ),
                         ),
                     ),
-                ),
             ))
     }
 
@@ -1136,7 +1196,8 @@ impl TerminalApp {
             "comparison-history-heading",
             TextBlock::new().text("Recent comparisons").font_size(16.0),
         )];
-        for (index, comparison) in recent.comparisons.iter().enumerate() {
+        for (index, row) in recent.comparisons.iter().enumerate() {
+            let comparison = &row.comparison;
             let kind = match comparison.kind {
                 Kind::TriageReport => "Linux triage reports",
                 Kind::CpuProfile => "CPU profiles",
@@ -1151,36 +1212,54 @@ impl TerminalApp {
                     format!("{filename} (+{})", paths.len() - 1)
                 }
             });
-            let caption = format!("{kind} · {before} → {after}");
-            let forget_label = format!("Forget comparison {caption}");
-            let reopen = comparison.clone();
-            let forget = comparison.clone();
+            let sides = format!("{before} → {after}");
+            let caption = format!("{kind} · {sides}");
+            let more = format!("Comparison actions for {caption}");
+            let open = comparison.clone();
+            let menu = row
+                .menu
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    let selected = comparison.clone();
+                    Menu::new(
+                        [MenuItem::item("forget", "Forget comparison")],
+                        ctx.callback(move |label: String| {
+                            if label == "Forget comparison" {
+                                Message::Diagnostics(Action::ForgetComparison(selected.clone()))
+                            } else {
+                                Message::ControlIdle
+                            }
+                        }),
+                    )
+                })
+                .clone();
             rows.push(KeyedView::new(
                 format!("saved-comparison-{index}"),
                 Grid::new()
                     .columns([GridLength::Star(1.0), GridLength::Auto])
-                    .column_spacing(6.0)
+                    .column_spacing(4.0)
                     .children((
-                        Button::new()
-                            .automation_name(format!("Reopen comparison {caption}"))
-                            .horizontal_alignment(HorizontalAlignment::Stretch)
-                            .on_click(ctx.callback(move |_| {
-                                Message::Diagnostics(Action::ReopenComparison(reopen.clone()))
-                            }))
-                            .content(
-                                TextBlock::new()
-                                    .text(caption)
-                                    .text_trimming(TextTrimming::CharacterEllipsis),
+                        StackPanel::new().children((
+                            overview_action(
+                                kind,
+                                &format!("Reopen comparison {caption}"),
+                                "\u{e8ab}",
+                                ctx.callback(move |_| {
+                                    Message::Diagnostics(Action::ReopenComparison(open.clone()))
+                                }),
                             ),
-                        Button::new()
-                            .grid_column(1)
-                            .style(ButtonStyle::Subtle)
-                            .automation_name(forget_label)
-                            .is_enabled(!recent.pending)
-                            .on_click(ctx.callback(move |_| {
-                                Message::Diagnostics(Action::ForgetComparison(forget.clone()))
-                            }))
-                            .content("Forget"),
+                            overview_row_caption(&sides),
+                        )),
+                        Border::new().grid_column(1).content(
+                            title_tools::button(&more)
+                                .is_enabled(!recent.pending)
+                                .content(
+                                    FontIcon::new()
+                                        .glyph("\u{e712}")
+                                        .tooltip_with(title_tools::below(more)),
+                                )
+                                .menu(menu),
+                        ),
                     )),
             ));
         }
@@ -1224,7 +1303,8 @@ impl TerminalApp {
             } else {
                 String::new()
             };
-            let location = artifact_location(artifact);
+            let detail =
+                triage::display_output(&format!("{kind}{scope} · {}", artifact_location(artifact)));
             let open = entry.clone();
             let menu = diagnostic_file_menu(
                 row,
@@ -1235,33 +1315,26 @@ impl TerminalApp {
             );
             rows.push(KeyedView::new(
                 format!("recent-{index}"),
-                StackPanel::new().spacing(3.0).children((
-                    Grid::new()
-                        .columns([GridLength::Star(1.0), GridLength::Auto])
-                        .column_spacing(6.0)
-                        .children((
-                            Button::new()
-                                .automation_name(format!("Reopen {filename}"))
-                                .horizontal_alignment(HorizontalAlignment::Stretch)
-                                .on_click(ctx.callback(move |_| {
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(4.0)
+                    .children((
+                        StackPanel::new().children((
+                            overview_action(
+                                &filename,
+                                &format!("Reopen {filename}"),
+                                "\u{e8a5}",
+                                ctx.callback(move |_| {
                                     Message::Diagnostics(Action::Recent(
                                         open.clone(),
                                         RecentAction::Open,
                                     ))
-                                }))
-                                .content(
-                                    TextBlock::new()
-                                        .text(&filename)
-                                        .text_trimming(TextTrimming::CharacterEllipsis),
-                                ),
-                            Border::new().grid_column(1).content(menu),
+                                }),
+                            ),
+                            overview_row_caption(&detail),
                         )),
-                    TextBlock::new()
-                        .text(triage::display_output(&format!(
-                            "{kind}{scope} · {location}"
-                        )))
-                        .text_wrapping(TextWrapping::Wrap),
-                )),
+                        Border::new().grid_column(1).content(menu),
+                    )),
             ));
         }
         rows
@@ -1271,17 +1344,15 @@ impl TerminalApp {
         let row = |label, key, activity: &Activity, open: Callback<()>| {
             let item = KeyedView::new(
                 key,
-                StackPanel::new().spacing(3.0).children((
-                    Button::new()
-                        .automation_name(format!("Open {label} activity"))
-                        .on_click(open)
-                        .content(format!("{label} activity")),
-                    TextBlock::new()
-                        .text(triage::display_output(&activity.endpoint))
-                        .text_wrapping(TextWrapping::Wrap),
-                    TextBlock::new()
-                        .text(triage::display_output(activity.summary()))
-                        .text_wrapping(TextWrapping::Wrap),
+                StackPanel::new().children((
+                    overview_action(
+                        &format!("{label} activity"),
+                        &format!("Open {label} activity"),
+                        "\u{e917}",
+                        open,
+                    ),
+                    overview_row_caption(&triage::display_output(&activity.endpoint)),
+                    overview_row_caption(&triage::display_output(activity.summary())),
                 )),
             );
             (matches!(activity.state, ActivityState::Finished(_)), item)

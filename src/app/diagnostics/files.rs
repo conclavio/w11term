@@ -32,6 +32,9 @@ fn message(action: Action) -> Message {
     Message::Diagnostics(super::Action::Files(action))
 }
 
+const COMPARE: &str = "Compare saved diagnostics…";
+const OPEN_EXCERPTS: &str = "Open paired packet excerpts…";
+
 fn artifact(paths: Vec<PathBuf>) -> Result<Artifact> {
     ensure!(
         paths.iter().all(|path| path.is_absolute()),
@@ -99,60 +102,74 @@ fn open_selection(paths: Vec<PathBuf>) -> Result<Option<Selection>> {
 }
 
 impl TerminalApp {
-    pub(super) fn diagnostics_file_actions(&self, ctx: &ViewContext<Self>) -> Vec<KeyedView> {
-        let idle = self.diagnostics_recent.file_picker.is_none();
-        let open = KeyedView::new(
-            "open-diagnostic-file",
-            Border::new()
-                .background(Color::rgb(45, 45, 45))
-                .padding(10.0)
-                .drop_policy(idle.then(|| {
-                    DragDropPolicy::new().storage_items(
-                        DragDropAction::new(DragDropOperation::Copy)
-                            .caption("Open saved diagnostic"),
+    pub(super) fn diagnostics_file_toolbar(&self, ctx: &ViewContext<Self>) -> View {
+        let recent = &self.diagnostics_recent;
+        let idle = recent.file_picker.is_none();
+        let menu = recent
+            .file_menu
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                Menu::new(
+                    [
+                        MenuItem::item("compare", COMPARE),
+                        MenuItem::item("open-excerpts", OPEN_EXCERPTS),
+                    ],
+                    ctx.callback(|label: String| match label.as_str() {
+                        COMPARE => message(Action::BrowseComparison),
+                        OPEN_EXCERPTS => message(Action::BrowseExcerptFolder),
+                        _ => Message::ControlIdle,
+                    }),
+                )
+            })
+            .clone();
+        let more = "More diagnostic file actions";
+        let buttons = StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(4.0)
+            .children((
+                Button::new()
+                    .style(ButtonStyle::Accent)
+                    .min_height(36.0)
+                    .is_enabled(idle)
+                    .on_click(ctx.callback(|_| message(Action::Browse)))
+                    .content("Open saved diagnostic…"),
+                title_tools::button(more)
+                    .is_enabled(idle)
+                    .content(
+                        FontIcon::new()
+                            .glyph("\u{e712}")
+                            .tooltip_with(title_tools::below(more)),
                     )
-                }))
-                .on_drop(ctx.callback(|data| message(Action::Dropped(data))))
-                .content(
-                    StackPanel::new().spacing(6.0).children((
-                        Button::new()
-                            .is_enabled(idle)
-                            .on_click(ctx.callback(|_| message(Action::Browse)))
-                            .content("Open saved diagnostic…"),
-                        Button::new()
-                            .is_enabled(idle)
-                            .on_click(ctx.callback(|_| message(Action::BrowseExcerptFolder)))
-                            .content("Open paired packet excerpts…"),
-                        TextBlock::new()
-                            .text(
-                                "Drop a diagnostic file, packet excerpt folder or packet ZIP here",
-                            )
-                            .text_wrapping(TextWrapping::Wrap),
-                    )),
-                ),
-        );
-        let compare = KeyedView::new(
-            "compare-diagnostic-files",
-            Button::new()
-                .is_enabled(idle)
-                .on_click(ctx.callback(|_| message(Action::BrowseComparison)))
-                .content("Compare saved diagnostics…"),
-        );
+                    .menu(menu),
+            ));
+        #[cfg(not(feature = "ui-smoke"))]
+        let fixture = View::empty();
         #[cfg(feature = "ui-smoke")]
-        if let Some(path) = std::env::var_os("W11TERM_TEST_DIAGNOSTIC_DROP").map(PathBuf::from) {
-            return vec![
-                open,
-                compare,
-                KeyedView::new(
-                    "test-drop-diagnostic",
-                    Button::new()
-                        .is_enabled(idle)
-                        .on_click(ctx.callback(move |_| message(Action::DropFixture(path.clone()))))
-                        .content("Drop fixture diagnostic"),
-                ),
-            ];
-        }
-        vec![open, compare]
+        let fixture =
+            std::env::var_os("W11TERM_TEST_DIAGNOSTIC_DROP").map_or_else(View::empty, |path| {
+                let path = PathBuf::from(path);
+                Button::new()
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .is_enabled(idle)
+                    .on_click(ctx.callback(move |_| message(Action::DropFixture(path.clone()))))
+                    .content("Drop fixture diagnostic")
+            });
+        Border::new()
+            .background(Color::rgb(35, 35, 35))
+            .drop_policy(idle.then(|| {
+                DragDropPolicy::new().storage_items(
+                    DragDropAction::new(DragDropOperation::Copy).caption("Open saved diagnostic"),
+                )
+            }))
+            .on_drop(ctx.callback(|data| message(Action::Dropped(data))))
+            .content(
+                StackPanel::new().spacing(5.0).children((
+                    buttons,
+                    overview_caption("Drop a diagnostic file, excerpt folder, or ZIP here")
+                        .text_wrapping(TextWrapping::Wrap),
+                    fixture,
+                )),
+            )
     }
 
     pub(super) fn diagnostic_files_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
