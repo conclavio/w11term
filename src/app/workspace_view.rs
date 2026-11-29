@@ -6,6 +6,7 @@ use w11term::workspace::{
 mod duplicate;
 mod manage;
 mod save;
+mod search;
 mod transfer;
 pub(super) use duplicate::{ClosedPane, ClosedTab, ClosedTabWindow, PreparedTabLayout};
 #[cfg(feature = "ui-smoke")]
@@ -13,7 +14,7 @@ pub(super) use save::Action as SaveWorkspaceAction;
 
 impl TerminalApp {
     pub(super) fn control_repair_workspace(
-        &self,
+        &mut self,
         name: &str,
         replacements: &BTreeMap<String, String>,
     ) -> anyhow::Result<serde_json::Value> {
@@ -21,6 +22,15 @@ impl TerminalApp {
         let expected = store.entry(name)?;
         let profiles = self.store.load()?;
         let updated_panes = store.repair_profiles(name, &expected, replacements, &profiles)?;
+        if let Some(page) = self.saved_workspaces_page_mut() {
+            match store.entry(name) {
+                Ok(entry) => {
+                    page.workspaces
+                        .insert(name.to_owned(), (&entry.layout).into());
+                }
+                Err(error) => page.status = format!("{error:#}"),
+            }
+        }
         Ok(serde_json::json!({
             "name": name, "window_id": self.registry.window_id(), "replacements": replacements,
             "updated_panes": updated_panes,
@@ -45,14 +55,8 @@ impl TerminalApp {
             &self._control,
             window_id,
         )?;
-        let manager = self
-            .tabs
-            .entries()
-            .iter()
-            .find(|tab| matches!(tab.value.page, Page::Workspaces(_)))
-            .map(|tab| tab.id);
-        if let Some(page) = manager.and_then(|id| self.workspace_page_mut(id)) {
-            page.insert_saved_name(name);
+        if let Some(page) = self.saved_workspaces_page_mut() {
+            page.workspaces.insert(name.to_owned(), (&workspace).into());
         }
         Ok(serde_json::json!({
             "name": name,
@@ -143,7 +147,7 @@ pub(super) struct WorkspacePage {
     name: String,
     query: String,
     switching: bool,
-    names: Vec<String>,
+    workspaces: search::Index,
     status: String,
     startup: Option<StartupEditor>,
     editor: Option<manage::Editor>,
@@ -152,19 +156,13 @@ pub(super) struct WorkspacePage {
 }
 
 impl WorkspacePage {
-    fn insert_saved_name(&mut self, name: &str) {
-        if let Err(index) = self
-            .names
-            .binary_search_by(|saved| saved.as_str().cmp(name))
-        {
-            self.names.insert(index, name.to_owned());
-        }
-    }
-
-    fn reload_names(&mut self) {
+    fn reload_workspaces(&mut self) {
         match WorkspaceStore::open().and_then(|store| store.load()) {
             Ok(catalog) => {
-                self.names = catalog.into_keys().collect();
+                self.workspaces = catalog
+                    .into_iter()
+                    .map(|(name, layout)| (name, (&layout).into()))
+                    .collect();
                 self.status.clear();
             }
             Err(error) => self.status = format!("{error:#}"),
@@ -323,6 +321,7 @@ impl TerminalApp {
                 }
             }
             WorkspaceAction::Show => {
+                self.refresh_profiles();
                 let page = self
                     .tabs
                     .entries()
@@ -345,7 +344,7 @@ impl TerminalApp {
                     page.editor = None;
                     page.replacement = None;
                     page.transfer.review = None;
-                    page.reload_names();
+                    page.reload_workspaces();
                 }
                 self.activate(context);
             }
@@ -444,6 +443,16 @@ impl TerminalApp {
             }
             WorkspaceAction::Transfer(id, action) => self.workspace_transfer(id, action, context),
         }
+    }
+
+    fn saved_workspaces_page_mut(&mut self) -> Option<&mut WorkspacePage> {
+        let id = self
+            .tabs
+            .entries()
+            .iter()
+            .find(|tab| matches!(tab.value.page, Page::Workspaces(_)))?
+            .id;
+        self.workspace_page_mut(id)
     }
 
     fn workspace_page_mut(&mut self, id: TabId) -> Option<&mut WorkspacePage> {
@@ -590,7 +599,7 @@ impl TerminalApp {
             return ScrollViewer::new().content(panel);
         }
         let name = page.name.trim();
-        let existing = page.names.iter().any(|entry| entry == name);
+        let existing = page.workspaces.contains_key(name);
         let save_label = if existing {
             "Update saved workspace"
         } else {
@@ -649,7 +658,7 @@ impl TerminalApp {
                     .text_wrapping(TextWrapping::Wrap),
             ),
         ];
-        if !page.names.is_empty() {
+        if !page.workspaces.is_empty() {
             children.push(KeyedView::new(
                 "list",
                 TextBlock::new().text("Switch workspace").font_size(18.0),
@@ -658,25 +667,25 @@ impl TerminalApp {
                 "filter",
                 TextBox::new()
                     .automation_name("Find workspace")
-                    .placeholder_text("Find workspace")
+                    .placeholder_text("Name, tab, pane, profile or SSH host")
                     .text(&page.query)
                     .on_text_changed(context.callback(move |query| {
                         Message::Workspace(WorkspaceAction::Search(id, query))
                     })),
             ));
         }
-        let mut matches = matching_names(&page.names, &page.query).peekable();
-        if !page.names.is_empty() && matches.peek().is_none() {
+        let matches = search::matching_names(&page.workspaces, &self.catalog.profiles, &page.query);
+        if !page.workspaces.is_empty() && matches.is_empty() {
             children.push(KeyedView::new(
                 "no-matches",
                 TextBlock::new().text("No matching workspaces"),
             ));
         }
         for name in matches {
-            let switch = name.clone();
-            let saved = name.clone();
-            let window = name.clone();
-            let manage = name.clone();
+            let switch = name.to_owned();
+            let saved = name.to_owned();
+            let window = name.to_owned();
+            let manage = name.to_owned();
             children.push(KeyedView::new(
                 format!("workspace-{name}"),
                 Grid::new()
@@ -697,7 +706,7 @@ impl TerminalApp {
                             .horizontal_content_alignment(HorizontalAlignment::Left)
                             .content(
                                 TextBlock::new()
-                                    .text(name.as_str())
+                                    .text(name)
                                     .text_trimming(TextTrimming::CharacterEllipsis),
                             ),
                         Button::new()
@@ -740,13 +749,6 @@ impl TerminalApp {
                 .keyed_children(children),
         )
     }
-}
-
-fn matching_names<'a>(names: &'a [String], query: &str) -> impl Iterator<Item = &'a String> {
-    let query = query.trim().to_lowercase();
-    names
-        .iter()
-        .filter(move |name| name.to_lowercase().contains(&query))
 }
 
 /// Resolve every source before starting connections, including when opening a workspace at launch.
@@ -929,7 +931,7 @@ impl TerminalApp {
                 );
                 let page = self.workspace_page_mut(id).expect("workspace page");
                 assert_eq!(page.status, format!("Saved {NAME}"));
-                assert!(page.names.iter().any(|name| name == NAME));
+                assert!(page.workspaces.contains_key(NAME));
                 let workspace = WorkspaceStore::open()
                     .unwrap()
                     .load()
@@ -1003,17 +1005,6 @@ mod tests {
     use w11term::pane_layout::{Axis, Layout};
     use w11term::tabs::TabTitle;
     use w11term::workspace::WorkspaceTab;
-
-    #[test]
-    fn workspace_search_preserves_names_and_matches_case_insensitive_substrings() {
-        let names = vec![String::from("Admin console"), String::from("Test rig")];
-        assert_eq!(
-            matching_names(&names, "  CoNs  ").collect::<Vec<_>>(),
-            [&names[0]]
-        );
-        assert_eq!(matching_names(&names, "").count(), 2);
-        assert_eq!(matching_names(&names, "absent").count(), 0);
-    }
 
     fn demo(slot: u64) -> SavedLayout {
         SavedLayout::Leaf(SavedPane {

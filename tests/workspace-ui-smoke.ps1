@@ -66,7 +66,7 @@ try {
     $env:W11TERM_SETTINGS_PATH = Join-Path $state 'settings.json'
     [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","workspaces":"F8"}}', $encoding)
     Remove-Item -LiteralPath Env:W11TERM_UI_SMOKE, Env:W11TERM_WORKSPACE_SMOKE -ErrorAction SilentlyContinue
-    [IO.File]::WriteAllText($profiles, '{"profiles":{}}', $encoding)
+    [IO.File]::WriteAllText($profiles, '{"profiles":{"Build remote":{"host":"build.example.test","port":2290,"user":"ops","auth":"none"}}}', $encoding)
     $fixture = @'
 {
   "version": 1,
@@ -75,15 +75,19 @@ try {
       "active_tab": 0,
       "tabs": [
         {"title": "Build console", "focused": 22, "layout": {"type": "split", "axis": "columns", "ratio": 0.3333333333333333,
-          "first":  {"type": "leaf", "slot": 11, "source": {"kind": "demo"}},
+          "first":  {"type": "leaf", "slot": 11, "pane_name": "Log tail", "source": {"kind": "demo"}},
           "second": {"type": "leaf", "slot": 22, "source": {"kind": "demo"}}}},
         {"focused": 33, "layout": {"type": "leaf", "slot": 33, "source": {"kind": "demo"}}}
       ]
     },
     "missing-profile": {
       "active_tab": 0,
-      "tabs": [{"focused": 44, "layout": {"type": "leaf", "slot": 44,
-        "source": {"kind": "saved_profile", "value": "absent-profile"}}}]
+      "tabs": [
+        {"focused": 44, "layout": {"type": "leaf", "slot": 44,
+          "source": {"kind": "saved_profile", "value": "absent-profile"}}},
+        {"focused": 55, "layout": {"type": "leaf", "slot": 55,
+          "source": {"kind": "saved_profile", "value": "Build remote"}}}
+      ]
     }
   }
 }
@@ -125,6 +129,20 @@ try {
     foreach ($attempt in 1..2) {
         $search = Open-WorkspacePicker
         if ($attempt -eq 1) {
+            $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('absent-profile')
+            $null = Wait-Until 'find a workspace by its saved SSH profile' {
+                (Find-Element 'Switch to workspace missing-profile') -and
+                    -not (Find-Element 'Switch to workspace two-tabs')
+            }
+            $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('ops@build.example.test:2291 abprof')
+            $null = Wait-Until 'an unmatched SSH port produces no results' {
+                Find-Element 'No matching workspaces'
+            }
+            $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('ops@build.example.test:2290 abprof')
+            $null = Wait-Until 'find a workspace by its SSH endpoint and profile abbreviation' {
+                (Find-Element 'Switch to workspace missing-profile') -and
+                    -not (Find-Element 'Switch to workspace two-tabs')
+            }
             Invoke-Button (Wait-Until 'broken fixture workspace' { Find-Element 'Switch to workspace missing-profile' })
             $null = Wait-Until 'failed child error in the open picker' { Find-Element 'Unknown workspace profile absent-profile' }
             $terminal.Refresh()
@@ -133,7 +151,8 @@ try {
             $null = Wait-Until 'workspace minimized' { [WorkspaceFocus]::IsIconic($targetWindow) }
             $search = Wait-Until 'search field after failed launch' { Find-Element 'Find workspace' }
         }
-        $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('TWO')
+        $query = if ($attempt -eq 1) { 'TWO' } else { 'bcon lgt' }
+        $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($query)
         $switch = Wait-Until 'filtered switch result' {
             if (-not (Find-Element 'Switch to workspace missing-profile')) { Find-Element 'Switch to workspace two-tabs' }
         }

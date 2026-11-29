@@ -77,8 +77,8 @@ impl TerminalApp {
                     .and_then(|store| store.save_checked(&name, &draft.layout, None, |_| Ok(())))
                 {
                     Ok(()) => {
+                        page.workspaces.insert(name.clone(), (&draft.layout).into());
                         page.transfer.review = None;
-                        page.insert_saved_name(&name);
                         page.query.clear();
                         page.status = format!("Imported workspace {name}");
                     }
@@ -218,23 +218,15 @@ fn summarize(workspace: &Workspace) -> String {
             let _ = write!(summary, " · {}", diagnostics::safe_text(title.as_str()));
         }
         summary.push('\n');
-        let mut remaining = vec![&tab.layout];
-        while let Some(layout) = remaining.pop() {
-            match layout {
-                SavedLayout::Leaf(pane) => {
-                    if let Some(name) = &pane.pane_name {
-                        let _ = write!(summary, "{} · ", diagnostics::safe_text(name.as_str()));
-                    }
-                    let _ = writeln!(
-                        summary,
-                        "{}",
-                        diagnostics::safe_text(&describe(&pane.source))
-                    );
-                }
-                SavedLayout::Split { first, second, .. } => {
-                    remaining.extend([second.as_ref(), first.as_ref()])
-                }
+        for pane in tab.layout.panes() {
+            if let Some(name) = &pane.pane_name {
+                let _ = write!(summary, "{} · ", diagnostics::safe_text(name.as_str()));
             }
+            let _ = writeln!(
+                summary,
+                "{}",
+                diagnostics::safe_text(&describe(&pane.source))
+            );
         }
     }
     summary

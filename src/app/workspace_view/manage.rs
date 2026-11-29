@@ -71,7 +71,7 @@ impl WorkspacePage {
             Action::Open(_) => {}
             Action::Back => {
                 self.editor = None;
-                self.reload_names();
+                self.reload_workspaces();
             }
             action => {
                 let Some(editor) = &mut self.editor else {
@@ -84,7 +84,8 @@ impl WorkspacePage {
                         return;
                     }
                     Action::ReviewDuplicate if matches!(editor.mode, Mode::Manage) => {
-                        editor.mode = Mode::Duplicate(copy_name(&editor.original, &self.names));
+                        editor.mode =
+                            Mode::Duplicate(copy_name(&editor.original, &self.workspaces));
                         return;
                     }
                     Action::CopyName(name) => {
@@ -116,12 +117,16 @@ impl WorkspacePage {
                     Action::ApplyRepair if let Mode::Repair(draft) = &editor.mode => {
                         match draft.apply(&editor.original, &editor.entry, profiles) {
                             Ok(remaining) => {
-                                self.status = format!("Saved repaired layout {}", editor.original);
+                                let mut status =
+                                    format!("Saved repaired layout {}", editor.original);
                                 if remaining != 0 {
-                                    self.status
-                                        .push_str(". Some SSH profiles still need replacements.");
+                                    status.push_str(". Some SSH profiles still need replacements.");
                                 }
                                 self.editor = None;
+                                self.reload_workspaces();
+                                if self.status.is_empty() {
+                                    self.status = status;
+                                }
                             }
                             Err(error) => self.status = format!("{error:#}"),
                         }
@@ -148,9 +153,9 @@ impl WorkspacePage {
                     Change::Remove => store.remove(&editor.original, &editor.entry),
                 });
                 match result {
-                    Ok(names) => {
+                    Ok(_) => {
                         let updates_entered_name = self.name.trim() == editor.original;
-                        self.status = match change {
+                        let status = match change {
                             Change::Rename(name) => {
                                 if updates_entered_name {
                                     self.name = name.clone();
@@ -169,8 +174,11 @@ impl WorkspacePage {
                                 format!("Removed saved workspace {}", editor.original)
                             }
                         };
-                        self.names = names;
                         self.editor = None;
+                        self.reload_workspaces();
+                        if self.status.is_empty() {
+                            self.status = status;
+                        }
                     }
                     Err(error) => self.status = format!("{error:#}"),
                 }
@@ -179,14 +187,14 @@ impl WorkspacePage {
     }
 }
 
-fn copy_name(source: &str, names: &[String]) -> String {
+fn copy_name(source: &str, workspaces: &search::Index) -> String {
     let base = format!("{source} copy");
-    if names.binary_search(&base).is_err() {
+    if !workspaces.contains_key(&base) {
         return base;
     }
     (2..)
         .map(|number| format!("{base} {number}"))
-        .find(|name| names.binary_search(name).is_err())
+        .find(|name| !workspaces.contains_key(name))
         .expect("finite workspace catalog")
 }
 

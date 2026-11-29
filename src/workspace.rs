@@ -336,6 +336,21 @@ impl SavedLayout {
         }
     }
 
+    pub fn panes(&self) -> impl Iterator<Item = &SavedPane> {
+        let mut pending = vec![self];
+        std::iter::from_fn(move || {
+            while let Some(layout) = pending.pop() {
+                match layout {
+                    Self::Leaf(pane) => return Some(pane),
+                    Self::Split { first, second, .. } => {
+                        pending.extend([second.as_ref(), first.as_ref()]);
+                    }
+                }
+            }
+            None
+        })
+    }
+
     fn capture(
         layout: &Layout,
         depth: usize,

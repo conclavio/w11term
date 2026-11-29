@@ -70,7 +70,7 @@ impl TerminalApp {
             Ok((layout, None)) => self.persist_workspace(id, &name, &layout, None),
             Err(error) => {
                 if let Some(page) = self.workspace_page_mut(id) {
-                    page.reload_names();
+                    page.reload_workspaces();
                     page.status = format!("{error:#}");
                 }
             }
@@ -95,7 +95,7 @@ impl TerminalApp {
         if let Some(page) = self.workspace_page_mut(id) {
             page.status = match result {
                 Ok(()) => {
-                    page.insert_saved_name(name);
+                    page.workspaces.insert(name.to_owned(), layout.into());
                     if expected.is_some() {
                         format!("Updated {name}")
                     } else {
@@ -103,7 +103,7 @@ impl TerminalApp {
                     }
                 }
                 Err(error) => {
-                    page.reload_names();
+                    page.reload_workspaces();
                     format!("{error:#}")
                 }
             };
