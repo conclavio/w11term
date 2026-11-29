@@ -24,10 +24,11 @@ pub enum Change {
     Back,
 }
 
-#[derive(Default)]
 pub(super) struct Editor {
     name: String,
     query: String,
+    query_changed: OnceCell<Callback<String>>,
+    matches: Vec<usize>,
     page: usize,
     checked: BTreeMap<usize, Choice>,
     profile_names: BTreeMap<usize, String>,
@@ -35,6 +36,19 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn new(report: &ImportReport, query: &str) -> Self {
+        Self {
+            name: String::new(),
+            query: query.to_owned(),
+            query_changed: OnceCell::new(),
+            matches: matching_aliases(report, query),
+            page: 0,
+            checked: BTreeMap::new(),
+            profile_names: BTreeMap::new(),
+            error: String::new(),
+        }
+    }
+
     fn profile_name<'a>(&'a self, index: usize, alias: &'a ImportedAlias) -> &'a str {
         self.profile_names
             .get(&index)
@@ -66,21 +80,9 @@ impl Editor {
         }
     }
 
-    fn matches(&self, report: &ImportReport) -> Vec<usize> {
-        let query = self.query.trim().to_lowercase();
-        report
-            .aliases
-            .iter()
-            .enumerate()
-            .filter_map(|(index, alias)| {
-                (query.is_empty() || alias.name.to_lowercase().contains(&query)).then_some(index)
-            })
-            .collect()
-    }
-
-    fn shown<'a>(&self, matches: &'a [usize]) -> &'a [usize] {
-        let start = (self.page * PAGE_SIZE).min(matches.len());
-        &matches[start..(start + PAGE_SIZE).min(matches.len())]
+    fn shown(&self) -> &[usize] {
+        let start = (self.page * PAGE_SIZE).min(self.matches.len());
+        &self.matches[start..(start + PAGE_SIZE).min(self.matches.len())]
     }
 
     fn available(
@@ -149,7 +151,7 @@ impl Editor {
         match change {
             Change::Name(name) => self.name = name,
             Change::Profile(index, name)
-                if self.shown(&self.matches(report)).contains(&index)
+                if self.shown().contains(&index)
                     && report.aliases.get(index).is_some_and(|alias| {
                         alias.options.is_some()
                             && self.choice(index, alias, catalog) != Ok(Choice::Reuse)
@@ -158,26 +160,24 @@ impl Editor {
                 self.profile_names.insert(index, name);
             }
             Change::Filter(query) if query != self.query => {
+                self.matches = matching_aliases(report, &query);
                 self.query = query;
                 self.page = 0;
             }
-            Change::Page(page) if page < self.matches(report).len().div_ceil(PAGE_SIZE) => {
-                self.page = page
-            }
+            Change::Page(page) if page < self.matches.len().div_ceil(PAGE_SIZE) => self.page = page,
             Change::Check(index, selected)
-                if self.shown(&self.matches(report)).contains(&index)
+                if self.shown().contains(&index)
                     && report.aliases.get(index).is_some_and(|alias| {
                         self.choice(index, alias, catalog) == Ok(selected)
                     }) =>
             {
                 self.checked.insert(index, selected);
             }
-            Change::Uncheck(index) if self.shown(&self.matches(report)).contains(&index) => {
+            Change::Uncheck(index) if self.shown().contains(&index) => {
                 self.checked.remove(&index);
             }
             Change::CheckPage(available)
-                if available
-                    == self.available(self.shown(&self.matches(report)), report, catalog) =>
+                if available == self.available(self.shown(), report, catalog) =>
             {
                 self.checked.extend(available);
             }
@@ -196,8 +196,7 @@ impl Editor {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let action = move |change| Message::ImportConfig(Action::Group(id, revision, change));
-        let matches = self.matches(report);
-        let shown = self.shown(&matches);
+        let shown = self.shown();
         let available = self.available(shown, report, catalog);
         let entries = self.entries(report, catalog);
         let valid =
@@ -208,7 +207,7 @@ impl Editor {
         } else {
             &self.error
         };
-        let pages = matches.len().div_ceil(PAGE_SIZE).max(1);
+        let pages = self.matches.len().div_ceil(PAGE_SIZE).max(1);
         let page = self.page;
         let new = self
             .checked
@@ -295,9 +294,15 @@ impl Editor {
                         .on_text_changed(ctx.callback(move |name| action(Change::Name(name)))),
                     TextBox::new()
                         .automation_name("Filter OpenSSH aliases")
-                        .placeholder_text("Filter aliases")
+                        .placeholder_text("Search by alias, host, user or port")
                         .text(&self.query)
-                        .on_text_changed(ctx.callback(move |query| action(Change::Filter(query)))),
+                        .on_text_changed(
+                            self.query_changed
+                                .get_or_init(|| {
+                                    ctx.callback(move |query| action(Change::Filter(query)))
+                                })
+                                .clone(),
+                        ),
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)
@@ -471,7 +476,7 @@ mod tests {
         catalog
             .profiles
             .insert("via".into(), alias("other").options.unwrap());
-        let mut editor = Editor::default();
+        let mut editor = Editor::new(&report, "");
         assert_eq!(
             editor.choice(1, &report.aliases[1], &catalog),
             Err("Profile name already exists. Enter a different name.")
@@ -482,10 +487,14 @@ mod tests {
         );
 
         assert_eq!(
-            editor.available(editor.shown(&editor.matches(&report)), &report, &catalog),
+            editor.available(editor.shown(), &report, &catalog),
             vec![(0, Choice::Reuse), (2, Choice::New)]
         );
-        editor.edit(Change::Filter("WEB".into()), &report, &catalog);
+        editor.edit(
+            Change::Filter("WB ops@web.test:22".into()),
+            &report,
+            &catalog,
+        );
         editor.edit(
             Change::CheckPage(vec![(0, Choice::Reuse), (2, Choice::New)]),
             &report,
@@ -508,6 +517,41 @@ mod tests {
     }
 
     #[test]
+    fn group_starts_with_preview_filter_and_bulk_checks_stay_with_their_page() {
+        let report = ImportReport {
+            aliases: (0..27).map(|i| alias(&format!("build-{i:02}"))).collect(),
+            warnings: vec![],
+        };
+        let catalog = Profiles::default();
+        let query = "BLD ops@build-03.test:22";
+        let mut editor = Editor::new(&report, query);
+        assert_eq!(editor.query, query);
+        assert_eq!(editor.shown(), [3]);
+
+        editor.edit(Change::Filter(String::new()), &report, &catalog);
+        editor.edit(Change::Page(1), &report, &catalog);
+        assert_eq!(editor.shown(), [24, 25, 26]);
+        let last_page = editor.available(editor.shown(), &report, &catalog);
+        editor.edit(Change::CheckPage(last_page.clone()), &report, &catalog);
+
+        editor.edit(Change::Filter(query.into()), &report, &catalog);
+        assert_eq!(editor.page, 0);
+        assert_eq!(editor.shown(), [3]);
+        editor.edit(Change::Uncheck(24), &report, &catalog);
+        editor.edit(Change::CheckPage(last_page), &report, &catalog);
+        assert_eq!(
+            editor.checked.keys().copied().collect::<Vec<_>>(),
+            [24, 25, 26]
+        );
+        let filtered = editor.available(editor.shown(), &report, &catalog);
+        editor.edit(Change::CheckPage(filtered), &report, &catalog);
+        assert_eq!(
+            editor.checked.keys().copied().collect::<Vec<_>>(),
+            [3, 24, 25, 26]
+        );
+    }
+
+    #[test]
     fn changing_a_selected_alias_name_preserves_scope_and_checks_hidden_names() {
         let report = ImportReport {
             aliases: vec![alias("gateway"), alias("via"), alias("web")],
@@ -517,7 +561,7 @@ mod tests {
         catalog
             .profiles
             .insert("via".into(), alias("different").options.unwrap());
-        let mut editor = Editor::default();
+        let mut editor = Editor::new(&report, "");
         editor.edit(Change::Check(2, Choice::New), &report, &catalog);
         editor.edit(Change::Filter("via".into()), &report, &catalog);
         editor.edit(Change::Profile(1, "web".into()), &report, &catalog);

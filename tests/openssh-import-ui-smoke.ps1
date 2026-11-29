@@ -204,8 +204,20 @@ Host web
     }
     Click 'Save profile'
     $null = Wait-Until 'gateway saved for reuse' { Find-Element 'Saved profile gateway' }
+    $gatewayQuery = 'GTW jump :2201'
+    (Field 'Search OpenSSH aliases').SetValue($gatewayQuery)
+    $null = Wait-Until 'the alias preview keeps the matching gateway selected' {
+        (Field 'Search OpenSSH aliases').Current.Value -ceq $gatewayQuery -and
+            (Find-Element "Destination`njump@gateway.test:2201 (SSH agent key $gatewayFingerprint via $gatewayAgent, host key alias bastion.key.test)")
+    }
     Click $groupAction
     $checkBox = [System.Windows.Automation.ControlType]::CheckBox
+    $null = Wait-Until 'group review inherits the alias search' {
+        (Field 'Filter OpenSSH aliases').Current.Value -ceq $gatewayQuery -and
+            (Find-Element 'Include OpenSSH alias gateway' $checkBox) -and
+            !(Find-Element 'Include OpenSSH alias web' $checkBox)
+    }
+    (Field 'Filter OpenSSH aliases').SetValue('')
     foreach ($alias in @('gateway','web','via','blocked')) {
         $check = Wait-Until "reviewed alias $alias" { Find-Element "Include OpenSSH alias $alias" $checkBox }
         if ($check.Current.IsEnabled -ne ($alias -in @('gateway','web'))) {
@@ -213,17 +225,27 @@ Host web
         }
     }
     (Field 'OpenSSH group name').SetValue('Imported fleet')
+    (Field 'Filter OpenSSH aliases').SetValue($gatewayQuery)
+    $null = Wait-Until 'the gateway search limits the bulk selection' {
+        (Find-Element 'Include OpenSSH alias gateway' $checkBox) -and
+            !(Find-Element 'Include OpenSSH alias web' $checkBox)
+    }
     Click 'Check shown aliases'
     $dot = [char]0xb7
-    $null = Wait-Until 'one existing and one new profile checked' {
+    $null = Wait-Until 'one existing profile checked' {
+        Find-Element "1 checked $dot 0 new $dot 1 existing $dot Page 1 of 1"
+    }
+    (Field 'Filter OpenSSH aliases').SetValue('WB pilot :2300')
+    $null = Wait-Until 'a fuzzy name and port hide gateway without clearing its check' {
+        !(Find-Element 'Include OpenSSH alias gateway' $checkBox) -and
+            (Find-Element 'Include OpenSSH alias web' $checkBox) -and
+            (Find-Element "1 checked $dot 0 new $dot 1 existing $dot Page 1 of 1")
+    }
+    Click 'Check shown aliases'
+    $null = Wait-Until 'one existing and one new profile checked across searches' {
         Find-Element "2 checked $dot 1 new $dot 1 existing $dot Page 1 of 1"
     }
-    (Field 'Filter OpenSSH aliases').SetValue('WEB')
-    $null = Wait-Until 'filter hides gateway without clearing either check' {
-        !(Find-Element 'Include OpenSSH alias gateway' $checkBox) -and
-            (Find-Element "2 checked $dot 1 new $dot 1 existing $dot Page 1 of 1")
-    }
-    (Field 'Filter OpenSSH aliases').SetValue('VIA')
+    (Field 'Filter OpenSSH aliases').SetValue('VA pilot :2222')
     $null = Wait-Until 'filter isolates the conflicting alias' {
         (Find-Element 'Include OpenSSH alias via' $checkBox) -and
             !(Find-Element 'Include OpenSSH alias web' $checkBox)

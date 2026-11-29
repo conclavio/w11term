@@ -394,13 +394,11 @@ impl TerminalApp {
                     && page.revision == revision
                     && page.picking.is_none()
                     && page.group.is_none()
-                    && page
-                        .report
-                        .as_ref()
-                        .is_some_and(|report| !report.aliases.is_empty())
+                    && let Some(report) = &page.report
+                    && !report.aliases.is_empty()
                 {
                     page.revision += 1;
-                    page.group = Some(Box::default());
+                    page.group = Some(Box::new(group::Editor::new(report, &page.query)));
                 }
             }
             Action::Group(id, revision, change) => self.edit_config_group(id, revision, change),
