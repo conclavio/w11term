@@ -438,9 +438,18 @@ try {
     $null = Wait-Until 'West recent commands excludes the East submission' {
         (Find-Element 'west-probe' $button) -and !(Find-Element 'east-probe' $button)
     }
+    $recentField = 'Search recent group commands'
+    (Wait-CheckBox 'Fuzzy recent group command search' Off).Toggle()
+    $null = Wait-CheckBox 'Fuzzy recent group command search' On
+    (Field $recentField).SetValue('easprb')
+    $null = Wait-Until 'searching for the East draft in West returns no matches' { Find-Element 'No matching recent commands' }
+    (Field $recentField).SetValue('wstprb | easprb')
+    $null = Wait-Until 'fuzzy recall stays scoped to the current group' {
+        (Find-Element 'west-probe' $button) -and !(Find-Element 'east-probe' $button)
+    }
     Press-Key 27
     $null = Wait-Until 'West recent command picker closes' {
-        !(Find-Element 'Search recent group commands' $edit)
+        !(Find-Element $recentField $edit)
     }
 
     $findHost = 'Find SSH host in group' + [char]0x2026

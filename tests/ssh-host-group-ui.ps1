@@ -1700,6 +1700,19 @@ try {
     $null = Wait-Until 'recent search finds an older full command without regard to case' {
         (Find-Element 'while-slow' $button) -and !(Find-Element 'shared-status' $button)
     }
+    $recentFuzzy = 'Fuzzy recent group command search'
+    $null = Wait-CheckBox $recentFuzzy Off
+    (Command-Editor $recent).SetValue('wlsw ^while !shared')
+    $null = Wait-Until 'the fuzzy expression has no literal match' { Find-Element 'No matching recent commands' }
+    Press-Key 0x75 # F6 enables fuzzy search in the Ctrl+R picker.
+    $null = Wait-CheckBox $recentFuzzy On
+    $null = Wait-Until 'the abbreviated query finds the exact recall command' {
+        (Find-Element 'while-slow' $button) -and !(Find-Element 'shared-status' $button)
+    }
+    Press-Key 0x70 # F1 opens help while retaining the filter.
+    $null = Wait-Until 'recent command search help is visible' { Find-Element 'Recent group command search syntax' }
+    Press-Key 0x70
+    $null = Wait-Until 'recent command search help closes' { !(Find-Element 'Recent group command search syntax') }
     Press-Key 13
     Wait-CommandDraft 'while-slow'
     $null = Wait-Until 'recall leaves the current submission and hidden East selection in place' {

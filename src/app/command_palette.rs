@@ -81,6 +81,7 @@ impl Search {
     pub(super) fn fuzzy_search_label(self) -> Option<&'static str> {
         match self {
             Self::RunningCommands => Some("Fuzzy running command search"),
+            Self::GroupRecent(_) => Some("Fuzzy recent group command search"),
             Self::GroupRuns(_) | Self::WindowGroupRuns(WindowRunScope::All) => {
                 Some("Fuzzy group run search")
             }
@@ -1086,8 +1087,13 @@ impl TerminalApp {
         filter_commands(self.saved_command_rows(target).collect(), query)
     }
 
-    pub(super) fn group_recent_command_rows(&self, group: TabId, query: &str) -> Vec<Row> {
-        self.recent_group_commands(group, query)
+    pub(super) fn group_recent_command_rows(
+        &self,
+        group: TabId,
+        query: &str,
+        fuzzy: bool,
+    ) -> Vec<Row> {
+        self.recent_group_commands(group, query, fuzzy)
             .map(|(submission, command)| Row {
                 id: CommandId::GroupRecentCommand(group, submission),
                 label: command.into(),
@@ -1396,6 +1402,16 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 r"Use \ to escape a space or operator, as in ^pane\ 2$.",
             ],
         ),
+        Search::GroupRecent(_) => (
+            "Recent group command search syntax",
+            [
+                "Press F6 or check Fuzzy search to use search operators.",
+                "gst matches git status by letters in order. 'status' matches a whole word.",
+                "^git matches a command prefix. !debug excludes a term.",
+                r"Use \ to escape spaces or operators. \| finds a literal pipe.",
+                "Enter loads the exact command into the draft for review.",
+            ],
+        ),
         Search::GroupRuns(_) | Search::WindowGroupRuns(WindowRunScope::All) => (
             "Group run search syntax",
             [
@@ -1593,6 +1609,7 @@ pub(super) fn view(
             Search::ClosedTabs => "closed tab",
             Search::CommandHistory => "command history",
             Search::RunningCommands => "running command",
+            Search::GroupRecent(_) => "recent group command",
             Search::GroupRuns(_) | Search::WindowGroupRuns(WindowRunScope::All) => "group run",
             Search::WindowGroupRuns(WindowRunScope::ArmedOutputAlerts) => "armed output alert",
             Search::Bookmarks(..) => "scrollback bookmark",
@@ -1644,6 +1661,7 @@ pub(super) fn view(
                     Search::Bookmarks(..) => "Close bookmark search",
                     Search::SavedManuals => "Close saved manual search",
                     Search::SavedCommands(_) => "Close saved command search",
+                    Search::GroupRecent(_) => "Close recent group command search",
                     _ => "Close command palette",
                 })
                 .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerCancel)))

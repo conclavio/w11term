@@ -1319,7 +1319,7 @@ impl TerminalApp {
                 self.saved_library_rows(target, query)
             }
             Mode::Commands(command_palette::Search::GroupRecent(group)) => {
-                self.group_recent_command_rows(group, query)
+                self.group_recent_command_rows(group, query, fuzzy)
             }
             Mode::Commands(command_palette::Search::GroupRuns(group)) => {
                 self.group_run_rows(group, query, fuzzy)
@@ -1639,9 +1639,9 @@ impl TerminalApp {
             Mode::Commands(command_palette::Search::RunningCommands) => {
                 PickerStage::RunningCommands
             }
-            Mode::Commands(
-                command_palette::Search::GroupRuns(_) | command_palette::Search::WindowGroupRuns(_),
-            ) => PickerStage::GroupRuns,
+            Mode::Commands(search) if search.fuzzy_search_label().is_some() => {
+                PickerStage::FuzzyCommands
+            }
             _ if mode.supports_search_syntax() => PickerStage::SearchSyntax,
             Mode::Commands(_) => PickerStage::Commands,
             _ => PickerStage::Search,

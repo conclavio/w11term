@@ -43,7 +43,7 @@ pub enum PickerStage {
     ClosedTabs,
     CommandHistory,
     RunningCommands,
-    GroupRuns,
+    FuzzyCommands,
     Placement,
 }
 
@@ -1697,7 +1697,7 @@ impl State {
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands
-                        | PickerStage::GroupRuns,
+                        | PickerStage::FuzzyCommands,
                         0x70,
                     ) if modifiers().is_empty() => Shortcut::PickerSearchHelp,
                     (PickerStage::Palette, 0x0d) if modifiers() == KeyModifiers::CTRL => {
@@ -1716,7 +1716,7 @@ impl State {
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands
-                        | PickerStage::GroupRuns,
+                        | PickerStage::FuzzyCommands,
                         0x09,
                     ) => Shortcut::PickerMove(if modifiers().contains(KeyModifiers::SHIFT) {
                         -1
@@ -1732,7 +1732,7 @@ impl State {
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands
-                        | PickerStage::GroupRuns,
+                        | PickerStage::FuzzyCommands,
                         0x0d,
                     ) => Shortcut::PickerAccept,
                     (
@@ -1744,7 +1744,7 @@ impl State {
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands
-                        | PickerStage::GroupRuns,
+                        | PickerStage::FuzzyCommands,
                         0x26,
                     ) => Shortcut::PickerMove(-1),
                     (
@@ -1756,7 +1756,7 @@ impl State {
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands
-                        | PickerStage::GroupRuns,
+                        | PickerStage::FuzzyCommands,
                         0x28,
                     ) => Shortcut::PickerMove(1),
                     (PickerStage::CommandHistory, 0x75) if modifiers().is_empty() => {
@@ -1774,7 +1774,7 @@ impl State {
                     (PickerStage::CommandHistory, 0x53) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerSaveHistory
                     }
-                    (PickerStage::RunningCommands | PickerStage::GroupRuns, 0x75)
+                    (PickerStage::RunningCommands | PickerStage::FuzzyCommands, 0x75)
                         if modifiers().is_empty() =>
                     {
                         Shortcut::PickerToggleFuzzy
