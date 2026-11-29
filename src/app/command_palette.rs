@@ -57,7 +57,12 @@ impl Search {
     pub(super) fn supports_search_syntax(self) -> bool {
         matches!(
             self,
-            Self::Window | Self::Tabs | Self::Windows | Self::ClosedTabs | Self::Profiles(_)
+            Self::Window
+                | Self::Tabs
+                | Self::Windows
+                | Self::Workspaces
+                | Self::ClosedTabs
+                | Self::Profiles(_)
         )
     }
 
@@ -365,7 +370,7 @@ pub(super) fn profile_search_rows(
     destination: ProfileDestination,
     query: &str,
 ) -> Vec<Row> {
-    let pattern = query::Query::profiles(query);
+    let pattern = query::Query::names_and_details(query);
     let query = query.trim().to_lowercase();
     let mut matches = Vec::new();
     for name in &catalog.profile_order {
@@ -460,7 +465,7 @@ fn search_tabs(
 
 impl TerminalApp {
     pub(super) fn closed_tab_rows(&self, query: &str) -> Vec<Row> {
-        let pattern = query::Query::profiles(query);
+        let pattern = query::Query::names_and_details(query);
         let mut matches: Vec<_> = self
             .closed_tabs
             .iter()
@@ -1262,7 +1267,7 @@ impl TerminalApp {
     }
 }
 
-fn search_help(height: f64, mode: Search) -> View {
+pub(super) fn search_help(height: f64, mode: Search) -> View {
     let (heading, tips) = match mode {
         Search::Profiles(_) => (
             "Profile search syntax",
@@ -1304,6 +1309,16 @@ fn search_help(height: f64, mode: Search) -> View {
                 "Combine a name with a profile or SSH address. :2222$ matches the SSH port.",
             ],
         ),
+        Search::Workspaces => (
+            "Workspace search syntax",
+            [
+                "bcon matches Build console by letters in order.",
+                "'build matches a literal substring. 'logs' matches a whole word.",
+                r"^build matches the start of a name. ^build\ console$ matches the whole name.",
+                "!staging excludes a term. build | ops matches either term.",
+                "Combine names with SSH addresses. ^ops@ :2290$ matches an SSH user and port.",
+            ],
+        ),
         _ => (
             "Command search syntax",
             [
@@ -1316,6 +1331,24 @@ fn search_help(height: f64, mode: Search) -> View {
         ),
     };
     search_guide(height, heading, tips)
+}
+
+pub(super) fn search_help_button(
+    topic: &str,
+    visible: bool,
+    shortcut: bool,
+    click: Callback<()>,
+) -> View {
+    let verb = if visible { "Hide" } else { "Show" };
+    let label = format!("{verb} {topic} search syntax");
+    let hint = if shortcut { " · F1" } else { "" };
+    Button::new()
+        .grid_column(1)
+        .style(ButtonStyle::Subtle)
+        .automation_name(&label)
+        .on_click(click)
+        .content("?")
+        .tooltip_with(title_tools::below(format!("{label}{hint}")))
 }
 
 pub(super) fn search_guide(height: f64, heading: &str, tips: [&str; 5]) -> View {
@@ -1427,19 +1460,16 @@ pub(super) fn view(
             Search::Profiles(_) => "profile",
             Search::Tabs => "tab",
             Search::Windows => "window",
+            Search::Workspaces => "workspace",
             Search::ClosedTabs => "closed tab",
             _ => "command",
         };
-        let verb = if show_help { "Hide" } else { "Show" };
-        Button::new()
-            .grid_column(1)
-            .style(ButtonStyle::Subtle)
-            .automation_name(format!("{verb} {topic} search syntax"))
-            .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerSearchHelp)))
-            .content("?")
-            .tooltip_with(title_tools::below(format!(
-                "{verb} {topic} search syntax · F1"
-            )))
+        search_help_button(
+            topic,
+            show_help,
+            true,
+            ctx.callback(|_| Message::Shortcut(Shortcut::PickerSearchHelp)),
+        )
     } else {
         View::empty()
     };
@@ -1484,7 +1514,7 @@ pub(super) fn view(
         ));
     let pattern = match mode {
         Search::Window => Some(query::Query::new(query)),
-        Search::Profiles(_) => Some(query::Query::profiles(query)),
+        Search::Profiles(_) => Some(query::Query::names_and_details(query)),
         _ => None,
     }
     .filter(|query| !query.is_empty());

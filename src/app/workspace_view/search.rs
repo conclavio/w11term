@@ -1,5 +1,8 @@
-use crate::app::{command_palette::fuzzy::rank_names, host_groups::ssh_address};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::app::{command_palette::query::Query, host_groups::ssh_address};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 use w11term::{
     options::{Profiles, SshOptions},
     workspace::{SavedSource, Workspace, WorkspaceIdentity, WorkspaceStore},
@@ -83,21 +86,16 @@ impl Metadata {
         }
     }
 
-    fn addresses(&self, profiles: &BTreeMap<String, SshOptions>) -> String {
-        let mut addresses = String::new();
-        for target in &self.ssh_addresses {
-            addresses.push_str(target);
-            addresses.push(' ');
-        }
-        for ssh in self
-            .ssh_profiles
+    fn addresses<'a>(&'a self, catalog: &'a Profiles) -> impl Iterator<Item = Cow<'a, str>> {
+        self.ssh_addresses
             .iter()
-            .filter_map(|name| profiles.get(name))
-        {
-            addresses.push_str(&address(ssh));
-            addresses.push(' ');
-        }
-        addresses
+            .map(|target| Cow::Borrowed(target.as_str()))
+            .chain(
+                self.ssh_profiles
+                    .iter()
+                    .filter_map(|name| catalog.profiles.get(name))
+                    .map(|ssh| Cow::Owned(address(ssh))),
+            )
     }
 }
 
@@ -117,25 +115,26 @@ pub(in crate::app) fn matching_names<'a>(
         return ordered.into_iter().map(|(name, _)| name.as_str()).collect();
     }
 
-    let words: Vec<_> = query.split_whitespace().collect();
+    let pattern = Query::names_and_details(&query);
     let mut matches: Vec<_> = index
         .iter()
         .filter_map(|(name, metadata)| {
             let folded = name.to_lowercase();
-            if folded == query {
-                return Some((0, Default::default(), name.as_str()));
-            }
-            if folded.contains(&query) {
-                return Some((1, Default::default(), name.as_str()));
-            }
-            let labels =
-                std::iter::once(name.as_str()).chain(metadata.labels.iter().map(String::as_str));
-            let rank = rank_names(labels, &metadata.addresses(&catalog.profiles), &words)?;
-            Some((2, rank, name.as_str()))
+            let fields = std::iter::once(name)
+                .chain(&metadata.labels)
+                .map(|label| (Cow::Borrowed(label.as_str()), true))
+                .chain(metadata.addresses(catalog).map(|target| (target, false)));
+            let rank = pattern.rank_text_fields(fields)?;
+            Some((
+                folded != query,
+                !folded.contains(&query),
+                rank,
+                name.as_str(),
+            ))
         })
         .collect();
     matches.sort_unstable();
-    matches.into_iter().map(|(_, _, name)| name).collect()
+    matches.into_iter().map(|(_, _, _, name)| name).collect()
 }
 
 #[cfg(test)]
@@ -248,6 +247,9 @@ mod tests {
             "ntlg bdrm",
             "ops@build.example.test:2290 ntrl",
             "remote@[2001:db8::44]:2223",
+            r"^night\ operations$ ntrl 'log' !staging",
+            "^ops@ | ^build ^remote@ :2290$ :2223$",
+            "remote@[2001:db8::44]:2223$ !:22$",
         ] {
             assert_eq!(
                 matching_names(&index, &profiles, query),
@@ -257,6 +259,10 @@ mod tests {
         }
         for query in [
             "root@build.example.test",
+            "^night !^network",
+            "'builds'",
+            "bldxmpl",
+            r"^ops@build.example.test:2290\ remote@",
             "secret-command",
             "secret-key",
             "secret-dir",

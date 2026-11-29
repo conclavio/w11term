@@ -119,7 +119,7 @@ impl Query {
         Self { groups, can_fuzz }
     }
 
-    pub(super) fn profiles(input: &str) -> Self {
+    pub(in crate::app) fn names_and_details(input: &str) -> Self {
         Self {
             can_fuzz: super::fuzzy::can_abbreviate_name,
             ..Self::new(input)
@@ -144,16 +144,22 @@ impl Query {
         )
     }
 
-    pub(in crate::app) fn rank_text_fields<'a>(
+    pub(in crate::app) fn rank_text_fields<T: AsRef<str>>(
         &self,
-        fields: impl Iterator<Item = (&'a str, bool)>,
+        fields: impl Iterator<Item = (T, bool)>,
     ) -> Option<Rank> {
+        if self.is_empty() {
+            return Some(Default::default());
+        }
         let fields: Vec<_> = fields
-            .map(|(text, abbreviate)| (text, text.to_lowercase(), abbreviate))
+            .map(|(text, abbreviate)| {
+                let folded = text.as_ref().to_lowercase();
+                (text, folded, abbreviate)
+            })
             .collect();
         let mut fields: Vec<_> = fields
             .iter()
-            .map(|(text, folded, abbreviate)| Field::new(text, folded, *abbreviate))
+            .map(|(text, folded, abbreviate)| Field::new(text.as_ref(), folded, *abbreviate))
             .collect();
         self.match_fields(&mut fields, None)
     }
@@ -374,7 +380,7 @@ mod tests {
             ("ops@fleet.example:2222", false),
             ("Tab 3", false),
         ];
-        let rank = |input| Query::profiles(input).rank_text_fields(fields.into_iter());
+        let rank = |input| Query::names_and_details(input).rank_text_fields(fields.into_iter());
         assert!(rank(r"oprtns 'build' ^ops@ :2222$ ^tab\ 3$ !scratch").is_some());
         assert!(rank("oprtns").unwrap() > rank("operations").unwrap());
         assert!(rank("fletexmpl").is_none());

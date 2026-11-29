@@ -163,6 +163,7 @@ impl TerminalApp {
 pub(super) struct WorkspacePage {
     name: String,
     query: String,
+    search_help: bool,
     switching: bool,
     workspaces: search::Index,
     status: String,
@@ -235,6 +236,7 @@ pub enum WorkspaceAction {
     CancelStartup(TabId),
     Name(TabId, String),
     Search(TabId, String),
+    ToggleSearchHelp(TabId),
     Switch(TabId, String),
     Switched(TabId, Result<(), String>),
     Save(TabId, save::Action),
@@ -372,6 +374,11 @@ impl TerminalApp {
             WorkspaceAction::Search(id, query) => {
                 if let Some(page) = self.workspace_page_mut(id) {
                     page.query = query;
+                }
+            }
+            WorkspaceAction::ToggleSearchHelp(id) => {
+                if let Some(page) = self.workspace_page_mut(id) {
+                    page.search_help = !page.search_help;
                 }
             }
             WorkspaceAction::Switch(id, name) => {
@@ -783,14 +790,32 @@ impl TerminalApp {
             ));
             children.push(KeyedView::new(
                 "filter",
-                TextBox::new()
-                    .automation_name("Find workspace")
-                    .placeholder_text("Name, tab, pane, profile or SSH host")
-                    .text(&page.query)
-                    .on_text_changed(context.callback(move |query| {
-                        Message::Workspace(WorkspaceAction::Search(id, query))
-                    })),
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .children((
+                        TextBox::new()
+                            .automation_name("Find workspace")
+                            .placeholder_text("Name, tab, pane, profile or SSH host")
+                            .text(&page.query)
+                            .on_text_changed(context.callback(move |query| {
+                                Message::Workspace(WorkspaceAction::Search(id, query))
+                            })),
+                        command_palette::search_help_button(
+                            "saved workspace",
+                            page.search_help,
+                            false,
+                            context.callback(move |_| {
+                                Message::Workspace(WorkspaceAction::ToggleSearchHelp(id))
+                            }),
+                        ),
+                    )),
             ));
+            if page.search_help {
+                children.push(KeyedView::new(
+                    "filter-help",
+                    command_palette::search_help(156.0, command_palette::Search::Workspaces),
+                ));
+            }
         }
         let matches = search::matching_names(&page.workspaces, &self.catalog, &page.query);
         if !page.workspaces.is_empty() && matches.is_empty() {

@@ -214,11 +214,23 @@ try {
     }
     Press-Key 13
     $field = Wait-PickerEditor 'Search workspaces' 'the command palette'
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('ops@build.example.test:2290 abprof')
+    $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+    $operatorQuery = '^missing abprof ^ops@ :2290$'
+    $field.GetCurrentPattern($valuePattern).SetValue($operatorQuery)
     $separator = ' ' + [char]0xb7 + ' '
     $null = Wait-Until 'the finder matches an address and shows the saved layout size' {
         (Find-Element "missing-profile    2 tabs$($separator)2 panes") -and
             -not (Find-Element "two-tabs    2 tabs$($separator)3 panes")
+    }
+    Press-Key 0x70 # F1 opens workspace search syntax.
+    $null = Wait-Until 'the syntax guide keeps the filtered workspace' {
+        (Find-Element 'Workspace search syntax') -and
+            (Find-Element "missing-profile    2 tabs$($separator)2 panes")
+    }
+    Press-Key 0x70
+    $null = Wait-Until 'closing the guide preserves the workspace query' {
+        -not (Find-Element 'Workspace search syntax') -and
+            (Find-Element 'Search workspaces').GetCurrentPattern($valuePattern).Current.Value -ceq $operatorQuery
     }
     Press-Key 13
     $null = Wait-Until 'a launch error stays inside the workspace finder' {
@@ -254,16 +266,32 @@ try {
     foreach ($attempt in 1..2) {
         $search = Open-WorkspacePicker
         if ($attempt -eq 1) {
-            $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('absent-profile')
+            $search.GetCurrentPattern($valuePattern).SetValue('^build !^missing')
+            $null = Wait-Until 'the Workspaces filter excludes the layout with the missing profile' {
+                (Find-Element 'Switch to workspace two-tabs') -and
+                    -not (Find-Element 'Switch to workspace missing-profile')
+            }
+            Invoke-Button (Find-Element 'Show saved workspace search syntax')
+            $null = Wait-Until 'the Workspaces page shows its syntax guide and keeps the filter' {
+                (Find-Element 'Workspace search syntax') -and
+                    (Find-Element 'Switch to workspace two-tabs') -and
+                    -not (Find-Element 'Switch to workspace missing-profile')
+            }
+            Invoke-Button (Find-Element 'Hide saved workspace search syntax')
+            $null = Wait-Until 'the Workspaces page dismisses syntax help' {
+                -not (Find-Element 'Workspace search syntax')
+            }
+            $search = Wait-Until 'the Workspaces filter after closing help' { Find-Element 'Find workspace' }
+            $search.GetCurrentPattern($valuePattern).SetValue('absent-profile')
             $null = Wait-Until 'find a workspace by its saved SSH profile' {
                 (Find-Element 'Switch to workspace missing-profile') -and
                     -not (Find-Element 'Switch to workspace two-tabs')
             }
-            $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('ops@build.example.test:2291 abprof')
+            $search.GetCurrentPattern($valuePattern).SetValue('^ops@ :2291$ abprof')
             $null = Wait-Until 'an unmatched SSH port produces no results' {
                 Find-Element 'No matching workspaces'
             }
-            $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('ops@build.example.test:2290 abprof')
+            $search.GetCurrentPattern($valuePattern).SetValue('^ops@ :2290$ abprof')
             $null = Wait-Until 'find a workspace by its SSH endpoint and profile abbreviation' {
                 (Find-Element 'Switch to workspace missing-profile') -and
                     -not (Find-Element 'Switch to workspace two-tabs')
