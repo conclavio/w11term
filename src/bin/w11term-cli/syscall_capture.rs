@@ -8,8 +8,9 @@ use w11term::{
     control::{Reply, Request, SyscallFilter, SyscallOptions},
     ssh::verify_syscall_capture_report,
     syscall_trace::{
-        ChangeCheckStatus, Comparison, SummaryBudget, SummaryBudgetMetric, SummaryBudgetStatus,
-        SummaryComparison, SummarySort, TimingThresholds, Trace, TraceInput, milliseconds_to_ns,
+        ChangeCheckStatus, Comparison, ComparisonKind, ComparisonScope, SummaryBudget,
+        SummaryBudgetMetric, SummaryBudgetStatus, SummaryComparison, SummarySort, TimingThresholds,
+        Trace, TraceInput, milliseconds_to_ns,
     },
 };
 
@@ -261,6 +262,7 @@ pub(super) const COMPARE_VERB: &str = "compare-syscall-traces";
 pub(super) const COMPARE_HELP: &str = concat!(
     "w11term-cli compare-syscall-traces --working PATH [--working PATH ...] ",
     "--failing PATH [--failing PATH ...] [--filter TEXT] [--include-timing] ",
+    "[--change-kind result|added|missing|count|unaligned|timing] ",
     "[--working-report PATH] [--failing-report PATH] ",
     "[--min-timing-ms MS] [--min-timing-percent PERCENT] ",
     "[--anchor WORKING_FILE:LINE,FAILING_FILE:LINE] [--fail-on-change] [--output-file PATH]",
@@ -272,6 +274,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
     let mut failing = Vec::new();
     let mut reports = [None, None];
     let mut filter = None;
+    let mut change_kind = None;
     let mut output_file = None;
     let mut include_timing = false;
     let mut minimum_ms = None;
@@ -292,6 +295,16 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
             "--include-timing" => {
                 ensure!(!include_timing, "specify {flag} only once");
                 include_timing = true;
+            }
+            "--change-kind" => {
+                ensure!(change_kind.is_none(), "specify {flag} only once");
+                let key = value()?;
+                change_kind = Some(
+                    ComparisonKind::CHOICES
+                        .into_iter()
+                        .find(|kind| kind.key() == key)
+                        .context("--change-kind requires result, added, missing, count, unaligned, or timing")?,
+                );
             }
             "--fail-on-change" => {
                 ensure!(!fail_on_change, "specify {flag} only once");
@@ -322,9 +335,10 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
             _ => bail!("unknown option {flag} for {COMPARE_VERB}"),
         }
     }
+    let scope = ComparisonScope::new(include_timing, change_kind);
     ensure!(
-        include_timing || (minimum_ms.is_none() && minimum_percent.is_none()),
-        "Timing thresholds require --include-timing"
+        scope.include_timing() || (minimum_ms.is_none() && minimum_percent.is_none()),
+        "Timing thresholds require --include-timing or --change-kind timing"
     );
     let timing = TimingThresholds::parse(minimum_ms, minimum_percent)?;
     let [working, failing] = read_comparison_traces(working, failing, reports)?;
@@ -340,8 +354,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
     let mut exit = ExitCode::SUCCESS;
     offline::write_report(stdout, output_file, |dest| {
         if fail_on_change {
-            let status =
-                comparison.write_json_with_change_check(filter, include_timing, anchor, dest)?;
+            let status = comparison.write_scoped_change_check(filter, scope, anchor, dest)?;
             exit = match status {
                 ChangeCheckStatus::Unchanged => ExitCode::SUCCESS,
                 ChangeCheckStatus::Changed => ExitCode::from(2),
@@ -349,7 +362,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
             };
             Ok(())
         } else {
-            comparison.write_json(filter, include_timing, anchor, dest)
+            comparison.write_scoped_json(filter, scope, anchor, dest)
         }
     })?;
     Ok(exit)

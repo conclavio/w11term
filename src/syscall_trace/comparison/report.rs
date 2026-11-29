@@ -1,4 +1,4 @@
-use super::{Comparison, Kind, Row, RowMatch, TimingAnchor, TimingThresholds};
+use super::{Comparison, Kind, Row, RowMatch, Scope, TimingAnchor, TimingThresholds};
 use crate::syscall_trace::{
     CaptureCoverage, CapturePresetMismatch, MAX_QUERY_CHARS, MergeOrder, Outcome, SourceCapture,
     Trace, duration_delta_ms,
@@ -19,9 +19,19 @@ impl Comparison {
         anchor: Option<TimingAnchor>,
         output: impl Write,
     ) -> io::Result<()> {
+        self.write_scoped_json(query, Scope::new(include_timing, None), anchor, output)
+    }
+
+    pub fn write_scoped_json(
+        &self,
+        query: &str,
+        scope: Scope,
+        anchor: Option<TimingAnchor>,
+        output: impl Write,
+    ) -> io::Result<()> {
         let filter = report_filter(query);
-        let rows = self.matching_evidence(filter, include_timing);
-        self.write_visible_json(filter, include_timing, &rows, anchor, output)
+        let rows = self.matching_evidence(filter, scope);
+        self.write_visible_scoped_json(filter, scope, &rows, anchor, output)
     }
 
     /// Check the same changes as the JSON report and preserve evidence for every outcome.
@@ -32,8 +42,18 @@ impl Comparison {
         anchor: Option<TimingAnchor>,
         output: impl Write,
     ) -> io::Result<ChangeCheckStatus> {
+        self.write_scoped_change_check(query, Scope::new(include_timing, None), anchor, output)
+    }
+
+    pub fn write_scoped_change_check(
+        &self,
+        query: &str,
+        scope: Scope,
+        anchor: Option<TimingAnchor>,
+        output: impl Write,
+    ) -> io::Result<ChangeCheckStatus> {
         let filter = report_filter(query);
-        let rows = self.matching_evidence(filter, include_timing);
+        let rows = self.matching_evidence(filter, scope);
         let uncertain_changes = rows
             .iter()
             .filter(|&&(index, _)| self.rows[index].uncertain)
@@ -45,7 +65,7 @@ impl Comparison {
         let capture_inconclusive = coverage.inconclusive();
         let status = if confirmed_changes != 0 && !capture_inconclusive {
             ChangeCheckStatus::Changed
-        } else if self.limited_for(include_timing)
+        } else if self.limited_for(scope.includes(Kind::Timing))
             || uncertain_changes != 0
             || working_incomplete_records != 0
             || failing_incomplete_records != 0
@@ -64,7 +84,7 @@ impl Comparison {
         };
         self.write_report(
             filter,
-            include_timing,
+            scope,
             &rows,
             anchor,
             (coverage, Some(check)),
@@ -73,7 +93,7 @@ impl Comparison {
         Ok(status)
     }
 
-    fn matching_evidence(&self, filter: &str, include_timing: bool) -> Vec<(usize, usize)> {
+    fn matching_evidence(&self, filter: &str, scope: Scope) -> Vec<(usize, usize)> {
         let matches = if filter.is_empty() {
             (0..self.rows.len())
                 .map(|index| RowMatch {
@@ -86,7 +106,7 @@ impl Comparison {
         };
         matches
             .into_iter()
-            .filter(|matched| self.row_visible(matched.index, include_timing))
+            .filter(|matched| self.row_in_scope(matched.index, scope))
             .map(|matched| {
                 let row = &self.rows[matched.index];
                 (matched.index, matched.sample.unwrap_or(row.sample))
@@ -103,9 +123,26 @@ impl Comparison {
         anchor: Option<TimingAnchor>,
         output: impl Write,
     ) -> io::Result<()> {
+        self.write_visible_scoped_json(
+            filter,
+            Scope::new(include_timing, None),
+            rows,
+            anchor,
+            output,
+        )
+    }
+
+    pub fn write_visible_scoped_json(
+        &self,
+        filter: &str,
+        scope: Scope,
+        rows: &[(usize, usize)],
+        anchor: Option<TimingAnchor>,
+        output: impl Write,
+    ) -> io::Result<()> {
         self.write_report(
             filter,
-            include_timing,
+            scope,
             rows,
             anchor,
             (CaptureCoverage::new(&self.traces), None),
@@ -116,14 +153,14 @@ impl Comparison {
     fn write_report(
         &self,
         filter: &str,
-        include_timing: bool,
+        scope: Scope,
         rows: &[(usize, usize)],
         anchor: Option<TimingAnchor>,
         (coverage, change_check): (CaptureCoverage, Option<ChangeCheck>),
         output: impl Write,
     ) -> io::Result<()> {
         if rows.iter().any(|&(index, sample)| {
-            !self.row_visible(index, include_timing) || sample >= self.rows[index].evidence_count()
+            !self.row_in_scope(index, scope) || sample >= self.rows[index].evidence_count()
         }) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -136,9 +173,10 @@ impl Comparison {
             working: source(&self.traces[0], working),
             failing: source(&self.traces[1], failing),
             filter,
-            include_timing,
+            include_timing: scope.include_timing(),
+            change_kind: scope.kind(),
             timing_thresholds: self.timing_thresholds.custom(),
-            limited: self.limited_for(include_timing),
+            limited: self.limited_for(scope.includes(Kind::Timing)),
             timing_limited: self.timing_limited.then_some(true),
             total_changes: self.rows.len(),
             timing_anchor: anchor.map(|anchor| AnchorReport::from_comparison(self, anchor)),
@@ -189,6 +227,8 @@ struct Report<'a> {
     failing: Source<'a>,
     filter: &'a str,
     include_timing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    change_kind: Option<Kind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     timing_thresholds: Option<TimingThresholds>,
     limited: bool,

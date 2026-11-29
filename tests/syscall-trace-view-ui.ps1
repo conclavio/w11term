@@ -126,6 +126,15 @@ function Apply-ChangeFilter([string]$Text) {
     Click 'Apply change filter'
 }
 
+function Select-ChangeType([string]$Name) {
+    $picker = Wait-Until 'syscall change type selector' { Find-Element 'Change type' $combo }
+    $popup = $picker.GetCurrentPattern($expand)
+    $popup.Expand()
+    $item = Wait-Until "syscall change type '$Name'" { Find-Element $Name $listItem -Visible }
+    $item.GetCurrentPattern($select).Select()
+    if ($popup.Current.ExpandCollapseState -eq 'Expanded') { $popup.Collapse() }
+}
+
 function Apply-TimingThresholds([string]$Milliseconds, [string]$Percent) {
     $durationName = 'Minimum timing change (ms)'
     $relativeName = 'Minimum share of slower call (%)'
@@ -314,6 +323,11 @@ try {
         $cliChange.failing_evidence.elapsed_ns -ne 1000000 -or $cliChange.duration_delta_ms -ne 10) {
         throw 'The offline CLI and viewer disagreed on the first filtered syscall divergence'
     }
+    Select-ChangeType 'Changed count'
+    $null = Wait-Until 'the selected change type intersects the already applied errno filter' {
+        (Find-Element 'No changes match the filter.') -and
+            !(Find-TraceGroup 'Changed result*openat*')
+    }
     Apply-ChangeFilter 'read /TMP/DATA'
     $reads = Wait-Until 'FD reuse is normalized before comparing read counts' {
         Find-TraceGroup 'Changed count*read*/tmp/data*'
@@ -374,6 +388,7 @@ try {
     $null = Wait-Until 'text report is atomically published' { [IO.File]::Exists($report) }
     $saved = [IO.File]::ReadAllText($report)
     if (!$saved.Contains("Applied filter${dot}read /TMP/DATA") -or
+        !$saved.Contains("Change type${dot}Changed count") -or
         !$saved.Contains("Reported changes${dot}1 of 4") -or
         !$saved.Contains("Count delta -1") -or
         !$saved.Contains("Timing reference${dot}openat${dot}Working working diag.strace line 2") -or
@@ -401,6 +416,7 @@ try {
     $structured = [IO.File]::ReadAllText("$jsonBase.json") | ConvertFrom-Json
     $change = $structured.changes[0]
     if ($structured.schema_version -ne 1 -or $structured.filter -cne 'read /TMP/DATA' -or
+        $structured.change_kind -cne 'count' -or
         $structured.include_timing -or $structured.changes.Count -ne 1 -or $change.syscall -cne 'read' -or
         $change.count_delta -ne -1 -or $change.evidence_pair -ne 1 -or $change.evidence_pairs -ne 2 -or
         $structured.timing_anchor.syscall -cne 'openat' -or
@@ -435,6 +451,7 @@ try {
             !(Find-TraceGroup 'Changed count*read*')
     }
     Click 'Use run starts'
+    Select-ChangeType 'All change types'
     Apply-ChangeFilter ''
     $null = Wait-Until 'clearing the filter restores the first divergence and all changes' {
         $right = Raw-Text $failingId

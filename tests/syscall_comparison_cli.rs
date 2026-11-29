@@ -58,6 +58,7 @@ fn compares_offline_with_matching_error_evidence_and_optional_timing() {
     assert_eq!(all["changes"].as_array().unwrap().len(), 1);
     assert!(all.get("timing_anchor").is_none());
     assert!(all.get("change_check").is_none());
+    assert!(all.get("change_kind").is_none());
     let with_timing = [&inputs[..], &["--include-timing"]].concat();
     let timed = report(&compare(path, &with_timing));
     assert_eq!(timed["changes"].as_array().unwrap().len(), 2);
@@ -93,6 +94,23 @@ fn compares_offline_with_matching_error_evidence_and_optional_timing() {
             "sources": [{ "file_name": "failing trace.strace", "line": 3 }],
         })
     );
+    let typed = [
+        &filtered[..],
+        &["--change-kind", "result", "--include-timing"],
+    ]
+    .concat();
+    let typed = report(&compare(path, &typed));
+    assert_eq!(typed["change_kind"], "result");
+    assert_eq!(typed["changes"], filtered_report["changes"]);
+    let no_missing = [
+        &filtered[..],
+        &["--change-kind", "missing", "--fail-on-change"],
+    ]
+    .concat();
+    let no_missing = report(&compare(path, &no_missing));
+    assert_eq!(no_missing["change_kind"], "missing");
+    assert_eq!(no_missing["changes"], json!([]));
+    assert_eq!(no_missing["change_check"]["status"], "unchanged");
 
     let destination = "syscall comparison.json";
     let save = [&filtered[..], &["--output-file", destination]].concat();
@@ -138,6 +156,11 @@ fn compares_offline_with_matching_error_evidence_and_optional_timing() {
     let visible = report_with_code(&compare(path, &visible), 2);
     assert_eq!(visible["changes"], json!([timed["changes"][1]]));
     assert_eq!(visible["change_check"]["confirmed_changes"], 1);
+    let timing_only = [&timing_scope, &["--change-kind", "timing"][..]].concat();
+    let timing_only = report_with_code(&compare(path, &timing_only), 2);
+    assert_eq!(timing_only["change_kind"], "timing");
+    assert_eq!(timing_only["include_timing"], true);
+    assert_eq!(timing_only["changes"], visible["changes"]);
 }
 
 #[test]
@@ -382,6 +405,16 @@ fn timing_rows_cannot_displace_later_call_changes_or_make_hidden_timing_inconclu
     assert_eq!(rows[2]["kind"], "added");
     assert_eq!(changes["timing_anchor"]["working"]["line"], 20_012);
     assert_eq!(rows[0]["working_evidence"]["offset_from_anchor_ns"], 0);
+
+    let added = check(&["--change-kind", "added"], 2);
+    assert_eq!(added["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(added["changes"][0]["kind"], "added");
+    assert_eq!(added["changes"][0]["resource"], rows[2]["resource"]);
+    let counts = check(&["--change-kind", "count", "--include-timing"], 0);
+    assert_eq!(counts["change_kind"], "count");
+    assert_eq!(counts["changes"], json!([]));
+    assert_eq!(counts["limited"], false);
+    assert_eq!(counts["change_check"]["status"], "unchanged");
 
     let no_behavioral_changes = check(&["--filter", "absent-resource"], 0);
     assert_eq!(no_behavioral_changes["change_check"]["status"], "unchanged");

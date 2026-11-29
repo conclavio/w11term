@@ -27,6 +27,26 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub const CHOICES: [Self; 6] = [
+        Self::Result,
+        Self::Added,
+        Self::Missing,
+        Self::Count,
+        Self::Unaligned,
+        Self::Timing,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Result => "result",
+            Self::Count => "count",
+            Self::Added => "added",
+            Self::Missing => "missing",
+            Self::Timing => "timing",
+            Self::Unaligned => "unaligned",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Result => "Changed result",
@@ -36,6 +56,34 @@ impl Kind {
             Self::Timing => "Changed timing",
             Self::Unaligned => "Uncertain match",
         }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Scope {
+    include_timing: bool,
+    kind: Option<Kind>,
+}
+
+impl Scope {
+    pub fn new(include_timing: bool, kind: Option<Kind>) -> Self {
+        Self {
+            include_timing: include_timing || kind == Some(Kind::Timing),
+            kind,
+        }
+    }
+
+    pub fn include_timing(self) -> bool {
+        self.include_timing
+    }
+
+    pub fn kind(self) -> Option<Kind> {
+        self.kind
+    }
+
+    pub fn includes(self, kind: Kind) -> bool {
+        (self.include_timing || kind != Kind::Timing)
+            && self.kind.is_none_or(|selected| selected == kind)
     }
 }
 
@@ -190,9 +238,13 @@ impl Comparison {
     }
 
     pub fn row_visible(&self, index: usize, include_timing: bool) -> bool {
+        self.row_in_scope(index, Scope::new(include_timing, None))
+    }
+
+    pub fn row_in_scope(&self, index: usize, scope: Scope) -> bool {
         self.rows
             .get(index)
-            .is_some_and(|row| include_timing || row.kind != Kind::Timing)
+            .is_some_and(|row| scope.includes(row.kind))
     }
 
     pub fn event(&self, row: &Row, side: usize, sample: usize) -> Option<usize> {

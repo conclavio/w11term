@@ -1,7 +1,7 @@
 use super::*;
 use trace::{
-    Comparison, ComparisonKind, ComparisonMatch, ComparisonRow, ComparisonTimingAnchor,
-    TimingThresholds, duration_delta_ms as delta,
+    Comparison, ComparisonKind, ComparisonMatch, ComparisonRow, ComparisonScope,
+    ComparisonTimingAnchor, TimingThresholds, duration_delta_ms as delta,
 };
 
 mod aggregate;
@@ -34,6 +34,7 @@ pub enum Action {
     SetTimingAnchor(TabId),
     ClearTimingAnchor(TabId),
     Timing(TabId, bool),
+    Kind(TabId, Option<ComparisonKind>),
     TimingThreshold(TabId, usize, String),
     ApplyTimingThresholds(TabId),
     Query(TabId, String),
@@ -76,6 +77,7 @@ pub(super) struct ViewState {
     pub(super) open: bool,
     compare: Option<Arc<Comparison>>,
     timing: bool,
+    change_kind: Option<ComparisonKind>,
     timing_input: timing::Draft,
     query: String,
     applied: Option<AppliedFilter>,
@@ -255,6 +257,18 @@ impl TerminalApp {
                     && state.timing != enabled
                 {
                     state.timing = enabled;
+                    if !enabled && state.change_kind == Some(ComparisonKind::Timing) {
+                        state.change_kind = None;
+                    }
+                    state.filter(false);
+                }
+            }
+            Action::Kind(tab, kind) => {
+                if let Some(state) = self.comparison_input(tab)
+                    && state.change_kind != kind
+                {
+                    state.change_kind = kind;
+                    state.timing = state.scope().include_timing();
                     state.filter(false);
                 }
             }
@@ -560,6 +574,14 @@ impl TerminalApp {
 }
 
 impl ViewState {
+    fn scope(&self) -> ComparisonScope {
+        ComparisonScope::new(self.timing, self.change_kind)
+    }
+
+    fn filter_active(&self) -> bool {
+        self.applied.is_some() || self.change_kind.is_some()
+    }
+
     pub(super) fn working(&self) -> Option<&Arc<Trace>> {
         self.compare
             .as_ref()
@@ -569,7 +591,8 @@ impl ViewState {
 
     fn filter(&mut self, prefer_match: bool) {
         let Some(compare) = &self.compare else { return };
-        let show = |&index: &usize| compare.row_visible(index, self.timing);
+        let scope = self.scope();
+        let show = |&index: &usize| compare.row_in_scope(index, scope);
         self.visible = if let Some(filter) = &self.applied {
             filter
                 .matches
@@ -731,10 +754,12 @@ impl ViewState {
                     GridLength::Auto,
                     GridLength::Auto,
                     GridLength::Auto,
+                    GridLength::Auto,
                 ])
                 .column_spacing(8.0)
                 .children((
                     TextBox::new()
+                        .min_width(0.0)
                         .automation_name("Filter syscall changes")
                         .placeholder_text("Syscall, path, executable, or error")
                         .is_enabled(idle)
@@ -749,13 +774,39 @@ impl ViewState {
                         )
                         .on_click(ctx.callback(move |_| message(Action::Filter(tab))))
                         .content("Apply change filter"),
-                    Button::new()
+                    ComboBox::new()
                         .grid_column(2)
+                        .automation_name("Change type")
+                        .is_enabled(idle)
+                        .items_source(
+                            std::iter::once("All change types".to_owned())
+                                .chain(ComparisonKind::CHOICES.map(|kind| kind.label().to_owned()))
+                                .collect::<Vec<_>>(),
+                        )
+                        .selected_index(Some(self.change_kind.map_or(0, |kind| {
+                            1 + ComparisonKind::CHOICES
+                                .iter()
+                                .position(|option| *option == kind)
+                                .unwrap()
+                        })))
+                        .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                            match index {
+                                Some(0) => message(Action::Kind(tab, None)),
+                                Some(index) => ComparisonKind::CHOICES
+                                    .get(index - 1)
+                                    .map_or(Message::ControlIdle, |kind| {
+                                        message(Action::Kind(tab, Some(*kind)))
+                                    }),
+                                None => Message::ControlIdle,
+                            }
+                        })),
+                    Button::new()
+                        .grid_column(3)
                         .is_enabled(idle)
                         .on_click(ctx.callback(move |_| message(Action::Export(tab))))
                         .content("Export comparison…"),
                     Button::new()
-                        .grid_column(3)
+                        .grid_column(4)
                         .is_enabled(idle)
                         .on_click(ctx.callback(move |_| {
                             message(Action::Aggregate(aggregate::Action::Open(tab)))
@@ -763,7 +814,9 @@ impl ViewState {
                         .content("Compare summaries"),
                 )),
         ));
-        if let Some(notice) = limit_notice(comparison, self.timing) {
+        if let Some(notice) =
+            limit_notice(comparison, self.scope().includes(ComparisonKind::Timing))
+        {
             header.push(KeyedView::new(
                 "comparison-limit",
                 TextBlock::new()
@@ -807,7 +860,7 @@ impl ViewState {
             .position(|&index| Some(index) == self.selected);
         let first_divergence = compare.first_divergence();
         let count = self.visible.len();
-        let prefix = if self.applied.is_some() {
+        let prefix = if self.filter_active() {
             "matching "
         } else {
             ""
@@ -980,7 +1033,7 @@ impl ViewState {
         } else {
             let text = if compare.rows().is_empty() {
                 "No differences found in the available records."
-            } else if self.applied.is_some() {
+            } else if self.filter_active() {
                 "No changes match the filter."
             } else {
                 "Timing-only changes are available."
