@@ -1410,6 +1410,7 @@ pub struct TerminalApp {
     recent_palette_actions: command_palette::RecentActions,
     pinned_palette_actions: command_palette::PinnedActions,
     palette_available_only: bool,
+    closed_sftp_transfers: sftp_transfers::ClosedTransfers,
     running_interrupt_pending: Option<pane_picker::PendingRunningInterrupt>,
     remote_text_reveal: Option<u64>,
     title_editor: Option<tab_title::Editor>,
@@ -3365,6 +3366,7 @@ impl TerminalApp {
         let selected = self.tabs.active_id() == Some(id);
         let in_active_tab = self.tabs.group_id(id) == self.tabs.active_group_id();
         self.remember_closed_pane(id);
+        self.remember_closed_sftp_transfers(id);
         if selected {
             self.keyboard.set_target(None);
         }
@@ -3446,6 +3448,11 @@ impl TerminalApp {
                 active_closed = true;
                 self.keyboard.set_target(None);
                 self.cancel_frame_tasks();
+            }
+            if let Some(layout) = self.tabs.layout_for(id) {
+                for pane in layout.leaves() {
+                    self.remember_closed_sftp_transfers(pane);
+                }
             }
             self.tabs.remove_group(id);
             self.mru_groups.retain(|g| *g != group);
@@ -6002,6 +6009,7 @@ impl Component for TerminalApp {
             recent_palette_actions: command_palette::RecentActions::default(),
             pinned_palette_actions: command_palette::PinnedActions::default(),
             palette_available_only: false,
+            closed_sftp_transfers: sftp_transfers::ClosedTransfers::default(),
             running_interrupt_pending: None,
             remote_text_reveal: None,
             title_editor: None,

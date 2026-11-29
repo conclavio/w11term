@@ -245,6 +245,7 @@ impl TerminalApp {
             self.remember_closed_tab(group);
             self.mru_groups.retain(|recent| *recent != group);
         }
+        self.remember_closed_sftp_transfers(entry);
         self.tabs.remove(entry);
         true
     }

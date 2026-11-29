@@ -8,6 +8,7 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_SFTP_PICKER_SMOKE_DIR = Join-Path $State 'picker'
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
+$env:W11TERM_TEST_EXPLORER_TRACE = Join-Path $State 'closed-transfer-explorer.json'
 $profiles = Join-Path $State 'profiles.json'
 $alphaRoot = [IO.File]::ReadAllText((Join-Path $State 'alpha-root'))
 $betaRoot = [IO.File]::ReadAllText((Join-Path $State 'beta-root'))
@@ -241,11 +242,19 @@ try {
         $item -and $item.Current.IsEnabled
     }
     if ([IO.File]::Exists($reportPath)) { throw 'Cancelled export created a history file' }
+    $null = Control @('close-pane','--pane',"$beta")
+    $closedCaption = "second-ssh${dot}Pane ${beta}${dot}$($profile.user)@$($profile.host):$($profile.port)${dot}Pane closed"
+    $savedAction = "Show download in File Explorer for transfer $secondId"
+    $null = Wait-Until 'closed pane still has its transfer result and local action' {
+        $remote = Find-Element $remoteAction $button
+        $local = Find-Element $savedAction $button
+        (Find-Element $closedCaption $text) -and $remote -and !$remote.Current.IsEnabled -and
+            $local -and $local.Current.IsEnabled
+    }
     Click $export
     $dialog = Wait-Until 'owned transfer history save dialog reopens' {
         Find-OwnedDialog 'Save recent SFTP transfers as JSON'
     }
-    $null = Control @('close-pane','--pane',"$beta")
     $null = Wait-Until 'confirm the export' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the history report has been published' { [IO.File]::Exists($reportPath) }
 
@@ -270,6 +279,15 @@ try {
         ![FixtureDialog]::SameDestination($alphaLocal, $stopped.details.stopped.local) -or
         $stopped.details.stopped.outcome -cne 'cancelled' -or $stopped.details.not_started -ne 1) {
         throw "Unexpected stopped transfer report: $($stopped | ConvertTo-Json -Depth 8 -Compress)"
+    }
+    Click $savedAction
+    $trace = Wait-Until 'Explorer receives the file system path from the closed pane history' {
+        try { [IO.File]::ReadAllText($env:W11TERM_TEST_EXPLORER_TRACE) | ConvertFrom-Json }
+        catch [IO.FileNotFoundException] { return }
+    }
+    if ($trace.action -cne 'select' -or
+        ![FixtureDialog]::SameDestination($betaLocal, $trace.path)) {
+        throw "Closed history sent the wrong Explorer action or path: $($trace | ConvertTo-Json -Compress)"
     }
 } catch {
     $failure = $_

@@ -511,11 +511,11 @@ If a drawer transfer finishes while another pane is active or the drawer is clos
 
 Open **SFTP transfers** from the More menu or command palette to see active drawer uploads and downloads across the current window. The tab shows the current item and byte progress for each transfer. Cancel a transfer from the list or use **Open SFTP drawer** to visit its pane.
 
-**Recent transfers** keeps the last 20 results from open panes in that window, newest first. Each result shows its outcome and the original transfer message. Downloads with saved items offer an Explorer action for the saved file or folder.
+**Recent transfers** keeps the last 20 results in that window, newest first. Each result shows its outcome and the original transfer message. Closing an SSH pane keeps its recent results, including any Explorer action for a saved file or folder. Closing the window clears this history.
 
 Expand **Transfer item details** to see what happened to each attempted upload or download at the top level. The details show selectable Windows and remote paths, the item outcome, and any byte count reported by the transfer. A folder is one item. Large batches show the first 64 completed items and always include the item that stopped the batch, if any. The report counts any remaining items that never started.
 
-For a completed item, **Show remote entry** returns to the originating pane and selects its current path in the SFTP drawer while the original SSH connection is available. **Show in File Explorer** beside a completed batch download selects that exact saved item. **Open download folder** still opens the batch’s destination folder.
+For a completed item, **Show remote entry** returns to the originating pane and selects its current path in the SFTP drawer while the original pane and SSH connection are available. **Show in File Explorer** beside a completed batch download selects that exact saved item. **Open download folder** still opens the batch’s destination folder.
 
 Choose **Save as JSON…** beside **Recent transfers** to save the current window’s displayed results, newest first. The versioned report includes transfer IDs and finish times, SSH accounts and addresses, Windows and remote paths, outcomes, saved download locations, and the available item details. It captures the history when you choose Save and remains readable after the panes close.
 
