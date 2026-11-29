@@ -27,6 +27,8 @@ pub enum Action {
     Selection(Option<clipboard_paste::Origin>),
     Close,
     Query(String),
+    FuzzySearch(bool),
+    ToggleSearchHelp,
     Platform(Option<usize>),
     Select(usize),
     Example(example::Action),
@@ -96,6 +98,7 @@ struct ToolLookup {
 struct Search {
     query: String,
     mode: SearchMode,
+    fuzzy: bool,
     platform: Platform,
     results: Vec<Key>,
 }
@@ -124,6 +127,8 @@ pub(super) struct Panel {
     error: Option<String>,
     query: String,
     mode: SearchMode,
+    fuzzy_search: bool,
+    search_help: bool,
     platform: Option<Platform>,
     cached: RefCell<Option<Search>>,
     selected: usize,
@@ -161,6 +166,26 @@ fn pane_platform(source: Option<&Source>) -> Platform {
     }
 }
 
+fn fuzzy_results(library: &catalog::Catalog, text: &str, preferred: Platform) -> Vec<Key> {
+    let pattern = command_palette::query::Query::names_and_details(text);
+    if pattern.is_empty() {
+        return Vec::new();
+    }
+    let literal = catalog::query(text);
+    library
+        .search_ranked(preferred, |key, page| {
+            let rank = pattern.rank_fields([
+                (&key.name, &key.name.to_lowercase(), true),
+                (&page.title, &page.title.to_lowercase(), true),
+                (key.platform.1, &key.platform.1.to_lowercase(), false),
+            ])?;
+            Some((rank, key.name != literal, !key.name.starts_with(&literal)))
+        })
+        .into_iter()
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
 impl Panel {
     pub(super) fn close(&mut self) {
         self.cancel_control_lookup();
@@ -168,6 +193,7 @@ impl Panel {
         self.draft = None;
         self.command_lookup = None;
         self.related_history.clear();
+        self.search_help = false;
         self.private_page = None;
         self.tool_install = None;
         self.tool_removal = None;
@@ -246,7 +272,10 @@ impl Panel {
     fn results(&self, platform: Platform) -> std::cell::Ref<'_, [Key]> {
         let previous = self.cached.borrow();
         if previous.as_ref().is_none_or(|search| {
-            search.query != self.query || search.platform != platform || search.mode != self.mode
+            search.query != self.query
+                || search.platform != platform
+                || search.mode != self.mode
+                || search.fuzzy != self.fuzzy_search
         }) {
             drop(previous);
             let results = self
@@ -264,6 +293,9 @@ impl Panel {
                         .exact(&self.query, platform)
                         .into_iter()
                         .collect(),
+                    SearchMode::Search if self.fuzzy_search => {
+                        fuzzy_results(&loaded.catalog, &self.query, platform)
+                    }
                     SearchMode::Search => loaded
                         .catalog
                         .search(&self.query, platform)
@@ -275,6 +307,7 @@ impl Panel {
             self.cached.replace(Some(Search {
                 query: self.query.clone(),
                 mode: self.mode.clone(),
+                fuzzy: self.fuzzy_search,
                 platform,
                 results,
             }));
@@ -286,10 +319,6 @@ impl Panel {
 
     fn private_page_target(&self, preferred: Platform) -> Option<(Key, bool)> {
         let library = self.library.as_ref().filter(|_| !self.loading)?;
-        let name = catalog::query(&self.query);
-        if !private_page::editable_name(&name) {
-            return None;
-        }
         let is_private = |key| {
             library
                 .catalog
@@ -297,9 +326,16 @@ impl Panel {
                 .is_some_and(|page| matches!(page.source, PageSource::Custom))
         };
         let results = self.results(preferred);
-        let key = results
-            .get(self.selected)
-            .or_else(|| results.first())
+        let selected = results.get(self.selected).or_else(|| results.first());
+        if self.fuzzy_search && self.mode == SearchMode::Search {
+            let key = selected.filter(|key| private_page::editable_name(&key.name))?;
+            return Some((key.clone(), is_private(key)));
+        }
+        let name = catalog::query(&self.query);
+        if !private_page::editable_name(&name) {
+            return None;
+        }
+        let key = selected
             .filter(|key| key.name == name && is_private(key))
             .cloned()
             .unwrap_or(Key {
@@ -616,6 +652,21 @@ impl Panel {
             .platform
             .and_then(|platform| PLATFORMS.iter().position(|p| *p == platform))
             .map_or(0, |index| index + 1);
+        let search_help = if self.search_help {
+            command_palette::search_guide(
+                124.0,
+                "Command reference search syntax",
+                [
+                    "Enable Fuzzy search to search command names, titles, and platforms.",
+                    "gchld matches Get-ChildItem by letters in order. ^git matches a name prefix.",
+                    "^windows$ selects Windows pages. linux | common accepts either platform.",
+                    "!status excludes a term. 'checkout' matches a whole word.",
+                    "Turn off Fuzzy search to look up tasks in descriptions and example labels.",
+                ],
+            )
+        } else {
+            View::empty()
+        };
         Grid::new()
             .rows([GridLength::Auto, GridLength::Star(1.0)])
             .keyed_children([
@@ -637,14 +688,38 @@ impl Panel {
                                         )
                                         .content("Close"),
                                 )),
-                            TextBox::new()
-                                .element_ref(&self.query_field)
-                                .automation_name("Search command reference")
-                                .placeholder_text("Find a command or task")
-                                .text(&self.query)
-                                .on_text_changed(ctx.callback(|text| {
-                                    Message::CommandReference(Action::Query(text))
-                                })),
+                            Grid::new()
+                                .columns([GridLength::STAR, GridLength::Auto])
+                                .children((
+                                    TextBox::new()
+                                        .element_ref(&self.query_field)
+                                        .automation_name("Search command reference")
+                                        .placeholder_text(if self.fuzzy_search {
+                                            "Command, title or platform"
+                                        } else {
+                                            "Find a command or task"
+                                        })
+                                        .text(&self.query)
+                                        .on_text_changed(ctx.callback(|text| {
+                                            Message::CommandReference(Action::Query(text))
+                                        })),
+                                    command_palette::search_help_button(
+                                        "command reference",
+                                        self.search_help,
+                                        false,
+                                        ctx.callback(|_| {
+                                            Message::CommandReference(Action::ToggleSearchHelp)
+                                        }),
+                                    ),
+                                )),
+                            CheckBox::new()
+                                .automation_name("Fuzzy command reference search")
+                                .is_checked(self.fuzzy_search)
+                                .on_is_checked_changed(ctx.callback(|enabled| {
+                                    Message::CommandReference(Action::FuzzySearch(enabled))
+                                }))
+                                .content("Fuzzy search"),
+                            search_help,
                             StackPanel::new()
                                 .orientation(Orientation::Horizontal)
                                 .spacing(8.0)
@@ -1061,6 +1136,7 @@ impl TerminalApp {
                 panel.request_focus();
                 if let Some(text) = selected {
                     panel.related_history.clear();
+                    panel.fuzzy_search = false;
                     let lookup =
                         command_line::Lookup::new(&text, auto, panel.platform.unwrap_or(auto));
                     panel.set_query(text);
@@ -1080,6 +1156,21 @@ impl TerminalApp {
                 if panel.set_query(text) {
                     panel.cancel_control_lookup();
                     panel.related_history.clear();
+                }
+            }
+            Action::FuzzySearch(enabled) => {
+                if panel.open && !panel.subpanel_open() && panel.fuzzy_search != enabled {
+                    panel.fuzzy_search = enabled;
+                    panel.related_history.clear();
+                    if panel.mode == SearchMode::Search {
+                        panel.selected = 0;
+                        panel.draft = None;
+                    }
+                }
+            }
+            Action::ToggleSearchHelp => {
+                if panel.open && !panel.subpanel_open() {
+                    panel.search_help = !panel.search_help;
                 }
             }
             Action::Platform(Some(index)) => {

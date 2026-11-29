@@ -120,6 +120,30 @@ try {
     $null = Wait-Until 'task search finds the offline hyperfine page' {
         (Find-Element 'hyperfine') -and (Find-Element "Common${dot}tldr-pages (CC BY 4.0)")
     }
+    (Wait-CheckBox 'Fuzzy command reference search' Off).Toggle()
+    $null = Wait-CheckBox 'Fuzzy command reference search' On
+    $fuzzyQuery = '^linux$ ^rg$ tmrgn !common'
+    Set-Field 'Search command reference' $fuzzyQuery
+    $null = Wait-Until 'fuzzy search selects the exact Linux private manual from a Windows pane' {
+        (Find-Element 'Team rg notes') -and (Find-Element "Linux${dot}Custom page") -and
+            (Find-Element 'Edit private page' $button)
+    }
+    Click 'Show command reference search syntax'
+    $null = Wait-Until 'search syntax keeps the active query and manual' {
+        (Find-Element 'Command reference search syntax') -and (Find-Element 'Team rg notes') -and
+            (Find-Element 'Search command reference' $edit).GetCurrentPattern($value).Current.Value -ceq $fuzzyQuery
+    }
+    Click 'Hide command reference search syntax'
+    Set-Field 'Search command reference' '^windows$ ^get gchld'
+    $null = Wait-Until 'a fuzzy command abbreviation finds the Windows page' {
+        (Find-Element 'Get-ChildItem') -and (Find-Element "Windows${dot}tldr-pages (CC BY 4.0)")
+    }
+    (Wait-CheckBox 'Fuzzy command reference search' On).Toggle()
+    $null = Wait-CheckBox 'Fuzzy command reference search' Off
+    Set-Field 'Search command reference' 'comparative benchmark'
+    $null = Wait-Until 'switching back restores natural-language task search' {
+        (Find-Element 'hyperfine') -and (Find-Element "Common${dot}tldr-pages (CC BY 4.0)")
+    }
     Set-Field 'Search command reference' 'mddog'
     $null = Wait-Until 'project name finds the bundled mdd manual offline' {
         (Find-Element 'mdd') -and (Find-Element "Linux${dot}w11term manual")

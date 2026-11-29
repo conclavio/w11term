@@ -87,6 +87,8 @@ Open **More → Command reference** to browse short manuals beside the terminal.
 
 Follow **See also** links to open related manuals offline. **Back to previous manual** restores the previous page, search query, and selected match.
 
+Enable **Fuzzy search** to use the palette’s search operators on command names, titles, and platforms. For example, `^windows$ ^get gchld` finds **Get-ChildItem** for Windows. Choose **?** for examples. Turn off **Fuzzy search** to search descriptions and example labels for a task.
+
 Use `w11term-cli command-reference "git checkout" --platform linux --format text` to read a manual offline from a shell. Add `--search` for task or partial-name matches. [Offline command reference](CONTROL.md#offline-command-reference)
 
 Use `w11term-cli open-command-reference "git checkout" --window 2` to show the manual in a running window while keeping keyboard focus where it is. [Control options](CONTROL.md#offline-command-reference)
