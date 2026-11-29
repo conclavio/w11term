@@ -401,6 +401,7 @@ pub(super) struct Picker {
     sftp_folders: Option<Result<SftpFolders, String>>,
     saved_sftp_searches: Option<Result<SftpSearchEntries, String>>,
     saved_manuals: Option<Result<command_reference::SavedManualLookup, String>>,
+    diagnostic_baseline: Option<Arc<w11term::diagnostic_history::Entry>>,
     workspaces: workspace_search::State,
     text: text_search::Results,
     window_history: window_history::Search,
@@ -413,6 +414,10 @@ pub(super) struct Picker {
 }
 
 impl Picker {
+    pub(super) fn diagnostic_baseline(&self) -> Option<&w11term::diagnostic_history::Entry> {
+        self.diagnostic_baseline.as_deref()
+    }
+
     fn fuzzy_search_label(&self) -> Option<&'static str> {
         let Mode::Commands(search) = self.mode else {
             return None;
@@ -1187,17 +1192,40 @@ impl TerminalApp {
         );
     }
 
-    pub(super) fn open_saved_diagnostics_picker(&mut self, ctx: &ComponentContext<Self>) {
+    pub(super) fn open_saved_diagnostics_picker(
+        &mut self,
+        search: Search,
+        ctx: &ComponentContext<Self>,
+    ) {
         self.reload_diagnostics_history(ctx);
-        self.start_picker(Mode::Commands(Search::SavedDiagnostics), ctx);
+        self.start_picker(Mode::Commands(search), ctx);
+    }
+
+    pub(super) fn choose_diagnostic_baseline(
+        &mut self,
+        baseline: Arc<w11term::diagnostic_history::Entry>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(picker) = self.picker.as_mut().filter(|picker| {
+            picker.mode == Mode::Commands(Search::CompareDiagnosticHistory)
+                && picker.diagnostic_baseline.is_none()
+        }) else {
+            return;
+        };
+        picker.diagnostic_baseline = Some(baseline);
+        picker.query.clear();
+        picker.selected = 0;
+        self.refresh_open_commands();
+        self.focus_picker_input(0, ctx);
     }
 
     pub(super) fn refresh_saved_diagnostics_picker(&mut self) {
-        if self
-            .picker
-            .as_ref()
-            .is_some_and(|picker| picker.mode == Mode::Commands(Search::SavedDiagnostics))
-        {
+        if self.picker.as_ref().is_some_and(|picker| {
+            matches!(
+                picker.mode,
+                Mode::Commands(Search::SavedDiagnostics | Search::CompareDiagnosticHistory)
+            )
+        }) {
             self.refresh_open_commands();
         }
     }
@@ -1462,7 +1490,21 @@ impl TerminalApp {
                 .and_then(|picker| picker.saved_manuals.as_ref()?.as_ref().ok())
                 .map(|lookup| lookup.rows(query))
                 .unwrap_or_default(),
-            Mode::Commands(Search::SavedDiagnostics) => self.saved_diagnostic_rows(query),
+            Mode::Commands(Search::SavedDiagnostics) => {
+                self.saved_diagnostic_rows(query, diagnostics::HistorySearch::Open)
+            }
+            Mode::Commands(Search::CompareDiagnosticHistory) => {
+                let baseline = self
+                    .picker
+                    .as_ref()
+                    .filter(|picker| picker.mode == mode)
+                    .and_then(|picker| picker.diagnostic_baseline.as_ref());
+                let scope = baseline.map_or(
+                    diagnostics::HistorySearch::Baseline,
+                    diagnostics::HistorySearch::Candidate,
+                );
+                self.saved_diagnostic_rows(query, scope)
+            }
             Mode::Commands(command_palette::Search::Workspaces) => self
                 .picker
                 .as_ref()
@@ -1792,6 +1834,7 @@ impl TerminalApp {
             sftp_folders: None,
             saved_sftp_searches: None,
             saved_manuals: None,
+            diagnostic_baseline: None,
             workspaces: workspace_search::State::default(),
             text: text_search::Results::default(),
             window_history: window_history::Search::default(),

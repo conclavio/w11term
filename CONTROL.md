@@ -1724,6 +1724,8 @@ $resume = (& $ctl --pid 12345 sftp --pane $pane preview-tool-bundle-resume my-to
 
 Choose **Find saved diagnostic…** in the command palette to search pinned and recent files by name, path, artifact type, or pin state. Names support fuzzy abbreviations. The palette's search operators also apply, so `pinned .pcapng$` finds pinned captures or pairs with a matching member. Enter reopens the selected artifact with its saved report or comparison when available. Escape returns to the current view.
 
+Choose **Compare from Diagnostics history…** in the command palette to select two saved files by search. Enter chooses the baseline, then the next search shows other files of that type. Enter opens the comparison and verifies any remembered reports. A split syscall trace stays together as one choice. Escape cancels either step.
+
 When you save a syscall capture report in the viewer, verify a report, or launch with one, the trace's history entry remembers the report path. Reopening the trace or comparing it from history checks the report again. If a remembered report is missing or differs from the trace, the trace opens with a warning and the comparison export records it for that run. Restoring the report or verifying a new one makes its coverage available again.
 
 Choose **Use as baseline** on a saved CPU profile, triage report, or syscall trace. Then choose **Compare with baseline** on another entry of the same kind to open the two files directly in their comparison viewer. The baseline is the Before or Working side. The selection stays in the current window until you replace it, choose **Clear baseline**, or remove the entry from the list.

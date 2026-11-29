@@ -178,6 +178,17 @@ function Search-SavedDiagnostics([string]$Query) {
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
 }
 
+function Select-HistoryPacketBaseline {
+    Run-Palette ('Compare from Diagnostics history' + [char]0x2026)
+    $field = Wait-PickerEditor 'Search diagnostic baseline' 'the Diagnostics comparison palette'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('^baseline\ packets.pcap$')
+    $null = Wait-Until 'the saved baseline file is available to the palette' {
+        Find-Element "baseline packets.pcap    Packet capture${dot}Recent${dot}$beforePackets" $button
+    }
+    $null = Press-FocusedKey 13
+    Wait-PickerEditor 'Search diagnostic candidate' 'choosing the packet baseline'
+}
+
 function Find-RecentArtifact($Entries, [string[]]$Names) {
     $expected = @($Names | ForEach-Object { Join-Path $State $_ })
     foreach ($entry in $Entries) {
@@ -620,6 +631,28 @@ try {
     Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
     Choose-DiagnosticFileAction 'baseline packets.pcap' 'Use as baseline'
     Choose-DiagnosticFileAction 'candidate packets.pcapng' 'Compare with baseline'
+    Wait-VerifiedPacketComparison
+
+    Invoke-Button (Find-Element 'Back to capture' $button)
+    $field = Select-HistoryPacketBaseline
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('^baseline\ packets.pcap$')
+    $null = Wait-Until 'the baseline is shown and cannot be its own candidate' {
+        (Find-Element "Baseline${dot}baseline packets.pcap") -and
+            (Find-Element 'No matching files to compare')
+    }
+    $null = Press-FocusedKey 27
+    $null = Wait-Until 'canceling the candidate returns to the current capture' {
+        !(Find-Element 'Search diagnostic candidate') -and !(Find-Element 'Back to capture' $button) -and
+            (Find-Element "Capture matches report${dot}24 bytes verified")
+    }
+
+    $field = Select-HistoryPacketBaseline
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('cnddt .pcapng$')
+    $null = Wait-Until 'the compatible saved candidate matches by name and suffix' {
+        Find-Element "candidate packets.pcapng    Packet capture${dot}Recent${dot}$afterPackets" $button
+    }
+    $null = Press-FocusedKey 13
+    $null = Wait-Until 'the completed selection closes the comparison picker' { !(Find-Element 'Search diagnostic candidate') }
     Wait-VerifiedPacketComparison
 
     $packetReportBackup = [IO.File]::ReadAllBytes($packetReports[1])

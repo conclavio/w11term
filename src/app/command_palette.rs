@@ -21,6 +21,7 @@ pub(super) const FIND_BOOKMARK_LABEL: &str = "Find scrollback bookmark…";
 const RUN_SAVED_SFTP_SEARCH_LABEL: &str = "Run saved SFTP search…";
 pub(super) const FIND_SAVED_MANUAL_LABEL: &str = "Find saved manual…";
 const FIND_SAVED_DIAGNOSTIC_LABEL: &str = "Find saved diagnostic…";
+const COMPARE_DIAGNOSTIC_HISTORY_LABEL: &str = "Compare from Diagnostics history…";
 const FIND_SAVED_COMMAND_LABEL: &str = "Find saved command…";
 pub(super) const FIND_PROFILE_LABEL: &str = "Find profile…";
 pub(super) const WINDOW_PROFILE_LABEL: &str = "Open profile in new window…";
@@ -61,6 +62,7 @@ pub(super) enum Search {
     SavedSftpSearches(clipboard_paste::Origin),
     SavedManuals,
     SavedDiagnostics,
+    CompareDiagnosticHistory,
 }
 
 impl Search {
@@ -82,6 +84,7 @@ impl Search {
                 | Self::SavedSftpSearches(_)
                 | Self::SavedManuals
                 | Self::SavedDiagnostics
+                | Self::CompareDiagnosticHistory
                 | Self::SavedCommands(_)
                 | Self::Profiles(_)
         ) || self.fuzzy_search_label().is_some()
@@ -125,6 +128,7 @@ impl Search {
             Self::SavedSftpSearches(_) => "Find saved SFTP searches",
             Self::SavedManuals => "Search saved manuals",
             Self::SavedDiagnostics => "Search saved diagnostics",
+            Self::CompareDiagnosticHistory => "Search diagnostic baseline",
             Self::SavedCommands(_) => "Search saved commands",
             Self::GroupRecent(_) => "Search recent group commands",
             Self::GroupRuns(_) => "Search group runs",
@@ -180,6 +184,10 @@ impl Search {
             Self::SavedManuals => "No matching saved manuals",
             Self::SavedDiagnostics if query.trim().is_empty() => "No saved diagnostics",
             Self::SavedDiagnostics => "No matching saved diagnostics",
+            Self::CompareDiagnosticHistory if query.trim().is_empty() => {
+                "No saved files to compare"
+            }
+            Self::CompareDiagnosticHistory => "No matching files to compare",
             _ => "No matching commands",
         }
     }
@@ -213,10 +221,13 @@ pub enum CommandId {
     OpenScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen, isize),
     FindSavedManuals,
     FindSavedDiagnostics,
+    CompareDiagnosticHistory,
     FindSavedCommands(SavedCommandTarget),
     SwitchWorkspace(String),
     OpenSavedManual(w11term::saved_reference_pages::Entry),
     OpenHistoryDiagnostic(Arc<w11term::diagnostic_history::Entry>),
+    ChooseDiagnosticBaseline(Arc<w11term::diagnostic_history::Entry>),
+    CompareHistoryDiagnostics([Arc<w11term::diagnostic_history::Entry>; 2]),
     SelectAll(Option<clipboard_paste::Origin>),
     PaneFind(Option<clipboard_paste::Origin>, Shortcut),
     CopySelection(Option<clipboard_paste::Origin>),
@@ -660,6 +671,12 @@ impl TerminalApp {
             Row {
                 id: CommandId::FindSavedDiagnostics,
                 label: FIND_SAVED_DIAGNOSTIC_LABEL.into(),
+                chord: String::new(),
+                enabled: !self.command_reference.subpanel_open(),
+            },
+            Row {
+                id: CommandId::CompareDiagnosticHistory,
+                label: COMPARE_DIAGNOSTIC_HISTORY_LABEL.into(),
                 chord: String::new(),
                 enabled: !self.command_reference.subpanel_open(),
             },
@@ -1217,17 +1234,35 @@ impl TerminalApp {
             }
             _ => None,
         };
-        if !matches!(id, CommandId::SwitchWorkspace(_)) {
+        if !matches!(
+            id,
+            CommandId::SwitchWorkspace(_) | CommandId::ChooseDiagnosticBaseline(_)
+        ) {
             self.close_picker(ctx);
         }
         let message = match id {
             CommandId::UnavailablePin(_) => return,
             CommandId::FindSavedManuals => return self.open_saved_manual_search(ctx),
-            CommandId::FindSavedDiagnostics => return self.open_saved_diagnostics_picker(ctx),
+            CommandId::FindSavedDiagnostics => {
+                return self.open_saved_diagnostics_picker(Search::SavedDiagnostics, ctx);
+            }
+            CommandId::CompareDiagnosticHistory => {
+                return self.open_saved_diagnostics_picker(Search::CompareDiagnosticHistory, ctx);
+            }
             CommandId::OpenHistoryDiagnostic(entry) => {
                 if !self.command_reference.subpanel_open() {
                     self.command_reference.close();
                     self.open_history_diagnostic(&entry.artifact, ctx);
+                }
+                return;
+            }
+            CommandId::ChooseDiagnosticBaseline(entry) => {
+                return self.choose_diagnostic_baseline(entry, ctx);
+            }
+            CommandId::CompareHistoryDiagnostics([before, after]) => {
+                if !self.command_reference.subpanel_open() {
+                    self.command_reference.close();
+                    self.compare_history_diagnostics([&before.artifact, &after.artifact], ctx);
                 }
                 return;
             }
@@ -1613,14 +1648,18 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 r"Use \ to escape a space or operator, as in ^team\ rg\ notes$.",
             ],
         ),
-        Search::SavedDiagnostics => (
+        Search::SavedDiagnostics | Search::CompareDiagnosticHistory => (
             "Saved diagnostic search syntax",
             [
                 "bldlog matches build-log by letters in order.",
                 "'capture matches a literal substring. 'pinned' finds pinned entries.",
                 r"Use ^packet\ excerpts$ for the exact type or .pcapng$ for a path ending.",
                 "!draft excludes a term. triage | syscall matches either term.",
-                "Enter reopens the saved file or pair. Escape returns to the current view.",
+                if mode == Search::CompareDiagnosticHistory {
+                    "Enter chooses the baseline, then the file to compare. Escape returns to the current view."
+                } else {
+                    "Enter reopens the saved file or pair. Escape returns to the current view."
+                },
             ],
         ),
         Search::SavedCommands(_) => (
@@ -1744,6 +1783,16 @@ pub(super) fn page_layout<'a>(
             28.0
         } else {
             0.0
+        }
+        + if app
+            .picker
+            .as_ref()
+            .and_then(pane_picker::Picker::diagnostic_baseline)
+            .is_some()
+        {
+            28.0
+        } else {
+            0.0
         };
     let page_size = ((app.window_height - search_height - header_height - help_height) / 40.0)
         .clamp(1.0, 10.0) as usize;
@@ -1782,7 +1831,15 @@ pub(super) fn view(
         .as_ref()
         .filter(|_| mode == Search::RunningCommands);
     let first = selected / page * page;
-    let search_label = mode.placeholder();
+    let diagnostic_baseline = app
+        .picker
+        .as_ref()
+        .and_then(pane_picker::Picker::diagnostic_baseline);
+    let search_label = if diagnostic_baseline.is_some() {
+        "Search diagnostic candidate"
+    } else {
+        mode.placeholder()
+    };
     let split_details = matches!(
         mode,
         Search::Windows
@@ -1790,6 +1847,7 @@ pub(super) fn view(
             | Search::SavedManuals
             | Search::SavedSftpSearches(_)
             | Search::SavedDiagnostics
+            | Search::CompareDiagnosticHistory
     );
     let trimming = if matches!(
         mode,
@@ -1808,6 +1866,7 @@ pub(super) fn view(
             | Search::SavedSftpSearches(_)
             | Search::SavedManuals
             | Search::SavedDiagnostics
+            | Search::CompareDiagnosticHistory
     ) {
         TextTrimming::CharacterEllipsis
     } else {
@@ -1831,6 +1890,7 @@ pub(super) fn view(
             Search::SavedSftpSearches(_) => "saved SFTP search",
             Search::SavedManuals => "saved manual",
             Search::SavedDiagnostics => "saved diagnostic",
+            Search::CompareDiagnosticHistory => "diagnostic comparison file",
             Search::SavedCommands(_) => "saved command",
             _ => "command",
         };
@@ -1885,6 +1945,7 @@ pub(super) fn view(
                     Search::SavedSftpSearches(_) => "Close saved SFTP search",
                     Search::SavedManuals => "Close saved manual search",
                     Search::SavedDiagnostics => "Close saved diagnostic search",
+                    Search::CompareDiagnosticHistory => "Cancel diagnostic comparison",
                     Search::SavedCommands(_) => "Close saved command search",
                     Search::GroupRecent(_) => "Close recent group command search",
                     _ => "Close command palette",
@@ -1899,11 +1960,20 @@ pub(super) fn view(
         | Search::SftpFolders(..)
         | Search::SavedSftpSearches(_)
         | Search::SavedManuals
-        | Search::SavedDiagnostics => Some(query::Query::names_and_details(query)),
+        | Search::SavedDiagnostics
+        | Search::CompareDiagnosticHistory => Some(query::Query::names_and_details(query)),
         _ => None,
     }
     .filter(|query| !query.is_empty());
     let mut results = Vec::new();
+    if let Some(baseline) = diagnostic_baseline {
+        results.push(KeyedView::new(
+            "diagnostic-comparison-baseline",
+            TextBlock::new()
+                .text(diagnostics::baseline_caption(baseline))
+                .text_trimming(TextTrimming::CharacterEllipsis),
+        ));
+    }
     if let Some(status) = workspace_status {
         results.push(KeyedView::new(
             "workspace-status",
@@ -2036,9 +2106,12 @@ pub(super) fn view(
                             .or_else(|| picker.saved_sftp_search_error(app))
                             .or_else(|| picker.saved_manual_status())
                             .or_else(|| {
-                                (mode == Search::SavedDiagnostics)
-                                    .then(|| app.saved_diagnostic_search_status())
-                                    .flatten()
+                                matches!(
+                                    mode,
+                                    Search::SavedDiagnostics | Search::CompareDiagnosticHistory
+                                )
+                                .then(|| app.saved_diagnostic_search_status())
+                                .flatten()
                             })
                     })
                     .unwrap_or_else(|| {
@@ -2046,6 +2119,8 @@ pub(super) fn view(
                             "Could not load profiles"
                         } else if mode == Search::Window && app.palette_available_only {
                             "No available commands match"
+                        } else if diagnostic_baseline.is_some() && query.trim().is_empty() {
+                            "No other saved files of the same type"
                         } else {
                             mode.empty(query)
                         }

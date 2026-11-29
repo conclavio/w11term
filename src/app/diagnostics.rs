@@ -6,6 +6,7 @@ use w11term::syscall_trace::{Trace, TraceInput};
 
 mod files;
 mod search;
+pub(super) use search::{HistorySearch, baseline_caption};
 
 pub(super) const LABEL: &str = "Diagnostics overview";
 
@@ -143,12 +144,19 @@ impl Recent {
         }
         match self.baseline.as_ref() {
             Some(before) if before.artifact == entry.artifact => BaselineMenu::Selected,
-            Some(before) if before.artifact.kind == entry.artifact.kind => {
+            Some(before) if can_compare_history(&before.artifact, &entry.artifact) => {
                 BaselineMenu::Compare(before.clone())
             }
             _ => BaselineMenu::Choose,
         }
     }
+}
+
+fn can_compare_history(before: &Artifact, after: &Artifact) -> bool {
+    before.kind == after.kind
+        && before != after
+        && before.packet_excerpt_pair().is_none()
+        && after.packet_excerpt_pair().is_none()
 }
 
 pub(super) struct Activity {
@@ -596,36 +604,7 @@ impl TerminalApp {
                             self.diagnostics_recent.baseline_menu(&entry)
                             && current.artifact == before.artifact
                         {
-                            match current.artifact.kind {
-                                Kind::SyscallTrace => self.compare_saved_syscall_traces(
-                                    remembered_trace(&current),
-                                    remembered_trace(&entry),
-                                    ctx,
-                                ),
-                                Kind::CpuProfile => {
-                                    let started = self.compare_saved_profiles(
-                                        remembered_cpu_profile(&current),
-                                        remembered_cpu_profile(&entry),
-                                        ctx,
-                                    );
-                                    self.note_comparison_busy(started);
-                                }
-                                Kind::PacketCapture => {
-                                    let started = self.compare_saved_packet_captures(
-                                        packet_capture::SavedComparison::Captures([
-                                            remembered_packet_capture(&current),
-                                            remembered_packet_capture(&entry),
-                                        ]),
-                                        ctx,
-                                    );
-                                    self.note_comparison_busy(started);
-                                }
-                                _ => self.compare_saved_diagnostics(
-                                    &current.artifact,
-                                    &entry.artifact,
-                                    ctx,
-                                ),
-                            }
+                            self.compare_history_entries(&current, &entry, ctx);
                         }
                     }
                     _ => (),
@@ -763,6 +742,55 @@ impl TerminalApp {
             }
             _ => self.open_diagnostic_artifact(&entry.artifact, ctx),
         }
+    }
+
+    pub(super) fn compare_history_diagnostics(
+        &mut self,
+        [before, after]: [&Artifact; 2],
+        ctx: &ComponentContext<Self>,
+    ) {
+        if let (Some(before), Some(after)) = (
+            self.history_diagnostic(before),
+            self.history_diagnostic(after),
+        ) && can_compare_history(&before.artifact, &after.artifact)
+        {
+            self.compare_history_entries(&before, &after, ctx);
+        }
+    }
+
+    fn compare_history_entries(
+        &mut self,
+        before: &Entry,
+        after: &Entry,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let started = match before.artifact.kind {
+            Kind::SyscallTrace => {
+                self.compare_saved_syscall_traces(
+                    remembered_trace(before),
+                    remembered_trace(after),
+                    ctx,
+                );
+                return;
+            }
+            Kind::CpuProfile => self.compare_saved_profiles(
+                remembered_cpu_profile(before),
+                remembered_cpu_profile(after),
+                ctx,
+            ),
+            Kind::PacketCapture => self.compare_saved_packet_captures(
+                packet_capture::SavedComparison::Captures([
+                    remembered_packet_capture(before),
+                    remembered_packet_capture(after),
+                ]),
+                ctx,
+            ),
+            Kind::TriageReport => {
+                self.compare_saved_diagnostics(&before.artifact, &after.artifact, ctx);
+                return;
+            }
+        };
+        self.note_comparison_busy(started);
     }
 
     fn write_next_diagnostics_edit(&mut self, ctx: &ComponentContext<Self>) {

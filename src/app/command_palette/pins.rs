@@ -50,6 +50,7 @@ impl Row {
             CommandId::FindSavedSftpSearch(_) => "find_saved_sftp_search",
             CommandId::FindSavedManuals => "find_saved_manuals",
             CommandId::FindSavedDiagnostics => "find_saved_diagnostics",
+            CommandId::CompareDiagnosticHistory => "compare_diagnostic_history",
             CommandId::FindSavedCommands(_) => "find_saved_commands",
             CommandId::SelectAll(_) => "select_all",
             CommandId::CopySelection(_) => "copy_selection",

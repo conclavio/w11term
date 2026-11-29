@@ -2,13 +2,44 @@ use super::*;
 use command_palette::{CommandId, Row, query::Query};
 use std::borrow::Cow;
 
+#[derive(Clone, Copy)]
+pub(in crate::app) enum HistorySearch<'a> {
+    Open,
+    Baseline,
+    Candidate(&'a Arc<Entry>),
+}
+
+impl HistorySearch<'_> {
+    fn result_id(self, entry: &Arc<Entry>) -> Option<CommandId> {
+        Some(match self {
+            Self::Open => CommandId::OpenHistoryDiagnostic(entry.clone()),
+            Self::Baseline if entry.artifact.packet_excerpt_pair().is_none() => {
+                CommandId::ChooseDiagnosticBaseline(entry.clone())
+            }
+            Self::Candidate(before) if can_compare_history(&before.artifact, &entry.artifact) => {
+                CommandId::CompareHistoryDiagnostics([before.clone(), entry.clone()])
+            }
+            _ => return None,
+        })
+    }
+}
+
 impl TerminalApp {
-    pub(in crate::app) fn saved_diagnostic_rows(&self, query: &str) -> Vec<Row> {
+    pub(in crate::app) fn saved_diagnostic_rows(
+        &self,
+        query: &str,
+        scope: HistorySearch<'_>,
+    ) -> Vec<Row> {
         let history = &self.diagnostics_recent;
         if history.pending || history.catalog_error.is_some() {
             return Vec::new();
         }
-        search_rows(history.entries.iter().map(|row| &row.entry), query)
+        if let HistorySearch::Candidate(before) = scope
+            && self.history_diagnostic(&before.artifact).is_none()
+        {
+            return Vec::new();
+        }
+        search_rows(history.entries.iter().map(|row| &row.entry), query, scope)
     }
 
     pub(in crate::app) fn saved_diagnostic_search_status(&self) -> Option<&str> {
@@ -20,10 +51,19 @@ impl TerminalApp {
     }
 }
 
-fn search_rows<'a>(entries: impl Iterator<Item = &'a Arc<Entry>>, query: &str) -> Vec<Row> {
+pub(in crate::app) fn baseline_caption(entry: &Entry) -> String {
+    format!("Baseline · {}", artifact_filename(&entry.artifact))
+}
+
+fn search_rows<'a>(
+    entries: impl Iterator<Item = &'a Arc<Entry>>,
+    query: &str,
+    scope: HistorySearch<'_>,
+) -> Vec<Row> {
     let pattern = Query::names_and_details(query);
     let mut matches: Vec<_> = entries
         .filter_map(|entry| {
+            let id = scope.result_id(entry)?;
             let artifact = &entry.artifact;
             let label = artifact_filename(artifact);
             let kind = artifact_kind(artifact);
@@ -49,7 +89,7 @@ fn search_rows<'a>(entries: impl Iterator<Item = &'a Arc<Entry>>, query: &str) -
             Some((
                 rank,
                 Row {
-                    id: CommandId::OpenHistoryDiagnostic(entry.clone()),
+                    id,
                     label,
                     chord,
                     enabled: true,
@@ -93,7 +133,7 @@ mod tests {
         });
         let entries = [pair, split];
         let results = |query| {
-            search_rows(entries.iter(), query)
+            search_rows(entries.iter(), query, HistorySearch::Open)
                 .into_iter()
                 .map(|row| row.id)
                 .collect::<Vec<_>>()
@@ -108,5 +148,48 @@ mod tests {
         assert_eq!(results("after.pcapng$ !recent"), [pair]);
         assert_eq!(results("run.29$ 'syscall'"), [split]);
         assert!(results("after.pcapng$ !pinned").is_empty());
+    }
+
+    #[test]
+    fn comparison_matches_distinct_compatible_sources_in_selection_order() {
+        let root = std::path::absolute("saved diagnostics").unwrap();
+        let entry = |kind, names: &[&str]| {
+            Arc::new(Entry {
+                artifact: Artifact {
+                    kind,
+                    paths: names.iter().map(|name| root.join(name)).collect(),
+                },
+                pinned: false,
+                capture_report: None,
+            })
+        };
+        let before = entry(Kind::PacketCapture, &["network before.pcap"]);
+        let after = entry(Kind::PacketCapture, &["network after.pcapng"]);
+        let pair = entry(
+            Kind::PacketCapture,
+            &["test/before.pcap", "test/after.pcapng"],
+        );
+        let trace = entry(Kind::SyscallTrace, &["working.11", "working.22"]);
+        let entries = [before.clone(), after.clone(), pair, trace.clone()];
+        let results = |query, scope| {
+            search_rows(entries.iter(), query, scope)
+                .into_iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            results("", HistorySearch::Baseline),
+            [&before, &after, &trace]
+                .map(|entry| CommandId::ChooseDiagnosticBaseline(entry.clone())),
+        );
+        assert_eq!(
+            results("after.pcapng$", HistorySearch::Candidate(&before)),
+            [CommandId::CompareHistoryDiagnostics([
+                before.clone(),
+                after
+            ])],
+        );
+        assert!(results("before", HistorySearch::Candidate(&before)).is_empty());
+        assert!(results("", HistorySearch::Candidate(&trace)).is_empty());
     }
 }
