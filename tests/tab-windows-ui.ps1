@@ -23,6 +23,17 @@ public static class TabFixtureWindows {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern int GetWindowLongW(IntPtr hwnd, int index);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect { public int left, top, right, bottom; }
+    [DllImport("user32.dll", SetLastError=true)] private static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+    public static bool IsTopmost(IntPtr hwnd) { return (GetWindowLongW(hwnd, -20) & 0x8) != 0; }
+    public static bool HasCaptionStyle(IntPtr hwnd) { return (GetWindowLongW(hwnd, -16) & 0x00c00000) == 0x00c00000; }
+    public static string Bounds(IntPtr hwnd) {
+        Rect rect;
+        if (!GetWindowRect(hwnd, out rect)) throw new System.ComponentModel.Win32Exception();
+        return String.Format("{0},{1},{2},{3}", rect.left, rect.top, rect.right, rect.bottom);
+    }
     public static uint ProcessId(IntPtr hwnd) {
         uint pid;
         GetWindowThreadProcessId(hwnd, out pid);
@@ -456,6 +467,36 @@ function Test-ProfileInNewWindow {
         (Shell-State $moved.id 'originalLocal') -ne $localIdentity) {
         throw 'A launch changed the original layout or a source process'
     }
+
+    $window = $origin
+    $bounds = [TabFixtureWindows]::Bounds($origin)
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Always on top: Off    F13')
+    $null = Wait-Until 'the source window is topmost' { [TabFixtureWindows]::IsTopmost($origin) }
+    if ([TabFixtureWindows]::IsTopmost($localWindow) -or [TabFixtureWindows]::IsTopmost($remoteWindow) -or
+        [TabFixtureWindows]::Bounds($origin) -cne $bounds -or
+        [TabFixtureWindows]::GetForegroundWindow() -ne $origin) {
+        throw 'Setting Always on top changed a sibling, the source window bounds, or foreground focus'
+    }
+    Press-Key 0x7a # F11
+    $null = Wait-Until 'the source enters borderless fullscreen' { ![TabFixtureWindows]::HasCaptionStyle($origin) }
+    if (![TabFixtureWindows]::IsTopmost($origin)) { throw 'Fullscreen cleared Always on top' }
+    Press-Key 0x7a
+    $null = Wait-Until 'the source leaves borderless fullscreen' { [TabFixtureWindows]::HasCaptionStyle($origin) }
+    if (![TabFixtureWindows]::IsTopmost($origin)) { throw 'Leaving fullscreen cleared Always on top' }
+    Run-WindowCommand $origin 'Always on top: On    F13'
+    $null = Wait-Until 'the palette clears the source topmost state' { ![TabFixtureWindows]::IsTopmost($origin) }
+
+    Run-WindowCommand $localWindow 'Settings'
+    $null = Wait-Until 'PowerShell window opens Settings' { Find-Here $localWindow 'Search settings' }
+    $window = $localWindow
+    Press-Key 0x7c # F13
+    $null = Wait-Until 'the configured shortcut works in Settings' { [TabFixtureWindows]::IsTopmost($localWindow) }
+    if ([TabFixtureWindows]::IsTopmost($origin) -or [TabFixtureWindows]::IsTopmost($remoteWindow)) {
+        throw 'Applying the shortcut changed a different window'
+    }
+    Press-Key 0x7c
+    $null = Wait-Until 'the shortcut also clears topmost' { ![TabFixtureWindows]::IsTopmost($localWindow) }
+
     Type-In $origin 'source-window/'
     Expect-Text $ssh.id 'source-window/'
     Close-FixtureWindow $origin

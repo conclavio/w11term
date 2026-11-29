@@ -37,6 +37,7 @@ pub enum Action {
     MovePaneToNewWindow,
     MovePaneToExistingTab,
     CommandPalette,
+    AlwaysOnTop,
     PanePicker,
     FindTab,
     FindWindow,
@@ -195,6 +196,7 @@ pub const BINDINGS: &[Binding] = &[
         0x4b,
         CTRL_SHIFT,
     ),
+    Binding::new(AlwaysOnTop, "always_on_top", "Always on top", 0, Mods::NONE),
     Binding::new(PanePicker, "pane_picker", "Find pane", 0x50, CTRL_SHIFT),
     Binding::new(FindTab, "find_tab", "Find tab", 0, Mods::NONE),
     Binding::new(FindWindow, "find_window", "Find window", 0, Mods::NONE),
@@ -584,6 +586,25 @@ impl KeyMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn always_on_top_has_an_optional_window_shortcut() {
+        let mut shortcuts = Shortcuts::default();
+        let binding = AlwaysOnTop.binding();
+        assert!(shortcuts.get(binding).is_none());
+        shortcuts
+            .set(AlwaysOnTop, Some("F13".parse().unwrap()))
+            .unwrap();
+        let keymap = shortcuts.keymap().unwrap();
+        assert_eq!(
+            keymap.resolve(0x7c, Mods::NONE, false, false),
+            Some(AlwaysOnTop)
+        );
+        assert_eq!(
+            keymap.resolve(0x7c, Mods::NONE, true, false),
+            Some(AlwaysOnTop)
+        );
+    }
     #[test]
     fn defaults_roundtrip_and_must_not_steal_altgr_or_editor_input() {
         let defaults = Shortcuts::default();

@@ -1,4 +1,4 @@
-//! Per-profile normal window placement and reversible borderless fullscreen.
+//! Native window placement, borderless fullscreen and topmost state.
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io::Write};
@@ -156,6 +156,11 @@ struct NormalWindow {
     style: isize,
     grid: Option<(usize, usize)>,
 }
+
+fn is_topmost(hwnd: HWND) -> bool {
+    (unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & WS_EX_TOPMOST.0 as isize) != 0
+}
+
 impl Windows {
     pub fn load() -> Self {
         let profiles: BTreeMap<String, Placement> = crate::w11term_data_path()
@@ -172,6 +177,29 @@ impl Windows {
     }
     pub fn fullscreen(&self) -> bool {
         self.fullscreen.is_some()
+    }
+    pub fn always_on_top(&self) -> Option<bool> {
+        self.scope.hwnd().map(is_topmost)
+    }
+    pub fn toggle_always_on_top(&self) -> Result<()> {
+        let hwnd = self.scope.hwnd().context("Window is not ready")?;
+        let order = if is_topmost(hwnd) {
+            HWND_NOTOPMOST
+        } else {
+            HWND_TOPMOST
+        };
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                Some(order),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER,
+            )?;
+        }
+        Ok(())
     }
     pub fn remember(&mut self, name: &str) -> Result<()> {
         let hwnd = self.scope.hwnd().context("window is not ready")?;

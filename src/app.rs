@@ -1140,6 +1140,7 @@ fn tab_menu_message(label: String) -> Message {
         "Paste" => Message::Paste,
         "Paste raw (no bracketed paste)" => Message::PasteRaw,
         "Fullscreen (F11)" => Message::Shortcut(Shortcut::Fullscreen),
+        "Always on top" => Message::Shortcut(Shortcut::AlwaysOnTop),
         "Mute" => Message::TogglePlayer("mute".into()),
         "Game mode (suppress key repeat)" => Message::TogglePlayer("game_mode".into()),
         "Alternate-screen wheel keys" => Message::TogglePlayer("alternate_scroll".into()),
@@ -4461,6 +4462,12 @@ impl TerminalApp {
         previous: Option<previous_pane::Target>,
         recordings: recordings::Choices,
     ) -> Vec<MenuItem> {
+        let always_on_top = self.windows.borrow().always_on_top();
+        let always_on_top_label = if always_on_top == Some(true) {
+            "Always on top: On"
+        } else {
+            "Always on top: Off"
+        };
         let player = self.tabs.active().and_then(|tab| match &tab.page {
             Page::Terminal(live) => Some(live.session.player.read().unwrap().clone()),
             _ => None,
@@ -4621,6 +4628,12 @@ impl TerminalApp {
                 "fullscreen",
                 "Fullscreen (F11)",
                 Some(self.windows.borrow().fullscreen()),
+            ),
+            self.binding_menu_enabled(
+                "always-on-top",
+                always_on_top_label,
+                KeyAction::AlwaysOnTop,
+                always_on_top.is_some(),
             ),
             state_menu_item("mute", "Mute", player.as_ref().map(|p| p.mute)),
             state_menu_item(
@@ -7561,6 +7574,12 @@ impl Component for TerminalApp {
                         log::warn!("Fullscreen: {error:#}");
                     }
                     self.invalidator.invalidate();
+                }
+                Shortcut::AlwaysOnTop => {
+                    if let Err(error) = self.windows.borrow().toggle_always_on_top() {
+                        self.window_error =
+                            Some(format!("Couldn’t change Always on top. {error:#}"));
+                    }
                 }
                 Shortcut::BeginResize => {
                     self.initial_grid.set(None);
