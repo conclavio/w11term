@@ -1,6 +1,8 @@
 use super::*;
+use w11term::quick_connect_history::Store;
 
 pub(super) const LABEL: &str = "Quick connect…";
+const CLEAR_RECENT: &str = "Clear recent addresses";
 
 #[derive(Default)]
 pub(super) struct Draft {
@@ -12,11 +14,14 @@ pub(super) struct Draft {
     agent_pipe: String,
     pub(super) error: Option<String>,
     input: ElementRef<TextBox>,
+    recent: Vec<String>,
+    recent_callback: std::cell::OnceCell<Callback<String>>,
 }
 
 pub enum Action {
     Focus(TabId, u8),
     Address(TabId, String),
+    Recent(TabId, String),
     Authentication(TabId, Option<usize>),
     Identity(TabId, String),
     Certificate(TabId, String),
@@ -47,8 +52,21 @@ impl TerminalApp {
                 id
             }
         };
+        if let Some(Page::QuickConnect(draft)) = self.tabs.get_mut(id).map(|tab| &mut tab.page) {
+            draft.recent = match Store::user().and_then(|store| store.list()) {
+                Ok(addresses) => addresses,
+                Err(error) => {
+                    log::warn!("Could not read recent SSH addresses. {error:#}");
+                    Vec::new()
+                }
+            };
+        }
         self.activate(context);
-        // The new-tab flyout restores focus to its owner when it closes.
+        Self::focus_after_menu(id, context);
+    }
+
+    fn focus_after_menu(id: TabId, context: &ComponentContext<Self>) {
+        // A native menu restores focus to its owner when it closes.
         context.spawn_background(move |_| {
             std::thread::sleep(Duration::from_millis(200));
             Message::QuickConnect(Action::Focus(id, 0))
@@ -80,6 +98,7 @@ impl TerminalApp {
         let id = match &action {
             Action::Focus(id, attempt) => return self.focus_quick_connect(*id, *attempt, context),
             Action::Address(id, _)
+            | Action::Recent(id, _)
             | Action::Authentication(id, _)
             | Action::Identity(id, _)
             | Action::Certificate(id, _)
@@ -98,6 +117,24 @@ impl TerminalApp {
             Action::Address(_, value) if draft.destination != value => {
                 draft.destination = value;
                 draft.error = None;
+            }
+            Action::Recent(_, label) if active => {
+                let result = Store::user().and_then(|store| {
+                    if label == CLEAR_RECENT {
+                        store.clear()?;
+                        draft.recent.clear();
+                    } else {
+                        draft.recent = store.list()?;
+                        anyhow::ensure!(
+                            draft.recent.contains(&label),
+                            "That address is no longer in recent history"
+                        );
+                        draft.destination = label;
+                    }
+                    Ok(())
+                });
+                draft.error = result.err().map(|error| format!("{error:#}"));
+                Self::focus_after_menu(id, context);
             }
             Action::Authentication(_, Some(index)) if draft.authentication != index => {
                 draft.authentication = index;
@@ -135,6 +172,11 @@ impl TerminalApp {
                     });
                 match result {
                     Ok(options) => {
+                        if let Err(error) =
+                            Store::user().and_then(|store| store.remember(&draft.destination))
+                        {
+                            log::warn!("Could not remember the SSH destination. {error:#}");
+                        }
                         let policy = self.appearance.read().unwrap().pane_preferences();
                         let source = Source::Ssh(options);
                         *tab = live_tab(source_label(&source), source, policy);
@@ -155,41 +197,71 @@ pub(super) fn view(
     can_browse: bool,
     context: &ViewContext<TerminalApp>,
 ) -> View {
-    let mut fields =
-        vec![
-            KeyedView::new(
-                "title",
-                TextBlock::new().text("Quick connect").font_size(22.0),
-            ),
-            KeyedView::new(
-                "destination",
-                StackPanel::new().spacing(5.0).children((
-                    TextBlock::new().text("SSH destination"),
-                    TextBox::new()
-                        .automation_name("SSH destination")
-                        .element_ref(&draft.input)
-                        .placeholder_text("user@host:port or ssh://user@host:port")
-                        .text(&draft.destination)
-                        .on_text_changed(context.callback(move |value| {
-                            Message::QuickConnect(Action::Address(id, value))
-                        })),
-                )),
-            ),
-            KeyedView::new(
-                "authentication",
-                StackPanel::new().spacing(5.0).children((
-                    TextBlock::new().text("Authentication"),
-                    ComboBox::new()
-                        .automation_name("Authentication")
-                        .items_source(SSH_AUTH_LABELS)
-                        .selected_index(draft.authentication)
-                        .horizontal_alignment(HorizontalAlignment::Stretch)
-                        .on_selection_changed(context.callback(move |value| {
-                            Message::QuickConnect(Action::Authentication(id, value))
-                        })),
-                )),
-            ),
-        ];
+    let recent = if draft.recent.is_empty() {
+        View::empty()
+    } else {
+        let mut items: Vec<_> = draft
+            .recent
+            .iter()
+            .enumerate()
+            .map(|(index, address)| MenuItem::item(format!("address-{index}"), address))
+            .collect();
+        items.push(MenuItem::separator("recent-actions"));
+        items.push(MenuItem::item("clear-recent", CLEAR_RECENT));
+        Button::new()
+            .grid_column(1)
+            .content("Recent addresses")
+            .menu(Menu::new(
+                items,
+                draft
+                    .recent_callback
+                    .get_or_init(|| {
+                        context
+                            .callback(move |label| Message::QuickConnect(Action::Recent(id, label)))
+                    })
+                    .clone(),
+            ))
+    };
+    let mut fields = vec![
+        KeyedView::new(
+            "title",
+            TextBlock::new().text("Quick connect").font_size(22.0),
+        ),
+        KeyedView::new(
+            "destination",
+            StackPanel::new().spacing(5.0).children((
+                TextBlock::new().text("SSH destination"),
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(8.0)
+                    .children((
+                        TextBox::new()
+                            .automation_name("SSH destination")
+                            .element_ref(&draft.input)
+                            .placeholder_text("user@host:port or ssh://user@host:port")
+                            .text(&draft.destination)
+                            .on_text_changed(context.callback(move |value| {
+                                Message::QuickConnect(Action::Address(id, value))
+                            })),
+                        recent,
+                    )),
+            )),
+        ),
+        KeyedView::new(
+            "authentication",
+            StackPanel::new().spacing(5.0).children((
+                TextBlock::new().text("Authentication"),
+                ComboBox::new()
+                    .automation_name("Authentication")
+                    .items_source(SSH_AUTH_LABELS)
+                    .selected_index(draft.authentication)
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .on_selection_changed(context.callback(move |value| {
+                        Message::QuickConnect(Action::Authentication(id, value))
+                    })),
+            )),
+        ),
+    ];
     use identity_picker::{Kind, Target};
     if uses_agent_auth(draft.authentication) {
         fields.push(KeyedView::new(
