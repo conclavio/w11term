@@ -101,7 +101,10 @@ mod tests {
         let pair = CommandId::OpenHistoryDiagnostic(entries[0].clone());
         let split = CommandId::OpenHistoryDiagnostic(entries[1].clone());
         assert_eq!(results(""), [pair.clone(), split.clone()]);
-        assert_eq!(results(r"cpdpr ^packet\ excerpts$ pinned"), [pair.clone()]);
+        assert_eq!(
+            results(r"cpdpr ^packet\ excerpts$ pinned").as_slice(),
+            std::slice::from_ref(&pair),
+        );
         assert_eq!(results("after.pcapng$ !recent"), [pair]);
         assert_eq!(results("run.29$ 'syscall'"), [split]);
         assert!(results("after.pcapng$ !pinned").is_empty());
