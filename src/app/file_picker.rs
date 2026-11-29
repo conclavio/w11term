@@ -7,6 +7,7 @@ use std::{
     rc::Rc,
 };
 use w11term::diagnostic_history::Kind;
+use w11term::profiles::SftpStartFolder;
 use windows::{
     Win32::{
         Foundation::{ERROR_CANCELLED, HWND},
@@ -53,7 +54,7 @@ pub(super) enum Purpose {
         certificate: bool,
     },
     Folder,
-    DefaultDownloadFolder,
+    SftpStartFolder(SftpStartFolder),
     DownloadFolder,
     Save(String),
     SaveWindowsZip(String),
@@ -316,7 +317,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::OpenSshGroupDefinition
                 | Purpose::SshIdentity { .. }
                 | Purpose::Folder
-                | Purpose::DefaultDownloadFolder
+                | Purpose::SftpStartFolder(_)
                 | Purpose::DownloadFolder
         ) {
             FileOpenDialog
@@ -337,7 +338,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     ..
                 }
         );
-        let setting_download_folder = matches!(purpose, Purpose::DefaultDownloadFolder);
+        let setting_sftp_folder = matches!(purpose, Purpose::SftpStartFolder(_));
         let comparison_formats = matches!(
             purpose,
             Purpose::SyscallComparison | Purpose::TriageComparison | Purpose::PacketComparison
@@ -899,12 +900,17 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 None
             }
             Purpose::Folder
-            | Purpose::DefaultDownloadFolder
+            | Purpose::SftpStartFolder(_)
             | Purpose::DownloadFolder
             | Purpose::UploadFolder
             | Purpose::CompareLocalFolder => {
                 dialog.SetTitle(match purpose {
-                    Purpose::DefaultDownloadFolder => w!("Choose the default SFTP download folder"),
+                    Purpose::SftpStartFolder(SftpStartFolder::Upload) => {
+                        w!("Choose the default SFTP upload folder")
+                    }
+                    Purpose::SftpStartFolder(SftpStartFolder::Download) => {
+                        w!("Choose the default SFTP download folder")
+                    }
                     Purpose::DownloadFolder => w!("Choose a download destination folder"),
                     Purpose::UploadFolder => w!("Choose a folder to upload"),
                     Purpose::CompareLocalFolder => w!("Choose a Windows folder for comparison"),
@@ -1155,7 +1161,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 .collect();
         }
         let path = shell_path(&dialog.GetResult()?)?;
-        if setting_download_folder {
+        if setting_sftp_folder {
             anyhow::ensure!(
                 is_local_folder(&path),
                 "Choose a folder on a local Windows drive"

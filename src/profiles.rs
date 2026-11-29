@@ -59,10 +59,31 @@ const PINNED_PROFILES: &str = "pinned_profiles";
 const PINNED_WORKSPACES: &str = "pinned_workspaces";
 const STARTUP_PROFILE: &str = "startup_profile";
 const STARTUP_WORKSPACE: &str = "startup_workspace";
-const SFTP_DOWNLOAD_FOLDER: &str = "sftp_download_folder";
 const SSH_HOST_GROUPS: &str = "ssh_host_groups";
 const SSH_RECIPIENT_SETS: &str = "ssh_recipient_sets";
 const SSH_HOST_GROUP_DEFAULTS: &str = "ssh_host_group_defaults";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SftpStartFolder {
+    Upload,
+    Download,
+}
+
+impl SftpStartFolder {
+    fn field(self) -> &'static str {
+        match self {
+            Self::Upload => "sftp_upload_folder",
+            Self::Download => "sftp_download_folder",
+        }
+    }
+
+    pub fn direction(self) -> &'static str {
+        match self {
+            Self::Upload => "upload",
+            Self::Download => "download",
+        }
+    }
+}
 
 enum RosterDefaultsEdit {
     Set(String, SshRosterDefaults),
@@ -878,11 +899,20 @@ impl ProfileStore {
     }
 
     pub fn sftp_download_folder(&self, name: &str, peer: &BookmarkPeer) -> Result<Option<PathBuf>> {
+        self.sftp_start_folder(name, peer, SftpStartFolder::Download)
+    }
+
+    pub fn sftp_start_folder(
+        &self,
+        name: &str,
+        peer: &BookmarkPeer,
+        kind: SftpStartFolder,
+    ) -> Result<Option<PathBuf>> {
         let (_, snapshot) = self.inspect(name)?;
         peer.check_profile(&snapshot.options)?;
         Ok(snapshot
             .raw
-            .get(SFTP_DOWNLOAD_FOLDER)
+            .get(kind.field())
             .and_then(serde_json::Value::as_str)
             .map(PathBuf::from))
     }
@@ -891,6 +921,16 @@ impl ProfileStore {
         &self,
         name: &str,
         peer: &BookmarkPeer,
+        folder: Option<&Path>,
+    ) -> Result<()> {
+        self.set_sftp_start_folder(name, peer, SftpStartFolder::Download, folder)
+    }
+
+    pub fn set_sftp_start_folder(
+        &self,
+        name: &str,
+        peer: &BookmarkPeer,
+        kind: SftpStartFolder,
         folder: Option<&Path>,
     ) -> Result<()> {
         if let Some(folder) = folder {
@@ -907,9 +947,9 @@ impl ProfileStore {
                 .and_then(serde_json::Value::as_object_mut)
                 .context("The SSH profile must be an object")?;
             if let Some(folder) = folder {
-                fields.insert(SFTP_DOWNLOAD_FOLDER.into(), serde_json::to_value(folder)?);
+                fields.insert(kind.field().into(), serde_json::to_value(folder)?);
             } else {
-                fields.remove(SFTP_DOWNLOAD_FOLDER);
+                fields.remove(kind.field());
             }
             Ok(CatalogEdit::default())
         })?;
@@ -1400,6 +1440,77 @@ fn recipient_sets_after_group_edit(
 mod tests {
     use super::*;
     use crate::options::Authentication;
+
+    #[test]
+    fn sftp_start_folders_are_independent_and_use_the_connected_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        let download = dir.path().join("downloads");
+        let upload = dir.path().join("uploads");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({"profiles": {"Transfer": {
+                "host": "files.example", "user": "ops", "auth": "agent",
+                "sftp_download_folder": download, "note": "keep"
+            }}}))
+            .unwrap(),
+        )
+        .unwrap();
+        let store = ProfileStore::new(path.clone()).unwrap();
+        let peer = |port| -> BookmarkPeer {
+            serde_json::from_value(serde_json::json!({
+                "host": "files.example", "user": "ops", "port": port, "fingerprint": "SHA256:fixture"
+            }))
+            .unwrap()
+        };
+        let original = peer(22);
+        let upload_kind = SftpStartFolder::Upload;
+        assert_eq!(
+            store.sftp_download_folder("Transfer", &original).unwrap(),
+            Some(download.clone())
+        );
+        assert!(
+            store
+                .sftp_start_folder("Transfer", &original, upload_kind)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .set_sftp_start_folder("Transfer", &peer(2200), upload_kind, Some(&upload))
+                .is_err()
+        );
+        store
+            .set_sftp_start_folder("Transfer", &original, upload_kind, Some(&upload))
+            .unwrap();
+        assert_eq!(
+            store
+                .sftp_start_folder("Transfer", &original, upload_kind)
+                .unwrap(),
+            Some(upload)
+        );
+        assert!(
+            store
+                .sftp_start_folder("Transfer", &peer(2200), upload_kind)
+                .is_err()
+        );
+        store
+            .set_sftp_start_folder("Transfer", &original, upload_kind, None)
+            .unwrap();
+        assert!(
+            store
+                .sftp_start_folder("Transfer", &original, upload_kind)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store.sftp_download_folder("Transfer", &original).unwrap(),
+            Some(download)
+        );
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["profiles"]["Transfer"]["note"], "keep");
+    }
 
     #[test]
     fn imported_group_and_new_profiles_commit_together_in_review_order() {

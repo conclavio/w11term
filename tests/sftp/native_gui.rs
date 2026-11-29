@@ -3865,16 +3865,20 @@ async fn native_sftp_compares_two_remote_text_files_across_folders_and_search() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "sets the per-profile SFTP starting folder and verifies both native download dialogs"]
-async fn native_sftp_download_dialogs_start_in_the_saved_profile_folder() {
+#[ignore = "sets separate per-profile SFTP starting folders and verifies native pickers and Explorer shortcuts"]
+async fn native_sftp_transfer_dialogs_start_in_the_saved_profile_folders() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
         unreachable!()
     };
     let state = tempfile::tempdir().unwrap();
     let picker = state.path().join("picker");
     let preferred = picker.join("preferred downloads");
+    let upload = picker.join("preferred uploads");
     fs::create_dir_all(picker.join("usual marker")).unwrap();
     fs::create_dir_all(preferred.join("preferred marker")).unwrap();
+    fs::create_dir_all(upload.join("upload marker")).unwrap();
+    let outbound = b"uploaded from the default Windows folder\x00\xfe";
+    fs::write(upload.join("outbound.bin"), outbound).unwrap();
     let parent = remote.path().join("shell directory");
     fs::create_dir_all(parent.join("snapshot")).unwrap();
     let bytes = b"downloaded to the saved folder\x00\xff";
@@ -3884,6 +3888,8 @@ async fn native_sftp_download_dialogs_start_in_the_saved_profile_folder() {
     assert_eq!(fs::read(preferred.join("payload.bin")).unwrap(), bytes);
     assert!(!preferred.join("snapshot").exists());
     assert!(!picker.join("payload.bin").exists());
+    assert_eq!(fs::read(parent.join("outbound.bin")).unwrap(), outbound);
+    assert!(!parent.join("upload marker").exists());
     server.abort();
 }
 
