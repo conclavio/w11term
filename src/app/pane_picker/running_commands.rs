@@ -1,5 +1,5 @@
 use super::*;
-use command_palette::{CommandId, Row, Search};
+use command_palette::{CommandId, Row, Search, query::Query};
 use tokio::sync::oneshot::{self, error::TryRecvError};
 use w11term::{
     events::RunningCommandTarget,
@@ -99,7 +99,7 @@ impl Picker {
         if self.mode != Mode::Commands(Search::RunningCommands) {
             return None;
         }
-        match self.commands.get(self.selected)?.id {
+        match self.commands.rows.get(self.selected)?.id {
             CommandId::FocusRunningCommand(pane, target) => Some((pane, target)),
             _ => None,
         }
@@ -224,8 +224,9 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn running_command_rows(&self, query: &str) -> Vec<Row> {
+    pub(super) fn running_command_rows(&self, query: &str, fuzzy: bool) -> Vec<Row> {
         let needle = query.trim().to_lowercase();
+        let pattern = fuzzy.then(|| Query::names_and_details(query));
         let mut rows = Vec::new();
         for tab in self.tabs.entries().iter().map(|entry| &entry.value) {
             let Page::Terminal(live) = &tab.page else {
@@ -238,39 +239,56 @@ impl TerminalApp {
             let name = tab
                 .pane_name()
                 .map_or(tab.label.as_str(), |name| name.as_str());
-            let source = match &live.source {
-                Source::Ssh(ssh) => format!(
-                    "{name} · {}@{}:{} · Pane {pane}",
-                    ssh.user, ssh.host, ssh.port
-                ),
-                _ => format!("{name} · Pane {pane}"),
+            let endpoint = match &live.source {
+                Source::Ssh(ssh) => Some(format!("{}@{}:{}", ssh.user, ssh.host, ssh.port)),
+                _ => None,
             };
-            let matches = needle.is_empty()
-                || source.to_lowercase().contains(&needle)
-                || tab
-                    .profile_name()
-                    .is_some_and(|profile| profile.to_lowercase().contains(&needle))
-                || running
-                    .command
-                    .as_deref()
-                    .is_some_and(|command| command.to_lowercase().contains(&needle))
-                || running
-                    .reported_directory
-                    .as_deref()
-                    .and_then(|directory| {
-                        directory_split::Directory::reported(&live.source, directory)
-                    })
-                    .is_some_and(|directory| directory.display().to_lowercase().contains(&needle));
-            if !matches {
-                continue;
-            }
+            let pane_label = format!("Pane {pane}");
+            let source = if let Some(endpoint) = &endpoint {
+                format!("{name} · {endpoint} · {pane_label}")
+            } else {
+                format!("{name} · {pane_label}")
+            };
+            let rank = if needle.is_empty() {
+                Default::default()
+            } else {
+                let profile = tab.profile_name().unwrap_or_default();
+                let command = running.command.as_deref().unwrap_or_default();
+                let directory = running.reported_directory.as_deref().and_then(|directory| {
+                    directory_split::Directory::reported(&live.source, directory)
+                });
+                let directory = directory.as_ref().map(|d| d.display()).unwrap_or_default();
+                if let Some(pattern) = &pattern {
+                    let Some(rank) = pattern.rank_text_fields(
+                        [
+                            (command, true),
+                            (name, true),
+                            (profile, true),
+                            (endpoint.as_deref().unwrap_or_default(), false),
+                            (&pane_label, false),
+                            (&directory, false),
+                        ]
+                        .into_iter(),
+                    ) else {
+                        continue;
+                    };
+                    rank
+                } else if [source.as_str(), profile, command, &directory]
+                    .iter()
+                    .any(|field| field.to_lowercase().contains(&needle))
+                {
+                    Default::default()
+                } else {
+                    continue;
+                }
+            };
             let started = running.started_at();
             let command = running.command.as_deref().map_or_else(
                 || "Command line unavailable".into(),
                 inspector::target_label,
             );
             rows.push((
-                (started, pane),
+                (rank, started, pane),
                 Row {
                     id: CommandId::FocusRunningCommand(
                         pane,

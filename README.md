@@ -41,7 +41,7 @@ cargo run -- ssh user@example.com --port 2222 --host-key SHA256:verified-fingerp
 cargo run -- ssh play@conclav.io --port 6789 --auth none
 ```
 
-Without a launch target, the app opens the **local terminal lab** until you choose a startup profile. The lab’s ANSI colors, Unicode text, and kitty image are actual VT traffic processed by the same engine used for SSH. Typing in the lab exercises local echo. Use `--demo` to open the lab directly.
+Without a launch target, the app opens the **local terminal lab** until you choose a startup profile or workspace. The lab’s ANSI colors, Unicode text, and kitty image are actual VT traffic processed by the same engine used for SSH. Typing in the lab exercises local echo. Use `--demo` to open the lab directly.
 
 `profiles.json` contains the three initial targets. `root` uses the local `hostinger` key; both `play` profiles use SSH `none` authentication, without contacting the agent or offering a private key. The key is excluded by `.gitignore`. Profiles load from the current working directory, then beside the executable or up to two parent directories (for development builds), or from an explicit `--profiles C:\path\to\profiles.json`. Relative identity and user certificate paths resolve beside that configuration file. CLI SSH options can override a profile.
 
@@ -59,9 +59,11 @@ In an SSH or local profile editor, set **Terminal text size** from 6 to 72 to ch
 
 Terminal applications can request the pane's light or dark preference with `CSI ? 996 n`. w11term answers `CSI ? 997 ; 2 n` for One Half Light and `CSI ? 997 ; 1 n` for the dark schemes. An application that enables `CSI ? 2031 h` also receives a report when the effective palette changes, including when a pane follows Windows from light to dark. It can stop notifications with `CSI ? 2031 l`. The preference follows the user's selection even if an editor sets its own RGB background or requests reverse screen. [Contour theme reporting](https://contour-terminal.org/vt-extensions/color-palette-update-notifications/)
 
-In **Settings → Profiles**, use **Filter profiles** to find a profile by name or SSH address, then choose **Edit…**. Use the up and down arrow buttons to arrange SSH and local shell profiles together. Each move takes one step in the full catalog order, even while the list is filtered. The **+** menu, split submenus, command palette, and remote session browser use that order. Changes are saved immediately in `profiles.json` and appear in other open windows when you switch to them.
+In **Settings → Profiles**, use **Filter profiles** to find a profile by name or SSH address, then choose **Edit…**. The filter accepts the profile pickers’ search operators. Try `fltnrth :2222$ !staging` to find **Fleet North** on port 2222 and exclude Staging, or choose **?** for examples. Use the up and down arrow buttons to arrange SSH and local shell profiles together. Each move takes one step in the full catalog order, even while the list is filtered. The **+** menu, split submenus, command palette, and remote session browser use that order. Changes are saved immediately in `profiles.json` and appear in other open windows when you switch to them.
 
-In the same section, set **Startup profile** to a saved SSH or local shell profile. The choice is saved in the current profile catalog and applies on the next launch without a target. Explicit profile, workspace and replay launches use their requested target. Choose **Terminal lab** to restore the default.
+Use **Search settings** to find controls by label or terms such as `copyOnSelect`, `OSC 52`, or `startup workspace`. Settings and Keyboard support the palette’s search operators. Try `^appearance$ cgu` for **Cursor guide** or `cmdplt ^f7$` for **Command palette** assigned to F7. Choose **?** for examples. You can edit settings directly in the filtered list. **Keyboard** carries over the shortcut query, and **Back to settings** restores the original search.
+
+In the same section, set **Startup profile** to a saved SSH or local shell profile. The choice applies to launches without a target and becomes the fallback when you choose a startup workspace. Choose **Terminal lab** for the built-in demo. Explicit launches use their requested target.
 
 Use the pin button beside an SSH or local profile to keep that profile in the **+** menu. Pinned profiles follow the catalog order. Open **Other profiles** or use **Find Profile…** for the rest. The pins are saved in the current profile catalog and follow profile renames.
 
@@ -69,11 +71,27 @@ In an SSH or local profile editor, **Scrollback lines** sets how many rows the t
 
 When creating or editing an SSH profile, **SSH terminal type (TERM)** selects the terminfo name sent with each new PTY. Existing profiles use `xterm-256color`. Choose `xterm-sixel` for a host running Venti with Sixel graphics, or choose **Custom…** to enter a terminfo name supported by the host. This setting is stored as `"terminal_type": "xterm-sixel"` for the Sixel preset. Direct shells and PTY-based zmx and tmux attachments request `COLORTERM=truecolor`. A process already running inside a durable session keeps its existing environment.
 
-Open **More → Command palette…** or press **Ctrl+Shift+K** to search actions for the current window. Search by words in any order, a profile name, or a current shortcut. Use Up and Down to highlight a result, then press Enter or click it. Disabled commands stay visible when their pane or connection requirements are unmet. Escape returns to the current pane. The palette also works from Settings and other utility tabs.
+Open **More → Command palette…** or press **Ctrl+Shift+K** to search actions for the current window. Search by words in any order, a profile name, or a current shortcut. You can also type letters in order within a command name, such as `rnmtb` for **Rename tab…**. Literal matches appear first, and the fuzzy results favor word starts and groups of consecutive letters. Use Up and Down to highlight a result, then press Enter or click it. Disabled commands stay visible when their pane or connection requirements are unmet. Escape returns to the current pane. The palette also works from Settings and other utility tabs.
+
+With an empty search, **Recent actions** shows up to six actions you chose from the palette, newest first. The list belongs to the current window and shows actions available in the current tab or pane. Typing a query uses the usual search ranking.
+
+Check **Available actions only** or press **F6** in the command palette to hide actions you cannot run from the current tab or pane. The window remembers the filter when you reopen the palette. Clear it to see unavailable commands and manage any hidden pins.
+
+Highlight an action and choose **Pin selected action**, or press **Ctrl+Enter**, to keep it in **Pinned actions** above recents. Pins are shared across windows and survive app restarts. Press the same shortcut or choose **Unpin selected action** to remove a pin.
+
+Matching letters appear in bold in the command name or keyboard shortcut, so you can see which parts of each result matched your query.
+
+Press **Page Up** or **Page Down** to move through a full page of results in the command palette, its dedicated pickers, the pane picker, or **Find in all panes**. The page size follows the current window and the space used by help or previews. The search box keeps keyboard focus.
+
+Choose **?** or press **F1** inside the command palette to see search examples while keeping your current query and results.
+
+Use `'raw` for a literal substring, `'tab'` for a whole word, `^open` for a prefix, and `F8$` for a suffix. Put `!` before a term to exclude it, as in `^open !recent`. A standalone `|` joins adjacent alternatives, so `^open tab$ | pane$` looks for names starting with **Open** and ending in **tab** or **pane**. Use a backslash to include a space or operator in a term, as in `^rename\ tab$`. [fzf search syntax](https://github.com/junegunn/fzf#search-syntax)
 
 Open **More → Command reference** to browse short manuals beside the terminal. Search for a command like `rg`, a subcommand like `git checkout`, or a task like `comparative benchmark`. Task search includes descriptions and example labels from the selected platform and common pages, including private manuals. **Look up selected command** finds the closest exact manual for a highlighted invocation such as `git checkout -- main.rs`. Selections without an exact command match use ordinary reference search. The platform defaults to Windows for local shells and Linux for WSL and SSH. The platform dropdown also applies to highlighted lookups. Each result identifies its platform and links to the command's documentation where available. w11term supplements tldr-pages with offline manuals for `diskwatch`, `mdd` (mddog), and `netwatch`.
 
 Follow **See also** links to open related manuals offline. **Back to previous manual** restores the previous page, search query, and selected match.
+
+Enable **Fuzzy search** to use the palette’s search operators on command names, titles, and platforms. For example, `^windows$ ^get gchld` finds **Get-ChildItem** for Windows. Choose **?** for examples. Turn off **Fuzzy search** to search descriptions and example labels for a task.
 
 Use `w11term-cli command-reference "git checkout" --platform linux --format text` to read a manual offline from a shell. Add `--search` for task or partial-name matches. [Offline command reference](CONTROL.md#offline-command-reference)
 
@@ -99,7 +117,7 @@ Choose **Export Markdown…** in the editor to save a UTF-8 copy of the current 
 
 Choose **Review private page removal…** in an existing manual’s editor to archive its saved Markdown and reveal the bundled manual when available. Open that command and platform in the editor and choose **Archived versions…** to preview a saved version. **Use archived draft** loads it into the editor for review before **Save private page**.
 
-From the command palette, choose **Find saved manual…** and search by page title, command name, or platform. Press Enter to open the selected manual beside the current pane, or Esc to leave the search.
+From the command palette, choose **Find saved manual…** and search by page title, command name, or platform. Try `^linux$ ^rg$ tmrgn` to find a Linux page for `rg` titled **Team rg notes**. Press **F1** or choose **?** for search syntax, **Enter** to open the selected manual beside the current pane, or **Esc** to leave the search.
 
 After editing an example, choose **Save as command…**, give it a name, and choose **Save to commands**. This works offline and without a writable terminal. The shared command library keeps the edited text for recall from the command palette or an SSH group. Inserting or sending a saved command takes a separate action.
 
@@ -107,7 +125,9 @@ Choose **Fill placeholders…** in the example editor for a form with one field 
 
 From **Command history**, select an entry and choose **Look up command manual**. Command reference opens beside the history entry and uses the source pane's platform. It looks for a manual matching the leading command and subcommand words, then falls back to the executable.
 
-Use **Ctrl+Shift+P** or **More → Find pane…** to search terminal panes in every window in the same w11term instance, including panes in other tabs and hidden splits. Type part of the terminal title, profile name or SSH `user@host`. Add **Window N** to search only that window. Use the arrow keys or hover over a match to preview its live viewport, including terminal graphics. The preview preserves each pane’s grid size and focus. Screen readers can read the last two nonblank preview lines. Press Enter or click a result to bring its window forward and focus that pane. Escape returns to the pane you were using.
+Use **Ctrl+Shift+P** or **More → Find pane…** to search terminal panes in every window in the same w11term instance, including panes in other tabs and hidden splits. Search by title, name, profile, position, or SSH `user@host`. Find pane supports the palette's search operators. For example, `Window 2 ^build !staging` searches only Window 2 for build panes and excludes staging. Press **F1** or choose **?** for syntax help. Use the arrow keys or hover over a match to preview its live viewport, including terminal graphics. The preview preserves each pane’s grid size and focus. Screen readers can read the last two nonblank preview lines. Press Enter or click a result to bring its window forward and focus that pane. Escape returns to the pane you were using.
+
+Find Pane accepts ordered-letter abbreviations such as `bldout` for **Build output**. Combine an abbreviation with an SSH address or port to narrow the results. Whole-query literal matches appear first.
 
 Choose **More → Find in all panes…** to search terminal text across tabs and splits in every window in the same w11term instance. Type a word or phrase to see each matching pane, its match count and an excerpt from the first match. Results in other windows show their window number. The search includes retained scrollback and words split across soft wraps. In an alternate-screen application it searches the current screen. Use Up and Down to choose a pane. Enter brings its window forward and opens its Find bar at the displayed match, where you can step through the other occurrences. Escape returns to your original pane and scroll position. You can assign **Find in all panes** a shortcut under **Settings → Keyboard**.
 
@@ -115,17 +135,19 @@ Results show the text present when you searched. Use **Refresh** to include late
 
 The native WinUI tab strip sits in the title bar. Click **+** to open a profile in a new tab. **+** and **More** stay in the toolbar beside the window controls as tabs fill the strip. The other toolbar icons toggle SFTP files in an SSH pane, open **Pane layout**, open scrollback Find, and open the command palette or Attention inbox. When space gets tight, **Terminal tools** groups SFTP, pane layout, Find, and the command palette beside the inbox. **More** (the ellipsis) includes those commands alongside Workspaces, SSH host groups, SFTP transfers, Attention inbox, and Settings.
 
-Choose **+ → Find profile…** to search launchable profiles by name or SSH address, including the username and port. Search words can appear in any order. Press Enter to open the selected profile in a new tab or Escape to return without opening anything. Local shell profiles appear alongside SSH profiles. **Find profile…** is also available in the command palette.
+Choose **+ → Find profile…** to search launchable profiles by name or SSH address, including the username and port. Profile names accept abbreviations, and the profile pickers for tabs, windows, and splits support the command palette's search operators. For example, `^fleet :2222$ !staging` finds Fleet profiles at port 2222 and excludes staging. Press **F1** or choose **?** for syntax help. Press Enter to open the selected profile in a new tab or Escape to return without opening anything. Local shell profiles appear alongside SSH profiles. **Find profile…** is also available in the command palette.
+
+Type an abbreviation such as `fltnrth` for **Fleet North**, or combine it with an address term such as `fltnrth 6792`. Literal matches appear first. The same search works when opening a profile in a new window or split.
 
 Choose **+ → Open profile in new window…** or use the same command in the palette to start a fresh SSH login or local shell in another window. The new window uses the profile’s saved placement when available. Both windows appear in **Find window…**, and the source window keeps its tabs and sessions.
 
 To reorder the selected tab, drag it or use **Move tab left** or **Move tab right** in **More** or the command palette. Both actions can be assigned shortcuts under **Settings → Keyboard**. Moving a tab keeps the same pane focused. Numbered tab shortcuts follow the new order. Closing a tab closes its panes, and closing the last tab closes the window. Each visible pane renders independently. Background sessions continue receiving output.
 
-Choose **More → Find tab…** or search for **Find tab** in the command palette. Search by tab title or position across the windows in this w11term instance, including SSH groups and utility tabs beyond the visible strip. Results from another window show its **Window N** label. Include that label in the query to search just that window. Use Up and Down to choose a match, Enter to bring its window forward and switch tabs, and Escape to keep your current tab. Assign a shortcut for **Find tab** under **Settings → Keyboard**.
+Choose **More → Find tab…** or search for **Find tab** in the command palette. Search by title, tab position, or window name across this w11term instance, including SSH groups and utility tabs beyond the visible strip. Search accepts abbreviations such as `ckpttls` for **Cockpit tools** and the command palette's operators. For example, `Window 2 ^cockpit !logs` finds titles starting with Cockpit in Window 2 and excludes logs. Press **F1** or choose **?** for syntax help. Use Up and Down to choose a match, Enter to bring its window forward and switch tabs, and Escape to keep your current tab. Assign a shortcut for **Find tab** under **Settings → Keyboard**.
 
 Choose **More → Rename window…** or run **Rename window** from the command palette to name the current window. The name appears in the Windows title and in cross-window search and move results. Search by its name in **Find tab…**, **Find pane…**, or **Move pane to existing tab**. The numeric **Window N** filter remains available if several windows share a name. Names last until the window closes. **Use default** clears the name.
 
-Use **More → Find window…** or run **Find window** from the command palette to switch between windows in the same w11term instance. Search by name, active tab title, or **Window N**. Enter brings the selected window forward, restores it if minimized, and keeps its active tab and pane. Escape keeps you in the current window. Assign a shortcut under **Settings → Keyboard**.
+Use **More → Find window…** or run **Find window** from the command palette to switch between windows in the same w11term instance. Search by name, active tab title, or **Window N**. Names and titles accept abbreviations and the command palette's operators. For example, `^production 'build' !logs` matches a name starting with Production and a whole word “build” while excluding “logs.” Press **F1** or choose **?** for syntax help. Enter brings the selected window forward, restores it if minimized, and keeps its active tab and pane. Escape keeps you in the current window. Assign a shortcut under **Settings → Keyboard**.
 
 Builds, deployments, and other programs that emit **OSC 9;4** can report progress in the tab header and on the window’s Windows taskbar button. The header shows a percentage, **Paused**, **Error**, or **In progress**. When several panes report at once, an error takes priority, followed by paused, normal, and indeterminate progress. Within the same state the least complete operation wins. Clearing a pane’s progress reveals the next one. [Windows Terminal progress sequences](https://learn.microsoft.com/en-us/windows/terminal/tutorials/progress-bar-sequences)
 
@@ -205,13 +227,15 @@ Choose **Disconnect selected…** to review the connected, checked shells shown 
 
 From an SSH group tab, open the command palette to copy the shown SSH roster, open the next sign-in or host-key prompt, reconnect selected hosts, or review a disconnect. These commands follow the current roster filters and apply the same recipient and connection checks as the roster buttons.
 
-Choose **Find SSH host in group…** from the command palette to search the shown hosts by pane name, title, profile, or SSH address. The picker follows the group’s live filters and shows a preview. Press Enter to focus the host or Esc to return to the roster.
+Choose **Find SSH host in group…** from the command palette to search the shown hosts by pane name, title, profile, or SSH address. Try `bld :2222$ !staging` to find a host with a name matching the abbreviation for Build and an SSH address on port 2222, while excluding Staging. Press **F1** or choose **?** for search syntax. The picker follows the group’s live filters and shows a preview. Press **Enter** to focus a host or **Esc** to return to the roster.
 
 After delivery, the group follows each host separately. Matching shell markers show when the command runs and give its captured output and exit status. **View full output** opens that command’s history entry while the pane still retains it. The group keeps the last eight submissions, each with an output preview per host. Use **Previous submission** and **Next submission** to revisit them while a slow command continues in the background.
 
 Choose **Find run…** in the results or **Find group run…** in the command palette to jump to a retained submission. Search its command text or enter a run number such as `#3`. Runs appear newest first, with repeated commands listed separately. Enter opens the selected result and Escape returns to the current submission. The command draft and checked hosts stay in place.
 
 Use **Find group runs across tabs…** in the command palette from any tab to see retained runs in the current window. Search by group tab title, command or exact run number. Active runs appear first, with their host progress updated while the picker is open. Enter opens the result in its original group tab. Escape leaves your current tab in place.
+
+In **Find run…** or **Find group runs across tabs…**, press **F6** for optional fuzzy search. Try `prb #3 !debug` to find run 3 with a command such as **probe** and exclude debug runs. `#3 | #12` accepts either run number. Press **F1** for syntax help.
 
 While a verified command runs, its result shows elapsed time. On completion it shows **Shell time**, the interval between the shell markers as received by w11term. Network and output buffering can affect that interval. Timing is available when the shell reports the start of command output and the command can be matched to the submission.
 
@@ -230,6 +254,8 @@ While a run is active, enter a search and choose **Notify on next match**. The a
 Choose **View matching output** in the Attention inbox for the matched line and up to two nearby lines on each side from the same host. If that history has expired, the view shows the saved alert excerpt. From there, return to the inbox or open the original run results while they are retained.
 
 From the command palette, choose **Find armed SSH output alerts…** to review alerts across group tabs in the current window. Search by saved query, host scope, tab title, command, or run number such as `#4`. Enter opens the run, preserving its Live output view if it is already open for that run. Alerts leave the picker when they fire, are cancelled, or the run settles.
+
+**F6** also enables fuzzy search in the armed alerts picker. Combine a group or command abbreviation with literal rule text, for example `dply \^ready\$` to find deploy alerts whose saved rules contain `^ready$`.
 
 Choose **Send options → Send with alert…** to catch a match from the start of a command. Review the command and recipients, set the search rule, then choose **Send with alert**. w11term rechecks the command and prompts and arms the alert before dispatch, including for queued and canary runs.
 
@@ -265,9 +291,11 @@ Choose **Load command** from **Run actions** on a previous submission to put its
 
 Press **Ctrl+R** in an SSH host group, choose **Command library → Recent commands…**, or find **Recent group commands…** in the command palette to search the last 50 distinct commands submitted from this tab, newest first. Search matches the full command without regard to case. Press Enter to load the selected command as a draft or Esc to return to your current draft. The host filter and checked hosts stay as they are. Recent commands are kept in memory for the life of the group tab.
 
+Press **F6** to enable fuzzy search in this picker. Try `gst ^git !debug` to find commands such as `git status` and exclude debug commands. Fuzzy matches are ranked by relevance, with the newest command first when ranks tie. Press **F1** or choose **?** for syntax help.
+
 Choose **Prepare retry** to load the exact command and select original recipients with a confirmed nonzero exit or withheld delivery. The roster and result filters scope the selection to the hosts you can see. Review the command and checked hosts, then choose **Send** when the targets have fresh prompts. **Restore draft** also restores the previous host selection and roster filter. Unconfirmed delivery and exit outcomes remain available in **Needs attention** for inspection.
 
-Choose **Command library → Saved commands…** in the group editor to browse the same command library managed in **Settings → Saved commands**. You can also search by name in the command palette while the group is active. Choosing a command fills the draft for review. **Restore draft** is available here too.
+Choose **Command library → Saved commands…** or **Find saved command…** in the command palette to browse the library while the group is active. Search saved names with abbreviations and operators. For example, `^fleet flthlth !uptime` finds **Fleet health**. Press **F1** for examples. Choosing a command fills the draft for review, and **Restore draft** restores the previous text.
 
 Choose **Command library → Save as command…** to add the draft to the shared library. Enter a name and choose **Save to commands**. The form shows the exact text it will save, and sending remains a separate action.
 
@@ -373,9 +401,11 @@ Choose **Roster actions → Download files…** to collect files from the checke
 
 Choose **Roster actions → Export group variables…** to set Polysh-compatible environment variables in the checked, shown SSH shells. Review the command for each host and choose POSIX shell or Fish syntax. `POLYSH_NR_SHELLS` is the reviewed host count, `POLYSH_RANK` starts at zero in roster order, `POLYSH_NAME` is the SSH hostname, and `POLYSH_DISPLAY_NAME` is the roster label. Each host needs a fresh prompt. If the reviewed prompts or recipients change, review again. The variables are available to later commands in the same shell and need to be exported again after reconnecting to a fresh shell. [Polysh control commands](https://github.com/innogames/polysh#control-commands)
 
-Under **Settings → Saved commands**, add a name and a one-line command you reuse. In **Command history**, select a completed command and choose **Save as command…** to keep its original text under a name you choose. Open the command palette and search for the name to insert the command into the focused, writable direct SSH or local shell. You can edit the line in the shell before pressing Enter. Commands are stored as plain text on this Windows account.
+Under **Settings → Saved commands**, add a name and a one-line command you reuse. In **Command history**, select a completed command and choose **Save as command…** to keep its original text under a name you choose. Search the palette by name or choose **Find saved command…** to search only that library. Use `^status\ check$` for the exact name **Status check** or press **F1** for more examples. Choosing a result inserts its text into the focused, writable direct SSH or local shell. You can edit the line in the shell before pressing Enter. Commands are stored as plain text on this Windows account.
 
 Choose **Panes → New tab in current directory** to start another shell in the folder the focused shell reports. The new tab opens at full width and the original pane keeps its running program. To see both shells side by side, choose **Split right in current directory** or **Split below in current directory** from the same menu. All three actions are also available in the command palette and under **Settings → Keyboard**.
+
+From a connected direct SSH pane, choose **Panes → Split on this SSH connection** and pick a direction, or search for the same action in the command palette. The split opens a separate shell in the account's default directory over the current authenticated connection. If the server refuses the channel or the connection drops, the split reports the failure and leaves the pane available. Choose **Restart exited pane** to explicitly start a fresh login.
 
 In a local PowerShell pane, change to a checkout and use either action to start a separate PowerShell process there. The bundled PowerShell integration reports the folder with OSC 7. Existing prompts can also report a drive path with Windows Terminal’s OSC 9;9, for example `ESC ] 9 ; 9 ; "C:\My Projects" BEL`. Both quoted and unquoted paths work with BEL or ST termination. A reported location such as `Env:` clears the previous directory. [Windows Terminal shell integration](https://learn.microsoft.com/en-us/windows/terminal/tutorials/shell-integration)
 
@@ -413,7 +443,7 @@ Choose **Duplicate tab layout in new window** from **More**, the tab’s context
 
 If you close a terminal tab by accident, choose **More → Reopen last closed tab layout** in the same window. The tab returns to its former position with its name, splits, focus, zoom and input locks. SSH panes log in again and local shells start new processes with empty scrollback. Each window remembers up to ten eligible layouts. Repeat the action to reopen them from newest to oldest. Closing Settings or a tab that runs a startup command, durable session or game attachment leaves that history intact. The action also appears in the command palette and can be assigned a shortcut in **Settings → Keyboard**.
 
-Choose **More → Recently closed tabs…** to reopen a specific layout from that history. Search by tab title, pane name, profile or SSH address. Results appear newest first and show the former tab position and pane count. Enter reopens the selected layout. Escape keeps your current tab. The picker is also available from the command palette and **Settings → Keyboard**.
+Choose **More → Recently closed tabs…** to reopen a specific layout from that history. Search by tab title, pane name, profile, SSH address, or former tab position. Names accept abbreviations and the command palette's search operators. For example, `^tab\ 1$ oprtns !scratch` finds an Operations layout that was in the first tab and excludes Scratch. Press **F1** or choose **?** for syntax help. Equally ranked results appear newest first and show the former tab position and pane count. Enter reopens the selected layout. Escape keeps your current tab. The picker is also available from the command palette and **Settings → Keyboard**.
 
 In **Recently closed tabs…**, choose **Reopen in new window** or press **Ctrl+Enter** to restore the selected layout in its own window. The layout stays in history until the new window opens successfully.
 
@@ -443,7 +473,7 @@ Choose **Pane layout → Balance panes** to even out the rows and columns in the
 
 Choose **More → Panes → Move pane to new window** to give the focused pane in a split its own native window. The moved shell keeps its session, scrollback and pane ID. The other panes stay in their original tab. The action is also available from the command palette and can be assigned a shortcut under **Settings → Keyboard**.
 
-To move a running shell beside one in another tab, choose **More → Panes → Move pane to existing tab…**. Search by title, profile or SSH address and press Enter or click the destination. The picker includes other windows in the same w11term instance. Add **Window N** to search only that window. Press an arrow key or choose **Move left**, **Move right**, **Move above** or **Move below**. Escape cancels at either step. The moved pane keeps focus, scrollback and its control ID. SSH channels and local processes keep running. Moving the last pane closes its source tab and closes the source window if it is empty. You can assign a shortcut in Keyboard settings.
+To move a running shell beside one in another tab, choose **More → Panes → Move pane to existing tab…**. Search by title, profile or SSH address and press Enter or click the destination. The picker includes other windows in the same w11term instance and supports abbreviations and search operators. Try `Window 2 ^build !logs` or press **F1** for examples. Press an arrow key or choose **Move left**, **Move right**, **Move above** or **Move below**. Escape cancels at either step. The moved pane keeps focus, scrollback and its control ID. SSH channels and local processes keep running. Moving the last pane closes its source tab and closes the source window if it is empty. You can assign a shortcut in Keyboard settings.
 
 By default, a tab shows its focused pane’s label. Turn on **Settings → Use application titles for tabs** to let a shell or editor name its tab. For example, when Vim saves the shell title, sets its own and restores the original on exit, the tab header follows each change. Switching between split panes shows the focused pane’s title. The window title and tab switcher follow the same setting.
 
@@ -481,11 +511,11 @@ If a drawer transfer finishes while another pane is active or the drawer is clos
 
 Open **SFTP transfers** from the More menu or command palette to see active drawer uploads and downloads across the current window. The tab shows the current item and byte progress for each transfer. Cancel a transfer from the list or use **Open SFTP drawer** to visit its pane.
 
-**Recent transfers** keeps the last 20 results from open panes in that window, newest first. Each result shows its outcome and the original transfer message. Downloads with saved items offer an Explorer action for the saved file or folder.
+**Recent transfers** keeps the last 20 results in that window, newest first. Each result shows its outcome and the original transfer message. Closing an SSH pane keeps its recent results, including any Explorer action for a saved file or folder. Closing the window clears this history.
 
 Expand **Transfer item details** to see what happened to each attempted upload or download at the top level. The details show selectable Windows and remote paths, the item outcome, and any byte count reported by the transfer. A folder is one item. Large batches show the first 64 completed items and always include the item that stopped the batch, if any. The report counts any remaining items that never started.
 
-For a completed item, **Show remote entry** returns to the originating pane and selects its current path in the SFTP drawer while the original SSH connection is available. **Show in File Explorer** beside a completed batch download selects that exact saved item. **Open download folder** still opens the batch’s destination folder.
+For a completed item, **Show remote entry** returns to the originating pane and selects its current path in the SFTP drawer while the original pane and SSH connection are available. **Show in File Explorer** beside a completed batch download selects that exact saved item. **Open download folder** still opens the batch’s destination folder.
 
 Choose **Save as JSON…** beside **Recent transfers** to save the current window’s displayed results, newest first. The versioned report includes transfer IDs and finish times, SSH accounts and addresses, Windows and remote paths, outcomes, saved download locations, and the available item details. It captures the history when you choose Save and remains readable after the panes close.
 
@@ -494,6 +524,8 @@ Scripts can list, cancel, and wait for drawer transfers with `w11term-cli sftp l
 After a file or folder is saved, choose **Show download in File Explorer** in the drawer or beside its inbox result to select it. Use **Open download folder** for a batch that saved at least one item. Each inbox result keeps its own destination so you can find earlier downloads.
 
 For a saved SSH profile, open **More folder actions → Default download folder → Choose default download folder…** and select a folder on a local Windows drive. File, directory, and marked-item download dialogs for that profile open in the chosen folder, including downloads from search results. You still choose the destination for every transfer. Select **Use Windows default folder** to clear the preference. Windows also uses its usual starting folder if the saved folder is unavailable.
+
+Use **More folder actions → Default upload folder** to choose a separate starting point for file and folder upload pickers. Pick the source items in each dialog. Each submenu can open its saved folder in File Explorer, and **Use Windows default upload folder** clears the upload preference.
 
 Select a regular file and choose **Preview text…** to read it over the pane’s existing SSH connection. You can select and copy text from the preview. It accepts UTF-8 files up to 256 KiB, including empty files. **Close preview** returns to the listing.
 
@@ -579,11 +611,15 @@ Choose **Go to folder…** to enter a remote directory directly. An absolute pat
 
 Use **Back** and **Forward** to revisit folders opened in the current SSH pane, including folders visited while following the shell. For example, after jumping from a project to `/var/log`, choose **Back** to return to the project. Opening a different folder from there starts a new history branch. Refreshing the listing or trying a path the server cannot open preserves your place. Reconnecting starts a fresh history.
 
+Choose **Find visited SFTP folder…** in the command palette to search up to 32 distinct folders you’ve opened in the current SSH pane. Try `^/srv/ bldout !archive` to match a folder such as `build-output`. The list keeps visits from earlier Back and Forward branches and puts the newer visit first when matches tie. Enter opens the folder on the same SSH connection, even when the drawer is closed. Reconnecting clears the list.
+
 Choose **Cancel transfer** to stop the current upload or download and skip the rest of that batch. The drawer waits for the server to acknowledge an in-flight request. A cancelled download leaves an existing local file intact. A cancelled direct upload can leave a partial file once it opens its final destination. The drawer reports the remote path and acknowledged byte count. The SSH shell and subsequent transfers remain available.
 
 Enable **Upload files atomically** before selecting or dropping regular files to stage them next to their remote destinations. Each file is published after all writes and the close are acknowledged. Replacing an existing regular file also requires **Replace existing files** and the server's OpenSSH atomic rename extension. New files start with private permissions. Replacements keep reported ownership and ordinary mode bits, and get a new inode. After a connection loss, the reported temporary path may still exist. If the rename was already sent, refresh to check the destination before retrying.
 
 Choose **Filter filenames…** and type part of a name to search the entire directory listing, including later pages. Matching ignores case and treats punctuation literally. Filtering uses the listing already in memory. **Done** returns keyboard input to the terminal and keeps the results visible. **Clear filter** brings back all entries. Refresh keeps your filter in the current directory, and opening another directory starts with its full listing.
+
+Check **Fuzzy search** to use palette-style operators in that listing. Try `bld .log$ !old` to find build logs and exclude old files. Results follow the current folder sort. Choose **?** for examples. Refresh keeps the search mode, and a different directory starts in literal mode.
 
 Choose **Find files…** to search the displayed directory and its subdirectories by filename. The default is a case-insensitive literal search. Use **Regex** for a regular expression or **Match case** to distinguish uppercase and lowercase. Select a result to open its containing folder with the entry selected, or use **Download…** or **Download folder…** beside a regular file or folder. Direct downloads use the drawer’s destination and overwrite rules, show cancellable progress, and keep the search results in place. The search uses the pane’s SFTP channel, skips symbolic links when descending, and reports incomplete results if it reaches a limit. Cancelling the first scan keeps the matches already collected.
 
@@ -605,6 +641,8 @@ Sort retained results by containing folder, filename, modification time, or file
 
 On a saved SSH profile, open **Saved searches…**, enter a name, and choose **Save current search**. The preset records the remote folder, query, filters, and sort order. Choose **Run saved search** to scan that folder again from any folder in the drawer. Saved searches belong to the profile and the verified SSH endpoint. **Remove saved search** removes the preset from the profile.
 
+Choose **Run saved SFTP search…** in the command palette to find a preset by name or remote folder, even with the drawer closed. Try `lrgbl ^/srv/ !archive` to find **Large build files** for a folder under `/srv` and exclude archive paths. Enter runs the selected preset on the current SSH connection. If another window changed or removed it while the picker was open, reopen the picker to see the current presets.
+
 Choose **Refresh results** to scan again with the same settings. The previous results stay visible during the scan. A successful refresh keeps marks for paths that still match with the same entry type. Cancelling a refresh or encountering a scan error keeps the previous results and marks.
 
 After revealing a match, choose **Back to search results** to return to the same query and results page without rescanning. **Find files…** starts a new search from the current folder. Closing the drawer or reconnecting ends the saved search.
@@ -624,6 +662,8 @@ Choose **Delete…** beside a result and confirm its SSH destination, type, and 
 Choose **Shell in containing folder** to open a right split on the same authenticated SSH connection with that folder as its working directory. The search stays open in the source pane.
 
 Choose **Copy path** beside a search result for its absolute remote path, or **Copy all paths** for one path per line from every retained results page. Paths are plain text and keep their spaces, Unicode, and literal names. Copy paths containing line breaks individually.
+
+Use **Filter cached results** to search by fuzzy filename or narrow by a relative path such as `^logs/`. It searches every returned page without accessing the server. **Copy filtered paths** and **Mark filtered results** apply to the visible matches across pages. Previously marked results stay selected, and the view counts marks outside the filter. **Clear result filter** restores the full results.
 
 Choose **Select results…** to mark files and folders from any results page. **Mark all results** adds every file or folder returned by the current search. **Clear marks** clears the selection without closing the results. **Download marked** asks for a new local folder name and keeps the paths relative to the search root. A marked folder includes its subtree, including any separately marked descendants. The new folder appears after the download completes. Cancellation or a transfer error discards the staged download.
 
@@ -677,6 +717,10 @@ The remote account needs SSH exec channels, stock SSHFS 3, `fusermount3` 3.15 or
 
 The **Inbox** button beside the tab menu shows how many bells and terminal notifications are unread across this window. The inbox keeps the newest 128 alerts, including alerts from background tabs and splits. Select a message to mark it read and focus its source pane. **Mark all read** acknowledges the remaining messages, and **Clear inbox** empties the list. Both leave the per-pane control event journals available to scripts.
 
+Tabs also show an unread count. A split tab combines alerts from its panes, and the count follows a pane when you move it. Hover over the tab for the exact count when its marker shows **9+**. Select an alert in the Inbox to acknowledge it.
+
+Right-click a terminal or SSH group tab and choose **Show tab alerts** to see its recent alerts. **Mark tab read** acknowledges alerts from that tab. **Show all alerts** returns to the window-wide Inbox.
+
 SSH applications can send Kitty OSC 99 notifications to the Attention inbox, including multipart titles and bodies and action buttons. Run this in a remote shell to send a title followed by a body.
 
 ```sh
@@ -689,23 +733,37 @@ Choose **More → Panes → Open files here** to open the drawer at the director
 
 To keep a remote directory for another session, open it in the SFTP drawer and choose **Bookmarks… → Bookmark this folder**. Select its path to reopen it over the current SSH connection, or choose **Remove** beside the path. Bookmarks belong to the saved profile, SSH account, host, port and verified host key. If a bookmarked directory has moved, the drawer shows the error and keeps the previous listing.
 
+From a connected SSH profile, choose **Find SFTP bookmark…** in the command palette to search those folders. Try `^/srv/ bldout !archive` to find a folder such as `build-output` under `/srv` and exclude archive paths. The search uses local bookmarks. Enter opens the selected folder in SFTP, including when the drawer is closed. Press **F1** for syntax help or **Esc** to return to the current pane.
+
 On a direct SSH shell, **Open shell here** opens a right-hand split in the directory displayed by the SFTP drawer. You can browse to a folder or reopen a bookmark even when the running shell does not report its working directory. The new shell reuses the authenticated SSH connection, and the original pane keeps its running program and file selection. The server must allow SSH exec and expose the selected path to the shell.
 
 Check **Follow shell directory** under **File options** to track later directory changes from that shell. The drawer waits for active transfers and file pickers to finish, then reads the latest reported directory when visible. It ignores invalid and foreign-host reports. Opening a folder manually or revealing a file turns following off for that pane.
 
 **Replace existing files** starts off. Downloads publish the local destination after the transfer completes. An interrupted upload can leave a partial file on the server, and the drawer reports that outcome. A new SSH connection clears the previous directory and overwrite choice.
 
-Use **More → Workspaces…** to name and save your current terminal tabs. A workspace remembers tab order, split directions and proportions, the focused pane in each tab and which tab you were using. Under **Switch workspace**, type part of a name and select the workspace to bring its live window forward. If the window has closed, w11term opens its saved layout. Saving a workspace associates the current window with that name.
+Use **More → Workspaces…** to name and save your current terminal tabs. A workspace remembers tab order, split directions and proportions, the focused pane in each tab and which tab you were using. Under **Switch workspace**, search by workspace, tab, pane, profile, or SSH address. You can combine terms in any order, such as `bcon ops@buildbox` for a workspace containing a **Build console** tab and a pane on that host. Names support fuzzy matches and SSH addresses match literally. Select a workspace to bring its live window forward or reopen the saved layout. Saving a workspace associates the current window with that name.
 
-For an existing name, **Update saved workspace** opens a review of the saved and proposed tab lists and pane counts. Choose **Replace saved workspace** to save the reviewed layout. If another window changes that workspace while the review is open, review the current layout before replacing it.
+Choose **Find workspace…** in the command palette from any tab. The picker and the Workspaces page accept the command palette's search operators. For example, `^build :2290$ !staging` finds saved layouts with a name beginning with Build and an SSH destination on port 2290, and excludes Staging. Choose **?** for syntax help or press **F1** in the picker. Use Up and Down to choose a result, Enter to switch, or Esc to return to your tab. Assign a direct shortcut under **Settings → Keyboard**.
+
+Choose **Manage… → Start with this workspace** to use a saved layout on ordinary launches. w11term focuses its existing window or restores the layout, even after a workspace rename. If the saved layout cannot open, w11term shows the reason and opens the fallback startup profile or terminal lab. Use **Stop opening at startup** in Manage or **Clear startup workspace** under **Settings → Profiles** to return to profile startup.
+
+For an existing name, **Update saved workspace** shows which tab positions changed and which tab will open selected. Expand **Saved layout details** and **Replacement layout details** to compare split proportions, pane focus, SSH profiles, startup commands, and local launch settings. Choose **Replace saved workspace** to save the reviewed layout. If another window changes that workspace while the review is open, review the current layout before replacing it.
 
 Use `w11term --switch-workspace "Admin console"` for the same behavior from a launcher. Workspaces match within the same Windows user, session, elevation level, workspace catalog and profile file. **Append in this window** adds a fresh copy of the layout to the current window. `w11term --workspace "Admin console"` always opens a new window. When multiple windows have the same workspace open, switching from one of those windows keeps its sessions selected. Switching from elsewhere lists the matching process IDs so you can choose the window yourself.
+
+Choose **Manage… → Save Windows shortcut…** to save a Windows shortcut on your desktop or in another folder. Double-click it to focus the workspace if it is open or restore its saved layout. The shortcut follows workspace renames and uses the profile catalog you selected when saving it. Create a new shortcut if you move the app or profile catalog.
 
 Choose **Open in new window** beside a saved workspace to restore its layout in a separate window within the same running instance. The source window stays open, and the new copy is registered for **Switch workspace** and **Find window…**.
 
 Choose **Manage…** beside a saved workspace to rename or remove it. A renamed workspace still switches to its existing window. Removing the saved layout asks for confirmation and leaves any open windows and sessions running. If you save a new workspace under the old name, it has its own identity.
 
+Choose **Manage… → Pin workspace** to move a layout to the top of the unfiltered Workspaces list and the **Find workspace…** picker. Pins follow renames and are stored in the current profile catalog. Search results still rank by how well they match the query. Choose **Unpin workspace** to return the layout to alphabetical order.
+
 In **Manage…**, choose **Duplicate…** to save the recipe under another name. The copy keeps the original tab layout and profile references, has its own identity for **Switch workspace**, and can be managed independently. Saving the copy does not open it.
+
+Choose **Manage… → Export workspace…** to save one workspace as a JSON file. Use **Import workspace…** on the Workspaces page to review its pane sources, startup commands and local executables, then save it under a new name. Under **SSH profiles**, keep each saved name or choose a compatible profile from the current catalog. Each choice updates all panes that refer to that name. Use **Refresh SSH profiles** if you edit a profile during review. You can keep missing references for later and repair them from Workspaces. Local executable and recording paths may need adjustment on another installation. Open the imported layout separately when you want to start its panes.
+
+Run `w11term --import-workspace "shared desk.json"` to open the same review directly. Add `--profiles PATH` to pick the profile catalog used by the review. The new window starts on Workspaces, and saving adds the reviewed layout to the catalog for a separate launch.
 
 If an SSH profile was renamed or removed, choose **Manage… → Repair SSH profiles…**. Choose a saved profile for each missing name you want to replace. A choice applies to every pane that refers to that name. Startup commands and durable sessions still require compatible SSH accounts. The repaired layout takes effect the next time you open it.
 
@@ -717,9 +775,11 @@ To give an ordinary SSH pane a startup command, choose **More → Workspace star
 
 The recipe belongs to that pane in the saved workspace and is bound to its SSH host, port and user. Editing the recipe leaves the running session alone. After the client sends a startup command, a lost connection leaves the pane available for inspection. Reopen the workspace explicitly to run the command again. Directory-only shells retain their normal reconnect behavior.
 
-**Settings → Import OpenSSH config** previews aliases from your Windows SSH config. Choose **Browse…** to select a different file and preview it, or type a path and choose **Preview hosts**. Pick an alias to see its destination, identity, jump hosts and any unsupported directives. Saving creates an editable w11term profile. Import reads the selected file and leaves it intact. Routes or trust settings that cannot be represented are flagged before saving.
+**Settings → Import OpenSSH config** previews aliases from your Windows SSH config. You can also open the preview from **OpenSSH aliases…** in Quick Connect. Choose **Browse…** to select a different file and preview it, or type a path and choose **Preview hosts**. Search by alias, hostname, user, or port. Alias and hostname terms accept abbreviations, and space-separated terms narrow the same results together. Pick an alias to see its destination, identity, jump hosts and any unsupported directives. **Connect once** opens a native SSH tab using the reviewed settings and keeps the preview available. **Save profile** creates an editable w11term profile. The preview reads the selected file, and routes or trust settings that cannot be represented are flagged before connecting or saving.
 
-Choose **Create SSH group from aliases…** to review several aliases together. Filter by alias name and check the hosts to include. An alias can reuse an identically configured saved SSH profile. Edit the profile name for any new profile, including aliases whose original name is already taken. Saving creates the group and any new profiles together. Open the saved group from **SSH host groups** when you are ready to connect.
+Both the preview and group review accept the command palette’s search operators. Try `^web :2300$ !staging` to find web aliases on port 2300 and exclude staging. Choose **?** beside either search box for examples.
+
+Choose **Create SSH group from aliases…** to review several aliases together. The group review starts with the preview's search. **Check shown aliases** checks eligible aliases on the current page. Checks carry across filters and pages. An alias can reuse an identically configured saved SSH profile. Edit the profile name for any new profile, including aliases whose original name is already taken. Saving creates the group and any new profiles together. Open the saved group from **SSH host groups** when you are ready to connect.
 
 If your config starts with `Include config.d/*.conf`, aliases and `ProxyJump` hosts in those local fragments appear in the same preview. Relative include paths start at `%USERPROFILE%\.ssh`, including when you select a config elsewhere. Matching filenames are read in lexical order. An `Include` inside a `Host` or `Match` block is flagged for the aliases it could affect. Saving a profile takes a snapshot of the settings you previewed. Import supports one explicit `CertificateFile` per endpoint, with a private key file or with the Windows SSH agent.
 
@@ -749,6 +809,14 @@ To connect once, open **+ → New Profile…**, enter the SSH details and choose
 
 For a shorter route, choose **+ → Quick connect…** or search for it in the command palette. Paste an explicit address such as `play@conclav.io:6792`, `ssh://play@conclav.io:6792`, or `user@[2001:db8::1]:2222`, choose authentication, and select **Connect**. Quick Connect uses the existing host-key and authentication prompts. It leaves the profile catalog untouched.
 
+You can also paste `ssh -p 6792 -i "C:\Keys\game key" play@conclav.io` into **SSH destination** and select **Review SSH command**. Quick Connect reads the destination and the `-p`, `-l`, `-i` and `-o IdentityFile=path` options into the editable form. Quoted paths are literal. Review the result and choose **Connect** to start the native SSH session. Other options and remote commands are rejected. [OpenSSH command reference](https://man.openbsd.org/ssh)
+
+To open a Unix shell in a specific folder, enter an absolute path such as `/srv/my project` in **Remote starting directory**. The path is literal, including spaces. Leave the field blank for the server's default shell startup. A starting directory requires the server to accept SSH exec requests, and it can be retained by saving the pane in a workspace.
+
+**Recent addresses** lists the last 12 distinct destinations submitted through Quick Connect. Choose one to fill the editable destination field, then select **Connect** when ready. The history survives restarts and stores addresses only. Use **Clear recent addresses** to empty it.
+
+Select a full `user@host[:port]` address or `ssh://` URL in a terminal and choose **Quick connect from selected address** from More or the command palette. It opens a separate Quick Connect draft with the selected destination. Review the address and authentication before choosing **Connect**.
+
 Once a one-off SSH pane is connected, choose **Save SSH connection as profile…** from the More menu or command palette. Enter a new name to add the connection to the profile list and bind it to the current pane. The SSH session and its scrollback stay in place. The profile records the authentication method and any key file path. Passwords and keyboard-interactive answers stay in the session.
 
 The same destinations work with `w11term ssh`. The optional `--port` flag takes precedence over a port in the address.
@@ -757,11 +825,17 @@ In a local shell profile editor, **Duplicate saved profile…** copies the saved
 
 The More menu displays **On**/**Off** for fullscreen, mute, game mode, alternate-screen wheel keys, remote named sounds, and asset synchronization, using the active terminal’s effective settings. Terminal-only actions are disabled when a settings/form tab is selected.
 
+Use **More → Always on top** or the command palette to keep the current window above ordinary windows. The action shows its current state, works from any tab, and lasts until you turn it off or close that window. Assign a shortcut under **Settings → Keyboard**. [Windows window positioning](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos)
+
+Choose **More → Enter focus mode** or look up the action in the command palette to hide the current window's tab strip and toolbar. The compact title bar keeps **Exit focus mode** and the Windows caption controls. Tab and pane shortcuts still work, and **F11** can toggle fullscreen independently. Focus mode resets when the window closes. Assign a shortcut under **Settings → Keyboard → Toggle focus mode**.
+
 Choose **More → Terminal inspector** to see the focused pane’s cell grid, text area in physical pixels, DPI, in-band resize subscription, primary or alternate screen, mouse and keyboard modes, bracketed paste and synchronized output. The panel follows focus across splits and tabs. It reads the local parser, so it can show a pending synchronized update while the terminal still displays the last committed frame. Close it with **×** or the More menu. To inspect a background pane, run `w11term-cli inspect --pane ID`. [Control protocol and example](CONTROL.md#live-pane-inspection)
 
 When shell integration reports a command start, the inspector shows the running command, its starting directory when available, and a live elapsed time. The control reply supplies the full shell-reported command line and its capture ID. When the command finishes, look up that ID in command history.
 
 Choose **Find running commands…** from More or the command palette to see active shell captures across the window, longest-running first. Search by command, starting directory, pane name, profile, or SSH address. **Enter** focuses the source pane, and **Esc** returns to the original pane. The list refreshes while open and removes completed or disconnected commands.
+
+Press **F6** or check **Fuzzy search** to find an active command by abbreviation. Try `gst ^ops@ !debug` to find a running **git status** on an SSH session for `ops` and exclude commands or panes containing `debug`. Matches rank by relevance, with the longest-running first when ranks tie. Press **F1** or choose **?** for syntax help. Literal matching is the default for shell text and paths.
 
 Choose **Show recent command output** or press **F9** to preview up to six terminal rows from the highlighted command, including its current unfinished line. The preview updates about once a second and labels omitted rows. It leaves focus in your current pane and pauses during synchronized updates. Alternate-screen applications can be viewed in their source pane.
 
@@ -865,6 +939,8 @@ In the SSH profile editor, enable **Keep the remote shell running with zmx (Linu
 From a fresh workspace, choose **More → Find remote sessions → Find sessions on _profile_**. w11term authenticates to that SSH account and lists its w11term-managed zmx shells and existing tmux sessions on the account’s default socket. Each row shows the session name, backend and attached client count, plus the window count for tmux or the available command and directory for zmx. Select a row to attach in the browser tab. **Refresh** checks the host again. Discovery works with an ordinary saved SSH shell profile and keeps its usual launch behavior. You can save the selected session in a workspace or save an unselected browser to list that host again on reopen.
 
 Type in the session search box to match a name, session ID, backend, command or directory across all pages. The search also works in **Browse Herdr terminals**. Matching ignores case and treats punctuation literally, so a path such as `/srv/build[2]` can be entered directly. With one matching result, press **Enter** in the search box to attach. With several matches, choose a row. Typing filters the current listing locally. **Refresh** queries the host again and keeps your search.
+
+Turn on **Fuzzy search** for name and command abbreviations and the command palette’s search operators. Try `nghtsh ^tmux$ !archive` to find a tmux session named **Night shift** and exclude archived sessions. Choose **?** beside the search box for more examples.
 
 tmux attaches in its normal full-screen UI on an SSH PTY. Its prefix keys, windows and panes work as they do in a plain SSH attachment. Detach in tmux or use **Remote session → Detach from remote session**. Reattach and workspace restore use the same session ID even after a rename. If the tmux server restarts or the session ends, choose **Remote session → Find remote sessions again** to return to the list. Creation and termination of tmux sessions stay with the remote account. Stock tmux 3.4 on Linux is exercised in CI.
 
@@ -1017,7 +1093,7 @@ When a pane has scrollback, drag the scrollbar at its right edge to browse histo
 
 Use **Toggle scrollback bookmark** in the command palette to mark the current cursor row or, while viewing history, the top visible row. Click a blue mark at the outer edge of the scrollbar, or use **Previous bookmark** and **Next bookmark**. Run the toggle again at the row to remove the bookmark. Each pane holds up to 256 marks and keeps them with retained text as the window resizes. They expire when their rows are discarded or when the terminal connection resets.
 
-Choose **Find scrollback bookmark…** to search the focused pane’s bookmarks by their line previews. The picker shows the newest marks first and omits concealed terminal text from previews. Press Enter to jump to the highlighted result or Esc to return to the pane at its current scroll position.
+Choose **Find scrollback bookmark…** to search the focused pane’s bookmarks by their line previews or row positions. Try `^deploy dplalph !omega` to find a marked line beginning with Deploy that matches the abbreviation for Deploy Alpha and excludes Omega. Literal matches rank ahead of abbreviations, and equally ranked marks appear newest first. Concealed terminal text is omitted. Press **F1** or choose **?** for syntax help, **Enter** to jump to the highlighted result, or **Esc** to return at the current scroll position.
 
 The alternate screen has no local scrollback. A TUI receives wheel reports when it enables mouse reporting. For other TUIs, **Alternate-screen wheel keys** enables the arrow-key fallback used by pagers. It defaults to on for standard profiles and off in game mode. Shift+wheel scrolls local primary-screen history and has no effect on the alternate screen. Find on the alternate screen searches its current contents. Returning to the primary screen restores its history position.
 
@@ -1061,7 +1137,11 @@ History uses the original command line when the shell reports it as OSC 133 C’
 
 Choose **Find command history…** from More or the command palette to search retained SSH and local shell commands across the current window. Search ignores case and matches the full command line, captured working directory, pane name, profile, or SSH address. Use **Command status** to show failures, successes, or commands with an unknown exit status. Results default to **Newest first**. **Slowest first** shows elapsed times and puts captures without timing last. Check **Include command output** to match literal text in retained output and open the preview near the match. **F7** cycles status, **F8** changes order, and **F9** toggles output search. Use the arrow keys and **Enter** to open a result. **Back to search results** restores your query, filters, and selected capture if it is still retained. **Esc** closes the picker and returns to the tab or pane where you started if it is still open. You can assign a shortcut to open the picker under **Settings → Keyboard**.
 
+In a pane’s **Command history** view, check **Fuzzy search** to match abbreviations and search operators against full command lines. For example, `gst ^git !debug` finds a command such as `git status` and excludes lines containing `debug`. Choose **?** for syntax help. The status filter and selected sort order still apply. Switching back to literal mode restores the previous **Include command output** setting.
+
 In **Find command history…**, highlight a result and choose **Look up command manual** to open its capture with an offline manual for the source pane’s platform.
+
+Enable **Fuzzy search** with **F6** to use the command palette’s search operators on commands, working directories, pane names, profiles, and SSH addresses. For example, `^git glg :2290$ !status` finds Git log commands from port 2290 and excludes status matches. **?** or **F1** shows examples. Switch back to literal mode to search retained output. The status and order controls work in both modes.
 
 Choose **Save results as JSON…** or **Ctrl+S** to export the query, filters, and metadata for all result pages in order. The report records which matches came from output and counts results that expired before saving. Use **Save output as text…** in an individual capture to save its output.
 

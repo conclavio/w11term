@@ -36,10 +36,14 @@ enum LocalMode {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PickerStage {
     Search,
+    PaneSearch,
+    Palette,
+    SearchSyntax,
     Commands,
     ClosedTabs,
     CommandHistory,
     RunningCommands,
+    FuzzyCommands,
     Placement,
 }
 
@@ -48,6 +52,7 @@ pub enum HistoryPickerOption {
     Status,
     Order,
     Output,
+    Fuzzy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -197,6 +202,8 @@ impl WheelPanes {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shortcut {
     Fullscreen,
+    FocusMode,
+    AlwaysOnTop,
     RememberWindow,
     BeginResize,
     TaskbarCreated,
@@ -247,15 +254,21 @@ pub enum Shortcut {
     PanePicker,
     FindTab,
     FindWindow,
+    FindWorkspace,
     FindClosedTab,
     FindCommandHistory,
     FindAllPanes,
     PickerMove(isize),
+    PickerPage(isize),
     PickerAccept,
+    PickerSearchHelp,
+    PickerPinAction,
     PickerReopenTabInWindow,
     PickerCancel,
     PickerHistoryOption(HistoryPickerOption),
     PickerSaveHistory,
+    PickerToggleFuzzy,
+    PaletteToggleAvailable,
     PickerWatchRunningCommand,
     PickerRunningOutput,
     PickerReviewRunningInterrupt,
@@ -1679,6 +1692,19 @@ impl State {
                 let repeat = message.lParam.0 & (1 << 30) != 0;
                 let action = match (stage, vk) {
                     (_, 0x1b) => Shortcut::PickerCancel,
+                    (
+                        PickerStage::Palette
+                        | PickerStage::SearchSyntax
+                        | PickerStage::PaneSearch
+                        | PickerStage::ClosedTabs
+                        | PickerStage::CommandHistory
+                        | PickerStage::RunningCommands
+                        | PickerStage::FuzzyCommands,
+                        0x70,
+                    ) if modifiers().is_empty() => Shortcut::PickerSearchHelp,
+                    (PickerStage::Palette, 0x0d) if modifiers() == KeyModifiers::CTRL => {
+                        Shortcut::PickerPinAction
+                    }
                     (PickerStage::RunningCommands, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerConfirmRunningInterrupt
                     }
@@ -1686,10 +1712,13 @@ impl State {
                         Shortcut::PickerReopenTabInWindow
                     }
                     (
-                        PickerStage::Commands
+                        PickerStage::Palette
+                        | PickerStage::SearchSyntax
+                        | PickerStage::Commands
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
-                        | PickerStage::RunningCommands,
+                        | PickerStage::RunningCommands
+                        | PickerStage::FuzzyCommands,
                         0x09,
                     ) => Shortcut::PickerMove(if modifiers().contains(KeyModifiers::SHIFT) {
                         -1
@@ -1698,28 +1727,51 @@ impl State {
                     }),
                     (
                         PickerStage::Search
+                        | PickerStage::PaneSearch
+                        | PickerStage::Palette
+                        | PickerStage::SearchSyntax
                         | PickerStage::Commands
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
-                        | PickerStage::RunningCommands,
+                        | PickerStage::RunningCommands
+                        | PickerStage::FuzzyCommands,
                         0x0d,
                     ) => Shortcut::PickerAccept,
                     (
                         PickerStage::Search
+                        | PickerStage::PaneSearch
+                        | PickerStage::Palette
+                        | PickerStage::SearchSyntax
                         | PickerStage::Commands
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
-                        | PickerStage::RunningCommands,
+                        | PickerStage::RunningCommands
+                        | PickerStage::FuzzyCommands,
                         0x26,
                     ) => Shortcut::PickerMove(-1),
                     (
                         PickerStage::Search
+                        | PickerStage::PaneSearch
+                        | PickerStage::Palette
+                        | PickerStage::SearchSyntax
                         | PickerStage::Commands
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
-                        | PickerStage::RunningCommands,
+                        | PickerStage::RunningCommands
+                        | PickerStage::FuzzyCommands,
                         0x28,
                     ) => Shortcut::PickerMove(1),
+                    (_, 0x21 | 0x22)
+                        if stage != PickerStage::Placement && modifiers().is_empty() =>
+                    {
+                        Shortcut::PickerPage(if vk == 0x21 { -1 } else { 1 })
+                    }
+                    (PickerStage::CommandHistory, 0x75) if modifiers().is_empty() => {
+                        Shortcut::PickerHistoryOption(HistoryPickerOption::Fuzzy)
+                    }
+                    (PickerStage::Palette, 0x75) if modifiers().is_empty() => {
+                        Shortcut::PaletteToggleAvailable
+                    }
                     (PickerStage::CommandHistory, 0x76) if modifiers().is_empty() => {
                         Shortcut::PickerHistoryOption(HistoryPickerOption::Status)
                     }
@@ -1731,6 +1783,11 @@ impl State {
                     }
                     (PickerStage::CommandHistory, 0x53) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerSaveHistory
+                    }
+                    (PickerStage::RunningCommands | PickerStage::FuzzyCommands, 0x75)
+                        if modifiers().is_empty() =>
+                    {
+                        Shortcut::PickerToggleFuzzy
                     }
                     (PickerStage::RunningCommands, 0x77) if modifiers().is_empty() => {
                         Shortcut::PickerWatchRunningCommand
@@ -1756,7 +1813,7 @@ impl State {
                     }
                     _ => return false,
                 };
-                if matches!(action, Shortcut::PickerMove(_)) {
+                if matches!(action, Shortcut::PickerMove(_) | Shortcut::PickerPage(_)) {
                     self.swallowed.insert(slot);
                     (self.shortcut)(action);
                 } else {
@@ -1916,6 +1973,7 @@ impl State {
                             | Shortcut::PanePicker
                             | Shortcut::FindTab
                             | Shortcut::FindWindow
+                            | Shortcut::FindWorkspace
                             | Shortcut::FindClosedTab
                             | Shortcut::FindCommandHistory
                             | Shortcut::FindAllPanes
@@ -1924,8 +1982,12 @@ impl State {
                         self.picker = Some(match shortcut {
                             Shortcut::FindCommandHistory => PickerStage::CommandHistory,
                             Shortcut::FindClosedTab => PickerStage::ClosedTabs,
-                            Shortcut::CommandPalette | Shortcut::FindTab | Shortcut::FindWindow => {
-                                PickerStage::Commands
+                            Shortcut::CommandPalette => PickerStage::Palette,
+                            Shortcut::PanePicker | Shortcut::MovePaneToExistingTab => {
+                                PickerStage::PaneSearch
+                            }
+                            Shortcut::FindTab | Shortcut::FindWindow | Shortcut::FindWorkspace => {
+                                PickerStage::SearchSyntax
                             }
                             _ => PickerStage::Search,
                         });
@@ -2280,9 +2342,12 @@ impl From<Action> for Shortcut {
             Action::MovePaneToExistingTab => Self::MovePaneToExistingTab,
             Action::Workspaces => Self::Workspaces,
             Action::CommandPalette => Self::CommandPalette,
+            Action::FocusMode => Self::FocusMode,
+            Action::AlwaysOnTop => Self::AlwaysOnTop,
             Action::PanePicker => Self::PanePicker,
             Action::FindTab => Self::FindTab,
             Action::FindWindow => Self::FindWindow,
+            Action::FindWorkspace => Self::FindWorkspace,
             Action::FindClosedTab => Self::FindClosedTab,
             Action::FindCommandHistory => Self::FindCommandHistory,
             Action::Find => Self::Find,
@@ -3034,7 +3099,7 @@ mod tests {
             wParam: WPARAM(vk),
             ..Default::default()
         };
-        for vk in [0x76, 0x09, 0x28, 0x26] {
+        for vk in [0x76, 0x70, 0x75, 0x09, 0x28, 0x26, 0x22, 0x21] {
             assert!(state.handle(&key(WM_KEYDOWN, vk)));
             assert!(state.handle(&key(WM_KEYUP, vk)));
         }
@@ -3047,9 +3112,13 @@ mod tests {
             *actions.borrow(),
             [
                 Shortcut::CommandPalette,
+                Shortcut::PickerSearchHelp,
+                Shortcut::PaletteToggleAvailable,
                 Shortcut::PickerMove(1),
                 Shortcut::PickerMove(1),
                 Shortcut::PickerMove(-1),
+                Shortcut::PickerPage(1),
+                Shortcut::PickerPage(-1),
                 Shortcut::PickerAccept
             ]
         );

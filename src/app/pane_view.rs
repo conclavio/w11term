@@ -539,12 +539,12 @@ impl TerminalApp {
             if matches!(window_mode, WindowGrid::Terminal) {
                 if !remember_grid {
                     // The next launch will use the profile or window text size again.
-                    windows.borrow_mut().grid = None;
+                    windows.borrow_mut().observe_grid(None);
                 } else if initial_grid
                     .get()
                     .is_none_or(|grid| grid == (measured.cols, measured.rows))
                 {
-                    windows.borrow_mut().grid = Some((measured.cols, measured.rows));
+                    windows.borrow_mut().observe_grid(Some((measured.cols, measured.rows)));
                 }
                 crate::input::set_grid(
                     measured.cell_width,

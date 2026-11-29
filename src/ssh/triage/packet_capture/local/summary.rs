@@ -111,12 +111,18 @@ impl Summary {
         bytes: u64,
         format: &Format,
         offsets: Option<Range<i128>>,
+        comparison_origin: Option<i128>,
     ) -> Self {
         let mut summary = Self {
+            relative_timeline: if offsets.is_none() {
+                comparison_origin.map(RelativeTimeline::new)
+            } else {
+                None
+            },
             window: offsets.map(|offsets| WindowScan {
                 offsets,
                 stats: PacketStats::default(),
-                origin: None,
+                origin: comparison_origin,
             }),
             ..Self::default()
         };
@@ -256,7 +262,13 @@ mod tests {
     type Encode32 = fn(u32) -> [u8; 4];
 
     fn scan(bytes: &[u8], format: Format) -> Summary {
-        Summary::scan(&mut Cursor::new(bytes), bytes.len() as u64, &format, None)
+        Summary::scan(
+            &mut Cursor::new(bytes),
+            bytes.len() as u64,
+            &format,
+            None,
+            None,
+        )
     }
 
     #[test]

@@ -179,10 +179,6 @@ foreach ($recipe in @('original','swapped')) {
         if ($saved.layout.ratio -ne 0.375 -or $saved.layout.second.ratio -ne 0.3125 -or
             $saved.focused -ne $saved.layout.second.first.slot) { throw 'Saved divider ratios or focused slot changed' }
     } finally {
-        if (!$app.HasExited) {
-            $null = $app.CloseMainWindow()
-            if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-        }
-        $app.Dispose()
+        Close-FixtureApp $app
     }
 }

@@ -88,10 +88,15 @@ function Choose-Settings([string]$Path, [switch]$Save) {
     $null = Wait-Until 'accept the settings filename' { [FixtureDialog]::ClickButton($dialog, 1) }
 }
 
-function Choose-Report([string]$Path, [string]$Trace, [switch]$Save) {
-    Set-NativeExpansion 'Syscall capture report' $true
+function Choose-Report([string]$Path, [string]$Trace, [switch]$Save, [string]$Side) {
     $ellipsis = [char]0x2026
-    if ($Save) { Click "Save capture report$ellipsis" } else { Click "Verify capture report$ellipsis" }
+    if ($Side) {
+        Set-NativeExpansion 'Syscall comparison capture reports' $true
+        Click "Verify $($Side.ToLowerInvariant()) capture report$ellipsis"
+    } else {
+        Set-NativeExpansion 'Syscall capture report' $true
+        if ($Save) { Click "Save capture report$ellipsis" } else { Click "Verify capture report$ellipsis" }
+    }
     $title = if ($Save) { 'Save syscall capture report' } else { 'Open syscall capture report' }
     $dialog = Wait-OwnedDialog $title
     $suggestion = [IO.Path]::GetFileName($Trace) + '.json'
@@ -233,7 +238,8 @@ try {
         if (!$saved -or !$saved.Current.Name.Contains('Stopped by request')) { return }
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
         $original = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $rawId)
-        $original -and $original.Current.Name.Contains('ENOENT')
+        $original -and $original.Current.Name.Contains('ENOENT') -and
+            (Find-Element "Capture coverage${dot}Partial${dot}Stopped by request")
     }
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
@@ -254,6 +260,13 @@ try {
         $prefix = "Saved syscall capture report$dot"
         $notice = Find-TraceText $prefix
         $notice -and [FixtureDialog]::SameFile($captureReport, $notice.Current.Name.Substring($prefix.Length))
+    }
+    $captureHistory = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
+    $null = Wait-Until 'the report saved by the capture viewer enters history' {
+        $entries = ([IO.File]::ReadAllText($captureHistory) | ConvertFrom-Json).entries
+        $entries | Where-Object { $_.paths.Count -eq 1 -and $_.capture_report -and
+            [FixtureDialog]::SameFile($_.paths[0], $destination) -and
+            [FixtureDialog]::SameFile($_.capture_report, $captureReport) }
     }
     $reportSettings = Join-Path $State 'verified syscall settings.json'
     $verified = & $Cli verify-syscall-capture-report $destination $captureReport --save-settings $reportSettings | ConvertFrom-Json
@@ -278,10 +291,17 @@ try {
     Choose-Report $captureReport $renamed
     $null = Wait-Until 'the renamed trace matches the report and shows the recorded details' {
         (Find-TraceText "Trace file matches report$dot") -and
+            (Find-Element "Capture coverage${dot}Partial${dot}Stopped by request") -and
             (Find-Element 'Executable /bin/sh') -and
             (Find-Element 'Working directory /home/test') -and
             (Find-TraceText 'Recorded SSH ') -and
             (Find-Element "SHA-256 $($report.sha256)")
+    }
+    $null = Wait-Until 'verifying the report remembers it under the renamed trace' {
+        $entries = ([IO.File]::ReadAllText($captureHistory) | ConvertFrom-Json).entries
+        $entries | Where-Object { $_.paths.Count -eq 1 -and $_.capture_report -and
+            [FixtureDialog]::SameFile($_.paths[0], $renamed) -and
+            [FixtureDialog]::SameFile($_.capture_report, $captureReport) }
     }
     Click $repeatLabel
     Wait-RepeatDraft
@@ -315,6 +335,8 @@ try {
         $null = Wait-Until 'comparison uses both loaded traces without reopening the original file' {
             (Find-Element "Working${dot}Renamed saved trace.strace") -and
                 (Find-Element "Failing${dot}Repeated capture.strace") -and
+                (Find-Element "Working capture${dot}Partial${dot}Stopped by request") -and
+                (Find-Element "Failing capture${dot}Partial${dot}Stopped by request") -and
                 (Find-Element 'No differences found in the available records.')
         }
     } finally {
@@ -338,7 +360,69 @@ try {
     Choose-Report $captureReport $renamed
     $null = Wait-Until 'a modified trace is rejected and clears the old verification' {
         (Find-TraceText 'Trace SHA-256 differs from the syscall capture report') -and
-            !(Find-TraceText 'Recorded SSH ') -and !(Find-Element $repeatLabel $button)
+            !(Find-TraceText 'Recorded SSH ') -and !(Find-Element $repeatLabel $button) -and
+            !(Find-TraceText 'Capture coverage')
+    }
+
+    [IO.File]::Copy($destination, $renamed, $true)
+    $filesReportPath = Join-Path $State 'File preset capture report.json'
+    $filesReport = [IO.File]::ReadAllText($captureReport) | ConvertFrom-Json
+    $filesReport.reviewed.options.filter = 'files'
+    $filesReport.reviewed.strace_arguments = @($filesReport.reviewed.strace_arguments | ForEach-Object {
+        if ($_ -ceq 'trace=all') { 'trace=%file,%desc,%process' } else { $_ }
+    })
+    [IO.File]::WriteAllText($filesReportPath, ($filesReport | ConvertTo-Json -Depth 9))
+    $difference = "Different capture presets${dot}Working All calls${dot}Failing Files and descriptors"
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','syscall-trace',
+        '--file',$destination,'--compare-with',$renamed)
+    Click 'Compare summaries'
+    $null = Wait-Until 'the initial imported comparison has a summary' {
+        (Find-Element 'Syscall summary comparison sort') -and !(Find-TraceText 'Working capture')
+    }
+    Click 'Back to call comparison'
+    Choose-Report $filesReportPath $renamed -Side 'Failing'
+    $null = Wait-Until 'the failing side shows its newly attached coverage' {
+        (Find-Element "Failing capture${dot}Partial${dot}Stopped by request") -and
+            !(Find-TraceText 'Working capture') -and !(Find-TraceText 'Different capture presets')
+    }
+    Choose-Report $captureReport $destination -Side 'Working'
+    $null = Wait-Until 'both attached capture outcomes are visible' {
+        (Find-Element "Working capture${dot}Partial${dot}Stopped by request") -and
+            (Find-Element "Failing capture${dot}Partial${dot}Stopped by request") -and
+            (Find-Element $difference)
+    }
+    Click 'Compare summaries'
+    $null = Wait-Until 'the cached summary reflects both capture outcomes' {
+        (Find-Element 'Syscall summary comparison sort') -and
+            (Find-Element "Working capture${dot}Partial${dot}Stopped by request") -and
+            (Find-Element "Failing capture${dot}Partial${dot}Stopped by request") -and
+            (Find-Element $difference)
+    }
+    $summaryExport = Join-Path $State 'Native syscall coverage.json'
+    Click ('Export summary comparison' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save syscall summary comparison'
+    $null = Wait-Until 'enter capture summary output filename' {
+        [FixtureDialog]::SetFilename($dialog, $summaryExport, 'syscall-summary-comparison.json')
+    }
+    $null = Wait-Until 'save capture summary output' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'capture summary output saved' {
+        (Find-TraceText 'Saved syscall summary comparison to ') -and [IO.File]::Exists($summaryExport)
+    }
+    $console = Join-Path $State 'CLI syscall coverage.json'
+    $null = & $Cli compare-syscall-summaries --working $destination --working-report $captureReport `
+        --failing $renamed --failing-report $filesReportPath --output-file $console
+    if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText($summaryExport) -cne [IO.File]::ReadAllText($console)) {
+        throw 'Native and CLI syscall comparisons differ after attaching both capture reports'
+    }
+    Click 'Back to call comparison'
+    Click 'Swap working and failing traces'
+    $null = Wait-Until 'swapping runs reverses the preset labels' {
+        Find-Element "Different capture presets${dot}Working Files and descriptors${dot}Failing All calls"
+    }
+    Choose-Report $captureReport $renamed -Side 'Working'
+    $null = Wait-Until 'matching presets clear the mismatch' {
+        (Find-TraceText "Working trace matches report$dot") -and !(Find-TraceText 'Different capture presets')
     }
 } finally {
     Close-FixtureApp $app

@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
     fs::File,
@@ -6,7 +7,7 @@ use std::{
     path::Path,
 };
 
-const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_DEPTH: usize = 513;
 const MAX_FRAMES: usize = 250_000;
 
@@ -32,12 +33,21 @@ impl Frame {
     pub fn end(&self) -> u64 {
         self.start + self.samples
     }
+
+    /// Returns newly covered samples while visiting frames in start order.
+    pub(super) fn add_coverage(&self, covered_end: &mut u64) -> u64 {
+        let end = self.end();
+        let uncovered = end.saturating_sub((*covered_end).max(self.start));
+        *covered_end = (*covered_end).max(end);
+        uncovered
+    }
 }
 
 pub struct Profile {
     frames: Vec<Frame>,
     rows: Vec<Vec<usize>>,
     raw_symbols: HashMap<usize, String>,
+    loaded_sha256: Option<String>,
 }
 
 impl Profile {
@@ -56,7 +66,13 @@ impl Profile {
             "The folded stacks file exceeds 16 MiB"
         );
         let input = std::str::from_utf8(&bytes).context("Folded stacks must be UTF-8 text")?;
-        Self::parse(input.trim_start_matches('\u{feff}'))
+        let mut profile = Self::parse(input.trim_start_matches('\u{feff}'))?;
+        profile.loaded_sha256 = Some(crate::sftp::digest_hex(Sha256::new_with_prefix(&bytes)));
+        Ok(profile)
+    }
+
+    pub fn loaded_sha256(&self) -> Option<&str> {
+        self.loaded_sha256.as_deref()
     }
 
     pub fn parse(input: &str) -> Result<Self> {
@@ -118,6 +134,7 @@ impl Profile {
             frames,
             rows,
             raw_symbols,
+            loaded_sha256: None,
         })
     }
 
@@ -174,6 +191,33 @@ impl Profile {
         id < self.frames.len()
     }
 
+    pub(super) fn call_path(&self, mut id: usize) -> Vec<usize> {
+        let mut frames = Vec::with_capacity(self.frame(id).depth);
+        while id != 0 {
+            frames.push(id);
+            id = self.frame(id).parent;
+        }
+        frames.reverse();
+        frames
+    }
+
+    /// Displays the call path from its outermost caller, with a character limit.
+    pub fn display_call_path(&self, id: usize, max_chars: usize) -> String {
+        let mut characters =
+            self.call_path(id)
+                .into_iter()
+                .enumerate()
+                .flat_map(|(index, frame)| {
+                    let separator = if index == 0 { "" } else { " → " };
+                    separator.chars().chain(self.frame(frame).name.chars())
+                });
+        let mut path: String = characters.by_ref().take(max_chars).collect();
+        if characters.next().is_some() {
+            path.push('…');
+        }
+        path
+    }
+
     pub(super) fn frame_count(&self) -> usize {
         self.frames.len()
     }
@@ -186,6 +230,18 @@ impl Profile {
         let begin = frames.partition_point(|&id| self.frame(id).start < root.start);
         let end = frames.partition_point(|&id| self.frame(id).start < root.end());
         &frames[begin..end]
+    }
+
+    /// Finds an exact call path written in folded-stack syntax.
+    pub fn stack_frame(&self, stack: &str) -> Option<usize> {
+        stack.split(';').map(str::trim).try_fold(0, |parent, name| {
+            let children = self.row(parent, 1);
+            // Direct children retain the order of the original symbols.
+            let index = children
+                .binary_search_by(|&id| self.symbol(id).cmp(name))
+                .ok()?;
+            Some(children[index])
+        })
     }
 
     pub(super) fn matching_paths(&self, needle: &regex::Regex) -> Vec<bool> {
@@ -209,8 +265,7 @@ impl Profile {
             if needle.is_match(&frame.name) {
                 result.matches.push(id);
                 result.highlighted[id] = true;
-                result.samples += frame.end().saturating_sub(covered_end.max(frame.start));
-                covered_end = covered_end.max(frame.end());
+                result.samples += frame.add_coverage(&mut covered_end);
             }
         }
         result

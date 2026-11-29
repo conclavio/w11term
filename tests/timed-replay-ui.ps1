@@ -19,11 +19,7 @@ function Start-Fixture([string]$Name, [string[]]$Arguments) {
 }
 function Stop-Fixture {
     if (!$app) { return }
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
     $script:app = $null
 }
 function Send-Bytes([string]$Bytes) {

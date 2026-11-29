@@ -12,7 +12,7 @@ mod json;
 
 pub const SIDES: [&str; 2] = ["Before", "After"];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Check,
     Finding([Option<usize>; 2]),
@@ -22,6 +22,17 @@ pub struct Change {
     pub probe: usize,
     kind: Kind,
     pub delta: Option<TriageDelta>,
+}
+
+impl Change {
+    /// Match the same check or observations after reversing their report roles.
+    pub fn matches_swapped(&self, original: &Self) -> bool {
+        let kind = match original.kind {
+            Kind::Check => Kind::Check,
+            Kind::Finding([before, after]) => Kind::Finding([after, before]),
+        };
+        self.probe == original.probe && self.kind == kind
+    }
 }
 
 pub struct Comparison {
@@ -93,6 +104,15 @@ impl Comparison {
 
     pub fn reports(&self) -> &[Arc<TriageReport>; 2] {
         &self.reports
+    }
+
+    pub fn swapped(&self) -> Self {
+        let [before, after] = &self.reports;
+        let [before_path, after_path] = &self.paths;
+        Self::new(
+            [after.clone(), before.clone()],
+            [after_path.clone(), before_path.clone()],
+        )
     }
 
     pub fn changes(&self) -> &[Change] {

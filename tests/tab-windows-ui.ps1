@@ -18,18 +18,33 @@ public static class TabFixtureWindows {
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint relationship);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder value, int limit);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder value, int limit);
     [DllImport("kernel32.dll", SetLastError=true)] public static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern int GetWindowLongW(IntPtr hwnd, int index);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect { public int left, top, right, bottom; }
+    [DllImport("user32.dll", SetLastError=true)] private static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+    public static bool IsTopmost(IntPtr hwnd) { return (GetWindowLongW(hwnd, -20) & 0x8) != 0; }
+    public static bool HasCaptionStyle(IntPtr hwnd) { return (GetWindowLongW(hwnd, -16) & 0x00c00000) == 0x00c00000; }
+    public static string Bounds(IntPtr hwnd) {
+        Rect rect;
+        if (!GetWindowRect(hwnd, out rect)) throw new System.ComponentModel.Win32Exception();
+        return String.Format("{0},{1},{2},{3}", rect.left, rect.top, rect.right, rect.bottom);
+    }
     public static uint ProcessId(IntPtr hwnd) {
         uint pid;
         GetWindowThreadProcessId(hwnd, out pid);
         return pid;
     }
     public static string Describe(IntPtr hwnd) {
-        return String.Format("HWND {0}, PID {1}", hwnd, ProcessId(hwnd));
+        var windowClass = new StringBuilder(256);
+        GetClassName(hwnd, windowClass, windowClass.Capacity);
+        return String.Format("HWND {0}, PID {1}, class '{2}', owner {3}",
+            hwnd, ProcessId(hwnd), windowClass, GetWindow(hwnd, 4)); // GW_OWNER
     }
     public static string Title(IntPtr hwnd) {
         var title = new StringBuilder(512);
@@ -67,17 +82,20 @@ function Find-Here([IntPtr]$Hwnd, [string]$Name, [System.Windows.Automation.Cont
 
 function Use-Window([IntPtr]$Hwnd) {
     if ([TabFixtureWindows]::OwnedBy($app.Id) -notcontains $Hwnd) { throw "Unexpected fixture HWND $Hwnd" }
-    if ([TabFixtureWindows]::GetForegroundWindow() -ne $Hwnd) {
+    if (![FixtureMessages]::HasForegroundInput($Hwnd)) {
         $null = [TabFixtureWindows]::SetForegroundWindow($Hwnd)
         $until = [DateTime]::UtcNow.AddMilliseconds(400)
-        while ([TabFixtureWindows]::GetForegroundWindow() -ne $Hwnd -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 20 }
-        if ([TabFixtureWindows]::GetForegroundWindow() -ne $Hwnd) {
-            $focusable = Wait-Until 'focusable button in the fixture HWND' { Find-Here $Hwnd 'New tab' }
+        while (![FixtureMessages]::HasForegroundInput($Hwnd) -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 20 }
+        if (![FixtureMessages]::HasForegroundInput($Hwnd)) {
+            $focusable = Wait-Until 'focusable button in the fixture HWND' {
+                $normal = Find-Here $Hwnd 'New tab'
+                if ($normal) { $normal } else { Find-Here $Hwnd 'Exit focus mode' }
+            }
             try { $focusable.SetFocus() } catch [System.Management.Automation.MethodInvocationException] {
                 # The HWND restore below handles a declined UI Automation focus request.
             }
         }
-        if ([TabFixtureWindows]::GetForegroundWindow() -ne $Hwnd) {
+        if (![FixtureMessages]::HasForegroundInput($Hwnd)) {
             # Windows can decline activation by a background automation process.
             # Request a real restore on the verified fixture window's own GUI thread.
             $null = [TabFixtureWindows]::ShowWindowAsync($Hwnd, 7) # SW_SHOWMINNOACTIVE
@@ -85,11 +103,11 @@ function Use-Window([IntPtr]$Hwnd) {
             $null = [TabFixtureWindows]::ShowWindowAsync($Hwnd, 9) # SW_RESTORE
             $null = Wait-Until 'fixture HWND to restore' { ![TabFixtureWindows]::IsIconic($Hwnd) }
         }
-        $null = Wait-Until "foreground for fixture HWND $Hwnd" {
-            if ([TabFixtureWindows]::GetForegroundWindow() -eq $Hwnd) { return $true }
+        $null = Wait-Until "foreground input for fixture HWND $Hwnd" {
+            if ([FixtureMessages]::HasForegroundInput($Hwnd)) { return $true }
             if ([TabFixtureWindows]::OwnedBy($app.Id) -notcontains $Hwnd) { throw "Fixture HWND $Hwnd closed while activating" }
             $null = [TabFixtureWindows]::SetForegroundWindow($Hwnd)
-            return [TabFixtureWindows]::GetForegroundWindow() -eq $Hwnd
+            return [FixtureMessages]::HasForegroundInput($Hwnd)
         }
     }
 }
@@ -97,11 +115,12 @@ function Use-Window([IntPtr]$Hwnd) {
 function Run-WindowCommand([IntPtr]$Hwnd, [string]$Action) {
     Use-Window $Hwnd
     $window = $Hwnd
-    # These tests exercise commands in the chosen window. Activate its native
-    # palette control so opening the picker does not depend on keyboard routing.
+    # Use the native palette controls when the window's toolbar is visible.
     $launcher = Find-Here $Hwnd 'Command palette'
     if ($launcher -and $launcher.Current.IsEnabled -and !$launcher.Current.IsOffscreen) {
         Invoke-Button $launcher
+    } elseif (Find-Here $Hwnd 'Exit focus mode') {
+        Press-Key 0x76 # F7 in the fixture's keymap
     } else {
         $menuLabel = 'Command palette' + [char]0x2026 + '    F7'
         Invoke-Button (Get-NativeMenuAction 'Tab menu' $menuLabel)
@@ -155,7 +174,10 @@ function Open-WindowSearch([IntPtr]$Hwnd, [string]$Query, [string]$Result) {
     $window = $Hwnd
     Press-Key 0x70 # F1, fixture Find window shortcut
     $field = Wait-PickerEditor 'Search windows' "F1 for '$Query'"
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
+    $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $value.SetValue('w11term fixture search with no matching window')
+    $null = Wait-Until 'window search renders an empty result' { Find-Here $Hwnd 'No matching windows' }
+    $value.SetValue($Query)
     $null = Wait-Until "window search result '$Result'" { Find-Here $Hwnd $Result }
 }
 
@@ -214,11 +236,21 @@ function Choose-WindowPanePlacement([IntPtr]$Hwnd, [long]$WindowId, [string]$Lab
     $window = $Hwnd
     Press-Key 0x72 # F3, fixture Move pane to existing tab shortcut
     $field = Wait-PickerEditor 'Find destination pane' 'the fixture pane move shortcut'
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue("Window $WindowId $Label")
+    $query = "Window $WindowId ^$($Label.Replace(' ', '\ '))" + '$'
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $field.GetCurrentPattern($value).SetValue($query)
     $null = Wait-Until 'only the intended sibling pane matches' {
         $rows = @(Get-PickerRows)
         $rows.Count -eq 1 -and $rows[0] -like "*$Label*Window $WindowId*"
     }
+    Press-Key 0x70
+    $null = Wait-Until 'destination syntax help keeps the exact sibling match' {
+        $editor = Find-Here $Hwnd 'Find destination pane'
+        (Find-Here $Hwnd 'Destination pane search syntax') -and $editor -and
+            $editor.GetCurrentPattern($value).Current.Value -ceq $query -and @(Get-PickerRows).Count -eq 1
+    }
+    Press-Key 0x70
+    $null = Wait-Until 'destination syntax help closes' { !(Find-Here $Hwnd 'Destination pane search syntax') }
     Press-Key 13
     $null = Wait-Until 'the native placement controls' { Find-Here $Hwnd 'Move right' }
 }
@@ -242,22 +274,35 @@ function Expect-Text([int]$Pane, [string]$Value) {
 function Expect-Focus([IntPtr]$Hwnd, [int]$Pane, [string]$Stage, [switch]$PrepareWindow, [switch]$RecoverExternalFocus) {
     try {
         $null = Wait-Until "$Stage (pane $Pane, HWND $Hwnd)" {
+            # Read the fixture's selection before preparing the desktop for input.
+            # No CLI process should start between activation and the foreground check.
+            $active = @((Control @('list')).sessions | Where-Object active)
+            $matchesPane = $active.Count -eq 1 -and $active[0].id -eq $Pane
             $foreground = [TabFixtureWindows]::GetForegroundWindow()
-            # Window activation can be arranged for setup, or recovered after an
-            # unrelated process takes the desktop. A wrong w11term window is
-            # still a failure when observing an action result.
-            if ($foreground -ne $Hwnd -and ($PrepareWindow -or
-                    ($RecoverExternalFocus -and [TabFixtureWindows]::ProcessId($foreground) -ne $app.Id))) {
+            $inputIsHere = [FixtureMessages]::HasForegroundInput($Hwnd)
+            if (!$inputIsHere -and $PrepareWindow) {
+                Use-Window $Hwnd
+            } elseif ($RecoverExternalFocus -and $matchesPane -and $active[0].visible -and
+                    !$inputIsHere -and
+                    $foreground -ne [IntPtr]::Zero -and
+                    [TabFixtureWindows]::ProcessId($foreground) -ne $app.Id -and
+                    ![TabFixtureWindows]::IsIconic($Hwnd)) {
+                Write-Host "$Stage is reclaiming fixture focus from $([TabFixtureWindows]::Describe($foreground))"
                 Use-Window $Hwnd
             }
-            $active = @((Control @('list')).sessions | Where-Object active)
-            $active.Count -eq 1 -and $active[0].id -eq $Pane -and
-                [TabFixtureWindows]::GetForegroundWindow() -eq $Hwnd
+            $matchesPane -and [FixtureMessages]::HasForegroundInput($Hwnd)
         }
     } catch {
+        $failure = $_.Exception.Message
+        $target = [TabFixtureWindows]::Describe($Hwnd)
+        $foregroundHwnd = [TabFixtureWindows]::GetForegroundWindow()
+        $foreground = [TabFixtureWindows]::Describe($foregroundHwnd)
+        $foregroundRoot = [FixtureMessages]::WindowRoot($foregroundHwnd)
+        $focused = [FixtureMessages]::ForegroundFocus()
+        $focusRoot = [FixtureMessages]::WindowRoot($focused)
+        $minimized = [TabFixtureWindows]::IsIconic($Hwnd)
         $panes = (Control @('list')).sessions | Select-Object id,label,window_id,tab_id,active,visible,cols,rows
-        $foreground = [TabFixtureWindows]::Describe([TabFixtureWindows]::GetForegroundWindow())
-        throw "$Stage expected pane $Pane in HWND $Hwnd; foreground $foreground; panes: $($panes | ConvertTo-Json -Compress)"
+        throw "$Stage expected pane $Pane in $target (minimized $minimized). Foreground $foreground (root $foregroundRoot). Keyboard HWND $focused (root $focusRoot). Panes: $($panes | ConvertTo-Json -Compress). Cause: $failure"
     }
 }
 
@@ -447,6 +492,38 @@ function Test-ProfileInNewWindow {
         (Shell-State $moved.id 'originalLocal') -ne $localIdentity) {
         throw 'A launch changed the original layout or a source process'
     }
+
+    $window = $origin
+    $bounds = [TabFixtureWindows]::Bounds($origin)
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Always on top: Off    F13')
+    $null = Wait-Until 'the source window is topmost' { [TabFixtureWindows]::IsTopmost($origin) }
+    if ([TabFixtureWindows]::IsTopmost($localWindow) -or [TabFixtureWindows]::IsTopmost($remoteWindow) -or
+        [TabFixtureWindows]::Bounds($origin) -cne $bounds -or
+        [TabFixtureWindows]::GetForegroundWindow() -ne $origin) {
+        throw 'Setting Always on top changed a sibling, the source window bounds, or foreground focus'
+    }
+    Press-Key 0x7a # F11
+    $null = Wait-Until 'the source enters borderless fullscreen' { ![TabFixtureWindows]::HasCaptionStyle($origin) }
+    if (![TabFixtureWindows]::IsTopmost($origin)) { throw 'Fullscreen cleared Always on top' }
+    Press-Key 0x7a
+    $null = Wait-Until 'the source leaves borderless fullscreen' { [TabFixtureWindows]::HasCaptionStyle($origin) }
+    if (![TabFixtureWindows]::IsTopmost($origin)) { throw 'Leaving fullscreen cleared Always on top' }
+    Run-WindowCommand $origin 'Always on top: On    F13'
+    $null = Wait-Until 'the palette clears the source topmost state' { ![TabFixtureWindows]::IsTopmost($origin) }
+
+    Test-WindowFocusMode $localWindow
+
+    Run-WindowCommand $localWindow 'Settings'
+    $null = Wait-Until 'PowerShell window opens Settings' { Find-Here $localWindow 'Search settings' }
+    $window = $localWindow
+    Press-Key 0x7c # F13
+    $null = Wait-Until 'the configured shortcut works in Settings' { [TabFixtureWindows]::IsTopmost($localWindow) }
+    if ([TabFixtureWindows]::IsTopmost($origin) -or [TabFixtureWindows]::IsTopmost($remoteWindow)) {
+        throw 'Applying the shortcut changed a different window'
+    }
+    Press-Key 0x7c
+    $null = Wait-Until 'the shortcut also clears topmost' { ![TabFixtureWindows]::IsTopmost($localWindow) }
+
     Type-In $origin 'source-window/'
     Expect-Text $ssh.id 'source-window/'
     Close-FixtureWindow $origin
@@ -458,6 +535,69 @@ function Test-ProfileInNewWindow {
     Expect-Text $remote.id 'fresh-window/'
     Close-FixtureWindow $localWindow
     Close-FixtureWindow $remoteWindow
+}
+
+function Test-WindowFocusMode([IntPtr]$Sibling) {
+    $window = $origin
+    $bounds = [TabFixtureWindows]::Bounds($origin)
+    $terminal = 'Terminal ' + [char]0xb7 + ' window-ssh'
+    $document = [System.Windows.Automation.ControlType]::Document
+    $normalArea = (Wait-Until 'the source terminal document' { Find-Here $origin $terminal $document }).Current.BoundingRectangle
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Enter focus mode    F14')
+    $null = Wait-Until 'focus mode hides the source tab strip and toolbar' {
+        (Find-Here $origin 'Exit focus mode') -and !(Find-Here $origin 'Tab menu') -and
+            !(Find-Here $origin 'Cockpit tools' ([System.Windows.Automation.ControlType]::TabItem))
+    }
+    try {
+        $null = Wait-Until 'the compact title bar gives the pane more height' {
+            $pane = Find-Here $origin $terminal $document
+            $pane -and $pane.Current.BoundingRectangle.Height -gt $normalArea.Height
+        }
+    } catch {
+        $pane = Find-Here $origin $terminal $document
+        throw "$_ Normal height $($normalArea.Height), focused height $($pane.Current.BoundingRectangle.Height)."
+    }
+    if ([TabFixtureWindows]::Bounds($origin) -cne $bounds -or ![TabFixtureWindows]::HasCaptionStyle($origin) -or
+        !(Find-Here $Sibling 'Tab menu') -or [TabFixtureWindows]::GetForegroundWindow() -ne $origin) {
+        throw 'Focus mode changed the window geometry, removed its caption, or changed another window'
+    }
+    if ([TabFixtureWindows]::OwnedBy($app.Id) -notcontains $origin) {
+        throw "Focus mode changed the native window identity. Title '$([TabFixtureWindows]::Title($origin))'."
+    }
+    Expect-Focus $origin $ssh.id 'Entering focus mode keeps the active SSH pane'
+    Open-TabSearch $origin 'source powershell' 'Source PowerShell    Tab 2'
+    Press-Key 13
+    Expect-Focus $origin $anchor.id 'Find tab works with the tab strip hidden'
+    Open-TabSearch $origin 'cockpit tools' 'Cockpit tools    Tab 1'
+    Press-Key 13
+    Expect-Focus $origin $ssh.id 'Find tab restores the remembered pane in focus mode'
+    Run-WindowCommand $origin 'Exit focus mode    F14'
+    $null = Wait-Until 'the palette restores the real tab strip' { Find-Here $origin 'Tab menu' }
+    Expect-Focus $origin $ssh.id 'Restoring the tab strip keeps the selected pane'
+
+    Press-Key 0x7d # F14, fixture focus mode binding
+    $null = Wait-Until 'the remapped key enters focus mode' { Find-Here $origin 'Exit focus mode' }
+    Press-Key 0x7a # F11
+    $null = Wait-Until 'fullscreen can be combined with focus mode' {
+        ![TabFixtureWindows]::HasCaptionStyle($origin) -and (Find-Here $origin 'Exit focus mode')
+    }
+    Press-Key 0x7d
+    $null = Wait-Until 'leaving focus mode retains fullscreen' {
+        ![TabFixtureWindows]::HasCaptionStyle($origin) -and (Find-Here $origin 'Tab menu')
+    }
+    Press-Key 0x7d
+    $null = Wait-Until 'entering focus mode retains fullscreen' {
+        ![TabFixtureWindows]::HasCaptionStyle($origin) -and (Find-Here $origin 'Exit focus mode')
+    }
+    Press-Key 0x7a
+    $null = Wait-Until 'leaving fullscreen retains focus mode' {
+        [TabFixtureWindows]::HasCaptionStyle($origin) -and (Find-Here $origin 'Exit focus mode')
+    }
+    Invoke-Button (Find-Here $origin 'Exit focus mode' ([System.Windows.Automation.ControlType]::Button))
+    $null = Wait-Until 'the title bar exit restores the normal chrome and bounds' {
+        (Find-Here $origin 'Tab menu') -and [TabFixtureWindows]::Bounds($origin) -ceq $bounds
+    }
+    Expect-Focus $origin $ssh.id 'Leaving both presentation modes keeps the same SSH pane'
 }
 
 function Test-WorkspaceInNewWindow {
@@ -537,6 +677,7 @@ function Test-WorkspaceInNewWindow {
 }
 
 function Test-ManageWorkspace {
+    Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
     $window = $origin
     $workspaceCommand = 'Workspaces' + [char]0x2026
     $managedName = 'Cockpit desk'
@@ -547,17 +688,127 @@ function Test-ManageWorkspace {
             Where-Object { $_.window_id -eq $ssh.window_id -and $_.workspace }
     }
 
-    $field = Open-ProfileWindowPicker $origin -FromPalette
-    $field.GetCurrentPattern($value).SetValue('Destination PowerShell')
-    $null = Wait-Until 'the management window profile' {
-        Find-Here $origin ('Destination PowerShell ' + [char]0x00b7 + ' Local')
-    }
-    Press-Key 13
+    $null = Control @('open','--profile','Destination PowerShell','--new-window')
     $manager = Wait-DetachedWindow $origin
     Run-WindowCommand $manager $workspaceCommand
     Invoke-Button (Wait-Until 'manage the existing saved layout' {
         Find-Here $manager 'Manage workspace two-windows'
     })
+
+    $window = $manager
+    Invoke-WorkspaceButton $manager 'Pin workspace'
+    $null = Wait-Until 'the workspace is pinned' {
+        (Find-Here $manager 'Pinned workspace two-windows') -and (Find-Here $manager 'Unpin workspace')
+    }
+    $shortcut = Join-Path $State 'Cockpit shortcut.lnk'
+    Invoke-WorkspaceButton $manager ('Save Windows shortcut' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save Windows shortcut'
+    $null = Wait-Until 'enter a workspace shortcut path' {
+        [FixtureDialog]::SetFilename($dialog, $shortcut, 'w11term - two-windows.lnk') -or
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $shortcut)
+    }
+    $null = Wait-Until 'confirm the workspace shortcut' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the Windows shortcut is saved' {
+        $prefix = 'Saved Windows shortcut to '
+        foreach ($label in Get-NativeTextLabels) {
+            if ($label.StartsWith($prefix, [StringComparison]::Ordinal) -and
+                [IO.File]::Exists($shortcut) -and
+                [FixtureDialog]::SameFile($shortcut, $label.Substring($prefix.Length))) { return $true }
+        }
+    }
+
+    $portable = Join-Path $State 'portable workspace.json'
+    $export = 'Export workspace' + [char]0x2026
+    Invoke-WorkspaceButton $manager $export
+    $dialog = Wait-OwnedDialog 'Export workspace'
+    $null = Wait-Until 'enter a workspace export path' {
+        [FixtureDialog]::SetFilename($dialog, $portable, 'workspace.json') -or
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $portable)
+    }
+    $null = Wait-Until 'confirm the workspace export' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the recipe is exported' {
+        $prefix = 'Exported workspace to '
+        foreach ($label in Get-NativeTextLabels) {
+            if ($label.StartsWith($prefix, [StringComparison]::Ordinal) -and
+                [IO.File]::Exists($portable) -and
+                [FixtureDialog]::SameFile($portable, $label.Substring($prefix.Length))) { return $true }
+        }
+    }
+    $document = [IO.File]::ReadAllText($portable) | ConvertFrom-Json
+    if ($document.format -cne 'w11term-workspace' -or $document.name -cne 'two-windows' -or
+        $document.layout.tabs[0].layout.ratio -ne 0.375 -or $document.layout.tabs[0].focused -ne 1) {
+        throw 'The exported file does not describe the selected workspace'
+    }
+    $document.layout.tabs[0].layout.first.source.value = 'origin cockpit'
+    $portableText = $document | ConvertTo-Json -Depth 40
+    [IO.File]::WriteAllText($portable, $portableText)
+
+    Invoke-WorkspaceButton $manager 'Back'
+    Invoke-WorkspaceButton $manager ('Import workspace' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Import workspace'
+    $null = Wait-Until 'enter the workspace to import' {
+        [FixtureDialog]::SetFilename($dialog, $portable, '') -or
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $portable)
+    }
+    $null = Wait-Until 'select the workspace recipe' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'review shows the workspace before saving' {
+        (Find-Here $manager 'Review imported workspace') -and
+            (Find-Here $manager ('2 tabs ' + [char]0xb7 + ' 3 panes')) -and
+            (Find-Here $manager 'Imported workspace name') -and
+            (Find-Here $manager 'Imported SSH profile origin cockpit')
+    }
+    Invoke-WorkspaceButton $manager 'Save imported workspace'
+    $collision = 'Workspace two-windows already exists. Review it before replacing it.'
+    $null = Wait-Until 'the imported recipe cannot replace an existing name' { Find-Here $manager $collision }
+    $field = Find-Here $manager 'Imported workspace name'
+    $field.GetCurrentPattern($value).SetValue('Portable cockpit')
+    $null = Wait-Until 'the reviewed name is updated' { !(Find-Here $manager $collision) }
+    $profileText = [IO.File]::ReadAllText($profiles)
+    $profileDocument = $profileText | ConvertFrom-Json
+    $target = $profileDocument.profiles.'window-ssh'
+    $targetHost = if ($target.host.Contains(':') -and !$target.host.StartsWith('[')) { "[$($target.host)]" } else { $target.host }
+    $label = "window-ssh $([char]0xb7) $($target.user)@$($targetHost):$($target.port)"
+    Select-NativeComboItem 'Imported SSH profile origin cockpit' $label
+    $null = Wait-Until 'the preview shows the replacement profile' {
+        Get-NativeTextLabels | Where-Object { $_.Contains('SSH profile window-ssh') }
+    }
+    try {
+        $target.user = 'changed-import-user'
+        [IO.File]::WriteAllText($profiles, ($profileDocument | ConvertTo-Json -Depth 40))
+        Invoke-WorkspaceButton $manager 'Save imported workspace'
+        $null = Wait-Until 'the changed SSH profile requires another review' {
+            Find-Here $manager 'SSH profile window-ssh changed. Refresh SSH profiles and review the selection before saving.'
+        }
+        if (([IO.File]::ReadAllText($catalog) | ConvertFrom-Json).workspaces.'Portable cockpit') {
+            throw 'A workspace was saved using a stale SSH profile selection'
+        }
+        Invoke-WorkspaceButton $manager 'Refresh SSH profiles'
+        $null = Wait-Until 'refresh removes the stale selection' {
+            Find-Here $manager ("origin cockpit $([char]0xb7) 1 pane $([char]0xb7) Missing profile")
+        }
+    } finally {
+        [IO.File]::WriteAllText($profiles, $profileText)
+    }
+    Invoke-WorkspaceButton $manager 'Refresh SSH profiles'
+    Select-NativeComboItem 'Imported SSH profile origin cockpit' $label
+    $null = Wait-Until 'the replacement is selected in the refreshed preview' {
+        Get-NativeTextLabels | Where-Object { $_.Contains('SSH profile window-ssh') }
+    }
+    Invoke-WorkspaceButton $manager 'Save imported workspace'
+    $null = Wait-Until 'the imported workspace is listed' {
+        (Find-Here $manager 'Imported workspace Portable cockpit') -and (Find-Here $manager 'Switch to workspace Portable cockpit')
+    }
+    $saved = (Get-Content -Raw -LiteralPath $catalog | ConvertFrom-Json).workspaces
+    if (($saved.'Portable cockpit' | ConvertTo-Json -Depth 40 -Compress) -cne
+        ($saved.'two-windows' | ConvertTo-Json -Depth 40 -Compress)) {
+        $savedName = $saved.'Portable cockpit'.tabs[0].layout.first.source.value
+        throw "Importing the recipe changed the saved layout. Saved SSH profile '$savedName'."
+    }
+    if ([IO.File]::ReadAllText($portable) -cne $portableText) {
+        throw 'Importing the remapped workspace changed the portable file'
+    }
+    if (@((Control @('list')).sessions).Count -ne 4) { throw 'Importing started new terminal sessions' }
+    Invoke-WorkspaceButton $manager 'Manage workspace two-windows'
 
     $field = Wait-Until 'the rename input' { Find-Here $manager 'New workspace name' }
     $field.GetCurrentPattern($value).SetValue('broken-copy')
@@ -574,10 +825,22 @@ function Test-ManageWorkspace {
         (Find-Here $manager 'New workspace name').GetCurrentPattern($value).Current.Value -ceq $managedName
     }
     Invoke-Button (Find-Here $manager 'Rename workspace')
+    $pinnedName = "Switch to workspace $managedName $([char]0xb7) Pinned"
     $null = Wait-Until 'the list reflects the new name' {
-        (Find-Here $manager "Switch to workspace $managedName") -and
-            !(Find-Here $manager 'Switch to workspace two-windows')
+        (Find-Here $manager $pinnedName) -and
+            !(Find-Here $manager "Switch to workspace two-windows $([char]0xb7) Pinned")
     }
+    $null = Wait-Until 'the renamed pin stays above the unpinned workspaces' {
+        $pinned = Find-Here $manager $pinnedName
+        $other = Find-Here $manager 'Switch to workspace broken-copy'
+        $pinned -and $other -and $pinned.Current.BoundingRectangle.Top -lt $other.Current.BoundingRectangle.Top
+    }
+    Run-WindowCommand $manager ('Find workspace' + [char]0x2026)
+    $pinnedResult = "$managedName    Pinned $([char]0xb7) 2 tabs $([char]0xb7) 3 panes"
+    $null = Wait-Until 'the keyboard picker marks the renamed pin' { Find-Here $manager $pinnedResult }
+    $window = $manager
+    Press-Key 27
+    $null = Wait-Until 'the keyboard workspace picker is dismissed' { !(Find-Here $manager $pinnedResult) }
     $saved = (Get-Content -Raw -LiteralPath $catalog | ConvertFrom-Json).workspaces
     if (!$saved.$managedName -or !$saved.'broken-copy' -or $saved.'two-windows') {
         throw 'Renaming did not preserve both saved layouts correctly'
@@ -588,7 +851,7 @@ function Test-ManageWorkspace {
         throw 'Renaming changed the identity of the live workspace'
     }
     Use-Window $manager
-    Invoke-WorkspaceButton $manager "Switch to workspace $managedName"
+    Invoke-WorkspaceButton $manager $pinnedName
     Expect-Focus $origin $ssh.id 'Switching by the new name returns to the original SSH pane'
     if ([TabFixtureWindows]::OwnedBy($app.Id).Count -ne 2 -or @((Control @('list')).sessions).Count -ne 4) {
         throw 'Switching after rename reopened panes'
@@ -598,6 +861,11 @@ function Test-ManageWorkspace {
     Invoke-Button (Wait-Until 'open management under the renamed workspace' {
         Find-Here $origin "Manage workspace $managedName"
     })
+    Invoke-WorkspaceButton $origin 'Unpin workspace'
+    $null = Wait-Until 'unpinning the renamed workspace persists' {
+        (Find-Here $origin "Unpinned workspace $managedName") -and
+            !(Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).pinned_workspaces
+    }
     $review = 'Remove saved workspace' + [char]0x2026
     Invoke-Button (Wait-Until 'review removal' { Find-Here $origin $review })
     $null = Wait-Until 'separate workspace removal confirmation' {
@@ -864,8 +1132,7 @@ function Test-ControlTabLayout {
 }
 
 function Test-ControlPaneView {
-    Use-Window $origin
-    Expect-Focus $origin $ssh.id 'SSH starts as the foreground pane'
+    Expect-Focus $origin $ssh.id 'SSH starts as the foreground pane' -PrepareWindow
     $invalid = & $Cli --pid $app.Id zoom-pane --pane "$($anchor.id)" --on | ConvertFrom-Json
     if ($LASTEXITCODE -eq 0 -or $invalid.ok -or $invalid.error -cne 'Only split tabs can be zoomed') {
         throw 'Zooming a single-pane tab did not fail cleanly'
@@ -1255,12 +1522,19 @@ function Test-ControlMove {
         $result.ssh_transport_id -ne $initialSsh.ssh_transport_id) {
         throw 'The move reply did not preserve the live SSH connection in its target tab'
     }
-    $null = Wait-Until 'the sibling selects the moved pane while the source window keeps desktop focus' {
-        $windows = (Control @('list-windows')).windows
-        $dest = $windows | Where-Object window_id -eq $local.window_id
-        $source = $windows | Where-Object window_id -eq $ssh.window_id
-        $dest.active_tab_title -ceq 'window-ssh' -and !$dest.active -and $source.active -and
-            [TabFixtureWindows]::GetForegroundWindow() -eq $origin
+    try {
+        $null = Wait-Until 'the sibling selects the moved pane while the source window keeps desktop focus' {
+            $windows = (Control @('list-windows')).windows
+            $dest = $windows | Where-Object window_id -eq $local.window_id
+            $source = $windows | Where-Object window_id -eq $ssh.window_id
+            $dest.active_tab_title -ceq 'window-ssh' -and !$dest.active -and $source.active -and
+                [FixtureMessages]::HasForegroundInput($origin)
+        }
+    } catch {
+        $foreground = [TabFixtureWindows]::Describe([TabFixtureWindows]::GetForegroundWindow())
+        $focus = [TabFixtureWindows]::Describe([FixtureMessages]::ForegroundFocus())
+        $windows = (Control @('list-windows')).windows | ConvertTo-Json -Compress
+        throw "$_ Source HWND $origin, destination HWND $child. Foreground $foreground. Keyboard focus $focus. Windows $windows"
     }
     Expect-Text $ssh.id 'before-cli-move/'
     $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','after-cli-move/')
@@ -1809,7 +2083,7 @@ function Test-ControlWorkspaceWindow {
         $pane = (Control @('list')).sessions | Where-Object id -eq $remote
         if ($pane.active -and $pane.visible) {
             Use-Window $child
-            [TabFixtureWindows]::GetForegroundWindow() -eq $child
+            [FixtureMessages]::HasForegroundInput($child)
         }
     }
     Expect-Text $remote 'ready'
@@ -1947,7 +2221,7 @@ function Test-CopySavedWorkspace {
     })
     $copySsh = $panes | Where-Object label -eq 'window-ssh'
     $copyAnchor = $panes | Where-Object label -eq 'Source PowerShell'
-    Expect-Focus $copied $copyAnchor.id 'The copy restores the saved active tab'
+    Expect-Focus $copied $copyAnchor.id 'The copy restores the saved active tab' -RecoverExternalFocus
     $claims = @(Wait-Until 'both saved workspace windows are registered' {
         $records = @((Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json).workspace_windows)
         if ($records.Count -eq 2) { $records }
@@ -1988,12 +2262,7 @@ function Test-WorkspaceReplacement {
     $value = [System.Windows.Automation.ValuePattern]::Pattern
     $catalog = Join-Path $env:W11TERM_DATA_DIR 'workspaces.json'
     $separator = " $([char]0x00b7) "
-    $field = Open-ProfileWindowPicker $origin -FromPalette
-    $field.GetCurrentPattern($value).SetValue('Destination PowerShell')
-    $null = Wait-Until 'the second window profile' {
-        Find-Here $origin "Destination PowerShell${separator}Local"
-    }
-    Press-Key 13
+    $null = Control @('open','--profile','Destination PowerShell','--new-window')
     $other = Wait-DetachedWindow $origin
 
     Run-WindowCommand $origin $workspaceCommand
@@ -2016,6 +2285,26 @@ function Test-WorkspaceReplacement {
         (Find-Here $origin "Saved layout${separator}1 tab, 1 pane") -and
             (Find-Here $origin "Replacement layout${separator}2 tabs, 3 panes")
     }
+    $window = $origin
+    $null = Wait-Until 'the replacement identifies changed and added tab positions' {
+        Get-NativeTextLabels | Where-Object {
+            $_.Contains("Tab position 1${separator}changed") -and $_.Contains("Tab position 2${separator}added")
+        }
+    }
+    Set-NativeExpansion 'Saved layout details' $true
+    $null = Wait-Until 'the saved layout exposes its local launch recipe' {
+        Get-NativeTextLabels | Where-Object {
+            $_.Contains("Destination PowerShell${separator}Run ") -and $_.Contains('-NoProfile')
+        }
+    }
+    Set-NativeExpansion 'Saved layout details' $false
+    Set-NativeExpansion 'Replacement layout details' $true
+    $null = Wait-Until 'the replacement exposes the split and saved SSH profile' {
+        Get-NativeTextLabels | Where-Object {
+            $_.Contains("Side by side${separator}37.5% left") -and $_.Contains('SSH profile window-ssh')
+        }
+    }
+    Set-NativeExpansion 'Replacement layout details' $false
     Invoke-WorkspaceButton $origin 'Cancel'
     $null = Wait-Until 'cancel returns to the workspace list' {
         (Find-Here $origin 'Update saved workspace') -and !(Find-Here $origin 'Replace saved workspace')
@@ -2075,9 +2364,8 @@ function Test-WorkspaceReplacement {
 }
 
 function Test-MoveAllTerminalTabs {
-    Use-Window $origin
     $window = $origin
-    Expect-Focus $origin $ssh.id 'The SSH pane is focused before moving tabs'
+    Expect-Focus $origin $ssh.id 'The SSH pane is focused before moving tabs' -PrepareWindow
     Type-In $origin 'before-bulk/'
     Expect-Text $ssh.id 'before-bulk/'
     Run-WindowCommand $origin 'Pin tab'
@@ -2361,10 +2649,11 @@ try {
         return
     }
     Write-Output "Moving split from source $origin"
-    if ($FirstClose -eq 'Context') {
-        Use-Window $origin
+    if ($FirstClose -in 'Search','WindowName','WindowSearch') {
+        $null = Control @('move-tab','--pane',"$($ssh.id)",'--new-window')
+    } elseif ($FirstClose -eq 'Context') {
         $window = $origin
-        Expect-Focus $origin $anchor.id 'The source shell is active before opening the background tab menu'
+        Expect-Focus $origin $anchor.id 'The source shell is active before opening the background tab menu' -PrepareWindow
         Press-Key 0x79 # F10 enters copy mode on the source shell.
         $null = Wait-Until 'copy mode in the source shell before moving the background tab' { Copy-ModeOpen }
         Invoke-Button (Open-Context 'Cockpit tools' 'Move tab to new window')
@@ -2378,8 +2667,7 @@ try {
     if ($sourceAfter.window_id -ne $anchor.window_id -or $sourceAfter.tab_id -ne $anchor.tab_id) {
         throw 'The source tab identity changed'
     }
-    Use-Window $destination
-    Expect-Focus $destination $ssh.id 'Destination initially keeps the SSH pane focused'
+    Expect-Focus $destination $ssh.id 'Destination initially keeps the SSH pane focused' -PrepareWindow
     Type-In $destination 'ssh-probe/'
     Expect-Text $ssh.id 'ssh-probe/'
     $window = $destination
@@ -2524,22 +2812,30 @@ try {
         $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','preview-before')
         Expect-Text $ssh.id 'preview-before'
         $grid = Control @('get-text','--pane',"$($ssh.id)")
-        Open-CrossWindowPaneSearch $origin "Window $newOwner test@127.0.0.1" "Window $newOwner"
+        $sshQuery = ('Window {0} ^pane\ 1$ ''test@127.0.0.1 !powershell' -f $newOwner)
+        Open-CrossWindowPaneSearch $origin $sshQuery "Window $newOwner"
         Wait-RemotePreview $origin 'preview-before' $newOwner
+        $window = $origin
+        Press-Key 0x70 # F1 shows syntax help alongside the pane preview.
+        $null = Wait-Until 'Open pane search shows syntax without dropping its result' {
+            (Find-Here $origin 'Pane search syntax') -and @(Get-PickerRows).Count -eq 1
+        }
+        Wait-RemotePreview $origin 'preview-before' $newOwner
+        Press-Key 0x70
+        $null = Wait-Until 'F1 closes the pane search guide' { !(Find-Here $origin 'Pane search syntax') }
         Expect-Focus $origin $anchor.id 'Preview leaves focus on the original PowerShell pane'
         $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','-live/')
         Wait-RemotePreview $origin 'preview-before-live/' $newOwner
         $current = Control @('get-text','--pane',"$($ssh.id)")
         if ($current.cols -ne $grid.cols -or $current.rows -ne $grid.rows -or
             ![TabFixtureWindows]::IsIconic($destination)) { throw 'Preview changed the hidden pane or its window' }
-        $window = $origin
         Press-Key 27
         $null = Wait-Until 'Escape closes Find pane' { !(Find-Here $origin 'Find pane') }
         Expect-Focus $origin $anchor.id 'Escape keeps the original focus'
         $newLine = [Convert]::ToBase64String([byte[]]@(13,10))
         $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','--base64',$newLine)
 
-        Open-CrossWindowPaneSearch $origin "Window $newOwner Moved PowerShell" 'Tab 1 / pane 2'
+        Open-CrossWindowPaneSearch $origin ('Window {0} MvdPSh ^pane\ 2$ !window-ssh' -f $newOwner) 'Tab 1 / pane 2'
         Press-Key 13
         Expect-Focus $destination $moved.id 'Enter restores the other window and selects the exact split pane'
         if ((Shell-State $moved.id 'afterPaneSearch' $destination) -ne $localIdentity) {
@@ -2583,14 +2879,20 @@ try {
         $null = [TabFixtureWindows]::ShowWindowAsync($destination, 7)
         $null = Wait-Until 'inactive destination window minimizes' { [TabFixtureWindows]::IsIconic($destination) }
         $result = "Window ${newOwner}${separator}Production Fleet    Destination PowerShell"
-        Open-WindowSearch $origin 'fleet destination' $result
+        Open-WindowSearch $origin '^production\ fleet$ DstPS !cockpit' $result
         $window = $origin
+        Press-Key 0x70 # F1 shows syntax help once Find window is open.
+        $null = Wait-Until 'window search help keeps the filtered result visible' {
+            (Find-Here $origin 'Window search syntax') -and (Find-Here $origin $result)
+        }
+        Press-Key 0x70
+        $null = Wait-Until 'F1 closes the window search guide' { !(Find-Here $origin 'Window search syntax') }
         Press-Key 27
         $null = Wait-Until 'Escape dismisses Find window' { !(Find-Here $origin 'Search windows') }
         Expect-Focus $origin $anchor.id 'Escape leaves the original window active'
         if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Escape restored the destination window' }
 
-        Open-WindowSearch $origin 'Production Fleet' $result
+        Open-WindowSearch $origin ("Window {0} 'powershell' !source" -f $newOwner) $result
         Press-Key 13
         Expect-Focus $destination $helper.id 'Find window restores the last active PowerShell tab'
         if ([TabFixtureWindows]::IsIconic($destination)) { throw 'The destination did not restore' }
@@ -2600,7 +2902,7 @@ try {
             throw 'Window activation switched to or changed the background SSH tab'
         }
 
-        Open-WindowSearch $origin "Window $newOwner" $result
+        Open-WindowSearch $origin ('Window {0} ^production\ fleet$' -f $newOwner) $result
         $null = Control @('close-pane','--pane',"$($helper.id)")
         $null = Wait-Until 'the open window picker shows the new active tab' {
             Find-Here $origin "Window ${newOwner}${separator}Production Fleet    Cockpit tools"
@@ -2627,7 +2929,7 @@ try {
             throw 'Renaming the detached window changed the source window title'
         }
         $tabResult = "Cockpit tools    Window ${newOwner}${separator}${name}${separator}Tab 1"
-        Open-TabSearch $origin 'fleet cockpit' $tabResult
+        Open-TabSearch $origin '^production\ fleet$ CkptTls !powershell' $tabResult
         $window = $origin
         Press-Key 27
         $null = Wait-Until 'tab search closes before finding a pane by window name' {
@@ -2673,10 +2975,16 @@ try {
         $last = $origin
     } elseif ($FirstClose -eq 'Search') {
         $join = [char]0x00b7
-        $splitQuery = "Window $newOwner cockpit"
+        $splitQuery = 'Window {0} ^cockpit CkptTls ^tab\ 1$ !powershell' -f $newOwner
         $splitResult = "Cockpit tools    Window $newOwner $join Tab 1"
         Open-TabSearch $origin $splitQuery $splitResult
         $window = $origin
+        Press-Key 0x70 # F1, tab search syntax
+        $null = Wait-Until 'tab search help keeps the filtered match visible' {
+            (Find-Here $origin 'Tab search syntax') -and (Find-Here $origin $splitResult)
+        }
+        Press-Key 0x70
+        $null = Wait-Until 'F1 closes the tab search guide' { !(Find-Here $origin 'Tab search syntax') }
         Press-Key 27
         $null = Wait-Until 'Escape closes Find tab' { !(Find-Here $origin 'Search tabs') }
         Expect-Focus $origin $anchor.id 'Escape leaves the source tab and window focused'

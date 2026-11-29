@@ -33,6 +33,7 @@ impl ConversationView {
 
 #[derive(Clone)]
 pub enum Change {
+    Swap,
     View(ConversationView),
     Filter(String),
     Page { list: u64, page: usize },
@@ -48,9 +49,17 @@ pub enum Change {
     CompareWholeCaptures,
     LimitElapsedInterval(bool),
     Open(ConversationSelection),
+    OpenBoth(BothSelection),
+    SaveBoth(BothSelection),
     SaveConversationExcerpt(ConversationSelection),
     Export,
     OpenRouter,
+}
+
+#[derive(Clone)]
+pub enum BothSelection {
+    Conversation(ConversationSelection),
+    Timeline(RangeInclusive<usize>),
 }
 
 #[derive(Clone)]
@@ -61,10 +70,47 @@ pub struct ConversationSelection {
     elapsed: Option<RangeInclusive<usize>>,
 }
 
+type ElapsedModel = (RangeInclusive<usize>, Arc<PacketCaptureComparison>);
+
+pub(super) struct SwapRequest {
+    model: Arc<PacketCaptureComparison>,
+    captures: [Arc<LocalPacketCapture>; 2],
+    elapsed: Option<(RangeInclusive<usize>, Range<i128>)>,
+}
+
+pub struct SwappedComparison {
+    whole: Arc<PacketCaptureComparison>,
+    elapsed: Option<ElapsedModel>,
+}
+
+impl SwapRequest {
+    pub(super) fn compare(self) -> anyhow::Result<SwappedComparison> {
+        let whole = self
+            .model
+            .with_swapped_sources(self.captures.each_ref().map(Arc::as_ref));
+        let elapsed = self
+            .elapsed
+            .map(|(range, offsets)| {
+                let [before, after] = self.captures;
+                let paths = [after.path.clone(), before.path.clone()];
+                whole
+                    .rescan_elapsed(paths, offsets)
+                    .map(|model| (range, Arc::new(model)))
+            })
+            .transpose()?;
+        Ok(SwappedComparison {
+            whole: Arc::new(whole),
+            elapsed,
+        })
+    }
+}
+
 pub(super) struct Comparison {
     model: Arc<PacketCaptureComparison>,
-    elapsed_model: Option<(RangeInclusive<usize>, Arc<PacketCaptureComparison>)>,
-    paths: [PathBuf; 2],
+    elapsed_model: Option<ElapsedModel>,
+    captures: [Arc<LocalPacketCapture>; 2],
+    reports: [Option<Arc<report::Status>>; 2],
+    swapped: bool,
     revision: Arc<()>,
     conversation_view: ConversationView,
     conversation_query: String,
@@ -80,11 +126,17 @@ pub(super) struct Comparison {
 }
 
 impl Comparison {
-    pub(super) fn new(model: Arc<PacketCaptureComparison>, paths: [PathBuf; 2]) -> Self {
+    pub(super) fn new(
+        model: Arc<PacketCaptureComparison>,
+        captures: [Arc<LocalPacketCapture>; 2],
+        reports: [Option<Arc<report::Status>>; 2],
+    ) -> Self {
         Self {
             model,
             elapsed_model: None,
-            paths,
+            captures,
+            reports,
+            swapped: false,
             revision: Arc::new(()),
             conversation_view: ConversationView::Ip,
             conversation_query: String::new(),
@@ -98,6 +150,59 @@ impl Comparison {
             timeline_range: None,
             limit_elapsed_interval: false,
         }
+    }
+
+    pub(super) fn swap_request(&self, revision: &Arc<()>) -> Option<SwapRequest> {
+        if !Arc::ptr_eq(revision, &self.revision) {
+            return None;
+        }
+        let elapsed = if let Some((range, model)) = &self.elapsed_model {
+            let window = model.window.as_ref()?;
+            Some((range.clone(), window.start_offset_ns..window.end_offset_ns))
+        } else {
+            None
+        };
+        Some(SwapRequest {
+            model: self.model.clone(),
+            captures: self.captures.clone(),
+            elapsed,
+        })
+    }
+
+    pub(super) fn install_swapped(&mut self, revision: &Arc<()>, swapped: SwappedComparison) {
+        if !Arc::ptr_eq(revision, &self.revision) {
+            return;
+        }
+        let selected_pair = self
+            .selected
+            .and_then(|row| self.row(self.page * ROWS_PER_PAGE + row))
+            .map(|row| row.endpoints);
+        self.model = swapped.whole;
+        self.elapsed_model = swapped.elapsed;
+        self.captures.swap(0, 1);
+        self.reports.swap(0, 1);
+        self.swapped = !self.swapped;
+        self.source = 1 - self.source;
+        self.revision = Arc::new(());
+        self.apply_filter();
+        if let Some(endpoints) = selected_pair
+            && let Some(index) = (0..self.row_count()).find(|&index| {
+                self.row(index)
+                    .is_some_and(|row| row.endpoints == endpoints)
+            })
+        {
+            self.page = index / ROWS_PER_PAGE;
+            self.selected = Some(index % ROWS_PER_PAGE);
+        }
+    }
+
+    pub(super) fn swapped_baseline(&self) -> Option<OpenedCapture> {
+        self.swapped
+            .then(|| OpenedCapture::with_report(self.captures[0].clone(), self.reports[0].clone()))
+    }
+
+    fn paths(&self) -> [PathBuf; 2] {
+        self.captures.each_ref().map(|capture| capture.path.clone())
     }
 
     fn page_count(&self) -> usize {
@@ -191,7 +296,7 @@ impl Comparison {
         timeline.before_origin_unix_ns?;
         timeline.after_origin_unix_ns?;
         Some((
-            self.paths.clone(),
+            self.paths(),
             timeline.offset_range(range.clone())?,
             self.model.clone(),
         ))
@@ -214,7 +319,11 @@ impl Comparison {
             .timeline
             .as_ref()?
             .occupied_range(side, range.clone())?;
-        Some((self.paths.get(side)?.clone(), bounds, self.model.clone()))
+        Some((
+            self.captures.get(side)?.path.clone(),
+            bounds,
+            self.model.clone(),
+        ))
     }
 
     pub(super) fn install_elapsed(
@@ -259,11 +368,11 @@ impl Comparison {
         Arc::ptr_eq(revision, &self.revision).then(|| Arc::clone(self.visible_model()))
     }
 
-    fn requested_pair(
+    fn requested_endpoints(
         &self,
         revision: &Arc<()>,
         selection: &ConversationSelection,
-    ) -> Option<(PathBuf, PacketConversationEndpoints, Option<Range<i128>>)> {
+    ) -> Option<PacketConversationEndpoints> {
         if !Arc::ptr_eq(revision, &self.revision)
             || selection.list != self.list_generation
             || selection.row != self.selected
@@ -272,16 +381,78 @@ impl Comparison {
         {
             return None;
         }
-        let pair = self.row(self.page * ROWS_PER_PAGE + selection.row?)?;
+        self.row(self.page * ROWS_PER_PAGE + selection.row?)
+            .map(|pair| pair.endpoints)
+    }
+
+    fn requested_pair(
+        &self,
+        revision: &Arc<()>,
+        selection: &ConversationSelection,
+    ) -> Option<(PathBuf, PacketConversationEndpoints, Option<Range<i128>>)> {
+        let endpoints = self.requested_endpoints(revision, selection)?;
         let bounds = match &selection.elapsed {
             Some(range) => Some(self.source_interval(selection.source, range.clone())?),
             None => None,
         };
         Some((
-            self.paths.get(selection.source)?.clone(),
-            pair.endpoints,
+            self.captures.get(selection.source)?.path.clone(),
+            endpoints,
             bounds,
         ))
+    }
+
+    fn both_intervals(
+        &self,
+        elapsed: Option<&RangeInclusive<usize>>,
+    ) -> Option<[Option<Range<i128>>; 2]> {
+        match elapsed {
+            Some(range) => Some([
+                Some(self.source_interval(0, range.clone())?),
+                Some(self.source_interval(1, range.clone())?),
+            ]),
+            None => Some([None, None]),
+        }
+    }
+
+    pub(super) fn both_inputs(
+        &self,
+        revision: &Arc<()>,
+        selection: BothSelection,
+    ) -> Option<ComparisonInputs> {
+        if !Arc::ptr_eq(revision, &self.revision) {
+            return None;
+        }
+        let (endpoints, elapsed) = match &selection {
+            BothSelection::Conversation(selection) => (
+                Some(self.requested_endpoints(revision, selection)?),
+                selection.elapsed.as_ref(),
+            ),
+            BothSelection::Timeline(range)
+                if self.timeline_expanded
+                    && self.selected_timeline_range().as_ref() == Some(range) =>
+            {
+                (None, Some(range))
+            }
+            BothSelection::Timeline(_) => return None,
+        };
+        Some(ComparisonInputs {
+            captures: self.paths(),
+            endpoints,
+            intervals: self.both_intervals(elapsed)?,
+        })
+    }
+
+    pub(super) fn both_excerpt_job(
+        &self,
+        revision: &Arc<()>,
+        selection: BothSelection,
+    ) -> Option<impl FnOnce() -> anyhow::Result<PacketCaptureExcerptPairPlan> + use<>> {
+        let inputs = self.both_inputs(revision, selection)?;
+        let model = Arc::clone(&self.model);
+        Some(move || {
+            model.prepare_paired_excerpts(inputs.captures, inputs.endpoints, inputs.intervals)
+        })
     }
 
     pub(super) fn pair_excerpt_job(
@@ -324,7 +495,7 @@ impl Comparison {
                 self.selected =
                     row.filter(|&row| row < ROWS_PER_PAGE && start + row < self.row_count());
             }
-            Change::Source(source) if source < self.paths.len() => self.source = source,
+            Change::Source(source) if source < self.captures.len() => self.source = source,
             Change::ProtocolsExpanded(expanded) => self.protocols_expanded = expanded,
             Change::TimelineExpanded(expanded) => self.timeline_expanded = expanded,
             Change::CompareWholeCaptures if self.elapsed_model.take().is_some() => {
@@ -373,7 +544,7 @@ impl Comparison {
             {
                 let interval = self.model.timeline.as_ref()?.occupied_range(side, range)?;
                 return Some((
-                    self.paths.get(side)?.clone(),
+                    self.captures.get(side)?.path.clone(),
                     WiresharkFilter::Interval(interval),
                 ));
             }
@@ -412,6 +583,13 @@ impl Comparison {
                     .content("Back to capture"),
             ),
             KeyedView::new(
+                "swap-captures",
+                Button::new()
+                    .is_enabled(idle)
+                    .on_click(action(Change::Swap))
+                    .content("Swap captures"),
+            ),
+            KeyedView::new(
                 "export",
                 Button::new()
                     .is_enabled(idle && export_idle)
@@ -428,6 +606,28 @@ impl Comparison {
         ];
         if let Some(status) = status {
             fields.push(text("status", status));
+        }
+        if !model.clip_history.is_empty() {
+            fields.push(KeyedView::new(
+                "clip-history",
+                Expander::new()
+                    .automation_name("Exported clip criteria")
+                    .automation_id("comparison-packet-clip-history")
+                    .slots([
+                        SlotView::new(
+                            ExpanderSlot::Header,
+                            TextBlock::new().text("Exported clip criteria"),
+                        ),
+                        SlotView::new(
+                            ExpanderSlot::Content,
+                            StackPanel::new().spacing(4.0).keyed_children(
+                                model.clip_history.iter().enumerate().map(|(index, clip)| {
+                                    text(&index.to_string(), clip.to_string())
+                                }),
+                            ),
+                        ),
+                    ]),
+            ));
         }
         if let Some(window) = &model.window {
             let label = timeline::interval_label(window.start_offset_ns..window.end_offset_ns);
@@ -512,6 +712,34 @@ impl Comparison {
             }
             if let Some(issue) = &capture.issue {
                 details.push(text("partial", format!("Partial scan · {issue}")));
+            }
+            if let Some(report) = &self.reports[index] {
+                match report.as_ref() {
+                    report::Status::Verified(..) => details.push(KeyedView::new(
+                        "verified-report",
+                        Expander::new()
+                            .automation_name(format!("{side} verified capture report"))
+                            .slots([
+                                SlotView::new(
+                                    ExpanderSlot::Header,
+                                    TextBlock::new()
+                                        .text(format!("{side} verified capture report")),
+                                ),
+                                SlotView::new(
+                                    ExpanderSlot::Content,
+                                    StackPanel::new()
+                                        .spacing(4.0)
+                                        .keyed_children(report.fields()),
+                                ),
+                            ]),
+                    )),
+                    report::Status::Unavailable(warning) => {
+                        details.push(text(
+                            "report-warning",
+                            format!("{side} capture · {warning}"),
+                        ));
+                    }
+                }
             }
             fields.push(KeyedView::new(
                 side,
@@ -781,27 +1009,50 @@ impl Comparison {
                     "The selected capture has no timestamped records to align the interval.",
                 ));
             }
+            let can_use_both =
+                idle && self.selected.is_some() && self.both_intervals(elapsed.as_ref()).is_some();
             let selection = ConversationSelection {
                 list,
                 row: self.selected,
                 source: self.source,
                 elapsed,
             };
+            let both = BothSelection::Conversation(selection.clone());
             let can_open = idle && self.selected.is_some() && can_scope;
             fields.extend([
                 KeyedView::new(
-                    "open-conversation",
-                    Button::new()
-                        .is_enabled(can_open)
-                        .on_click(action(Change::Open(selection.clone())))
-                        .content("Open conversation in Wireshark"),
+                    "open-conversations",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            Button::new()
+                                .is_enabled(can_open)
+                                .on_click(action(Change::Open(selection.clone())))
+                                .content("Open conversation in Wireshark"),
+                            Button::new()
+                                .is_enabled(can_use_both)
+                                .automation_name("Open both conversations in Wireshark")
+                                .on_click(action(Change::OpenBoth(both.clone())))
+                                .content("Open both"),
+                        )),
                 ),
                 KeyedView::new(
-                    "save-conversation-excerpt",
-                    Button::new()
-                        .is_enabled(can_open)
-                        .on_click(action(Change::SaveConversationExcerpt(selection)))
-                        .content("Save conversation excerpt…"),
+                    "save-conversation-excerpts",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            Button::new()
+                                .is_enabled(can_open)
+                                .on_click(action(Change::SaveConversationExcerpt(selection)))
+                                .content("Save conversation excerpt…"),
+                            Button::new()
+                                .is_enabled(can_use_both)
+                                .automation_name("Save both conversation excerpts…")
+                                .on_click(action(Change::SaveBoth(both)))
+                                .content("Save both…"),
+                        )),
                 ),
                 KeyedView::new(
                     "choose-wireshark",

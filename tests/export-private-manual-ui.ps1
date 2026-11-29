@@ -19,6 +19,7 @@ $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $dialogTitle = 'Export private page Markdown'
 $exportLabel = 'Export Markdown' + [char]0x2026
+$exportingLabel = 'Exporting Markdown draft' + [char]0x2026
 
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
@@ -44,6 +45,9 @@ function Set-Draft([string]$Text) {
 function Export-Markdown([string]$Path, [switch]$Replace) {
     Click $exportLabel
     $dialog = Wait-OwnedDialog $dialogTitle
+    $null = Wait-Until 'the editor shows the current export in progress' {
+        Get-NativeTextLabels | Where-Object { $_ -ceq $exportingLabel }
+    }
     if ($Path) {
         $null = Wait-Until 'enter the draft export destination' {
             [FixtureDialog]::SetFilename($dialog, $Path, 'fleet-review.md')
@@ -63,6 +67,27 @@ function Export-Markdown([string]$Path, [switch]$Replace) {
         }
     }
     $null = Wait-Until 'the draft export picker has closed' { !(Find-OwnedDialog $dialogTitle) }
+}
+
+function Assert-MarkdownExport([string]$Path, [string]$Text) {
+    $export = Wait-Until 'the editor reports the completed export and its file is readable' {
+        $field = Draft-Editor
+        if (!$field -or !$field.Current.IsEnabled -or
+                !(Get-NativeTextLabels | Where-Object { $_.StartsWith('Exported Markdown to ') })) {
+            return
+        }
+        try {
+            [pscustomobject]@{ Bytes = [IO.File]::ReadAllBytes($Path) }
+        } catch [IO.IOException] {
+            $cause = $_.Exception.GetBaseException()
+            if (($cause.HResult -band 0xffff) -notin 32,33) { throw }
+        }
+    }
+    $expected = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Text))
+    if ([Convert]::ToBase64String($export.Bytes) -cne $expected) {
+        throw 'The published Markdown bytes differ from the UTF-8 draft snapshot'
+    }
+    if ((Draft) -cne $Text) { throw 'Export changed the editable draft' }
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -88,17 +113,10 @@ try {
             (Draft) -ceq $draftText -and ![IO.File]::Exists($inside)
     }
     Export-Markdown $outside
-    $null = Wait-Until 'Save As adds the Markdown extension and exports the unsaved draft' {
-        [IO.File]::Exists($exported) -and [IO.File]::ReadAllText($exported) -ceq $draftText -and
-            (Get-NativeTextLabels | Where-Object { $_.StartsWith('Exported Markdown to ') })
-    }
+    Assert-MarkdownExport $exported $draftText
     Set-Draft $replacement
     Export-Markdown $exported -Replace
-    $null = Wait-Until 'the confirmed replacement contains the latest snapshot in UTF-8' {
-        $expected = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($replacement))
-        [Convert]::ToBase64String([IO.File]::ReadAllBytes($exported)) -ceq $expected -and
-            (Draft) -ceq $replacement
-    }
+    Assert-MarkdownExport $exported $replacement
     if ([IO.File]::ReadAllText($libraryFile) -cne $saved) { throw 'Export changed the saved manual' }
     Click 'Cancel private page edit'
     $null = Wait-Until 'the catalog still shows the original private manual' { Find-Element 'Saved fleet manual' }

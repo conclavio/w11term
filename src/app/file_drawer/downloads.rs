@@ -79,8 +79,12 @@ impl FileDrawer {
         (can_add, marked.len().saturating_sub(marked_matches))
     }
 
-    pub(super) fn bulk_listing_marks(&mut self, change: SelectionChange) {
-        if !self.open || self.busy() || self.directory.is_none() {
+    pub(super) fn bulk_listing_marks(&mut self, filter_revision: u64, change: SelectionChange) {
+        if !self.open
+            || self.busy()
+            || self.directory.is_none()
+            || filter_revision != self.filter_revision
+        {
             return;
         }
         let Some(mut marked) = self.marked_downloads.take() else {
@@ -253,7 +257,7 @@ mod tests {
             entry("also-outside", EntryKind::File),
         ]);
         drawer.accept_listing(None, "/logs".into(), entries);
-        drawer.bulk_listing_marks(SelectionChange::MarkAll);
+        drawer.bulk_listing_marks(drawer.filter_revision, SelectionChange::MarkAll);
         assert!(drawer.marked_downloads.is_none());
         drawer.set_filter("match-".into());
         drawer.marked_downloads = Some(BTreeSet::from(["outside".into()]));
@@ -261,7 +265,7 @@ mod tests {
             drawer.listing_mark_summary(drawer.marked_downloads.as_ref().unwrap()),
             (true, 1)
         );
-        drawer.bulk_listing_marks(SelectionChange::MarkAll);
+        drawer.bulk_listing_marks(drawer.filter_revision, SelectionChange::MarkAll);
         let marked = drawer.marked_downloads.as_ref().unwrap();
         assert_eq!(marked.len(), PAGE_SIZE + 4);
         assert!(marked.contains(&format!("match-{}.log", PAGE_SIZE + 1)));
@@ -270,7 +274,7 @@ mod tests {
         assert!(!marked.contains("match-link"));
         assert!(!marked.contains("also-outside"));
         assert_eq!(drawer.listing_mark_summary(marked), (false, 1));
-        drawer.bulk_listing_marks(SelectionChange::Clear);
+        drawer.bulk_listing_marks(drawer.filter_revision, SelectionChange::Clear);
         assert_eq!(drawer.marked_downloads, Some(BTreeSet::new()));
         assert_eq!(drawer.filter, "match-");
     }
@@ -315,6 +319,47 @@ mod tests {
         drawer.marked_downloads = Some(BTreeSet::new());
         drawer.set_download_mark(folder, true);
         assert!(drawer.marked_entries().is_err());
+    }
+
+    #[test]
+    fn a_bulk_mark_callback_cannot_select_a_new_fuzzy_filter_scope() {
+        let mut drawer = FileDrawer {
+            open: true,
+            ..FileDrawer::default()
+        };
+        drawer.accept_listing(
+            None,
+            "/logs".into(),
+            vec![
+                entry("build-1.log", EntryKind::File),
+                entry("build-old.log", EntryKind::File),
+                entry("outside.txt", EntryKind::File),
+            ],
+        );
+        drawer.marked_downloads = Some(BTreeSet::from(["outside.txt".into()]));
+        drawer.set_filter("bld ^build .log$ !old".into());
+        let literal_scope = drawer.filter_revision;
+        assert_eq!(drawer.matching_entries().len(), 0);
+        drawer.set_filter_fuzzy(true);
+        assert_eq!(drawer.matching_entries().len(), 1);
+        drawer.bulk_listing_marks(literal_scope, SelectionChange::MarkAll);
+        assert_eq!(drawer.marked_downloads.as_ref().unwrap().len(), 1);
+
+        let fuzzy_scope = drawer.filter_revision;
+        drawer.bulk_listing_marks(fuzzy_scope, SelectionChange::MarkAll);
+        assert_eq!(
+            drawer.marked_downloads.as_ref().unwrap(),
+            &BTreeSet::from(["build-1.log".into(), "outside.txt".into()]),
+        );
+        drawer.set_filter("build-old".into());
+        drawer.bulk_listing_marks(fuzzy_scope, SelectionChange::MarkAll);
+        assert!(
+            !drawer
+                .marked_downloads
+                .as_ref()
+                .unwrap()
+                .contains("build-old.log")
+        );
     }
 
     #[test]

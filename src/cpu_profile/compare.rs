@@ -7,7 +7,11 @@ use std::{
     sync::Arc,
 };
 
+mod call_paths;
 mod export;
+mod symbols;
+pub use call_paths::{CallPathChange, CallPathComparison};
+pub use symbols::{SymbolChange, SymbolComparison};
 
 pub struct Comparison {
     profiles: [Arc<Profile>; 2],
@@ -20,57 +24,68 @@ pub struct Comparison {
 pub struct Change {
     frames: [Option<usize>; 2],
     counts: [u64; 2],
+    delta: ShareDelta,
+}
+
+#[derive(Clone, Copy)]
+struct ShareDelta {
     magnitude: u128,
     increased: bool,
 }
 
+impl ShareDelta {
+    fn new([before, after]: [u64; 2], totals: [u64; 2]) -> Self {
+        // Cross multiplication preserves equality and rank without rounding.
+        let left = u128::from(before) * u128::from(totals[1]);
+        let right = u128::from(after) * u128::from(totals[0]);
+        Self {
+            magnitude: left.abs_diff(right),
+            increased: right > left,
+        }
+    }
+
+    fn points(self, totals: [u64; 2]) -> f64 {
+        let denominator = u128::from(totals[0]) * u128::from(totals[1]);
+        let pp = 100.0 * (self.magnitude as f64 / denominator as f64);
+        if self.increased || self.magnitude == 0 {
+            pp
+        } else {
+            -pp
+        }
+    }
+
+    fn label(self, totals: [u64; 2]) -> String {
+        if self.magnitude == 0 {
+            return "0.00 pp".into();
+        }
+        let points = self.points(totals);
+        let sign = if self.increased { '+' } else { '-' };
+        if points.abs() < 0.005 {
+            format!("{sign}<0.01 pp")
+        } else {
+            format!("{points:+.2} pp")
+        }
+    }
+}
+
 impl Comparison {
     pub fn new(profiles: [Arc<Profile>; 2], paths: [PathBuf; 2]) -> Self {
-        let [before, after] = &profiles;
-        let totals = [before.frame(0).samples, after.frame(0).samples];
+        let totals = profiles.each_ref().map(|profile| profile.frame(0).samples);
         let mut changes = Vec::new();
-        let mut pending = vec![[Some(0), Some(0)]];
-        while let Some(frames) = pending.pop() {
+        for frames in paired_frames(profiles.each_ref().map(Arc::as_ref)) {
             let counts = std::array::from_fn(|side| {
                 frames[side].map_or(0, |id| profiles[side].frame(id).own_samples)
             });
-            // Cross multiply to test equality and rank changes without rounding,
-            // even for recordings whose totals approach u64::MAX.
-            let left = u128::from(counts[0]) * u128::from(totals[1]);
-            let right = u128::from(counts[1]) * u128::from(totals[0]);
-            if left != right {
+            let delta = ShareDelta::new(counts, totals);
+            if delta.magnitude != 0 {
                 changes.push(Change {
                     frames,
                     counts,
-                    magnitude: left.abs_diff(right),
-                    increased: right > left,
+                    delta,
                 });
             }
-
-            let [mut left, mut right] = std::array::from_fn(|side| {
-                frames[side]
-                    .map_or(&[][..], |id| profiles[side].row(id, 1))
-                    .iter()
-                    .copied()
-                    .peekable()
-            });
-            loop {
-                // Siblings are in original symbol order. Only pair equal
-                // symbols under the same chain of callers.
-                let pair = match (left.peek(), right.peek()) {
-                    (Some(&a), Some(&b)) => match before.symbol(a).cmp(after.symbol(b)) {
-                        Ordering::Less => [left.next(), None],
-                        Ordering::Equal => [left.next(), right.next()],
-                        Ordering::Greater => [None, right.next()],
-                    },
-                    (Some(_), None) => [left.next(), None],
-                    (None, Some(_)) => [None, right.next()],
-                    (None, None) => break,
-                };
-                pending.push(pair);
-            }
         }
-        changes.sort_unstable_by_key(|change| (Reverse(change.magnitude), change.frames));
+        changes.sort_unstable_by_key(|change| (Reverse(change.delta.magnitude), change.frames));
         let mut frame_changes = profiles
             .each_ref()
             .map(|profile| vec![None; profile.frame_count()].into_boxed_slice());
@@ -114,14 +129,15 @@ impl Comparison {
 
     pub fn filter(self: &Arc<Self>, query: &str) -> FilteredComparison {
         let filter = symbol_query(query).to_owned();
-        let indices: Arc<[usize]> = match symbol_pattern(&filter) {
-            None => (0..self.changes.len()).collect(),
+        let (indices, matches_stacks) = match symbol_pattern(&filter) {
+            None => ((0..self.changes.len()).collect(), true),
             Some(needle) => {
                 let paths = self
                     .profiles
                     .each_ref()
                     .map(|profile| profile.matching_paths(&needle));
-                self.changes
+                let indices: Arc<[usize]> = self
+                    .changes
                     .iter()
                     .enumerate()
                     .filter_map(|(index, change)| {
@@ -132,31 +148,59 @@ impl Comparison {
                             .any(|(side, id)| id.is_some_and(|id| paths[side][id]))
                             .then_some(index)
                     })
-                    .collect()
+                    .collect();
+                let matches_stacks =
+                    !indices.is_empty() || paths.iter().any(|matched| matched.contains(&true));
+                (indices, matches_stacks)
             }
         };
         FilteredComparison {
             comparison: self.clone(),
             indices,
             filter,
+            matches_stacks,
         }
     }
 
     pub fn delta_points(&self, change: &Change) -> f64 {
-        let denominator = u128::from(self.totals[0]) * u128::from(self.totals[1]);
-        let pp = 100.0 * (change.magnitude as f64 / denominator as f64);
-        if change.increased { pp } else { -pp }
+        change.delta.points(self.totals)
     }
 
     pub fn delta(&self, change: &Change) -> String {
-        let pp = self.delta_points(change);
-        let sign = if change.increased { '+' } else { '-' };
-        if pp.abs() < 0.005 {
-            format!("{sign}<0.01 pp")
-        } else {
-            format!("{pp:+.2} pp")
-        }
+        change.delta.label(self.totals)
     }
+}
+
+/// Visits the union of caller paths in depth-first order, matching original names.
+fn paired_frames(profiles: [&Profile; 2]) -> impl Iterator<Item = [Option<usize>; 2]> {
+    let [before, after] = profiles;
+    let mut pending = vec![[Some(0), Some(0)]];
+    std::iter::from_fn(move || {
+        let frames: [Option<usize>; 2] = pending.pop()?;
+        let [mut left, mut right] = std::array::from_fn(|side| {
+            frames[side]
+                .map_or(&[][..], |id| profiles[side].row(id, 1))
+                .iter()
+                .rev()
+                .copied()
+                .peekable()
+        });
+        loop {
+            // Push in reverse so each profile is visited in sample start order.
+            let pair = match (left.peek(), right.peek()) {
+                (Some(&a), Some(&b)) => match before.symbol(a).cmp(after.symbol(b)) {
+                    Ordering::Greater => [left.next(), None],
+                    Ordering::Equal => [left.next(), right.next()],
+                    Ordering::Less => [None, right.next()],
+                },
+                (Some(_), None) => [left.next(), None],
+                (None, Some(_)) => [None, right.next()],
+                (None, None) => break,
+            };
+            pending.push(pair);
+        }
+        Some(frames)
+    })
 }
 
 impl Change {
@@ -181,28 +225,13 @@ impl Change {
     }
 
     fn stack_frames<'a>(&self, comparison: &'a Comparison) -> (&'a Profile, Vec<usize>) {
-        let (profile, mut id) = self.stack_end(comparison);
-        let mut ids = Vec::with_capacity(profile.frame(id).depth);
-        while id != 0 {
-            ids.push(id);
-            id = profile.frame(id).parent;
-        }
-        ids.reverse();
-        (profile, ids)
+        let (profile, id) = self.stack_end(comparison);
+        (profile, profile.call_path(id))
     }
 
     pub fn stack(&self, comparison: &Comparison) -> String {
-        let (profile, ids) = self.stack_frames(comparison);
-        let mut path = ids
-            .into_iter()
-            .map(|id| profile.frame(id).name.as_str())
-            .collect::<Vec<_>>()
-            .join(" → ");
-        if let Some((end, _)) = path.char_indices().nth(32768) {
-            path.truncate(end);
-            path.push('…');
-        }
-        path
+        let (profile, id) = self.stack_end(comparison);
+        profile.display_call_path(id, 32768)
     }
 }
 
@@ -212,6 +241,7 @@ pub struct FilteredComparison {
     comparison: Arc<Comparison>,
     indices: Arc<[usize]>,
     filter: String,
+    matches_stacks: bool,
 }
 
 impl FilteredComparison {
@@ -221,6 +251,10 @@ impl FilteredComparison {
 
     pub fn indices(&self) -> &[usize] {
         &self.indices
+    }
+
+    pub fn query(&self) -> &str {
+        &self.filter
     }
 
     pub fn matches_query(&self, query: &str) -> bool {

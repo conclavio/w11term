@@ -69,7 +69,7 @@ function Set-GroupReadiness([bool]$Required) {
     $null = Wait-CheckBox $label $after
     Set-NativeExpansion 'Dispatch settings' $false
 }
-function Submit([string]$Text, [string]$ButtonName) {
+function Set-DispatchDraft([string]$Text, [string]$ButtonName) {
     # Observe the invalid draft first so an enabled control belongs to the new
     # command after the queued UI Automation text edit reaches the app.
     (Command-Editor).SetValue('')
@@ -78,10 +78,13 @@ function Submit([string]$Text, [string]$ButtonName) {
         $entry -and !$entry.Current.IsEnabled
     }
     (Command-Editor).SetValue($Text)
-    Invoke-Button (Wait-Until "enabled $ButtonName" {
+    Wait-Until "enabled $ButtonName" {
         $entry = Find-Element $ButtonName $button
         if ($entry -and $entry.Current.IsEnabled) { $entry }
-    })
+    }
+}
+function Submit([string]$Text, [string]$ButtonName) {
+    Invoke-Button (Set-DispatchDraft $Text $ButtonName)
     $null = Wait-Until "submission for '$Text'" { Find-Element "Submitted$dot$Text" }
 }
 function Outcome([string]$Target, [string]$Status) {
@@ -247,14 +250,14 @@ try {
         (Find-Element "Focus pane $west" $button) -and !(Find-Element "Focus pane $east" $button) -and
             !(Find-Element "Reconnect SSH pane $west" $button)
     }
-    $roster = Roster-Snapshot
-    $eastRoster = $roster.hosts | Where-Object pane_id -eq $east
-    $westRoster = $roster.hosts | Where-Object pane_id -eq $west
-    if ($roster.scope -cne 'window' -or $roster.filter.state -cne 'connecting' -or $roster.counts.hosts -ne 2 -or
-        $roster.counts.shown -ne 1 -or $eastRoster.shown -or $eastRoster.prompt_verification -cne 'shell_markers' -or
-        !$westRoster.shown -or $westRoster.connected -or $westRoster.state -cne 'connecting' -or
-        $null -ne ($roster.hosts | Where-Object pane_id -eq $local)) {
-        throw 'The CLI roster did not preserve the live filter and SSH pane states'
+    $null = Wait-Until 'the CLI roster reflects the connecting filter and both SSH pane states' {
+        $roster = Roster-Snapshot
+        $eastRoster = $roster.hosts | Where-Object pane_id -eq $east
+        $westRoster = $roster.hosts | Where-Object pane_id -eq $west
+        $roster.scope -ceq 'window' -and $roster.filter.state -ceq 'connecting' -and $roster.counts.hosts -eq 2 -and
+            $roster.counts.shown -eq 1 -and !$eastRoster.shown -and $eastRoster.prompt_verification -ceq 'shell_markers' -and
+            $westRoster.shown -and !$westRoster.connected -and $westRoster.state -ceq 'connecting' -and
+            $null -eq ($roster.hosts | Where-Object pane_id -eq $local)
     }
     Remove-Item -LiteralPath $westShellGate
     Select-ComboValue $hostStateFilter 'All host states'
@@ -1012,6 +1015,15 @@ try {
     $null = Wait-Until 'only the matching run is offered' {
         (Find-Element "Run 2${dot}both" $button) -and !(Find-Element "Run 3${dot}while-slow" $button)
     }
+    Press-Key 0x75 # F6 enables fuzzy matching in this group's run picker.
+    $null = Wait-CheckBox 'Fuzzy group run search' On
+    $runQuery = (Find-Element $runSearch $edit).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $runQuery.SetValue('bth #20')
+    $null = Wait-Until 'the command does not match the wrong run ID' { Find-Element 'No matching group runs' }
+    $runQuery.SetValue('bth #2 !while')
+    $null = Wait-Until 'the abbreviated command and exact ID still select the earlier run' {
+        (Find-Element "Run 2${dot}both" $button) -and !(Find-Element "Run 3${dot}while-slow" $button)
+    }
     Press-Key 13
     $null = Wait-Until 'run search jumps to the earlier submission' { Find-Element "Submitted${dot}both" }
     if ((Command-Editor).Current.Value -cne 'draft before withheld retry') { throw 'Choosing a run changed the draft' }
@@ -1495,10 +1507,17 @@ try {
             (Find-Element "Load group command${dot}Fleet uptime" $button) -and
             !(Find-Element 'SSH host group' $button)) { $provider }
     }
-    $librarySearch.SetValue('FLEET HEALTH')
+    $query = '^fleet flthlth !uptime'
+    $librarySearch.SetValue($query)
     $null = Wait-Until 'the library shows only the matching saved command' {
         (Find-Element $saved $button) -and !(Find-Element "Load group command${dot}Fleet uptime" $button)
     }
+    Press-Key 0x70
+    $null = Wait-Until 'the group library syntax guide keeps the selected result' {
+        (Find-Element 'Saved command search syntax') -and (Find-Element $saved $button)
+    }
+    Press-Key 0x70
+    $null = Wait-Until 'the group library syntax guide closes' { !(Find-Element 'Saved command search syntax') }
     Save-FixtureCommand 'show  fleet-health'
     Click $saved
     Click ("This saved command changed. Open the palette again.  " + [char]0xb7 + '  Dismiss')
@@ -1681,6 +1700,19 @@ try {
     $null = Wait-Until 'recent search finds an older full command without regard to case' {
         (Find-Element 'while-slow' $button) -and !(Find-Element 'shared-status' $button)
     }
+    $recentFuzzy = 'Fuzzy recent group command search'
+    $null = Wait-CheckBox $recentFuzzy Off
+    (Command-Editor $recent).SetValue('wlsw ^while !shared')
+    $null = Wait-Until 'the fuzzy expression has no literal match' { Find-Element 'No matching recent commands' }
+    Press-Key 0x75 # F6 enables fuzzy search in the Ctrl+R picker.
+    $null = Wait-CheckBox $recentFuzzy On
+    $null = Wait-Until 'the abbreviated query finds the exact recall command' {
+        (Find-Element 'while-slow' $button) -and !(Find-Element 'shared-status' $button)
+    }
+    Press-Key 0x70 # F1 opens help while retaining the filter.
+    $null = Wait-Until 'recent command search help is visible' { Find-Element 'Recent group command search syntax' }
+    Press-Key 0x70
+    $null = Wait-Until 'recent command search help closes' { !(Find-Element 'Recent group command search syntax') }
     Press-Key 13
     Wait-CommandDraft 'while-slow'
     $null = Wait-Until 'recall leaves the current submission and hidden East selection in place' {
@@ -1692,7 +1724,7 @@ try {
     Wait-CommandDraft 'unsent recent witness'
     Set-HostFilter ''
     $sendRecorded = 'Send and record' + [char]0x2026
-    (Command-Editor).SetValue('record-fast')
+    $null = Set-DispatchDraft 'record-fast' 'Send to 2 hosts'
     Invoke-NativeMenuAction 'Send options' $sendRecorded
     $dialog = Wait-Until 'record-before-send file picker' { Find-OwnedDialog 'Record SSH group output' }
     $null = Wait-Until 'cancel recording before dispatch' { [FixtureDialog]::ClickButton($dialog, 2) }
@@ -1922,7 +1954,7 @@ try {
     $null = Wait-Until 'return to the recorded burst results' { Find-Element "Submitted${dot}record-fast" }
 
     $beforeCollision = [IO.File]::ReadAllText($burstPath)
-    (Command-Editor).SetValue('never-send-on-collision')
+    $null = Set-DispatchDraft 'never-send-on-collision' 'Send to 2 hosts'
     Invoke-NativeMenuAction 'Send options' $sendRecorded
     $dialog = Wait-Until 'recording file picker for collision' { Find-OwnedDialog 'Record SSH group output' }
     $null = Wait-Until 'choose the existing capture' { [FixtureDialog]::SetFilename($dialog, $burstPath, $nextName) }
@@ -1939,7 +1971,7 @@ try {
     Select-ComboValue $hostStateFilter 'Ready'
     $null = Wait-CheckBox $eastName On
     $null = Wait-CheckBox $westName On
-    (Command-Editor).SetValue('never-send-with-stale-prompt')
+    $null = Set-DispatchDraft 'never-send-with-stale-prompt' 'Send to 2 hosts'
     Invoke-NativeMenuAction 'Send options' $sendRecorded
     $dialog = Wait-Until 'file picker before a host changes prompt state' { Find-OwnedDialog 'Record SSH group output' }
     Send-Raw $west 'alt'
@@ -1954,7 +1986,7 @@ try {
     Select-ComboValue $hostStateFilter 'All host states'
     Set-GroupReadiness $false
     Pane-Status $west "Connected$($dot)Alternate screen"
-    (Command-Editor).SetValue('record-one')
+    $null = Set-DispatchDraft 'record-one' 'Send to 2 hosts'
     Invoke-NativeMenuAction 'Send options' $sendRecorded
     $dialog = Wait-Until 'file picker for a group with an unavailable host' { Find-OwnedDialog 'Record SSH group output' }
     $withheldPath = Join-Path $env:W11TERM_EXPORT_SMOKE_DIR 'withheld.txt'
@@ -2290,9 +2322,5 @@ try {
             } catch { }
         }
     }
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

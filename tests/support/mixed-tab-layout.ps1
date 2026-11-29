@@ -12,7 +12,32 @@ $button = [System.Windows.Automation.ControlType]::Button
 
 function Choose-DiagnosticFileAction([string]$Filename, [string]$Action) {
     $triggerName = "File actions for $Filename"
-    Invoke-Button (Get-ScrollableMenuAction $triggerName $Action)
+    $menu = [System.Windows.Automation.ControlType]::MenuItem
+    $search = @{ scroll = $null; invoked = $false; retryAt = [DateTime]::MinValue }
+    $null = Wait-Until "'$Action' in '$triggerName'" {
+        try {
+            if ($search.invoked) {
+                $item = Find-Element $Action $menu -Visible
+                if ($item -and $item.Current.IsEnabled) {
+                    Invoke-Button $item
+                    return $true
+                }
+            }
+            if ([DateTime]::UtcNow -lt $search.retryAt -or (Find-Element 'Forget' $menu -Visible)) { return }
+            $trigger = Find-Element $triggerName $button
+            if (!$trigger -or !$trigger.Current.IsEnabled) { return }
+            if ($trigger.Current.IsOffscreen) {
+                Move-NativeControlIntoView $trigger $search
+                return
+            }
+            Invoke-Button $trigger
+            # Leave time for the flyout's provider to appear before retrying an invocation.
+            $search.invoked = $true
+            $search.retryAt = [DateTime]::UtcNow.AddMilliseconds(750)
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
 }
 
 function Sessions { (Control @('list')).sessions }

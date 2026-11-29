@@ -291,11 +291,7 @@ public static class WslFixture {
     if ([IO.File]::ReadAllText($profiles) -cne $catalog) { throw 'Discovering and opening WSL changed the profile catalog' }
 } finally {
     if ($app) {
-        if (!$app.HasExited) {
-            $null = $app.CloseMainWindow()
-            if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-        }
-        $app.Dispose()
+        Close-FixtureApp $app
     }
     if ($root) {
         foreach ($child in $children) { $root.DeleteSubKey($child, $false) }

@@ -26,6 +26,16 @@ fn compare(directory: &Path, before: &str, after: &str, options: &[&str]) -> Out
         .unwrap()
 }
 
+fn compare_excerpts(directory: &Path, folder: &str, options: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+        .current_dir(directory)
+        .env_remove("LOCALAPPDATA")
+        .args(["compare-packet-excerpts", folder])
+        .args(options)
+        .output()
+        .unwrap()
+}
+
 fn clip(directory: &Path, input: &str, elapsed: &str, destination: &str) -> Output {
     clip_with(directory, input, destination, &["--elapsed-ns", elapsed])
 }
@@ -40,6 +50,418 @@ fn clip_with(directory: &Path, input: &str, destination: &str, options: &[&str])
         .unwrap()
 }
 
+fn packet_cli(directory: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+        .current_dir(directory)
+        .env_remove("LOCALAPPDATA")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn write_packet_zip<'a>(path: &Path, entries: impl IntoIterator<Item = (&'a str, &'a [u8])>) {
+    use std::io::Write;
+
+    let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    for (name, bytes) in entries {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[test]
+fn an_offline_zip_round_trip_keeps_the_complete_packet_pair() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let before = raw_ip_capture([(0xc0000201, 0xc0000202)]);
+    fs::write(root.join("before source.pcap"), &before).unwrap();
+    let outside = raw_ip_capture([(0xc0000203, 0xc0000204)]);
+    fs::write(root.join("after source.pcap"), outside).unwrap();
+    let clipped = packet_cli(
+        root,
+        &[
+            "clip-packet-captures",
+            "before source.pcap",
+            "after source.pcap",
+            "--ip-pair",
+            "192.0.2.1,192.0.2.2",
+            "--output-dir",
+            ".",
+        ],
+    );
+    assert!(clipped.status.success(), "{clipped:?}");
+    let reply: Value = serde_json::from_slice(&clipped.stdout).unwrap();
+    let folder = reply["result"]["folder"].as_str().unwrap();
+    let pack = [
+        "pack-packet-excerpts",
+        folder,
+        "--output-file",
+        "share pair.zip",
+    ];
+    let packed = packet_cli(root, &pack);
+    assert!(packed.status.success(), "{packed:?}");
+    let archive = root.join("share pair.zip");
+    let original = fs::read(&archive).unwrap();
+    let existing = packet_cli(root, &pack);
+    assert!(!existing.status.success());
+    assert_eq!(fs::read(&archive).unwrap(), original);
+
+    let temporary = root.join("temporary workspace");
+    fs::create_dir(&temporary).unwrap();
+    let run_from_zip = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .current_dir(root)
+            .env_remove("LOCALAPPDATA")
+            .env("TMP", &temporary)
+            .env("TEMP", &temporary)
+            .env("TMPDIR", &temporary)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(fs::read_dir(&temporary).unwrap().count(), 0);
+        output
+    };
+    for options in [
+        &[][..],
+        &["--elapsed-ns", "0:1000000000", "--format", "text"],
+    ] {
+        let mut args = vec!["compare-packet-excerpts", "share pair.zip"];
+        args.extend_from_slice(options);
+        let archived = run_from_zip(&args);
+        let expanded = compare_excerpts(root, folder, options);
+        assert!(archived.status.success(), "{archived:?}");
+        assert!(expanded.status.success(), "{expanded:?}");
+        assert_eq!(archived.stdout, expanded.stdout);
+    }
+
+    let unpacked = packet_cli(
+        root,
+        &[
+            "unpack-packet-excerpts",
+            "share pair.zip",
+            "--output-dir",
+            ".",
+        ],
+    );
+    assert!(unpacked.status.success(), "{unpacked:?}");
+    let reply: Value = serde_json::from_slice(&unpacked.stdout).unwrap();
+    let result = &reply["result"];
+    assert_eq!(result["excerpts"][0]["packets"], 1);
+    assert_eq!(result["excerpts"][1]["packets"], 0);
+    let restored = result["folder"].as_str().unwrap();
+    assert_ne!(folder, restored);
+    for name in ["before.pcap", "after.pcap", "w11term-packet-excerpts.json"] {
+        assert_eq!(
+            fs::read(Path::new(folder).join(name)).unwrap(),
+            fs::read(Path::new(restored).join(name)).unwrap()
+        );
+    }
+    let original_report = compare_excerpts(root, folder, &[]);
+    let restored_report = compare_excerpts(root, restored, &[]);
+    assert!(original_report.status.success(), "{original_report:?}");
+    assert!(restored_report.status.success(), "{restored_report:?}");
+    assert_eq!(original_report.stdout, restored_report.stdout);
+
+    let path = Path::new(folder).join("before.pcap");
+    let mut modified = before;
+    *modified.last_mut().unwrap() ^= 1;
+    fs::write(path, &modified).unwrap();
+    let failed = packet_cli(
+        root,
+        &[
+            "pack-packet-excerpts",
+            folder,
+            "--output-file",
+            "changed.zip",
+        ],
+    );
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("File SHA-256 differs"));
+    assert!(!root.join("changed.zip").exists());
+
+    let after = fs::read(Path::new(folder).join("after.pcap")).unwrap();
+    let manifest = fs::read(Path::new(folder).join("w11term-packet-excerpts.json")).unwrap();
+    write_packet_zip(
+        &root.join("mismatched.zip"),
+        [
+            ("before.pcap", modified.as_slice()),
+            ("after.pcap", after.as_slice()),
+            ("w11term-packet-excerpts.json", manifest.as_slice()),
+        ],
+    );
+    let destination = root.join("extract here");
+    fs::create_dir(&destination).unwrap();
+    let failed = packet_cli(
+        root,
+        &[
+            "unpack-packet-excerpts",
+            "mismatched.zip",
+            "--output-dir",
+            "extract here",
+        ],
+    );
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("File SHA-256 differs"));
+    assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+
+    for args in [
+        &[
+            "compare-packet-excerpts",
+            "mismatched.zip",
+            "--output-file",
+            "failed.json",
+        ][..],
+        &[
+            "clip-packet-excerpts",
+            "mismatched.zip",
+            "--elapsed-ns",
+            "0:1000000000",
+            "--output-dir",
+            "extract here",
+        ],
+    ] {
+        let failed = run_from_zip(args);
+        assert!(!failed.status.success());
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("File SHA-256 differs"));
+        assert!(failed.stdout.is_empty());
+    }
+    assert!(!root.join("failed.json").exists());
+    assert_eq!(fs::read_dir(root.join("extract here")).unwrap().count(), 0);
+    assert_eq!(fs::read(archive).unwrap(), original);
+}
+
+#[test]
+fn unpack_rejects_ambiguous_and_unexpected_entries_without_publishing() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let parent = root.join("extract here");
+    fs::create_dir(&parent).unwrap();
+    let capture = raw_ip_capture([(0xc0000201, 0xc0000202)]);
+    for (names, expected) in [
+        (
+            ["before.pcap", "after.pcap", "before.pcapng"],
+            "the same excerpt role",
+        ),
+        (
+            ["before.pcap", "after.pcap", "nested/notes.txt"],
+            "Unexpected packet excerpt ZIP entry",
+        ),
+    ] {
+        write_packet_zip(
+            &root.join("test.zip"),
+            names.map(|name| (name, capture.as_slice())),
+        );
+        let output = packet_cli(
+            root,
+            &[
+                "unpack-packet-excerpts",
+                "test.zip",
+                "--output-dir",
+                "extract here",
+            ],
+        );
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(expected));
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn offline_pair_clip_keeps_original_clocks_and_checks_an_existing_pair() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let other = raw_transport_packet(17, 50001, false);
+    let forward = raw_transport_packet(17, 50000, false);
+    let reverse = raw_transport_packet(17, 50000, true);
+    fs::write(
+        root.join("before source.pcap"),
+        raw_capture_at([(10, 0, &other), (11, 0, &forward), (12, 0, &reverse)]),
+    )
+    .unwrap();
+    fs::write(
+        root.join("after source.pcap"),
+        raw_capture_at([(40, 0, &other), (41, 0, &other), (43, 0, &forward)]),
+    )
+    .unwrap();
+    fs::create_dir(root.join("exports")).unwrap();
+    let run = packet_cli(
+        root,
+        &[
+            "clip-packet-captures",
+            "before source.pcap",
+            "after source.pcap",
+            "--udp-pair",
+            "192.0.2.1:50000,192.0.2.2:443",
+            "--elapsed-ns",
+            "500000000:2500000000",
+            "--output-dir",
+            "exports",
+        ],
+    );
+    assert!(run.status.success(), "{run:?}");
+    let receipt: Value = serde_json::from_slice(&run.stdout).unwrap();
+    let result = &receipt["result"];
+    assert_eq!(result["excerpts"][0]["packets"], 2);
+    assert_eq!(result["excerpts"][1]["packets"], 0);
+    let folder = result["folder"].as_str().unwrap();
+    assert_eq!(
+        fs::read(Path::new(folder).join("before.pcap")).unwrap(),
+        raw_capture_at([(11, 0, &forward), (12, 0, &reverse)])
+    );
+    let report = compare_excerpts(root, folder, &[]);
+    assert!(report.status.success(), "{report:?}");
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(report["timeline"]["before_origin_unix_ns"], "10000000000");
+    assert_eq!(report["timeline"]["after_origin_unix_ns"], "40000000000");
+    let first_window = json!({"clock":"elapsed", "start_ns":"500000000", "end_ns":"2500000000"});
+    let first_clip = json!({
+        "conversation": {"protocol":17, "a":"192.0.2.1:50000", "b":"192.0.2.2:443"},
+        "before": first_window,
+        "after": first_window,
+    });
+    assert_eq!(report["clip_history"], json!([first_clip]));
+
+    let narrow_pair = |source, output| {
+        packet_cli(
+            root,
+            &[
+                "clip-packet-excerpts",
+                source,
+                "--elapsed-ns",
+                "1000000000:2000000000",
+                "--output-dir",
+                output,
+            ],
+        )
+    };
+    let run = narrow_pair(folder, "exports");
+    assert!(run.status.success(), "{run:?}");
+    let receipt: Value = serde_json::from_slice(&run.stdout).unwrap();
+    let result = &receipt["result"];
+    assert_eq!(result["excerpts"][0]["packets"], 1);
+    assert_eq!(result["excerpts"][1]["packets"], 0);
+    let narrower_before = Path::new(result["excerpts"][0]["path"].as_str().unwrap());
+    assert_eq!(
+        fs::read(narrower_before).unwrap(),
+        raw_capture_at([(11, 0, &forward)])
+    );
+
+    let before = Path::new(result["folder"].as_str().unwrap()).join("w11term-packet-excerpts.json");
+    let manifest: Value = serde_json::from_slice(&fs::read(before).unwrap()).unwrap();
+    assert_eq!(manifest["before"]["origin_unix_ns"], "10000000000");
+    assert_eq!(manifest["after"]["origin_unix_ns"], "40000000000");
+    let next_window = json!({"clock":"elapsed", "start_ns":"1000000000", "end_ns":"2000000000"});
+    let history = json!([first_clip, {"before":next_window, "after":next_window}]);
+    assert_eq!(manifest["clip_history"], history);
+    let narrower_folder = result["folder"].as_str().unwrap();
+    let packed = packet_cli(
+        root,
+        &[
+            "pack-packet-excerpts",
+            folder,
+            "--output-file",
+            "portable.zip",
+        ],
+    );
+    assert!(packed.status.success(), "{packed:?}");
+    fs::create_dir(root.join("zip exports")).unwrap();
+    let run = narrow_pair("portable.zip", "zip exports");
+    assert!(run.status.success(), "{run:?}");
+    let receipt: Value = serde_json::from_slice(&run.stdout).unwrap();
+    let archive_folder = receipt["result"]["folder"].as_str().unwrap();
+    for name in ["before.pcap", "after.pcap", "w11term-packet-excerpts.json"] {
+        assert_eq!(
+            fs::read(Path::new(archive_folder).join(name)).unwrap(),
+            fs::read(Path::new(narrower_folder).join(name)).unwrap()
+        );
+    }
+    let report = compare_excerpts(
+        root,
+        narrower_folder,
+        &["--elapsed-ns", "1000000000:2000000000"],
+    );
+    assert!(report.status.success(), "{report:?}");
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(report["clip_history"], history);
+    let text = compare_excerpts(root, narrower_folder, &["--format", "text"]);
+    assert!(text.status.success(), "{text:?}");
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("Exported clip criteria"));
+    assert!(text.contains("UDP · 192.0.2.1:50000"));
+    assert!(text.contains("Elapsed +1000000000 to +2000000000 ns"));
+
+    let metadata = Path::new(folder).join("w11term-packet-excerpts.json");
+    let saved = fs::read(&metadata).unwrap();
+    let mut edited: Value = serde_json::from_slice(&saved).unwrap();
+    edited["clip_history"][0]["before"]["end_ns"] = json!("0");
+    fs::write(&metadata, serde_json::to_vec(&edited).unwrap()).unwrap();
+    let rejected = compare_excerpts(root, folder, &[]);
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr)
+            .contains("An excerpt clip interval must have a start before its end")
+    );
+
+    edited.as_object_mut().unwrap().remove("clip_history");
+    fs::write(&metadata, serde_json::to_vec(&edited).unwrap()).unwrap();
+    let old = compare_excerpts(root, folder, &[]);
+    assert!(old.status.success(), "{old:?}");
+    let old: Value = serde_json::from_slice(&old.stdout).unwrap();
+    assert!(old.get("clip_history").is_none());
+    assert_eq!(old["timeline"]["before_origin_unix_ns"], "10000000000");
+    fs::write(metadata, saved).unwrap();
+
+    let source = Path::new(folder).join("before.pcap");
+    let mut tampered = fs::read(&source).unwrap();
+    *tampered.last_mut().unwrap() ^= 1;
+    fs::write(source, tampered).unwrap();
+    let failed = narrow_pair(folder, "exports");
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("File SHA-256 differs"));
+    assert_eq!(fs::read_dir(root.join("exports")).unwrap().count(), 2);
+}
+
+#[test]
+fn offline_pair_clip_leaves_no_output_when_one_source_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let valid = raw_capture_at([(10, 0, [0])]);
+    fs::write(root.join("before.pcap"), &valid).unwrap();
+    let mut damaged = valid;
+    damaged.push(1);
+    let after = root.join("after.pcap");
+    fs::write(&after, damaged).unwrap();
+    fs::create_dir(root.join("exports")).unwrap();
+    let args = [
+        "clip-packet-captures",
+        "before.pcap",
+        "after.pcap",
+        "--elapsed-ns",
+        "0:1000000000",
+        "--output-dir",
+        "exports",
+    ];
+    let failed = packet_cli(root, &args);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("Saving the After excerpt"));
+    assert_eq!(fs::read_dir(root.join("exports")).unwrap().count(), 0);
+
+    fs::write(
+        after,
+        raw_capture_at(std::iter::empty::<(u32, u32, [u8; 1])>()),
+    )
+    .unwrap();
+    let missing_clock = packet_cli(root, &args);
+    assert!(!missing_clock.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing_clock.stderr)
+            .contains("The capture needs a clock for an elapsed interval")
+    );
+    assert_eq!(fs::read_dir(root.join("exports")).unwrap().count(), 0);
+}
+
 fn raw_ip_capture(pairs: impl IntoIterator<Item = (u32, u32)>) -> Vec<u8> {
     raw_capture(pairs.into_iter().map(|(a, b)| {
         let mut packet = [0_u8; 20];
@@ -48,6 +470,258 @@ fn raw_ip_capture(pairs: impl IntoIterator<Item = (u32, u32)>) -> Vec<u8> {
         packet[16..20].copy_from_slice(&b.to_be_bytes());
         packet
     }))
+}
+
+#[test]
+fn paired_excerpt_failure_leaves_no_published_files() {
+    use w11term::ssh::{LocalPacketCapture, PacketCaptureComparison, PacketConversationEndpoints};
+
+    let root = tempfile::tempdir().unwrap();
+    let before = root.path().join("before source.pcap");
+    let after = root.path().join("after source.pcap");
+    let output = root.path().join("exports");
+    fs::create_dir(&output).unwrap();
+    let records = raw_ip_capture([(0xc0000201, 0xc0000202)]);
+    fs::write(&before, &records).unwrap();
+    let mut damaged = records.clone();
+    damaged.push(1); // An incomplete second packet header fails during the full excerpt scan.
+    fs::write(&after, &damaged).unwrap();
+    let comparison = PacketCaptureComparison::new(
+        &LocalPacketCapture::open(before.clone()).unwrap(),
+        &LocalPacketCapture::open(after.clone()).unwrap(),
+    );
+    let plan = comparison
+        .prepare_paired_excerpts(
+            [before.clone(), after.clone()],
+            Some(PacketConversationEndpoints::Ip {
+                a: "192.0.2.1".parse().unwrap(),
+                b: "192.0.2.2".parse().unwrap(),
+            }),
+            [None, None],
+        )
+        .unwrap();
+    let error = plan.save(&output).err().expect("the After scan must fail");
+    assert!(format!("{error:#}").contains("Saving the After excerpt"));
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+    assert_eq!(fs::read(before).unwrap(), records);
+    assert_eq!(fs::read(after).unwrap(), damaged);
+}
+
+#[test]
+fn moved_excerpts_preserve_original_clocks_and_verify_both_captures() {
+    use w11term::ssh::{LocalPacketCapture, PacketCaptureComparison, PacketCaptureExcerptPair};
+
+    let root = tempfile::tempdir().unwrap();
+    let source_paths =
+        ["before source.pcap", "after source.pcap"].map(|name| root.path().join(name));
+    let sample = [0_u8; 4];
+    fs::write(
+        &source_paths[0],
+        raw_capture_at([10, 12, 16].map(|sec| (sec, 125_000, sample))),
+    )
+    .unwrap();
+    fs::write(
+        &source_paths[1],
+        raw_capture_at([40, 43, 46].map(|sec| (sec, 500_000, sample))),
+    )
+    .unwrap();
+    let [before, after] = source_paths
+        .clone()
+        .map(|path| LocalPacketCapture::open(path).unwrap());
+    let pair = PacketCaptureComparison::new(&before, &after)
+        .prepare_paired_excerpts(
+            source_paths,
+            None,
+            [
+                Some(11_125_000_000..15_125_000_000),
+                Some(42_500_000_000..45_500_000_000),
+            ],
+        )
+        .unwrap()
+        .save(root.path())
+        .unwrap();
+    let relocated = root.path().join("relocated pair");
+    fs::rename(pair.folder, &relocated).unwrap();
+    let paths = PacketCaptureExcerptPair::paths_in(&relocated).unwrap();
+    let [before, after] = PacketCaptureExcerptPair::open(paths.clone()).unwrap();
+    let reopened = PacketCaptureComparison::new(&before, &after);
+    let full = compare_excerpts(root.path(), "relocated pair", &[]);
+    assert!(full.status.success(), "{full:?}");
+    let mut expected = Vec::new();
+    reopened.write_json(&mut expected).unwrap();
+    assert_eq!(full.stdout, expected);
+    let timeline = reopened.timeline.as_ref().unwrap();
+    assert!(timeline.uses_recorded_origins);
+    assert_eq!(timeline.before_origin_unix_ns, Some(10_125_000_000));
+    assert_eq!(timeline.after_origin_unix_ns, Some(40_500_000_000));
+    for (side, expected) in [2_000_000_000, 3_000_000_000].into_iter().enumerate() {
+        let (index, _) = timeline
+            .buckets
+            .iter()
+            .enumerate()
+            .find(|(_, bucket)| {
+                bucket
+                    .observation(side)
+                    .is_some_and(|counts| counts.packets == 1)
+            })
+            .unwrap();
+        assert!(timeline.offset_interval(index).unwrap().contains(&expected));
+    }
+    let subrange = 1_500_000_000..2_500_000_000;
+    let scoped = reopened.rescan_elapsed(paths.clone(), subrange).unwrap();
+    assert_eq!([scoped.before.packets, scoped.after.packets], [1, 0]);
+    let window = scoped.window.as_ref().unwrap();
+    assert_eq!(window.before.start_unix_ns, 11_625_000_000);
+    assert_eq!(window.after.start_unix_ns, 42_000_000_000);
+    let swapped = reopened.with_swapped_sources([&before, &after]);
+    let swapped_timeline = swapped.timeline.as_ref().unwrap();
+    assert_eq!(
+        [
+            swapped_timeline.before_origin_unix_ns,
+            swapped_timeline.after_origin_unix_ns
+        ],
+        [
+            timeline.after_origin_unix_ns,
+            timeline.before_origin_unix_ns
+        ],
+    );
+    let clips = serde_json::to_value(&reopened.clip_history).unwrap();
+    let swapped_clips = serde_json::to_value(&swapped.clip_history).unwrap();
+    assert_ne!(clips[0]["before"], clips[0]["after"]);
+    assert_eq!(swapped_clips[0]["before"], clips[0]["after"]);
+    assert_eq!(swapped_clips[0]["after"], clips[0]["before"]);
+    let restored = swapped.with_swapped_sources([&after, &before]);
+    let mut restored_json = Vec::new();
+    restored.write_json(&mut restored_json).unwrap();
+    assert_eq!(restored_json, expected);
+    let swapped_window = swapped
+        .rescan_elapsed(
+            [paths[1].clone(), paths[0].clone()],
+            1_500_000_000..2_500_000_000,
+        )
+        .unwrap();
+    assert_eq!(
+        [swapped_window.before.packets, swapped_window.after.packets],
+        [0, 1]
+    );
+    assert_eq!(
+        swapped_window.window.as_ref().unwrap().before.start_unix_ns,
+        42_000_000_000
+    );
+    assert_eq!(
+        serde_json::to_value(&swapped_window.clip_history).unwrap(),
+        swapped_clips
+    );
+    let elapsed = compare_excerpts(
+        root.path(),
+        "relocated pair",
+        &[
+            "--elapsed-ns",
+            "1500000000:2500000000",
+            "--output-file",
+            "window.json",
+        ],
+    );
+    assert!(elapsed.status.success(), "{elapsed:?}");
+    let mut expected = Vec::new();
+    scoped.write_json(&mut expected).unwrap();
+    assert_eq!(fs::read(root.path().join("window.json")).unwrap(), expected);
+    let nested = scoped
+        .prepare_paired_excerpts(
+            paths.clone(),
+            None,
+            [
+                Some(window.before.start_unix_ns..window.before.end_unix_ns),
+                Some(window.after.start_unix_ns..window.after.end_unix_ns),
+            ],
+        )
+        .unwrap()
+        .save(root.path())
+        .unwrap();
+    let [before, after] =
+        PacketCaptureExcerptPair::open(nested.excerpts.map(|excerpt| excerpt.path)).unwrap();
+    let nested = PacketCaptureComparison::new(&before, &after);
+    assert_eq!(nested.after.packets, 0);
+    assert_eq!(nested.clip_history.len(), 2);
+    assert_eq!(
+        nested.clip_history[0].to_string(),
+        "Before Elapsed +1000000000 to +5000000000 ns · After Elapsed +2000000000 to +5000000000 ns"
+    );
+    assert_eq!(
+        nested.clip_history[1].to_string(),
+        "Elapsed +1500000000 to +2500000000 ns"
+    );
+    let timeline = nested.timeline.unwrap();
+    assert_eq!(timeline.after_origin_unix_ns, Some(40_500_000_000));
+    assert!(timeline.buckets.iter().all(|bucket| bucket.after.is_none()));
+
+    let original_after = fs::read(&paths[1]).unwrap();
+    let mut changed = original_after.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    fs::write(&paths[1], &changed).unwrap();
+    let error = PacketCaptureExcerptPair::open(paths.clone())
+        .err()
+        .expect("same-size changes must fail verification");
+    assert!(format!("{error:#}").contains("Opening the after capture: File SHA-256 differs"));
+    let rejected = compare_excerpts(
+        root.path(),
+        "relocated pair",
+        &[
+            "--elapsed-ns",
+            "1500000000:2500000000",
+            "--output-file",
+            "rejected.json",
+        ],
+    );
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr)
+            .contains("Opening the after capture: File SHA-256 differs")
+    );
+    assert!(!root.path().join("rejected.json").exists());
+
+    fs::write(&paths[1], original_after).unwrap();
+    let manifest_path = relocated.join("w11term-packet-excerpts.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["after"]["origin_unix_ns"] = json!(i128::MAX.to_string());
+    fs::write(manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let error = PacketCaptureExcerptPair::open(paths)
+        .err()
+        .expect("impossible clocks must be rejected");
+    assert!(format!("{error:#}").contains("clock origin is outside the timestamp range"));
+}
+
+#[test]
+fn offline_excerpt_command_reads_legacy_folders_and_never_replaces_reports() {
+    let root = tempfile::tempdir().unwrap();
+    let pair = root.path().join("older excerpts");
+    fs::create_dir(&pair).unwrap();
+    fs::write(
+        pair.join("before.pcap"),
+        raw_capture_at([(10, 0, [1]), (12, 0, [2])]),
+    )
+    .unwrap();
+    fs::write(
+        pair.join("after.pcap"),
+        raw_capture_at([(20, 0, [3]), (22, 0, [4])]),
+    )
+    .unwrap();
+    let options = ["--elapsed-ns", "0:1000000000", "--format", "text"];
+    let files = compare(&pair, "before.pcap", "after.pcap", &options);
+    assert!(files.status.success(), "{files:?}");
+    let legacy = compare_excerpts(root.path(), "older excerpts", &options);
+    assert!(legacy.status.success(), "{legacy:?}");
+    assert_eq!(legacy.stdout, files.stdout);
+
+    let report = root.path().join("comparison.txt");
+    fs::write(&report, b"existing report").unwrap();
+    let existing = compare_excerpts(
+        root.path(),
+        "older excerpts",
+        &["--format", "text", "--output-file", "comparison.txt"],
+    );
+    assert!(!existing.status.success());
+    assert_eq!(fs::read(report).unwrap(), b"existing report");
 }
 
 fn raw_capture(packets: impl IntoIterator<Item = impl AsRef<[u8]>>) -> Vec<u8> {

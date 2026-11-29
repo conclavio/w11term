@@ -201,9 +201,5 @@ try {
     $panes = try { (Control @('list')).sessions | Select-Object id,label,title,pane_name,tab_id,tab_title,active | ConvertTo-Json -Compress } catch {}
     throw "$_ at $($_.ScriptStackTrace). Panes: $panes"
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

@@ -1,5 +1,5 @@
 use super::*;
-use w11term::workspace::WorkspaceEntry;
+use w11term::workspace::{WorkspaceEntry, WorkspaceFile, WorkspaceIdentity};
 
 mod repair;
 
@@ -8,6 +8,17 @@ pub(super) struct Editor {
     entry: WorkspaceEntry,
     name: String,
     mode: Mode,
+}
+
+impl Editor {
+    pub(super) fn export_file(&self) -> Option<WorkspaceFile> {
+        matches!(self.mode, Mode::Manage)
+            .then(|| WorkspaceFile::new(self.original.clone(), self.entry.layout.clone()))
+    }
+
+    pub(super) fn saved_workspace(&self) -> Option<(&str, &WorkspaceIdentity)> {
+        matches!(self.mode, Mode::Manage).then_some((&self.original, &self.entry.identity))
+    }
 }
 
 enum Mode {
@@ -60,7 +71,7 @@ impl WorkspacePage {
             Action::Open(_) => {}
             Action::Back => {
                 self.editor = None;
-                self.reload_names();
+                self.reload_workspaces();
             }
             action => {
                 let Some(editor) = &mut self.editor else {
@@ -73,7 +84,8 @@ impl WorkspacePage {
                         return;
                     }
                     Action::ReviewDuplicate if matches!(editor.mode, Mode::Manage) => {
-                        editor.mode = Mode::Duplicate(copy_name(&editor.original, &self.names));
+                        editor.mode =
+                            Mode::Duplicate(copy_name(&editor.original, &self.workspaces));
                         return;
                     }
                     Action::CopyName(name) => {
@@ -105,12 +117,16 @@ impl WorkspacePage {
                     Action::ApplyRepair if let Mode::Repair(draft) = &editor.mode => {
                         match draft.apply(&editor.original, &editor.entry, profiles) {
                             Ok(remaining) => {
-                                self.status = format!("Saved repaired layout {}", editor.original);
+                                let mut status =
+                                    format!("Saved repaired layout {}", editor.original);
                                 if remaining != 0 {
-                                    self.status
-                                        .push_str(". Some SSH profiles still need replacements.");
+                                    status.push_str(". Some SSH profiles still need replacements.");
                                 }
                                 self.editor = None;
+                                self.reload_workspaces();
+                                if self.status.is_empty() {
+                                    self.status = status;
+                                }
                             }
                             Err(error) => self.status = format!("{error:#}"),
                         }
@@ -137,9 +153,9 @@ impl WorkspacePage {
                     Change::Remove => store.remove(&editor.original, &editor.entry),
                 });
                 match result {
-                    Ok(names) => {
+                    Ok(_) => {
                         let updates_entered_name = self.name.trim() == editor.original;
-                        self.status = match change {
+                        let status = match change {
                             Change::Rename(name) => {
                                 if updates_entered_name {
                                     self.name = name.clone();
@@ -158,8 +174,11 @@ impl WorkspacePage {
                                 format!("Removed saved workspace {}", editor.original)
                             }
                         };
-                        self.names = names;
                         self.editor = None;
+                        self.reload_workspaces();
+                        if self.status.is_empty() {
+                            self.status = status;
+                        }
                     }
                     Err(error) => self.status = format!("{error:#}"),
                 }
@@ -168,14 +187,14 @@ impl WorkspacePage {
     }
 }
 
-fn copy_name(source: &str, names: &[String]) -> String {
+fn copy_name(source: &str, workspaces: &search::Index) -> String {
     let base = format!("{source} copy");
-    if names.binary_search(&base).is_err() {
+    if !workspaces.contains_key(&base) {
         return base;
     }
     (2..)
         .map(|number| format!("{base} {number}"))
-        .find(|name| names.binary_search(name).is_err())
+        .find(|name| !workspaces.contains_key(name))
         .expect("finite workspace catalog")
 }
 
@@ -183,6 +202,7 @@ pub(super) fn view(
     id: TabId,
     page: &WorkspacePage,
     editor: &Editor,
+    catalog: &Profiles,
     context: &ViewContext<TerminalApp>,
 ) -> View {
     let click = |action: Action| {
@@ -242,6 +262,10 @@ pub(super) fn view(
         )),
         Mode::Manage => {
             let name = editor.name.trim();
+            let opens_at_startup =
+                catalog.startup_workspace.as_ref() == Some(&editor.entry.identity);
+            let identity = editor.entry.identity.clone();
+            let pinned = catalog.pinned_workspaces.contains(&identity);
             panel.children((
                 heading.text(format!("Manage workspace {}", editor.original)),
                 TextBox::new()
@@ -270,8 +294,56 @@ pub(super) fn view(
                     .spacing(8.0)
                     .children((
                         Button::new()
+                            .is_enabled(!page.transfer.pending())
+                            .on_click(context.callback(move |_| {
+                                Message::Workspace(WorkspaceAction::Transfer(
+                                    id,
+                                    transfer::Action::Export,
+                                ))
+                            }))
+                            .content("Export workspace…"),
+                        Button::new()
+                            .is_enabled(!page.transfer.pending())
+                            .on_click(context.callback(move |_| {
+                                Message::Workspace(WorkspaceAction::Transfer(
+                                    id,
+                                    transfer::Action::CreateShortcut,
+                                ))
+                            }))
+                            .content("Save Windows shortcut…"),
+                        Button::new()
+                            .on_click(context.callback(move |_| {
+                                Message::Workspace(WorkspaceAction::SetPin(
+                                    id,
+                                    identity.clone(),
+                                    !pinned,
+                                ))
+                            }))
+                            .content(if pinned {
+                                "Unpin workspace"
+                            } else {
+                                "Pin workspace"
+                            }),
+                    )),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        Button::new()
                             .on_click(click(Action::ReviewRepair))
                             .content("Repair SSH profiles…"),
+                        Button::new()
+                            .on_click(context.callback(move |_| {
+                                Message::Workspace(WorkspaceAction::SetStartup(
+                                    id,
+                                    !opens_at_startup,
+                                ))
+                            }))
+                            .content(if opens_at_startup {
+                                "Stop opening at startup"
+                            } else {
+                                "Start with this workspace"
+                            }),
                         Button::new().on_click(click(Action::Back)).content("Back"),
                     )),
                 status,

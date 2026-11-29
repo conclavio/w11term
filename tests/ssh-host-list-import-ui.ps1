@@ -284,9 +284,5 @@ try {
         ForEach-Object { $_.Current.Name } | Where-Object { $_ } | Select-Object -First 45)
     throw "$($failure.Exception.Message)`n$($failure.ScriptStackTrace)`nVisible controls: $($rows -join ' | ')"
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

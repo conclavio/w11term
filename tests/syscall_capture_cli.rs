@@ -1,7 +1,140 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{fs, process::Command};
+use std::{
+    fs,
+    process::{Command, Output},
+    sync::Arc,
+};
 use w11term::control::{SyscallFilter, SyscallOptions};
+use w11term::syscall_trace::{ChangeCheckStatus, Comparison, Trace, TraceInput};
+
+fn checksum(trace: &[u8]) -> String {
+    Sha256::digest(trace)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn capture_report(trace: &[u8], stop: &str, exit: Option<u8>) -> Value {
+    json!({
+        "schema_version": 1, "kind": "syscall-capture", "file_name": "original.strace",
+        "bytes": trace.len(), "sha256": checksum(trace).to_ascii_uppercase(),
+        "stop_reason": stop, "command_exit_status": exit,
+        "reviewed": {
+            "host": "example.test", "user": "test", "port": 22, "host_key_fingerprint": "SHA256:fixture",
+            "program": "/bin/true", "directory": "/tmp", "strace_arguments": ["--", "/bin/true"],
+            "options": {"program": "true", "arguments": ["$literal", "--"], "directory": "/tmp", "seconds": 15,
+                        "max_mib": 1, "string_size": 128, "filter": "all"}
+        }
+    })
+}
+
+#[test]
+fn reopening_a_stale_report_keeps_the_trace_and_records_a_warning() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("capture.strace");
+    let report = root.path().join("capture.json");
+    let bytes = b"21 close(3) = 0\n";
+    fs::write(&path, bytes).unwrap();
+    let remembered = || {
+        TraceInput::remembered(vec![path.clone()], Some(report.clone()))
+            .open()
+            .unwrap()
+    };
+    let absent = remembered();
+    assert_eq!(absent.events().len(), 1);
+    assert!(
+        absent
+            .capture_report_warning()
+            .unwrap()
+            .contains("Opening the syscall capture report")
+    );
+
+    let wrong = capture_report(b"21 close(4) = 0\n", "command-exited", Some(0));
+    fs::write(&report, wrong.to_string()).unwrap();
+    assert!(
+        TraceInput::new(vec![path.clone()], Some(report.clone()))
+            .open()
+            .is_err()
+    );
+    let failing = Arc::new(remembered());
+    assert!(failing.capture_outcome().is_none());
+    assert!(
+        failing
+            .capture_report_warning()
+            .unwrap()
+            .contains("SHA-256 differs")
+    );
+    let comparison = Comparison::build(
+        Arc::new(Trace::open(vec![path.clone()]).unwrap()),
+        failing.clone(),
+    );
+    let mut output = Vec::new();
+    let checked = comparison
+        .write_json_with_change_check("", false, None, &mut output)
+        .unwrap();
+    assert!(matches!(checked, ChangeCheckStatus::Inconclusive));
+    let report_json: Value = serde_json::from_slice(&output).unwrap();
+    assert!(
+        report_json["failing"]["capture_report_warning"]
+            .as_str()
+            .unwrap()
+            .contains("SHA-256 differs")
+    );
+
+    fs::write(
+        &report,
+        capture_report(bytes, "command-exited", Some(0)).to_string(),
+    )
+    .unwrap();
+    failing
+        .prepare_capture_report(report.clone())
+        .unwrap()
+        .attach();
+    assert!(failing.capture_report_warning().is_none());
+    assert_eq!(
+        failing.take_report_path_to_remember().as_ref(),
+        Some(&report)
+    );
+    assert!(failing.take_report_path_to_remember().is_none());
+    let reopened = remembered();
+    assert!(reopened.take_report_path_to_remember().is_none());
+    assert_eq!(reopened.verified_capture_report().unwrap().0, report);
+}
+
+#[test]
+fn attaching_a_report_requires_the_bytes_already_loaded_in_the_viewer() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("capture.strace");
+    let report = root.path().join("capture.json");
+    let original = b"21 close(3) = 0\n";
+    let replacement = b"21 close(4) = 0\n";
+    fs::write(&path, original).unwrap();
+    let loaded = Arc::new(Trace::open(vec![path.clone()]).unwrap());
+
+    let write_report = |bytes: &[u8]| {
+        fs::write(&path, bytes).unwrap();
+        fs::write(
+            &report,
+            capture_report(bytes, "time-limit", None).to_string(),
+        )
+        .unwrap();
+    };
+    write_report(replacement);
+    let error = match loaded.prepare_capture_report(report.clone()) {
+        Ok(_) => panic!("The on-disk report unexpectedly matched the loaded capture"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("The loaded trace differs"));
+    assert!(loaded.capture_outcome().is_none());
+
+    write_report(original);
+    let attachment = loaded.prepare_capture_report(report.clone()).unwrap();
+    assert!(loaded.capture_outcome().is_none());
+    assert_eq!(attachment.attach(), original.len() as u64);
+    assert_eq!(loaded.capture_outcome().unwrap().stop_reason, "time-limit");
+    assert_eq!(loaded.verified_capture_report().unwrap().0, report);
+}
 
 #[test]
 fn verifies_a_renamed_syscall_trace_and_rejects_mismatched_bytes() {
@@ -11,21 +144,8 @@ fn verifies_a_renamed_syscall_trace_and_rejects_mismatched_bytes() {
     let report = root.join("capture report.json");
     let recorded_trace = b"1234 1700000000.000000 close(3) = 0 <0.000001>\n";
     fs::write(&trace, recorded_trace).unwrap();
-    let checksum: String = Sha256::digest(recorded_trace)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let mut recorded = json!({
-        "schema_version": 1, "kind": "syscall-capture", "file_name": "original.strace",
-        "bytes": recorded_trace.len(), "sha256": checksum.to_ascii_uppercase(),
-        "stop_reason": "command-exited", "command_exit_status": 0,
-        "reviewed": {
-            "host": "example.test", "user": "test", "port": 22, "host_key_fingerprint": "SHA256:fixture",
-            "program": "/bin/true", "directory": "/tmp", "strace_arguments": ["--", "/bin/true"],
-            "options": {"program": "true", "arguments": ["$literal", "--"], "directory": "/tmp", "seconds": 15,
-                        "max_mib": 1, "string_size": 128, "filter": "all"}
-        }
-    });
+    let mut recorded = capture_report(recorded_trace, "command-exited", Some(0));
+    let checksum = checksum(recorded_trace);
     let save = |value: &Value| fs::write(&report, serde_json::to_vec(value).unwrap()).unwrap();
     let verify = |extra: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
@@ -102,6 +222,198 @@ fn verifies_a_renamed_syscall_trace_and_rejects_mismatched_bytes() {
     reject(&[], "invalid capture outcome");
     fs::write(report, vec![b' '; 256 * 1024 + 1]).unwrap();
     reject(&[], "Syscall capture report exceeds 256 KiB");
+}
+
+#[test]
+fn checks_comparison_coverage_against_the_actual_trace_bytes() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let working = concat!(
+        "21 1700000000.000000 execve(\"/bin/true\", [\"true\"], NULL) = 0\n",
+        "21 1700000000.001000 openat(AT_FDCWD, \"/file\", O_RDONLY) = 3\n",
+    );
+    let changed = working.replace("= 3", "= -1 EACCES (Permission denied)");
+    let mut byte_limited = changed.as_bytes().to_vec();
+    byte_limited.pop();
+    byte_limited.resize(1024 * 1024 - 1, b' ');
+    byte_limited.push(b'\n');
+    let save = |side: &str, bytes: &[u8], stop: &str, exit: Option<u8>| {
+        fs::write(root.join(format!("{side}.strace")), bytes).unwrap();
+        let report = capture_report(bytes, stop, exit);
+        fs::write(root.join(format!("{side}.report.json")), report.to_string()).unwrap();
+    };
+    let set_preset = |side: &str, preset: &str| {
+        let path = root.join(format!("{side}.report.json"));
+        let mut report: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        report["reviewed"]["options"]["filter"] = json!(preset);
+        fs::write(path, report.to_string()).unwrap();
+    };
+    let run = |verb: &str, flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .current_dir(root)
+            .env_remove("LOCALAPPDATA")
+            .args([
+                verb,
+                "--working",
+                "working.strace",
+                "--failing",
+                "failing.strace",
+            ])
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    fn parse(output: Output, exit: i32) -> Value {
+        assert_eq!(output.status.code(), Some(exit), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+    let reports = [
+        "--working-report",
+        "working.report.json",
+        "--failing-report",
+        "failing.report.json",
+    ];
+    for (verb, gate, check, passed, exceeded) in [
+        (
+            "compare-syscall-traces",
+            &["--fail-on-change"][..],
+            "change_check",
+            "unchanged",
+            "changed",
+        ),
+        (
+            "compare-syscall-summaries",
+            &["--max-errno-increase", "EACCES=0"],
+            "budget_check",
+            "passed",
+            "exceeded",
+        ),
+    ] {
+        let checked = [reports.as_slice(), gate].concat();
+        save("working", working.as_bytes(), "command-exited", Some(7));
+        save("failing", working.as_bytes(), "command-exited", Some(0));
+        let complete = parse(run(verb, &checked), 0);
+        assert_eq!(complete[check]["status"], passed);
+        assert!(complete.get("capture_preset_mismatch").is_none());
+        assert_eq!(
+            complete["working"]["capture_outcome"]["command_exit_status"],
+            7
+        );
+        let imported = parse(run(verb, gate), 0);
+        assert!(imported["working"].get("capture_outcome").is_none());
+
+        set_preset("failing", "files");
+        let mismatched = parse(run(verb, &checked), 1);
+        assert_eq!(mismatched[check]["status"], "inconclusive");
+        assert_eq!(
+            mismatched["capture_preset_mismatch"],
+            json!({"working":"all", "failing":"files"})
+        );
+        assert_eq!(mismatched["working"]["capture_outcome"]["preset"], "all");
+        assert_eq!(mismatched["failing"]["capture_outcome"]["preset"], "files");
+        let only_failing = parse(run(verb, &[&reports[2..], gate].concat()), 0);
+        assert_eq!(only_failing[check]["status"], passed);
+        assert!(only_failing.get("capture_preset_mismatch").is_none());
+        let evidence_only = parse(run(verb, &reports), 0);
+        assert!(evidence_only.get(check).is_none());
+        assert_eq!(
+            evidence_only["capture_preset_mismatch"],
+            mismatched["capture_preset_mismatch"]
+        );
+
+        save("failing", working.as_bytes(), "time-limit", None);
+        let limited = parse(run(verb, &[&reports[2..], gate].concat()), 1);
+        assert_eq!(limited[check]["status"], "inconclusive");
+        assert!(limited["working"].get("capture_outcome").is_none());
+        assert_eq!(limited[check]["failing_incomplete_records"], 0);
+        assert_eq!(
+            limited["failing"]["capture_outcome"],
+            json!({
+                "stop_reason": "time-limit", "command_exit_status": null,
+                "bytes": working.len(), "sha256": checksum(working.as_bytes()), "preset": "all"
+            })
+        );
+        let report_only = parse(run(verb, &reports), 0);
+        assert!(report_only.get(check).is_none());
+        assert_eq!(
+            report_only["failing"]["capture_outcome"],
+            limited["failing"]["capture_outcome"]
+        );
+
+        save("failing", changed.as_bytes(), "command-exited", Some(0));
+        let complete_change = parse(run(verb, &checked), 2);
+        assert_eq!(complete_change[check]["status"], exceeded);
+        set_preset("working", "files");
+        let scope_change = parse(run(verb, &checked), 1);
+        assert_eq!(scope_change[check]["status"], "inconclusive");
+        assert_eq!(
+            scope_change["capture_preset_mismatch"],
+            json!({"working":"files", "failing":"all"})
+        );
+        let evidence = if check == "change_check" {
+            "changes"
+        } else {
+            "syscalls"
+        };
+        assert_eq!(scope_change[evidence], complete_change[evidence]);
+
+        save("working", working.as_bytes(), "stopped", None);
+        let partial_change = parse(run(verb, &checked), 1);
+        assert_eq!(partial_change[check]["status"], "inconclusive");
+        assert_eq!(
+            partial_change["working"]["capture_outcome"]["stop_reason"],
+            "stopped"
+        );
+        if check == "change_check" {
+            assert_eq!(partial_change["changes"], complete_change["changes"]);
+        } else {
+            assert_eq!(partial_change["syscalls"], complete_change["syscalls"]);
+            assert_eq!(
+                partial_change[check]["limits"][0]["largest_increase"]["delta"],
+                1
+            );
+        }
+
+        save("working", working.as_bytes(), "command-exited", Some(0));
+        save("failing", &byte_limited, "byte-budget", None);
+        let budget = parse(run(verb, &checked), 1);
+        assert_eq!(budget[check]["status"], "inconclusive");
+        assert_eq!(budget[check]["failing_incomplete_records"], 0);
+        assert_eq!(
+            budget["failing"]["capture_outcome"]["stop_reason"],
+            "byte-budget"
+        );
+
+        let reject = |flags: &[&str], message: &str| {
+            let result = run(verb, flags);
+            assert_eq!(result.status.code(), Some(1), "{result:?}");
+            assert!(result.stdout.is_empty());
+            let reply: Value = serde_json::from_slice(&result.stderr).unwrap();
+            assert!(
+                reply["error"].as_str().unwrap().contains(message),
+                "{reply}"
+            );
+        };
+        reject(
+            &[reports.as_slice(), &["--failing", "extra.strace"]].concat(),
+            "--failing-report requires exactly one --failing trace file",
+        );
+        reject(
+            &[
+                reports.as_slice(),
+                &["--working-report", "working.report.json"],
+            ]
+            .concat(),
+            "specify --working-report only once",
+        );
+        fs::write(root.join("failing.strace"), changed.as_bytes()).unwrap();
+        reject(&checked, "Trace byte count differs");
+        byte_limited[0] = b'3';
+        fs::write(root.join("failing.strace"), &byte_limited).unwrap();
+        reject(&checked, "Trace SHA-256 differs");
+        byte_limited[0] = b'2';
+    }
 }
 
 #[test]

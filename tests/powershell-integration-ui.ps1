@@ -44,6 +44,10 @@ function Click([string]$Name) {
 function Set-Integration([string]$Label) {
     Run-Palette 'Settings'
     Click "Edit local profile $Label"
+    $null = Wait-Until "editing $Label" {
+        $editor = Find-Element 'Profile name' ([System.Windows.Automation.ControlType]::Edit)
+        $editor -and $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $Label
+    }
     $name = 'Enable PowerShell integration'
     $box = Wait-Until 'interactive PowerShell profile checkbox' {
         Find-Element $name ([System.Windows.Automation.ControlType]::CheckBox)
@@ -54,9 +58,22 @@ function Set-Integration([string]$Label) {
     $null = Wait-Until 'checked integration setting' {
         (Find-Element $name).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'On'
     }
-    Click 'Save profile'
-    $null = Wait-Until 'saved PowerShell integration' {
-        (Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json).profiles.$Label.powershell_integration -eq $true
+    $scroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until "visible Save profile button for $Label" {
+        $save = Find-Element 'Save profile' ([System.Windows.Automation.ControlType]::Button)
+        if ($save -and $save.Current.IsOffscreen) { Move-NativeControlIntoView $save $scroll }
+        elseif ($save -and $save.Current.IsEnabled) { $save }
+    })
+    try {
+        $null = Wait-Until "saved PowerShell integration for $Label" {
+            !(Find-Element $name) -and
+                (Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json).profiles.$Label.powershell_integration -eq $true
+        }
+    } catch {
+        $open = $null -ne (Find-Element $name)
+        $saved = (Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json).profiles.$Label.powershell_integration
+        $controls = Get-NativeTextLabels | Select-Object -Last 16
+        throw "$_ Editor still open: $open. Integration on disk: $saved. Visible status: $($controls -join ' | ')"
     }
 }
 
@@ -224,7 +241,7 @@ try {
     Run-Palette ('Find running commands' + [char]0x2026)
     Wait-PickerEditor 'Search running commands' 'the running command picker'
     $field = Find-Element 'Search running commands' ([System.Windows.Automation.ControlType]::Edit)
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('HISTORY_INSPECT_GATE')
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('$env:W11TERM_HISTORY_INSPECT_GATE)) {')
     $null = Wait-Until 'the background PowerShell command appears with elapsed time' {
         $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
             Where-Object { $_.Current.Name.StartsWith($diagnostic) -and $_.Current.Name -match '    [0-9]+ s$' } |
@@ -317,9 +334,5 @@ try {
             } catch { }
         }
     }
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

@@ -1,26 +1,33 @@
+use super::TransferOrigin;
 use serde_json::{Value, json};
 use std::io::{self, Write};
-use w11term::{
-    events::{RecentSftpTransfer, SavedDownload, SftpTransferItem},
-    options::SshOptions,
-};
+use w11term::events::{RecentSftpTransfer, SavedDownload, SftpTransferItem};
 
 pub(super) struct Row {
     label: String,
     host: String,
     user: String,
     port: u16,
-    result: RecentSftpTransfer,
+    pub(super) result: RecentSftpTransfer,
 }
 
 impl Row {
-    pub(super) fn capture(label: &str, ssh: &SshOptions, result: RecentSftpTransfer) -> Self {
+    pub(super) fn capture(origin: TransferOrigin<'_>, result: RecentSftpTransfer) -> Self {
         Self {
-            label: label.into(),
-            host: ssh.host.clone(),
-            user: ssh.user.clone(),
-            port: ssh.port,
+            label: origin.label.into(),
+            host: origin.host.into(),
+            user: origin.user.into(),
+            port: origin.port,
             result,
+        }
+    }
+
+    pub(super) fn origin(&self) -> TransferOrigin<'_> {
+        TransferOrigin {
+            label: &self.label,
+            host: &self.host,
+            user: &self.user,
+            port: self.port,
         }
     }
 

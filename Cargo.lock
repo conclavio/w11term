@@ -3572,6 +3572,7 @@ dependencies = [
  "tempfile",
  "termwiz",
  "tokio",
+ "unicode-segmentation",
  "url",
  "wezterm-bidi",
  "wezterm-input-types",

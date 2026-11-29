@@ -67,14 +67,27 @@ try {
     $null = Wait-Until 'the original endpoint is offered again after revalidation' {
         Find-Element $north $button -Visible
     }
-    Select-Search "$port NORTH TEST@127.0.0.1" $north
+    Select-Search ('^fleet FLTNRTH test@127.0.0.1:{0}$ !south' -f $port) $north
     $remote = Wait-Until 'the matching SSH profile opens in a new pane' {
         ((Control @('list')).sessions | Where-Object { $_.label -ceq 'Fleet North' -and $_.active }).id
     }
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','ready')
 
     Run-Palette $findProfile
-    Select-Search 'local PALETTE' "Palette PowerShell${dot}Local"
+    $field = Wait-PickerEditor 'Search profiles' 'the palette profile finder'
+    $query = '^palette PLPSH !fleet local'
+    $field.GetCurrentPattern($value).SetValue($query)
+    Press-Key 0x70
+    $null = Wait-Until 'profile syntax help retains the current fuzzy result' {
+        (Find-Element 'Profile search syntax') -and (Find-Element "Palette PowerShell${dot}Local" $button -Visible)
+    }
+    Press-Key 0x70
+    $null = Wait-Until 'F1 closes the profile syntax guide while retaining the query' {
+        $editField = Find-Element 'Search profiles' $edit
+        !(Find-Element 'Profile search syntax') -and $editField -and
+            $editField.GetCurrentPattern($value).Current.Value -ceq $query
+    }
+    Press-Key 13
     $local = Wait-Until 'the selected local profile opens in another pane' {
         ((Control @('list')).sessions | Where-Object { $_.label -ceq 'Palette PowerShell' -and $_.active }).id
     }
@@ -99,7 +112,7 @@ try {
     if (@((Control @('list')).sessions).Count -ne $ids.Count) { throw 'Canceling the split created a pane' }
 
     Invoke-NativeMenuAction 'Pane layout' $findRight
-    Select-Search "$port NORTH TEST@127.0.0.1" $north 'Search profiles to split right'
+    Select-Search "$port FLTNRTH TEST@127.0.0.1" $north 'Search profiles to split right'
     $right = Wait-Until 'SSH opens on the PowerShell tab' {
         ((Control @('list')).sessions | Where-Object {
             $_.label -ceq 'Fleet North' -and $_.active -and $_.tab_id -eq $tabId
@@ -115,7 +128,7 @@ try {
     }
 
     Run-Palette $findBelow
-    Select-Search 'local PALETTE' "Palette PowerShell${dot}Local" 'Search profiles to split below'
+    Select-Search "^palette 'local' !fleet" "Palette PowerShell${dot}Local" 'Search profiles to split below'
     $below = Wait-Until 'another PowerShell opens below the SSH pane on the same tab' {
         ((Control @('list')).sessions | Where-Object {
             $_.label -ceq 'Palette PowerShell' -and $_.active -and $_.tab_id -eq $tabId -and $_.id -ne $local
@@ -138,12 +151,25 @@ try {
     $null = Wait-Until 'Settings reports no matching profiles' {
         (Find-Element 'No profiles match this filter.') -and !(Find-Element 'Edit profile Fleet North' $button)
     }
-    $filter.GetCurrentPattern($value).SetValue('local PALETTE')
+    $filter.GetCurrentPattern($value).SetValue('^palette pltpwsh ^local$')
     $null = Wait-Until 'Settings filters local profiles by name and kind' {
         (Find-Element 'Edit local profile Palette PowerShell' $button) -and
             !(Find-Element 'Edit profile Fleet North' $button)
     }
-    $filter.GetCurrentPattern($value).SetValue("$port NORTH TEST@127.0.0.1")
+    $profileQuery = "fltnrth ^test@127.0.0.1 :$port" + '$ !local'
+    $filter.GetCurrentPattern($value).SetValue($profileQuery)
+    $null = Wait-Until 'the compound profile query finds only Fleet North' {
+        (Find-Element 'Edit profile Fleet North' $button) -and
+            !(Find-Element 'Edit local profile Palette PowerShell' $button) -and
+            !(Find-Element 'Edit profile Fleet 01' $button)
+    }
+    Invoke-Button (Find-Element 'Show profile search syntax' $button)
+    $null = Wait-Until 'profile syntax help preserves the query and match' {
+        (Find-Element 'Profile search syntax') -and (Find-Element 'Edit profile Fleet North' $button) -and
+            (Find-Element 'Filter profiles' $edit).GetCurrentPattern($value).Current.Value -ceq $profileQuery
+    }
+    Invoke-Button (Find-Element 'Hide profile search syntax' $button)
+    $null = Wait-Until 'profile syntax help closes' { !(Find-Element 'Profile search syntax') }
     Invoke-Button (Wait-Until 'only the matching SSH profile can be edited' {
         $editProfile = Find-Element 'Edit profile Fleet North' $button
         if ($editProfile -and !(Find-Element 'Edit local profile Palette PowerShell' $button) -and
@@ -165,9 +191,5 @@ try {
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

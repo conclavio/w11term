@@ -1,5 +1,6 @@
-use super::{Outcome, Trace, argument_values};
-use serde::Serialize;
+use super::{CaptureCoverage, CapturePresetMismatch, Event, Outcome, Trace, argument_values};
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
     num::NonZeroU32,
@@ -8,12 +9,14 @@ use std::{
 };
 
 mod report;
+mod timing;
+pub use report::{ChangeCheckStatus, Options};
+pub use timing::{TimeWindow, TimingThresholds};
 
 const MAX_ROWS: usize = 20_000;
 const LOOKAHEAD: usize = 48;
-const TIME_FLOOR_NS: u64 = 1_000_000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Result,
@@ -25,6 +28,26 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub const CHOICES: [Self; 6] = [
+        Self::Result,
+        Self::Added,
+        Self::Missing,
+        Self::Count,
+        Self::Unaligned,
+        Self::Timing,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Result => "result",
+            Self::Count => "count",
+            Self::Added => "added",
+            Self::Missing => "missing",
+            Self::Timing => "timing",
+            Self::Unaligned => "unaligned",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Result => "Changed result",
@@ -37,17 +60,117 @@ impl Kind {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Alignment {
+    Reliable,
+    Uncertain,
+}
+
+impl Alignment {
+    pub const CHOICES: [Self; 2] = [Self::Reliable, Self::Uncertain];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Reliable => "reliable",
+            Self::Uncertain => "uncertain",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Reliable => "Reliable only",
+            Self::Uncertain => "Uncertain only",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Scope {
+    include_timing: bool,
+    kind: Option<Kind>,
+    alignment: Option<Alignment>,
+    time_window: Option<TimeWindow>,
+    pids: [Option<NonZeroU32>; 2],
+}
+
+impl Scope {
+    pub fn new(include_timing: bool, kind: Option<Kind>) -> Self {
+        Self {
+            include_timing: include_timing || kind == Some(Kind::Timing),
+            kind,
+            alignment: None,
+            time_window: None,
+            pids: [None; 2],
+        }
+    }
+
+    pub fn with_alignment(mut self, alignment: Option<Alignment>) -> Self {
+        self.alignment = alignment;
+        self
+    }
+
+    pub fn with_time_window(mut self, window: Option<TimeWindow>) -> Self {
+        self.time_window = window;
+        self
+    }
+
+    pub fn with_pids(mut self, pids: [Option<NonZeroU32>; 2]) -> Self {
+        self.pids = pids;
+        self
+    }
+
+    pub fn pids(self) -> [Option<NonZeroU32>; 2] {
+        self.pids
+    }
+
+    pub fn include_timing(self) -> bool {
+        self.include_timing
+    }
+
+    pub fn kind(self) -> Option<Kind> {
+        self.kind
+    }
+
+    pub fn alignment(self) -> Option<Alignment> {
+        self.alignment
+    }
+
+    pub fn time_window(self) -> Option<TimeWindow> {
+        self.time_window
+    }
+
+    pub fn includes(self, kind: Kind) -> bool {
+        (self.include_timing || kind != Kind::Timing)
+            && self.kind.is_none_or(|selected| selected == kind)
+    }
+
+    fn matches_alignment(self, uncertain: bool) -> bool {
+        self.alignment
+            .is_none_or(|alignment| uncertain == (alignment == Alignment::Uncertain))
+    }
+
+    fn matches_pids(self, pids: [Option<NonZeroU32>; 2]) -> bool {
+        self.pids
+            .into_iter()
+            .zip(pids)
+            .all(|(expected, recorded)| expected.is_none() || expected == recorded)
+    }
+}
+
 pub struct Row {
     pub kind: Kind,
     pub call: Arc<str>,
     pub resource: Arc<str>,
     pub process: Arc<str>,
+    pub pids: [Option<NonZeroU32>; 2],
     spans: [Range<usize>; 2],
     pub sample: usize,
     pub result: [Option<Arc<str>>; 2],
     pub durations: [Option<u64>; 2],
     pub uncertain: bool,
     pub result_changes: usize,
+    changing_samples: Option<Box<[bool]>>,
 }
 
 impl Row {
@@ -65,6 +188,19 @@ pub struct RowMatch {
     pub sample: Option<usize>,
 }
 
+#[derive(Default)]
+pub struct SearchResults {
+    pub matches: Vec<RowMatch>,
+    pub unplaced: Vec<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WindowMatch {
+    Inside,
+    Outside,
+    Unplaced,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct TimingAnchor {
     events: [usize; 2],
@@ -79,26 +215,56 @@ impl TimingAnchor {
 pub struct Comparison {
     traces: [Arc<Trace>; 2],
     rows: Vec<Row>,
-    pub limited: bool,
+    limited: bool,
+    timing_limited: bool,
+    timing_thresholds: TimingThresholds,
     orders: [Vec<usize>; 2],
     paired_events: Vec<Option<NonZeroU32>>,
+    process_pids: Vec<[Option<NonZeroU32>; 2]>,
+}
+
+struct ProcessIdentity {
+    image: Arc<str>,
+    pids: [Option<NonZeroU32>; 2],
 }
 
 impl Comparison {
     pub fn build(working: Arc<Trace>, failing: Arc<Trace>) -> Self {
+        Self::build_with_timing(working, failing, TimingThresholds::default())
+    }
+
+    pub fn build_with_timing(
+        working: Arc<Trace>,
+        failing: Arc<Trace>,
+        timing_thresholds: TimingThresholds,
+    ) -> Self {
         let traces = [working, failing];
         let processes = traces.each_ref().map(|trace| Processes::read(trace));
         let (pairs, identities) = pair_processes(&processes);
+        let process_pids = pairs
+            .iter()
+            .map(|pair| {
+                [0, 1].map(|side| {
+                    let process = &processes[side].entries[pair.index[side]?];
+                    let first = *process.events.first()?;
+                    traces[side].events[first].pid.and_then(NonZeroU32::new)
+                })
+            })
+            .collect();
         let normalized =
             [0, 1].map(|side| Normalized::new(&traces[side], &processes[side], &identities[side]));
         let mut comparison = Self {
             traces: traces.clone(),
             rows: Vec::new(),
             limited: normalized.iter().any(|side| side.limited),
+            timing_limited: false,
+            timing_thresholds,
             orders: Default::default(),
             paired_events: vec![None; traces[0].events.len()],
+            process_pids,
         };
-        for pair in pairs {
+        let mut timing_rows = Vec::new();
+        for (index, pair) in pairs.into_iter().enumerate() {
             let runs = [0, 1].map(|side| match pair.index[side] {
                 Some(index) => normalized[side].runs(&processes[side].entries[index].events),
                 None => Vec::new(),
@@ -111,8 +277,12 @@ impl Comparison {
                     index.and_then(|index| processes[side].entries[index].image.clone())
                 })
                 .unwrap_or_else(|| "Executable unavailable".into());
-            comparison.compare_process(&runs, image, pair.uncertain);
-            if comparison.rows.len() == MAX_ROWS {
+            let process = ProcessIdentity {
+                image,
+                pids: comparison.process_pids[index],
+            };
+            comparison.compare_process(&runs, &process, pair.uncertain, &mut timing_rows);
+            if comparison.non_timing_full(&timing_rows) {
                 comparison.limited = true;
                 break;
             }
@@ -131,7 +301,10 @@ impl Comparison {
                     time = Some(time.map_or(elapsed, |current: u64| current.min(elapsed)));
                 }
             }
-            time.unwrap_or(u64::MAX)
+            // Preserve insertion order for equal or missing times, including
+            // when a non-timing row reused a slot from an earlier timing row.
+            let insertion_order = row.spans[0].start + row.spans[1].start;
+            (time.unwrap_or(u64::MAX), insertion_order)
         });
         comparison
     }
@@ -140,14 +313,66 @@ impl Comparison {
         &self.traces
     }
 
+    pub fn capture_preset_mismatch(&self) -> Option<CapturePresetMismatch> {
+        CaptureCoverage::new(&self.traces).preset_mismatch
+    }
+
     pub fn rows(&self) -> &[Row] {
         &self.rows
     }
 
+    pub fn timing_thresholds(&self) -> TimingThresholds {
+        self.timing_thresholds
+    }
+
+    pub fn limited_for(&self, include_timing: bool) -> bool {
+        self.limited || (include_timing && self.timing_limited)
+    }
+
+    pub fn timing_limited(&self) -> bool {
+        self.timing_limited
+    }
+
+    /// Locate the row and evidence index for an event in the same source trace.
+    pub fn evidence_position(&self, side: usize, event: usize) -> Option<(usize, usize)> {
+        let order = self.orders.get(side)?;
+        self.rows.iter().enumerate().find_map(|(index, row)| {
+            order[row.spans[side].clone()]
+                .iter()
+                .position(|&candidate| candidate == event)
+                .map(|sample| (index, sample))
+        })
+    }
+
     pub fn row_visible(&self, index: usize, include_timing: bool) -> bool {
-        self.rows
-            .get(index)
-            .is_some_and(|row| include_timing || row.kind != Kind::Timing)
+        self.row_in_scope(index, Scope::new(include_timing, None))
+    }
+
+    pub fn row_in_scope(&self, index: usize, scope: Scope) -> bool {
+        self.rows.get(index).is_some_and(|row| {
+            scope.includes(row.kind)
+                && scope.matches_alignment(row.uncertain)
+                && scope.matches_pids(row.pids)
+        })
+    }
+
+    /// Validate selected PIDs against the process pairs, including pairs with no changes.
+    pub fn validate_pids(&self, pids: [Option<NonZeroU32>; 2]) -> Result<()> {
+        for (side, label) in ["Working", "Failing"].into_iter().enumerate() {
+            if let Some(pid) = pids[side] {
+                ensure!(
+                    self.process_pids.iter().any(|pair| pair[side] == Some(pid)),
+                    "{label} PID {pid} was not present in the trace"
+                );
+            }
+        }
+        if let [Some(working), Some(failing)] = pids {
+            ensure!(
+                self.process_pids.contains(&pids),
+                "Working PID {working} and failing PID {failing} do not form a process pair"
+            );
+        }
+        Ok(())
     }
 
     pub fn event(&self, row: &Row, side: usize, sample: usize) -> Option<usize> {
@@ -169,6 +394,32 @@ impl Comparison {
             })
         };
         self.timing_anchor([find(0)?, find(1)?])
+    }
+
+    /// Find reliably aligned, timed pairs in working-run order, including unchanged calls.
+    pub fn search_timing_anchors(&self, query: &str, limit: usize) -> Vec<TimingAnchor> {
+        let mut sources = Vec::new();
+        let mut text = Vec::new();
+        for term in query.split_whitespace() {
+            if let Some(source) = source_selector(term) {
+                sources.push(source);
+            } else {
+                text.push(term.to_lowercase());
+            }
+        }
+        self.paired_events
+            .iter()
+            .enumerate()
+            .filter_map(|(working, failing)| {
+                let events = [working, (*failing)?.get() as usize - 1];
+                let calls = [0, 1].map(|side| &self.traces[side].events[events[side]]);
+                if !source_matches(calls, &sources) || !anchor_text_matches(calls, &text) {
+                    return None;
+                }
+                self.timing_anchor(events)
+            })
+            .take(limit)
+            .collect()
     }
 
     fn timing_anchor(&self, events: [usize; 2]) -> Option<TimingAnchor> {
@@ -199,55 +450,139 @@ impl Comparison {
     }
 
     pub fn search(&self, query: &str) -> Vec<RowMatch> {
-        let terms: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
-        self.rows
-            .iter()
-            .enumerate()
-            .filter_map(|(index, row)| {
-                let fields = [
-                    row.call.as_ref(),
-                    row.resource.as_ref(),
-                    row.process.as_ref(),
-                    row.kind.label(),
-                ]
-                .map(str::to_lowercase);
-                let missing: Vec<_> = terms
-                    .iter()
-                    .filter(|term| !fields.iter().any(|field| field.contains(term.as_str())))
-                    .collect();
-                if missing.is_empty() {
-                    return Some(RowMatch {
-                        index,
-                        sample: None,
-                    });
-                }
-                let sample = (0..row.evidence_count()).find(|&sample| {
-                    let errors = [0, 1].map(|side| {
-                        self.event(row, side, sample)
-                            .and_then(|event| self.traces[side].events[event].error.as_deref())
-                            .map(str::to_lowercase)
-                    });
-                    missing.iter().all(|term| {
-                        errors
-                            .iter()
-                            .flatten()
-                            .any(|error| error.contains(term.as_str()))
-                    })
-                })?;
-                Some(RowMatch {
-                    index,
-                    sample: Some(sample),
-                })
-            })
-            .collect()
+        self.search_evidence(query, Scope::new(true, None), None)
+            .matches
     }
 
-    fn compare_process(&mut self, runs: &[Vec<Run>; 2], image: Arc<str>, uncertain: bool) {
+    /// Find each matching row's first qualifying evidence pair and rows with unknown placement.
+    pub fn search_evidence(
+        &self,
+        query: &str,
+        scope: Scope,
+        anchor: Option<TimingAnchor>,
+    ) -> SearchResults {
+        let terms: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
+        let window = scope.time_window();
+        let mut results = SearchResults::default();
+        for (index, row) in self.rows.iter().enumerate() {
+            if !self.row_in_scope(index, scope) {
+                continue;
+            }
+            let missing = missing_terms(row, &terms);
+            if missing.is_empty() && window.is_none() {
+                results.matches.push(RowMatch {
+                    index,
+                    sample: None,
+                });
+                continue;
+            }
+
+            let mut unplaced = false;
+            let sample = (0..row.evidence_count()).find(|&sample| {
+                let placement = window.map_or(WindowMatch::Inside, |window| {
+                    self.evidence_in_window(row, sample, window, anchor)
+                });
+                if placement == WindowMatch::Outside
+                    || !self.evidence_matches_terms(row, sample, &missing)
+                {
+                    return false;
+                }
+                unplaced |= placement == WindowMatch::Unplaced;
+                placement == WindowMatch::Inside
+            });
+            if let Some(sample) = sample {
+                results.matches.push(RowMatch {
+                    index,
+                    sample: Some(sample),
+                });
+            } else if unplaced {
+                results.unplaced.push(index);
+            }
+        }
+        results
+    }
+
+    /// Test a specific pair when the viewer has an active time window.
+    pub fn evidence_matches_window(
+        &self,
+        row: &Row,
+        sample: usize,
+        query: &str,
+        window: TimeWindow,
+        anchor: Option<TimingAnchor>,
+    ) -> bool {
+        if self.evidence_in_window(row, sample, window, anchor) != WindowMatch::Inside {
+            return false;
+        }
+        let terms: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
+        self.evidence_matches_terms(row, sample, &missing_terms(row, &terms))
+    }
+
+    fn evidence_matches_terms(&self, row: &Row, sample: usize, terms: &[&str]) -> bool {
+        if terms.is_empty() {
+            return true;
+        }
+        let errors = [0, 1].map(|side| {
+            self.event(row, side, sample)
+                .and_then(|event| self.traces[side].events[event].error.as_deref())
+                .map(str::to_lowercase)
+        });
+        terms
+            .iter()
+            .all(|&term| errors.iter().flatten().any(|error| error.contains(term)))
+    }
+
+    fn evidence_in_window(
+        &self,
+        row: &Row,
+        sample: usize,
+        window: TimeWindow,
+        anchor: Option<TimingAnchor>,
+    ) -> WindowMatch {
+        if row
+            .changing_samples
+            .as_ref()
+            .is_some_and(|samples| !samples.get(sample).copied().unwrap_or(false))
+            || (row.kind == Kind::Count && sample < row.sample)
+        {
+            return WindowMatch::Outside;
+        }
+        let mut placement = WindowMatch::Outside;
+        for side in 0..2 {
+            let Some(event) = self.event(row, side, sample) else {
+                continue;
+            };
+            let offset = match anchor {
+                Some(anchor) => self.offset_from_anchor_ns(anchor, side, event),
+                None => self.traces[side].relative_start(event).map(i128::from),
+            };
+            match offset {
+                Some(ns) if window.contains(ns) => return WindowMatch::Inside,
+                None if anchor.is_some() || window.can_include_run_elapsed() => {
+                    placement = WindowMatch::Unplaced;
+                }
+                _ => (),
+            }
+        }
+        placement
+    }
+
+    fn non_timing_full(&self, timing_rows: &[usize]) -> bool {
+        self.rows.len() == MAX_ROWS && timing_rows.is_empty()
+    }
+
+    fn compare_process(
+        &mut self,
+        runs: &[Vec<Run>; 2],
+        process: &ProcessIdentity,
+        uncertain: bool,
+        timing_rows: &mut Vec<usize>,
+    ) {
         let positions = runs.each_ref().map(|runs| positions(runs));
         let mut at = [0, 0];
         let mut ambiguous_anchor = false;
         while at[0] < runs[0].len() || at[1] < runs[1].len() {
-            if self.rows.len() == MAX_ROWS {
+            if self.non_timing_full(timing_rows) {
                 break;
             }
             let before = runs[0].get(at[0]);
@@ -267,12 +602,14 @@ impl Comparison {
                                 NonZeroU32::new(right.event as u32 + 1);
                         }
                     }
-                    if let Some(difference) = paired_difference(left, right) {
+                    if let Some(difference) = paired_difference(left, right, self.timing_thresholds)
+                    {
                         self.store(
                             [before, after],
                             difference,
-                            image.clone(),
+                            process,
                             uncertain || ambiguous_anchor,
+                            timing_rows,
                         );
                     }
                     ambiguous_anchor = false;
@@ -283,8 +620,9 @@ impl Comparison {
                     self.store(
                         [before, None],
                         Difference::new(Kind::Missing),
-                        image.clone(),
+                        process,
                         uncertain,
+                        timing_rows,
                     );
                     at[0] += 1;
                 }
@@ -292,8 +630,9 @@ impl Comparison {
                     self.store(
                         [None, after],
                         Difference::new(Kind::Added),
-                        image.clone(),
+                        process,
                         uncertain,
+                        timing_rows,
                     );
                     at[1] += 1;
                 }
@@ -301,7 +640,7 @@ impl Comparison {
                     if let Some(anchor) = next_anchor(runs, &positions, at) {
                         ambiguous_anchor = anchor.ambiguous;
                         for side in 0..2 {
-                            while at[side] < anchor[side] && self.rows.len() < MAX_ROWS {
+                            while at[side] < anchor[side] && !self.non_timing_full(timing_rows) {
                                 let mut found = [None; 2];
                                 found[side] = runs[side].get(at[side]);
                                 let kind = if side == 0 {
@@ -312,8 +651,9 @@ impl Comparison {
                                 self.store(
                                     found,
                                     Difference::new(kind),
-                                    image.clone(),
+                                    process,
                                     uncertain || anchor.ambiguous,
+                                    timing_rows,
                                 );
                                 at[side] += 1;
                             }
@@ -322,8 +662,9 @@ impl Comparison {
                         self.store(
                             [before, after],
                             Difference::new(Kind::Unaligned),
-                            image.clone(),
+                            process,
                             true,
+                            timing_rows,
                         );
                         at[0] += 1;
                         at[1] += 1;
@@ -338,9 +679,27 @@ impl Comparison {
         &mut self,
         runs: [Option<&Run>; 2],
         difference: Difference,
-        process: Arc<str>,
+        process: &ProcessIdentity,
         uncertain: bool,
+        timing_rows: &mut Vec<usize>,
     ) {
+        let is_timing = difference.kind == Kind::Timing;
+        let replace = if self.rows.len() == MAX_ROWS {
+            if is_timing {
+                self.timing_limited = true;
+                return;
+            }
+            // Keep the earliest collected timing rows when a later behavioral
+            // change needs a slot. Continue through runs while one can be reused.
+            let Some(index) = timing_rows.pop() else {
+                self.limited = true;
+                return;
+            };
+            self.timing_limited = true;
+            Some(index)
+        } else {
+            None
+        };
         let key = &runs.into_iter().flatten().next().unwrap().key;
         let (call, resource) = if let [Some(left), Some(right)] = runs
             && difference.kind == Kind::Unaligned
@@ -367,19 +726,95 @@ impl Comparison {
                 .map(|call| call.result.clone())
         });
         let durations = runs.map(|run| run.and_then(|run| run.duration));
-        self.rows.push(Row {
+        let changing_samples = match runs {
+            [Some(left), Some(right)]
+                if matches!(difference.kind, Kind::Result | Kind::Timing)
+                    && spans[0].len().max(spans[1].len()) > 1 =>
+            {
+                let pairs = left.calls.iter().zip(&right.calls);
+                Some(
+                    pairs
+                        .map(|(left, right)| match difference.kind {
+                            Kind::Result => left.result != right.result,
+                            _ => left
+                                .duration
+                                .zip(right.duration)
+                                .is_some_and(|(a, b)| self.timing_thresholds.matches(a, b)),
+                        })
+                        .collect(),
+                )
+            }
+            _ => None,
+        };
+        let row = Row {
             kind: difference.kind,
             call,
             resource,
-            process,
+            process: process.image.clone(),
+            pids: process.pids,
             spans,
             sample,
             result,
             durations,
             uncertain: uncertain || runs.iter().flatten().any(|run| run.uncertain),
             result_changes: difference.changes,
-        });
+            changing_samples,
+        };
+        if let Some(index) = replace {
+            self.rows[index] = row;
+        } else {
+            if is_timing {
+                timing_rows.push(self.rows.len());
+            }
+            self.rows.push(row);
+        }
     }
+}
+
+fn source_selector(term: &str) -> Option<(usize, u32)> {
+    let (file, line) = term.split_once(':')?;
+    let (file, line) = (file.parse().ok()?, line.parse().ok()?);
+    (file > 0 && line > 0).then_some((file, line))
+}
+
+fn source_matches(calls: [&Event; 2], sources: &[(usize, u32)]) -> bool {
+    sources.iter().all(|source| {
+        calls
+            .iter()
+            .flat_map(|call| call.originals())
+            .any(|raw| (raw.source_number(), raw.line) == *source)
+    })
+}
+
+fn anchor_text_matches(calls: [&Event; 2], text: &[String]) -> bool {
+    if text.is_empty() {
+        return true;
+    }
+    let fields = calls.map(|call| [call.name.to_lowercase(), call.resource.to_lowercase()]);
+    text.iter().all(|term| {
+        fields
+            .iter()
+            .flatten()
+            .any(|field| field.contains(term.as_str()))
+    })
+}
+
+fn missing_terms<'a>(row: &Row, terms: &'a [String]) -> Vec<&'a str> {
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let fields = [
+        row.call.as_ref(),
+        row.resource.as_ref(),
+        row.process.as_ref(),
+        row.kind.label(),
+    ]
+    .map(str::to_lowercase);
+    terms
+        .iter()
+        .map(String::as_str)
+        .filter(|&term| !fields.iter().any(|field| field.contains(term)))
+        .collect()
 }
 
 fn row_index(span: &Range<usize>, sample: usize) -> usize {
@@ -980,7 +1415,7 @@ impl Difference {
     }
 }
 
-fn paired_difference(left: &Run, right: &Run) -> Option<Difference> {
+fn paired_difference(left: &Run, right: &Run, thresholds: TimingThresholds) -> Option<Difference> {
     let mut result = None;
     let mut changes = 0;
     let mut timing = None;
@@ -990,8 +1425,7 @@ fn paired_difference(left: &Run, right: &Run) -> Option<Difference> {
             changes += 1;
         }
         if let Some((a, b)) = left.duration.zip(right.duration)
-            && a.abs_diff(b) >= TIME_FLOOR_NS
-            && a.abs_diff(b) >= a.max(b) / 4
+            && thresholds.matches(a, b)
         {
             timing.get_or_insert(index);
         }
@@ -1136,6 +1570,37 @@ mod tests {
         assert_eq!(matches("access enoent"), [(0, Some(0))]);
         assert_eq!(matches("access eacces"), [(0, Some(1))]);
         assert!(matches("access eacces /different/path").is_empty());
+    }
+
+    #[test]
+    fn searches_reliable_timing_anchors_across_unchanged_calls_and_source_lines() {
+        let working = trace(concat!(
+            "21 1700000000.000000 execve(\"/bin/diag\", [\"diag\"], NULL) = 0\n",
+            "21 1700000000.003000 access(\"/tmp/phase\", R_OK) = 0\n",
+            "21 access(\"/tmp/untimed\", R_OK) = 0\n",
+            "21 1700000000.008000 access(\"/tmp/final\", R_OK) = 0\n",
+        ));
+        let failing = trace(concat!(
+            "87 1800000000.000000 execve(\"/bin/diag\", [\"diag\"], NULL) = 0\n",
+            "87 1800000000.005000 access(\"/tmp/phase\", R_OK) = 0\n",
+            "87 1800000000.006000 access(\"/tmp/untimed\", R_OK) = 0\n",
+            "87 1800000000.009000 access(\"/tmp/final\", R_OK) = -1 ENOENT (Missing)\n",
+        ));
+        let comparison = Comparison::build(working, failing);
+        assert_eq!(comparison.rows().len(), 1);
+        let positions = |query, limit| {
+            comparison
+                .search_timing_anchors(query, limit)
+                .iter()
+                .map(|anchor| [anchor.event(0), anchor.event(1)])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(positions("ACCESS /tmp/PHASE 1:2", 10), [[1, 1]]);
+        assert_eq!(positions("1:4", 10), [[3, 3]]);
+        assert!(positions("access 1:3", 10).is_empty());
+        assert!(positions("/tmp/phase 1:4", 10).is_empty());
+        assert!(positions("", 0).is_empty());
+        assert_eq!(positions("", 2), [[0, 0], [1, 1]]);
     }
 
     #[test]

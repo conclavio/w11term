@@ -16,6 +16,8 @@ pub struct TimelineComparison {
     pub before_origin_unix_ns: Option<i128>,
     #[serde(serialize_with = "serialize_optional_ns")]
     pub after_origin_unix_ns: Option<i128>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub uses_recorded_origins: bool,
     pub buckets: Vec<TimelineBucket>,
 }
 
@@ -37,7 +39,17 @@ impl TimelineBucket {
 }
 
 impl TimelineComparison {
-    pub(super) fn new(sources: [Option<&RelativeTimeline>; 2]) -> Option<Self> {
+    pub(super) fn new(
+        sources: [Option<&RelativeTimeline>; 2],
+        uses_recorded_origins: bool,
+    ) -> Option<Self> {
+        if !sources
+            .iter()
+            .flatten()
+            .any(|source| source.timeline.occupied().next().is_some())
+        {
+            return None;
+        }
         let mut width = sources
             .into_iter()
             .flatten()
@@ -83,6 +95,7 @@ impl TimelineComparison {
             bucket_width_ns: width,
             before_origin_unix_ns,
             after_origin_unix_ns,
+            uses_recorded_origins,
             buckets: before
                 .into_iter()
                 .zip(after)
@@ -173,10 +186,12 @@ impl TimelineComparison {
             "\nElapsed packet timeline · {} ns per interval",
             self.bucket_width_ns
         )?;
-        writeln!(
-            output,
+        let alignment = if self.uses_recorded_origins {
+            "Offsets from the recorded capture origins"
+        } else {
             "Offsets from the first timestamped record in each file"
-        )?;
+        };
+        writeln!(output, "{alignment}")?;
         for (index, bucket) in self.buckets.iter().enumerate() {
             let offset = self.start_offset_ns + index as i128 * self.bucket_width_ns;
             let before = observation_text(bucket.before);
@@ -227,6 +242,7 @@ mod tests {
             bucket_width_ns: 1_000,
             before_origin_unix_ns: Some(10_000),
             after_origin_unix_ns: Some(20_000),
+            uses_recorded_origins: false,
             buckets: vec![
                 TimelineBucket {
                     before: bucket(2, 28),

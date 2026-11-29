@@ -4,6 +4,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 . (Join-Path $PSScriptRoot 'support/cursor-cell.ps1')
+. (Join-Path $PSScriptRoot 'support/tab-context.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"split_right":"F8"}}')
@@ -15,6 +16,7 @@ $st = $esc + '\'
 $nl = [Environment]::NewLine
 $button = [System.Windows.Automation.ControlType]::Button
 $text = [System.Windows.Automation.ControlType]::Text
+$tabItem = [System.Windows.Automation.ControlType]::TabItem
 $dot = " $([char]0xb7) "
 
 function Send-Output([int]$Pane, [string]$Output) {
@@ -41,6 +43,18 @@ function Open-Inbox([int]$Count) {
     $inbox = Wait-Until "inbox with $Count unread" { Find-Element "Attention inbox, $Count unread" $button }
     Invoke-Button $inbox
     $null = Wait-Until 'native Attention inbox' { Find-Element 'Attention inbox' $text -Visible }
+}
+function Wait-TabAlerts([string]$Title, [string]$Status) {
+    $last = @{ Status = '(tab unavailable)' }
+    try {
+        $null = Wait-Until "tab '$Title' alert status '$Status'" {
+            $tab = Find-Element $Title $tabItem
+            if ($tab) {
+                $last.Status = $tab.Current.ItemStatus
+                return $last.Status -ceq $Status
+            }
+        }
+    } catch { throw "$_ Last tab status: '$($last.Status)'" }
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -69,6 +83,9 @@ try {
     Send-Output $left ((Notice 'i=job:d=0:a=-focus,report:c=1' 'Left; build') + "partial-marker$nl")
     $null = Control @('wait-for-text','--pane',"$left",'--timeout','15','partial-marker')
     $null = Wait-Until 'draft has no unread alert' { Find-Element 'Attention inbox, 0 unread' $button }
+    Wait-TabAlerts 'palette-ssh' ''
+    $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
+    Wait-Focus $local
     Send-Output $right (Notice 'i=job:a=report:c=1' 'Right build')
     $sep = [string][char]0x2028
     $snow = [string][char]0x96ea
@@ -76,6 +93,13 @@ try {
     Send-Output $left ((Notice 'i=job:p=body:d=0:e=1' $encoded.Substring(0,5)) +
         (Notice 'i=job:p=body:d=0:e=1' $encoded.Substring(5).TrimEnd('=')) +
         (Notice 'i=job:p=buttons' "Open$($sep)Archive job"))
+    Wait-TabAlerts 'palette-ssh' '2 unread alerts'
+    Wait-TabAlerts 'Palette PowerShell' ''
+    Wait-Focus $local
+    $null = Control @('move-pane','--pane',"$left",'--target-pane',"$local",'--direction','left')
+    Wait-Focus $local
+    Wait-TabAlerts 'palette-ssh' '1 unread alert'
+    Wait-TabAlerts 'Palette PowerShell' '1 unread alert'
     Open-Inbox 2
     $leftLabel = @('Unread','palette-ssh',"Pane $left",'Left; build',"Done $snow") -join $dot
     $null = Wait-Until 'assembled left notification' { Find-Element $leftLabel $button -Visible }
@@ -84,6 +108,8 @@ try {
     $leftWire = (Notice 'i=job' '2') + (Notice 'i=job:p=close' '')
     $null = Wait-Until 'activation and close on the left SSH channel' { Has-Reply $leftTrace $leftWire }
     $null = Wait-Until 'inbox stays open with -focus' { Find-Element 'Attention inbox' $text -Visible }
+    Wait-TabAlerts 'Palette PowerShell' ''
+    Wait-TabAlerts 'palette-ssh' '1 unread alert'
     if (Has-Reply $rightTrace $leftWire) { throw 'Left action reached right shell' }
 
     $rightLabel = @('Unread','palette-ssh',"Pane $right",'Right build') -join $dot
@@ -92,15 +118,49 @@ try {
     Wait-Focus $right
     $rightWire = (Notice 'i=job' '') + (Notice 'i=job:p=close' '')
     $null = Wait-Until 'activation and close on the right SSH channel' { Has-Reply $rightTrace $rightWire }
+    Wait-TabAlerts 'palette-ssh' ''
 
     Send-Output $right (Notice 'i=fast:c=1:w=100' 'Expiring notice')
     $null = Wait-Until 'expiry close on the right SSH channel' { Has-Reply $rightTrace (Notice 'i=fast:p=close' '') }
     Send-Output $left (Notice 'i=left-alive:p=alive' '')
     $null = Wait-Until 'left pane has no retained active ids' { Has-Reply $leftTrace (Notice 'i=left-alive:p=alive' '') }
-} finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
+
+    Send-Output $left (Notice 'i=left-read' 'Left ready')
+    Send-Output $right (Notice 'i=right-read' 'Right ready')
+    Wait-TabAlerts 'Palette PowerShell' '1 unread alert'
+    Wait-TabAlerts 'palette-ssh' '1 unread alert'
+    Wait-Focus $right
+    $leftUnread = @('Unread','palette-ssh',"Pane $left",'Left ready') -join $dot
+    $leftRead = @('Read','palette-ssh',"Pane $left",'Left ready') -join $dot
+    $rightUnread = @('Unread','palette-ssh',"Pane $right",'Right ready') -join $dot
+    $scopeTitle = 'Alerts for Palette PowerShell'
+    Invoke-Button (Open-Context 'Palette PowerShell' 'Show tab alerts')
+    $null = Wait-Until 'the clicked background tab owns the scoped inbox' {
+        (Find-Element $scopeTitle $text -Visible) -and (Find-Element $leftUnread $button -Visible) -and
+            !(Find-Element $rightUnread $button) -and !(Find-Element 'Clear inbox' $button)
     }
-    $app.Dispose()
+    Invoke-Button (Wait-Until 'mark the displayed tab read' { Find-Element 'Mark tab read' $button -Visible })
+    Wait-TabAlerts 'Palette PowerShell' ''
+    Wait-TabAlerts 'palette-ssh' '1 unread alert'
+    $null = Wait-Until 'marking a tab read keeps its alert in history' { Find-Element $leftRead $button -Visible }
+
+    Invoke-Button (Find-Element 'Show all alerts' $button -Visible)
+    $null = Wait-Until 'the all-alerts view restores notices from both tabs' {
+        !(Find-Element $scopeTitle $text) -and (Find-Element $leftRead $button -Visible) -and
+            (Find-Element $rightUnread $button -Visible)
+    }
+
+    Invoke-Button (Open-Context 'Palette PowerShell' 'Show tab alerts')
+    $null = Wait-Until 'the PowerShell tab scope reopens' { Find-Element $scopeTitle $text -Visible }
+    $null = Control @('move-pane','--pane',"$left",'--target-pane',"$right",'--direction','left')
+    $null = Wait-Until 'a moved pane leaves its previous alert scope' {
+        (Find-Element $scopeTitle $text -Visible) -and (Find-Element 'No alerts for this tab' $text -Visible) -and
+            !(Find-Element $leftRead $button)
+    }
+    Invoke-Button (Find-Element 'Show all alerts' $button -Visible)
+    Invoke-Button (Wait-Until 'mark all inbox alerts as read' { Find-Element 'Mark all read' $button -Visible })
+    Wait-TabAlerts 'Palette PowerShell' ''
+    Wait-TabAlerts 'palette-ssh' ''
+} finally {
+    Close-FixtureApp $app
 }

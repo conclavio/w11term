@@ -6,6 +6,7 @@ use crate::pane_layout::{Axis, Layout};
 use crate::tabs::TabTitle;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -14,9 +15,13 @@ use std::path::{Path, PathBuf};
 const VERSION: u32 = 2;
 const MAX_DEPTH: usize = 32;
 const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
+mod portable;
+mod preview;
 mod profile_repair;
 mod startup;
-pub use profile_repair::MissingProfile;
+pub use portable::WorkspaceFile;
+pub use preview::WorkspacePreview;
+pub use profile_repair::{MissingProfile, ProfileReference};
 pub use startup::SshStartup;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -331,6 +336,21 @@ impl SavedLayout {
         }
     }
 
+    pub fn panes(&self) -> impl Iterator<Item = &SavedPane> {
+        let mut pending = vec![self];
+        std::iter::from_fn(move || {
+            while let Some(layout) = pending.pop() {
+                match layout {
+                    Self::Leaf(pane) => return Some(pane),
+                    Self::Split { first, second, .. } => {
+                        pending.extend([second.as_ref(), first.as_ref()]);
+                    }
+                }
+            }
+            None
+        })
+    }
+
     fn capture(
         layout: &Layout,
         depth: usize,
@@ -548,11 +568,27 @@ pub enum WorkspaceIdentity {
 }
 
 impl WorkspaceIdentity {
+    pub fn shortcut_argument(&self) -> Cow<'_, str> {
+        match self {
+            Self::Legacy(name) => Cow::Owned(format!("legacy:{name}")),
+            Self::Unique(id) => Cow::Borrowed(id),
+        }
+    }
+
+    pub(crate) fn from_shortcut_argument(argument: String) -> Result<Self> {
+        let identity = match argument.strip_prefix("legacy:") {
+            Some(name) => Self::Legacy(name.to_owned()),
+            None => Self::Unique(argument),
+        };
+        identity.validate()?;
+        Ok(identity)
+    }
+
     fn fresh() -> Self {
         Self::Unique(format!("{:032x}", rand::random::<u128>()))
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         match self {
             Self::Legacy(name) => validate_name(name),
             Self::Unique(id) => {
@@ -620,6 +656,18 @@ impl WorkspaceStore {
         Ok(self.load_catalog()?.workspaces)
     }
 
+    pub fn entries(&self) -> Result<BTreeMap<String, WorkspaceEntry>> {
+        let mut catalog = self.load_catalog()?;
+        let layouts = std::mem::take(&mut catalog.workspaces);
+        Ok(layouts
+            .into_iter()
+            .map(|(name, layout)| {
+                let identity = catalog.identity(&name);
+                (name, WorkspaceEntry { identity, layout })
+            })
+            .collect())
+    }
+
     pub fn entry(&self, name: &str) -> Result<WorkspaceEntry> {
         let mut catalog = self.load_catalog()?;
         let layout = catalog
@@ -630,6 +678,16 @@ impl WorkspaceStore {
             identity: catalog.identity(name),
             layout,
         })
+    }
+
+    pub fn name_for_identity(&self, identity: &WorkspaceIdentity) -> Result<String> {
+        let catalog = self.load_catalog()?;
+        catalog
+            .workspaces
+            .keys()
+            .find(|name| &catalog.identity(name) == identity)
+            .cloned()
+            .context("The saved workspace no longer exists")
     }
 
     fn load_catalog(&self) -> Result<Catalog> {
@@ -1482,20 +1540,27 @@ mod tests {
         );
         assert!(store.entry("ops").is_err());
         assert_eq!(store.entry("New ops").unwrap(), original);
+        assert_eq!(
+            store.name_for_identity(&original.identity).unwrap(),
+            "New ops"
+        );
 
         store.save("ops", &layout).unwrap();
         let reused = store.entry("ops").unwrap();
         assert!(matches!(reused.identity, WorkspaceIdentity::Unique(_)));
         assert_ne!(reused.identity, original.identity);
+        assert_eq!(store.name_for_identity(&reused.identity).unwrap(), "ops");
         assert!(store.remove("ops", &original).is_err());
 
         store.remove("New ops", &original).unwrap();
         store.save("New ops", &layout).unwrap();
         assert_ne!(store.entry("New ops").unwrap().identity, original.identity);
+        assert!(store.name_for_identity(&original.identity).is_err());
         assert_eq!(store.entry("ops").unwrap(), reused);
         store.remove("ops", &reused).unwrap();
         store.save("ops", &layout).unwrap();
         assert_ne!(store.entry("ops").unwrap().identity, reused.identity);
+        assert!(store.name_for_identity(&reused.identity).is_err());
     }
 
     #[test]

@@ -392,7 +392,7 @@ fn slowest(trace: &Trace, row: Option<&CallStats>) -> View {
         ))
 }
 
-fn millis(ns: u128) -> String {
+pub(super) fn millis(ns: u128) -> String {
     let whole = ns / 1_000_000;
     let fraction = ns % 1_000_000;
     if fraction.is_multiple_of(1000) {

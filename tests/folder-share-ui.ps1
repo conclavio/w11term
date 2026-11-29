@@ -291,10 +291,6 @@ for ($launch = 1; $launch -le 3; $launch++) {
         $log = Get-Content -LiteralPath (Join-Path $State "share-ui-$launch.log") -Tail 15 -ErrorAction SilentlyContinue
         throw "$_ at $($_.ScriptStackTrace). GUI log: $log"
     } finally {
-        if (!$app.HasExited) {
-            $null = $app.CloseMainWindow()
-            if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-        }
-        $app.Dispose()
+        Close-FixtureApp $app
     }
 }

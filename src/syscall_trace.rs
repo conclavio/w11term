@@ -1,5 +1,9 @@
 //! Saved strace parsing, descriptor lifetimes and comparison for the viewer and CLI.
 
+use crate::{
+    control::SyscallFilter,
+    ssh::{SyscallCapture, SyscallCaptureReport, verify_syscall_capture_report},
+};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{
@@ -8,23 +12,46 @@ use std::{
     io::Read,
     ops::Range,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, RwLock},
 };
 
 mod comparison;
 mod descriptors;
 mod summary;
 pub use comparison::{
-    Comparison, Kind as ComparisonKind, Row as ComparisonRow, RowMatch as ComparisonMatch,
-    TimingAnchor as ComparisonTimingAnchor,
+    Alignment as ComparisonAlignment, ChangeCheckStatus, Comparison, Kind as ComparisonKind,
+    Options as ComparisonOptions, Row as ComparisonRow, RowMatch as ComparisonMatch,
+    Scope as ComparisonScope, SearchResults as ComparisonSearchResults,
+    TimeWindow as ComparisonTimeWindow, TimingAnchor as ComparisonTimingAnchor, TimingThresholds,
 };
 pub use descriptors::{DescriptorReport, Lifetime, Step};
-pub use summary::{CallStats, Summary, SummarySort, Timing};
+pub use summary::{
+    CallStats, CountDeltas, ErrnoChange, ErrorStats, Summary, SummaryBudget, SummaryBudgetMetric,
+    SummaryBudgetStatus, SummaryChange, SummaryComparison, SummarySort, Timing, TimingDeltas,
+};
 
 pub const MAX_QUERY_CHARS: usize = 256;
 
 pub fn duration_delta_ms(working_ns: u64, failing_ns: u64) -> f64 {
     (i128::from(failing_ns) - i128::from(working_ns)) as f64 / 1_000_000.0
+}
+
+/// Parse nonnegative fractional milliseconds exactly to nanosecond precision.
+pub fn milliseconds_to_ns(text: &str) -> Option<u64> {
+    let (whole, fractional) = text.split_once('.').unwrap_or((text, ""));
+    if whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || (text.contains('.') && fractional.is_empty())
+        || fractional.len() > 6
+        || !fractional.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole = whole.parse::<u64>().ok()?;
+    let fraction = fractional.parse::<u64>().unwrap_or(0);
+    whole
+        .checked_mul(1_000_000)?
+        .checked_add(fraction * 10_u64.pow(6 - fractional.len() as u32))
 }
 
 const MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -305,17 +332,274 @@ struct Source {
     bytes: Vec<u8>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TraceInput {
+    pub paths: Vec<PathBuf>,
+    report: Option<InputReport>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InputReport {
+    Required(PathBuf),
+    Remembered(PathBuf),
+}
+
+impl From<Vec<PathBuf>> for TraceInput {
+    fn from(paths: Vec<PathBuf>) -> Self {
+        Self::new(paths, None)
+    }
+}
+
+impl TraceInput {
+    pub fn new(paths: Vec<PathBuf>, report: Option<PathBuf>) -> Self {
+        Self {
+            paths,
+            report: report.map(InputReport::Required),
+        }
+    }
+
+    pub fn remembered(paths: Vec<PathBuf>, report: Option<PathBuf>) -> Self {
+        Self {
+            paths,
+            report: report.map(InputReport::Remembered),
+        }
+    }
+
+    pub fn open(self) -> Result<Trace> {
+        let Some(report) = self.report else {
+            return Trace::open(self.paths);
+        };
+        ensure!(
+            self.paths.len() == 1,
+            "A capture report requires a single trace file"
+        );
+        let sources = Trace::read_sources(self.paths)?;
+        let (path, required) = match report {
+            InputReport::Required(path) => (path, true),
+            InputReport::Remembered(path) => (path, false),
+        };
+        let report = SyscallCaptureReport::read(&path).and_then(|report| {
+            report.verify_bytes(&sources[0].bytes)?;
+            Ok(report)
+        });
+        let (verified, warning) = match report {
+            Ok(report) => (
+                Some(VerifiedReport {
+                    path,
+                    report: Arc::new(report),
+                    explicit: required,
+                }),
+                None,
+            ),
+            Err(error) if required => return Err(error),
+            Err(error) => {
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                let warning = format!("{name} · {error:#}").chars().take(1024).collect();
+                (None, Some(warning))
+            }
+        };
+        let mut trace = Trace::parse(sources)?;
+        trace.verified_report = RwLock::new(verified);
+        trace.remembered_report_error = warning;
+        Ok(trace)
+    }
+}
+
 pub struct Trace {
     sources: Vec<Source>,
     events: Vec<Event>,
     groups: Vec<Group>,
     merge_order: MergeOrder,
+    capture_outcome: Option<CaptureOutcome>,
+    verified_report: RwLock<Option<VerifiedReport>>,
+    remembered_report_error: Option<String>,
     pub incomplete: usize,
     pub errors: usize,
 }
 
+struct VerifiedReport {
+    path: PathBuf,
+    report: Arc<SyscallCaptureReport>,
+    explicit: bool,
+}
+
+#[derive(Clone, Serialize)]
+pub struct CaptureOutcome {
+    pub stop_reason: String,
+    pub command_exit_status: Option<u8>,
+    bytes: u64,
+    sha256: String,
+    pub preset: SyscallFilter,
+}
+
+impl From<&SyscallCaptureReport> for CaptureOutcome {
+    fn from(report: &SyscallCaptureReport) -> Self {
+        Self {
+            stop_reason: report.stop_reason.clone(),
+            command_exit_status: report.command_exit_status,
+            bytes: report.bytes,
+            sha256: report.sha256.clone(),
+            preset: report.reviewed.options.filter,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub struct CapturePresetMismatch {
+    pub working: SyscallFilter,
+    pub failing: SyscallFilter,
+}
+
+struct CaptureCoverage {
+    sources: [SourceCapture; 2],
+    preset_mismatch: Option<CapturePresetMismatch>,
+}
+
+#[derive(Serialize)]
+struct SourceCapture {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture_outcome: Option<CaptureOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture_report_warning: Option<String>,
+}
+
+impl CaptureCoverage {
+    fn new(traces: &[Arc<Trace>; 2]) -> Self {
+        let sources = traces.each_ref().map(|trace| trace.capture_source());
+        let [working, failing] = sources
+            .each_ref()
+            .map(|side| side.capture_outcome.as_ref().map(|outcome| outcome.preset));
+        let preset_mismatch = working.zip(failing).and_then(|(working, failing)| {
+            (working != failing).then_some(CapturePresetMismatch { working, failing })
+        });
+        Self {
+            sources,
+            preset_mismatch,
+        }
+    }
+
+    fn inconclusive(&self) -> bool {
+        self.preset_mismatch.is_some()
+            || self.sources.iter().any(|side| {
+                side.capture_report_warning.is_some()
+                    || side
+                        .capture_outcome
+                        .as_ref()
+                        .is_some_and(|outcome| outcome.command_exit_status.is_none())
+            })
+    }
+}
+
+pub struct CaptureReportAttachment {
+    trace: Arc<Trace>,
+    path: PathBuf,
+    report: Arc<SyscallCaptureReport>,
+}
+
+impl CaptureReportAttachment {
+    pub fn attach(self) -> u64 {
+        let bytes = self.report.bytes;
+        *self
+            .trace
+            .verified_report
+            .write()
+            .expect("trace report lock") = Some(VerifiedReport {
+            path: self.path,
+            report: self.report,
+            explicit: true,
+        });
+        bytes
+    }
+}
+
 impl Trace {
     pub fn open(paths: Vec<PathBuf>) -> Result<Self> {
+        Self::parse(Self::read_sources(paths)?)
+    }
+
+    pub fn open_with_capture_report(path: PathBuf, report_path: &Path) -> Result<Self> {
+        TraceInput::new(vec![path], Some(report_path.to_path_buf())).open()
+    }
+
+    pub fn open_capture(capture: &SyscallCapture) -> Result<Self> {
+        let report = capture.report()?;
+        let mut trace = Self::open_verified_capture(capture.path.clone(), &report)?;
+        trace.capture_outcome = Some((&report).into());
+        Ok(trace)
+    }
+
+    fn open_verified_capture(path: PathBuf, report: &SyscallCaptureReport) -> Result<Self> {
+        let sources = Self::read_sources(vec![path])?;
+        report.verify_bytes(&sources[0].bytes)?;
+        Self::parse(sources)
+    }
+
+    pub fn prepare_capture_report(
+        self: &Arc<Self>,
+        path: PathBuf,
+    ) -> Result<CaptureReportAttachment> {
+        let [source] = self.sources.as_slice() else {
+            anyhow::bail!("A capture report requires a single trace file");
+        };
+        let report = verify_syscall_capture_report(&source.path, &path)?;
+        report.verify_bytes(&source.bytes).context(
+            "The loaded trace differs from the file on disk. Reopen it to attach the capture report.",
+        )?;
+        Ok(CaptureReportAttachment {
+            trace: self.clone(),
+            path,
+            report: Arc::new(report),
+        })
+    }
+
+    pub fn verified_capture_report(&self) -> Option<(PathBuf, Arc<SyscallCaptureReport>)> {
+        self.verified_report
+            .read()
+            .expect("trace report lock")
+            .as_ref()
+            .map(|verified| (verified.path.clone(), verified.report.clone()))
+    }
+
+    pub fn take_report_path_to_remember(&self) -> Option<PathBuf> {
+        // A background reopen may finish after another window has linked a new report.
+        let mut verified = self.verified_report.write().expect("trace report lock");
+        let verified = verified.as_mut()?;
+        std::mem::take(&mut verified.explicit).then(|| verified.path.clone())
+    }
+
+    pub fn clear_verified_capture_report(&self) {
+        *self.verified_report.write().expect("trace report lock") = None;
+    }
+
+    pub fn capture_outcome(&self) -> Option<CaptureOutcome> {
+        self.capture_source().capture_outcome
+    }
+
+    pub fn capture_report_warning(&self) -> Option<String> {
+        self.capture_source().capture_report_warning
+    }
+
+    fn capture_source(&self) -> SourceCapture {
+        let verified = self.verified_report.read().expect("trace report lock");
+        let capture_outcome = self.capture_outcome.clone().or_else(|| {
+            verified
+                .as_ref()
+                .map(|verified| verified.report.as_ref().into())
+        });
+        let capture_report_warning = capture_outcome
+            .is_none()
+            .then(|| self.remembered_report_error.clone())
+            .flatten();
+        SourceCapture {
+            capture_outcome,
+            capture_report_warning,
+        }
+    }
+
+    fn read_sources(paths: Vec<PathBuf>) -> Result<Vec<Source>> {
         let hints = file_pids(&paths)?;
         let mut sources = Vec::new();
         let mut remaining = MAX_BYTES;
@@ -333,7 +617,7 @@ impl Trace {
             remaining -= bytes.len();
             sources.push(Source { path, pid, bytes });
         }
-        Self::parse(sources)
+        Ok(sources)
     }
 
     fn parse(sources: Vec<Source>) -> Result<Self> {
@@ -465,6 +749,9 @@ impl Trace {
             events,
             groups,
             merge_order,
+            capture_outcome: None,
+            verified_report: RwLock::default(),
+            remembered_report_error: None,
             incomplete,
             errors,
         })

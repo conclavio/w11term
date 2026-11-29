@@ -6,12 +6,14 @@ pub(in crate::ssh::triage::packet_capture::local) fn write_excerpt(
     source: &mut (impl Read + Seek),
     bytes: u64,
     output: &mut impl Write,
+    allow_empty: bool,
     mut selected: impl FnMut(Option<i128>, Option<&ip::Packet>) -> bool,
 ) -> Result<u32> {
     let mut section = None;
     let mut interfaces = Vec::new();
     let mut written_interfaces = 0;
     let mut packets = 0;
+    let mut first_interface = None;
     walk(source, bytes, |source, block, entry| {
         match entry {
             Entry::Section(order) => {
@@ -19,7 +21,13 @@ pub(in crate::ssh::triage::packet_capture::local) fn write_excerpt(
                 interfaces.clear();
                 written_interfaces = 0;
             }
-            Entry::Interface(interface) => interfaces.push(interface),
+            Entry::Interface(interface) => {
+                if allow_empty && first_interface.is_none() {
+                    let order = section.context("Missing excerpt section")?;
+                    first_interface = Some((order, interface.clone()));
+                }
+                interfaces.push(interface);
+            }
             Entry::Packet {
                 interface,
                 captured,
@@ -77,6 +85,14 @@ pub(in crate::ssh::triage::packet_capture::local) fn write_excerpt(
         }
         Ok(())
     })?;
+    if allow_empty && packets == 0 {
+        if let Some((order, interface)) = first_interface {
+            write_section(output, order)?;
+            write_interface(output, order, &interface)?;
+        } else {
+            write_section(output, section.context("Missing excerpt section")?)?;
+        }
+    }
     Ok(packets)
 }
 
@@ -162,8 +178,13 @@ mod tests {
         let mut output = Vec::new();
         let size = source.len() as u64;
         assert_eq!(
-            write_excerpt(&mut Cursor::new(source), size, &mut output, |time, _| time
-                .is_none())
+            write_excerpt(
+                &mut Cursor::new(source),
+                size,
+                &mut output,
+                false,
+                |time, _| time.is_none()
+            )
             .unwrap(),
             1
         );
@@ -220,9 +241,13 @@ mod tests {
         let mut output = Vec::new();
         let size = source.len() as u64;
         assert_eq!(
-            write_excerpt(&mut Cursor::new(&source), size, &mut output, |ns, _| {
-                ns.is_some_and(|ns| (234_567_890..234_567_891).contains(&ns))
-            })
+            write_excerpt(
+                &mut Cursor::new(&source),
+                size,
+                &mut output,
+                false,
+                |ns, _| { ns.is_some_and(|ns| (234_567_890..234_567_891).contains(&ns)) }
+            )
             .unwrap(),
             1
         );

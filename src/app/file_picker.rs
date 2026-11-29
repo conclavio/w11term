@@ -7,6 +7,7 @@ use std::{
     rc::Rc,
 };
 use w11term::diagnostic_history::Kind;
+use w11term::profiles::SftpStartFolder;
 use windows::{
     Win32::{
         Foundation::{ERROR_CANCELLED, HWND},
@@ -27,6 +28,10 @@ pub(super) enum Purpose {
     DotfileFragment(PathBuf),
     PrivatePageMarkdown,
     SavePrivatePageMarkdown(String),
+    WorkspaceFile {
+        save: bool,
+    },
+    WorkspaceShortcut(String),
     SaveDotfilesBundle {
         current: PathBuf,
         suggestion: String,
@@ -49,7 +54,7 @@ pub(super) enum Purpose {
         certificate: bool,
     },
     Folder,
-    DefaultDownloadFolder,
+    SftpStartFolder(SftpStartFolder),
     DownloadFolder,
     Save(String),
     SaveWindowsZip(String),
@@ -80,12 +85,13 @@ pub(super) enum Purpose {
     CompareTriageReport(PathBuf),
     SaveTriageReport(PathBuf),
     SaveCpuProfile(PathBuf),
+    VerifyRawPerfData(PathBuf),
     OpenPacketCapture(PathBuf),
     ComparePacketCapture(PathBuf),
     SavePacketCapture(PathBuf),
     CaptureReport {
         capture: PathBuf,
-        kind: CaptureFileKind,
+        kind: CaptureReportKind,
         save: bool,
     },
     CaptureSettings {
@@ -94,10 +100,17 @@ pub(super) enum Purpose {
         save: bool,
     },
     SavePacketExcerpt(PathBuf, &'static str),
+    SavePacketExcerptZip(PathBuf),
+    PacketExcerptFolder {
+        path: PathBuf,
+        mode: PacketExcerptFolderMode,
+    },
     WiresharkExecutable(PathBuf),
     OpenSyscallTrace(PathBuf),
     SaveSyscallTrace(PathBuf),
     SyscallComparison,
+    OpenSyscallComparisonSettings(PathBuf),
+    SyscallSummaryComparison,
     CpuComparison,
     TriageComparison,
     PacketComparison,
@@ -115,6 +128,13 @@ pub(super) enum RolloutReceiptKind {
 pub(super) enum CaptureFileKind {
     Packet,
     Syscall,
+    Cpu,
+}
+
+pub(super) enum CaptureReportKind {
+    Packet,
+    Syscall,
+    CpuProfile,
 }
 
 #[derive(Clone, Copy)]
@@ -122,6 +142,12 @@ pub(super) enum DiagnosticStage {
     Open,
     Baseline,
     Candidate(Kind),
+}
+
+pub(super) enum PacketExcerptFolderMode {
+    Open,
+    Export,
+    Import,
 }
 
 fn is_local_folder(folder: &Path) -> bool {
@@ -282,26 +308,30 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::OpenRecording
                 | Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenTriageReport(_)
+                | Purpose::VerifyRawPerfData(_)
                 | Purpose::CompareTriageReport(_)
                 | Purpose::OpenPacketCapture(_)
+                | Purpose::PacketExcerptFolder { .. }
                 | Purpose::CaptureReport { save: false, .. }
                 | Purpose::CaptureSettings { save: false, .. }
                 | Purpose::ComparePacketCapture(_)
                 | Purpose::WiresharkExecutable(_)
                 | Purpose::OpenSyscallTrace(_)
+                | Purpose::OpenSyscallComparisonSettings(_)
                 | Purpose::FlameGraph { export: false, .. }
                 | Purpose::SshConfig(_)
                 | Purpose::DotfilesBundle(_)
                 | Purpose::RolloutReceipt { save: false, .. }
                 | Purpose::DotfileFragment(_)
                 | Purpose::PrivatePageMarkdown
+                | Purpose::WorkspaceFile { save: false }
                 | Purpose::ToolBundle(_)
                 | Purpose::ToolExecutable(_)
                 | Purpose::OpenSshHostList
                 | Purpose::OpenSshGroupDefinition
                 | Purpose::SshIdentity { .. }
                 | Purpose::Folder
-                | Purpose::DefaultDownloadFolder
+                | Purpose::SftpStartFolder(_)
                 | Purpose::DownloadFolder
         ) {
             FileOpenDialog
@@ -322,12 +352,25 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     ..
                 }
         );
-        let setting_download_folder = matches!(purpose, Purpose::DefaultDownloadFolder);
+        let setting_sftp_folder = matches!(purpose, Purpose::SftpStartFolder(_));
         let comparison_formats = matches!(
             purpose,
             Purpose::SyscallComparison | Purpose::TriageComparison | Purpose::PacketComparison
         );
         let cookie = match purpose {
+            Purpose::OpenSyscallComparisonSettings(trace_path) => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(w!("Load syscall comparison settings"))?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("JSON comparison report (*.json)"),
+                    pszSpec: w!("*.json"),
+                }])?;
+                options |= FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT;
+                if let Some(folder) = trace_path.parent() {
+                    local_folder(&dialog, folder);
+                }
+                None
+            }
             Purpose::SaveSyscallTrace(path) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 dialog.SetTitle(w!("Save syscall trace"))?;
@@ -430,6 +473,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     pszName: match kind {
                         CaptureFileKind::Packet => w!("Packet capture settings"),
                         CaptureFileKind::Syscall => w!("Syscall capture settings"),
+                        CaptureFileKind::Cpu => w!("CPU capture settings"),
                     },
                     pszSpec: w!("*.json"),
                 }])?;
@@ -439,12 +483,15 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     (CaptureFileKind::Packet, false) => w!("Open packet capture settings"),
                     (CaptureFileKind::Syscall, true) => w!("Save syscall capture settings"),
                     (CaptureFileKind::Syscall, false) => w!("Open syscall capture settings"),
+                    (CaptureFileKind::Cpu, true) => w!("Save CPU capture settings"),
+                    (CaptureFileKind::Cpu, false) => w!("Open CPU capture settings"),
                 })?;
                 if save {
                     dialog.SetDefaultExtension(w!("json"))?;
                     dialog.SetFileName(match kind {
                         CaptureFileKind::Packet => w!("packet-capture-settings.json"),
                         CaptureFileKind::Syscall => w!("syscall-capture-settings.json"),
+                        CaptureFileKind::Cpu => w!("cpu-capture-settings.json"),
                     })?;
                     options &= !FOS_OVERWRITEPROMPT;
                     options |= FOS_NOTESTFILECREATE;
@@ -490,10 +537,12 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 dialog.SetTitle(match (&kind, save) {
-                    (CaptureFileKind::Packet, true) => w!("Save packet capture report"),
-                    (CaptureFileKind::Packet, false) => w!("Open packet capture report"),
-                    (CaptureFileKind::Syscall, true) => w!("Save syscall capture report"),
-                    (CaptureFileKind::Syscall, false) => w!("Open syscall capture report"),
+                    (CaptureReportKind::Packet, true) => w!("Save packet capture report"),
+                    (CaptureReportKind::Packet, false) => w!("Open packet capture report"),
+                    (CaptureReportKind::Syscall, true) => w!("Save syscall capture report"),
+                    (CaptureReportKind::Syscall, false) => w!("Open syscall capture report"),
+                    (CaptureReportKind::CpuProfile, true) => w!("Save CPU profile report"),
+                    (CaptureReportKind::CpuProfile, false) => w!("Open CPU profile report"),
                 })?;
                 if save {
                     dialog.SetDefaultExtension(w!("json"))?;
@@ -504,8 +553,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
                     pszName: match kind {
-                        CaptureFileKind::Packet => w!("Packet capture report"),
-                        CaptureFileKind::Syscall => w!("Syscall capture report"),
+                        CaptureReportKind::Packet => w!("Packet capture report"),
+                        CaptureReportKind::Syscall => w!("Syscall capture report"),
+                        CaptureReportKind::CpuProfile => w!("CPU profile report"),
                     },
                     pszSpec: w!("*.json"),
                 }])?;
@@ -515,6 +565,44 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 dialog.SetFileName(PCWSTR(wide.as_ptr()))?;
                 if let Some(folder) = capture.parent() {
                     local_folder(&dialog, folder);
+                }
+                None
+            }
+            Purpose::PacketExcerptFolder { path, mode } => {
+                dialog.SetTitle(match mode {
+                    PacketExcerptFolderMode::Open => w!("Open paired packet excerpts"),
+                    PacketExcerptFolderMode::Export => {
+                        w!("Choose a folder for paired packet excerpts")
+                    }
+                    PacketExcerptFolderMode::Import => {
+                        w!("Choose a folder for imported packet excerpts")
+                    }
+                })?;
+                options |= FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                if let Some(folder) = path.parent() {
+                    local_folder(&dialog, folder);
+                }
+                None
+            }
+            Purpose::SavePacketExcerptZip(folder) => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(w!("Save packet excerpt ZIP"))?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("ZIP archive"),
+                    pszSpec: w!("*.zip"),
+                }])?;
+                dialog.SetDefaultExtension(w!("zip"))?;
+                let mut name = folder
+                    .file_name()
+                    .unwrap_or(std::ffi::OsStr::new("packet-excerpts"))
+                    .to_os_string();
+                name.push(".zip");
+                let wide: Vec<_> = name.encode_wide().chain(Some(0)).collect();
+                dialog.SetFileName(PCWSTR(wide.as_ptr()))?;
+                options &= !FOS_OVERWRITEPROMPT;
+                options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
+                if let Some(parent) = folder.parent() {
+                    local_folder(&dialog, parent);
                 }
                 None
             }
@@ -560,6 +648,25 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 dialog.SetFileName(w!("cpu-profile.folded"))?;
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT | FOS_NOTESTFILECREATE;
                 options &= !FOS_OVERWRITEPROMPT;
+                if let Some(folder) = path.parent() {
+                    local_folder(&dialog, folder);
+                }
+                None
+            }
+            Purpose::VerifyRawPerfData(path) => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                options |= FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT;
+                dialog.SetTitle(w!("Choose raw perf recording"))?;
+                dialog.SetFileTypes(&[
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("Raw perf recordings"),
+                        pszSpec: w!("*.data"),
+                    },
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("All files"),
+                        pszSpec: w!("*.*"),
+                    },
+                ])?;
                 if let Some(folder) = path.parent() {
                     local_folder(&dialog, folder);
                 }
@@ -703,6 +810,52 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 None
             }
+            Purpose::WorkspaceFile { save } => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(if save {
+                    w!("Export workspace")
+                } else {
+                    w!("Import workspace")
+                })?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Workspace JSON"),
+                    pszSpec: w!("*.json"),
+                }])?;
+                dialog.SetDefaultExtension(w!("json"))?;
+                options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                if save {
+                    dialog.SetFileName(w!("workspace.json"))?;
+                    options &= !FOS_OVERWRITEPROMPT;
+                    options |= FOS_NOTESTFILECREATE;
+                } else {
+                    options |= FOS_FILEMUSTEXIST;
+                }
+                None
+            }
+            Purpose::WorkspaceShortcut(suggestion) => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(w!("Save Windows shortcut"))?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Windows shortcut"),
+                    pszSpec: w!("*.lnk"),
+                }])?;
+                dialog.SetDefaultExtension(w!("lnk"))?;
+                let filename: Vec<_> = suggestion.encode_utf16().chain([0]).collect();
+                dialog.SetFileName(PCWSTR(filename.as_ptr()))?;
+                if let Ok(desktop) = SHGetKnownFolderItem::<IShellItem>(
+                    &FOLDERID_Desktop,
+                    KNOWN_FOLDER_FLAG(0),
+                    None,
+                ) {
+                    let _ = dialog.SetDefaultFolder(&desktop);
+                }
+                options |= FOS_PATHMUSTEXIST
+                    | FOS_DONTADDTORECENT
+                    | FOS_NOTESTFILECREATE
+                    | FOS_NODEREFERENCELINKS;
+                options &= !FOS_OVERWRITEPROMPT;
+                None
+            }
             Purpose::PrivatePageMarkdown => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 dialog.SetTitle(w!("Open private page Markdown"))?;
@@ -812,12 +965,17 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 None
             }
             Purpose::Folder
-            | Purpose::DefaultDownloadFolder
+            | Purpose::SftpStartFolder(_)
             | Purpose::DownloadFolder
             | Purpose::UploadFolder
             | Purpose::CompareLocalFolder => {
                 dialog.SetTitle(match purpose {
-                    Purpose::DefaultDownloadFolder => w!("Choose the default SFTP download folder"),
+                    Purpose::SftpStartFolder(SftpStartFolder::Upload) => {
+                        w!("Choose the default SFTP upload folder")
+                    }
+                    Purpose::SftpStartFolder(SftpStartFolder::Download) => {
+                        w!("Choose the default SFTP download folder")
+                    }
                     Purpose::DownloadFolder => w!("Choose a download destination folder"),
                     Purpose::UploadFolder => w!("Choose a folder to upload"),
                     Purpose::CompareLocalFolder => w!("Choose a Windows folder for comparison"),
@@ -889,6 +1047,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::GroupRunComparison(_)
             | Purpose::FolderComparison
             | Purpose::SyscallComparison
+            | Purpose::SyscallSummaryComparison
             | Purpose::CpuComparison
             | Purpose::TriageComparison
             | Purpose::PacketComparison
@@ -950,6 +1109,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Save syscall comparison"),
                         "syscall-comparison.txt",
                         w!("txt"),
+                    ),
+                    Purpose::SyscallSummaryComparison => (
+                        w!("Save syscall summary comparison"),
+                        "syscall-summary-comparison.json",
+                        w!("json"),
                     ),
                     Purpose::CpuComparison => (
                         w!("Save CPU profile comparison"),
@@ -1016,7 +1180,12 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 dialog.SetDefaultExtension(extension)?;
                 // The atomic writer creates its own sibling file and reports any write errors.
                 options |= FOS_NOTESTFILECREATE;
-                if comparison_formats || matches!(purpose, Purpose::CpuComparison) {
+                if comparison_formats
+                    || matches!(
+                        purpose,
+                        Purpose::CpuComparison | Purpose::SyscallSummaryComparison
+                    )
+                {
                     options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                     options &= !FOS_OVERWRITEPROMPT;
                     None
@@ -1057,7 +1226,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 .collect();
         }
         let path = shell_path(&dialog.GetResult()?)?;
-        if setting_download_folder {
+        if setting_sftp_folder {
             anyhow::ensure!(
                 is_local_folder(&path),
                 "Choose a folder on a local Windows drive"

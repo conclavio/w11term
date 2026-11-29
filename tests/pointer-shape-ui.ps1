@@ -142,9 +142,5 @@ try {
     Wait-Focus $right
 } finally {
     $null = [PointerProbe]::SetPhysicalCursorPos($previous.X, $previous.Y)
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

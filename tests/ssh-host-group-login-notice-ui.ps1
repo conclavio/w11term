@@ -3,6 +3,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+. (Join-Path $PSScriptRoot 'support/cursor-cell.ps1')
+. (Join-Path $PSScriptRoot 'support/tab-context.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
@@ -135,9 +137,13 @@ try {
     Check-LoginReportExport $report
     Click-Button "Open SSH login pane $east"
     Wait-Focus $east
-    Click-Button 'Attention inbox, 0 unread'
+    Show-CursorWindow
+    $groupTitle = "SSH group${dot}Notices"
+    Invoke-Button (Open-Context $groupTitle 'Show tab alerts')
+    $null = Wait-Until 'the inbox is scoped to the SSH group tab' { Find-Element "Alerts for $groupTitle" -Visible }
     Click-Button $viewResults
     Click-Button 'Back to inbox'
+    $null = Wait-Until 'returning from the login report keeps the SSH group scope' { Find-Element "Alerts for $groupTitle" -Visible }
     Click-Button "Read${dot}SSH group${dot}Notices${dot}$message"
     $null = Wait-Until 'visiting the notice selects the original roster and marks it read' {
         (Find-Element 'Host filter') -and (Find-Element 'Attention inbox, 0 unread' $button)
@@ -146,9 +152,5 @@ try {
 } catch {
     throw ($_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace)
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

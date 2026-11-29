@@ -109,9 +109,5 @@ try {
     Run-Palette 'Use profile tab color'
     Selected-Tab 'Palette PowerShell (Green tab)'
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

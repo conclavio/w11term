@@ -16,7 +16,12 @@ $known = if ($elevated) {
 $before = [IO.File]::ReadAllText($profiles)
 $peer = ($before | ConvertFrom-Json).profiles.'palette-ssh'
 $endpoint = "$($peer.user)@$($peer.host):$($peer.port)"
+$recentHistory = Join-Path $env:W11TERM_DATA_DIR 'recent-ssh-addresses.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'selection-clipboard.txt'
 $label = 'Quick connect' + [char]0x2026
+$selectionAction = 'Quick connect from selected address'
+$directoryName = 'Remote starting directory'
+$startingDirectory = '/srv/Pilot''s Work'
 $menu = [System.Windows.Automation.ControlType]::MenuItem
 $edit = [System.Windows.Automation.ControlType]::Edit
 $combo = [System.Windows.Automation.ControlType]::ComboBox
@@ -45,23 +50,41 @@ function Address {
         throw "$_ Address mounted: $mounted. Foreground HWND: $([FixtureMessages]::GetForegroundWindow()), fixture HWND: $window. Focus: $focus"
     }
 }
-function Stop-Fixture {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
+function Directory {
+    Wait-Until 'remote starting directory field' {
+        $field = Find-Element $directoryName $edit
+        if ($field) { $field.GetCurrentPattern($value) }
     }
-    $app.Dispose()
+}
+function Stop-Fixture {
+    Close-FixtureApp $app
 }
 function Wait-Control {
     $null = Wait-Until 'fixture control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
 }
-function Wait-Connected {
+function Wait-Connected([string]$Ready = 'ready') {
     $id = Wait-Until 'one-off SSH tab becomes the active pane' {
         $pane = Sessions | Where-Object { $_.active -and $_.label -ceq $endpoint }
         if ($pane) { $pane.id }
     }
-    Wait-Text $id 'ready'
+    Wait-Text $id $Ready
     Send-Remote $id 'quick-connect-echo'
+}
+function Select-TerminalText([string]$Text) {
+    $document = [System.Windows.Automation.ControlType]::Document
+    $textPattern = [System.Windows.Automation.TextPattern]::Pattern
+    $title = 'Terminal ' + [char]0xb7 + " $endpoint"
+    $range = Wait-Until "terminal range for '$Text'" {
+        $surface = Find-Element $title $document
+        if ($surface) { $surface.GetCurrentPattern($textPattern).DocumentRange.FindText($Text, $false, $false) }
+    }
+    $range.Select()
+    $null = Wait-Until 'the terminal selection matches the address' {
+        $surface = Find-Element $title $document
+        if ($surface) {
+            (@($surface.GetCurrentPattern($textPattern).GetSelection() | ForEach-Object { $_.GetText(-1) }) -join '') -ceq $Text
+        }
+    }
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--demo','--profiles',('"' + $profiles + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -73,13 +96,36 @@ try {
     (Address).SetValue("ssh://$endpoint/path")
     Click 'Connect'
     $null = Wait-Until 'invalid address message' { Find-Element 'Enter an SSH address without spaces, a path, query, or fragment' }
+    if ([IO.File]::Exists($recentHistory)) { throw 'An invalid address entered recent history' }
 
     Press-Key 0x77 # Select the original terminal lab tab.
     $null = Wait-Until 'Quick Connect editor hidden' { !(Find-Element 'SSH destination' $edit) }
     Run-Palette $label
     $address = Address
     if ($address.Current.Value -cne "ssh://$endpoint/path") { throw 'The palette did not reopen the current draft' }
-    $address.SetValue("ssh://$endpoint")
+    $unsupported = "ssh ssh://$endpoint uptime"
+    $address.SetValue($unsupported)
+    Click 'Review SSH command'
+    $null = Wait-Until 'remote command is rejected' {
+        Find-Element 'Enter one SSH destination and omit the remote command'
+    }
+    if ((Address).Current.Value -cne $unsupported -or (Find-Element 'Connect' $button).Current.IsEnabled) {
+        throw 'The rejected command changed the draft or enabled Connect'
+    }
+
+    $identityFile = Join-Path $State 'example private key'
+    (Address).SetValue(('ssh -o IdentityFile="{0}" -p {1} ssh://{2}@{3}' -f $identityFile,$peer.port,$peer.user,$peer.host))
+    Click 'Review SSH command'
+    $null = Wait-Until 'review fills both the address and the literal Windows key path' {
+        $destination = Find-Element 'SSH destination' $edit
+        $keyField = Find-Element 'Private key file' $edit
+        $destination -and $keyField -and
+            $destination.GetCurrentPattern($value).Current.Value -ceq "ssh://$endpoint" -and
+            $keyField.GetCurrentPattern($value).Current.Value -ceq $identityFile
+    }
+    if ([IO.File]::Exists($recentHistory) -or (Find-Element 'Accept and save' $button)) {
+        throw 'Reviewing an SSH command recorded a destination or attempted SSH'
+    }
 
     $authentication = Wait-Until 'authentication selector' { Find-Element 'Authentication' $combo }
     $expand = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
@@ -99,9 +145,24 @@ try {
     }
     $popup = (Find-Element 'Authentication' $combo).GetCurrentPattern($expand)
     if ($popup.Current.ExpandCollapseState -eq 'Expanded') { $popup.Collapse() }
+    (Directory).SetValue('relative/project')
+    Click 'Connect'
+    $null = Wait-Until 'relative directory is rejected before connecting' {
+        Find-Element 'Enter an absolute remote directory'
+    }
+    if ([IO.File]::Exists($recentHistory) -or (Find-Element 'Accept and save' $button)) {
+        throw 'An invalid starting directory recorded a destination or attempted SSH'
+    }
+    (Directory).SetValue($startingDirectory)
     Click 'Connect'
     Click 'Accept and save'
-    Wait-Connected
+    Wait-Connected 'workspace-command-started'
+    $history = [IO.File]::ReadAllText($recentHistory) | ConvertFrom-Json
+    if ($history.version -ne 1 -or @($history.addresses).Count -ne 1 -or
+        $history.addresses[0] -cne "ssh://$endpoint" -or
+        @($history.PSObject.Properties.Name | Where-Object { $_ -cnotin 'version','addresses' }).Count) {
+        throw 'Quick Connect history did not contain just the submitted destination'
+    }
     if (Find-Element 'Quick connect' $tab) { throw 'The editor did not become the SSH tab' }
     if (!(Test-Path -LiteralPath $known) -or !(Get-Content -LiteralPath $known -Raw).Contains("[$($peer.host)]:$($peer.port)")) {
         throw 'Quick Connect did not save the accepted host key in the fixture home'
@@ -117,6 +178,59 @@ try {
     Wait-Control
     Wait-Connected
     if (Find-Element 'Accept and save' $button) { throw 'The CLI launch did not reuse the verified host key' }
+    Run-Palette $label
+    if ((Address).Current.Value) { throw 'A new Quick Connect draft unexpectedly selected a destination' }
+    Invoke-Button (Get-NativeMenuAction 'Recent addresses' "ssh://$endpoint" -VisibleItem)
+    $null = Wait-Until 'choosing history fills the native edit field' {
+        $field = Find-Element 'SSH destination' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq "ssh://$endpoint"
+    }
+    if ((Address).Current.Value -cne "ssh://$endpoint") { throw 'Choosing history did not refill the destination' }
+    if ((Directory).Current.Value) { throw 'Recent history restored the earlier starting directory' }
+    $auth = (Find-Element 'Authentication' $combo).GetCurrentPattern($selection).Current.GetSelection()
+    if ($auth.Count -ne 1 -or $auth[0].Current.Name -cne 'Windows SSH agent' -or @((Sessions)).Count -ne 1) {
+        throw 'Choosing a recent address restored authentication or opened a new SSH connection'
+    }
+    Invoke-Button (Get-NativeMenuAction 'Recent addresses' 'Clear recent addresses' -VisibleItem)
+    $null = Wait-Until 'recent addresses are removed without editing the draft' {
+        !(Find-Element 'Recent addresses' $button) -and
+            !$(([IO.File]::ReadAllText($recentHistory) | ConvertFrom-Json).addresses.Count)
+    }
+    if ((Address).Current.Value -cne "ssh://$endpoint") { throw 'Clearing history changed the current destination' }
+    $manualDraft = 'other@manual-draft.test'
+    (Address).SetValue($manualDraft)
+    (Directory).SetValue($startingDirectory)
+    $remote = (Sessions | Where-Object label -ceq $endpoint).id
+    Press-Key 0x77 # The original command-line SSH pane.
+    Wait-Focus $remote
+    $invalid = 'https://docs.example.test/'
+    $selected = 'ssh://fixture@[2001:db8::1]:2222'
+    Send-Remote $remote $invalid
+    Send-Remote $remote $selected
+    Run-Palette 'Enable read-only pane input'
+    $null = Wait-Until 'the source pane is read-only' { (Sessions | Where-Object id -eq $remote).read_only }
+    Select-TerminalText $invalid
+    Invoke-NativeMenuAction 'Tab menu' $selectionAction
+    Click ('Select one SSH address with a username. Use an ssh:// address  ' + [char]0xb7 + '  Dismiss')
+    Wait-Focus $remote
+    Select-TerminalText $selected
+    Run-Palette $selectionAction
+    if ((Address).Current.Value -cne $selected) { throw 'The picker did not fill the selected SSH address' }
+    if ((Directory).Current.Value) { throw 'A new review inherited the other draft directory' }
+    $selectedTab = 'Quick connect review'
+    if (!(Find-Element $selectedTab $tab) -or @((Sessions)).Count -ne 1 -or
+        ([IO.File]::ReadAllText($recentHistory) | ConvertFrom-Json).addresses.Count -or
+        [IO.File]::Exists($env:W11TERM_TEST_COPY_FILE)) {
+        throw 'Opening an address from a selection wrote to the clipboard or started a connection'
+    }
+    Click 'Cancel'
+    $null = Wait-Until 'the prefilled draft closes independently' { !(Find-Element $selectedTab $tab) }
+    Run-Palette $label
+    $reopenedAddress = (Address).Current.Value
+    $reopenedDirectory = (Directory).Current.Value
+    if ($reopenedAddress -cne $manualDraft -or $reopenedDirectory -cne $startingDirectory) {
+        throw "Quick Connect replaced the older draft. Found address '$reopenedAddress' and directory '$reopenedDirectory'."
+    }
     if ([IO.File]::ReadAllText($profiles) -cne $before) { throw 'The direct SSH launch changed the profiles catalog' }
 } finally {
     Stop-Fixture

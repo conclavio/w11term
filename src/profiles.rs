@@ -1,5 +1,6 @@
 //! Profile persistence preserves unrelated JSON fields and replaces the file atomically.
 use crate::options::{Profiles, SshOptions, SshRecipientSets, SshRosterDefaults, load_profiles};
+use crate::workspace::WorkspaceIdentity;
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -55,11 +56,34 @@ pub enum ImportedGroupMember<'a> {
 const SHARE_TOKEN: &str = "folder_share_id";
 const SHARE_EPOCH: &str = "folder_share_epoch";
 const PINNED_PROFILES: &str = "pinned_profiles";
+const PINNED_WORKSPACES: &str = "pinned_workspaces";
 const STARTUP_PROFILE: &str = "startup_profile";
-const SFTP_DOWNLOAD_FOLDER: &str = "sftp_download_folder";
+const STARTUP_WORKSPACE: &str = "startup_workspace";
 const SSH_HOST_GROUPS: &str = "ssh_host_groups";
 const SSH_RECIPIENT_SETS: &str = "ssh_recipient_sets";
 const SSH_HOST_GROUP_DEFAULTS: &str = "ssh_host_group_defaults";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SftpStartFolder {
+    Upload,
+    Download,
+}
+
+impl SftpStartFolder {
+    fn field(self) -> &'static str {
+        match self {
+            Self::Upload => "sftp_upload_folder",
+            Self::Download => "sftp_download_folder",
+        }
+    }
+
+    pub fn direction(self) -> &'static str {
+        match self {
+            Self::Upload => "upload",
+            Self::Download => "download",
+        }
+    }
+}
 
 enum RosterDefaultsEdit {
     Set(String, SshRosterDefaults),
@@ -94,7 +118,9 @@ impl SavedSshGroup {
 struct CatalogEdit {
     order: Option<Vec<String>>,
     pinned_profiles: Option<BTreeSet<String>>,
+    pinned_workspaces: Option<BTreeSet<WorkspaceIdentity>>,
     startup: Option<Option<String>>, // None leaves the setting untouched.
+    startup_workspace: Option<Option<WorkspaceIdentity>>,
     ssh_host_groups: Option<BTreeMap<String, Vec<String>>>,
     ssh_recipient_sets: Option<BTreeMap<String, SshRecipientSets>>,
     roster_defaults: Option<RosterDefaultsEdit>,
@@ -617,6 +643,26 @@ impl ProfileStore {
         })
     }
 
+    pub fn set_workspace_pin(
+        &self,
+        workspace: &WorkspaceIdentity,
+        pinned: bool,
+    ) -> Result<Profiles> {
+        workspace.validate()?;
+        self.modify(|_, catalog| {
+            let mut pins = catalog.pinned_workspaces.clone();
+            if pinned {
+                pins.insert(workspace.clone());
+            } else {
+                pins.remove(workspace);
+            }
+            Ok(CatalogEdit {
+                pinned_workspaces: Some(pins),
+                ..Default::default()
+            })
+        })
+    }
+
     pub fn set_startup_profile(
         &self,
         name: Option<&str>,
@@ -635,6 +681,26 @@ impl ProfileStore {
             }
             Ok(CatalogEdit {
                 startup: Some(name.map(str::to_owned)),
+                ..Default::default()
+            })
+        })
+    }
+
+    pub fn set_startup_workspace(
+        &self,
+        workspace: Option<WorkspaceIdentity>,
+        expected: Option<&WorkspaceIdentity>,
+    ) -> Result<Profiles> {
+        if let Some(identity) = &workspace {
+            identity.validate()?;
+        }
+        self.modify(|_, catalog| {
+            ensure!(
+                catalog.startup_workspace.as_ref() == expected,
+                "The startup workspace changed on disk; choose again"
+            );
+            Ok(CatalogEdit {
+                startup_workspace: Some(workspace),
                 ..Default::default()
             })
         })
@@ -833,11 +899,20 @@ impl ProfileStore {
     }
 
     pub fn sftp_download_folder(&self, name: &str, peer: &BookmarkPeer) -> Result<Option<PathBuf>> {
+        self.sftp_start_folder(name, peer, SftpStartFolder::Download)
+    }
+
+    pub fn sftp_start_folder(
+        &self,
+        name: &str,
+        peer: &BookmarkPeer,
+        kind: SftpStartFolder,
+    ) -> Result<Option<PathBuf>> {
         let (_, snapshot) = self.inspect(name)?;
         peer.check_profile(&snapshot.options)?;
         Ok(snapshot
             .raw
-            .get(SFTP_DOWNLOAD_FOLDER)
+            .get(kind.field())
             .and_then(serde_json::Value::as_str)
             .map(PathBuf::from))
     }
@@ -846,6 +921,16 @@ impl ProfileStore {
         &self,
         name: &str,
         peer: &BookmarkPeer,
+        folder: Option<&Path>,
+    ) -> Result<()> {
+        self.set_sftp_start_folder(name, peer, SftpStartFolder::Download, folder)
+    }
+
+    pub fn set_sftp_start_folder(
+        &self,
+        name: &str,
+        peer: &BookmarkPeer,
+        kind: SftpStartFolder,
         folder: Option<&Path>,
     ) -> Result<()> {
         if let Some(folder) = folder {
@@ -862,9 +947,9 @@ impl ProfileStore {
                 .and_then(serde_json::Value::as_object_mut)
                 .context("The SSH profile must be an object")?;
             if let Some(folder) = folder {
-                fields.insert(SFTP_DOWNLOAD_FOLDER.into(), serde_json::to_value(folder)?);
+                fields.insert(kind.field().into(), serde_json::to_value(folder)?);
             } else {
-                fields.remove(SFTP_DOWNLOAD_FOLDER);
+                fields.remove(kind.field());
             }
             Ok(CatalogEdit::default())
         })?;
@@ -1171,12 +1256,28 @@ impl ProfileStore {
                 fields.insert(PINNED_PROFILES.into(), serde_json::to_value(pins)?);
             }
         }
+        if let Some(pins) = edit.pinned_workspaces {
+            if pins.is_empty() {
+                fields.remove(PINNED_WORKSPACES);
+            } else {
+                fields.insert(PINNED_WORKSPACES.into(), serde_json::to_value(pins)?);
+            }
+        }
         match edit.startup {
             Some(Some(name)) => {
                 fields.insert(STARTUP_PROFILE.into(), name.into());
             }
             Some(None) => {
                 fields.remove(STARTUP_PROFILE);
+            }
+            None => {}
+        }
+        match edit.startup_workspace {
+            Some(Some(workspace)) => {
+                fields.insert(STARTUP_WORKSPACE.into(), serde_json::to_value(workspace)?);
+            }
+            Some(None) => {
+                fields.remove(STARTUP_WORKSPACE);
             }
             None => {}
         }
@@ -1339,6 +1440,77 @@ fn recipient_sets_after_group_edit(
 mod tests {
     use super::*;
     use crate::options::Authentication;
+
+    #[test]
+    fn sftp_start_folders_are_independent_and_use_the_connected_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        let download = dir.path().join("downloads");
+        let upload = dir.path().join("uploads");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({"profiles": {"Transfer": {
+                "host": "files.example", "user": "ops", "auth": "agent",
+                "sftp_download_folder": download, "note": "keep"
+            }}}))
+            .unwrap(),
+        )
+        .unwrap();
+        let store = ProfileStore::new(path.clone()).unwrap();
+        let peer = |port| -> BookmarkPeer {
+            serde_json::from_value(serde_json::json!({
+                "host": "files.example", "user": "ops", "port": port, "fingerprint": "SHA256:fixture"
+            }))
+            .unwrap()
+        };
+        let original = peer(22);
+        let upload_kind = SftpStartFolder::Upload;
+        assert_eq!(
+            store.sftp_download_folder("Transfer", &original).unwrap(),
+            Some(download.clone())
+        );
+        assert!(
+            store
+                .sftp_start_folder("Transfer", &original, upload_kind)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .set_sftp_start_folder("Transfer", &peer(2200), upload_kind, Some(&upload))
+                .is_err()
+        );
+        store
+            .set_sftp_start_folder("Transfer", &original, upload_kind, Some(&upload))
+            .unwrap();
+        assert_eq!(
+            store
+                .sftp_start_folder("Transfer", &original, upload_kind)
+                .unwrap(),
+            Some(upload)
+        );
+        assert!(
+            store
+                .sftp_start_folder("Transfer", &peer(2200), upload_kind)
+                .is_err()
+        );
+        store
+            .set_sftp_start_folder("Transfer", &original, upload_kind, None)
+            .unwrap();
+        assert!(
+            store
+                .sftp_start_folder("Transfer", &original, upload_kind)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store.sftp_download_folder("Transfer", &original).unwrap(),
+            Some(download)
+        );
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["profiles"]["Transfer"]["note"], "keep");
+    }
 
     #[test]
     fn imported_group_and_new_profiles_commit_together_in_review_order() {
@@ -1847,6 +2019,59 @@ mod order_tests {
         let catalog = store.set_profile_pin("Renamed local", false).unwrap();
         assert!(catalog.pinned_profiles.is_empty());
         assert!(disk(&store).get(PINNED_PROFILES).is_none());
+    }
+
+    #[test]
+    fn workspace_pins_survive_profile_edits_and_can_be_removed_independently() {
+        let (_dir, store) = fixture();
+        let ops = WorkspaceIdentity::Legacy("Operations".into());
+        let audit = WorkspaceIdentity::Legacy("Audit".into());
+        store.set_workspace_pin(&ops, true).unwrap();
+        store.set_workspace_pin(&audit, true).unwrap();
+        store.set_startup_profile(Some("Alpha"), None).unwrap();
+        store.set_profile_pin("Lima", true).unwrap();
+        assert_eq!(
+            store.catalog().unwrap().pinned_workspaces,
+            [audit.clone(), ops.clone()].into()
+        );
+        let catalog = store.set_workspace_pin(&ops, false).unwrap();
+        assert_eq!(catalog.pinned_workspaces, [audit.clone()].into());
+        let catalog = store.set_workspace_pin(&audit, false).unwrap();
+        assert!(catalog.pinned_workspaces.is_empty());
+        assert!(catalog.pinned_profiles.contains("Lima"));
+        assert_eq!(catalog.startup_profile.as_deref(), Some("Alpha"));
+        assert!(disk(&store).get(PINNED_WORKSPACES).is_none());
+        assert_eq!(disk(&store)["theme"]["tone"], "dark");
+    }
+
+    #[test]
+    fn startup_workspace_edits_keep_the_fallback_profile_and_check_stale_changes() {
+        let (_dir, store) = fixture();
+        let workspace = WorkspaceIdentity::Legacy("Operations".into());
+        let another = WorkspaceIdentity::Legacy("Build desk".into());
+        store.set_startup_profile(Some("Alpha"), None).unwrap();
+        let catalog = store
+            .set_startup_workspace(Some(workspace.clone()), None)
+            .unwrap();
+        assert_eq!(catalog.startup_workspace, Some(workspace.clone()));
+        assert_eq!(
+            disk(&store)[STARTUP_WORKSPACE],
+            json!({"legacy": "Operations"})
+        );
+        assert_eq!(disk(&store)[STARTUP_PROFILE], "Alpha");
+        let saved = disk(&store);
+        assert!(store.set_startup_workspace(Some(another), None).is_err());
+        assert_eq!(disk(&store), saved);
+
+        let catalog = store
+            .set_startup_profile(Some("Lima"), Some("Alpha"))
+            .unwrap();
+        assert_eq!(catalog.startup_workspace, Some(workspace.clone()));
+        let catalog = store.set_startup_workspace(None, Some(&workspace)).unwrap();
+        assert_eq!(catalog.startup_workspace, None);
+        assert_eq!(catalog.startup_profile.as_deref(), Some("Lima"));
+        assert!(disk(&store).get(STARTUP_WORKSPACE).is_none());
+        assert_eq!(disk(&store)["theme"]["tone"], "dark");
     }
 
     #[test]

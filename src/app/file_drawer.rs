@@ -9,7 +9,7 @@ use tokio::sync::{oneshot, watch};
 use w11term::control::SftpCancelState;
 use w11term::events::{SavedDownload, SftpTransferDetails};
 use w11term::folder_grants::Authority;
-use w11term::profiles::BookmarkPeer;
+use w11term::profiles::{BookmarkPeer, SftpStartFolder};
 pub use w11term::sftp::TransferId;
 use w11term::sftp::{
     CopyDestination, DEFAULT_TIMEOUT, EntryKind, FilenameMatch, FolderInventory, Job, JobProgress,
@@ -25,6 +25,7 @@ mod editor;
 mod entry_menu;
 pub(super) mod find;
 mod folder_batch;
+pub(super) mod folder_picker;
 mod folder_report;
 mod history;
 mod link_target;
@@ -39,6 +40,7 @@ mod transfer_queue;
 mod uploads;
 
 use folder_batch::{Kind as FolderBatchKind, Origin as FolderBatchOrigin};
+use folder_picker::FolderSource;
 use history::{FolderHistory, HistoryDirection};
 pub use preview::PreviewKind;
 pub use sort::SortOrder;
@@ -109,7 +111,10 @@ pub enum FileAction {
     ShowTransfer(u64),
     ShowSavedDownload(u64, SavedDownload),
     Bookmarks(u64, u64, bookmarks::Action),
-    ResetDownloadFolder(u64, u64),
+    OpenSftpFolder(u64, u64, FolderSource, String),
+    RunSavedSftpSearch(u64, u64, find::saved::Choice),
+    ResetDefaultFolder(u64, u64, SftpStartFolder),
+    OpenDefaultFolder(u64, u64, SftpStartFolder),
     Search(u64, u64, find::Action),
     FocusSearch(u64, u64, u64, u8),
     Follow(u64, u64, bool),
@@ -133,13 +138,13 @@ pub enum FileAction {
     OpenEntry(u64, u64, ListedEntry),
     EditFilter(u64, u64, u64, bool),
     FocusFilter(u64, u64, u64, u8),
-    Filter(u64, u64, u64, String),
+    Filter(u64, u64, u64, FilenameFilterEdit),
     ClearFilter(u64, u64, u64),
     Sort(u64, u64, u64, SortOrder),
     Choose(u64, u64, ListedEntry),
     SelectDownloads(u64, u64, u64, bool),
     MarkDownload(u64, u64, ListedEntry, bool),
-    BulkListingMarks(u64, u64, u64, SelectionChange),
+    BulkListingMarks(u64, u64, u64, u64, SelectionChange),
     CopyPath(u64, u64, u64, Option<ListedEntry>),
     Preview(u64, u64, FileTarget, PreviewKind),
     RefreshTail(u64, u64, u64),
@@ -209,6 +214,13 @@ pub enum SelectionChange {
     Clear,
 }
 
+#[derive(Clone)]
+pub enum FilenameFilterEdit {
+    Query(String),
+    Fuzzy(bool),
+    ToggleHelp,
+}
+
 #[derive(Default)]
 pub(super) struct FileDrawer {
     pub(super) open: bool,
@@ -226,6 +238,9 @@ pub(super) struct FileDrawer {
     entries: Vec<Entry>,
     sort_order: SortOrder,
     filter: String,
+    filter_fuzzy: bool,
+    filter_show_help: bool,
+    filter_revision: u64,
     filter_input: Option<ElementRef<TextBox>>,
     /// Indices into the sorted listing, used only when the query is nonempty.
     matches: Vec<usize>,
@@ -347,7 +362,7 @@ pub enum TransferPicker {
     Download(FileTarget, Option<DownloadVerification>),
     DownloadMarked,
     DownloadSearch(u64),
-    DefaultDownloadFolder,
+    DefaultFolder(SftpStartFolder),
     ComparePreview(u64),
     LocalFolderReference(u64),
 }
@@ -359,14 +374,15 @@ pub struct DownloadVerification {
 }
 
 impl TransferPicker {
-    fn uses_default_download_folder(&self) -> bool {
-        matches!(
-            self,
-            Self::Download(..)
-                | Self::DownloadMarked
-                | Self::DownloadSearch(_)
-                | Self::DefaultDownloadFolder
-        )
+    fn start_folder(&self) -> Option<SftpStartFolder> {
+        match self {
+            Self::UploadFiles(_) | Self::UploadFolder(_) => Some(SftpStartFolder::Upload),
+            Self::Download(..) | Self::DownloadMarked | Self::DownloadSearch(_) => {
+                Some(SftpStartFolder::Download)
+            }
+            Self::DefaultFolder(kind) => Some(*kind),
+            _ => None,
+        }
     }
 
     fn purpose(&self, files: &FileDrawer) -> Result<file_picker::Purpose> {
@@ -394,7 +410,7 @@ impl TransferPicker {
                 files.search_download_selection(*serial)?;
                 Ok(Purpose::SaveSearchResults)
             }
-            Self::DefaultDownloadFolder => Ok(Purpose::DefaultDownloadFolder),
+            Self::DefaultFolder(kind) => Ok(Purpose::SftpStartFolder(*kind)),
             Self::ComparePreview(_) => Ok(Purpose::CompareLocalFile),
             Self::LocalFolderReference(revision) => {
                 ensure!(
@@ -1179,6 +1195,7 @@ impl FileDrawer {
 
     pub(super) fn end_filter_edit(&mut self) {
         if self.filter_input.take().is_some() {
+            self.filter_show_help = false;
             self.cached.get_mut().take();
         }
     }
@@ -1187,11 +1204,21 @@ impl FileDrawer {
         self.matches.clear();
         if !self.filter.is_empty() {
             let needle = self.filter.to_lowercase();
-            self.matches.extend(
-                self.entries.iter().enumerate().filter_map(|(i, entry)| {
-                    entry.name.to_lowercase().contains(&needle).then_some(i)
-                }),
-            );
+            let pattern = self
+                .filter_fuzzy
+                .then(|| command_palette::query::Query::names_and_details(&self.filter));
+            self.matches
+                .extend(self.entries.iter().enumerate().filter_map(|(i, entry)| {
+                    let folded = entry.name.to_lowercase();
+                    let matches = if let Some(pattern) = &pattern {
+                        pattern
+                            .rank_fields([(&entry.name, &folded, true)])
+                            .is_some()
+                    } else {
+                        folded.contains(&needle)
+                    };
+                    matches.then_some(i)
+                }));
         }
     }
 
@@ -1216,6 +1243,18 @@ impl FileDrawer {
             return;
         }
         self.filter = filter;
+        self.filter_changed();
+    }
+
+    fn set_filter_fuzzy(&mut self, enabled: bool) {
+        if self.filter_fuzzy != enabled {
+            self.filter_fuzzy = enabled;
+            self.filter_changed();
+        }
+    }
+
+    fn filter_changed(&mut self) {
+        self.filter_revision = self.filter_revision.wrapping_add(1);
         self.update_matches();
         self.page = 0;
         if self.selected.is_some()
@@ -1450,6 +1489,7 @@ impl FileDrawer {
         self.end_filter_edit();
         if self.directory.as_ref() != Some(&path) {
             self.filter.clear();
+            self.filter_fuzzy = false;
         }
         self.entries = entries;
         self.update_matches();
@@ -2394,6 +2434,7 @@ impl FileDrawer {
         );
         controls.push(self.listing_options(pane, context));
         controls.extend(self.resume_draft_button(pane, context));
+        let filter_edit = move |edit| Message::Files(Filter(pane, generation, revision, edit));
         let filter: View = if let Some(input) = &self.filter_input {
             Grid::new()
                 .columns([GridLength::Star(1.0), GridLength::Auto])
@@ -2404,9 +2445,10 @@ impl FileDrawer {
                         .automation_id("sftp-filename-filter")
                         .placeholder_text("Filter filenames")
                         .text(&self.filter)
-                        .on_text_changed(context.callback(move |text| {
-                            Message::Files(Filter(pane, generation, revision, text))
-                        })),
+                        .on_text_changed(
+                            context
+                                .callback(move |text| filter_edit(FilenameFilterEdit::Query(text))),
+                        ),
                     Border::new().grid_column(1).content(button(
                         "Done",
                         true,
@@ -2423,7 +2465,12 @@ impl FileDrawer {
                 .content(TextBlock::new().text(if self.filter.is_empty() {
                     "Filter filenames…".into()
                 } else {
-                    format!("Filter: {}", self.filter)
+                    let label = if self.filter_fuzzy {
+                        "Fuzzy filter"
+                    } else {
+                        "Filter"
+                    };
+                    format!("{label}: {}", self.filter)
                 }))
         };
         controls.push(
@@ -2440,6 +2487,43 @@ impl FileDrawer {
                     )),
                 )),
         );
+        if self.filter_editing() {
+            controls.push(
+                Grid::new()
+                    .width(layout.content_width())
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .children((
+                        CheckBox::new()
+                            .automation_name("Fuzzy filename filter")
+                            .is_enabled(writable)
+                            .is_checked(self.filter_fuzzy)
+                            .on_is_checked_changed(context.callback(move |enabled| {
+                                filter_edit(FilenameFilterEdit::Fuzzy(enabled))
+                            }))
+                            .content("Fuzzy search"),
+                        command_palette::search_help_button(
+                            "filename filter",
+                            self.filter_show_help,
+                            false,
+                            context.callback(move |_| filter_edit(FilenameFilterEdit::ToggleHelp)),
+                        ),
+                    )),
+            );
+            if self.filter_show_help {
+                controls.push(command_palette::search_guide(
+                    112.0,
+                    "Filename filter syntax",
+                    [
+                        "Check Fuzzy search to enable these operators.",
+                        "rpt matches report by letters in order.",
+                        "^build matches a name prefix. .log$ matches an extension.",
+                        "!old excludes a term. log | txt accepts either term.",
+                        r"Use \ to escape a space or operator. Turn off Fuzzy search to type a name literally.",
+                    ],
+                ));
+            }
+        }
         if let Some(marked) = &self.marked_downloads {
             let (can_add, hidden) = self.listing_mark_summary(marked);
             if hidden != 0 {
@@ -2456,12 +2540,24 @@ impl FileDrawer {
                         button(
                             "Mark all matches",
                             writable && can_add,
-                            BulkListingMarks(pane, generation, revision, SelectionChange::MarkAll),
+                            BulkListingMarks(
+                                pane,
+                                generation,
+                                revision,
+                                self.filter_revision,
+                                SelectionChange::MarkAll,
+                            ),
                         ),
                         button(
                             "Clear marks",
                             writable && !marked.is_empty(),
-                            BulkListingMarks(pane, generation, revision, SelectionChange::Clear),
+                            BulkListingMarks(
+                                pane,
+                                generation,
+                                revision,
+                                self.filter_revision,
+                                SelectionChange::Clear,
+                            ),
                         ),
                     ),
                     Button::new()
@@ -3305,6 +3401,7 @@ impl TerminalApp {
         files.directory = None;
         files.entries.clear();
         files.filter.clear();
+        files.filter_fuzzy = false;
         files.matches.clear();
         files.selected = None;
         files.marked_downloads = None;
@@ -3418,7 +3515,10 @@ impl TerminalApp {
             | ShowSavedDownload(id, _)
             | Close(id)
             | Bookmarks(id, ..)
-            | ResetDownloadFolder(id, ..)
+            | OpenSftpFolder(id, ..)
+            | RunSavedSftpSearch(id, ..)
+            | ResetDefaultFolder(id, ..)
+            | OpenDefaultFolder(id, ..)
             | Search(id, ..)
             | FocusSearch(id, ..)
             | Follow(id, ..)
@@ -3511,7 +3611,10 @@ impl TerminalApp {
                 || self.diagnostics_open
                 || self.triage.open
                 || self.packet_capture.open)
-            && matches!(action, Toggle | OpenHere | ShowTransfer(_))
+            && matches!(
+                action,
+                Toggle | OpenHere | ShowTransfer(_) | OpenSftpFolder(..) | RunSavedSftpSearch(..)
+            )
         {
             self.command_reference.close();
             self.diagnostics_open = false;
@@ -3523,7 +3626,7 @@ impl TerminalApp {
         }
         let session = &tab.session;
         let files = &mut tab.files;
-        let download_profile = |generation| {
+        let transfer_profile = |generation| {
             let name = tab.profile_name.as_deref()?;
             let connection = session.ssh_connection_at(generation)?;
             Some((name, BookmarkPeer::from_connection(&connection)))
@@ -3574,7 +3677,7 @@ impl TerminalApp {
             }
             return;
         }
-        if matches!(&action, Filter(_, _, r, _) | ClearFilter(_, _, r) | FocusFilter(_, _, r, _) | EditFilter(_, _, r, _) | Page(_, _, r, _) | Sort(_, _, r, _) | SelectDownloads(_, _, r, _) | BulkListingMarks(_, _, r, _) if *r != files.listing_revision)
+        if matches!(&action, Filter(_, _, r, _) | ClearFilter(_, _, r) | FocusFilter(_, _, r, _) | EditFilter(_, _, r, _) | Page(_, _, r, _) | Sort(_, _, r, _) | SelectDownloads(_, _, r, _) | BulkListingMarks(_, _, r, ..) if *r != files.listing_revision)
         {
             return;
         }
@@ -3621,7 +3724,12 @@ impl TerminalApp {
         if !editor_typing
             && !matches!(
                 action,
-                Tick(_) | PollTail(..) | EditName(..) | FocusFilter(..) | FocusSearch(..)
+                Tick(_)
+                    | PollTail(..)
+                    | EditName(..)
+                    | FocusFilter(..)
+                    | FocusSearch(..)
+                    | OpenDefaultFolder(..)
             )
         {
             files.cached.borrow_mut().take();
@@ -3659,19 +3767,78 @@ impl TerminalApp {
                     )?;
                 }
                 Bookmarks(..) => {}
-                ResetDownloadFolder(_, generation)
+                OpenSftpFolder(_, generation, source, path)
+                    if may_open_dialog
+                        && generation == files.generation
+                        && files.can_reveal_path() =>
+                {
+                    files.open = true;
+                    self.initial_grid.set(None);
+                    crate::input::clear_grid();
+                    let label = match source {
+                        FolderSource::Bookmark(profile) => {
+                            let (current, peer) = transfer_profile(generation)
+                                .context("The SSH connection has changed")?;
+                            ensure!(current == profile, "The active SSH profile changed");
+                            files.check_bookmark(&self.store, &profile, &peer, &path)?;
+                            "bookmark"
+                        }
+                        FolderSource::Visited => {
+                            ensure!(
+                                files.history.visited().any(|visited| visited == path),
+                                "The folder is no longer in this connection's history"
+                            );
+                            "folder"
+                        }
+                    };
+                    let description = format!("{label} {path}");
+                    files.browse_named(pane, session, path, description, None, context)?;
+                }
+                OpenSftpFolder(..) => {}
+                RunSavedSftpSearch(_, generation, choice)
+                    if may_open_dialog
+                        && generation == files.generation
+                        && files.can_reveal_path() =>
+                {
+                    let (profile, peer) = transfer_profile(generation)
+                        .context("The SSH connection or saved profile changed")?;
+                    files.open = true;
+                    self.initial_grid.set(None);
+                    crate::input::clear_grid();
+                    let search = choice.verify(&self.store, profile, &peer)?;
+                    files.run_picker_search(pane, session, search, context);
+                }
+                RunSavedSftpSearch(..) => {}
+                ResetDefaultFolder(_, generation, kind)
+                | OpenDefaultFolder(_, generation, kind)
                     if files.open
                         && may_open_dialog
                         && !files.busy()
                         && generation == files.generation =>
                 {
-                    let (name, peer) = download_profile(generation)
+                    let (name, peer) = transfer_profile(generation)
                         .context("Choose a connected, saved SSH profile")?;
-                    self.store.set_sftp_download_folder(name, &peer, None)?;
-                    files.status =
-                        "Downloads will use the Windows dialog's usual starting folder.".into();
+                    if matches!(action, ResetDefaultFolder(..)) {
+                        self.store.set_sftp_start_folder(name, &peer, kind, None)?;
+                        let transfers = match kind {
+                            SftpStartFolder::Upload => "Uploads",
+                            SftpStartFolder::Download => "Downloads",
+                        };
+                        files.status = format!(
+                            "{transfers} will use the Windows dialog's usual starting folder."
+                        );
+                    } else {
+                        let direction = kind.direction();
+                        let folder = self
+                            .store
+                            .sftp_start_folder(name, &peer, kind)?
+                            .with_context(|| {
+                                format!("No default {direction} folder is set for {name}.")
+                            })?;
+                        explorer::open_location(explorer::Location::Drive(folder), context);
+                    }
                 }
-                ResetDownloadFolder(..) => {}
+                ResetDefaultFolder(..) | OpenDefaultFolder(..) => {}
                 Toggle => {
                     if files.open {
                         files.close();
@@ -4020,16 +4187,19 @@ impl TerminalApp {
                                 context,
                             )?;
                         }
-                        TransferPicker::DefaultDownloadFolder => {
+                        TransferPicker::DefaultFolder(kind) => {
+                            let direction = kind.direction();
                             let [folder] = paths
                                 .try_into()
-                                .map_err(|_| anyhow!("Choose one default download folder"))?;
-                            let (name, peer) = download_profile(files.generation)
+                                .map_err(|_| anyhow!("Choose one default {direction} folder"))?;
+                            let (name, peer) = transfer_profile(files.generation)
                                 .context("Choose a connected, saved SSH profile")?;
                             self.store
-                                .set_sftp_download_folder(name, &peer, Some(&folder))?;
-                            files.status =
-                                format!("Default download folder for {name}: {}", folder.display());
+                                .set_sftp_start_folder(name, &peer, kind, Some(&folder))?;
+                            files.status = format!(
+                                "Default {direction} folder for {name}: {}",
+                                folder.display()
+                            );
                         }
                         TransferPicker::ComparePreview(preview) => {
                             let [local] = paths
@@ -4309,9 +4479,15 @@ impl TerminalApp {
                         focus_file_input(input, attempt, next, context);
                     }
                 }
-                Filter(_, _, _, query) => {
+                Filter(_, _, _, edit) => {
                     if files.filter_editing() {
-                        files.set_filter(query);
+                        match edit {
+                            FilenameFilterEdit::Query(query) => files.set_filter(query),
+                            FilenameFilterEdit::Fuzzy(enabled) => files.set_filter_fuzzy(enabled),
+                            FilenameFilterEdit::ToggleHelp => {
+                                files.filter_show_help = !files.filter_show_help;
+                            }
+                        }
                     }
                 }
                 ClearFilter(..) => files.set_filter(String::new()),
@@ -4421,7 +4597,9 @@ impl TerminalApp {
                         files.set_download_mark(entry, checked);
                     }
                 }
-                BulkListingMarks(_, _, _, change) => files.bulk_listing_marks(change),
+                BulkListingMarks(_, _, _, filter, change) => {
+                    files.bulk_listing_marks(filter, change)
+                }
                 CopyPath(_, generation, revision, entry) => {
                     if generation == files.generation
                         && may_open_dialog
@@ -4474,7 +4652,7 @@ impl TerminalApp {
                             picker,
                             TransferPicker::DownloadMarked
                                 | TransferPicker::DownloadSearch(_)
-                                | TransferPicker::DefaultDownloadFolder
+                                | TransferPicker::DefaultFolder(_)
                                 | TransferPicker::Download(FileTarget::Search(..), _)
                         ) && files.busy())
                         || revision != files.listing_revision
@@ -4484,15 +4662,18 @@ impl TerminalApp {
                     }
                     let purpose = picker.purpose(files)?;
                     let mut initial_folder = None;
-                    if picker.uses_default_download_folder() {
-                        let profile = download_profile(files.generation);
-                        if matches!(picker, TransferPicker::DefaultDownloadFolder) {
+                    if let Some(kind) = picker.start_folder() {
+                        let profile = transfer_profile(files.generation);
+                        if matches!(picker, TransferPicker::DefaultFolder(_)) {
                             let (name, peer) =
                                 profile.context("Choose a connected, saved SSH profile")?;
-                            initial_folder = self.store.sftp_download_folder(name, &peer)?;
+                            initial_folder = self.store.sftp_start_folder(name, &peer, kind)?;
                         } else if let Some((name, peer)) = profile {
-                            initial_folder =
-                                self.store.sftp_download_folder(name, &peer).ok().flatten();
+                            initial_folder = self
+                                .store
+                                .sftp_start_folder(name, &peer, kind)
+                                .ok()
+                                .flatten();
                         }
                     }
                     let owner = crate::input::window().context("Window is not ready")?.0 as usize;
@@ -4878,6 +5059,7 @@ mod tests {
         drawer.observe_connection(4);
         assert_eq!(drawer.history.target(Back), None);
         assert_eq!(drawer.history.target(Forward), None);
+        assert_eq!(drawer.history.visited().next(), None);
     }
 
     #[test]

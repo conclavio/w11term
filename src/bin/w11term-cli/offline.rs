@@ -1,6 +1,6 @@
 use super::{
     command_reference, cpu_profile, dotfile_profiles, dotfiles, packet_capture, syscall_capture,
-    tool_bundles, triage,
+    tool_bundles, triage, workspace_file,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -21,6 +21,34 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             tool_bundles::prepare,
         ));
     }
+    if verb == cpu_profile::COMPARE_VERB {
+        return Some(run_command(
+            args,
+            cpu_profile::COMPARE_HELP,
+            cpu_profile::compare_files,
+        ));
+    }
+    if verb == cpu_profile::COMPARE_SYMBOLS_VERB {
+        return Some(run_command(
+            args,
+            cpu_profile::COMPARE_SYMBOLS_HELP,
+            cpu_profile::compare_symbols,
+        ));
+    }
+    if verb == syscall_capture::COMPARE_VERB {
+        return Some(run_command(
+            args,
+            syscall_capture::COMPARE_HELP,
+            syscall_capture::compare_files,
+        ));
+    }
+    if verb == syscall_capture::COMPARE_SUMMARIES_VERB {
+        return Some(run_command(
+            args,
+            syscall_capture::COMPARE_SUMMARIES_HELP,
+            syscall_capture::compare_summaries,
+        ));
+    }
     let (help, command): (&str, OfflineCommand) = match verb.as_str() {
         command_reference::VERB => (command_reference::HELP, command_reference::lookup),
         dotfiles::VERB => (dotfiles::HELP, dotfiles::save),
@@ -36,14 +64,17 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         tool_bundles::AUDIT_VERB => (tool_bundles::AUDIT_HELP, tool_bundles::audit),
         tool_bundles::ROLLOUT_VERB => (tool_bundles::ROLLOUT_HELP, tool_bundles::rollout),
         tool_bundles::ROLLBACK_VERB => (tool_bundles::ROLLBACK_HELP, tool_bundles::rollback),
-        cpu_profile::COMPARE_VERB => (cpu_profile::COMPARE_HELP, cpu_profile::compare_files),
+        cpu_profile::INSPECT_VERB => (cpu_profile::INSPECT_HELP, cpu_profile::inspect_file),
+        cpu_profile::EXPORT_VERB => (cpu_profile::EXPORT_HELP, cpu_profile::export_flame_graph),
+        cpu_profile::VERIFY_REPORT_VERB => {
+            (cpu_profile::VERIFY_REPORT_HELP, cpu_profile::verify_report)
+        }
+        cpu_profile::SAVE_SETTINGS_VERB => {
+            (cpu_profile::SAVE_SETTINGS_HELP, cpu_profile::save_settings)
+        }
         syscall_capture::INSPECT_VERB => (
             syscall_capture::INSPECT_HELP,
             syscall_capture::inspect_files,
-        ),
-        syscall_capture::COMPARE_VERB => (
-            syscall_capture::COMPARE_HELP,
-            syscall_capture::compare_files,
         ),
         syscall_capture::SAVE_SETTINGS_VERB => (
             syscall_capture::SAVE_SETTINGS_HELP,
@@ -60,7 +91,27 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         packet_capture::COMPARE_VERB => {
             (packet_capture::COMPARE_HELP, packet_capture::compare_files)
         }
+        packet_capture::COMPARE_EXCERPTS_VERB => (
+            packet_capture::COMPARE_EXCERPTS_HELP,
+            packet_capture::compare_excerpts,
+        ),
         packet_capture::CLIP_VERB => (packet_capture::CLIP_HELP, packet_capture::clip_file),
+        packet_capture::CLIP_CAPTURES_VERB => (
+            packet_capture::CLIP_CAPTURES_HELP,
+            packet_capture::clip_captures,
+        ),
+        packet_capture::CLIP_EXCERPTS_VERB => (
+            packet_capture::CLIP_EXCERPTS_HELP,
+            packet_capture::clip_excerpts,
+        ),
+        packet_capture::PACK_EXCERPTS_VERB => (
+            packet_capture::PACK_EXCERPTS_HELP,
+            packet_capture::pack_excerpts,
+        ),
+        packet_capture::UNPACK_EXCERPTS_VERB => (
+            packet_capture::UNPACK_EXCERPTS_HELP,
+            packet_capture::unpack_excerpts,
+        ),
         packet_capture::VERIFY_REPORT_VERB => (
             packet_capture::VERIFY_REPORT_HELP,
             packet_capture::verify_report,
@@ -69,6 +120,9 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             packet_capture::SAVE_SETTINGS_HELP,
             packet_capture::save_settings,
         ),
+        workspace_file::EXPORT_VERB => (workspace_file::EXPORT_HELP, workspace_file::export),
+        workspace_file::INSPECT_VERB => (workspace_file::INSPECT_HELP, workspace_file::inspect),
+        workspace_file::IMPORT_VERB => (workspace_file::IMPORT_HELP, workspace_file::import),
         _ => return None,
     };
     Some(run_command(args, help, |args, output| {

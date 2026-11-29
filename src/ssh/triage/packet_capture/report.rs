@@ -27,6 +27,20 @@ pub fn verify_packet_capture_report(
     capture: &Path,
     report: &Path,
 ) -> Result<CaptureReportVerification> {
+    let report = read_report(report)?;
+    let sha256 = crate::sftp::local_sha256_with_size(
+        capture,
+        Some(report.bytes),
+        &crate::sftp::TransferCancel::default(),
+    )?;
+    ensure!(
+        sha256 == report.sha256,
+        "Capture SHA-256 differs from the packet capture report"
+    );
+    Ok(report)
+}
+
+pub(super) fn read_report(report: &Path) -> Result<CaptureReportVerification> {
     let file = File::open(report).context("Opening the packet capture report")?;
     ensure!(
         file.metadata()?.is_file(),
@@ -52,17 +66,8 @@ pub fn verify_packet_capture_report(
         (24..=maximum).contains(&digest.bytes),
         "Packet capture report has an invalid byte count"
     );
-    let expected = crate::sftp::normalize_sha256(&digest.sha256)
+    let sha256 = crate::sftp::normalize_sha256(&digest.sha256)
         .context("Invalid packet capture report SHA-256")?;
-    let sha256 = crate::sftp::local_sha256_with_size(
-        capture,
-        Some(digest.bytes),
-        &crate::sftp::TransferCancel::default(),
-    )?;
-    ensure!(
-        sha256 == expected,
-        "Capture SHA-256 differs from the packet capture report"
-    );
     Ok(CaptureReportVerification {
         bytes: digest.bytes,
         sha256,

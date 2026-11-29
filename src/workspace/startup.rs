@@ -2,8 +2,8 @@ use crate::options::SshOptions;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
-/// Only a locally authored workspace recipe can supply a command. A directory
-/// split supplies a working directory and starts the interactive shell there.
+/// Only a saved workspace recipe can supply a command. Directory splits and
+/// Quick Connect can start an interactive shell in a specified directory.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SshStartup {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::command_palette::{CommandId, Row};
+use crate::app::command_palette::{CommandId, Row, query::Query};
 
 pub(in crate::app) const WINDOW_RUN_SEARCH_LABEL: &str = "Find group runs across tabs…";
 pub(in crate::app) const WINDOW_OUTPUT_ALERT_SEARCH_LABEL: &str = "Find armed SSH output alerts…";
@@ -53,6 +53,36 @@ fn matches(terms: &[&str], run: u64, fields: &[&str]) -> bool {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn group_run_rows(
+        &self,
+        group: TabId,
+        query: &str,
+        fuzzy: bool,
+    ) -> Vec<Row> {
+        let pattern = fuzzy.then(|| Query::group_runs(query));
+        let literal = if fuzzy { "" } else { query };
+        let mut rows: Vec<_> = self
+            .group_run_choices(group, literal)
+            .filter_map(|(run, label)| {
+                let rank = match &pattern {
+                    Some(pattern) => pattern.rank_group_run(run, [(label, true)])?,
+                    None => Default::default(),
+                };
+                Some((
+                    rank,
+                    Row {
+                        id: CommandId::GroupRun(group, run),
+                        label: format!("Run {run} · {label}"),
+                        chord: String::new(),
+                        enabled: true,
+                    },
+                ))
+            })
+            .collect();
+        rows.sort_by_key(|(rank, _)| *rank);
+        rows.into_iter().map(|(_, row)| row).collect()
+    }
+
     pub(in crate::app) fn has_window_group_runs(&self) -> bool {
         self.tabs.entries().iter().any(|entry| {
             matches!(&entry.value.page, Page::HostGroup(page) if !page.submissions.is_empty())
@@ -63,7 +93,9 @@ impl TerminalApp {
         &self,
         scope: WindowRunScope,
         query: &str,
+        fuzzy: bool,
     ) -> Vec<Row> {
+        let pattern = fuzzy.then(|| Query::group_runs(query));
         let query = query.to_lowercase();
         let terms: Vec<_> = query.split_whitespace().collect();
         let mut rows = Vec::new();
@@ -74,25 +106,40 @@ impl TerminalApp {
             let group = entry.id;
             let title = self.tab_label(group, false);
             for run in page.submissions.iter().rev() {
-                let label = run.content.label();
-                let label = match scope {
-                    WindowRunScope::All if matches(&terms, run.id, &[&title, label]) => {
-                        format!("{title} · Run {} · {label}", run.id)
-                    }
-                    WindowRunScope::All => continue,
-                    WindowRunScope::ArmedOutputAlerts => {
-                        let Some(rule) = run.transcript.output_alert_rule() else {
-                            continue;
-                        };
-                        let host = rule.host.as_deref().unwrap_or("All output hosts");
-                        if !matches(&terms, run.id, &[&title, label, &rule.query, host]) {
-                            continue;
-                        }
-                        format!(
-                            "{title} · Run {} · {host} · {} · {label}",
-                            run.id, rule.query
-                        )
-                    }
+                let command = run.content.label();
+                let alert = if scope == WindowRunScope::ArmedOutputAlerts {
+                    let Some(rule) = run.transcript.output_alert_rule() else {
+                        continue;
+                    };
+                    Some(rule)
+                } else {
+                    None
+                };
+                let (rule, host) = alert.as_ref().map_or(("", ""), |rule| {
+                    (
+                        rule.query.as_str(),
+                        rule.host.as_deref().unwrap_or("All output hosts"),
+                    )
+                });
+                let Some(rank) = (match &pattern {
+                    Some(pattern) => pattern.rank_group_run(
+                        run.id,
+                        [
+                            (&title, true),
+                            (command, true),
+                            (rule, false),
+                            (host, false),
+                        ],
+                    ),
+                    None => matches(&terms, run.id, &[&title, command, rule, host])
+                        .then_some(Default::default()),
+                }) else {
+                    continue;
+                };
+                let label = if alert.is_some() {
+                    format!("{title} · Run {} · {host} · {rule} · {command}", run.id)
+                } else {
+                    format!("{title} · Run {} · {command}", run.id)
                 };
                 let enabled = page.can_open_window_run(scope, run.id);
                 let progress = progress::Summary::capture(&run.results);
@@ -101,7 +148,7 @@ impl TerminalApp {
                     chord.push_str(" · View open");
                 }
                 rows.push((
-                    !progress.in_progress(),
+                    (!progress.in_progress(), rank),
                     Row {
                         id: CommandId::WindowGroupRun(scope, group, run.id),
                         label,
@@ -111,8 +158,8 @@ impl TerminalApp {
                 ));
             }
         }
-        // Stable ordering keeps results in tab order, newest first within each tab.
-        rows.sort_by_key(|(settled, _)| *settled);
+        // Ties stay in tab order, newest first within each tab.
+        rows.sort_by_key(|(order, _)| *order);
         rows.into_iter().map(|(_, row)| row).collect()
     }
 

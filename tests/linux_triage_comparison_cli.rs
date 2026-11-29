@@ -123,6 +123,45 @@ fn compares_saved_reports_and_keeps_evidence_with_numeric_deltas() {
 }
 
 #[test]
+fn swapping_preserves_identity_of_paired_and_one_sided_observations() {
+    use std::sync::Arc;
+    use w11term::{ssh::TriageReport, triage_comparison::Comparison};
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut after = fixture(true);
+    after["collection"]["samples"][5]["stdout"]["text"] = json!("");
+    reports(directory.path(), after);
+    let paths = ["before report.json", "after report.json"].map(|name| directory.path().join(name));
+    let sources = paths
+        .each_ref()
+        .map(|path| Arc::new(TriageReport::load(path).unwrap()));
+    let before = Comparison::new(sources, paths.map(Some));
+    let swapped = before.swapped();
+    assert_eq!(swapped.source_name(0), "after report.json");
+    assert_eq!(swapped.source_name(1), "before report.json");
+
+    for title in ["Peak CPU busy", "Peak device busy time"] {
+        let change = before
+            .changes()
+            .iter()
+            .find(|change| before.title(change) == title)
+            .unwrap();
+        let opposite = swapped
+            .changes()
+            .iter()
+            .find(|other| other.matches_swapped(change))
+            .unwrap();
+        assert_eq!(swapped.title(opposite), title);
+        assert_eq!(swapped.value(opposite, 0), before.value(change, 1));
+        assert_eq!(swapped.value(opposite, 1), before.value(change, 0));
+        assert_eq!(
+            swapped.observation_line(opposite, 1),
+            before.observation_line(change, 0)
+        );
+    }
+}
+
+#[test]
 fn withholds_incomparable_deltas_and_never_replaces_a_report() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

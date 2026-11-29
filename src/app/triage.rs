@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use w11term::diagnostic_history::Kind as ArtifactKind;
 use w11term::ssh::{CaptureStop, TriagePlan, TriageReport, TriageResource, TriageSampleStatus};
 pub(super) use w11term::triage_comparison::display_output;
-use w11term::triage_comparison::status_label;
+use w11term::triage_comparison::{Comparison as TriageComparison, status_label};
 
 pub(super) const LABEL: &str = "Linux performance triage";
 mod compare;
@@ -21,9 +21,10 @@ pub enum Action {
     OpenReport(Option<PathBuf>),
     SaveReport,
     CompareReport,
+    SwapComparison(Arc<TriageComparison>),
     BackFromComparison,
     ExportComparison,
-    ComparisonChange(Arc<TriageReport>, usize),
+    ComparisonChange(Arc<TriageComparison>, usize),
     Sample(usize),
     Resource(usize),
     Finding(usize),
@@ -701,7 +702,20 @@ impl TerminalApp {
                     panel.evidence_line = finding.stdout_line;
                 }
             }
-            Action::BackFromComparison if panel.pending.is_none() => panel.comparison = None,
+            Action::SwapComparison(revision) if panel.pending.is_none() => {
+                if let Some(comparison) = &mut panel.comparison {
+                    comparison.swap(&revision);
+                }
+            }
+            Action::BackFromComparison if panel.pending.is_none() => {
+                if let Some((report, path)) = panel
+                    .comparison
+                    .take()
+                    .and_then(|comparison| comparison.swapped_baseline())
+                {
+                    panel.load_report(report, path, None);
+                }
+            }
             Action::ExportComparison if panel.pending.is_none() => {
                 if let Some(comparison) = panel.comparison.as_ref().map(|view| view.model.clone()) {
                     self.begin_comparison_export(
@@ -849,20 +863,32 @@ impl TerminalApp {
                         comparison,
                         install_baseline,
                     })) => {
-                        let before = if install_baseline {
-                            let (report, path) = comparison.model.before_source();
-                            panel.load_report(report, path.clone(), None);
-                            path
-                        } else {
-                            None
-                        };
-                        let path = comparison.model.after_path().map(std::path::Path::to_owned);
-                        panel.comparison = Some(*comparison);
-                        if let Some(before) = before {
-                            self.remember_diagnostic(ArtifactKind::TriageReport, [before], ctx);
+                        let (report, before) = comparison.model.before_source();
+                        if install_baseline {
+                            panel.load_report(report, before.clone(), None);
                         }
-                        if let Some(path) = path {
-                            self.remember_diagnostic(ArtifactKind::TriageReport, [path], ctx);
+                        let after = comparison.model.after_path().map(std::path::Path::to_owned);
+                        panel.comparison = Some(*comparison);
+                        if install_baseline && let Some(before) = &before {
+                            self.remember_diagnostic(
+                                ArtifactKind::TriageReport,
+                                [before.clone()],
+                                ctx,
+                            );
+                        }
+                        if let Some(after) = &after {
+                            self.remember_diagnostic(
+                                ArtifactKind::TriageReport,
+                                [after.clone()],
+                                ctx,
+                            );
+                        }
+                        if let (Some(before), Some(after)) = (before, after) {
+                            self.remember_diagnostic_comparison(
+                                ArtifactKind::TriageReport,
+                                [vec![before], vec![after]],
+                                ctx,
+                            );
                         }
                     }
                     Ok(None) => (),

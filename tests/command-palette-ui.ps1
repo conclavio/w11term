@@ -14,6 +14,42 @@ function Search-Command($Field, [string]$Query, [string]$Expected) {
     }
 }
 
+function Get-CommandPageEnd([int]$First) {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $text = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Text)
+    $range = '^' + $First + [char]0x2013 + '(\d+) of \d+$'
+    foreach ($label in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $text)) {
+        if ($label.Current.Name -match $range) { return [int]$Matches[1] }
+    }
+}
+
+function Wait-Availability([System.Windows.Automation.ToggleState]$Expected) {
+    return Wait-Until "available-actions filter is $Expected" {
+        $check = Find-Element 'Available actions only' ([System.Windows.Automation.ControlType]::CheckBox)
+        if ($check) {
+            $toggle = $check.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+            if ($toggle.Current.ToggleState -eq $Expected) { $toggle }
+        }
+    }
+}
+
+function Wait-PowerShellTerminal([uint64]$Pane) {
+    $null = Wait-Until "PowerShell terminal document for pane $Pane" {
+        $doc = Find-Element ('Terminal ' + [char]0xb7 + ' Palette PowerShell') ([System.Windows.Automation.ControlType]::Document)
+        $doc -and $doc.Current.AutomationId -ceq "w11term-pane-$Pane"
+    }
+}
+
+function Cancel-TabRename([uint64]$Pane) {
+    $null = Wait-Until 'tab name dialog' { Find-Element 'Tab name' }
+    Invoke-Button (Wait-Until 'cancel rename' { Find-Element 'Cancel' ([System.Windows.Automation.ControlType]::Button) })
+    $null = Wait-Until 'tab name dialog to close' { !(Find-Element 'Tab name') }
+    # The edit disappears before the dialog finishes returning input to the terminal.
+    Wait-PowerShellTerminal $Pane
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', 'palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -21,10 +57,58 @@ try {
     $remote = ((Control @('list')).sessions | Where-Object label -eq 'palette-ssh').id
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','ready')
     $field = Open-Palette 'Move pane to existing tab'
-    $disabled = Search-Command $field 'move existing' ('Move pane to existing tab' + [char]0x2026)
+    if (Find-Element 'Recent actions') { throw 'A new window should have no recent palette actions' }
+    $firstPageEnd = Wait-Until 'initial command page' { Get-CommandPageEnd 1 }
+    Press-Key 0x22 # Page Down
+    $null = Wait-Until 'Page Down advances by the visible page size' {
+        Get-CommandPageEnd ($firstPageEnd + 1)
+    }
+    Press-Key 0x21 # Page Up
+    $null = Wait-Until 'Page Up returns to the original page' { (Get-CommandPageEnd 1) -eq $firstPageEnd }
+    $field = Wait-PickerEditor 'Search commands' 'paging through search results'
+    $moveAction = 'Move pane to existing tab' + [char]0x2026
+    $disabled = Search-Command $field 'move existing' $moveAction
     if ($disabled.Current.IsEnabled) { throw 'Move needs a second terminal tab' }
+    Press-Key 0x70 # F1 while the palette is open
+    $null = Wait-Until 'command search syntax and the current result remain visible together' {
+        (Find-Element 'rnmtb matches Rename tab by letters in order.' -Visible) -and
+            (Find-Element $moveAction ([System.Windows.Automation.ControlType]::Button) -Visible)
+    }
+    $hideHelp = Wait-Until 'the search syntax close button is available' {
+        Find-Element 'Hide command search syntax' ([System.Windows.Automation.ControlType]::Button)
+    }
+    Invoke-Button $hideHelp
+    $field = Wait-PickerEditor 'Search commands' 'closing command search syntax'
+    $null = Wait-Until 'closing search syntax removes the guide' { !(Find-Element 'Command search syntax' ([System.Windows.Automation.ControlType]::Text)) }
+    if ($field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne 'move existing') {
+        throw 'The command search guide changed the current query'
+    }
     Press-Key 13
     if (!(Find-Element 'Search commands')) { throw 'Enter executed a disabled command' }
+    $moveQuery = '^move\ pane\ to\ existing\ tab'
+    $null = Search-Command $field $moveQuery $moveAction
+    $null = Wait-Availability Off
+    Press-Key 0x75 # F6
+    $null = Wait-Availability On
+    $null = Wait-Until 'the scope hides the unavailable exact match' {
+        (Find-Element 'No available commands match') -and !(Find-Element $moveAction)
+    }
+    $field = Wait-PickerEditor 'Search commands' 'changing the availability filter'
+    if ($field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $moveQuery) {
+        throw 'The availability filter changed the command query'
+    }
+    if (!(Search-Command $field "^sett 'settings'" 'Settings').Current.IsEnabled) {
+        throw 'The availability filter removed an enabled command'
+    }
+    Press-Key 0x1b
+    $null = Wait-Until 'filtered palette to close' { !(Find-Element 'Search commands') }
+    Wait-Focus $remote
+    $field = Open-Palette $moveAction
+    (Wait-Availability On).Toggle()
+    $null = Wait-Availability Off
+    $field = Wait-PickerEditor 'Search commands' 'clearing the availability filter'
+    $disabled = Search-Command $field $moveQuery $moveAction
+    if ($disabled.Current.IsEnabled) { throw 'Clearing the filter must restore the disabled command' }
     # These are addressed to the fixture HWND. They must never reach the SSH channel.
     Post-Key 0x102 ([uint32][char]'z')
     Press-Key 0x28
@@ -35,45 +119,91 @@ try {
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','10','af')
 
     # Use the caret entry, then invoke a profile result as a mouse or assistive client would.
-    Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' })
-    Invoke-Button (Wait-Until 'palette menu binding' { Find-Element ('Command palette' + [char]0x2026 + '    F7') })
-    $field = Wait-Until 'palette from caret' { Find-Element 'Search commands' }
-    $button = Search-Command $field 'new palette powershell' ('New tab with Palette PowerShell ' + [char]0xb7 + ' Local')
-    Invoke-Button $button
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' ('Command palette' + [char]0x2026 + '    F7') -VisibleItem)
+    $field = Wait-PickerEditor 'Search commands' 'the tab menu command palette action'
+    $powerShellAction = 'New tab with Palette PowerShell ' + [char]0xb7 + ' Local'
+    $null = Search-Command $field 'new palette powershell' $powerShellAction
+    Invoke-PaletteResult $powerShellAction
     $local = Wait-Until 'new PowerShell pane' { ((Control @('list')).sessions | Where-Object label -eq 'Palette PowerShell').id }
     Wait-Focus $local
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
+    Wait-PowerShellTerminal $local
     foreach ($c in "'palette-local-' + (40+2)".ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     Press-Key 13
-    $null = Control @('wait-for-text','--pane',"$local",'--timeout','10','palette-local-42')
+    try {
+        $null = Control @('wait-for-text','--pane',"$local",'--timeout','10','palette-local-42')
+    } catch {
+        throw "$_ PowerShell screen: $((Control @('get-text','--pane',"$local")).text)"
+    }
 
     $field = Open-Palette 'Rename tab'
-    $null = Search-Command $field 'rename tab' ('Rename tab' + [char]0x2026)
-    Press-Key 13
-    $null = Wait-Until 'tab name dialog' { Find-Element 'Tab name' }
-    Invoke-Button (Wait-Until 'cancel rename' { Find-Element 'Cancel' ([System.Windows.Automation.ControlType]::Button) })
-    $null = Wait-Until 'tab name dialog to close' { !(Find-Element 'Tab name') }
-    # WinUI hides the edit before the dialog finishes returning input to the terminal.
-    $null = Wait-Until 'PowerShell pane ready for F7 after Cancel' {
-        $doc = Find-Element ('Terminal ' + [char]0xb7 + ' Palette PowerShell') ([System.Windows.Automation.ControlType]::Document)
-        $doc -and $doc.Current.AutomationId -ceq "w11term-pane-$local"
+    $renameAction = 'Rename tab' + [char]0x2026
+    $rename = Search-Command $field 'rnmtb' $renameAction
+    $labelId = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'palette-matched-label')
+    $null = Wait-Until 'fuzzy result has a styled native label' {
+        $rename.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $labelId)
     }
+    Invoke-Button (Wait-Until 'pin the selected action' {
+        Find-Element 'Pin selected action' ([System.Windows.Automation.ControlType]::Button)
+    })
+    $null = Wait-PickerEditor 'Search commands' 'pinning the action'
+    $null = Wait-Until 'selected result becomes pinned' { Find-Element 'Unpin selected action' }
+    Press-Key 13
+    Cancel-TabRename $local
+
+    $field = Open-Palette 'Pinned actions'
+    $null = Wait-Until 'unfiltered palette shows the pin and the remaining recent invocation' {
+        (Find-Element 'Pinned actions') -and (Find-Element 'Recent actions') -and (Find-Element 'Other actions') -and
+            (Find-Element $renameAction) -and (Find-Element $powerShellAction)
+    }
+    Press-Key 13
+    Cancel-TabRename $local
+
     $field = Open-Palette 'Settings'
-    $null = Search-Command $field 'settings' 'Settings'
+    $null = Search-Command $field "^sett 'settings' !keyboard" 'Settings'
+    $null = Wait-Until 'typing removes the recent section' { !(Find-Element 'Recent actions') }
     Press-Key 13
     $null = Wait-Until 'settings utility tab' { Find-Element 'Keyboard' }
     $field = Open-Palette 'Copy selection'
     $disabled = Search-Command $field 'copy selection' 'Copy selection    Ctrl+Shift+C'
     if ($disabled.Current.IsEnabled) { throw 'Settings has no terminal selection' }
-    $null = Search-Command $field 'F8' 'Select tab 1    F8'
+    $tab = Search-Command $field "^select 'tab' F8$ | F10$ !paste" 'Select tab 1    F8'
+    $shortcutId = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'palette-matched-shortcut')
+    $null = Wait-Until 'shortcut query highlights the native chord label' {
+        $tab.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $shortcutId)
+    }
     Press-Key 13
     Wait-Focus $remote
+    $null = Wait-Until 'keyboard routing returns to the SSH pane' {
+        $name = 'Terminal ' + [char]0xb7 + ' palette-ssh'
+        $doc = Find-Element $name ([System.Windows.Automation.ControlType]::Document)
+        $doc -and $doc.Current.AutomationId -ceq "w11term-pane-$remote" -and !(Find-Element 'Search commands')
+    }
     foreach ($c in 'ter'.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','10','after')
-} finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
+
+    $null = $app.CloseMainWindow()
+    if (!$app.WaitForExit(5000)) { throw 'Palette fixture did not close for restart' }
     $app.Dispose()
+    $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', '"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'restart-gui.log')
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe after restart' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $restarted = ((Control @('list')).sessions | Where-Object label -eq 'Palette PowerShell').id
+    $null = Control @('wait-for-text','--pane',"$restarted",'--timeout','15','PS ')
+    Wait-PowerShellTerminal $restarted
+    $field = Open-Palette 'Pinned actions after restart'
+    $null = Wait-Until 'the pin survives restart and is selected on open' {
+        (Find-Element 'Pinned actions') -and (Find-Element $renameAction) -and (Find-Element 'Unpin selected action')
+    }
+    Invoke-Button (Find-Element 'Unpin selected action' ([System.Windows.Automation.ControlType]::Button))
+    $null = Wait-PickerEditor 'Search commands' 'unpinning the action'
+    $null = Wait-Until 'unpinning removes the pinned section without closing the palette' {
+        !(Find-Element 'Pinned actions') -and (Find-Element 'Search commands')
+    }
+} catch {
+    throw ($_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace)
+} finally {
+    Close-FixtureApp $app
 }

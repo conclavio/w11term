@@ -5,7 +5,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
 $dot = ' ' + [char]0xb7 + ' '
-$bundle = Join-Path $State 'Review shell fragments.json'
+# An extensionless fixture keeps the dialog item name consistent across Explorer settings.
+$bundle = Join-Path $State 'Review shell fragments'
 $remote = [IO.File]::ReadAllText((Join-Path $State 'dotfiles-remote-folder'))
 $remoteStore = Join-Path $remote '.config/w11term/dotfiles'
 $account = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
@@ -125,8 +126,11 @@ try {
     Click 'Apply SSH dotfiles'
     Click 'Browse for dotfiles bundle'
     $dialog = Wait-OwnedDialog 'Choose dotfiles bundle'
-    $null = Wait-Until 'enter the local bundle' { [FixtureDialog]::SetFilename($dialog, $bundle, '') }
+    Select-DialogItem $dialog ([IO.Path]::GetFileName($bundle))
     $null = Wait-Until 'select the local bundle' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the native picker returns the selected bundle' {
+        Get-NativeTextLabels | Where-Object { [FixtureDialog]::SameFile($bundle, $_) }
+    }
     Click 'Review dotfiles changes'
     Wait-Review
     if (!(Find-Element "Add startup hook${dot}/.bashrc") -or

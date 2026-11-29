@@ -169,9 +169,5 @@ try {
     $null = Send-Sequence (']1337;HighlightCursorLine=no' + [char]7)
     $null = Wait-Until 'application hides the guide' { (Sample-Guide) -eq $noGuide }
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

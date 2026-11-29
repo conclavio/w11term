@@ -369,10 +369,38 @@ impl Catalog {
         if text.is_empty() {
             return Vec::new();
         }
+        self.search_ranked(preferred, |key, page| {
+            if key.name == text {
+                Some(0)
+            } else if key.name.starts_with(&text) || (text == "mddog" && key.name == "mdd") {
+                Some(1)
+            } else if key.name.contains(&text) {
+                Some(2)
+            } else if (key.platform == preferred || key.platform == COMMON)
+                && search_content
+                && terms.iter().all(|term| {
+                    page.search_words
+                        .binary_search_by(|word| word.as_ref().cmp(term))
+                        .is_ok()
+                })
+            {
+                Some(3)
+            } else {
+                None
+            }
+        })
+    }
+
+    pub fn search_ranked<R: Ord>(
+        &self,
+        preferred: Platform,
+        mut rank: impl FnMut(&Key, &Page) -> Option<R>,
+    ) -> Vec<(&Key, &Page)> {
         let mut matches: Vec<_> = self
             .pages
             .iter()
             .filter_map(|(key, page)| {
+                let rank = rank(key, page)?;
                 let platform = if key.platform == preferred {
                     0
                 } else if key.platform == COMMON {
@@ -380,31 +408,13 @@ impl Catalog {
                 } else {
                     2
                 };
-                let rank = if key.name == text {
-                    0
-                } else if key.name.starts_with(&text) || (text == "mddog" && key.name == "mdd") {
-                    1
-                } else if key.name.contains(&text) {
-                    2
-                } else if platform < 2
-                    && search_content
-                    && terms.iter().all(|term| {
-                        page.search_words
-                            .binary_search_by(|word| word.as_ref().cmp(term))
-                            .is_ok()
-                    })
-                {
-                    3
-                } else {
-                    return None;
-                };
                 Some((
                     (rank, platform, key.name.as_str(), key.platform),
                     (key, page),
                 ))
             })
             .collect();
-        matches.sort_unstable_by_key(|&(rank, _)| rank);
+        matches.sort_unstable_by(|left, right| left.0.cmp(&right.0));
         let mut names = BTreeSet::new();
         matches
             .into_iter()
@@ -588,6 +598,42 @@ mod tests {
         assert_eq!(matches("time", WINDOWS), ["time", "timer", "clock"]);
         assert!(matches("hiddenflag", WINDOWS).is_empty());
         assert!(matches("with the", WINDOWS).is_empty());
+    }
+
+    #[test]
+    fn ranked_catalog_search_filters_variants_before_applying_platform_preference() {
+        let mut catalog = Catalog {
+            pages: BTreeMap::new(),
+        };
+        for (name, platform) in [
+            ("rg", COMMON),
+            ("rg", LINUX),
+            ("rg", WINDOWS),
+            ("rgrep", LINUX),
+        ] {
+            catalog.set_private_page(
+                Key {
+                    platform,
+                    name: name.into(),
+                },
+                Page::parse("# search\n> Search files.", PageSource::Custom).unwrap(),
+            );
+        }
+        let keys = |platform, filter: Option<Platform>| {
+            catalog
+                .search_ranked(platform, |key, _| {
+                    (filter.is_none_or(|platform| key.platform == platform))
+                        .then_some(key.name != "rg")
+                })
+                .into_iter()
+                .map(|(key, _)| (key.name.as_str(), key.platform))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys(WINDOWS, None), [("rg", WINDOWS), ("rgrep", LINUX)]);
+        assert_eq!(
+            keys(WINDOWS, Some(LINUX)),
+            [("rg", LINUX), ("rgrep", LINUX)]
+        );
     }
 
     #[test]

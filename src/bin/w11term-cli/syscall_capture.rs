@@ -1,10 +1,21 @@
-use super::offline;
+use super::{
+    diagnostics::{CaptureFlags, capture_report_arg, read_capture_flags},
+    offline,
+};
 use anyhow::{Context, Result, bail, ensure};
-use std::{collections::BTreeMap, io::Write, path, sync::Arc};
+use std::{
+    collections::BTreeMap, io::Write, num::NonZeroU32, path, path::PathBuf, process::ExitCode,
+    sync::Arc,
+};
 use w11term::{
     control::{Reply, Request, SyscallFilter, SyscallOptions},
     ssh::verify_syscall_capture_report,
-    syscall_trace::{Comparison, SummarySort, Trace},
+    syscall_trace::{
+        ChangeCheckStatus, Comparison, ComparisonAlignment, ComparisonKind, ComparisonOptions,
+        ComparisonScope, ComparisonTimeWindow, SummaryBudget, SummaryBudgetMetric,
+        SummaryBudgetStatus, SummaryComparison, SummarySort, TimingThresholds, Trace, TraceInput,
+        milliseconds_to_ns,
+    },
 };
 
 pub(super) const HELP: &str = concat!(
@@ -64,7 +75,7 @@ pub(super) const SAVE_SETTINGS_HELP: &str = concat!(
 );
 
 pub(super) fn save_settings(args: &[String], output: &mut dyn Write) -> Result<()> {
-    let mut inputs = read_flags(SAVE_SETTINGS_VERB, args.iter().cloned(), |flag| {
+    let mut inputs = read_capture_flags(SAVE_SETTINGS_VERB, args.iter().cloned(), |flag| {
         TRACE_FLAGS.contains(&flag) || flag == "--output-file"
     })?;
     let json = capture_options(&mut inputs.flags, inputs.arguments)?.settings_json()?;
@@ -96,23 +107,11 @@ pub(super) fn inspect_files(args: &[String], stdout: &mut dyn Write) -> Result<(
             "--trace" => traces.push(path::absolute(value()?)?),
             "--pid" => {
                 ensure!(pid.is_none(), "specify {flag} only once");
-                pid = Some(
-                    value()?
-                        .parse::<u32>()
-                        .ok()
-                        .filter(|&pid| pid > 0)
-                        .context("--pid requires a positive process ID")?,
-                );
+                pid = Some(parse_pid(flag, value()?)?.get());
             }
             "--sort" => {
                 ensure!(sort.is_none(), "specify {flag} only once");
-                let choice = value()?;
-                sort = Some(
-                    SummarySort::CHOICES
-                        .iter()
-                        .find_map(|(_, key, sort)| (*key == choice).then_some(*sort))
-                        .context("--sort requires total, slowest, calls or errors")?,
-                );
+                sort = Some(parse_summary_sort(value()?)?);
             }
             "--output-file" => {
                 ensure!(output_file.is_none(), "specify {flag} only once");
@@ -129,21 +128,26 @@ pub(super) fn inspect_files(args: &[String], stdout: &mut dyn Write) -> Result<(
     })
 }
 
-pub(super) const COMPARE_VERB: &str = "compare-syscall-traces";
-pub(super) const COMPARE_HELP: &str = concat!(
-    "w11term-cli compare-syscall-traces --working PATH [--working PATH ...] ",
-    "--failing PATH [--failing PATH ...] [--filter TEXT] [--include-timing] ",
-    "[--anchor WORKING_FILE:LINE,FAILING_FILE:LINE] [--output-file PATH]",
+pub(super) const COMPARE_SUMMARIES_VERB: &str = "compare-syscall-summaries";
+pub(super) const COMPARE_SUMMARIES_HELP: &str = concat!(
+    "w11term-cli compare-syscall-summaries --working PATH [--working PATH ...] ",
+    "--failing PATH [--failing PATH ...] [--working-pid PID] [--failing-pid PID] ",
+    "[--working-report PATH] [--failing-report PATH] ",
+    "[--filter NAME] [--sort total|slowest|calls|errors] [--output-file PATH]\n",
+    "BUDGET OPTIONS: [--max-total-increase-ms MS] [--max-slowest-increase-ms MS] ",
+    "[--max-call-increase N] [--max-error-increase N] ",
+    "[--max-errno-increase ERRNO=N ...]",
 );
 
-pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+pub(super) fn compare_summaries(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
     let mut args = args.iter();
-    let mut working = Vec::new();
-    let mut failing = Vec::new();
+    let [mut working, mut failing] = [Vec::new(), Vec::new()];
+    let mut reports = [None, None];
+    let mut pids = [None; 2];
+    let mut sort = None;
     let mut filter = None;
     let mut output_file = None;
-    let mut include_timing = false;
-    let mut anchor = None;
+    let mut budgets: Vec<SummaryBudget> = Vec::new();
     while let Some(flag) = args.next() {
         let mut value = || {
             args.next()
@@ -152,13 +156,61 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
         match flag.as_str() {
             "--working" => working.push(path::absolute(value()?)?),
             "--failing" => failing.push(path::absolute(value()?)?),
-            "--include-timing" => {
-                ensure!(!include_timing, "specify {flag} only once");
-                include_timing = true;
+            "--working-report" | "--failing-report" => {
+                capture_report_arg(flag, value()?, &mut reports)?;
             }
-            "--anchor" => {
-                ensure!(anchor.is_none(), "specify {flag} only once");
-                anchor = Some(parse_anchor(value()?)?);
+            "--working-pid" | "--failing-pid" => {
+                let pid = &mut pids[usize::from(flag == "--failing-pid")];
+                ensure!(pid.is_none(), "specify {flag} only once");
+                *pid = Some(parse_pid(flag, value()?)?.get());
+            }
+            "--sort" => {
+                ensure!(sort.is_none(), "specify {flag} only once");
+                sort = Some(parse_summary_sort(value()?)?);
+            }
+            "--max-total-increase-ms"
+            | "--max-slowest-increase-ms"
+            | "--max-call-increase"
+            | "--max-error-increase" => {
+                let metric = match flag.as_str() {
+                    "--max-total-increase-ms" => SummaryBudgetMetric::Total,
+                    "--max-slowest-increase-ms" => SummaryBudgetMetric::Slowest,
+                    "--max-call-increase" => SummaryBudgetMetric::Calls,
+                    _ => SummaryBudgetMetric::Errors,
+                };
+                ensure!(
+                    budgets.iter().all(|budget| budget.metric != metric),
+                    "specify {flag} only once"
+                );
+                let value = value()?.trim();
+                let maximum = if metric.is_duration() {
+                    milliseconds_to_ns(value).with_context(|| {
+                        format!(
+                            "{flag} requires nonnegative milliseconds with up to six decimal places"
+                        )
+                    })?
+                } else {
+                    value
+                        .parse::<u64>()
+                        .with_context(|| format!("{flag} requires a nonnegative whole number"))?
+                };
+                budgets.push(SummaryBudget { metric, maximum });
+            }
+            "--max-errno-increase" => {
+                let (code, maximum) = value()?
+                    .trim()
+                    .split_once('=')
+                    .context("--max-errno-increase requires ERRNO=N")?;
+                let metric = SummaryBudgetMetric::for_errno(code)
+                    .context("--max-errno-increase requires an uppercase errno such as EACCES")?;
+                let maximum = maximum.parse::<u64>().context(
+                    "--max-errno-increase requires a nonnegative whole number after '='",
+                )?;
+                ensure!(
+                    budgets.iter().all(|budget| budget.metric != metric),
+                    "specify --max-errno-increase only once per errno ({code})"
+                );
+                budgets.push(SummaryBudget { metric, maximum });
             }
             "--filter" | "--output-file" => {
                 let target = if flag == "--filter" {
@@ -169,30 +221,246 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
                 ensure!(target.is_none(), "specify {flag} only once");
                 *target = Some(value()?.as_str());
             }
+            _ => bail!("unknown option {flag} for {COMPARE_SUMMARIES_VERB}"),
+        }
+    }
+    let traces = read_comparison_traces(working, failing, reports)?;
+    let comparison = SummaryComparison::new(
+        traces,
+        pids,
+        sort.unwrap_or_default(),
+        filter.unwrap_or_default(),
+    )?;
+    let mut status = SummaryBudgetStatus::Passed;
+    offline::write_report(stdout, output_file, |dest| {
+        if budgets.is_empty() {
+            comparison.write_json(dest)
+        } else {
+            status = comparison.write_json_with_budgets(&budgets, dest)?;
+            Ok(())
+        }
+    })?;
+    Ok(match status {
+        SummaryBudgetStatus::Passed => ExitCode::SUCCESS,
+        SummaryBudgetStatus::Exceeded => ExitCode::from(2),
+        SummaryBudgetStatus::Inconclusive => ExitCode::FAILURE,
+    })
+}
+
+fn parse_pid(flag: &str, value: &str) -> Result<NonZeroU32> {
+    value
+        .parse::<NonZeroU32>()
+        .with_context(|| format!("{flag} requires a positive process ID"))
+}
+
+fn parse_summary_sort(value: &str) -> Result<SummarySort> {
+    SummarySort::CHOICES
+        .iter()
+        .find_map(|(_, key, sort)| (*key == value).then_some(*sort))
+        .context("--sort requires total, slowest, calls or errors")
+}
+
+pub(super) const COMPARE_VERB: &str = "compare-syscall-traces";
+pub(super) const COMPARE_HELP: &str = concat!(
+    "w11term-cli compare-syscall-traces --working PATH [--working PATH ...] ",
+    "--failing PATH [--failing PATH ...] ",
+    "[--options-from-report PATH | [--filter TEXT] [--include-timing] ",
+    "[--change-kind result|added|missing|count|unaligned|timing] ",
+    "[--alignment reliable|uncertain] ",
+    "[--working-pid PID] [--failing-pid PID] ",
+    "[--min-timing-ms MS] [--min-timing-percent PERCENT] ",
+    "[--time-from-ms MS] [--time-through-ms MS] ",
+    "[--anchor WORKING_FILE:LINE,FAILING_FILE:LINE]] ",
+    "[--working-report PATH] [--failing-report PATH] [--fail-on-change] [--output-file PATH]",
+);
+
+pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
+    let mut args = args.iter();
+    let mut working = Vec::new();
+    let mut failing = Vec::new();
+    let mut reports = [None, None];
+    let mut filter = None;
+    let mut change_kind = None;
+    let mut alignment = None;
+    let mut pids = [None; 2];
+    let mut output_file = None;
+    let mut options_file = None;
+    let mut include_timing = false;
+    let mut minimum_ms = None;
+    let mut minimum_percent = None;
+    let mut time_from = None;
+    let mut time_through = None;
+    let mut fail_on_change = false;
+    let mut anchor = None;
+    while let Some(flag) = args.next() {
+        let mut value = || {
+            args.next()
+                .with_context(|| format!("{flag} requires a value"))
+        };
+        match flag.as_str() {
+            "--working" => working.push(path::absolute(value()?)?),
+            "--failing" => failing.push(path::absolute(value()?)?),
+            "--working-report" | "--failing-report" => {
+                capture_report_arg(flag, value()?, &mut reports)?;
+            }
+            "--include-timing" => {
+                ensure!(!include_timing, "specify {flag} only once");
+                include_timing = true;
+            }
+            "--change-kind" => {
+                ensure!(change_kind.is_none(), "specify {flag} only once");
+                let key = value()?;
+                change_kind = Some(
+                    ComparisonKind::CHOICES
+                        .into_iter()
+                        .find(|kind| kind.key() == key)
+                        .context("--change-kind requires result, added, missing, count, unaligned, or timing")?,
+                );
+            }
+            "--alignment" => {
+                ensure!(alignment.is_none(), "specify {flag} only once");
+                let key = value()?;
+                alignment = Some(
+                    ComparisonAlignment::CHOICES
+                        .into_iter()
+                        .find(|alignment| alignment.key() == key)
+                        .context("--alignment requires reliable or uncertain")?,
+                );
+            }
+            "--working-pid" | "--failing-pid" => {
+                let pid = &mut pids[usize::from(flag == "--failing-pid")];
+                ensure!(pid.is_none(), "specify {flag} only once");
+                *pid = Some(parse_pid(flag, value()?)?);
+            }
+            "--fail-on-change" => {
+                ensure!(!fail_on_change, "specify {flag} only once");
+                fail_on_change = true;
+            }
+            "--anchor" => {
+                ensure!(anchor.is_none(), "specify {flag} only once");
+                anchor = Some(value()?.as_str());
+            }
+            "--time-from-ms" | "--time-through-ms" => {
+                let target = if flag == "--time-from-ms" {
+                    &mut time_from
+                } else {
+                    &mut time_through
+                };
+                ensure!(target.is_none(), "specify {flag} only once");
+                *target = Some(value()?.as_str());
+            }
+            "--min-timing-ms" | "--min-timing-percent" => {
+                let target = if flag == "--min-timing-ms" {
+                    &mut minimum_ms
+                } else {
+                    &mut minimum_percent
+                };
+                ensure!(target.is_none(), "specify {flag} only once");
+                *target = Some(value()?.as_str());
+            }
+            "--filter" => {
+                ensure!(filter.is_none(), "specify {flag} only once");
+                filter = Some(value()?.as_str());
+            }
+            "--output-file" | "--options-from-report" => {
+                let target = match flag.as_str() {
+                    "--output-file" => &mut output_file,
+                    _ => &mut options_file,
+                };
+                ensure!(target.is_none(), "specify {flag} only once");
+                *target = Some(value()?.as_str());
+            }
             _ => bail!("unknown option {flag} for {COMPARE_VERB}"),
         }
     }
-    ensure!(
-        !working.is_empty(),
-        "provide at least one --working trace file"
-    );
-    ensure!(
-        !failing.is_empty(),
-        "provide at least one --failing trace file"
-    );
-    let working = Arc::new(Trace::open(working).context("Reading the working trace")?);
-    let failing = Arc::new(Trace::open(failing).context("Reading the failing trace")?);
-    let comparison = Comparison::build(working, failing);
+    let ComparisonOptions {
+        filter,
+        scope,
+        timing,
+        anchor,
+    } = if let Some(file) = options_file {
+        ensure!(
+            !include_timing
+                && change_kind.is_none()
+                && alignment.is_none()
+                && pids.iter().all(Option::is_none)
+                && filter.is_none()
+                && anchor.is_none()
+                && minimum_ms.is_none()
+                && minimum_percent.is_none()
+                && time_from.is_none()
+                && time_through.is_none(),
+            "--options-from-report cannot be combined with explicit comparison options"
+        );
+        ComparisonOptions::open_report(path::Path::new(file))?
+    } else {
+        let window = ComparisonTimeWindow::parse(time_from, time_through)?;
+        let scope = ComparisonScope::new(include_timing, change_kind)
+            .with_alignment(alignment)
+            .with_time_window(window)
+            .with_pids(pids);
+        ensure!(
+            scope.include_timing() || (minimum_ms.is_none() && minimum_percent.is_none()),
+            "Timing thresholds require --include-timing or --change-kind timing"
+        );
+        ComparisonOptions {
+            filter: filter.unwrap_or_default().to_owned(),
+            scope,
+            timing: TimingThresholds::parse(minimum_ms, minimum_percent)?,
+            anchor: anchor.map(parse_anchor).transpose()?,
+        }
+    };
+    let [working, failing] = read_comparison_traces(working, failing, reports)?;
+    let comparison = Comparison::build_with_timing(working, failing, timing);
     let anchor = anchor
         .map(|sources| {
-            comparison.timing_anchor_for_sources(sources).context(
-                "--anchor must identify a reliably aligned call with a usable time in each trace",
-            )
+            comparison.timing_anchor_for_sources(sources).with_context(|| {
+                let origin = if options_file.is_some() { "The report's timing reference" } else { "--anchor" };
+                format!("{origin} must identify a reliably aligned call with a usable time in each trace")
+            })
         })
         .transpose()?;
+    let mut exit = ExitCode::SUCCESS;
     offline::write_report(stdout, output_file, |dest| {
-        comparison.write_json(filter.unwrap_or_default(), include_timing, anchor, dest)
-    })
+        if fail_on_change {
+            let status = comparison.write_scoped_change_check(&filter, scope, anchor, dest)?;
+            exit = match status {
+                ChangeCheckStatus::Unchanged => ExitCode::SUCCESS,
+                ChangeCheckStatus::Changed => ExitCode::from(2),
+                ChangeCheckStatus::Inconclusive => ExitCode::FAILURE,
+            };
+            Ok(())
+        } else {
+            comparison.write_scoped_json(&filter, scope, anchor, dest)
+        }
+    })?;
+    Ok(exit)
+}
+
+fn read_comparison_traces(
+    working: Vec<PathBuf>,
+    failing: Vec<PathBuf>,
+    reports: [Option<PathBuf>; 2],
+) -> Result<[Arc<Trace>; 2]> {
+    for (side, files, report) in [
+        ("working", &working, &reports[0]),
+        ("failing", &failing, &reports[1]),
+    ] {
+        ensure!(
+            !files.is_empty(),
+            "provide at least one --{side} trace file"
+        );
+        ensure!(
+            report.is_none() || files.len() == 1,
+            "--{side}-report requires exactly one --{side} trace file"
+        );
+    }
+    let [working_report, failing_report] = reports;
+    let open = |paths, capture_report| TraceInput::new(paths, capture_report).open().map(Arc::new);
+    Ok([
+        open(working, working_report).context("Reading the working trace")?,
+        open(failing, failing_report).context("Reading the failing trace")?,
+    ])
 }
 
 fn parse_anchor(value: &str) -> Result<[(usize, u32); 2]> {
@@ -216,10 +484,10 @@ pub(super) fn parse(
 ) -> Result<Request> {
     let stop = verb == "stop-syscall-capture";
     let preview = verb == "preview-syscall-capture";
-    let TraceInputs {
+    let CaptureFlags {
         mut flags,
         arguments,
-    } = read_flags(verb, args, |flag| {
+    } = read_capture_flags(verb, args, |flag| {
         flag == "--pane"
             || !preview && matches!(flag, "--connection-generation" | "--job-id")
             || !preview
@@ -285,35 +553,6 @@ pub(super) fn parse(
             .map(path::absolute)
             .transpose()?,
     })
-}
-
-struct TraceInputs {
-    flags: BTreeMap<String, String>,
-    arguments: Vec<String>,
-}
-
-fn read_flags(
-    verb: &str,
-    mut args: impl Iterator<Item = String>,
-    accepts: impl Fn(&str) -> bool,
-) -> Result<TraceInputs> {
-    let mut flags = BTreeMap::new();
-    let mut arguments = Vec::new();
-    while let Some(flag) = args.next() {
-        ensure!(accepts(&flag), "Unsupported option {flag} for {verb}");
-        let value = args
-            .next()
-            .with_context(|| format!("{flag} requires a value"))?;
-        if flag == "--arg" {
-            arguments.push(value);
-        } else {
-            ensure!(
-                flags.insert(flag.clone(), value).is_none(),
-                "Specify {flag} only once"
-            );
-        }
-    }
-    Ok(TraceInputs { flags, arguments })
 }
 
 fn capture_options(

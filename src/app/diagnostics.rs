@@ -1,11 +1,28 @@
 use super::*;
-use std::{cell::RefCell, collections::VecDeque};
-use w11term::diagnostic_history::{Artifact, Entry, Kind, Store};
+use std::{cell::RefCell, collections::VecDeque, path::Path};
+use w11term::diagnostic_history::{Artifact, Catalog, Edit, Entry, Kind, SavedComparison, Store};
 use w11term::options::DiagnosticLaunch;
+use w11term::syscall_trace::{Trace, TraceInput};
 
 mod files;
+mod search;
+pub(super) use search::{HistorySearch, baseline_caption};
 
 pub(super) const LABEL: &str = "Diagnostics overview";
+
+pub(super) fn safe_text(text: &str) -> String {
+    let mut safe = String::with_capacity(text.len());
+    for c in text.chars() {
+        if (c.is_control() && c != '\t')
+            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        {
+            safe.extend(c.escape_default());
+        } else {
+            safe.push(c);
+        }
+    }
+    safe
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Drawer {
@@ -19,12 +36,16 @@ pub enum Action {
     Open,
     Close,
     Recent(Arc<Entry>, RecentAction),
-    RecentReady(Result<Vec<Entry>, String>),
+    RecentReady(Result<Catalog, String>),
+    ReopenComparison(Arc<SavedComparison>),
+    ForgetComparison(Arc<SavedComparison>),
     Files(files::Action),
 }
 
 pub enum RecentAction {
     Open,
+    OpenExcerpt(usize),
+    SaveExcerptZip,
     Pin(bool),
     CopyPaths,
     Forget,
@@ -33,20 +54,41 @@ pub enum RecentAction {
     Compare(Arc<Entry>),
 }
 
-enum Edit {
-    Load,
-    Remember(Artifact),
-    Pin(Arc<Entry>, bool),
-    Forget(Arc<Entry>),
+fn packet_archive_source(artifact: &Artifact) -> Option<([&Path; 2], &Path)> {
+    let paths = artifact.packet_excerpt_pair()?;
+    let folder = paths[0]
+        .parent()
+        .filter(|folder| paths[1].parent() == Some(folder))?;
+    Some((paths, folder))
+}
+
+fn remembered_trace(entry: &Entry) -> TraceInput {
+    TraceInput::remembered(entry.artifact.paths.clone(), entry.capture_report.clone())
+}
+
+fn remembered_cpu_profile(entry: &Entry) -> flame_graph::ProfileInput {
+    flame_graph::ProfileInput::remembered(
+        entry.artifact.paths[0].clone(),
+        entry.capture_report.clone(),
+    )
+}
+
+fn remembered_packet_capture(entry: &Entry) -> packet_capture::CaptureInput {
+    packet_capture::CaptureInput::remembered(
+        entry.artifact.paths[0].clone(),
+        entry.capture_report.clone(),
+    )
 }
 
 #[derive(Default)]
 pub(super) struct Recent {
     entries: Vec<RecentRow>,
+    comparisons: Vec<Arc<SavedComparison>>,
     baseline: Option<Arc<Entry>>,
     edits: VecDeque<Edit>,
     pending: bool,
     status: Option<String>,
+    catalog_error: Option<String>,
     file_picker: Option<Arc<()>>,
 }
 
@@ -85,21 +127,71 @@ struct RecentRow {
 
 #[derive(Clone, PartialEq, Eq)]
 enum BaselineMenu {
+    Unavailable,
     Choose,
     Selected,
     Compare(Arc<Entry>),
 }
 
 impl Recent {
+    fn receive_catalog(&mut self, result: Result<Catalog, String>) {
+        self.pending = false;
+        let catalog = match result {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                self.catalog_error = Some(error);
+                return;
+            }
+        };
+        self.comparisons = catalog.comparisons.into_iter().map(Arc::new).collect();
+        let mut previous = std::mem::take(&mut self.entries);
+        self.entries = catalog
+            .entries
+            .into_iter()
+            .map(|entry| {
+                if let Some(index) = previous.iter().position(|row| *row.entry == entry) {
+                    previous.swap_remove(index)
+                } else {
+                    RecentRow {
+                        entry: Arc::new(entry),
+                        menu: RefCell::new(None),
+                    }
+                }
+            })
+            .collect();
+        self.baseline = self
+            .baseline
+            .take()
+            .and_then(|before| self.history_entry(&before.artifact));
+        self.catalog_error = None;
+    }
+
+    fn history_entry(&self, artifact: &Artifact) -> Option<Arc<Entry>> {
+        self.entries
+            .iter()
+            .find(|row| row.entry.artifact == *artifact)
+            .map(|row| row.entry.clone())
+    }
+
     fn baseline_menu(&self, entry: &Entry) -> BaselineMenu {
+        if entry.artifact.packet_excerpt_pair().is_some() {
+            return BaselineMenu::Unavailable;
+        }
         match self.baseline.as_ref() {
             Some(before) if before.artifact == entry.artifact => BaselineMenu::Selected,
-            Some(before) if before.artifact.kind == entry.artifact.kind => {
+            Some(before) if can_compare_history(&before.artifact, &entry.artifact) => {
                 BaselineMenu::Compare(before.clone())
             }
             _ => BaselineMenu::Choose,
         }
     }
+}
+
+fn can_compare_history(before: &Artifact, after: &Artifact) -> bool {
+    before.kind == after.kind
+        && before != after
+        && before.packet_excerpt_pair().is_none()
+        && after.packet_excerpt_pair().is_none()
 }
 
 pub(super) struct Activity {
@@ -213,11 +305,23 @@ fn diagnostic_file_menu(
         } else {
             "Copy paths"
         };
-        let mut items = vec![
+        let mut items = Vec::new();
+        if matches!(baseline, BaselineMenu::Unavailable) {
+            items.extend([
+                MenuItem::item("open-before", "Open Before capture"),
+                MenuItem::item("open-after", "Open After capture"),
+            ]);
+            if packet_archive_source(&entry.artifact).is_some() {
+                items.push(MenuItem::item("save-pair-zip", "Save pair as ZIP…"));
+            }
+            items.push(MenuItem::separator("file-actions"));
+        }
+        items.extend([
             MenuItem::item("pin", pin),
             MenuItem::item("copy-paths", copy),
-        ];
+        ]);
         match &baseline {
+            BaselineMenu::Unavailable => (),
             BaselineMenu::Selected => {
                 items.push(MenuItem::item("clear-baseline", "Clear baseline"));
             }
@@ -239,6 +343,9 @@ fn diagnostic_file_menu(
             items,
             ctx.callback(move |label: String| {
                 let action = match label.as_str() {
+                    "Open Before capture" => RecentAction::OpenExcerpt(0),
+                    "Open After capture" => RecentAction::OpenExcerpt(1),
+                    "Save pair as ZIP…" => RecentAction::SaveExcerptZip,
                     label if label == pin => RecentAction::Pin(!entry.pinned),
                     label if label == copy => RecentAction::CopyPaths,
                     "Use as baseline" => RecentAction::SetBaseline,
@@ -272,13 +379,47 @@ fn diagnostic_file_menu(
 }
 
 fn artifact_filename(artifact: &Artifact) -> String {
-    let path = &artifact.paths[0];
+    if let Some([before, after]) = artifact.packet_excerpt_pair() {
+        if before.parent() == after.parent()
+            && let Some(folder) = before.parent().and_then(Path::file_name)
+        {
+            return format!(
+                "Before + After · {}",
+                triage::display_output(&folder.to_string_lossy())
+            );
+        }
+        return format!("{} + {}", display_filename(before), display_filename(after));
+    }
+    display_filename(&artifact.paths[0])
+}
+
+fn display_filename(path: &Path) -> String {
     triage::display_output(
         &path
             .file_name()
             .unwrap_or(path.as_os_str())
             .to_string_lossy(),
     )
+}
+
+fn artifact_kind(artifact: &Artifact) -> &'static str {
+    match artifact.kind {
+        Kind::TriageReport => "Linux triage report",
+        Kind::CpuProfile => "Folded CPU profile",
+        Kind::PacketCapture if artifact.packet_excerpt_pair().is_some() => "Packet excerpts",
+        Kind::PacketCapture => "Packet capture",
+        Kind::SyscallTrace => "Syscall trace",
+    }
+}
+
+fn artifact_location(artifact: &Artifact) -> String {
+    match artifact.packet_excerpt_pair() {
+        Some([before, after]) if before.parent() == after.parent() => {
+            before.parent().unwrap_or(before).display().to_string()
+        }
+        Some([before, after]) => format!("{} + {}", before.display(), after.display()),
+        None => artifact.paths[0].display().to_string(),
+    }
 }
 
 pub(super) fn menu() -> MenuItem {
@@ -334,11 +475,8 @@ impl TerminalApp {
         if reply.is_closed() {
             return;
         }
-        let (before, after) = match launch {
-            DiagnosticLaunch::Open(artifact) => (artifact, None),
-            DiagnosticLaunch::Compare { before, after } => (before, Some(after)),
-        };
-        let kind = before.kind;
+        let kind = launch.kind();
+        let comparison = launch.is_comparison();
         let busy = self
             .diagnostic_control
             .0
@@ -351,11 +489,7 @@ impl TerminalApp {
             ));
             return;
         }
-        if let Some(after) = &after {
-            self.compare_saved_diagnostics(&before, after, ctx);
-        } else {
-            self.open_diagnostic_artifact(&before, ctx);
-        }
+        self.launch_diagnostic(launch, ctx);
         let Some(ticket) = self.diagnostic_ticket(kind) else {
             let _ = reply.send(Err("The diagnostic viewer did not start loading".into()));
             return;
@@ -365,10 +499,64 @@ impl TerminalApp {
             receipt: serde_json::json!({
                 "window_id": self.registry.window_id(),
                 "kind": kind,
-                "comparison": after.is_some(),
+                "comparison": comparison,
             }),
             reply,
         });
+    }
+
+    pub(super) fn launch_diagnostic(
+        &mut self,
+        launch: DiagnosticLaunch,
+        ctx: &ComponentContext<Self>,
+    ) {
+        match launch {
+            DiagnosticLaunch::Open(artifact) => self.open_diagnostic_artifact(&artifact, ctx),
+            DiagnosticLaunch::Compare { before, after } => {
+                self.compare_saved_diagnostics(&before, &after, ctx)
+            }
+            DiagnosticLaunch::SyscallWithReports {
+                before,
+                after: None,
+            } => self.open_saved_syscall_trace(before, ctx),
+            DiagnosticLaunch::SyscallWithReports {
+                before,
+                after: Some(after),
+            } => self.compare_saved_syscall_traces(before, after, ctx),
+            DiagnosticLaunch::CpuWithReports {
+                before,
+                after: None,
+            } => {
+                self.open_saved_cpu_profile(before.into(), ctx);
+            }
+            DiagnosticLaunch::CpuWithReports {
+                before,
+                after: Some(after),
+            } => {
+                self.compare_saved_profiles(before.into(), after.into(), ctx);
+            }
+            DiagnosticLaunch::PacketWithReports {
+                before,
+                after: None,
+            } => {
+                self.open_saved_packet_capture(before.into(), ctx);
+            }
+            DiagnosticLaunch::PacketWithReports {
+                before,
+                after: Some(after),
+            } => {
+                self.compare_saved_packet_captures(
+                    packet_capture::SavedComparison::Captures([before.into(), after.into()]),
+                    ctx,
+                );
+            }
+            DiagnosticLaunch::PacketExcerptFolder(folder) => {
+                self.compare_saved_packet_captures(
+                    packet_capture::SavedComparison::ExcerptFolder(folder),
+                    ctx,
+                );
+            }
+        }
     }
 
     fn diagnostic_ticket(&self, kind: Kind) -> Option<Arc<()>> {
@@ -398,7 +586,8 @@ impl TerminalApp {
             Action::Open => {
                 self.command_reference.close();
                 self.set_diagnostics_drawer(Some(Drawer::Overview));
-                self.edit_diagnostics_recent(Edit::Load, ctx);
+                self.diagnostics_recent.status = None;
+                self.reload_diagnostics_history(ctx);
             }
             Action::Close => {
                 self.diagnostics_open = false;
@@ -406,22 +595,43 @@ impl TerminalApp {
                 self.close_empty_diagnostics_window(ctx);
             }
             Action::Files(action) => self.diagnostic_files_action(action, ctx),
-            Action::Recent(entry, action)
-                if self.diagnostics_open
-                    && self
-                        .diagnostics_recent
-                        .entries
-                        .iter()
-                        .any(|current| current.entry.artifact == entry.artifact) =>
-            {
+            Action::ReopenComparison(comparison) if self.diagnostics_open => {
+                self.reopen_diagnostic_comparison(&comparison, ctx);
+            }
+            Action::ForgetComparison(comparison) if self.diagnostics_open => {
+                self.edit_diagnostics_recent(Edit::ForgetComparison((*comparison).clone()), ctx);
+            }
+            Action::Recent(entry, RecentAction::Open) if self.diagnostics_open => {
+                self.open_history_diagnostic(&entry.artifact, ctx);
+            }
+            Action::Recent(entry, action) if self.diagnostics_open => {
+                let Some(entry) = self.history_diagnostic(&entry.artifact) else {
+                    return;
+                };
                 match action {
-                    RecentAction::Open => self.open_diagnostic_artifact(&entry.artifact, ctx),
+                    RecentAction::OpenExcerpt(side) => {
+                        if let Some(paths) = entry.artifact.packet_excerpt_pair()
+                            && let Some(path) = paths.get(side)
+                        {
+                            self.open_saved_packet_capture(path.to_path_buf().into(), ctx);
+                        }
+                    }
+                    RecentAction::SaveExcerptZip => {
+                        self.browse_packet_zip_export(&entry.artifact, ctx)
+                    }
                     RecentAction::Pin(pinned) => {
-                        self.edit_diagnostics_recent(Edit::Pin(entry, pinned), ctx)
+                        self.edit_diagnostics_recent(Edit::Pin(entry.artifact.clone(), pinned), ctx)
                     }
                     RecentAction::CopyPaths => self.copy_diagnostic_paths(&entry.artifact),
-                    RecentAction::Forget => self.edit_diagnostics_recent(Edit::Forget(entry), ctx),
-                    RecentAction::SetBaseline => {
+                    RecentAction::Forget => {
+                        self.edit_diagnostics_recent(Edit::Forget(entry.artifact.clone()), ctx)
+                    }
+                    RecentAction::SetBaseline
+                        if !matches!(
+                            self.diagnostics_recent.baseline_menu(&entry),
+                            BaselineMenu::Unavailable
+                        ) =>
+                    {
                         self.diagnostics_recent.baseline = Some(entry);
                         self.diagnostics_recent.status = None;
                     }
@@ -433,47 +643,21 @@ impl TerminalApp {
                     {
                         self.diagnostics_recent.baseline = None;
                     }
-                    RecentAction::Compare(before)
-                        if matches!(self.diagnostics_recent.baseline_menu(&entry), BaselineMenu::Compare(current)
-                            if current.artifact == before.artifact) =>
-                    {
-                        self.compare_saved_diagnostics(&before.artifact, &entry.artifact, ctx);
+                    RecentAction::Compare(before) => {
+                        if let BaselineMenu::Compare(current) =
+                            self.diagnostics_recent.baseline_menu(&entry)
+                            && current.artifact == before.artifact
+                        {
+                            self.compare_history_entries(&current, &entry, ctx);
+                        }
                     }
                     _ => (),
                 }
             }
             Action::RecentReady(result) if self.diagnostics_recent.pending => {
-                let recent = &mut self.diagnostics_recent;
-                recent.pending = false;
-                match result {
-                    Ok(entries) => {
-                        let mut previous = std::mem::take(&mut recent.entries);
-                        recent.entries = entries
-                            .into_iter()
-                            .map(|entry| {
-                                if let Some(index) =
-                                    previous.iter().position(|row| *row.entry == entry)
-                                {
-                                    previous.swap_remove(index)
-                                } else {
-                                    RecentRow {
-                                        entry: Arc::new(entry),
-                                        menu: RefCell::new(None),
-                                    }
-                                }
-                            })
-                            .collect();
-                        recent.baseline = recent.baseline.take().filter(|before| {
-                            recent
-                                .entries
-                                .iter()
-                                .any(|row| row.entry.artifact == before.artifact)
-                        });
-                        recent.status = None;
-                    }
-                    Err(error) => recent.status = Some(error),
-                }
+                self.diagnostics_recent.receive_catalog(result);
                 self.write_next_diagnostics_edit(ctx);
+                self.refresh_saved_diagnostics_picker();
             }
             _ => (),
         }
@@ -486,10 +670,62 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         self.edit_diagnostics_recent(
-            Edit::Remember(Artifact {
-                kind,
-                paths: paths.into_iter().collect(),
-            }),
+            Edit::Remember(
+                Artifact {
+                    kind,
+                    paths: paths.into_iter().collect(),
+                },
+                None,
+            ),
+            ctx,
+        );
+    }
+
+    pub(super) fn remember_diagnostic_comparison(
+        &mut self,
+        kind: Kind,
+        sides: [Vec<std::path::PathBuf>; 2],
+        ctx: &ComponentContext<Self>,
+    ) {
+        if sides[0] != sides[1] && sides.iter().all(|paths| !paths.is_empty()) {
+            self.edit_diagnostics_recent(Edit::RememberComparison(kind, sides), ctx);
+        }
+    }
+
+    pub(super) fn remember_syscall_trace(
+        &mut self,
+        trace: &Trace,
+        saved_report: Option<std::path::PathBuf>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let report = saved_report.or_else(|| trace.take_report_path_to_remember());
+        self.edit_diagnostics_recent(
+            Edit::Remember(
+                Artifact {
+                    kind: Kind::SyscallTrace,
+                    paths: trace.paths(),
+                },
+                report,
+            ),
+            ctx,
+        );
+    }
+
+    pub(super) fn remember_diagnostic_file(
+        &mut self,
+        kind: Kind,
+        path: std::path::PathBuf,
+        report: Option<std::path::PathBuf>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.edit_diagnostics_recent(
+            Edit::Remember(
+                Artifact {
+                    kind,
+                    paths: vec![path],
+                },
+                report,
+            ),
             ctx,
         );
     }
@@ -497,6 +733,112 @@ impl TerminalApp {
     fn edit_diagnostics_recent(&mut self, edit: Edit, ctx: &ComponentContext<Self>) {
         self.diagnostics_recent.edits.push_back(edit);
         self.write_next_diagnostics_edit(ctx);
+    }
+
+    pub(super) fn reload_diagnostics_history(&mut self, ctx: &ComponentContext<Self>) {
+        self.edit_diagnostics_recent(Edit::Load, ctx);
+    }
+
+    fn history_diagnostic(&self, artifact: &Artifact) -> Option<Arc<Entry>> {
+        self.diagnostics_recent.history_entry(artifact)
+    }
+
+    pub(super) fn open_history_diagnostic(
+        &mut self,
+        artifact: &Artifact,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(entry) = self.history_diagnostic(artifact) else {
+            return;
+        };
+        match entry.artifact.kind {
+            Kind::SyscallTrace => self.open_saved_syscall_trace(remembered_trace(&entry), ctx),
+            Kind::CpuProfile => self.open_saved_cpu_profile(remembered_cpu_profile(&entry), ctx),
+            Kind::PacketCapture if entry.artifact.paths.len() == 1 => {
+                self.open_saved_packet_capture(remembered_packet_capture(&entry), ctx);
+            }
+            _ => self.open_diagnostic_artifact(&entry.artifact, ctx),
+        }
+    }
+
+    pub(super) fn compare_history_diagnostics(
+        &mut self,
+        [before, after]: [&Artifact; 2],
+        ctx: &ComponentContext<Self>,
+    ) {
+        if let (Some(before), Some(after)) = (
+            self.history_diagnostic(before),
+            self.history_diagnostic(after),
+        ) && can_compare_history(&before.artifact, &after.artifact)
+        {
+            self.compare_history_entries(&before, &after, ctx);
+        }
+    }
+
+    fn compare_history_entries(
+        &mut self,
+        before: &Entry,
+        after: &Entry,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let started = match before.artifact.kind {
+            Kind::SyscallTrace => {
+                self.compare_saved_syscall_traces(
+                    remembered_trace(before),
+                    remembered_trace(after),
+                    ctx,
+                );
+                return;
+            }
+            Kind::CpuProfile => self.compare_saved_profiles(
+                remembered_cpu_profile(before),
+                remembered_cpu_profile(after),
+                ctx,
+            ),
+            Kind::PacketCapture => self.compare_saved_packet_captures(
+                packet_capture::SavedComparison::Captures([
+                    remembered_packet_capture(before),
+                    remembered_packet_capture(after),
+                ]),
+                ctx,
+            ),
+            Kind::TriageReport => {
+                self.compare_saved_diagnostics(&before.artifact, &after.artifact, ctx);
+                return;
+            }
+        };
+        self.note_comparison_busy(started);
+    }
+
+    fn reopen_diagnostic_comparison(
+        &mut self,
+        selected: &SavedComparison,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(comparison) = self
+            .diagnostics_recent
+            .comparisons
+            .iter()
+            .find(|comparison| comparison.same_sources(selected))
+        else {
+            return;
+        };
+        let [before, after] = std::array::from_fn(|side| {
+            let artifact = Artifact {
+                kind: comparison.kind,
+                paths: comparison.sides[side].clone(),
+            };
+            let capture_report = self
+                .history_diagnostic(&artifact)
+                .and_then(|entry| entry.capture_report.clone())
+                .or_else(|| comparison.capture_reports[side].clone());
+            Entry {
+                artifact,
+                pinned: false,
+                capture_report,
+            }
+        });
+        self.compare_history_entries(&before, &after, ctx);
     }
 
     fn write_next_diagnostics_edit(&mut self, ctx: &ComponentContext<Self>) {
@@ -510,16 +852,9 @@ impl TerminalApp {
         recent.pending = true;
         ctx.spawn_background_with_rejection(
             move |_| {
-                let result = (|| {
-                    let store = Store::user()?;
-                    match edit {
-                        Edit::Load => store.list(),
-                        Edit::Remember(artifact) => store.remember(&artifact),
-                        Edit::Pin(entry, pinned) => store.set_pinned(&entry.artifact, pinned),
-                        Edit::Forget(entry) => store.forget(&entry.artifact),
-                    }
-                })()
-                .map_err(|error: anyhow::Error| format!("{error:#}"));
+                let result = Store::user()
+                    .and_then(|store| store.apply(edit))
+                    .map_err(|error: anyhow::Error| format!("{error:#}"));
                 Message::Diagnostics(Action::RecentReady(result))
             },
             Message::Diagnostics(Action::RecentReady(Err(
@@ -533,27 +868,48 @@ impl TerminalApp {
         artifact: &Artifact,
         ctx: &ComponentContext<Self>,
     ) {
+        if let Some(paths) = artifact.packet_excerpt_pair() {
+            let started = self.compare_saved_packet_captures(
+                packet_capture::SavedComparison::ExcerptPair(paths.map(Path::to_path_buf)),
+                ctx,
+            );
+            self.note_comparison_busy(started);
+            return;
+        }
         match (artifact.kind, artifact.paths.as_slice()) {
             (Kind::TriageReport, [path]) => {
                 self.set_diagnostics_drawer(Some(Drawer::Triage));
                 self.triage_action(triage::Action::OpenReport(Some(path.clone())), ctx);
             }
             (Kind::CpuProfile, [path]) => {
-                self.set_diagnostics_drawer(Some(Drawer::FlameGraph));
-                self.flame_graph_action(flame_graph::Action::OpenFile(Some(path.clone())), ctx);
+                self.open_saved_cpu_profile(path.clone().into(), ctx);
             }
             (Kind::PacketCapture, [path]) => {
-                self.set_diagnostics_drawer(Some(Drawer::PacketCapture));
-                self.packet_capture_action(
-                    packet_capture::Action::OpenCaptureFile(Some(path.clone())),
-                    ctx,
-                );
+                self.open_saved_packet_capture(path.clone().into(), ctx);
             }
             (Kind::SyscallTrace, paths) => {
-                self.syscall_view_action(syscall_view::Action::OpenRecent(paths.to_vec()), ctx);
+                self.open_saved_syscall_trace(paths.to_vec().into(), ctx);
             }
             _ => (),
         }
+    }
+
+    fn open_saved_cpu_profile(
+        &mut self,
+        input: flame_graph::ProfileInput,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.set_diagnostics_drawer(Some(Drawer::FlameGraph));
+        self.flame_graph_action(flame_graph::Action::OpenFile(Some(input)), ctx);
+    }
+
+    fn open_saved_packet_capture(
+        &mut self,
+        input: packet_capture::CaptureInput,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.set_diagnostics_drawer(Some(Drawer::PacketCapture));
+        self.packet_capture_action(packet_capture::Action::OpenCaptureFile(Some(input)), ctx);
     }
 
     fn copy_diagnostic_paths(&mut self, artifact: &Artifact) {
@@ -584,17 +940,29 @@ impl TerminalApp {
                 self.compare_saved_triage_reports(before.clone(), after.clone(), ctx)
             }
             (Kind::CpuProfile, [before], [after]) => {
-                self.compare_saved_profiles(before.clone(), after.clone(), ctx)
+                self.compare_saved_profiles(before.clone().into(), after.clone().into(), ctx)
             }
-            (Kind::PacketCapture, [before], [after]) => {
-                self.compare_saved_packet_captures(before.clone(), after.clone(), ctx)
-            }
+            (Kind::PacketCapture, [before], [after]) => self.compare_saved_packet_captures(
+                packet_capture::SavedComparison::Captures([
+                    before.clone().into(),
+                    after.clone().into(),
+                ]),
+                ctx,
+            ),
             (Kind::SyscallTrace, before, after) => {
-                self.compare_saved_syscall_traces(before.to_vec(), after.to_vec(), ctx);
+                self.compare_saved_syscall_traces(
+                    before.to_vec().into(),
+                    after.to_vec().into(),
+                    ctx,
+                );
                 true
             }
             _ => return,
         };
+        self.note_comparison_busy(started);
+    }
+
+    fn note_comparison_busy(&mut self, started: bool) {
         if !started {
             self.diagnostics_recent.status =
                 Some("Wait for the current diagnostics job to finish.".into());
@@ -702,13 +1070,21 @@ impl TerminalApp {
                     .text_wrapping(TextWrapping::Wrap),
             )
         });
-        let status = self.diagnostics_recent.status.as_ref().map(|status| {
-            KeyedView::new(
-                "recent-status",
-                TextBlock::new()
-                    .text(triage::display_output(status))
-                    .text_wrapping(TextWrapping::Wrap),
-            )
+        let history = &self.diagnostics_recent;
+        let status = [
+            ("recent-catalog-error", history.catalog_error.as_deref()),
+            ("recent-status", history.status.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(|(key, status)| {
+            status.map(|status| {
+                KeyedView::new(
+                    key,
+                    TextBlock::new()
+                        .text(triage::display_output(status))
+                        .text_wrapping(TextWrapping::Wrap),
+                )
+            })
         });
         Grid::new()
             .rows([GridLength::Auto, GridLength::Star(1.0)])
@@ -742,12 +1118,73 @@ impl TerminalApp {
                             .chain(baseline)
                             .chain(activity)
                             .chain(pinned)
+                            .chain(self.diagnostics_comparison_rows(ctx))
                             .chain(rows)
                             .chain(recent),
                         ),
                     ),
                 ),
             ))
+    }
+
+    fn diagnostics_comparison_rows(&self, ctx: &ViewContext<Self>) -> Vec<KeyedView> {
+        let recent = &self.diagnostics_recent;
+        if recent.comparisons.is_empty() {
+            return Vec::new();
+        }
+        let mut rows = vec![KeyedView::new(
+            "comparison-history-heading",
+            TextBlock::new().text("Recent comparisons").font_size(16.0),
+        )];
+        for (index, comparison) in recent.comparisons.iter().enumerate() {
+            let kind = match comparison.kind {
+                Kind::TriageReport => "Linux triage reports",
+                Kind::CpuProfile => "CPU profiles",
+                Kind::PacketCapture => "Packet captures",
+                Kind::SyscallTrace => "Syscall traces",
+            };
+            let [before, after] = comparison.sides.each_ref().map(|paths| {
+                let filename = display_filename(&paths[0]);
+                if paths.len() == 1 {
+                    filename
+                } else {
+                    format!("{filename} (+{})", paths.len() - 1)
+                }
+            });
+            let caption = format!("{kind} · {before} → {after}");
+            let forget_label = format!("Forget comparison {caption}");
+            let reopen = comparison.clone();
+            let forget = comparison.clone();
+            rows.push(KeyedView::new(
+                format!("saved-comparison-{index}"),
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(6.0)
+                    .children((
+                        Button::new()
+                            .automation_name(format!("Reopen comparison {caption}"))
+                            .horizontal_alignment(HorizontalAlignment::Stretch)
+                            .on_click(ctx.callback(move |_| {
+                                Message::Diagnostics(Action::ReopenComparison(reopen.clone()))
+                            }))
+                            .content(
+                                TextBlock::new()
+                                    .text(caption)
+                                    .text_trimming(TextTrimming::CharacterEllipsis),
+                            ),
+                        Button::new()
+                            .grid_column(1)
+                            .style(ButtonStyle::Subtle)
+                            .automation_name(forget_label)
+                            .is_enabled(!recent.pending)
+                            .on_click(ctx.callback(move |_| {
+                                Message::Diagnostics(Action::ForgetComparison(forget.clone()))
+                            }))
+                            .content("Forget"),
+                    )),
+            ));
+        }
+        rows
     }
 
     fn diagnostics_stored_rows(&self, pinned: bool, ctx: &ViewContext<Self>) -> Vec<KeyedView> {
@@ -777,20 +1214,17 @@ impl TerminalApp {
                 ));
             }
             let artifact = &entry.artifact;
-            let path = &artifact.paths[0];
             let filename = artifact_filename(artifact);
-            let kind = match artifact.kind {
-                Kind::TriageReport => "Linux triage report",
-                Kind::CpuProfile => "Folded CPU profile",
-                Kind::PacketCapture => "Packet capture",
-                Kind::SyscallTrace => "Syscall trace",
-            };
+            let kind = artifact_kind(artifact);
             let count = artifact.paths.len();
-            let scope = if count > 1 {
+            let scope = if entry.capture_report.is_some() {
+                " · Capture report".to_owned()
+            } else if count > 1 {
                 format!(" · {count} files")
             } else {
                 String::new()
             };
+            let location = artifact_location(artifact);
             let open = entry.clone();
             let menu = diagnostic_file_menu(
                 row,
@@ -824,8 +1258,7 @@ impl TerminalApp {
                         )),
                     TextBlock::new()
                         .text(triage::display_output(&format!(
-                            "{kind}{scope} · {}",
-                            path.display()
+                            "{kind}{scope} · {location}"
                         )))
                         .text_wrapping(TextWrapping::Wrap),
                 )),
@@ -908,6 +1341,29 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_history_refresh_preserves_feedback_from_an_independent_file_operation() {
+        let saved = "Saved packet excerpt ZIP · shared.zip";
+        let mut recent = Recent {
+            pending: true,
+            status: Some(saved.into()),
+            ..Recent::default()
+        };
+        recent.receive_catalog(Err("Recent diagnostics are unavailable".into()));
+        assert!(!recent.pending);
+        assert_eq!(recent.status.as_deref(), Some(saved));
+        assert_eq!(
+            recent.catalog_error.as_deref(),
+            Some("Recent diagnostics are unavailable")
+        );
+
+        recent.pending = true;
+        recent.receive_catalog(Ok(Catalog::default()));
+        assert!(!recent.pending);
+        assert_eq!(recent.status.as_deref(), Some(saved));
+        assert!(recent.catalog_error.is_none());
+    }
 
     #[test]
     fn activity_retains_original_endpoint_and_ignores_unrelated_completion() {

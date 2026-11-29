@@ -45,7 +45,7 @@ try {
     $null = Wait-Until 'no window action without a matching layout' {
         (Find-Element 'No matching closed tabs') -and !(Find-Element $action $button)
     }
-    $field.GetCurrentPattern($value).SetValue('operations test@127.0.0.1')
+    $field.GetCurrentPattern($value).SetValue('oprtns ^test@127.0.0.1')
     Invoke-Button (Wait-Until 'the selected layout can reopen in a window' {
         $item = Find-Element $action $button
         if ($item -and $item.Current.IsEnabled) { $item }

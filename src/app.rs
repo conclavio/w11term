@@ -75,6 +75,7 @@ mod profile_forwards;
 mod profile_jumps;
 mod profile_tools;
 mod saved_commands;
+mod settings_search;
 mod shell_setup;
 mod tool_profile_audit;
 mod word_delimiters;
@@ -421,7 +422,7 @@ enum Page {
     LocalForwards(local_forwards::Panel),
     ForwardOverview(String),
     SharedFolders(folder_shares::Panel),
-    Attention(attention::AttentionPage),
+    Attention(attention::AttentionState),
     SftpTransfers(Option<file_drawer::TransferId>),
     CommandHistory(command_history::HistoryPage),
     HostGroup(Box<host_groups::HostGroup>),
@@ -924,7 +925,12 @@ fn tab_color_editor(id: TabId, color: TabColor, context: &ViewContext<TerminalAp
     ))
 }
 
-fn tab_header_content(label: String, pinned: bool, color: TabColor) -> (String, String) {
+fn tab_header_content(
+    label: String,
+    pinned: bool,
+    color: TabColor,
+    unread: usize,
+) -> (String, String) {
     let (header, name) = if let Some(marker) = color.marker() {
         (
             format!("{marker} {label}"),
@@ -933,11 +939,17 @@ fn tab_header_content(label: String, pinned: bool, color: TabColor) -> (String, 
     } else {
         (label.clone(), label)
     };
-    if pinned {
+    let (header, name) = if pinned {
         (format!("📌 {header}"), format!("Pinned: {name}"))
     } else {
         (header, name)
-    }
+    };
+    let header = match unread {
+        0 => header,
+        1..=9 => format!("• {unread}  {header}"),
+        _ => format!("• 9+  {header}"),
+    };
+    (header, name)
 }
 
 fn scrollback_editor(value: &str, on_change: Callback<String>) -> View {
@@ -979,7 +991,8 @@ fn profile_font_size(value: &str) -> anyhow::Result<Option<ProfileTextSize>> {
 fn profile_font_size_editor(value: &str, on_change: Callback<String>) -> View {
     let hint = TextBlock::new().text_wrapping(TextWrapping::Wrap);
     let hint = match profile_font_size(value) {
-        Ok(_) => hint.text(format!(
+        Ok(Some(size)) => hint.text(format!("New panes will use text size {size} after saving.")),
+        Ok(None) => hint.text(format!(
             "Choose {} to {} for new panes. Leave blank to use the window's text size.",
             ProfileTextSize::MIN,
             ProfileTextSize::MAX
@@ -1070,7 +1083,9 @@ fn tab_menu_message(label: String) -> Message {
         pane_text_size::INCREASE => Message::PaneTextSize(pane_text_size::Change::Increase),
         pane_text_size::DECREASE => Message::PaneTextSize(pane_text_size::Change::Decrease),
         pane_text_size::RESET => Message::PaneTextSize(pane_text_size::Change::Reset),
-        "Attention inbox" => Message::Attention(attention::Action::Open),
+        "Attention inbox" => {
+            Message::Attention(attention::Action::Open(attention::InboxScope::Window))
+        }
         sftp_transfers::LABEL => Message::SftpTransfers(sftp_transfers::Action::Open),
         host_groups::LABEL => Message::HostGroup(host_groups::Action::Open),
         host_groups::NEW_TAB_LABEL => Message::HostGroup(host_groups::Action::NewTab),
@@ -1138,6 +1153,8 @@ fn tab_menu_message(label: String) -> Message {
         "Paste" => Message::Paste,
         "Paste raw (no bracketed paste)" => Message::PasteRaw,
         "Fullscreen (F11)" => Message::Shortcut(Shortcut::Fullscreen),
+        "Enter focus mode" | "Exit focus mode" => Message::Shortcut(Shortcut::FocusMode),
+        "Always on top" => Message::Shortcut(Shortcut::AlwaysOnTop),
         "Mute" => Message::TogglePlayer("mute".into()),
         "Game mode (suppress key repeat)" => Message::TogglePlayer("game_mode".into()),
         "Alternate-screen wheel keys" => Message::TogglePlayer("alternate_scroll".into()),
@@ -1234,6 +1251,7 @@ struct CaretMenuBinding {
     previous: Option<previous_pane::Target>,
     forward: Option<local_forwards::Origin>,
     directory_split: Option<directory_split::Origin>,
+    shared_ssh_split: Option<directory_split::SharedSshOrigin>,
     pane: Option<u64>,
     paste: Option<clipboard_paste::Origin>,
     group: Option<TabId>,
@@ -1359,6 +1377,9 @@ pub struct TerminalApp {
     profile_error: Option<String>,
     profile_action_error: Option<String>,
     profile_filter: String,
+    profile_search_help: bool,
+    settings_filter: String,
+    settings_search_help: bool,
     width: f64,
     selection_pending: bool,
     selection_epoch: u64,
@@ -1386,6 +1407,10 @@ pub struct TerminalApp {
     mru_groups: Vec<TabId>,
     switcher: Option<TabSwitcher>,
     picker: Option<pane_picker::Picker>,
+    recent_palette_actions: command_palette::RecentActions,
+    pinned_palette_actions: command_palette::PinnedActions,
+    palette_available_only: bool,
+    closed_sftp_transfers: sftp_transfers::ClosedTransfers,
     running_interrupt_pending: Option<pane_picker::PendingRunningInterrupt>,
     remote_text_reveal: Option<u64>,
     title_editor: Option<tab_title::Editor>,
@@ -1445,9 +1470,12 @@ pub enum Message {
     PaneTextSize(pane_text_size::Change),
     InspectSshRoute(u64, bool),
     PaletteChoose(command_palette::CommandId),
+    PaletteTogglePin(Arc<()>),
+    PaletteAvailable(Arc<()>, bool),
     PickerQuery(String),
     OpenRunningCommands,
     RunningCommandsTick(Arc<()>),
+    PickerFuzzy(Arc<()>, bool),
     RunningInterrupt(pane_picker::RunningInterruptAction),
     WatchRunningCommand(Arc<()>, u64, w11term::events::RunningCommandTarget, bool),
     WindowHistory(pane_picker::WindowHistoryAction),
@@ -1464,6 +1492,7 @@ pub enum Message {
         Arc<()>,
         Result<command_reference::SavedManualLookup, String>,
     ),
+    WorkspaceSearch(pane_picker::WorkspaceSearchAction),
     PickerChoose(u64),
     PlacePane(TabId, pane_picker::PlacementTarget, Direction),
     PickerFocus(u8),
@@ -1477,6 +1506,7 @@ pub enum Message {
     SplitPane(Axis, Option<String>),
     FindSplitProfile(Axis),
     OpenInDirectory(directory_split::Destination, directory_split::Origin),
+    SplitOnSshConnection(Axis, directory_split::SharedSshOrigin),
     OpenExplorer(directory_split::Origin),
     CopyCurrentDirectory(directory_split::Origin),
     DirectoryCopyReady(Arc<()>, Result<String, String>),
@@ -1561,7 +1591,11 @@ pub enum Message {
     MoveProfile(String, isize, Arc<[String]>),
     SetProfilePin(String, bool),
     FilterProfiles(String),
+    ToggleProfileSearchHelp,
+    FilterSettings(String),
+    ToggleSettingsSearchHelp,
     StartupProfile(String),
+    ClearStartupWorkspace,
     WindowActivation(bool),
     SettingsMenu,
     Keyboard(keyboard_settings::Edit),
@@ -2201,6 +2235,23 @@ impl TerminalApp {
             .as_ref()
             .is_some_and(|selection| selection.can_copy(&frame))
     }
+
+    fn terminal_selection(
+        &self,
+        tab: &LiveTab,
+        frame: &w11term::terminal::Snapshot,
+    ) -> Option<Selection> {
+        self.copy_mode
+            .borrow()
+            .as_ref()
+            .and_then(|mode| {
+                (Some(mode.pane) == self.tabs.active_id() && mode.state.valid(frame))
+                    .then(|| mode.state.selection())
+                    .flatten()
+            })
+            .or_else(|| tab.selection.borrow().clone())
+            .filter(|selection| selection.can_copy(frame))
+    }
     fn clear_selection(&mut self) {
         if let Some(AppTab {
             page: Page::Terminal(tab),
@@ -2671,48 +2722,8 @@ impl TerminalApp {
         }
     }
 
-    fn settings_view(&self, id: TabId, context: &ViewContext<Self>) -> View {
-        let appearance = self.appearance.read().unwrap().clone();
-        let mut children:Vec<View>=vec![
-            TextBlock::new().text("Settings").font_size(26.0).into(),
-            Button::new().on_click(context.callback(|_| Message::OpenRouter(openrouter_assistance::Action::Show(
-                    w11term::openrouter::Task::Draft,
-                )))).content(openrouter_assistance::LABEL),
-            self.windows_release.view(context),
-            TextBlock::new().text("Terminal font").font_size(18.0).into(),
-            ComboBox::new().width(360.0).automation_name("Terminal font")
-                .items_source(self.fonts.iter().cloned())
-                .selected_index(self.fonts.iter().position(|font|font==&appearance.font_family))
-                .on_selection_changed(context.callback(Message::Font)).into(),
-            TextBlock::new().text("Installed Cascadia Code, Cascadia Mono, Consolas, JetBrains Mono, Monaspace and Fira Code fonts.").text_wrapping(TextWrapping::Wrap).into(),
-            TextBlock::new().text("Programming ligatures").into(),
-            ToggleSwitch::new().automation_name("Programming ligatures").is_on(appearance.ligatures).on_toggled(context.callback(Message::Ligatures)).into(),
-            TextBlock::new().text("Used by fonts with ligature support, such as Cascadia Code, JetBrains Mono and Fira Code.").text_wrapping(TextWrapping::Wrap).into(),
-            TextBlock::new().text("Follow Windows text size").into(),
-            ToggleSwitch::new().automation_name("Follow Windows text size").is_on(appearance.follow_windows_text_size)
-                .on_toggled(context.callback(Message::FollowWindowsTextSize)).into(),
-            TextBlock::new().text("Default cursor style").into(),
-            ComboBox::new().width(260.0).automation_name("Default cursor style")
-                .items_source(DefaultCursorStyle::CHOICES.iter().map(|(_, label)| *label))
-                .selected_index(DefaultCursorStyle::CHOICES.iter().position(|(style, _)| *style == appearance.default_cursor_style))
-                .on_selection_changed(context.callback(Message::DefaultCursorStyle)).into(),
-            TextBlock::new().text("Cursor guide").into(),
-            ComboBox::new().width(260.0).automation_name("Cursor guide")
-                .items_source(CursorGuide::CHOICES.iter().map(|(_, label)| *label))
-                .selected_index(CursorGuide::CHOICES.iter().position(|(mode, _)| *mode == appearance.cursor_guide))
-                .on_selection_changed(context.callback(Message::CursorGuide)).into(),
-            TextBlock::new().text("Applies to all tabs. Changes are saved automatically.").into(),
-        ];
-        let mut profiles: Vec<View> =
-            vec![TextBlock::new().text("Profiles").font_size(20.0).into()];
-        profiles.push(
-            Button::new()
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .on_click(context.callback(move |_| {
-                    Message::ToolProfileAudit(id, tool_profile_audit::Action::Open)
-                }))
-                .content("Audit SSH tool profiles"),
-        );
+    fn settings_startup_profile(&self, context: &ViewContext<Self>) -> View {
+        let mut profiles = Vec::new();
         let order: Arc<[String]> = self.catalog.profile_order.as_slice().into();
         let startup = self.catalog.startup_profile.as_deref();
         let startup_choices: Vec<_> = std::iter::once((None, LAB.to_owned()))
@@ -2736,11 +2747,20 @@ impl TerminalApp {
                 MenuItem::item(format!("startup-profile-{index}"), label.clone())
             })
             .collect::<Vec<_>>();
-        profiles.push(TextBlock::new().text("Startup profile").into());
-        profiles.push(
+        let startup_heading = if self.catalog.startup_workspace.is_some() {
+            "Fallback startup profile"
+        } else {
+            "Startup profile"
+        };
+        profiles.push(KeyedView::new(
+            "heading",
+            TextBlock::new().text(startup_heading),
+        ));
+        profiles.push(KeyedView::new(
+            "startup-profile",
             Button::new()
                 .horizontal_alignment(HorizontalAlignment::Left)
-                .automation_name(format!("Startup profile, {startup_label}"))
+                .automation_name(format!("{startup_heading}, {startup_label}"))
                 .is_enabled(self.profile_error.is_none())
                 .content(
                     StackPanel::new()
@@ -2756,22 +2776,62 @@ impl TerminalApp {
                     startup_items,
                     context.callback(Message::StartupProfile),
                 )),
-        );
-        profiles.push(
-            TextBox::new()
-                .automation_name("Filter profiles")
-                .placeholder_text("Filter by profile name or SSH address")
-                .text(&self.profile_filter)
-                .on_text_changed(context.callback(Message::FilterProfiles))
-                .into(),
-        );
-        let query = profile_query::Query::new(&self.profile_filter);
+        ));
+        if self.catalog.startup_workspace.is_some() {
+            profiles.push(KeyedView::new(
+                "clear-workspace",
+                Button::new()
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .is_enabled(self.profile_error.is_none())
+                    .on_click(context.callback(|_| Message::ClearStartupWorkspace))
+                    .content("Clear startup workspace"),
+            ));
+        }
+        StackPanel::new().spacing(8.0).keyed_children(profiles)
+    }
+
+    fn settings_saved_profiles(&self, context: &ViewContext<Self>) -> View {
+        let order: Arc<[String]> = self.catalog.profile_order.as_slice().into();
+        let mut profiles = Vec::new();
+        profiles.push(KeyedView::new(
+            "profile-filter",
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    TextBox::new()
+                        .automation_name("Filter profiles")
+                        .placeholder_text("Filter by profile name or SSH address")
+                        .text(&self.profile_filter)
+                        .on_text_changed(context.callback(Message::FilterProfiles)),
+                    command_palette::search_help_button(
+                        "profile",
+                        self.profile_search_help,
+                        false,
+                        context.callback(|_| Message::ToggleProfileSearchHelp),
+                    ),
+                )),
+        ));
+        if self.profile_search_help {
+            profiles.push(KeyedView::new(
+                "profile-filter-help",
+                command_palette::search_help(
+                    124.0,
+                    command_palette::Search::Profiles(command_palette::ProfileDestination::Tab),
+                ),
+            ));
+        }
+        let query = command_palette::query::Query::names_and_details(&self.profile_filter);
+        let has_filter = !query.is_empty();
         let mut rows = Vec::with_capacity(order.len());
         for (index, name) in order.iter().enumerate() {
             let ssh = self.catalog.profiles.get(name);
             let endpoint = ssh.map(profile_query::address);
             let details = endpoint.as_deref().unwrap_or("Local");
-            if query.rank(name, details).is_none() {
+            if has_filter
+                && query
+                    .rank(name, &name.to_lowercase(), &details.to_lowercase())
+                    .is_none()
+            {
                 continue;
             }
             let edit_name = name.clone();
@@ -2838,221 +2898,33 @@ impl TerminalApp {
             ));
         }
         if rows.is_empty() {
-            profiles.push(
-                TextBlock::new()
-                    .text(if query.is_empty() {
-                        "No saved profiles yet."
-                    } else {
-                        "No profiles match this filter."
-                    })
-                    .into(),
-            );
+            profiles.push(KeyedView::new(
+                "no-profiles",
+                TextBlock::new().text(if has_filter {
+                    "No profiles match this filter."
+                } else {
+                    "No saved profiles yet."
+                }),
+            ));
         } else {
-            if !query.is_empty() {
-                profiles.push(
-                    TextBlock::new()
-                        .text(format!(
-                            "Showing {} of {} profiles",
-                            rows.len(),
-                            order.len()
-                        ))
-                        .into(),
-                );
+            if has_filter {
+                profiles.push(KeyedView::new(
+                    "profile-count",
+                    TextBlock::new().text(format!(
+                        "Showing {} of {} profiles",
+                        rows.len(),
+                        order.len()
+                    )),
+                ));
             }
-            profiles.push(StackPanel::new().spacing(8.0).keyed_children(rows));
+            profiles.push(KeyedView::new(
+                "profile-rows",
+                StackPanel::new().spacing(8.0).keyed_children(rows),
+            ));
         }
-        profiles.push(
-            Button::new()
-                .on_click(
-                    context.callback(|_| Message::LocalProfile(local_profile::Action::Open(None))),
-                )
-                .content("New local shell profile…"),
-        );
-        for error in self.profile_error.iter().chain(&self.profile_action_error) {
-            profiles.push(
-                TextBlock::new()
-                    .text(error)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .foreground(Color::rgb(255, 150, 130))
-                    .into(),
-            );
-        }
-        profiles.push(
-            Button::new()
-                .on_click(context.callback(|_| Message::ProfileMenu(NEW_PROFILE.into())))
-                .content("New Profile…"),
-        );
-        profiles.push(
-            Button::new()
-                .on_click(context.callback(|_| Message::ImportConfig(config_import::Action::Show)))
-                .content("Import OpenSSH config…"),
-        );
-        children.splice(1..1, profiles);
-        children.insert(
-            1,
-            Button::new()
-                .on_click(context.callback(|_| Message::SavedCommands(saved_commands::Edit::Show)))
-                .content("Saved commands"),
-        );
-        children.insert(
-            1,
-            Button::new()
-                .on_click(context.callback(|_| Message::Patterns(pattern_settings::Edit::Show)))
-                .content("Hint patterns"),
-        );
-        children.insert(
-            1,
-            Button::new()
-                .automation_name("Keyboard")
-                .on_click(context.callback(|_| Message::Keyboard(keyboard_settings::Edit::Show)))
-                .content("Keyboard"),
-        );
-        children.push(
-            TextBlock::new()
-                .text(format!(
-                    "Font size: {}  ·  Ctrl++ / Ctrl+- / Ctrl+0",
-                    appearance.font_size
-                ))
-                .into(),
-        );
-        children.push(TextBlock::new().text("Interaction").font_size(20.0).into());
-        children.push(
-            Button::new()
-                .on_click(
-                    context.callback(|_| Message::WordDelimiters(word_delimiters::Edit::Show)),
-                )
-                .content("Word selection delimiters…"),
-        );
-        for (field, label, value) in [
-            (
-                InteractionField::CopyOnSelect,
-                "Automatically copy selection",
-                appearance.interaction.copy_on_select,
-            ),
-            (
-                InteractionField::TrimBlock,
-                "Remove trailing whitespace in block selections",
-                appearance.interaction.trim_block_selection,
-            ),
-            (
-                InteractionField::TrimPaste,
-                "Trim trailing whitespace on paste",
-                appearance.interaction.trim_paste,
-            ),
-            (
-                InteractionField::LargePasteWarning,
-                "Warn about large pastes",
-                appearance.interaction.large_paste_warning,
-            ),
-            (
-                InteractionField::Snap,
-                "Snap window resizing to the character grid",
-                appearance.interaction.snap_to_grid_on_resize,
-            ),
-            (
-                InteractionField::ApplicationTabTitles,
-                "Use application titles for tabs",
-                appearance.interaction.application_tab_titles,
-            ),
-            (
-                InteractionField::FailedCommandMarks,
-                "Mark failed commands on the scrollbar",
-                appearance.interaction.failed_command_marks,
-            ),
-            (
-                InteractionField::StickyCommandContext,
-                "Show command context in scrollback",
-                appearance.interaction.sticky_command_context,
-            ),
-            (
-                InteractionField::VisualBell,
-                "Show a visual bell",
-                appearance.interaction.visual_bell,
-            ),
-            (
-                InteractionField::ScrollZoom,
-                "Ctrl+scroll to zoom",
-                appearance.interaction.scroll_to_zoom,
-            ),
-            (
-                InteractionField::DetectUrls,
-                "Detect URLs (Ctrl+click to open)",
-                appearance.interaction.detect_urls,
-            ),
-            (
-                InteractionField::Osc52,
-                "Allow remote clipboard copy (OSC 52)",
-                appearance.interaction.osc52,
-            ),
-            (
-                InteractionField::Osc52ForegroundOnly,
-                "Limit OSC 52 to the foreground pane",
-                appearance.interaction.osc52_foreground_only,
-            ),
-        ] {
-            children.push(
-                StackPanel::new().spacing(4.0).children((
-                    TextBlock::new().text(label),
-                    ToggleSwitch::new()
-                        .automation_name(label)
-                        .is_on(value)
-                        .on_toggled(
-                            context.callback(move |value| Message::Interaction(field, value)),
-                        ),
-                )),
-            );
-        }
-        children.push(TextBlock::new().text("Multiline paste warning").into());
-        children.push(
-            ComboBox::new()
-                .automation_name("Multiline paste warning")
-                .items_source(MULTILINE_PASTE_CHOICES.map(|(_, label)| label))
-                .selected_index(
-                    MULTILINE_PASTE_CHOICES.iter().position(|(mode, _)| {
-                        *mode == appearance.interaction.multi_line_paste_warning
-                    }),
-                )
-                .on_selection_changed(context.callback(Message::MultilinePasteWarning))
-                .into(),
-        );
-        children.push(TextBlock::new().text("Automatic warns when the application will receive multiple lines without bracketed paste. Raw paste always sends text without brackets.").text_wrapping(TextWrapping::Wrap).into());
-        children.push(TextBlock::new().text("Clipboard copies contain plain text only. Alt+drag selects a block. Hold Shift to select or paste over a mouse-reporting TUI.").text_wrapping(TextWrapping::Wrap).into());
-        children.push(TextBlock::new().text("Tab switcher").into());
-        children.push(
-            ComboBox::new()
-                .width(360.0)
-                .items_source(["In tab order", "Most recently used", "Disabled"])
-                .selected_index(Some(match appearance.interaction.tab_switcher_mode {
-                    TabSwitcherMode::InOrder => 0,
-                    TabSwitcherMode::Mru => 1,
-                    TabSwitcherMode::Disabled => 2,
-                }))
-                .on_selection_changed(context.callback(Message::TabMode))
-                .into(),
-        );
-        if let Some(error) = &self.appearance_error {
-            children.push(
-                TextBlock::new()
-                    .text(error.clone())
-                    .foreground(Color::rgb(255, 150, 130))
-                    .text_wrapping(TextWrapping::Wrap)
-                    .into(),
-            );
-        }
-        ScrollViewer::new().content(
-            StackPanel::new()
-                .spacing(16.0)
-                .margin(32.0)
-                .max_width(720.0)
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .keyed_children(
-                    children
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, view)| KeyedView::new(index.to_string(), view)),
-                ),
-        )
+        StackPanel::new().spacing(8.0).keyed_children(profiles)
     }
+
     fn publish_panes(&self) {
         self.publish_pane_search_entries();
         let titles = tab_title::followed_headers(
@@ -3470,6 +3342,7 @@ impl TerminalApp {
                 return;
             }
             if matches!(windows.restore(name), Ok(true))
+                && !windows.focus_mode()
                 && matches!(self.tabs.active().map(|tab| &tab.page), Some(Page::Terminal(tab))
                     if tab.pane_font_size.get().is_none())
                 && let Some(placement) = windows.profiles.get(name)
@@ -3493,6 +3366,7 @@ impl TerminalApp {
         let selected = self.tabs.active_id() == Some(id);
         let in_active_tab = self.tabs.group_id(id) == self.tabs.active_group_id();
         self.remember_closed_pane(id);
+        self.remember_closed_sftp_transfers(id);
         if selected {
             self.keyboard.set_target(None);
         }
@@ -3574,6 +3448,11 @@ impl TerminalApp {
                 active_closed = true;
                 self.keyboard.set_target(None);
                 self.cancel_frame_tasks();
+            }
+            if let Some(layout) = self.tabs.layout_for(id) {
+                for pane in layout.leaves() {
+                    self.remember_closed_sftp_transfers(pane);
+                }
             }
             self.tabs.remove_group(id);
             self.mru_groups.retain(|g| *g != group);
@@ -3995,6 +3874,11 @@ impl TerminalApp {
         if let Some(id) = existing {
             self.tabs.select(id);
         } else {
+            if settings {
+                self.settings_filter.clear();
+                self.settings_search_help = false;
+                self.profile_search_help = false;
+            }
             self.tabs.insert(AppTab {
                 label: if settings {
                     "Settings".into()
@@ -4273,6 +4157,7 @@ impl TerminalApp {
         let closed_group = self.closed_tabs.back().map(|closed| closed.group);
         let closed_pane = self.closed_pane.as_ref().map(|closed| closed.id);
         let forward = self.forward_origin();
+        let shared_ssh_split = self.shared_ssh_split_origin();
         let broadcast = self.broadcast_offer();
         let close_other_tabs = self.bulk_close_offer(bulk_tab_close::Scope::Other);
         let close_tabs_right = self.bulk_close_offer(bulk_tab_close::Scope::Right);
@@ -4290,6 +4175,7 @@ impl TerminalApp {
             && binding.closed_pane == closed_pane
             && binding.arrangement == arrangement
             && binding.directory_split == directory_split
+            && binding.shared_ssh_split == shared_ssh_split
             && binding.exited == exited
             && binding.pending_ssh == pending_ssh
             && binding.pending_retry == pending_retry
@@ -4307,6 +4193,9 @@ impl TerminalApp {
         let on_click = context.callback(move |label: String| match label.as_str() {
             command_reference::SELECTION => {
                 Message::CommandReference(command_reference::Action::Selection(paste))
+            }
+            quick_connect::FROM_SELECTION => {
+                Message::QuickConnect(quick_connect::Action::FromSelection(paste))
             }
             openrouter_assistance::EXPLAIN_VIEWPORT => {
                 paste.map_or(Message::ControlIdle, |origin| {
@@ -4330,6 +4219,9 @@ impl TerminalApp {
             live_profile::SAVE => live_profile::open(paste),
             directory_split::OPEN_EXPLORER => {
                 directory_split::explorer_message(split_target.as_ref())
+            }
+            label if let Some(axis) = directory_split::shared_axis(label) => {
+                directory_split::shared_split_message(axis, shared_ssh_split)
             }
             label if let Some(color) = tab_colors::from_menu(label) => group
                 .map_or(Message::ControlIdle, |group| {
@@ -4420,6 +4312,7 @@ impl TerminalApp {
             closed_pane,
             forward,
             directory_split,
+            shared_ssh_split,
             pane,
             paste,
             group,
@@ -4433,8 +4326,26 @@ impl TerminalApp {
         on_click
     }
 
-    fn header_view(&self, context: &ViewContext<Self>, application_titles: bool) -> View {
+    fn recording_title_content(&self) -> View {
+        self.recording_indicator()
+            .map_or_else(View::empty, |message| {
+                TextBlock::new()
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .automation_name(&message)
+                    .text(&message)
+                    .text_trimming(TextTrimming::CharacterEllipsis)
+                    .tooltip_with(title_tools::below(message))
+            })
+    }
+
+    fn header_view(
+        &self,
+        context: &ViewContext<Self>,
+        application_titles: bool,
+        active_title: &str,
+    ) -> View {
         self.publish_tab_search_entries(application_titles);
+        let unread_tabs = self.unread_tab_counts();
         let mut progress = BTreeMap::new();
         let mut programs: BTreeMap<u64, (u64, Arc<wezterm_term::ProgramStatus>)> = BTreeMap::new();
         for entry in self.tabs.entries() {
@@ -4461,6 +4372,40 @@ impl TerminalApp {
                 .chain(programs.values().map(|(_, s)| taskbar::program_progress(s)))
                 .fold(wezterm_term::Progress::None, taskbar::most_important);
             self.taskbar.borrow_mut().show(hwnd, state);
+        }
+        if self.windows.borrow().focus_mode() {
+            let title = self
+                .window_name
+                .as_ref()
+                .map_or(active_title, |name| name.as_str());
+            return TitleBar::new()
+                .preferred_height(WindowTitleBarHeight::Standard)
+                .height(32.0)
+                .slots([
+                    SlotView::new(
+                        TitleBarSlot::Content,
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .spacing(12.0)
+                            .children((
+                                TextBlock::new()
+                                    .max_width(self.width * 0.45)
+                                    .vertical_alignment(VerticalAlignment::Center)
+                                    .text_trimming(TextTrimming::CharacterEllipsis)
+                                    .text(title),
+                                self.recording_title_content(),
+                            )),
+                    ),
+                    SlotView::new(
+                        TitleBarSlot::RightHeader,
+                        Button::new()
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .style(ButtonStyle::Subtle)
+                            .on_click(context.callback(|_| Message::Shortcut(Shortcut::FocusMode)))
+                            .content("Exit focus mode"),
+                    ),
+                ]);
         }
         let headers = self.tabs.headers();
         let window_items = self.tab_window_items();
@@ -4510,26 +4455,38 @@ impl TerminalApp {
                         Some((_, status)) => taskbar::program_tab_header(title.as_ref(), status),
                         None => taskbar::tab_header(title.as_ref(), legacy),
                     };
-                    let tooltip = match program {
+                    let mut tooltip = match program {
                         Some((pane, status)) => taskbar::program_tooltip(&label, *pane, status),
                         None => label.clone(),
                     };
                     let color = self.effective_tab_color(group, &tab.value.page);
-                    let (header, name) = tab_header_content(label, pinned, color);
+                    let unread = unread_tabs.get(&group).copied().unwrap_or_default();
+                    let (header, name) = tab_header_content(label, pinned, color, unread);
+                    let mut item = TabViewItem::new()
+                        .header(header)
+                        .automation_name(name)
+                        .tag(tab.id.to_string())
+                        .is_closable(!pinned);
+                    if unread > 0 {
+                        let noun = if unread == 1 { "alert" } else { "alerts" };
+                        let status = format!("{unread} unread {noun}");
+                        tooltip.push('\n');
+                        tooltip.push_str(&status);
+                        item = item.automation_item_status(status);
+                    }
                     KeyedView::new(
                         group.to_string(),
-                        TabViewItem::new()
-                            .header(header)
-                            .automation_name(name)
-                            .tag(tab.id.to_string())
-                            .is_closable(!pinned)
-                            .tooltip_with(Tooltip::rich(
-                                TextBlock::new()
-                                    .max_width(420.0)
-                                    .text_wrapping(TextWrapping::Wrap)
-                                    .text(tooltip),
-                            ))
-                            .menu(self.tab_header_menu(group, &tab.value.page, &window_items)),
+                        item.tooltip_with(Tooltip::rich(
+                            TextBlock::new()
+                                .max_width(420.0)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .text(tooltip),
+                        ))
+                        .menu(self.tab_header_menu(
+                            group,
+                            &tab.value.page,
+                            &window_items,
+                        )),
                     )
                 }),
             );
@@ -4578,17 +4535,7 @@ impl TerminalApp {
                     TitleBarSlot::Content,
                     Border::new()
                         .width(layout.content_width - layout.tab_width)
-                        .content(self.recording_indicator().map_or_else(
-                            View::empty,
-                            |message| -> View {
-                                TextBlock::new()
-                                    .vertical_alignment(VerticalAlignment::Center)
-                                    .automation_name(&message)
-                                    .text(&message)
-                                    .text_trimming(TextTrimming::CharacterEllipsis)
-                                    .tooltip_with(title_tools::below(message))
-                            },
-                        )),
+                        .content(self.recording_title_content()),
                 ),
                 SlotView::new(TitleBarSlot::RightHeader, right_header),
             ])
@@ -4644,6 +4591,12 @@ impl TerminalApp {
         previous: Option<previous_pane::Target>,
         recordings: recordings::Choices,
     ) -> Vec<MenuItem> {
+        let always_on_top = self.windows.borrow().always_on_top();
+        let always_on_top_label = if always_on_top == Some(true) {
+            "Always on top: On"
+        } else {
+            "Always on top: Off"
+        };
         let player = self.tabs.active().and_then(|tab| match &tab.page {
             Page::Terminal(live) => Some(live.session.player.read().unwrap().clone()),
             _ => None,
@@ -4784,6 +4737,11 @@ impl TerminalApp {
                 command_reference::SELECTION,
                 self.active_selection(),
             ),
+            command_menu_item(
+                "quick-connect-selection",
+                quick_connect::FROM_SELECTION,
+                self.active_selection(),
+            ),
             MenuItem::item(
                 "find-running-commands",
                 command_palette::FIND_RUNNING_COMMANDS_LABEL,
@@ -4804,6 +4762,21 @@ impl TerminalApp {
                 "fullscreen",
                 "Fullscreen (F11)",
                 Some(self.windows.borrow().fullscreen()),
+            ),
+            self.binding_menu(
+                "focus-mode",
+                if self.windows.borrow().focus_mode() {
+                    "Exit focus mode"
+                } else {
+                    "Enter focus mode"
+                },
+                KeyAction::FocusMode,
+            ),
+            self.binding_menu_enabled(
+                "always-on-top",
+                always_on_top_label,
+                KeyAction::AlwaysOnTop,
+                always_on_top.is_some(),
             ),
             state_menu_item("mute", "Mute", player.as_ref().map(|p| p.mute)),
             state_menu_item(
@@ -5026,6 +4999,27 @@ impl TerminalApp {
         };
         let can_split_directory = directory.is_some();
         let mut items = Vec::from(self.split_items());
+        if self.tabs.active().is_some_and(
+            |tab| matches!(&tab.page, Page::Terminal(tab) if tab.session.is_direct_ssh_shell()),
+        ) {
+            let available = self.shared_ssh_split_origin().is_some();
+            items.push(MenuItem::submenu(
+                "split-shared-ssh",
+                "Split on this SSH connection",
+                [
+                    command_menu_item(
+                        "split-shared-right",
+                        directory_split::SHARED_RIGHT,
+                        available,
+                    ),
+                    command_menu_item(
+                        "split-shared-below",
+                        directory_split::SHARED_BELOW,
+                        available,
+                    ),
+                ],
+            ));
+        }
         items.push(self.pane_text_size_menu());
         items.extend([
             self.binding_menu_enabled(
@@ -5696,6 +5690,7 @@ impl Component for TerminalApp {
             _ => (&options.source, None),
         };
         let child_window = moving || child.is_some();
+        let workspace_import = options.workspace_import.as_ref().filter(|_| !child_window);
         let sender = context.sender();
         let clipboard = clipboard_paste::State::default();
         let paste_origin = clipboard.input_origin.clone();
@@ -5848,7 +5843,7 @@ impl Component for TerminalApp {
                 osc52,
             )
         } else {
-            if !child_window && options.diagnostic.is_none() {
+            if !child_window && options.diagnostic.is_none() && workspace_import.is_none() {
                 tabs.insert(
                     live_tab_sized(
                         label.clone(),
@@ -5952,7 +5947,7 @@ impl Component for TerminalApp {
             window_timer: None,
             host_group_timer: None,
             native_bound: false,
-            window_error: None,
+            window_error: input.warning.clone(),
             pending_directory_copy: None,
             export: Default::default(),
             history_reference: None,
@@ -5983,6 +5978,9 @@ impl Component for TerminalApp {
             profile_error,
             profile_action_error: None,
             profile_filter: String::new(),
+            profile_search_help: false,
+            settings_filter: String::new(),
+            settings_search_help: false,
             width: client_size.0,
             window_height: client_size.1,
             client_size,
@@ -6008,6 +6006,10 @@ impl Component for TerminalApp {
             mru_groups: Vec::new(),
             switcher: None,
             picker: None,
+            recent_palette_actions: command_palette::RecentActions::default(),
+            pinned_palette_actions: command_palette::PinnedActions::default(),
+            palette_available_only: false,
+            closed_sftp_transfers: sftp_transfers::ClosedTransfers::default(),
             running_interrupt_pending: None,
             remote_text_reveal: None,
             title_editor: None,
@@ -6064,7 +6066,13 @@ impl Component for TerminalApp {
                 }
                 app.activate(context);
             }
-            None => app.activate(context),
+            None => {
+                if let Some(path) = workspace_import {
+                    app.review_workspace_file(path.clone(), context);
+                } else {
+                    app.activate(context);
+                }
+            }
         }
         app.watch_control(context);
         if child.is_none() || opening.is_some() {
@@ -6131,8 +6139,11 @@ impl Component for TerminalApp {
                 | Message::WindowActivation(_)
                 | Message::TabTitle(_)
                 | Message::Files(..)
-                | Message::Keyboard(keyboard_settings::Edit::Text(..))
+                | Message::Keyboard(
+                    keyboard_settings::Edit::Text(..) | keyboard_settings::Edit::Filter(..)
+                )
                 | Message::FilterProfiles(_)
+                | Message::FilterSettings(..)
                 | Message::Patterns(
                     pattern_settings::Edit::Name(_) | pattern_settings::Edit::Expression(_)
                 )
@@ -6140,7 +6151,9 @@ impl Component for TerminalApp {
                     saved_commands::Edit::Name(_) | saved_commands::Edit::Text(_)
                 )
                 | Message::PickerQuery(..)
+                | Message::PaletteAvailable(..)
                 | Message::RunningCommandsTick(..)
+                | Message::PickerFuzzy(..)
                 | Message::RunningInterrupt(..)
                 | Message::WatchRunningCommand(..)
                 | Message::WindowHistory(..)
@@ -6154,6 +6167,7 @@ impl Component for TerminalApp {
                 | Message::WindowSearchChanged
                 | Message::BookmarksRead(..)
                 | Message::SavedManualsRead(..)
+                | Message::WorkspaceSearch(..)
                 | Message::PickerFocus(..)
                 | Message::PickerFocusAfterMenu(..)
                 | Message::PaneRatio(..)
@@ -6419,9 +6433,16 @@ impl Component for TerminalApp {
             Message::History(action) => self.handle_history(action, context),
             Message::HostGroup(action) => self.handle_host_group(action, context),
             Message::PaletteChoose(id) => self.choose_command(id, context),
+            Message::PaletteTogglePin(launch) => self.toggle_palette_pin(Some(&launch), context),
+            Message::PaletteAvailable(launch, enabled) => {
+                self.set_palette_available(Some(&launch), enabled, context);
+            }
             Message::PickerQuery(query) => self.filter_picker(query, context),
             Message::OpenRunningCommands => self.open_running_commands(context),
             Message::RunningCommandsTick(launch) => self.refresh_running_commands(&launch),
+            Message::PickerFuzzy(launch, enabled) => {
+                self.set_picker_fuzzy(&launch, enabled, context);
+            }
             Message::RunningInterrupt(action) => {
                 self.running_interrupt(action, context);
                 self.focus_picker_input(0, context);
@@ -6439,6 +6460,7 @@ impl Component for TerminalApp {
             Message::PickerFrame(pane, generation) => self.picker_frame(pane, generation, context),
             Message::BookmarksRead(launch, entries) => self.bookmarks_received(&launch, entries),
             Message::SavedManualsRead(launch, result) => self.saved_manuals_read(&launch, result),
+            Message::WorkspaceSearch(action) => self.workspace_search_action(action, context),
             Message::PickerChoose(pane) => self.choose_picker_pane(pane, context),
             Message::PlacePane(source, target, side) => {
                 self.place_pane(source, target, side, context)
@@ -6924,7 +6946,7 @@ impl Component for TerminalApp {
                     if activate || previous.is_none() {
                         if explicit_grid {
                             self.initial_grid.set(Some((cols, rows)));
-                            self.windows.borrow_mut().grid = Some((cols, rows));
+                            self.windows.borrow_mut().observe_grid(Some((cols, rows)));
                         }
                         self.activate(context);
                     } else {
@@ -7545,6 +7567,9 @@ impl Component for TerminalApp {
             Message::OpenInDirectory(destination, origin) => {
                 self.open_in_directory(destination, origin, context)
             }
+            Message::SplitOnSshConnection(axis, origin) => {
+                self.split_on_ssh_connection(axis, origin, context);
+            }
             Message::OpenExplorer(origin) => self.open_explorer(origin, context),
             Message::CopyCurrentDirectory(origin) => self.copy_current_directory(origin, context),
             Message::DirectoryCopyReady(request, result) => {
@@ -7615,6 +7640,7 @@ impl Component for TerminalApp {
                 Shortcut::PanePicker => self.open_picker(context),
                 Shortcut::FindTab => self.open_tab_search(context),
                 Shortcut::FindWindow => self.open_window_picker(context),
+                Shortcut::FindWorkspace => self.open_workspace_search(context),
                 Shortcut::FindClosedTab => self.open_closed_tab_search(context),
                 Shortcut::FindCommandHistory => self.open_window_command_history(context),
                 Shortcut::FindAllPanes => self.open_text_picker(context),
@@ -7636,6 +7662,8 @@ impl Component for TerminalApp {
                 Shortcut::KeyboardHints => self.open_hints(),
                 Shortcut::HintKey(key) => self.hint_key(key, context),
                 Shortcut::PickerAccept => self.accept_picker(context),
+                Shortcut::PickerSearchHelp => self.toggle_palette_search_help(context),
+                Shortcut::PickerPinAction => self.toggle_palette_pin(None, context),
                 Shortcut::PickerReopenTabInWindow => {
                     if let Some(group) = self.picker.as_ref().and_then(|p| p.selected_closed_tab())
                     {
@@ -7651,6 +7679,10 @@ impl Component for TerminalApp {
                 }
                 Shortcut::PickerHistoryOption(option) => self.cycle_window_history(option, context),
                 Shortcut::PickerSaveHistory => self.save_window_history(context),
+                Shortcut::PickerToggleFuzzy => self.toggle_picker_fuzzy(context),
+                Shortcut::PaletteToggleAvailable => {
+                    self.set_palette_available(None, !self.palette_available_only, context);
+                }
                 Shortcut::PickerWatchRunningCommand => self.toggle_selected_running_command_watch(),
                 Shortcut::PickerRunningOutput => self.toggle_running_command_output(),
                 Shortcut::PickerReviewRunningInterrupt => {
@@ -7659,8 +7691,15 @@ impl Component for TerminalApp {
                 Shortcut::PickerConfirmRunningInterrupt => {
                     self.confirm_selected_running_interrupt(context)
                 }
-                Shortcut::PickerMove(delta) => {
-                    if let Some(picker) = &mut self.picker {
+                Shortcut::PickerMove(amount) | Shortcut::PickerPage(amount) => {
+                    let delta = match shortcut {
+                        Shortcut::PickerPage(_) => self
+                            .picker
+                            .as_ref()
+                            .and_then(|picker| picker.page_delta(amount, self)),
+                        _ => Some(amount),
+                    };
+                    if let (Some(picker), Some(delta)) = (&mut self.picker, delta) {
                         picker.move_by(delta);
                         self.refresh_running_command_output(false);
                         self.sync_picker_preview(context);
@@ -7702,6 +7741,17 @@ impl Component for TerminalApp {
                         log::warn!("Fullscreen: {error:#}");
                     }
                     self.invalidator.invalidate();
+                }
+                Shortcut::FocusMode => {
+                    self.windows.borrow_mut().toggle_focus_mode();
+                    self.sync_selection(context);
+                    self.invalidator.invalidate();
+                }
+                Shortcut::AlwaysOnTop => {
+                    if let Err(error) = self.windows.borrow().toggle_always_on_top() {
+                        self.window_error =
+                            Some(format!("Couldn’t change Always on top. {error:#}"));
+                    }
                 }
                 Shortcut::BeginResize => {
                     self.initial_grid.set(None);
@@ -7902,6 +7952,30 @@ impl Component for TerminalApp {
                     self.profile_filter = query;
                 }
             }
+            Message::ToggleProfileSearchHelp => {
+                if matches!(
+                    self.tabs.active().map(|tab| &tab.page),
+                    Some(Page::Settings(None))
+                ) {
+                    self.profile_search_help = !self.profile_search_help;
+                }
+            }
+            Message::FilterSettings(query) => {
+                if matches!(
+                    self.tabs.active().map(|tab| &tab.page),
+                    Some(Page::Settings(None))
+                ) {
+                    self.settings_filter = query;
+                }
+            }
+            Message::ToggleSettingsSearchHelp => {
+                if matches!(
+                    self.tabs.active().map(|tab| &tab.page),
+                    Some(Page::Settings(None | Some(SettingsEditor::Keyboard(_))))
+                ) {
+                    self.settings_search_help = !self.settings_search_help;
+                }
+            }
             Message::MoveProfile(name, delta, order) => {
                 match self.store.move_profile(&name, delta, &order) {
                     Ok(catalog) => {
@@ -7952,6 +8026,14 @@ impl Component for TerminalApp {
                                 Some(format!("Could not set startup profile. {error:#}"));
                         }
                     }
+                }
+            }
+            Message::ClearStartupWorkspace => {
+                if self.catalog.startup_workspace.is_some()
+                    && let Err(error) = self.set_startup_workspace_preference(None)
+                {
+                    self.profile_action_error =
+                        Some(format!("Could not clear the startup workspace. {error:#}"));
                 }
             }
             Message::SettingsMenu => {
@@ -8578,7 +8660,7 @@ impl Component for TerminalApp {
         context.on_window_size(context.callback(Message::WindowSize));
         let cached_header = self.header.borrow().clone();
         let header = cached_header.unwrap_or_else(|| {
-            let header = self.header_view(context, application_titles);
+            let header = self.header_view(context, application_titles, title.as_ref());
             *self.header.borrow_mut() = Some(header.clone());
             header
         });
@@ -8605,6 +8687,7 @@ impl Component for TerminalApp {
                     keyboard_settings::keyboard_view(
                         page,
                         &self.appearance.read().unwrap().shortcuts,
+                        self.settings_search_help,
                         context,
                     )
                 }
@@ -8682,6 +8765,7 @@ impl Component for TerminalApp {
                 "text-export-status",
                 Button::new()
                     .grid_row(1)
+                    .automation_id("text-export-status")
                     .automation_name(message)
                     .horizontal_alignment(HorizontalAlignment::Right)
                     .vertical_alignment(VerticalAlignment::Bottom)
@@ -9655,15 +9739,19 @@ mod profile_ui_tests {
     #[test]
     fn tab_color_labels_keep_the_pin_and_report_the_color_to_accessibility() {
         assert_eq!(
-            tab_header_content("Production".into(), true, TabColor::Red),
+            tab_header_content("Production".into(), true, TabColor::Red, 2),
             (
-                "📌 🔴 Production".into(),
+                "• 2  📌 🔴 Production".into(),
                 "Pinned: Production (Red tab)".into()
             )
         );
         assert_eq!(
-            tab_header_content("Terminal".into(), false, TabColor::None),
+            tab_header_content("Terminal".into(), false, TabColor::None, 0),
             ("Terminal".into(), "Terminal".into())
+        );
+        assert_eq!(
+            tab_header_content("Terminal".into(), false, TabColor::None, 38),
+            ("• 9+  Terminal".into(), "Terminal".into())
         );
     }
 

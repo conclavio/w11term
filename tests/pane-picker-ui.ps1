@@ -152,7 +152,13 @@ try {
     Wait-Focus $right
     Assert-Input $right 'after-escape' @($left,$local)
 
-    Picker-Query 'build-output'
+    $dev1Profile = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.dev1
+    $address = "$($dev1Profile.user)@$($dev1Profile.host):$($dev1Profile.port)"
+    Open-PickerQuery "bldout $address"
+    $null = Wait-Until 'title abbreviation and address find the original pane' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0].Contains('build-output') -and $rows[0].Contains($address)
+    }
     Press-Key 13
     Wait-Focus $left
     $null = Wait-Until 'inspector returns to original pane modes' { Find-Element 'Bracketed paste   On' }
@@ -162,9 +168,5 @@ try {
     Press-Key 13
     Wait-Focus $right
 } finally {
-    if (!$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
-    }
-    $app.Dispose()
+    Close-FixtureApp $app
 }

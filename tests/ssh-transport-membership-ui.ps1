@@ -67,6 +67,24 @@ try {
     Wait-Focus $child
     $null = Control @('send-text','--pane',"$child",'--no-paste','child-still-live/')
     $null = Control @('wait-for-text','--pane',"$child",'--timeout','15','child-still-live/')
+
+    Run-Palette 'Split below on this SSH connection'
+    $lower = Wait-Until 'new shared-only SSH pane' {
+        ((Control @('list')).sessions | Where-Object { $_.id -notin @($original, $child, $other) }).id
+    }
+    Wait-Focus $lower
+    $siblings = (@($child, $lower) | Sort-Object) -join ','
+    if ((Wait-Transport $lower $siblings).id -ne $shared.id) {
+        throw 'The explicit SSH split opened a separate transport'
+    }
+    $nodes = (Control @('get-tab-layout','--pane',"$lower")).layout
+    $branch = $nodes[$nodes[0].second]
+    if ($nodes[0].axis -cne 'columns' -or $branch.axis -cne 'rows' -or
+        $nodes[$branch.first].pane -ne $child -or $nodes[$branch.second].pane -ne $lower) {
+        throw 'The shared-only shell did not open below its source pane'
+    }
+    $null = Control @('send-text','--pane',"$lower",'--no-paste','shared-only-shell/')
+    $null = Control @('wait-for-text','--pane',"$lower",'--timeout','15','shared-only-shell/')
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {

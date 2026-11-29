@@ -9,6 +9,28 @@ use w11term::{
 };
 
 pub(super) const OPEN_EXPLORER: &str = "Open current folder in File Explorer";
+pub(super) const SHARED_RIGHT: &str = "Split right on this SSH connection";
+pub(super) const SHARED_BELOW: &str = "Split below on this SSH connection";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SharedSshOrigin {
+    pane: u64,
+    generation: u64,
+}
+
+pub(super) fn shared_axis(label: &str) -> Option<Axis> {
+    match label {
+        SHARED_RIGHT => Some(Axis::Columns),
+        SHARED_BELOW => Some(Axis::Rows),
+        _ => None,
+    }
+}
+
+pub(super) fn shared_split_message(axis: Axis, origin: Option<SharedSshOrigin>) -> Message {
+    origin.map_or(Message::ControlIdle, |origin| {
+        Message::SplitOnSshConnection(axis, origin)
+    })
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Directory {
@@ -228,6 +250,26 @@ pub(super) fn reported_wsl_directory(report: Option<&str>, distribution: &str) -
 }
 
 impl LiveTab {
+    fn shared_ssh_login(&self) -> Option<(SharedSshOrigin, ConnectionShare)> {
+        let Source::Ssh(options) = &self.source else {
+            return None;
+        };
+        if !self.session.is_direct_ssh_shell() {
+            return None;
+        }
+        let generation = self.session.ssh_connection_generation()?;
+        let connection = self.session.ssh_connection_at(generation)?;
+        connection
+            .matches(options, Some(&self.session.prompts))
+            .then_some((
+                SharedSshOrigin {
+                    pane: self.session.pane_id,
+                    generation,
+                },
+                connection,
+            ))
+    }
+
     fn ssh_directory_split(&self) -> Option<(Origin, ConnectionShare)> {
         if !self.session.is_direct_ssh_shell() {
             return None;
@@ -279,6 +321,41 @@ impl LiveTab {
 }
 
 impl TerminalApp {
+    pub(super) fn shared_ssh_split_origin(&self) -> Option<SharedSshOrigin> {
+        let Page::Terminal(tab) = &self.tabs.get(self.move_source()?)?.page else {
+            return None;
+        };
+        tab.shared_ssh_login().map(|(origin, _)| origin)
+    }
+
+    pub(super) fn split_on_ssh_connection(
+        &mut self,
+        axis: Axis,
+        target: SharedSshOrigin,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(id) = self.move_source() else {
+            return;
+        };
+        let Some(AppTab {
+            label,
+            page: Page::Terminal(tab),
+        }) = self.tabs.get(id)
+        else {
+            return;
+        };
+        let Some((_, connection)) = tab
+            .shared_ssh_login()
+            .filter(|(origin, _)| *origin == target)
+        else {
+            self.window_error = Some("The SSH connection changed. Select the split again.".into());
+            return;
+        };
+        if let Some(child) = self.ssh_child(label, tab, connection, None) {
+            let _ = self.insert_split(id, child, axis, ctx);
+        }
+    }
+
     pub(super) fn directory_split_origin(&self) -> Option<Origin> {
         let Page::Terminal(tab) = &self.tabs.active()?.page else {
             return None;
@@ -469,6 +546,19 @@ impl TerminalApp {
             tab.ssh_directory_split()
         };
         let (current, connection) = resolved.filter(|(current, _)| *current == target)?;
+        let Directory::Ssh(directory) = current.directory else {
+            return None;
+        };
+        self.ssh_child(label, tab, connection, Some(directory))
+    }
+
+    fn ssh_child(
+        &self,
+        label: &str,
+        tab: &LiveTab,
+        connection: ConnectionShare,
+        directory: Option<String>,
+    ) -> Option<AppTab> {
         let Source::Ssh(pane) = &tab.source else {
             return None;
         };
@@ -478,10 +568,6 @@ impl TerminalApp {
             tab.color_scheme,
             tab.session.player.read().unwrap().clone(),
         );
-        let Directory::Ssh(directory) = current.directory else {
-            return None;
-        };
-        let startup = SshStartup::new(&options, directory, String::new()).ok()?;
         // A profile may have been edited to point elsewhere since this login.
         // Keep its name for workspace restore only if it still identifies this connection.
         let profile = tab
@@ -492,22 +578,35 @@ impl TerminalApp {
                 if !ssh.durable && connection.matches(&ssh, Some(&tab.session.prompts)))
             })
             .cloned();
-        let session = Session::start_ssh_with_startup(
-            options.clone(),
-            TerminalSize::default(),
-            self.appearance.read().unwrap().pane_preferences(),
-            startup.clone(),
-            Some(connection),
-        );
+        let preferences = self.appearance.read().unwrap().pane_preferences();
+        let (session, startup) = if let Some(directory) = directory {
+            let startup = SshStartup::new(&options, directory, String::new()).ok()?;
+            let session = Session::start_ssh_with_startup(
+                options.clone(),
+                TerminalSize::default(),
+                preferences,
+                startup.clone(),
+                Some(connection),
+            );
+            (session, Some(Box::new(startup)))
+        } else {
+            let session = Session::start_ssh_on_connection(
+                options.clone(),
+                TerminalSize::default(),
+                preferences,
+                connection,
+            );
+            (session, None)
+        };
         let source = Source::Ssh(options);
         let label = if tab.profile_name.is_some() && profile.is_none() {
             source_label(&source)
         } else {
-            label.clone()
+            label.to_owned()
         };
         let mut child = live_tab_for_session(label, source, session).with_profile(profile);
         if let Page::Terminal(live) = &mut child.page {
-            live.startup = Some(Box::new(startup));
+            live.startup = startup;
         }
         Some(child)
     }

@@ -3,7 +3,7 @@ use std::{
     rc::Weak,
     sync::atomic::{AtomicU64, Ordering},
 };
-use w11term::options::{DiagnosticLaunch, Options};
+use w11term::options::Options;
 use w11term::tabs::TabTitle;
 use w11term::{control::PaneTransfer, tabs::DetachedPane};
 use windows::Win32::{
@@ -87,35 +87,12 @@ fn moved_pane_reply(
     })
 }
 
-pub(super) fn window_query(query: &str) -> Option<(Option<u64>, String)> {
-    let query = query.to_lowercase();
-    let mut input = query.split_whitespace().peekable();
-    let mut words = Vec::new();
-    let mut window_filter = None;
-    while let Some(word) = input.next() {
-        if word == "window"
-            && let Some(window) = input.peek().and_then(|id| id.parse::<u64>().ok())
-        {
-            input.next();
-            if window_filter
-                .replace(window)
-                .is_some_and(|old| old != window)
-            {
-                return None;
-            }
-        } else {
-            words.push(word);
-        }
-    }
-    Some((window_filter, words.join(" ")))
-}
-
 fn search_windows<'a>(
     query: &str,
     source: u64,
     windows: impl IntoIterator<Item = (u64, Option<&'a TabTitle>, &'a str)>,
 ) -> Vec<command_palette::Row> {
-    let Some((filter, query)) = window_query(query) else {
+    let Some((filter, query, pattern)) = command_palette::query::Query::within_window(query) else {
         return Vec::new();
     };
     let mut matches = Vec::new();
@@ -124,18 +101,22 @@ fn search_windows<'a>(
             continue;
         }
         let label = window_label(window, name);
-        let label_lower = label.to_lowercase();
-        let title_lower = active_title.to_lowercase();
-        if !query
-            .split_whitespace()
-            .all(|word| label_lower.contains(word) || title_lower.contains(word))
-        {
+        let name = name.map_or("", TabTitle::as_str);
+        let folded_name = name.to_lowercase();
+        let folded_title = active_title.to_lowercase();
+        let number = window_label(window, None);
+        let Some(rank) = pattern.rank_fields([
+            (name, &folded_name, true),
+            (active_title, &folded_title, true),
+            (&number, &number.to_lowercase(), false),
+            (&label, &label.to_lowercase(), false),
+        ]) else {
             continue;
-        }
+        };
         let current = window == source;
-        let exact_name = name.is_some_and(|name| name.as_str().to_lowercase() == query);
+        let exact_name = !name.is_empty() && folded_name == query;
         matches.push((
-            (!exact_name, title_lower != query, current),
+            (rank, !exact_name, folded_title != query, current),
             command_palette::Row {
                 id: command_palette::CommandId::FocusWindow(window),
                 label,
@@ -190,15 +171,17 @@ fn search_subscribers(
 pub struct WindowLaunch {
     pub(super) options: Options,
     pub(super) opening: Option<Rc<crate::workspace_window::Opening>>,
+    pub(super) warning: Option<String>,
     pub(super) transfer: Option<Rc<Transfer>>,
     pub(super) child: Option<Rc<ChildWindow>>,
 }
 
 impl WindowLaunch {
-    pub fn initial((options, opening): crate::workspace_window::Launch) -> Self {
+    pub fn initial(launch: crate::workspace_window::Launch) -> Self {
         Self {
-            options,
-            opening,
+            options: launch.options,
+            opening: launch.opening,
+            warning: launch.warning,
             transfer: None,
             child: None,
         }
@@ -219,6 +202,7 @@ impl PartialEq for WindowLaunch {
     fn eq(&self, other: &Self) -> bool {
         self.options == other.options
             && self.opening == other.opening
+            && self.warning == other.warning
             && self.transfer.as_ref().map(|t| t.id()) == other.transfer.as_ref().map(|t| t.id())
             && self.child.as_ref().map(|w| w.window.registry.window_id())
                 == other.child.as_ref().map(|w| w.window.registry.window_id())
@@ -402,6 +386,7 @@ impl TerminalApp {
         let launch = WindowLaunch {
             options: self.window_launch.clone(),
             opening: None,
+            warning: None,
             transfer: None,
             child: Some(Rc::new(ChildWindow {
                 window,
@@ -624,14 +609,8 @@ impl TerminalApp {
                     } else if !self.window_restored {
                         self.restore_window();
                     }
-                    match self.window_launch.diagnostic.take() {
-                        Some(DiagnosticLaunch::Open(artifact)) => {
-                            self.open_diagnostic_artifact(&artifact, ctx)
-                        }
-                        Some(DiagnosticLaunch::Compare { before, after }) => {
-                            self.compare_saved_diagnostics(&before, &after, ctx)
-                        }
-                        None => (),
+                    if let Some(launch) = self.window_launch.diagnostic.take() {
+                        self.launch_diagnostic(launch, ctx);
                     }
                 }
                 Err(error) => {
@@ -1397,6 +1376,7 @@ impl TerminalApp {
             let launch = WindowLaunch {
                 options: self.window_launch.clone(),
                 opening: None,
+                warning: None,
                 transfer: Some(transfer.clone()),
                 child: None,
             };
@@ -1807,16 +1787,35 @@ mod tests {
         assert_eq!(rows[0].label, "Window 2 · Production Fleet");
         assert_eq!(rows[0].chord, "Build logs");
 
+        let rows = search_windows("prdflt BLG", 1, windows);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, CommandId::FocusWindow(2));
+
         let rows = search_windows("window 2 build", 1, windows);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, CommandId::FocusWindow(2));
         assert!(search_windows("window 2 window 12", 1, windows).is_empty());
+
+        let rows = search_windows(
+            r"^production\ fleet$ ^build | ^compile !console",
+            1,
+            windows,
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, CommandId::FocusWindow(2));
+        let rows = search_windows(r"^window\ 2$ 'logs'", 1, windows);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, CommandId::FocusWindow(2));
 
         let rows = search_windows("production fleet", 1, windows);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].id, CommandId::FocusWindow(2));
         assert_eq!(rows[1].id, CommandId::FocusWindow(1));
         assert_eq!(rows[1].chord, "Local console · Current");
+
+        let rows = search_windows("blg", 1, [(2, None, "Build logs"), (12, None, "Old blg")]);
+        assert_eq!(rows[0].id, CommandId::FocusWindow(12));
+        assert_eq!(rows[1].id, CommandId::FocusWindow(2));
     }
 
     #[test]
