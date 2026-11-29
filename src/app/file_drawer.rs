@@ -3618,7 +3618,12 @@ impl TerminalApp {
         if !editor_typing
             && !matches!(
                 action,
-                Tick(_) | PollTail(..) | EditName(..) | FocusFilter(..) | FocusSearch(..)
+                Tick(_)
+                    | PollTail(..)
+                    | EditName(..)
+                    | FocusFilter(..)
+                    | FocusSearch(..)
+                    | OpenDefaultFolder(..)
             )
         {
             files.cached.borrow_mut().take();

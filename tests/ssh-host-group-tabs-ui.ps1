@@ -462,6 +462,9 @@ try {
         $results.Count -eq 1 -and $results[0].Contains($address)
     }
     Press-Key 13
+    $null = Wait-Until 'choosing West closes the host picker' {
+        !(Find-Element 'Find SSH host in group' $edit)
+    }
     Wait-Focus $west
     $null = Control @('wait-ssh-group-run','--window',"$($eastOwner.window_id)",'--tab',"$($eastGroup.tab_id)",
         '--run','1','--timeout','15','--require-success')

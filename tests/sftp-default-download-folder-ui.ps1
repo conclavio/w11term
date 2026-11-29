@@ -12,6 +12,7 @@ $profiles = Join-Path $State 'profiles.json'
 $preferred = Join-Path $env:W11TERM_SFTP_PICKER_SMOKE_DIR 'preferred downloads'
 $outbox = Join-Path $env:W11TERM_SFTP_PICKER_SMOKE_DIR 'preferred uploads'
 $button = [System.Windows.Automation.ControlType]::Button
+$menu = [System.Windows.Automation.ControlType]::MenuItem
 $ellipsis = [char]0x2026
 
 function Click([string]$Name) {
@@ -21,12 +22,43 @@ function Click([string]$Name) {
     })
 }
 
-function Invoke-DownloadFolderSetting([string]$Name) {
-    Invoke-Button (Get-NativeMenuAction 'More folder actions' $Name -Submenu 'Default download folder')
-}
-
-function Invoke-UploadFolderSetting([string]$Name) {
-    Invoke-Button (Get-NativeMenuAction 'More folder actions' $Name -Submenu 'Default upload folder')
+function Invoke-TransferFolderSetting([string]$Direction, [string]$Name) {
+    $submenu = "Default $Direction folder"
+    $triggerName = 'More folder actions'
+    $nextOpen = @{ At = [DateTime]::MinValue }
+    try {
+        $null = Wait-Until "invoke '$Name' from '$submenu'" {
+            try {
+                $item = Find-Element $Name $menu -Visible
+                if ($item -and $item.Current.IsEnabled) {
+                    Invoke-Button $item
+                    return $true
+                }
+                $category = Find-Element $submenu $menu -Visible
+                if ($category) {
+                    $expand = $category.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+                    if ($expand.Current.ExpandCollapseState -eq 'Collapsed') { $expand.Expand() }
+                    return
+                }
+                # Opening Explorer or dismissing a file dialog can close the flyout.
+                # Allow it to appear before retrying the trigger with a current provider.
+                if ([DateTime]::UtcNow -ge $nextOpen.At) {
+                    $trigger = Find-Element $triggerName $button -Visible
+                    if ($trigger -and $trigger.Current.IsEnabled) {
+                        Invoke-Button $trigger
+                        $nextOpen.At = [DateTime]::UtcNow.AddSeconds(1)
+                    }
+                }
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+            }
+        }
+        $null = Wait-Until "'$submenu' closes after '$Name'" {
+            !(Find-Element $submenu $menu -Visible) -and !(Find-Element $Name $menu -Visible)
+        }
+    } catch {
+        throw "$($_.Exception.Message) (SFTP drawer status: $(Get-ListingStatus))"
+    }
 }
 
 function Get-ListingStatus {
@@ -81,14 +113,15 @@ function Cancel-TransferDialog([IntPtr]$Dialog, [string]$Title) {
 function Assert-OpenedFolder([string]$Direction, [string]$Expected) {
     [IO.File]::Delete($env:W11TERM_TEST_EXPLORER_TRACE)
     $label = "Open default $Direction folder in File Explorer"
-    if ($Direction -ceq 'upload') {
-        Invoke-UploadFolderSetting $label
-    } else {
-        Invoke-DownloadFolderSetting $label
-    }
+    Invoke-TransferFolderSetting $Direction $label
     $trace = Wait-Until "Explorer opens the saved $Direction folder" {
-        if (Test-Path -LiteralPath $env:W11TERM_TEST_EXPLORER_TRACE) {
-            Get-Content -LiteralPath $env:W11TERM_TEST_EXPLORER_TRACE -Raw -Encoding utf8 | ConvertFrom-Json
+        try {
+            [IO.File]::ReadAllText($env:W11TERM_TEST_EXPLORER_TRACE) | ConvertFrom-Json
+        } catch [IO.FileNotFoundException] {
+            return
+        } catch [IO.IOException] {
+            if (($_.Exception.HResult -band 0xffff) -in 32,33) { return }
+            throw
         }
     }
     if ($trace.action -cne 'explore' -or !(Test-Path -LiteralPath $trace.path -PathType Container) -or
@@ -106,7 +139,7 @@ try {
     Run-Palette 'Open files here'
     $null = Wait-Until 'remote directory contents' { Find-Element 'payload.bin' $button -Visible }
 
-    Invoke-DownloadFolderSetting "Choose default download folder$ellipsis"
+    Invoke-TransferFolderSetting 'download' "Choose default download folder$ellipsis"
     $dialog = Wait-Until 'owned default download folder picker' {
         Find-OwnedDialog 'Choose the default SFTP download folder'
     }
@@ -118,7 +151,7 @@ try {
         throw "The saved profile download folder was '$saved'. Expected '$preferred'."
     }
 
-    Invoke-UploadFolderSetting "Choose default upload folder$ellipsis"
+    Invoke-TransferFolderSetting 'upload' "Choose default upload folder$ellipsis"
     $dialog = Wait-Until 'owned default upload folder picker' {
         Find-OwnedDialog 'Choose the default SFTP upload folder'
     }
@@ -143,7 +176,7 @@ try {
     $dialog = Wait-DialogFolder 'Choose a folder to upload' 'upload marker'
     Cancel-TransferDialog $dialog 'Choose a folder to upload'
 
-    Invoke-UploadFolderSetting 'Use Windows default upload folder'
+    Invoke-TransferFolderSetting 'upload' 'Use Windows default upload folder'
     Wait-TransferFolderStatus 'the app cleared the profile upload folder' "Uploads will use the Windows dialog's usual starting folder."
     if ((Read-TransferFolder 'upload') -or (Read-TransferFolder 'download') -cne $saved) {
         throw 'Resetting the upload folder changed the other preference'
@@ -164,7 +197,7 @@ try {
     $savedFile = Join-Path $preferred 'payload.bin'
     $null = Wait-Until 'downloaded file in the preferred folder' { Test-Path -LiteralPath $savedFile }
 
-    Invoke-DownloadFolderSetting 'Use Windows default folder'
+    Invoke-TransferFolderSetting 'download' 'Use Windows default folder'
     Wait-TransferFolderStatus 'the app cleared the profile download folder' "Downloads will use the Windows dialog's usual starting folder."
     if (Read-TransferFolder 'download') { throw 'The saved profile download folder was not cleared' }
     $dialog = Open-DownloadDialog 'payload.bin' "Download$ellipsis" 'Save As' 'usual marker'
