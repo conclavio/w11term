@@ -13,10 +13,7 @@ impl HistorySearch<'_> {
     fn result_id(self, entry: &Arc<Entry>) -> Option<CommandId> {
         Some(match self {
             Self::Open => CommandId::OpenHistoryDiagnostic(entry.clone()),
-            Self::Baseline
-                if entry.artifact.kind.supports_comparison()
-                    && entry.artifact.packet_excerpt_pair().is_none() =>
-            {
+            Self::Baseline if entry.artifact.packet_excerpt_pair().is_none() => {
                 CommandId::ChooseDiagnosticBaseline(entry.clone())
             }
             Self::Candidate(before) if can_compare_history(&before.artifact, &entry.artifact) => {

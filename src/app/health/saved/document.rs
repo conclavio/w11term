@@ -1,12 +1,13 @@
 use super::super::{bytes, diagnostics};
 use anyhow::{Context, Result, ensure};
-use chrono::DateTime;
+use chrono::{DateTime, Local};
 use serde::Deserialize;
 use std::{fs::File, io::Read, path::Path, sync::Arc};
 
+mod compare;
+
 const KIND: &str = "w11term-ssh-health";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
-pub(super) const SECTIONS: usize = 7;
 
 #[derive(Deserialize)]
 struct Marker {
@@ -31,7 +32,7 @@ struct Snapshot {
     processes: Processes,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 struct Endpoint {
     user: String,
     host: String,
@@ -83,6 +84,7 @@ struct Pressure {
 #[derive(Deserialize)]
 struct Mount {
     path: String,
+    path_bytes_base64: Option<String>,
     filesystem: String,
     device_number: Option<String>,
     space: Option<Space>,
@@ -103,6 +105,7 @@ struct Collection<T> {
 #[derive(Deserialize)]
 struct Disk {
     name: String,
+    name_bytes_base64: Option<String>,
     device_number: String,
     in_flight: u32,
     interval: Option<DiskInterval>,
@@ -124,6 +127,7 @@ struct Network {
 #[derive(Deserialize)]
 struct Interface {
     name: String,
+    name_bytes_base64: Option<String>,
     receive_bytes_per_second: Option<u64>,
     transmit_bytes_per_second: Option<u64>,
     packet_problems: Packets,
@@ -160,12 +164,22 @@ struct Process {
 }
 
 pub(super) struct Document {
+    pub(super) header: Header,
+    pub(super) after: Option<ComparisonHeader>,
+    pub(super) sections: Vec<Section>,
+}
+
+pub(super) struct Header {
     pub(super) endpoint: String,
     pub(super) sampled_at: String,
     pub(super) previous_sampled_at: Option<String>,
     pub(super) stale: bool,
     pub(super) host_summary: String,
-    pub(super) sections: [Section; SECTIONS],
+}
+
+pub(super) struct ComparisonHeader {
+    pub(super) header: Header,
+    pub(super) same_endpoint: bool,
 }
 
 pub(super) struct Section {
@@ -226,6 +240,19 @@ impl Document {
     }
 
     fn parse(data: &[u8]) -> Result<Self> {
+        Snapshot::parse(data)?.document()
+    }
+
+    pub(super) fn compare(before: &Path, after: &Path) -> Result<Self> {
+        let read = |path: &Path| Snapshot::parse(&read_bounded(path)?);
+        let before = read(before).context("Opening Before SSH Health snapshot")?;
+        let after = read(after).context("Opening After SSH Health snapshot")?;
+        compare::build(&before, &after)
+    }
+}
+
+impl Snapshot {
+    fn parse(data: &[u8]) -> Result<Self> {
         let marker: Marker = serde_json::from_slice(data).context("Invalid SSH Health snapshot")?;
         ensure!(
             marker.kind.as_deref() == Some(KIND),
@@ -258,15 +285,35 @@ impl Document {
                 },
             "SSH Health snapshot contains too many readings"
         );
-        snapshot.document()
+        Ok(snapshot)
     }
 }
 
 impl Snapshot {
     fn document(&self) -> Result<Document> {
+        Ok(Document {
+            header: self.header()?,
+            after: None,
+            sections: vec![
+                self.cpu(),
+                self.memory(),
+                self.pressure(),
+                self.mounts(),
+                self.disks(),
+                self.network(),
+                self.processes(),
+            ],
+        })
+    }
+
+    fn header(&self) -> Result<Header> {
         let stamp = |text: &str| {
             DateTime::parse_from_rfc3339(text)
-                .map(|time| time.format("%Y-%m-%d %H:%M:%S %:z").to_string())
+                .map(|time| {
+                    time.with_timezone(&Local)
+                        .format("%Y-%m-%d %H:%M:%S %:z")
+                        .to_string()
+                })
                 .context("Invalid SSH Health sample timestamp")
         };
         let seconds = self.uptime_seconds;
@@ -279,7 +326,7 @@ impl Snapshot {
             self.load_average.five_minutes,
             self.load_average.fifteen_minutes
         );
-        Ok(Document {
+        Ok(Header {
             endpoint: diagnostics::ssh_endpoint(
                 &display(&self.endpoint.user),
                 &display(&self.endpoint.host),
@@ -289,15 +336,6 @@ impl Snapshot {
             previous_sampled_at: self.previous_sampled_at.as_deref().map(stamp).transpose()?,
             stale: self.stale,
             host_summary,
-            sections: [
-                self.cpu(),
-                self.memory(),
-                self.pressure(),
-                self.mounts(),
-                self.disks(),
-                self.network(),
-                self.processes(),
-            ],
         })
     }
 

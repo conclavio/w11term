@@ -28,10 +28,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub fn supports_comparison(self) -> bool {
-        self != Self::HealthSnapshot
-    }
-
     pub(crate) fn max_paths(self) -> usize {
         if self == Self::SyscallTrace {
             MAX_PATHS
@@ -116,8 +112,7 @@ impl SavedComparison {
     }
 
     fn valid(&self) -> bool {
-        self.kind.supports_comparison()
-            && self.sides[0] != self.sides[1]
+        self.sides[0] != self.sides[1]
             && self
                 .sides
                 .iter()

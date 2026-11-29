@@ -418,7 +418,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.json"),
                             }),
                         ),
-                        Kind::HealthSnapshot => (w!("Open SSH Health snapshot"), None),
+                        Kind::HealthSnapshot => (
+                            w!("Choose after SSH Health snapshot"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("SSH Health snapshots"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
                         Kind::SyscallTrace => (w!("Choose failing syscall trace"), None),
                         Kind::PacketCapture => (
                             w!("Choose after packet capture"),

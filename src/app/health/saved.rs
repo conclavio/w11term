@@ -5,63 +5,86 @@ use w11term::diagnostic_history::Kind;
 mod document;
 pub(in crate::app) use document::recognizes;
 
-pub(in crate::app) const TITLE: &str = "Saved SSH Health snapshot";
+const TITLE: &str = "Saved SSH Health snapshot";
+const COMPARISON_TITLE: &str = "SSH Health snapshot comparison";
+
+enum Source {
+    Snapshot(PathBuf),
+    Comparison([PathBuf; 2]),
+}
 
 pub struct Loaded {
-    path: PathBuf,
+    source: Source,
     document: document::Document,
 }
 
 pub(super) enum ViewState {
-    Loading(Arc<()>),
+    Loading {
+        ticket: Arc<()>,
+        comparison: bool,
+    },
     Ready {
         visit: Arc<()>,
         loaded: Box<Loaded>,
-        expanded: [bool; document::SECTIONS],
+        expanded: Vec<bool>,
     },
-    Failed(String),
+    Failed {
+        error: String,
+        comparison: bool,
+    },
 }
 
 impl ViewState {
     pub(super) fn pending(&self) -> Option<Arc<()>> {
         match self {
-            Self::Loading(ticket) => Some(ticket.clone()),
+            Self::Loading { ticket, .. } => Some(ticket.clone()),
             _ => None,
         }
     }
 
+    pub(super) fn title(&self) -> &'static str {
+        let comparison = match self {
+            Self::Loading { comparison, .. } | Self::Failed { comparison, .. } => *comparison,
+            Self::Ready { loaded, .. } => loaded.document.after.is_some(),
+        };
+        if comparison { COMPARISON_TITLE } else { TITLE }
+    }
+
     pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
         let body = match self {
-            Self::Loading(_) => caption("Opening SSH Health snapshot…").into(),
-            Self::Failed(error) => caption(&document::display(error)).into(),
+            Self::Loading { .. } => caption("Opening saved SSH Health data…").into(),
+            Self::Failed { error, .. } => caption(&document::display(error)).into(),
             Self::Ready {
                 visit,
                 loaded,
                 expanded,
             } => {
                 let document = &loaded.document;
-                let date_prefix = if document.stale {
-                    "Stale · Sampled"
-                } else {
-                    "Sampled"
-                };
-                let mut rows = vec![
-                    KeyedView::new("endpoint", caption(&document.endpoint)),
-                    KeyedView::new(
-                        "file",
-                        caption(&document::display(&loaded.path.to_string_lossy())),
-                    ),
-                    KeyedView::new(
-                        "sample",
-                        caption(&format!("{date_prefix} {}", document.sampled_at)),
-                    ),
-                    KeyedView::new("host", caption(&document.host_summary)),
-                ];
-                if let Some(previous) = &document.previous_sampled_at {
-                    rows.push(KeyedView::new(
-                        "baseline",
-                        caption(&format!("Previous sample {previous}")),
-                    ));
+                let mut rows = Vec::new();
+                match &loaded.source {
+                    Source::Snapshot(path) => rows.push(KeyedView::new(
+                        "snapshot",
+                        metadata(&document.header, path, "", true),
+                    )),
+                    Source::Comparison([before, after]) => {
+                        let comparison = document.after.as_ref().expect("comparison header");
+                        rows.extend([
+                            KeyedView::new(
+                                "before",
+                                metadata(&document.header, before, "Before · ", false),
+                            ),
+                            KeyedView::new(
+                                "after",
+                                metadata(&comparison.header, after, "After · ", false),
+                            ),
+                        ]);
+                        if !comparison.same_endpoint {
+                            rows.push(KeyedView::new(
+                                "endpoints",
+                                caption("Different SSH endpoints"),
+                            ));
+                        }
+                    }
                 }
                 rows.extend(
                     document
@@ -116,8 +139,12 @@ impl ViewState {
             .rows([GridLength::Auto, GridLength::STAR])
             .children((
                 Border::new().margin(10.0).content(diagnostics::header(
-                    TITLE,
-                    "Close saved SSH Health snapshot",
+                    self.title(),
+                    if self.title() == COMPARISON_TITLE {
+                        "Close SSH Health snapshot comparison"
+                    } else {
+                        "Close saved SSH Health snapshot"
+                    },
                     ctx.callback(|_| Message::Health(Action::Close)),
                     ctx,
                 )),
@@ -129,18 +156,68 @@ impl ViewState {
     }
 }
 
+fn metadata(
+    header: &document::Header,
+    path: &std::path::Path,
+    prefix: &str,
+    include_host: bool,
+) -> View {
+    let sample = if header.stale {
+        "Stale · Sampled"
+    } else {
+        "Sampled"
+    };
+    let mut rows = vec![
+        KeyedView::new("endpoint", caption(&format!("{prefix}{}", header.endpoint))),
+        KeyedView::new("path", caption(&document::display(&path.to_string_lossy()))),
+        KeyedView::new(
+            "sample",
+            caption(&format!("{prefix}{sample} {}", header.sampled_at)),
+        ),
+    ];
+    if include_host {
+        rows.push(KeyedView::new("host", caption(&header.host_summary)));
+    }
+    if let Some(previous) = &header.previous_sampled_at {
+        rows.push(KeyedView::new(
+            "previous",
+            caption(&format!("{prefix}Previous sample {previous}")),
+        ));
+    }
+    StackPanel::new().spacing(4.0).keyed_children(rows)
+}
+
 impl TerminalApp {
     pub(in crate::app) fn open_saved_health_snapshot(
         &mut self,
         path: PathBuf,
         ctx: &ComponentContext<Self>,
     ) {
+        self.begin_saved_health(Source::Snapshot(path), ctx);
+    }
+
+    pub(in crate::app) fn compare_saved_health_snapshots(
+        &mut self,
+        paths: [PathBuf; 2],
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        if self.health.snapshot_ticket().is_some() {
+            return false;
+        }
+        self.begin_saved_health(Source::Comparison(paths), ctx);
+        true
+    }
+
+    fn begin_saved_health(&mut self, source: Source, ctx: &ComponentContext<Self>) {
         self.close_health();
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
         let ticket = Arc::new(());
         self.health.open = true;
-        self.health.saved = Some(ViewState::Loading(ticket.clone()));
+        self.health.saved = Some(ViewState::Loading {
+            ticket: ticket.clone(),
+            comparison: matches!(source, Source::Comparison(_)),
+        });
         let rejected = Message::Health(Action::SavedLoaded(
             ticket.clone(),
             Err("SSH Health snapshot worker unavailable".into()),
@@ -150,8 +227,14 @@ impl TerminalApp {
                 let result = if scope.is_cancelled() {
                     Ok(None)
                 } else {
-                    document::Document::open(&path)
-                        .map(|document| Some(Box::new(Loaded { path, document })))
+                    let document = match &source {
+                        Source::Snapshot(path) => document::Document::open(path),
+                        Source::Comparison([before, after]) => {
+                            document::Document::compare(before, after)
+                        }
+                    };
+                    document
+                        .map(|document| Some(Box::new(Loaded { source, document })))
                         .map_err(|error| format!("{error:#}"))
                 };
                 Message::Health(Action::SavedLoaded(ticket, result))
@@ -167,21 +250,46 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         self.diagnostic_control.finish(&ticket, &result);
-        if !matches!(&self.health.saved, Some(ViewState::Loading(pending)) if Arc::ptr_eq(pending, &ticket))
-        {
+        let Some(ViewState::Loading {
+            ticket: pending,
+            comparison,
+        }) = &self.health.saved
+        else {
+            return;
+        };
+        if !Arc::ptr_eq(pending, &ticket) {
             return;
         }
+        let comparison = *comparison;
         self.health.saved = Some(match result {
             Ok(Some(loaded)) => {
-                self.remember_diagnostic(Kind::HealthSnapshot, [loaded.path.clone()], ctx);
+                match &loaded.source {
+                    Source::Snapshot(path) => {
+                        self.remember_diagnostic(Kind::HealthSnapshot, [path.clone()], ctx);
+                    }
+                    Source::Comparison(paths) => {
+                        for path in paths {
+                            self.remember_diagnostic(Kind::HealthSnapshot, [path.clone()], ctx);
+                        }
+                        self.remember_diagnostic_comparison(
+                            Kind::HealthSnapshot,
+                            paths.clone().map(|path| vec![path]),
+                            ctx,
+                        );
+                    }
+                }
+                let expanded = vec![false; loaded.document.sections.len()];
                 ViewState::Ready {
                     visit: ticket,
                     loaded,
-                    expanded: [false; document::SECTIONS],
+                    expanded,
                 }
             }
-            Ok(None) => ViewState::Failed("Opening the SSH Health snapshot was canceled.".into()),
-            Err(error) => ViewState::Failed(error),
+            Ok(None) => ViewState::Failed {
+                error: "Opening saved SSH Health data was canceled.".into(),
+                comparison,
+            },
+            Err(error) => ViewState::Failed { error, comparison },
         });
     }
 }

@@ -197,9 +197,7 @@ impl Recent {
     }
 
     fn baseline_menu(&self, entry: &Entry) -> BaselineMenu {
-        if !entry.artifact.kind.supports_comparison()
-            || entry.artifact.packet_excerpt_pair().is_some()
-        {
+        if entry.artifact.packet_excerpt_pair().is_some() {
             return BaselineMenu::Unavailable;
         }
         match self.baseline.as_ref() {
@@ -213,8 +211,7 @@ impl Recent {
 }
 
 fn can_compare_history(before: &Artifact, after: &Artifact) -> bool {
-    before.kind.supports_comparison()
-        && before.kind == after.kind
+    before.kind == after.kind
         && before != after
         && before.packet_excerpt_pair().is_none()
         && after.packet_excerpt_pair().is_none()
@@ -869,11 +866,10 @@ impl TerminalApp {
                 ]),
                 ctx,
             ),
-            Kind::TriageReport => {
+            Kind::TriageReport | Kind::HealthSnapshot => {
                 self.compare_saved_diagnostics(&before.artifact, &after.artifact, ctx);
                 return;
             }
-            Kind::HealthSnapshot => return,
         };
         self.note_comparison_busy(started);
     }
@@ -1009,6 +1005,9 @@ impl TerminalApp {
             (Kind::TriageReport, [before], [after]) => {
                 self.compare_saved_triage_reports(before.clone(), after.clone(), ctx)
             }
+            (Kind::HealthSnapshot, [before], [after]) => {
+                self.compare_saved_health_snapshots([before.clone(), after.clone()], ctx)
+            }
             (Kind::CpuProfile, [before], [after]) => {
                 self.compare_saved_profiles(before.clone().into(), after.clone().into(), ctx)
             }
@@ -1045,8 +1044,10 @@ impl TerminalApp {
     }
 
     pub(super) fn diagnostics_title(&self) -> Option<&'static str> {
+        if let Some(title) = self.health.snapshot_title() {
+            return Some(title);
+        }
         [
-            (self.health.showing_snapshot(), health::SAVED_TITLE),
             (self.packet_capture.open, packet_capture::LABEL),
             (self.flame_graph.open, flame_graph::LABEL),
             (self.triage.open, triage::LABEL),

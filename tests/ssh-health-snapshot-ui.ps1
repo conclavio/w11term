@@ -92,11 +92,62 @@ try {
     if ($opened.kind -cne 'health-snapshot' -or $opened.comparison) { throw 'The control receipt did not identify the saved snapshot' }
     $culture = [Globalization.CultureInfo]::InvariantCulture
     $snapshot = [IO.File]::ReadAllText($stalePath) | ConvertFrom-Json
-    $stamp = [DateTimeOffset]::Parse($snapshot.sampled_at, $culture).ToString('yyyy-MM-dd HH:mm:ss zzz', $culture)
-    $null = Wait-Until 'the stale snapshot displays its saved offset without an SSH session' {
+    $stamp = [DateTimeOffset]::Parse($snapshot.sampled_at, $culture).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $culture)
+    $null = Wait-Until 'the stale snapshot displays Windows local time without an SSH session' {
         (Find-Element "Stale${dot}Sampled $stamp") -and (Find-Element '8.0 MiB available of 16.0 MiB')
     }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Reopening through the control pipe started a terminal session' }
+
+    $winterFile = Join-Path $State 'winter-health.json'
+    $summerFile = Join-Path $State 'summer-health.json'
+    $before = [IO.File]::ReadAllText($selectedPath) | ConvertFrom-Json
+    $before.sampled_at = '2026-01-15T07:30:00+00:00'
+    $before.previous_sampled_at = '2026-01-15T07:29:00+00:00'
+    $snapshot.sampled_at = '2026-07-15T06:30:00+00:00'
+    $snapshot.previous_sampled_at = '2026-07-15T06:29:00+00:00'
+    foreach ($source in @(@{Path=$winterFile; Sample=$before}, @{Path=$summerFile; Sample=$snapshot})) {
+        [IO.File]::WriteAllText($source.Path, (ConvertTo-Json -InputObject $source.Sample -Depth 16))
+    }
+    $winter = [DateTimeOffset]::Parse($before.sampled_at, $culture).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $culture)
+    $summer = [DateTimeOffset]::Parse($snapshot.sampled_at, $culture).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $culture)
+    $previous = [DateTimeOffset]::Parse($snapshot.previous_sampled_at, $culture).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $culture)
+    $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-snapshot','--file',$winterFile)
+    $null = Wait-Until 'a standalone snapshot converts its on-disk UTC timestamp to local time' {
+        Find-Element "Sampled $winter"
+    }
+    $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-snapshot','--file',$winterFile,'--compare-with',$summerFile)
+    if ($opened.kind -cne 'health-snapshot' -or -not $opened.comparison) { throw 'The control receipt did not identify the comparison' }
+    $null = Wait-Until 'the comparison renders both samples in Windows local time and computes a memory delta' {
+        (Find-Element 'SSH Health snapshot comparison') -and
+            (Find-Element "Before${dot}Sampled $winter") -and
+            (Find-Element "After${dot}Stale${dot}Sampled $summer") -and
+            (Find-Element "After${dot}Previous sample $previous") -and
+            (Find-Element "Available${dot}Before 6.0 MiB${dot}After 8.0 MiB${dot}Change +2.0 MiB")
+    }
+    $null = Wait-Until 'the comparison distinguishes a missing network sample' { Find-Element "Before 1 interface${dot}After Unavailable" }
+    Set-NativeExpansion 'Network' $true
+    $null = Wait-Until 'the comparison retains the last known interface rate' { Find-Element 'eth0' }
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Comparing snapshots started a terminal session' }
+
+    Click-HealthSnapshot 'Return to diagnostics overview'
+    $pair = "SSH Health snapshots${dot}winter-health.json $([char]0x2192) summer-health.json"
+    Invoke-Button (Wait-Until 'the comparison is listed in recent diagnostics' {
+        Find-Element "Reopen comparison $pair" $button
+    })
+    $null = Wait-Until 'recent diagnostics can reopen the Health comparison' {
+        Find-Element "After${dot}Stale${dot}Sampled $summer"
+    }
+
+    Click-HealthSnapshot 'Return to diagnostics overview'
+    Invoke-Button (Get-NativeMenuAction 'More diagnostic file actions' ('Compare saved diagnostics' + [char]0x2026))
+    foreach ($source in @(@{Title='Choose baseline diagnostic'; Path=$winterFile}, @{Title='Choose after SSH Health snapshot'; Path=$summerFile})) {
+        $picker = Wait-OwnedDialog $source.Title
+        $null = Wait-Until "enter the $($source.Title) file" { [FixtureDialog]::SetFilename($picker, $source.Path, '') }
+        $null = Wait-Until "accept the $($source.Title) file" { [FixtureDialog]::ClickButton($picker, 1) }
+    }
+    $null = Wait-Until 'the file pickers reopen both Health snapshots together' {
+        (Find-Element "Before${dot}Sampled $winter") -and (Find-Element "After${dot}Stale${dot}Sampled $summer")
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

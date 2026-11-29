@@ -13,7 +13,7 @@ mod process_list;
 mod report;
 mod saved;
 mod width;
-pub(super) use saved::{TITLE as SAVED_TITLE, recognizes as recognizes_snapshot};
+pub(super) use saved::recognizes as recognizes_snapshot;
 
 pub(super) const LABEL: &str = "SSH Health";
 const POLL: Duration = Duration::from_secs(5);
@@ -116,6 +116,13 @@ impl Panel {
 
     pub(super) fn showing_snapshot(&self) -> bool {
         self.open && self.saved.is_some()
+    }
+
+    pub(super) fn snapshot_title(&self) -> Option<&'static str> {
+        self.saved
+            .as_ref()
+            .filter(|_| self.open)
+            .map(saved::ViewState::title)
     }
 
     pub(super) fn snapshot_ticket(&self) -> Option<Arc<()>> {
