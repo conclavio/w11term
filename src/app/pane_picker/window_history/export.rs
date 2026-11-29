@@ -11,6 +11,7 @@ struct HistoryExport {
     query: String,
     status: CommandStatus,
     order: &'static str,
+    search_mode: &'static str,
     include_output: bool,
     expired_results: usize,
     commands: Vec<Capture>,
@@ -57,7 +58,8 @@ impl HistoryExport {
                 HistoryOrder::Newest => "newest",
                 HistoryOrder::Slowest => "slowest",
             },
-            include_output: options.include_output,
+            search_mode: if options.fuzzy { "fuzzy" } else { "literal" },
+            include_output: options.searches_output(),
             expired_results: 0,
             commands: Vec::with_capacity(picker.commands.len()),
         };

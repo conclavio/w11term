@@ -62,6 +62,7 @@ impl Search {
                 | Self::Windows
                 | Self::Workspaces
                 | Self::ClosedTabs
+                | Self::CommandHistory
                 | Self::Profiles(_)
         )
     }
@@ -1319,6 +1320,16 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "Combine names with SSH addresses. ^ops@ :2290$ matches an SSH user and port.",
             ],
         ),
+        Search::CommandHistory => (
+            "Command history search syntax",
+            [
+                "Enable Fuzzy search with F6 to use search operators.",
+                "gst matches git status by letters in order. 'status' matches a whole word.",
+                "^git matches the start of a command. :2290$ matches the end of an SSH address.",
+                "!debug excludes a term. build | test matches either term.",
+                r"Use \ to escape a space or operator. Switch off Fuzzy search to match retained output.",
+            ],
+        ),
         _ => (
             "Command search syntax",
             [
@@ -1392,7 +1403,7 @@ pub(super) fn view(
         0.0
     };
     let search_height = if mode == Search::CommandHistory {
-        if narrow_history { 304.0 } else { 232.0 }
+        if narrow_history { 340.0 } else { 268.0 }
     } else if mode == Search::RunningCommands {
         running.map_or(296.0, pane_picker::Picker::running_controls_height)
     } else if mode == Search::ClosedTabs && !rows.is_empty() {
@@ -1462,6 +1473,7 @@ pub(super) fn view(
             Search::Windows => "window",
             Search::Workspaces => "workspace",
             Search::ClosedTabs => "closed tab",
+            Search::CommandHistory => "command history",
             _ => "command",
         };
         search_help_button(

@@ -174,10 +174,13 @@ fn output_matcher(query: &str) -> Option<Regex> {
 
 pub(super) struct WindowCapture {
     pane: u64,
-    generation: u64,
-    source: Arc<str>,
-    command: Arc<CompletedCommand>,
-    fields_match: bool,
+    source: Source,
+    label: String,
+    profile: Option<String>,
+    address: Option<String>,
+    position: String,
+    summary: String,
+    frame: Arc<Snapshot>,
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -185,43 +188,94 @@ pub(super) struct WindowHistoryOptions {
     pub(super) status: CommandStatus,
     pub(super) order: HistoryOrder,
     pub(super) include_output: bool,
+    pub(super) fuzzy: bool,
+}
+
+impl WindowHistoryOptions {
+    pub(super) fn searches_output(self) -> bool {
+        self.include_output && !self.fuzzy
+    }
 }
 
 pub(super) fn window_history_rows(
     captures: Vec<WindowCapture>,
-    output_query: Option<&str>,
-    order: HistoryOrder,
+    query: &str,
+    options: WindowHistoryOptions,
     cancelled: impl Fn() -> bool,
 ) -> Vec<command_palette::Row> {
-    let matcher = output_query.and_then(output_matcher);
+    let query = query.trim();
+    let needle = query.to_lowercase();
+    let fuzzy = (options.fuzzy && !query.is_empty())
+        .then(|| command_palette::query::Query::names_and_details(query));
+    let matcher = (options.searches_output() && !query.is_empty())
+        .then(|| output_matcher(query))
+        .flatten();
     let mut rows = Vec::new();
-    for capture in captures {
+    let commands = captures.iter().flat_map(|capture| {
+        let source_matches = fuzzy.is_none()
+            && (capture.summary.to_lowercase().contains(&needle)
+                || capture
+                    .profile
+                    .as_ref()
+                    .is_some_and(|name| name.to_lowercase().contains(&needle)));
+        capture
+            .frame
+            .command_history
+            .iter()
+            .filter(move |command| options.status.matches(command.exit_code))
+            .map(move |command| (capture, command, source_matches))
+    });
+    for (capture, command, source_matches) in commands {
         if cancelled() {
             return Vec::new();
         }
-        let command = &capture.command;
         let output_match = matcher.as_ref().and_then(|matcher| {
             let output = command.output.as_deref().ok()?;
             Some((output, matcher.find(output)?.range()))
         });
-        if !capture.fields_match && output_match.is_none() {
+        let fields_match = source_matches
+            || fuzzy.as_ref().map_or_else(
+                || {
+                    command_text_matches(command, &needle)
+                        || command_directory(&capture.source, command)
+                            .is_some_and(|path| path.display().to_lowercase().contains(&needle))
+                },
+                |pattern| {
+                    let directory = command_directory(&capture.source, command);
+                    let directory = directory.as_ref().map(directory_split::Directory::display);
+                    pattern
+                        .rank_text_fields(
+                            [
+                                (command.command.as_deref().unwrap_or_default(), true),
+                                (&capture.label, true),
+                                (capture.profile.as_deref().unwrap_or_default(), true),
+                                (capture.address.as_deref().unwrap_or_default(), false),
+                                (&capture.position, false),
+                                (directory.as_deref().unwrap_or_default(), false),
+                            ]
+                            .into_iter(),
+                        )
+                        .is_some()
+                },
+            );
+        if !fields_match && output_match.is_none() {
             continue;
         }
         let pane = capture.pane;
         let link = CommandLink {
-            generation: capture.generation,
+            generation: capture.frame.connection_generation,
             id: command.id,
         };
         let mut label = format!(
             "{} · {} · {}",
-            capture.source,
+            capture.summary,
             command_status(command),
             command_name(command),
         );
         if let Some((output, hit)) = &output_match {
             label = format!("{} · {label}", output_excerpt(output, hit));
         }
-        let (duration, elapsed) = match order {
+        let (duration, elapsed) = match options.order {
             HistoryOrder::Newest => (None, String::new()),
             HistoryOrder::Slowest => (
                 command.timing.duration_ms,
@@ -449,20 +503,10 @@ impl TerminalApp {
         query: &str,
         options: WindowHistoryOptions,
     ) -> Vec<command_palette::Row> {
-        window_history_rows(
-            self.window_command_captures(query, options),
-            None,
-            options.order,
-            || false,
-        )
+        window_history_rows(self.window_command_captures(), query, options, || false)
     }
 
-    pub(super) fn window_command_captures(
-        &self,
-        query: &str,
-        options: WindowHistoryOptions,
-    ) -> Vec<WindowCapture> {
-        let needle = query.trim().to_lowercase();
+    pub(super) fn window_command_captures(&self) -> Vec<WindowCapture> {
         let mut captures = Vec::new();
         for tab in self.tabs.entries().iter().map(|entry| &entry.value) {
             let Page::Terminal(live) = &tab.page else {
@@ -472,39 +516,30 @@ impl TerminalApp {
             let label = tab
                 .pane_name()
                 .map_or(tab.label.as_str(), |name| name.as_str());
-            let source = match &live.source {
-                Source::Ssh(ssh) => format!(
-                    "{label} · {}@{}:{} · Pane {pane}",
-                    ssh.user, ssh.host, ssh.port
-                ),
-                Source::Local(_) => format!("{label} · Pane {pane}"),
+            let address = match &live.source {
+                Source::Ssh(ssh) => Some(format!("{}@{}:{}", ssh.user, ssh.host, ssh.port)),
+                Source::Local(_) => None,
                 _ => continue,
             };
-            let source_matches = source.to_lowercase().contains(&needle)
-                || tab
-                    .profile_name()
-                    .is_some_and(|name| name.to_lowercase().contains(&needle));
-            let source: Arc<str> = source.into();
             let frame = live.session.frames.load();
-            for command in frame
-                .command_history
-                .iter()
-                .filter(|entry| options.status.matches(entry.exit_code))
-            {
-                let fields_match = source_matches
-                    || command_text_matches(command, &needle)
-                    || command_directory(&live.source, command)
-                        .is_some_and(|path| path.display().to_lowercase().contains(&needle));
-                if fields_match || (options.include_output && command.output.is_ok()) {
-                    captures.push(WindowCapture {
-                        pane,
-                        generation: frame.connection_generation,
-                        source: Arc::clone(&source),
-                        command: Arc::clone(command),
-                        fields_match,
-                    });
-                }
+            if frame.command_history.is_empty() {
+                continue;
             }
+            let position = format!("Pane {pane}");
+            let summary = match &address {
+                Some(address) => format!("{label} · {address} · {position}"),
+                None => format!("{label} · {position}"),
+            };
+            captures.push(WindowCapture {
+                pane,
+                source: live.source.clone(),
+                label: label.to_owned(),
+                profile: tab.profile_name().map(str::to_owned),
+                address,
+                position,
+                summary,
+                frame,
+            });
         }
         captures
     }
@@ -1418,5 +1453,70 @@ mod tests {
         assert_eq!(CopyPart::Command.text(&entry), None);
         entry.output = Err("Unavailable");
         assert_eq!(CopyPart::Output.text(&entry), None);
+    }
+
+    #[test]
+    fn window_history_search_combines_fields_without_changing_literal_shell_search() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let terminal = w11term::terminal::create(TerminalSize::default(), tx);
+        let mut frame = Snapshot::capture(&terminal, None, 1, 0, String::new(), 0);
+        let entry = |id, command: &str, output: &str, exit_code| {
+            Arc::new(CompletedCommand {
+                id,
+                start_token: None,
+                finished_at: Instant::now(),
+                timing: Default::default(),
+                command: Some(command.into()),
+                reported_directory: Some("file://fleet.example.test/srv/build".into()),
+                output: Ok(output.into()),
+                exit_code,
+            })
+        };
+        frame.command_history = Arc::new(VecDeque::from([
+            entry(1, "git log | head", "older logs", Some(1)),
+            entry(2, "git status", "pipeline |!", Some(0)),
+        ]));
+        let frame = Arc::new(frame);
+        let ssh: SshOptions = serde_json::from_value(serde_json::json!({
+            "host": "fleet.example.test", "port": 2290, "user": "ops", "auth": "none"
+        }))
+        .unwrap();
+        let results = |query, fuzzy, status| {
+            window_history_rows(
+                vec![WindowCapture {
+                    pane: 4,
+                    source: Source::Ssh(ssh.clone()),
+                    label: "Customer logs".into(),
+                    profile: Some("Fleet production".into()),
+                    address: Some("ops@fleet.example.test:2290".into()),
+                    position: "Pane 4".into(),
+                    summary: "Customer logs · ops@fleet.example.test:2290 · Pane 4".into(),
+                    frame: Arc::clone(&frame),
+                }],
+                query,
+                WindowHistoryOptions {
+                    status,
+                    fuzzy,
+                    include_output: true,
+                    ..Default::default()
+                },
+                || false,
+            )
+            .into_iter()
+            .map(|row| {
+                let command_palette::CommandId::OpenWindowCommand(_, link, hit) = row.id else {
+                    unreachable!()
+                };
+                (link.id, hit.is_some())
+            })
+            .collect::<Vec<_>>()
+        };
+        let all = CommandStatus::All;
+        assert_eq!(results("log | head", false, all), [(1, false)]);
+        assert_eq!(results("pipeline |!", false, all), [(2, true)]);
+        assert!(results("pipeline", true, all).is_empty());
+        let query = r"^git glg !status ^fleet ^ops@ :2290$ ^pane\ 4$ /srv/build$";
+        assert_eq!(results(query, true, all), [(1, false)]);
+        assert!(results(query, true, CommandStatus::Succeeded).is_empty());
     }
 }

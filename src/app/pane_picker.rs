@@ -1295,7 +1295,7 @@ impl TerminalApp {
         let Some(picker) = self.picker.as_ref().filter(|p| p.mode.has_commands()) else {
             return;
         };
-        if picker.uses_history_output() {
+        if picker.uses_history_worker() {
             return;
         }
         let commands = self.picker_command_rows(picker.mode, &picker.query);
@@ -1352,7 +1352,7 @@ impl TerminalApp {
             self.refresh_profiles();
         }
         let Some(picker) = &self.picker else { return };
-        if picker.uses_history_output() {
+        if picker.uses_history_worker() {
             if let command_palette::CommandId::OpenWindowCommand(pane, link, _) = &id
                 && self
                     .history_frame(*pane)
@@ -1568,8 +1568,8 @@ impl TerminalApp {
             Mode::Commands(command_palette::Search::Window) => PickerStage::Palette,
             Mode::Focus => PickerStage::PaneSearch,
             Mode::Commands(command_palette::Search::ClosedTabs) => PickerStage::ClosedTabs,
-            _ if mode.supports_search_syntax() => PickerStage::SearchSyntax,
             Mode::Commands(command_palette::Search::CommandHistory) => PickerStage::CommandHistory,
+            _ if mode.supports_search_syntax() => PickerStage::SearchSyntax,
             Mode::Commands(command_palette::Search::RunningCommands) => {
                 PickerStage::RunningCommands
             }

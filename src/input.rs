@@ -51,6 +51,7 @@ pub enum HistoryPickerOption {
     Status,
     Order,
     Output,
+    Fuzzy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1691,7 +1692,8 @@ impl State {
                         PickerStage::Palette
                         | PickerStage::SearchSyntax
                         | PickerStage::PaneSearch
-                        | PickerStage::ClosedTabs,
+                        | PickerStage::ClosedTabs
+                        | PickerStage::CommandHistory,
                         0x70,
                     ) if modifiers().is_empty() => Shortcut::PickerSearchHelp,
                     (PickerStage::Palette, 0x0d) if modifiers() == KeyModifiers::CTRL => {
@@ -1749,6 +1751,9 @@ impl State {
                         | PickerStage::RunningCommands,
                         0x28,
                     ) => Shortcut::PickerMove(1),
+                    (PickerStage::CommandHistory, 0x75) if modifiers().is_empty() => {
+                        Shortcut::PickerHistoryOption(HistoryPickerOption::Fuzzy)
+                    }
                     (PickerStage::CommandHistory, 0x76) if modifiers().is_empty() => {
                         Shortcut::PickerHistoryOption(HistoryPickerOption::Status)
                     }
