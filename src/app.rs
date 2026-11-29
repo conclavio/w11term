@@ -15,6 +15,7 @@ use w11term::{
     appearance::{Appearance, CursorGuide, DefaultCursorStyle, installed_fonts},
     clipboard::RemoteClipboardAccess,
     control::{Pane, Registry, Server},
+    credential_vault::CredentialRef,
     interaction::{
         Link, MultiLinePasteWarning, Point, Selection, TabSwitcherMode, link_at, safe_url,
         word_range,
@@ -565,6 +566,7 @@ struct ProfileDraft {
     certificate: String,
     agent_fingerprint: String,
     agent_pipe: String,
+    credential_ref: Option<CredentialRef>,
     fingerprint: String,
     host_key_alias: String,
     group_prompt: String,
@@ -609,6 +611,7 @@ impl Default for ProfileDraft {
             certificate: String::new(),
             agent_fingerprint: String::new(),
             agent_pipe: String::new(),
+            credential_ref: None,
             fingerprint: String::new(),
             host_key_alias: String::new(),
             group_prompt: String::new(),
@@ -633,6 +636,7 @@ impl ProfileDraft {
             &self.identity,
             &self.certificate,
             &self.agent_fingerprint,
+            self.credential_ref.as_ref(),
         )?;
         let mut player = self.player.clone();
         match self.reconnect_window.trim().parse() {
@@ -719,6 +723,7 @@ impl ProfileDraft {
             identity,
             certificate,
             agent_fingerprint,
+            credential_ref: vault_reference(&options.authentication),
             agent_pipe: options
                 .agent_pipe
                 .as_ref()
@@ -742,7 +747,8 @@ impl ProfileDraft {
 const PRIVATE_KEY_AUTH: usize = 1;
 const SPECIFIC_AGENT_KEY_AUTH: usize = 5;
 const AGENT_CERTIFICATE_AUTH: usize = 6;
-const SSH_AUTH_LABELS: [&str; 7] = [
+const WINDOWS_VAULT_AUTH: usize = 7;
+const SSH_AUTH_LABELS: [&str; 8] = [
     "Windows SSH agent",
     "Private key file",
     "None (keyless server)",
@@ -750,7 +756,16 @@ const SSH_AUTH_LABELS: [&str; 7] = [
     "Keyboard-interactive (password / MFA)",
     "Specific SSH agent key",
     "SSH agent with user certificate",
+    "Windows vault password",
 ];
+const WINDOWS_VAULT_HELP: &str = "The first successful password sign-in saves the password in Windows Credential Manager on this PC.";
+
+fn vault_reference(authentication: &Authentication) -> Option<CredentialRef> {
+    match authentication {
+        Authentication::WindowsVault { credential_ref } => Some(credential_ref.clone()),
+        _ => None,
+    }
+}
 
 fn uses_agent_auth(index: usize) -> bool {
     matches!(index, 0 | SPECIFIC_AGENT_KEY_AUTH | AGENT_CERTIFICATE_AUTH)
@@ -845,6 +860,7 @@ fn ssh_auth_fields(authentication: &Authentication) -> (usize, String, String, S
         ),
         Authentication::None => empty(2),
         Authentication::Password => empty(3),
+        Authentication::WindowsVault { .. } => empty(WINDOWS_VAULT_AUTH),
         Authentication::KeyboardInteractive => empty(4),
     }
 }
@@ -854,6 +870,7 @@ fn ssh_authentication(
     identity: &str,
     certificate: &str,
     agent_fingerprint: &str,
+    credential_ref: Option<&CredentialRef>,
 ) -> anyhow::Result<Authentication> {
     Ok(match index {
         PRIVATE_KEY_AUTH => {
@@ -868,6 +885,11 @@ fn ssh_authentication(
         2 => Authentication::None,
         3 => Authentication::Password,
         4 => Authentication::KeyboardInteractive,
+        WINDOWS_VAULT_AUTH => Authentication::WindowsVault {
+            credential_ref: credential_ref
+                .cloned()
+                .context("Choose Windows vault password in a saved SSH profile")?,
+        },
         SPECIFIC_AGENT_KEY_AUTH => Authentication::AgentKey {
             agent_fingerprint: agent_fingerprint.parse()?,
         },
@@ -5395,6 +5417,14 @@ impl TerminalApp {
         );
         use identity_picker::{Kind, Target};
         let can_browse = self.identity_picker.is_none() && !draft.generating;
+        if draft.authentication == WINDOWS_VAULT_AUTH {
+            fields.push(
+                TextBlock::new()
+                    .text(WINDOWS_VAULT_HELP)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            );
+        }
         if uses_agent_auth(draft.authentication) {
             fields.push(agent_key_picker::pipe_field(
                 "SSH agent pipe (optional)",
@@ -8445,9 +8475,15 @@ impl Component for TerminalApp {
                     page: Page::NewProfile(draft),
                     ..
                 }) = self.tabs.get_mut(id)
+                    && index < SSH_AUTH_LABELS.len()
                 {
                     if draft.authentication != index {
                         draft.saved = false;
+                    }
+                    if index == WINDOWS_VAULT_AUTH {
+                        draft
+                            .credential_ref
+                            .get_or_insert_with(CredentialRef::generate);
                     }
                     draft.authentication = index;
                 }
@@ -9950,6 +9986,12 @@ mod profile_ui_tests {
             ),
             (2, Authentication::None),
             (3, Authentication::Password),
+            (
+                WINDOWS_VAULT_AUTH,
+                Authentication::WindowsVault {
+                    credential_ref: CredentialRef::generate(),
+                },
+            ),
             (4, Authentication::KeyboardInteractive),
             (
                 SPECIFIC_AGENT_KEY_AUTH,

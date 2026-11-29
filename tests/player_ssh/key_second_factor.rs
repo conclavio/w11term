@@ -1,4 +1,4 @@
-use super::{Client, connected, key, options, prompt, start};
+use super::{Client, connected, drive_gui, key, options, prompt, start};
 use anyhow::{Context, Result, ensure};
 use russh::keys::ssh_key::{LineEnding, certificate};
 use std::{
@@ -14,9 +14,6 @@ use w11term::{
     terminal::TransportInput,
 };
 use zeroize::Zeroizing;
-
-#[path = "../support/drive_gui.rs"]
-mod drive_gui;
 
 struct FixtureProcess(Child);
 

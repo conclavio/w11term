@@ -67,7 +67,7 @@ impl Draft {
         if let Some(profiles) = &self.profiles {
             return profiles.rows(catalog);
         }
-        let auth = ssh_authentication(self.authentication, &self.identity, "", "")
+        let auth = ssh_authentication(self.authentication, &self.identity, "", "", None)
             .map_err(|e| e.to_string());
         list::build(&self.text, &self.default_user, catalog, path, auth)
     }

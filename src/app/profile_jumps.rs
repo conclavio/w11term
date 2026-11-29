@@ -66,6 +66,7 @@ struct Draft {
     certificate: String,
     agent_fingerprint: String,
     agent_pipe: String,
+    credential_ref: Option<CredentialRef>,
     fingerprint: String,
     alias: String,
     timeout: String,
@@ -90,6 +91,7 @@ impl Draft {
             identity,
             certificate,
             agent_fingerprint,
+            credential_ref: existing.and_then(|hop| vault_reference(&hop.authentication)),
             agent_pipe: existing
                 .and_then(|hop| hop.agent_pipe.as_ref())
                 .map(AgentPipe::as_str)
@@ -123,6 +125,7 @@ impl Draft {
             &self.identity,
             &self.certificate,
             &self.agent_fingerprint,
+            self.credential_ref.as_ref(),
         )?;
         Ok(JumpHost {
             host,
@@ -211,6 +214,14 @@ impl Draft {
             )),
         ];
         use identity_picker::{Kind, Target};
+        if self.authentication == WINDOWS_VAULT_AUTH {
+            fields.push(
+                TextBlock::new()
+                    .text(WINDOWS_VAULT_HELP)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            );
+        }
         if uses_agent_auth(self.authentication) {
             fields.push(agent_key_picker::pipe_field(
                 "Jump host SSH agent pipe (optional)",
@@ -378,6 +389,11 @@ impl Editor {
                 {
                     self.edit += 1;
                     draft.authentication = index;
+                    if index == WINDOWS_VAULT_AUTH {
+                        draft
+                            .credential_ref
+                            .get_or_insert_with(CredentialRef::generate);
+                    }
                     draft.error = None;
                 }
             }

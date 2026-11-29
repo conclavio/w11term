@@ -1,0 +1,169 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+
+Add-Type @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+public static class FixtureVault {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Header { public uint Flags, Type; public IntPtr TargetName; }
+
+    [DllImport("advapi32.dll", EntryPoint="CredEnumerateW", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool Enumerate(string filter, uint flags, out int count, out IntPtr entries);
+    [DllImport("advapi32.dll", EntryPoint="CredDeleteW", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool Delete(string target, uint type, uint flags);
+    [DllImport("advapi32.dll", EntryPoint="CredFree")]
+    static extern void Free(IntPtr entries);
+
+    public static int Entries(string reference, bool remove) {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(reference, "\\A[0-9a-f]{32}\\z"))
+            throw new ArgumentException("Invalid fixture vault reference");
+        string prefix = "w11term:ssh-password:v1:" + reference + ":";
+        int count;
+        IntPtr entries;
+        if (!Enumerate(prefix + "*", 0, out count, out entries)) {
+            int error = Marshal.GetLastWin32Error();
+            if (error == 1168) return 0;
+            throw new Win32Exception(error);
+        }
+        try {
+            for (int i = 0; i < count; ++i) {
+                var entry = (Header)Marshal.PtrToStructure(Marshal.ReadIntPtr(entries, i * IntPtr.Size), typeof(Header));
+                string name = Marshal.PtrToStringUni(entry.TargetName);
+                if (entry.Type != 1 || !name.StartsWith(prefix, StringComparison.Ordinal))
+                    throw new InvalidOperationException("Credential Manager returned an unrelated entry");
+                if (remove && !Delete(name, entry.Type, 0))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            return count;
+        } finally { Free(entries); }
+    }
+}
+'@
+
+$env:W11TERM_DATA_DIR = Join-Path $State 'data'
+$env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$profiles = Join-Path $State 'profiles.json'
+$button = [System.Windows.Automation.ControlType]::Button
+$edit = [System.Windows.Automation.ControlType]::Edit
+$app = $null
+$reference = $null
+
+function Open-Fixture([string]$Profile) {
+    Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'),
+        '--profile', ('"' + $Profile + '"'), '--cols', '90', '--rows', '24') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+}
+
+function Click([string]$Name) {
+    Invoke-Button (Wait-Until "'$Name' button" { Find-Element $Name $button })
+}
+
+function Read-Profile {
+    (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'palette-ssh'
+}
+
+function Wait-Pane {
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    Wait-Until 'the SSH pane is listed' {
+        ((Control @('list')).sessions | Where-Object label -eq 'palette-ssh').id
+    }
+}
+
+function Wait-Password([int]$Pane, [string]$Instructions, [string]$Stage) {
+    $null = Wait-Until "$Stage password prompt for pane $Pane" {
+        $question = ((Control @('list')).sessions | Where-Object id -eq $Pane).prompt.question
+        $question.kind -eq 'authentication' -and $question.instructions -like $Instructions
+    }
+}
+
+function Sign-In([string]$Password) {
+    $field = Wait-Until 'masked SSH password field' {
+        $item = Find-Element 'Password' $edit -Visible
+        if ($item -and $item.Current.IsPassword) { $item }
+    }
+    $field.SetFocus()
+    $null = Wait-Until 'password field focus' { $field.Current.HasKeyboardFocus }
+    $target = Wait-Until 'WinUI password input window' {
+        $focused = [FixtureMessages]::FocusedWindow($window, $app.Id)
+        if ($focused -ne [IntPtr]::Zero) { $focused }
+    }
+    foreach ($character in $Password.ToCharArray()) {
+        if (![FixtureMessages]::PostKey($target, 0x102, [uint32]$character)) {
+            throw 'Could not type a fixture password'
+        }
+    }
+    Click 'Sign in'
+}
+
+function Assert-Connected([int]$Pane) {
+    $terminal = Control @('wait-for-text', '--pane', "$Pane", '--timeout', '15', 'game prompt>')
+    $auth = (Control @('inspect', '--pane', "$Pane")).ssh.destination.authentication
+    if ($auth.method -cne 'password' -or $terminal.text.Contains('secret')) {
+        throw 'Expected SSH password authentication without a password in the terminal'
+    }
+}
+
+try {
+    $app = Open-Fixture 'Palette PowerShell'
+    $window = Wait-InputWindow
+    Run-Palette 'Settings'
+    Click 'Edit profile palette-ssh'
+    Select-NativeComboItem 'Authentication' 'Windows vault password' -Close
+    Click 'Save profile changes'
+    $reference = Wait-Until 'profile contains only the vault reference' {
+        $profile = Read-Profile
+        if ($profile.auth -ceq 'windows-vault' -and $profile.credential_ref -cmatch '^[0-9a-f]{32}$') {
+            $profile.credential_ref
+        }
+    }
+    Close-FixtureApp $app
+    $app = $null
+
+    $app = Open-Fixture 'palette-ssh'
+    $window = Wait-InputWindow
+    $pane = Wait-Pane
+    Wait-Password $pane '*After successful sign-in*' 'First sign-in'
+    Sign-In 'wrong'
+    Wait-Password $pane '*Password rejected*' 'Retry after rejection'
+    if ([FixtureVault]::Entries($reference, $false) -ne 0) { throw 'A rejected password reached Credential Manager' }
+    Sign-In 'secret'
+    Assert-Connected $pane
+    if ([FixtureVault]::Entries($reference, $false) -ne 1) { throw 'Expected one local Windows credential' }
+    if ((Get-Content -Raw -LiteralPath $profiles) -match '"secret"|"wrong"') { throw 'A password reached the profile JSON' }
+    Close-FixtureApp $app
+    $app = $null
+
+    $app = Open-Fixture 'palette-ssh'
+    $window = Wait-InputWindow
+    $pane = Wait-Pane
+    Assert-Connected $pane
+    Close-FixtureApp $app
+    $app = $null
+
+    # Trust a different verified peer at the same address, while keeping the reference.
+    $replacement = [IO.File]::ReadAllText((Join-Path $State 'replacement-pin'))
+    $catalog = Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json
+    $catalog.profiles.'palette-ssh'.host_key = $replacement
+    [IO.File]::WriteAllText($profiles, ($catalog | ConvertTo-Json -Depth 32))
+
+    $app = Open-Fixture 'palette-ssh'
+    $window = Wait-InputWindow
+    $pane = Wait-Pane
+    Wait-Password $pane '*After successful sign-in*' 'Sign-in after host key change'
+    Click 'Cancel'
+    if ([FixtureVault]::Entries($reference, $false) -ne 1) { throw 'Cancelling changed the vault' }
+} catch {
+    $reason = $_
+    if ($app -and !$app.HasExited) { Control @('list') | ConvertTo-Json -Depth 8 | Write-Output }
+    throw "$($reason.Exception.Message)$([char]10)$($reason.ScriptStackTrace)"
+} finally {
+    try {
+        if ($app) { Close-FixtureApp $app }
+    } finally {
+        if ($reference) { $null = [FixtureVault]::Entries($reference, $true) }
+    }
+}

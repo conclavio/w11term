@@ -6,6 +6,7 @@ pub mod conpty;
 pub mod control;
 pub mod copy_mode;
 pub mod cpu_profile;
+pub mod credential_vault;
 pub mod demo;
 pub mod diagnostic_history;
 pub mod durable;

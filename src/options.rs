@@ -158,6 +158,9 @@ pub enum Authentication {
         certificate: Option<Box<PathBuf>>,
     },
     Password,
+    WindowsVault {
+        credential_ref: crate::credential_vault::CredentialRef,
+    },
     KeyboardInteractive,
 }
 
@@ -1652,6 +1655,7 @@ impl Options {
                             Authentication::AgentCertificate { .. } => "agent-certificate",
                             Authentication::Identity { .. } => "identity",
                             Authentication::Password => "password",
+                            Authentication::WindowsVault { .. } => "windows-vault",
                             Authentication::KeyboardInteractive => "keyboard-interactive",
                         }
                     );
