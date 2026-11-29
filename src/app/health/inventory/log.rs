@@ -4,6 +4,9 @@ use std::{borrow::Cow, cell::OnceCell};
 use w11term::sftp::TransferCancel;
 use w11term::ssh::health::LogFollowState;
 
+mod time;
+use time::TimestampFormat;
+
 const PAGE_LINES: usize = 32;
 const DISPLAY_COLUMNS: usize = 2048;
 const MATCH_CONTEXT: usize = 3;
@@ -36,6 +39,7 @@ impl Snapshot {
 pub enum Action {
     StartFollow,
     PauseFollow,
+    LocalTimestamps(bool),
     Query(String),
     Regex(bool),
     MatchCase(bool),
@@ -87,6 +91,7 @@ pub(super) struct Document {
     error: Option<String>,
     first: usize,
     page_view: OnceCell<View>,
+    timestamps: TimestampFormat,
     follow: Option<Follow>,
     follow_status: Option<String>,
     scroll_to_end: bool,
@@ -105,6 +110,7 @@ impl Document {
             error: None,
             first,
             page_view: OnceCell::new(),
+            timestamps: TimestampFormat::default(),
             follow: None,
             follow_status: None,
             scroll_to_end: false,
@@ -115,6 +121,7 @@ impl Document {
     pub(super) fn replace(&mut self, snapshot: Snapshot) {
         let mut next = Self::new(snapshot);
         next.query = std::mem::take(&mut self.query);
+        next.timestamps = self.timestamps;
         *self = next;
     }
 
@@ -216,6 +223,18 @@ impl Document {
         }
         let before = (self.first, self.selected());
         match action {
+            Action::LocalTimestamps(windows)
+                if windows != (self.timestamps == TimestampFormat::Windows) =>
+            {
+                self.timestamps = if windows {
+                    TimestampFormat::Windows
+                } else {
+                    TimestampFormat::Server
+                };
+                self.invalidate_search();
+                self.page_view.take();
+                self.scroll_to_end = self.follow.is_some();
+            }
             Action::Query(text) if text != self.query.text => {
                 self.query.text = text;
                 self.invalidate_search();
@@ -247,10 +266,11 @@ impl Document {
                 });
                 let lines = self.snapshot.lines.clone();
                 let query = self.query.clone();
+                let timestamps = self.timestamps;
                 ctx.spawn_background_with_rejection(
                     move |_| {
-                        let found =
-                            find(&lines, &query, &cancel).map_err(|error| format!("{error:#}"));
+                        let found = find(&lines, &query, timestamps, &cancel)
+                            .map_err(|error| format!("{error:#}"));
                         message(super::Action::Document(visit, Action::Found(ticket, found)))
                     },
                     rejected,
@@ -354,9 +374,20 @@ impl Document {
         let edit_query = dispatch();
         let edit_regex = dispatch();
         let edit_case = dispatch();
+        let edit_timestamp_format = dispatch();
         let search_name = format!("Find in {}", labels.log_name.to_lowercase());
         let last = (self.first + PAGE_LINES).min(self.snapshot.lines.len());
         body.extend([
+            KeyedView::new(
+                "log-timestamps",
+                CheckBox::new()
+                    .automation_name("Windows local timestamps")
+                    .is_checked(self.timestamps == TimestampFormat::Windows)
+                    .on_is_checked_changed(ctx.callback(move |windows| {
+                        edit_timestamp_format(Action::LocalTimestamps(windows))
+                    }))
+                    .content("Windows local timestamps"),
+            ),
             KeyedView::new(
                 "log-search",
                 TextBox::new()
@@ -452,7 +483,7 @@ impl Document {
                         .enumerate()
                         .map(|(offset, line)| {
                             let focus = selected.filter(|hit| hit.line == self.first + offset);
-                            display_line(line, focus)
+                            display_line(self.timestamps.for_line(line), focus)
                         })
                         .collect();
                     ScrollViewer::new()
@@ -498,9 +529,9 @@ impl Document {
     }
 }
 
-fn display_line(line: &str, focus: Option<Hit>) -> Cow<'_, str> {
+fn display_line(line: Cow<'_, str>, focus: Option<Hit>) -> Cow<'_, str> {
     let Some((end, _)) = line.char_indices().nth(DISPLAY_COLUMNS) else {
-        return Cow::Borrowed(line);
+        return line;
     };
     let Some(focus) = focus.filter(|hit| hit.byte >= end) else {
         return format!("{}…", &line[..end]).into();
@@ -517,14 +548,19 @@ fn display_line(line: &str, focus: Option<Hit>) -> Cow<'_, str> {
     }
 }
 
-fn find(lines: &[Arc<str>], query: &Query, cancel: &TransferCancel) -> anyhow::Result<Vec<Hit>> {
+fn find(
+    lines: &[Arc<str>],
+    query: &Query,
+    timestamps: TimestampFormat,
+    cancel: &TransferCancel,
+) -> anyhow::Result<Vec<Hit>> {
     let pattern = query.compile().context("Invalid log search")?;
     let mut matches = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         if cancel.is_cancelled() {
             break;
         }
-        if let Some(hit) = pattern.find(line) {
+        if let Some(hit) = pattern.find(&timestamps.for_line(line)) {
             matches.push(Hit {
                 line: index,
                 byte: hit.start(),
@@ -547,7 +583,7 @@ mod tests {
         };
         let cancel = TransferCancel::default();
         let matching_lines = |query: &Query| {
-            find(&snapshot.lines, query, &cancel)
+            find(&snapshot.lines, query, TimestampFormat::Windows, &cancel)
                 .unwrap()
                 .into_iter()
                 .map(|hit| hit.line)
@@ -560,7 +596,30 @@ mod tests {
         query.regex = true;
         assert_eq!(matching_lines(&query), [1]);
         query.text = "[".into();
-        assert!(find(&snapshot.lines, &query, &cancel).is_err());
+        assert!(find(&snapshot.lines, &query, TimestampFormat::Windows, &cancel).is_err());
+    }
+
+    #[test]
+    fn searches_the_selected_timestamp_representation() {
+        let original = "2026-01-01T00:05:00.001020300Z";
+        let line = Arc::from(format!("{original} ready"));
+        let lines = [line];
+        let query = Query {
+            text: original.into(),
+            ..Default::default()
+        };
+        let cancel = TransferCancel::default();
+        assert_eq!(
+            find(&lines, &query, TimestampFormat::Server, &cancel)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            find(&lines, &query, TimestampFormat::Windows, &cancel)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -568,7 +627,7 @@ mod tests {
         let prefix = "雪".repeat(DISPLAY_COLUMNS * 2);
         let text = format!("{prefix} ERROR finished");
         let preview = display_line(
-            &text,
+            text.as_str().into(),
             Some(Hit {
                 line: 0,
                 byte: prefix.len() + 1,

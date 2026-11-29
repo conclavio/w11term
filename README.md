@@ -933,6 +933,8 @@ Open **SSH Health** from the tab menu and choose **Docker containers**. The list
 
 Choose a container to view up to 200 recent timestamped log entries from stdout and stderr. The viewer shows the full ID used for every refresh and supports the same local search as the service journal. Both views show selectable monospace text, snapshot line numbers, and timestamp and severity highlighting. Queries use the Docker CLI and daemon configured for the remote SSH account.
 
+**Windows local timestamps** is on by default in both viewers. The timestamp at the beginning of each log line uses the offset that Windows applies to that date and keeps any fractional seconds. Turn the option off to view or copy the server's original timestamp. Search uses the timestamps currently displayed.
+
 In either log viewer, choose **Follow log** to see the latest 200 entries and subsequent output on a separate SSH channel. **Pause follow** freezes the displayed text for reading and search. Searching or moving to an earlier page also pauses the stream. Following again loads the current recent tail. Leaving the viewer or switching panes stops the old channel. The live buffer keeps the newest 2,000 lines, up to 256 KiB, and marks when older text has dropped out. [journalctl follow](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html) · [Docker log follow](https://docs.docker.com/reference/cli/docker/container/logs/)
 ## Forward a local port
 

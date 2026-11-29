@@ -6188,7 +6188,7 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             .lines()
             .filter(|line| line.starts_with("journal "))
             .count(),
-        2
+        3
     );
     assert_eq!(pty.lines().count(), 1);
     assert_follow_channels(root, shell, 2);
@@ -6218,7 +6218,11 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-trace"), []).unwrap();
     fs::write(root.join("pty-trace"), []).unwrap();
     fs::write(root.join("live-log-trace"), []).unwrap();
-    fs::write(root.join("live-log-output"), "docker follow stdout\n").unwrap();
+    fs::write(
+        root.join("live-log-output"),
+        "2026-07-01T00:06:00.000000010Z docker follow stdout\n",
+    )
+    .unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-docker-containers-ui.ps1", &ssh, state.path());

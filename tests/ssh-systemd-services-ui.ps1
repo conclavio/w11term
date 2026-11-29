@@ -65,6 +65,26 @@ try {
     $null = Wait-Until 'journal for the exact unit is rendered' {
         Has-JournalText 'exact service marker'
     }
+    $localStamp = Local-LogTimestamp '2026-11-29T04:14:12-08:00'
+    $null = Wait-Until 'journal timestamps use Windows time by default' {
+        Has-JournalText "$localStamp worker[42]: exact service marker"
+    }
+    $clockName = 'Windows local timestamps'
+    $checkBoxType = [System.Windows.Automation.ControlType]::CheckBox
+    $toggle = [System.Windows.Automation.TogglePattern]::Pattern
+    (Find-Element $clockName $checkBoxType).GetCurrentPattern($toggle).Toggle()
+    $rawLine = '2026-11-29T04:14:12-0800 worker[42]: exact service marker'
+    $null = Wait-Until 'the original colonless journal offset is restored' { Has-JournalText $rawLine }
+    Click-Service 'Refresh service journal'
+    $null = Wait-Until 'refresh preserves the selected time zone' {
+        $refresh = Find-Element 'Refresh service journal' $button
+        $clock = Find-Element $clockName $checkBoxType
+        $refresh -and $refresh.Current.IsEnabled -and $clock -and
+            $clock.GetCurrentPattern($toggle).Current.ToggleState -eq 'Off' -and
+            (Has-JournalText $rawLine) -and
+            @([IO.File]::ReadAllLines($trace) | Where-Object { $_ -like 'journal *' }).Count -eq 2
+    }
+    (Find-Element $clockName $checkBoxType).GetCurrentPattern($toggle).Toggle()
     $field = Wait-Until 'journal search field' { Find-Element 'Find in service journal' }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('worker [ready]')
     Click-Service 'Find'
@@ -85,7 +105,7 @@ try {
     Click-Service 'Refresh service journal'
     $null = Wait-Until 'journal denial is reported without clearing the saved output' {
         $result = Find-Element 'Service journal'
-        $result -and (Find-Element $firstMatch) -and (([IO.File]::ReadAllLines($trace) | Where-Object { $_ -like 'journal *' }).Count -ge 2) -and
+        $result -and (Find-Element $firstMatch) -and (([IO.File]::ReadAllLines($trace) | Where-Object { $_ -like 'journal *' }).Count -ge 3) -and
             (Find-Element 'Refresh service journal' $button).Current.IsEnabled -and
             (Find-Element ('Previous result ' + [char]0xb7 + ' The server rejected the SSH exec request for SSH service journal'))
     }

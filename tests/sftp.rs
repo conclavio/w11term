@@ -509,9 +509,18 @@ impl server::Handler for Peer {
                         .await;
                     1
                 } else {
-                    let _ = handle.data(c, b"first docker stdout\n".to_vec()).await;
                     let _ = handle
-                        .extended_data(c, 1, b"middle docker stderr\n".to_vec())
+                        .data(
+                            c,
+                            b"2026-01-01T00:05:00.001020300Z first docker stdout\n".to_vec(),
+                        )
+                        .await;
+                    let _ = handle
+                        .extended_data(
+                            c,
+                            1,
+                            b"2026-07-01T00:05:00.000000010Z middle docker stderr\n".to_vec(),
+                        )
                         .await;
                     let _ = handle.data(c, b"last docker stdout\n".to_vec()).await;
                     0

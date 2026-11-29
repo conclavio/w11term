@@ -24,10 +24,16 @@ function Assert-LiveShell([string]$Marker) {
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3',$Marker)
 }
 
-function Has-BothStreams {
+function Get-ContainerLog {
     $result = Find-Element 'Container logs'
-    if (!$result) { return $false }
-    $text = $result.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+    if ($result) {
+        $result.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+    }
+}
+
+function Has-BothStreams {
+    $text = Get-ContainerLog
+    if (!$text) { return $false }
     $first = $text.IndexOf('first docker stdout')
     $middle = $text.IndexOf('middle docker stderr')
     $last = $text.IndexOf('last docker stdout')
@@ -56,14 +62,36 @@ try {
     $null = Wait-Until 'container filter combines image and state' { Find-Element '1 of 2 containers' }
     Click-Docker 'Logs for web'
     $null = Wait-Until 'stdout and stderr appear in SSH arrival order' { Has-BothStreams }
+    $winter = Local-LogTimestamp '2026-01-01T00:05:00Z' '.001020300'
+    $summer = Local-LogTimestamp '2026-07-01T00:05:00Z' '.000000010'
+    $null = Wait-Until 'Docker logs preserve precision in both Windows seasonal offsets' {
+        $text = Get-ContainerLog
+        $text -and $text.Contains("$winter first docker stdout") -and $text.Contains("$summer middle docker stderr")
+    }
     $id = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
     $null = Wait-Until 'full selected container ID is visible' { Find-Element "ID $id" }
     $query = Wait-Until 'container log search field' { Find-Element 'Find in container logs' }
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $toggle = [System.Windows.Automation.TogglePattern]::Pattern
+    $clockName = 'Windows local timestamps'
+    $checkBoxType = [System.Windows.Automation.ControlType]::CheckBox
+    $dot = ' ' + [char]0xb7 + ' '
+    $query.GetCurrentPattern($value).SetValue($winter)
+    Click-Docker 'Find'
+    $timeMatch = "Match 1 of 1${dot}line 1"
+    $null = Wait-Until 'Find uses the displayed Windows timestamp' { Find-Element $timeMatch }
+    (Find-Element $clockName $checkBoxType).GetCurrentPattern($toggle).Toggle()
+    $null = Wait-Until 'the source timestamp returns and the stale match clears' {
+        $text = Get-ContainerLog
+        $text -and $text.Contains('2026-01-01T00:05:00.001020300Z first docker stdout') -and
+            !(Find-Element $timeMatch)
+    }
+    (Find-Element $clockName $checkBoxType).GetCurrentPattern($toggle).Toggle()
+    $query = Wait-Until 'container log search after switching the timestamp format' { Find-Element 'Find in container logs' }
     $query.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('docker (stdout|stderr)$')
     $regex = Wait-Until 'log regex toggle' { Find-Element 'Regex' ([System.Windows.Automation.ControlType]::CheckBox) }
     $regex.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     Click-Docker 'Find'
-    $dot = ' ' + [char]0xb7 + ' '
     $null = Wait-Until 'regex searches both streams in one snapshot' { Find-Element "Match 1 of 3${dot}line 1" }
     Click-Docker 'Next match'
     $stderrMatch = "Match 2 of 3${dot}line 2"
@@ -91,12 +119,10 @@ try {
     $null = Wait-Until 'reopened container snapshot' { Has-BothStreams }
     Click-Docker 'Follow log'
     $channel = Wait-LiveLogChannel $followTrace 1
+    $liveStamp = Local-LogTimestamp '2026-07-01T00:06:00Z' '.000000010'
     $null = Wait-Until 'both Docker streams appear in follow mode' {
-        $log = Find-Element 'Container logs'
-        if ($log) {
-            $text = $log.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
-            $text.Contains('docker follow stdout') -and $text.Contains('docker follow stderr')
-        }
+        $text = Get-ContainerLog
+        $text -and $text.Contains("$liveStamp docker follow stdout") -and $text.Contains('docker follow stderr')
     }
     $burst = (1..2200 | ForEach-Object { "docker volume line $_" }) -join "`n"
     [IO.File]::AppendAllText($followOutput, "$burst`n")
