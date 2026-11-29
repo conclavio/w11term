@@ -267,10 +267,12 @@ function Expect-Focus([IntPtr]$Hwnd, [int]$Pane, [string]$Stage, [switch]$Prepar
                     $foreground -ne [IntPtr]::Zero -and
                     [TabFixtureWindows]::ProcessId($foreground) -ne $app.Id -and
                     ![TabFixtureWindows]::IsIconic($Hwnd)) {
-                # Verify the application already selected the expected tab
+                # Verify the application already selected the expected pane
                 # before reclaiming focus from the unrelated foreground owner.
-                $selected = (Control @('list')).sessions | Where-Object { $_.id -eq $Pane -and $_.visible }
-                if ($selected -and [TabFixtureWindows]::GetForegroundWindow() -eq $foreground) {
+                $selected = @((Control @('list')).sessions | Where-Object active)
+                if ($selected.Count -eq 1 -and $selected[0].id -eq $Pane -and $selected[0].visible -and
+                    [TabFixtureWindows]::GetForegroundWindow() -eq $foreground) {
+                    Write-Host "$Stage is reclaiming fixture focus from $([TabFixtureWindows]::Describe($foreground))"
                     Use-Window $Hwnd
                 }
             }
@@ -1112,7 +1114,7 @@ function Test-ControlTabLayout {
 
 function Test-ControlPaneView {
     Use-Window $origin
-    Expect-Focus $origin $ssh.id 'SSH starts as the foreground pane'
+    Expect-Focus $origin $ssh.id 'SSH starts as the foreground pane' -RecoverExternalFocus
     $invalid = & $Cli --pid $app.Id zoom-pane --pane "$($anchor.id)" --on | ConvertFrom-Json
     if ($LASTEXITCODE -eq 0 -or $invalid.ok -or $invalid.error -cne 'Only split tabs can be zoomed') {
         throw 'Zooming a single-pane tab did not fail cleanly'
@@ -2642,7 +2644,7 @@ try {
         throw 'The source tab identity changed'
     }
     Use-Window $destination
-    Expect-Focus $destination $ssh.id 'Destination initially keeps the SSH pane focused'
+    Expect-Focus $destination $ssh.id 'Destination initially keeps the SSH pane focused' -RecoverExternalFocus
     Type-In $destination 'ssh-probe/'
     Expect-Text $ssh.id 'ssh-probe/'
     $window = $destination
