@@ -126,15 +126,6 @@ function Apply-ChangeFilter([string]$Text) {
     Click 'Apply change filter'
 }
 
-function Select-ChangeType([string]$Name) {
-    $picker = Wait-Until 'syscall change type selector' { Find-Element 'Change type' $combo }
-    $popup = $picker.GetCurrentPattern($expand)
-    $popup.Expand()
-    $item = Wait-Until "syscall change type '$Name'" { Find-Element $Name $listItem -Visible }
-    $item.GetCurrentPattern($select).Select()
-    if ($popup.Current.ExpandCollapseState -eq 'Expanded') { $popup.Collapse() }
-}
-
 function Apply-TimingThresholds([string]$Milliseconds, [string]$Percent) {
     $durationName = 'Minimum timing change (ms)'
     $relativeName = 'Minimum share of slower call (%)'
@@ -323,7 +314,7 @@ try {
         $cliChange.failing_evidence.elapsed_ns -ne 1000000 -or $cliChange.duration_delta_ms -ne 10) {
         throw 'The offline CLI and viewer disagreed on the first filtered syscall divergence'
     }
-    Select-ChangeType 'Changed count'
+    Select-NativeComboItem 'Change type' 'Changed count' -Close
     $null = Wait-Until 'the selected change type intersects the already applied errno filter' {
         (Find-Element 'No changes match the filter.') -and
             !(Find-TraceGroup 'Changed result*openat*')
@@ -451,7 +442,7 @@ try {
             !(Find-TraceGroup 'Changed count*read*')
     }
     Click 'Use run starts'
-    Select-ChangeType 'All change types'
+    Select-NativeComboItem 'Change type' 'All change types' -Close
     Apply-ChangeFilter ''
     $null = Wait-Until 'clearing the filter restores the first divergence and all changes' {
         $right = Raw-Text $failingId
@@ -732,6 +723,53 @@ try {
         (Find-Element "Working${dot}summary working.strace") -and
             (Find-Element "Failing${dot}summary failing.strace") -and
             (Find-Element 'Filter syscall changes' $edit)
+    }
+
+    $trustBefore = Join-Path $State 'alignment working.strace'
+    $trustAfter = Join-Path $State 'alignment failing.strace'
+    [IO.File]::WriteAllText($trustBefore, @'
+21 execve("/bin/diag", ["diag"], NULL) = 0
+21 access("/tmp/known", R_OK) = 0
+21 read(90</tmp/recovered>, "a", 1) = 1
+'@ + [char]10)
+    [IO.File]::WriteAllText($trustAfter, @'
+77 execve("/bin/diag", ["diag"], NULL) = 0
+77 access("/tmp/known", R_OK) = -1 EACCES (Permission denied)
+77 read(4</tmp/recovered>, "a", 1) = -1 EBADF (Bad file descriptor)
+'@ + [char]10)
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','syscall-trace',
+        '--file',$trustBefore,'--compare-with',$trustAfter)
+    $null = Wait-Until 'both result changes remain visible before alignment filtering' {
+        (Find-TraceGroup '*Changed result*access*/tmp/known*') -and
+            (Find-TraceGroup '*Changed result*read*/tmp/recovered*Match uncertain*')
+    }
+    Select-NativeComboItem 'Change type' 'Changed result' -Close
+    Select-NativeComboItem 'Alignment confidence' 'Uncertain only' -Close
+    $null = Wait-Until 'uncertain-only keeps the result row with unresolved descriptor history' {
+        $right = Raw-Text $failingId
+        (Find-Element "1 matching change row${dot}Page 1 of 1") -and $right -and
+            $right.Contains('EBADF') -and !(Find-TraceGroup '*Changed result*access*/tmp/known*')
+    }
+    $alignmentReport = Join-Path $State 'alignment comparison.json'
+    Save-Comparison $alignmentReport -Json
+    $null = Wait-Until 'alignment comparison export' { [IO.File]::Exists($alignmentReport) }
+    $report = [IO.File]::ReadAllText($alignmentReport) | ConvertFrom-Json
+    if ($report.alignment_filter -cne 'uncertain' -or $report.change_kind -cne 'result' -or
+        $report.changes.Count -ne 1 -or !$report.changes[0].uncertain -or
+        $report.changes[0].failing_evidence.errno -cne 'EBADF') {
+        throw 'The viewer exported a change outside the selected alignment and type'
+    }
+    Select-NativeComboItem 'Alignment confidence' 'Reliable only' -Close
+    $null = Wait-Until 'reliable-only selects the access result and hides the uncertain read' {
+        $right = Raw-Text $failingId
+        (Find-Element "1 matching change row${dot}Page 1 of 1") -and $right -and
+            $right.Contains('EACCES') -and !(Find-TraceGroup '*Changed result*read*/tmp/recovered*')
+    }
+    Click $swapLabel
+    $null = Wait-Until 'alignment scope survives a run swap' {
+        $left = Raw-Text $workingId
+        (Find-Element "Working${dot}alignment failing.strace") -and $left -and
+            $left.Contains('EACCES') -and !(Find-TraceGroup '*Changed result*read*/tmp/recovered*')
     }
 } finally {
     Close-FixtureApp $app

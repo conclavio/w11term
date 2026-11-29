@@ -59,10 +59,36 @@ impl Kind {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Alignment {
+    Reliable,
+    Uncertain,
+}
+
+impl Alignment {
+    pub const CHOICES: [Self; 2] = [Self::Reliable, Self::Uncertain];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Reliable => "reliable",
+            Self::Uncertain => "uncertain",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Reliable => "Reliable only",
+            Self::Uncertain => "Uncertain only",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Scope {
     include_timing: bool,
     kind: Option<Kind>,
+    alignment: Option<Alignment>,
 }
 
 impl Scope {
@@ -70,7 +96,13 @@ impl Scope {
         Self {
             include_timing: include_timing || kind == Some(Kind::Timing),
             kind,
+            alignment: None,
         }
+    }
+
+    pub fn with_alignment(mut self, alignment: Option<Alignment>) -> Self {
+        self.alignment = alignment;
+        self
     }
 
     pub fn include_timing(self) -> bool {
@@ -81,9 +113,18 @@ impl Scope {
         self.kind
     }
 
+    pub fn alignment(self) -> Option<Alignment> {
+        self.alignment
+    }
+
     pub fn includes(self, kind: Kind) -> bool {
         (self.include_timing || kind != Kind::Timing)
             && self.kind.is_none_or(|selected| selected == kind)
+    }
+
+    fn matches_alignment(self, uncertain: bool) -> bool {
+        self.alignment
+            .is_none_or(|alignment| uncertain == (alignment == Alignment::Uncertain))
     }
 }
 
@@ -244,7 +285,7 @@ impl Comparison {
     pub fn row_in_scope(&self, index: usize, scope: Scope) -> bool {
         self.rows
             .get(index)
-            .is_some_and(|row| scope.includes(row.kind))
+            .is_some_and(|row| scope.includes(row.kind) && scope.matches_alignment(row.uncertain))
     }
 
     pub fn event(&self, row: &Row, side: usize, sample: usize) -> Option<usize> {

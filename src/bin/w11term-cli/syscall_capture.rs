@@ -8,9 +8,9 @@ use w11term::{
     control::{Reply, Request, SyscallFilter, SyscallOptions},
     ssh::verify_syscall_capture_report,
     syscall_trace::{
-        ChangeCheckStatus, Comparison, ComparisonKind, ComparisonScope, SummaryBudget,
-        SummaryBudgetMetric, SummaryBudgetStatus, SummaryComparison, SummarySort, TimingThresholds,
-        Trace, TraceInput, milliseconds_to_ns,
+        ChangeCheckStatus, Comparison, ComparisonAlignment, ComparisonKind, ComparisonScope,
+        SummaryBudget, SummaryBudgetMetric, SummaryBudgetStatus, SummaryComparison, SummarySort,
+        TimingThresholds, Trace, TraceInput, milliseconds_to_ns,
     },
 };
 
@@ -263,6 +263,7 @@ pub(super) const COMPARE_HELP: &str = concat!(
     "w11term-cli compare-syscall-traces --working PATH [--working PATH ...] ",
     "--failing PATH [--failing PATH ...] [--filter TEXT] [--include-timing] ",
     "[--change-kind result|added|missing|count|unaligned|timing] ",
+    "[--alignment reliable|uncertain] ",
     "[--working-report PATH] [--failing-report PATH] ",
     "[--min-timing-ms MS] [--min-timing-percent PERCENT] ",
     "[--anchor WORKING_FILE:LINE,FAILING_FILE:LINE] [--fail-on-change] [--output-file PATH]",
@@ -275,6 +276,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
     let mut reports = [None, None];
     let mut filter = None;
     let mut change_kind = None;
+    let mut alignment = None;
     let mut output_file = None;
     let mut include_timing = false;
     let mut minimum_ms = None;
@@ -306,6 +308,16 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
                         .context("--change-kind requires result, added, missing, count, unaligned, or timing")?,
                 );
             }
+            "--alignment" => {
+                ensure!(alignment.is_none(), "specify {flag} only once");
+                let key = value()?;
+                alignment = Some(
+                    ComparisonAlignment::CHOICES
+                        .into_iter()
+                        .find(|alignment| alignment.key() == key)
+                        .context("--alignment requires reliable or uncertain")?,
+                );
+            }
             "--fail-on-change" => {
                 ensure!(!fail_on_change, "specify {flag} only once");
                 fail_on_change = true;
@@ -335,7 +347,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
             _ => bail!("unknown option {flag} for {COMPARE_VERB}"),
         }
     }
-    let scope = ComparisonScope::new(include_timing, change_kind);
+    let scope = ComparisonScope::new(include_timing, change_kind).with_alignment(alignment);
     ensure!(
         scope.include_timing() || (minimum_ms.is_none() && minimum_percent.is_none()),
         "Timing thresholds require --include-timing or --change-kind timing"

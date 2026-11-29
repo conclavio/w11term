@@ -1,7 +1,7 @@
 use super::*;
 use trace::{
-    Comparison, ComparisonKind, ComparisonMatch, ComparisonRow, ComparisonScope,
-    ComparisonTimingAnchor, TimingThresholds, duration_delta_ms as delta,
+    Comparison, ComparisonAlignment, ComparisonKind, ComparisonMatch, ComparisonRow,
+    ComparisonScope, ComparisonTimingAnchor, TimingThresholds, duration_delta_ms as delta,
 };
 
 mod aggregate;
@@ -35,6 +35,7 @@ pub enum Action {
     ClearTimingAnchor(TabId),
     Timing(TabId, bool),
     Kind(TabId, Option<ComparisonKind>),
+    Alignment(TabId, Option<ComparisonAlignment>),
     TimingThreshold(TabId, usize, String),
     ApplyTimingThresholds(TabId),
     Query(TabId, String),
@@ -78,6 +79,7 @@ pub(super) struct ViewState {
     compare: Option<Arc<Comparison>>,
     timing: bool,
     change_kind: Option<ComparisonKind>,
+    alignment: Option<ComparisonAlignment>,
     timing_input: timing::Draft,
     query: String,
     applied: Option<AppliedFilter>,
@@ -269,6 +271,14 @@ impl TerminalApp {
                 {
                     state.change_kind = kind;
                     state.timing = state.scope().include_timing();
+                    state.filter(false);
+                }
+            }
+            Action::Alignment(tab, alignment) => {
+                if let Some(state) = self.comparison_input(tab)
+                    && state.alignment != alignment
+                {
+                    state.alignment = alignment;
                     state.filter(false);
                 }
             }
@@ -575,11 +585,11 @@ impl TerminalApp {
 
 impl ViewState {
     fn scope(&self) -> ComparisonScope {
-        ComparisonScope::new(self.timing, self.change_kind)
+        ComparisonScope::new(self.timing, self.change_kind).with_alignment(self.alignment)
     }
 
     fn filter_active(&self) -> bool {
-        self.applied.is_some() || self.change_kind.is_some()
+        self.applied.is_some() || self.change_kind.is_some() || self.alignment.is_some()
     }
 
     pub(super) fn working(&self) -> Option<&Arc<Trace>> {
@@ -749,16 +759,13 @@ impl ViewState {
         header.push(KeyedView::new(
             "compare-filter",
             Grid::new()
-                .columns([
-                    GridLength::Star(1.0),
-                    GridLength::Auto,
-                    GridLength::Auto,
-                    GridLength::Auto,
-                    GridLength::Auto,
-                ])
+                .rows([GridLength::Auto, GridLength::Auto])
+                .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
                 .column_spacing(8.0)
+                .row_spacing(6.0)
                 .children((
                     TextBox::new()
+                        .grid_column_span(2)
                         .min_width(0.0)
                         .automation_name("Filter syscall changes")
                         .placeholder_text("Syscall, path, executable, or error")
@@ -768,45 +775,22 @@ impl ViewState {
                             ctx.callback(move |text| message(Action::Query(tab, text))),
                         ),
                     Button::new()
-                        .grid_column(1)
+                        .grid_column(2)
                         .is_enabled(
                             idle && (self.applied.is_some() || !self.query.trim().is_empty()),
                         )
                         .on_click(ctx.callback(move |_| message(Action::Filter(tab))))
                         .content("Apply change filter"),
-                    ComboBox::new()
-                        .grid_column(2)
-                        .automation_name("Change type")
-                        .is_enabled(idle)
-                        .items_source(
-                            std::iter::once("All change types".to_owned())
-                                .chain(ComparisonKind::CHOICES.map(|kind| kind.label().to_owned()))
-                                .collect::<Vec<_>>(),
-                        )
-                        .selected_index(Some(self.change_kind.map_or(0, |kind| {
-                            1 + ComparisonKind::CHOICES
-                                .iter()
-                                .position(|option| *option == kind)
-                                .unwrap()
-                        })))
-                        .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                            match index {
-                                Some(0) => message(Action::Kind(tab, None)),
-                                Some(index) => ComparisonKind::CHOICES
-                                    .get(index - 1)
-                                    .map_or(Message::ControlIdle, |kind| {
-                                        message(Action::Kind(tab, Some(*kind)))
-                                    }),
-                                None => Message::ControlIdle,
-                            }
-                        })),
+                    self.match_filters(tab, idle, ctx),
                     Button::new()
-                        .grid_column(3)
+                        .grid_row(1)
+                        .grid_column(1)
                         .is_enabled(idle)
                         .on_click(ctx.callback(move |_| message(Action::Export(tab))))
                         .content("Export comparison…"),
                     Button::new()
-                        .grid_column(4)
+                        .grid_row(1)
+                        .grid_column(2)
                         .is_enabled(idle)
                         .on_click(ctx.callback(move |_| {
                             message(Action::Aggregate(aggregate::Action::Open(tab)))
@@ -841,6 +825,68 @@ impl ViewState {
                             .grid_column(1)
                             .content(self.evidence(tab, comparison, idle, ctx)),
                     )),
+            ))
+    }
+
+    fn match_filters(&self, tab: TabId, idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        StackPanel::new()
+            .grid_row(1)
+            .orientation(Orientation::Horizontal)
+            .spacing(8.0)
+            .children((
+                ComboBox::new()
+                    .automation_name("Change type")
+                    .is_enabled(idle)
+                    .items_source(
+                        std::iter::once("All change types".to_owned())
+                            .chain(ComparisonKind::CHOICES.map(|kind| kind.label().to_owned()))
+                            .collect::<Vec<_>>(),
+                    )
+                    .selected_index(Some(self.change_kind.map_or(0, |kind| {
+                        1 + ComparisonKind::CHOICES
+                            .iter()
+                            .position(|option| *option == kind)
+                            .unwrap()
+                    })))
+                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                        match index {
+                            Some(0) => message(Action::Kind(tab, None)),
+                            Some(index) => ComparisonKind::CHOICES
+                                .get(index - 1)
+                                .map_or(Message::ControlIdle, |kind| {
+                                    message(Action::Kind(tab, Some(*kind)))
+                                }),
+                            None => Message::ControlIdle,
+                        }
+                    })),
+                ComboBox::new()
+                    .automation_name("Alignment confidence")
+                    .is_enabled(idle)
+                    .items_source(
+                        std::iter::once("All alignments".to_owned())
+                            .chain(
+                                ComparisonAlignment::CHOICES
+                                    .map(|alignment| alignment.label().to_owned()),
+                            )
+                            .collect::<Vec<_>>(),
+                    )
+                    .selected_index(Some(self.alignment.map_or(0, |alignment| {
+                        1 + ComparisonAlignment::CHOICES
+                            .iter()
+                            .position(|option| *option == alignment)
+                            .unwrap()
+                    })))
+                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                        match index {
+                            Some(0) => message(Action::Alignment(tab, None)),
+                            Some(index) => ComparisonAlignment::CHOICES
+                                .get(index - 1)
+                                .map_or(Message::ControlIdle, |alignment| {
+                                    message(Action::Alignment(tab, Some(*alignment)))
+                                }),
+                            None => Message::ControlIdle,
+                        }
+                    })),
             ))
     }
 

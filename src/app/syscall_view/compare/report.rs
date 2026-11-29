@@ -33,6 +33,9 @@ impl ViewState {
         if let Some(kind) = self.change_kind {
             let _ = writeln!(preview, "Change type · {}", kind.label());
         }
+        if let Some(alignment) = self.alignment {
+            let _ = writeln!(preview, "Alignment · {}", alignment.label());
+        }
         let scope = if self.filter_active() {
             "match the applied filter"
         } else {
@@ -236,6 +239,9 @@ impl Snapshot {
         }
         if let Some(kind) = self.scope.kind() {
             writeln!(output, "Change type · {}", kind.label())?;
+        }
+        if let Some(alignment) = self.scope.alignment() {
+            writeln!(output, "Alignment · {}", alignment.label())?;
         }
         if let Some(anchor) = self.anchor {
             writeln!(output, "{}", timing_reference(compare, anchor))?;

@@ -1998,11 +1998,15 @@ Enter terms such as `openat ENOENT /tmp/settings` and choose **Apply change filt
 
 Use **Change type** to show one exact category, such as **Added call**, **Missing call**, or **Changed result**. It applies alongside the text filter and stays selected when you swap runs. Choose **Changed timing** to enable timing-only changes and show just that category. **All change types** clears the category restriction.
 
+Use **Alignment confidence** to show reliable or uncertain matches across any change type. It combines with the other filters and stays selected when you swap runs. **All alignments** shows either confidence level.
+
 Choose **Export comparison…**, then choose Text or JSON under **Save as type**. Both formats include all changes that pass the applied filter and timing setting across every results page, with counts, available duration deltas, and source file and line references. If you set a timing reference, both formats include it and the available offsets. Text includes the original lines for the currently selected evidence pair within the viewer's preview limits. JSON uses the CLI schema below and records the evidence pair you are viewing for the selected change.
 
 Use `compare-syscall-traces` to compare saved runs from a script without a GUI or SSH connection. Repeat `--working` or `--failing` to supply each side's `strace -ff` files. The command uses the viewer's normalization and matching, including errno filters and the default of hiding timing-only rows. Add `--include-timing` to include those rows. Use `--anchor WORKING_FILE:LINE,FAILING_FILE:LINE` to choose a reliably aligned pair, including an unchanged call. File positions and line numbers start at 1. File positions follow the order of the arguments for each side. An unfinished and resumed call uses its entry time.
 
 Use `--change-kind result|added|missing|count|unaligned|timing` to select one exact category. `--change-kind timing` also enables the timing thresholds. When a category is selected, viewer and CLI JSON reports include `change_kind`. A CLI `--fail-on-change` check uses the same category and text filters.
+
+Use `--alignment reliable|uncertain` to select rows by alignment confidence. Viewer and CLI JSON exports record the selection in `alignment_filter`. In a reliable-only `--fail-on-change` check, uncertain rows that pass the other filters are counted in `excluded_uncertain_changes` when present. If the check finds only those uncertain matches, it exits inconclusive even though the displayed results are empty.
 
 Use `--min-timing-ms` and `--min-timing-percent` with `--include-timing`. Milliseconds can have up to six decimal places. The percentage is a whole number from 0 to 100. A zero disables that minimum, and identical durations stay out of timing-only results. Custom minima appear in the JSON `timing_thresholds` object as nanoseconds and percent.
 

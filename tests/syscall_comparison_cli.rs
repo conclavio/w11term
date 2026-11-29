@@ -326,6 +326,78 @@ fn change_check_reports_uncertain_matches_and_incomplete_records_as_inconclusive
 }
 
 #[test]
+fn alignment_scope_keeps_hidden_uncertainty_in_a_reliable_only_check() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    fs::write(
+        path.join("working.strace"),
+        concat!(
+            "21 execve(\"/bin/diag\", [\"diag\"], NULL) = 0\n",
+            "21 access(\"/tmp/known\", R_OK) = 0\n",
+            "21 read(90</tmp/recovered>, \"a\", 1) = 1\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        path.join("failing.strace"),
+        concat!(
+            "77 execve(\"/bin/diag\", [\"diag\"], NULL) = 0\n",
+            "77 access(\"/tmp/known\", R_OK) = -1 EACCES (Permission denied)\n",
+            "77 read(4</tmp/recovered>, \"a\", 1) = -1 EBADF (Bad file descriptor)\n",
+        ),
+    )
+    .unwrap();
+    let files = ["--working", "working.strace", "--failing", "failing.strace"];
+    let all = report(&compare(path, &files));
+    assert!(all.get("alignment_filter").is_none());
+    assert_eq!(all["changes"].as_array().unwrap().len(), 2);
+    assert_eq!(all["changes"][0]["kind"], "result");
+    assert_eq!(all["changes"][0]["uncertain"], false);
+    assert_eq!(all["changes"][1]["kind"], "result");
+    assert_eq!(all["changes"][1]["uncertain"], true);
+
+    let checked = [&files[..], &["--fail-on-change", "--change-kind", "result"]].concat();
+    let check = |flags: &[&str], exit| {
+        report_with_code(&compare(path, &[&checked[..], flags].concat()), exit)
+    };
+    let reliable = check(&["--alignment", "reliable"], 2);
+    assert_eq!(reliable["alignment_filter"], "reliable");
+    assert_eq!(reliable["changes"], json!([all["changes"][0]]));
+    assert_eq!(reliable["change_check"]["excluded_uncertain_changes"], 1);
+
+    let hidden = check(&["--alignment", "reliable", "--filter", "read EBADF"], 1);
+    assert_eq!(hidden["changes"], json!([]));
+    assert_eq!(hidden["change_check"]["status"], "inconclusive");
+    assert_eq!(hidden["change_check"]["confirmed_changes"], 0);
+    assert_eq!(hidden["change_check"]["uncertain_changes"], 0);
+    assert_eq!(hidden["change_check"]["excluded_uncertain_changes"], 1);
+
+    let uncertain = check(&["--alignment", "uncertain", "--filter", "read EBADF"], 1);
+    assert_eq!(uncertain["alignment_filter"], "uncertain");
+    assert_eq!(
+        uncertain["changes"][0]["failing_evidence"]["errno"],
+        "EBADF"
+    );
+    assert_eq!(uncertain["change_check"]["uncertain_changes"], 1);
+    assert!(
+        uncertain["change_check"]
+            .get("excluded_uncertain_changes")
+            .is_none()
+    );
+
+    let unrelated = check(
+        &["--alignment", "reliable", "--filter", "missing fixture"],
+        0,
+    );
+    assert_eq!(unrelated["change_check"]["status"], "unchanged");
+    assert!(
+        unrelated["change_check"]
+            .get("excluded_uncertain_changes")
+            .is_none()
+    );
+}
+
+#[test]
 fn change_check_cannot_pass_a_filtered_comparison_that_hit_its_row_limit() {
     use std::fmt::Write as _;
 

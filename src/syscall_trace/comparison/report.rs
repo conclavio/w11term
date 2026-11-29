@@ -1,4 +1,4 @@
-use super::{Comparison, Kind, Row, RowMatch, Scope, TimingAnchor, TimingThresholds};
+use super::{Alignment, Comparison, Kind, Row, RowMatch, Scope, TimingAnchor, TimingThresholds};
 use crate::syscall_trace::{
     CaptureCoverage, CapturePresetMismatch, MAX_QUERY_CHARS, MergeOrder, Outcome, SourceCapture,
     Trace, duration_delta_ms,
@@ -53,7 +53,16 @@ impl Comparison {
         output: impl Write,
     ) -> io::Result<ChangeCheckStatus> {
         let filter = report_filter(query);
-        let rows = self.matching_evidence(filter, scope);
+        let mut rows = self.matching_evidence(filter, scope.with_alignment(None));
+        let mut excluded_uncertain_changes = 0;
+        rows.retain(|&(index, _)| {
+            let uncertain = self.rows[index].uncertain;
+            let keep = scope.matches_alignment(uncertain);
+            if uncertain && !keep {
+                excluded_uncertain_changes += 1;
+            }
+            keep
+        });
         let uncertain_changes = rows
             .iter()
             .filter(|&&(index, _)| self.rows[index].uncertain)
@@ -67,6 +76,7 @@ impl Comparison {
             ChangeCheckStatus::Changed
         } else if self.limited_for(scope.includes(Kind::Timing))
             || uncertain_changes != 0
+            || excluded_uncertain_changes != 0
             || working_incomplete_records != 0
             || failing_incomplete_records != 0
             || capture_inconclusive
@@ -79,6 +89,8 @@ impl Comparison {
             status,
             confirmed_changes,
             uncertain_changes,
+            excluded_uncertain_changes: (excluded_uncertain_changes > 0)
+                .then_some(excluded_uncertain_changes),
             working_incomplete_records,
             failing_incomplete_records,
         };
@@ -175,6 +187,7 @@ impl Comparison {
             filter,
             include_timing: scope.include_timing(),
             change_kind: scope.kind(),
+            alignment_filter: scope.alignment(),
             timing_thresholds: self.timing_thresholds.custom(),
             limited: self.limited_for(scope.includes(Kind::Timing)),
             timing_limited: self.timing_limited.then_some(true),
@@ -216,6 +229,8 @@ struct ChangeCheck {
     status: ChangeCheckStatus,
     confirmed_changes: usize,
     uncertain_changes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    excluded_uncertain_changes: Option<usize>,
     working_incomplete_records: usize,
     failing_incomplete_records: usize,
 }
@@ -229,6 +244,8 @@ struct Report<'a> {
     include_timing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     change_kind: Option<Kind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alignment_filter: Option<Alignment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     timing_thresholds: Option<TimingThresholds>,
     limited: bool,
