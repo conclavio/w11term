@@ -13922,6 +13922,7 @@ pub enum PropertyId {
     CanvasTop,
     AutomationName,
     AutomationId,
+    AutomationItemStatus,
     AutomationHeadingLevel,
     TextBlockText,
     TextBlockTextWrapping,

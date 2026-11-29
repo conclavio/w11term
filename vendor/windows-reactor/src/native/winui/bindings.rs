@@ -628,6 +628,19 @@ impl AutomationProperties {
             .ok()
         })
     }
+    pub(crate) fn SetItemStatus<P0>(element: P0, value: &str) -> windows_core::Result<()>
+    where
+        P0: windows_core::Param<DependencyObject>,
+    {
+        Self::IAutomationPropertiesStatics(|this| unsafe {
+            (windows_core::Interface::vtable(this).SetItemStatus)(
+                windows_core::Interface::as_raw(this),
+                element.param().abi(),
+                core::mem::transmute_copy(&windows_core::HSTRING::from(value)),
+            )
+            .ok()
+        })
+    }
     pub(crate) fn SetHeadingLevel<P0>(
         element: P0,
         value: AutomationHeadingLevel,
@@ -5424,7 +5437,11 @@ pub struct IAutomationPropertiesStatics_Vtbl {
     SetIsRequiredForForm: usize,
     ItemStatusProperty: usize,
     GetItemStatus: usize,
-    SetItemStatus: usize,
+    pub SetItemStatus: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     ItemTypeProperty: usize,
     GetItemType: usize,
     SetItemType: usize,

@@ -83,6 +83,7 @@ impl<'a> PropertyTarget<'a> {
             | PropertyId::CanvasTop
             | PropertyId::AutomationName
             | PropertyId::AutomationId
+            | PropertyId::AutomationItemStatus
             | PropertyId::AutomationHeadingLevel => Self::Attached(runtime.ui_element(node)?),
             PropertyId::GridRows | PropertyId::GridColumns => Self::GridDefinitions(
                 runtime

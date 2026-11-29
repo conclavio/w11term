@@ -925,7 +925,12 @@ fn tab_color_editor(id: TabId, color: TabColor, context: &ViewContext<TerminalAp
     ))
 }
 
-fn tab_header_content(label: String, pinned: bool, color: TabColor) -> (String, String) {
+fn tab_header_content(
+    label: String,
+    pinned: bool,
+    color: TabColor,
+    unread: usize,
+) -> (String, String) {
     let (header, name) = if let Some(marker) = color.marker() {
         (
             format!("{marker} {label}"),
@@ -934,11 +939,17 @@ fn tab_header_content(label: String, pinned: bool, color: TabColor) -> (String, 
     } else {
         (label.clone(), label)
     };
-    if pinned {
+    let (header, name) = if pinned {
         (format!("📌 {header}"), format!("Pinned: {name}"))
     } else {
         (header, name)
-    }
+    };
+    let header = match unread {
+        0 => header,
+        1..=9 => format!("• {unread}  {header}"),
+        _ => format!("• 9+  {header}"),
+    };
+    (header, name)
 }
 
 fn scrollback_editor(value: &str, on_change: Callback<String>) -> View {
@@ -4253,6 +4264,7 @@ impl TerminalApp {
 
     fn header_view(&self, context: &ViewContext<Self>, application_titles: bool) -> View {
         self.publish_tab_search_entries(application_titles);
+        let unread_tabs = self.unread_tab_counts();
         let mut progress = BTreeMap::new();
         let mut programs: BTreeMap<u64, (u64, Arc<wezterm_term::ProgramStatus>)> = BTreeMap::new();
         for entry in self.tabs.entries() {
@@ -4328,26 +4340,38 @@ impl TerminalApp {
                         Some((_, status)) => taskbar::program_tab_header(title.as_ref(), status),
                         None => taskbar::tab_header(title.as_ref(), legacy),
                     };
-                    let tooltip = match program {
+                    let mut tooltip = match program {
                         Some((pane, status)) => taskbar::program_tooltip(&label, *pane, status),
                         None => label.clone(),
                     };
                     let color = self.effective_tab_color(group, &tab.value.page);
-                    let (header, name) = tab_header_content(label, pinned, color);
+                    let unread = unread_tabs.get(&group).copied().unwrap_or_default();
+                    let (header, name) = tab_header_content(label, pinned, color, unread);
+                    let mut item = TabViewItem::new()
+                        .header(header)
+                        .automation_name(name)
+                        .tag(tab.id.to_string())
+                        .is_closable(!pinned);
+                    if unread > 0 {
+                        let noun = if unread == 1 { "alert" } else { "alerts" };
+                        let status = format!("{unread} unread {noun}");
+                        tooltip.push('\n');
+                        tooltip.push_str(&status);
+                        item = item.automation_item_status(status);
+                    }
                     KeyedView::new(
                         group.to_string(),
-                        TabViewItem::new()
-                            .header(header)
-                            .automation_name(name)
-                            .tag(tab.id.to_string())
-                            .is_closable(!pinned)
-                            .tooltip_with(Tooltip::rich(
-                                TextBlock::new()
-                                    .max_width(420.0)
-                                    .text_wrapping(TextWrapping::Wrap)
-                                    .text(tooltip),
-                            ))
-                            .menu(self.tab_header_menu(group, &tab.value.page, &window_items)),
+                        item.tooltip_with(Tooltip::rich(
+                            TextBlock::new()
+                                .max_width(420.0)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .text(tooltip),
+                        ))
+                        .menu(self.tab_header_menu(
+                            group,
+                            &tab.value.page,
+                            &window_items,
+                        )),
                     )
                 }),
             );
@@ -9551,15 +9575,19 @@ mod profile_ui_tests {
     #[test]
     fn tab_color_labels_keep_the_pin_and_report_the_color_to_accessibility() {
         assert_eq!(
-            tab_header_content("Production".into(), true, TabColor::Red),
+            tab_header_content("Production".into(), true, TabColor::Red, 2),
             (
-                "📌 🔴 Production".into(),
+                "• 2  📌 🔴 Production".into(),
                 "Pinned: Production (Red tab)".into()
             )
         );
         assert_eq!(
-            tab_header_content("Terminal".into(), false, TabColor::None),
+            tab_header_content("Terminal".into(), false, TabColor::None, 0),
             ("Terminal".into(), "Terminal".into())
+        );
+        assert_eq!(
+            tab_header_content("Terminal".into(), false, TabColor::None, 38),
+            ("• 9+  Terminal".into(), "Terminal".into())
         );
     }
 

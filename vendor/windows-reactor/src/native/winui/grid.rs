@@ -52,6 +52,9 @@ pub(super) fn set_attached(
         (PropertyId::AutomationId, PropertyValue::Str(value)) => {
             AutomationProperties::SetAutomationId(&element, value).map_err(native_error)
         }
+        (PropertyId::AutomationItemStatus, PropertyValue::Str(value)) => {
+            AutomationProperties::SetItemStatus(&element, value).map_err(native_error)
+        }
         (PropertyId::AutomationHeadingLevel, PropertyValue::I32(value)) => {
             AutomationProperties::SetHeadingLevel(
                 &element,
@@ -85,6 +88,9 @@ pub(super) fn clear_attached(
         }
         PropertyId::AutomationId => {
             return AutomationProperties::SetAutomationId(&element, "").map_err(native_error);
+        }
+        PropertyId::AutomationItemStatus => {
+            return AutomationProperties::SetItemStatus(&element, "").map_err(native_error);
         }
         PropertyId::AutomationHeadingLevel => {
             return AutomationProperties::SetHeadingLevel(

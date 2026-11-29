@@ -6,6 +6,29 @@ mod group_output;
 
 pub(super) const LONG_COMMANDS: &str = "Notify for long commands";
 
+fn unread_tabs(
+    targets: impl IntoIterator<Item = NoticeTarget>,
+    group_for_pane: impl Fn(u64) -> Option<TabId>,
+) -> BTreeMap<TabId, usize> {
+    let mut counts = BTreeMap::new();
+    for target in targets {
+        let tab = match target {
+            NoticeTarget::Pane { pane, .. } | NoticeTarget::SftpTransfer { pane, .. } => {
+                group_for_pane(pane)
+            }
+            NoticeTarget::GroupRun { tab, .. }
+            | NoticeTarget::GroupCanary { tab, .. }
+            | NoticeTarget::GroupOutput { tab, .. }
+            | NoticeTarget::GroupOutputMissing { tab, .. }
+            | NoticeTarget::GroupLogins { tab, .. } => Some(tab),
+        };
+        if let Some(tab) = tab {
+            *counts.entry(tab).or_default() += 1;
+        }
+    }
+    counts
+}
+
 pub(super) fn long_command_toggle(label: &str) -> Option<bool> {
     match label.strip_prefix(LONG_COMMANDS)? {
         ": Off" => Some(true),
@@ -80,6 +103,16 @@ pub(super) enum AttentionPage {
 }
 
 impl TerminalApp {
+    pub(super) fn unread_tab_counts(&self) -> BTreeMap<TabId, usize> {
+        unread_tabs(self.inbox.unread_targets(), |pane| {
+            self.tabs
+                .entries()
+                .iter()
+                .find(|entry| entry.value.pane_id() == Some(pane))
+                .map(|entry| entry.group_id())
+        })
+    }
+
     pub(super) fn handle_attention(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         match action {
             Action::LongCommands(origin, enabled) => {
@@ -875,5 +908,46 @@ pub(super) fn flash_background_window(hwnd: windows::Win32::Foundation::HWND) {
                 dwTimeout: 0,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unread_counts_follow_live_panes_and_keep_group_notices_with_their_run() {
+        let targets = [
+            NoticeTarget::Pane {
+                pane: 1,
+                sequence: 10,
+            },
+            NoticeTarget::SftpTransfer {
+                pane: 2,
+                sequence: 11,
+            },
+            NoticeTarget::Pane {
+                pane: 3,
+                sequence: 12,
+            },
+            NoticeTarget::GroupOutput {
+                tab: 40,
+                submission: 7,
+                pane: 1,
+                line_id: 13,
+            },
+        ];
+        assert_eq!(
+            unread_tabs(targets, |pane| (pane <= 2).then_some(20)),
+            BTreeMap::from([(20, 2), (40, 1)])
+        );
+        assert_eq!(
+            unread_tabs(targets, |pane| match pane {
+                1 => Some(30),
+                2 => Some(20),
+                _ => None,
+            }),
+            BTreeMap::from([(20, 1), (30, 1), (40, 1)])
+        );
     }
 }

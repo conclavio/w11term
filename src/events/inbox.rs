@@ -522,6 +522,17 @@ impl Inbox {
             .collect()
     }
 
+    pub fn unread_targets(&self) -> Vec<NoticeTarget> {
+        self.state
+            .lock()
+            .unwrap()
+            .rows
+            .iter()
+            .filter(|row| row.unread)
+            .map(|row| row.target)
+            .collect()
+    }
+
     pub fn command_link(&self, pane: u64, sequence: u64) -> Option<CommandLink> {
         self.state
             .lock()
