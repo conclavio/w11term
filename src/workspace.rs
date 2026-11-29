@@ -14,8 +14,10 @@ use std::path::{Path, PathBuf};
 const VERSION: u32 = 2;
 const MAX_DEPTH: usize = 32;
 const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
+mod portable;
 mod profile_repair;
 mod startup;
+pub use portable::WorkspaceFile;
 pub use profile_repair::MissingProfile;
 pub use startup::SshStartup;
 

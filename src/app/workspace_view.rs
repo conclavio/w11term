@@ -6,6 +6,7 @@ use w11term::workspace::{
 mod duplicate;
 mod manage;
 mod save;
+mod transfer;
 pub(super) use duplicate::{ClosedPane, ClosedTab, ClosedTabWindow, PreparedTabLayout};
 #[cfg(feature = "ui-smoke")]
 pub(super) use save::Action as SaveWorkspaceAction;
@@ -147,6 +148,7 @@ pub(super) struct WorkspacePage {
     startup: Option<StartupEditor>,
     editor: Option<manage::Editor>,
     replacement: Option<save::Replacement>,
+    transfer: transfer::State,
 }
 
 impl WorkspacePage {
@@ -227,6 +229,7 @@ pub enum WorkspaceAction {
     Open(TabId, String),
     OpenInWindow(TabId, String),
     Manage(TabId, manage::Action),
+    Transfer(TabId, transfer::Action),
 }
 
 impl TerminalApp {
@@ -341,6 +344,7 @@ impl TerminalApp {
                     page.startup = None;
                     page.editor = None;
                     page.replacement = None;
+                    page.transfer.review = None;
                     page.reload_names();
                 }
                 self.activate(context);
@@ -438,6 +442,7 @@ impl TerminalApp {
                     page.manage(action, &profiles);
                 }
             }
+            WorkspaceAction::Transfer(id, action) => self.workspace_transfer(id, action, context),
         }
     }
 
@@ -524,6 +529,9 @@ impl TerminalApp {
         page: &WorkspacePage,
         context: &ViewContext<Self>,
     ) -> View {
+        if let Some(draft) = &page.transfer.review {
+            return transfer::view(id, draft, &page.status, context);
+        }
         if let Some(replacement) = &page.replacement {
             return save::view(id, replacement, context);
         }
@@ -604,33 +612,43 @@ impl TerminalApp {
                 .entries()
                 .iter()
                 .any(|tab| matches!(tab.value.page, Page::Terminal(_)));
-        let mut children =
-            vec![
-                KeyedView::new("title", TextBlock::new().text("Workspaces").font_size(26.0)),
-                KeyedView::new(
-                    "name",
-                    TextBox::new()
-                        .automation_name("Workspace name")
-                        .placeholder_text("Workspace name")
-                        .text(&page.name)
-                        .on_text_changed(context.callback(move |name| {
+        let mut children = vec![
+            KeyedView::new("title", TextBlock::new().text("Workspaces").font_size(26.0)),
+            KeyedView::new(
+                "name",
+                TextBox::new()
+                    .automation_name("Workspace name")
+                    .placeholder_text("Workspace name")
+                    .text(&page.name)
+                    .on_text_changed(
+                        context.callback(move |name| {
                             Message::Workspace(WorkspaceAction::Name(id, name))
-                        })),
-                ),
-                KeyedView::new(
-                    "save",
-                    Button::new()
-                        .is_enabled(can_save)
-                        .on_click(save_click)
-                        .content(save_label),
-                ),
-                KeyedView::new(
-                    "status",
-                    TextBlock::new()
-                        .text(&page.status)
-                        .text_wrapping(TextWrapping::Wrap),
-                ),
-            ];
+                        }),
+                    ),
+            ),
+            KeyedView::new(
+                "save",
+                Button::new()
+                    .is_enabled(can_save)
+                    .on_click(save_click)
+                    .content(save_label),
+            ),
+            KeyedView::new(
+                "import",
+                Button::new()
+                    .is_enabled(!page.switching && !page.transfer.pending())
+                    .on_click(context.callback(move |_| {
+                        Message::Workspace(WorkspaceAction::Transfer(id, transfer::Action::Import))
+                    }))
+                    .content("Import workspace…"),
+            ),
+            KeyedView::new(
+                "status",
+                TextBlock::new()
+                    .text(&page.status)
+                    .text_wrapping(TextWrapping::Wrap),
+            ),
+        ];
         if !page.names.is_empty() {
             children.push(KeyedView::new(
                 "list",

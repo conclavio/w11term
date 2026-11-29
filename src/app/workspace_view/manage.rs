@@ -1,5 +1,5 @@
 use super::*;
-use w11term::workspace::WorkspaceEntry;
+use w11term::workspace::{WorkspaceEntry, WorkspaceFile};
 
 mod repair;
 
@@ -8,6 +8,13 @@ pub(super) struct Editor {
     entry: WorkspaceEntry,
     name: String,
     mode: Mode,
+}
+
+impl Editor {
+    pub(super) fn export_file(&self) -> Option<WorkspaceFile> {
+        matches!(self.mode, Mode::Manage)
+            .then(|| WorkspaceFile::new(self.original.clone(), self.entry.layout.clone()))
+    }
 }
 
 enum Mode {
@@ -272,6 +279,15 @@ pub(super) fn view(
                         Button::new()
                             .on_click(click(Action::ReviewRepair))
                             .content("Repair SSH profiles…"),
+                        Button::new()
+                            .is_enabled(!page.transfer.pending())
+                            .on_click(context.callback(move |_| {
+                                Message::Workspace(WorkspaceAction::Transfer(
+                                    id,
+                                    transfer::Action::Export,
+                                ))
+                            }))
+                            .content("Export workspace…"),
                         Button::new().on_click(click(Action::Back)).content("Back"),
                     )),
                 status,

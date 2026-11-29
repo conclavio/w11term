@@ -717,6 +717,8 @@ Choose **Manage…** beside a saved workspace to rename or remove it. A renamed 
 
 In **Manage…**, choose **Duplicate…** to save the recipe under another name. The copy keeps the original tab layout and profile references, has its own identity for **Switch workspace**, and can be managed independently. Saving the copy does not open it.
 
+Choose **Manage… → Export workspace…** to save one workspace as a JSON file. Use **Import workspace…** on the Workspaces page to review its pane sources, startup commands and local executables, then save it under a new name. Importing adds a layout to the catalog. Open it separately when you want to start its panes. The file carries profile references and machine-specific paths, so you may need to repair SSH profiles or adjust paths on another installation.
+
 If an SSH profile was renamed or removed, choose **Manage… → Repair SSH profiles…**. Choose a saved profile for each missing name you want to replace. A choice applies to every pane that refers to that name. Startup commands and durable sessions still require compatible SSH accounts. The repaired layout takes effect the next time you open it.
 
 Existing catalogs load automatically. Saving or editing a workspace writes catalog version 2, which requires a build with workspace management support.

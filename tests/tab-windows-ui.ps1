@@ -543,6 +543,7 @@ function Test-WorkspaceInNewWindow {
 }
 
 function Test-ManageWorkspace {
+    Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
     $window = $origin
     $workspaceCommand = 'Workspaces' + [char]0x2026
     $managedName = 'Cockpit desk'
@@ -564,6 +565,61 @@ function Test-ManageWorkspace {
     Invoke-Button (Wait-Until 'manage the existing saved layout' {
         Find-Here $manager 'Manage workspace two-windows'
     })
+
+    $window = $manager
+    $portable = Join-Path $State 'portable workspace.json'
+    $export = 'Export workspace' + [char]0x2026
+    Invoke-WorkspaceButton $manager $export
+    $dialog = Wait-OwnedDialog 'Export workspace'
+    $null = Wait-Until 'enter a workspace export path' {
+        [FixtureDialog]::SetFilename($dialog, $portable, 'workspace.json') -or
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $portable)
+    }
+    $null = Wait-Until 'confirm the workspace export' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the recipe is exported' {
+        $prefix = 'Exported workspace to '
+        foreach ($label in Get-NativeTextLabels) {
+            if ($label.StartsWith($prefix, [StringComparison]::Ordinal) -and
+                [IO.File]::Exists($portable) -and
+                [FixtureDialog]::SameFile($portable, $label.Substring($prefix.Length))) { return $true }
+        }
+    }
+    $document = [IO.File]::ReadAllText($portable) | ConvertFrom-Json
+    if ($document.format -cne 'w11term-workspace' -or $document.name -cne 'two-windows' -or
+        $document.layout.tabs[0].layout.ratio -ne 0.375 -or $document.layout.tabs[0].focused -ne 1) {
+        throw 'The exported file does not describe the selected workspace'
+    }
+
+    Invoke-WorkspaceButton $manager 'Back'
+    Invoke-WorkspaceButton $manager ('Import workspace' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Import workspace'
+    $null = Wait-Until 'enter the workspace to import' {
+        [FixtureDialog]::SetFilename($dialog, $portable, '') -or
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $portable)
+    }
+    $null = Wait-Until 'select the workspace recipe' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'review shows the workspace before saving' {
+        (Find-Here $manager 'Review imported workspace') -and
+            (Find-Here $manager ('2 tabs ' + [char]0xb7 + ' 3 panes')) -and
+            (Find-Here $manager 'Imported workspace name')
+    }
+    Invoke-WorkspaceButton $manager 'Save imported workspace'
+    $collision = 'Workspace two-windows already exists. Review it before replacing it.'
+    $null = Wait-Until 'the imported recipe cannot replace an existing name' { Find-Here $manager $collision }
+    $field = Find-Here $manager 'Imported workspace name'
+    $field.GetCurrentPattern($value).SetValue('Portable cockpit')
+    $null = Wait-Until 'the reviewed name is updated' { !(Find-Here $manager $collision) }
+    Invoke-WorkspaceButton $manager 'Save imported workspace'
+    $null = Wait-Until 'the imported workspace is listed' {
+        (Find-Here $manager 'Imported workspace Portable cockpit') -and (Find-Here $manager 'Switch to workspace Portable cockpit')
+    }
+    $saved = (Get-Content -Raw -LiteralPath $catalog | ConvertFrom-Json).workspaces
+    if (($saved.'Portable cockpit' | ConvertTo-Json -Depth 40 -Compress) -cne
+        ($saved.'two-windows' | ConvertTo-Json -Depth 40 -Compress)) {
+        throw 'Importing the recipe changed the saved layout'
+    }
+    if (@((Control @('list')).sessions).Count -ne 4) { throw 'Importing started new terminal sessions' }
+    Invoke-WorkspaceButton $manager 'Manage workspace two-windows'
 
     $field = Wait-Until 'the rename input' { Find-Here $manager 'New workspace name' }
     $field.GetCurrentPattern($value).SetValue('broken-copy')

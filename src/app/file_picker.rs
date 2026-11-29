@@ -27,6 +27,9 @@ pub(super) enum Purpose {
     DotfileFragment(PathBuf),
     PrivatePageMarkdown,
     SavePrivatePageMarkdown(String),
+    WorkspaceFile {
+        save: bool,
+    },
     SaveDotfilesBundle {
         current: PathBuf,
         suggestion: String,
@@ -305,6 +308,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::RolloutReceipt { save: false, .. }
                 | Purpose::DotfileFragment(_)
                 | Purpose::PrivatePageMarkdown
+                | Purpose::WorkspaceFile { save: false }
                 | Purpose::ToolBundle(_)
                 | Purpose::ToolExecutable(_)
                 | Purpose::OpenSshHostList
@@ -736,6 +740,28 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 if let Some(folder) = current.parent() {
                     local_folder(&dialog, folder);
+                }
+                None
+            }
+            Purpose::WorkspaceFile { save } => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(if save {
+                    w!("Export workspace")
+                } else {
+                    w!("Import workspace")
+                })?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Workspace JSON"),
+                    pszSpec: w!("*.json"),
+                }])?;
+                dialog.SetDefaultExtension(w!("json"))?;
+                options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                if save {
+                    dialog.SetFileName(w!("workspace.json"))?;
+                    options &= !FOS_OVERWRITEPROMPT;
+                    options |= FOS_NOTESTFILECREATE;
+                } else {
+                    options |= FOS_FILEMUSTEXIST;
                 }
                 None
             }
