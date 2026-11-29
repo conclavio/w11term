@@ -260,30 +260,30 @@ function Expect-Text([int]$Pane, [string]$Value) {
 function Expect-Focus([IntPtr]$Hwnd, [int]$Pane, [string]$Stage, [switch]$PrepareWindow, [switch]$RecoverExternalFocus) {
     try {
         $null = Wait-Until "$Stage (pane $Pane, HWND $Hwnd)" {
+            # Read the fixture's selection before preparing the desktop for input.
+            # No CLI process should start between activation and the foreground check.
+            $active = @((Control @('list')).sessions | Where-Object active)
+            $matchesPane = $active.Count -eq 1 -and $active[0].id -eq $Pane
             $foreground = [TabFixtureWindows]::GetForegroundWindow()
             if ($foreground -ne $Hwnd -and $PrepareWindow) {
                 Use-Window $Hwnd
-            } elseif ($RecoverExternalFocus -and $foreground -ne $Hwnd -and
+            } elseif ($RecoverExternalFocus -and $matchesPane -and $active[0].visible -and
+                    $foreground -ne $Hwnd -and
                     $foreground -ne [IntPtr]::Zero -and
                     [TabFixtureWindows]::ProcessId($foreground) -ne $app.Id -and
                     ![TabFixtureWindows]::IsIconic($Hwnd)) {
-                # Verify the application already selected the expected pane
-                # before reclaiming focus from the unrelated foreground owner.
-                $selected = @((Control @('list')).sessions | Where-Object active)
-                if ($selected.Count -eq 1 -and $selected[0].id -eq $Pane -and $selected[0].visible -and
-                    [TabFixtureWindows]::GetForegroundWindow() -eq $foreground) {
-                    Write-Host "$Stage is reclaiming fixture focus from $([TabFixtureWindows]::Describe($foreground))"
-                    Use-Window $Hwnd
-                }
+                Write-Host "$Stage is reclaiming fixture focus from $([TabFixtureWindows]::Describe($foreground))"
+                Use-Window $Hwnd
             }
-            $active = @((Control @('list')).sessions | Where-Object active)
-            $active.Count -eq 1 -and $active[0].id -eq $Pane -and
-                [TabFixtureWindows]::GetForegroundWindow() -eq $Hwnd
+            $matchesPane -and [TabFixtureWindows]::GetForegroundWindow() -eq $Hwnd
         }
     } catch {
-        $panes = (Control @('list')).sessions | Select-Object id,label,window_id,tab_id,active,visible,cols,rows
+        $failure = $_.Exception.Message
+        $target = [TabFixtureWindows]::Describe($Hwnd)
         $foreground = [TabFixtureWindows]::Describe([TabFixtureWindows]::GetForegroundWindow())
-        throw "$Stage expected pane $Pane in HWND $Hwnd; foreground $foreground; panes: $($panes | ConvertTo-Json -Compress)"
+        $minimized = [TabFixtureWindows]::IsIconic($Hwnd)
+        $panes = (Control @('list')).sessions | Select-Object id,label,window_id,tab_id,active,visible,cols,rows
+        throw "$Stage expected pane $Pane in $target (minimized $minimized). Foreground $foreground. Panes: $($panes | ConvertTo-Json -Compress). Cause: $failure"
     }
 }
 
@@ -1113,8 +1113,7 @@ function Test-ControlTabLayout {
 }
 
 function Test-ControlPaneView {
-    Use-Window $origin
-    Expect-Focus $origin $ssh.id 'SSH starts as the foreground pane' -RecoverExternalFocus
+    Expect-Focus $origin $ssh.id 'SSH starts as the foreground pane' -PrepareWindow
     $invalid = & $Cli --pid $app.Id zoom-pane --pane "$($anchor.id)" --on | ConvertFrom-Json
     if ($LASTEXITCODE -eq 0 -or $invalid.ok -or $invalid.error -cne 'Only split tabs can be zoomed') {
         throw 'Zooming a single-pane tab did not fail cleanly'
@@ -2643,8 +2642,7 @@ try {
     if ($sourceAfter.window_id -ne $anchor.window_id -or $sourceAfter.tab_id -ne $anchor.tab_id) {
         throw 'The source tab identity changed'
     }
-    Use-Window $destination
-    Expect-Focus $destination $ssh.id 'Destination initially keeps the SSH pane focused' -RecoverExternalFocus
+    Expect-Focus $destination $ssh.id 'Destination initially keeps the SSH pane focused' -PrepareWindow
     Type-In $destination 'ssh-probe/'
     Expect-Text $ssh.id 'ssh-probe/'
     $window = $destination
