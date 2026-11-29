@@ -124,57 +124,6 @@ impl Label {
     }
 }
 
-pub(in crate::app) fn can_abbreviate_name(word: &str) -> bool {
+pub(super) fn can_abbreviate_name(word: &str) -> bool {
     word.chars().all(char::is_alphanumeric) && word.chars().any(char::is_alphabetic)
-}
-
-pub(in crate::app) fn rank_names<'a>(
-    names: impl Iterator<Item = &'a str>,
-    literal_detail: &str,
-    words: &[&str],
-) -> Option<(usize, Reverse<i64>)> {
-    if words.is_empty() {
-        return Some(Default::default());
-    }
-    let names: Vec<_> = names.collect();
-    let literals: Vec<_> = names.iter().map(|name| name.to_lowercase()).collect();
-    let literal_detail = literal_detail.to_lowercase();
-    let mut labels = None;
-    rank_terms(
-        words,
-        can_abbreviate_name,
-        |word| literal_detail.contains(word) || literals.iter().any(|name| name.contains(word)),
-        |word| {
-            let labels = labels.get_or_insert_with(|| {
-                names
-                    .iter()
-                    .map(|name| Label::new(name))
-                    .collect::<Vec<_>>()
-            });
-            labels
-                .iter()
-                .filter_map(|label| label.score(word, None))
-                .max()
-        },
-    )
-}
-
-fn rank_terms(
-    words: &[&str],
-    can_fuzz: impl Fn(&str) -> bool,
-    matches_literal: impl Fn(&str) -> bool,
-    mut score_term: impl FnMut(&str) -> Option<i64>,
-) -> Option<(usize, Reverse<i64>)> {
-    let mut count = 0;
-    let mut score = 0;
-    for word in words {
-        if !matches_literal(word) {
-            if !can_fuzz(word) {
-                return None;
-            }
-            score += score_term(word)?;
-            count += 1;
-        }
-    }
-    Some((count, Reverse(score)))
 }

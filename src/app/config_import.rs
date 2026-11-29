@@ -14,6 +14,7 @@ pub(super) struct ImportPage {
     picking: Option<u64>,
     report: Option<ImportReport>,
     query: String,
+    show_search_help: bool,
     shown: Arc<[usize]>,
     actions: OnceCell<PreviewActions>,
     selected: Option<usize>,
@@ -39,6 +40,7 @@ impl Default for ImportPage {
             picking: None,
             report: None,
             query: String::new(),
+            show_search_help: false,
             shown: Arc::default(),
             actions: OnceCell::new(),
             selected: None,
@@ -168,24 +170,30 @@ impl ImportPage {
 }
 
 fn matching_aliases(report: &ImportReport, query: &str) -> Vec<usize> {
-    let query = query.trim().to_lowercase();
-    if query.is_empty() {
+    let pattern = command_palette::query::Query::names_and_details(query);
+    if pattern.is_empty() {
         return (0..report.aliases.len()).collect();
     }
-    let words: Vec<_> = query.split_whitespace().collect();
+    let query = query.trim().to_lowercase();
     let mut ranked: Vec<_> = report
         .aliases
         .iter()
         .enumerate()
         .filter_map(|(index, alias)| {
-            let host = alias.options.as_ref().map(|options| options.host.as_str());
-            let names = std::iter::once(alias.name.as_str()).chain(host);
+            let host = alias
+                .options
+                .as_ref()
+                .map_or("", |options| options.host.as_str());
             let address = alias
                 .options
                 .as_ref()
                 .map_or_else(String::new, profile_query::address);
-            let rank = command_palette::fuzzy::rank_names(names, &address, &words)?;
             let name = alias.name.to_lowercase();
+            let rank = pattern.rank_fields([
+                (&alias.name, &name, true),
+                (host, &host.to_lowercase(), true),
+                (&address, &address.to_lowercase(), false),
+            ])?;
             Some((rank, name != query, !name.starts_with(&query), index))
         })
         .collect();
@@ -201,11 +209,35 @@ pub enum Action {
     Preview(TabId),
     Read(TabId, u64, Result<ImportReport, String>),
     Filter(TabId, String),
+    ToggleSearchHelp(TabId),
     Select(TabId, u64, Option<usize>),
     Connect(TabId, u64, usize),
     Save(TabId, u64, usize),
     OpenGroup(TabId, u64),
     Group(TabId, u64, group::Change),
+}
+
+fn alias_search_field(field: TextBox, show_help: bool, toggle: Callback<()>) -> View {
+    Grid::new()
+        .columns([GridLength::STAR, GridLength::Auto])
+        .children((
+            field,
+            command_palette::search_help_button("OpenSSH alias", show_help, false, toggle),
+        ))
+}
+
+fn alias_search_help() -> View {
+    command_palette::search_guide(
+        118.0,
+        "OpenSSH alias search syntax",
+        [
+            "prdweb matches production-web by letters in order.",
+            "^web matches the start of an alias. ^pilot@ :2222$ matches an SSH user and port.",
+            "'prod' matches a whole word. !staging excludes a term.",
+            "web | gateway accepts either term.",
+            r"Use \ to escape a space or operator. ^web$ matches the exact name web.",
+        ],
+    )
 }
 
 pub(super) fn endpoint(
@@ -407,6 +439,13 @@ impl TerminalApp {
                     page.edit_query(query);
                 }
             }
+            Action::ToggleSearchHelp(id) => {
+                if self.tabs.active_id() == Some(id)
+                    && let Some(page) = self.import_page_mut(id)
+                {
+                    page.show_search_help = !page.show_search_help;
+                }
+            }
             Action::Select(id, revision, selected) => {
                 if let Some(page) = self.import_page_mut(id) {
                     page.select_alias(revision, selected);
@@ -476,7 +515,14 @@ impl TerminalApp {
         if let Some(group) = &page.group
             && let Some(report) = &page.report
         {
-            return group.view(id, revision, report, &self.catalog, context);
+            return group.view(
+                id,
+                revision,
+                report,
+                &self.catalog,
+                page.show_search_help,
+                context,
+            );
         }
         let actions = page.actions.get_or_init(|| PreviewActions {
             path: context.callback(move |path| Message::ImportConfig(Action::Path(id, path))),
@@ -548,12 +594,20 @@ impl TerminalApp {
                 fields.push(text("host-label", "Host alias".into()));
                 fields.push(KeyedView::new(
                     "alias-filter",
-                    TextBox::new()
-                        .automation_name("Search OpenSSH aliases")
-                        .placeholder_text("Search by alias, host, user or port")
-                        .text(&page.query)
-                        .on_text_changed(actions.query.clone()),
+                    alias_search_field(
+                        TextBox::new()
+                            .automation_name("Search OpenSSH aliases")
+                            .placeholder_text("Search by alias, host, user or port")
+                            .text(&page.query)
+                            .on_text_changed(actions.query.clone()),
+                        page.show_search_help,
+                        context
+                            .callback(move |_| Message::ImportConfig(Action::ToggleSearchHelp(id))),
+                    ),
                 ));
+                if page.show_search_help {
+                    fields.push(KeyedView::new("alias-search-help", alias_search_help()));
+                }
                 if page.shown.is_empty() {
                     fields.push(text("no-matches", "No matching OpenSSH aliases".into()));
                 } else {
@@ -850,8 +904,13 @@ mod tests {
         ]);
         assert_eq!(matching_aliases(report, "PRD"), [1, 0]);
         assert_eq!(matching_aliases(report, "WE pilot :2222"), [2]);
+        assert_eq!(matching_aliases(report, "^prd$ | ^web-edge$"), [1, 2]);
+        assert_eq!(matching_aliases(report, "'web' !^production"), [2]);
+        assert_eq!(matching_aliases(report, "^fe80::1$ ^pilot@ :2222$"), [2]);
+        assert_eq!(matching_aliases(report, "^pilot@[fe80::1]:2222$"), [2]);
+        assert!(matching_aliases(report, "^pilot@ :2222$ !edge").is_empty());
         assert!(matching_aliases(report, "pilot :22x").is_empty());
-        page.edit_query("WE pilot :2222".into());
+        page.edit_query("WE ^pilot@ :2222$ !production".into());
         let filtered = page.revision;
         assert_eq!(page.alias().unwrap().name, "web-edge");
         assert!(page.reviewed_alias(filtered, 2).is_some());

@@ -204,7 +204,7 @@ Host web
     }
     Click 'Save profile'
     $null = Wait-Until 'gateway saved for reuse' { Find-Element 'Saved profile gateway' }
-    $gatewayQuery = 'GTW jump :2201'
+    $gatewayQuery = 'GTW ^jump@ :2201$ !pilot'
     (Field 'Search OpenSSH aliases').SetValue($gatewayQuery)
     $null = Wait-Until 'the alias preview keeps the matching gateway selected' {
         (Field 'Search OpenSSH aliases').Current.Value -ceq $gatewayQuery -and
@@ -217,6 +217,10 @@ Host web
             (Find-Element 'Include OpenSSH alias gateway' $checkBox) -and
             !(Find-Element 'Include OpenSSH alias web' $checkBox)
     }
+    Click 'Show OpenSSH alias search syntax'
+    $null = Wait-Until 'group review shows the shared alias search syntax' { Find-Element 'OpenSSH alias search syntax' }
+    Click 'Hide OpenSSH alias search syntax'
+    $null = Wait-Until 'group review closes the alias search syntax' { !(Find-Element 'OpenSSH alias search syntax') }
     (Field 'Filter OpenSSH aliases').SetValue('')
     foreach ($alias in @('gateway','web','via','blocked')) {
         $check = Wait-Until "reviewed alias $alias" { Find-Element "Include OpenSSH alias $alias" $checkBox }
@@ -235,7 +239,7 @@ Host web
     $null = Wait-Until 'one existing profile checked' {
         Find-Element "1 checked $dot 0 new $dot 1 existing $dot Page 1 of 1"
     }
-    (Field 'Filter OpenSSH aliases').SetValue('WB pilot :2300')
+    (Field 'Filter OpenSSH aliases').SetValue('WB ^pilot@ :2300$ !gateway')
     $null = Wait-Until 'a fuzzy name and port hide gateway without clearing its check' {
         !(Find-Element 'Include OpenSSH alias gateway' $checkBox) -and
             (Find-Element 'Include OpenSSH alias web' $checkBox) -and
@@ -245,7 +249,7 @@ Host web
     $null = Wait-Until 'one existing and one new profile checked across searches' {
         Find-Element "2 checked $dot 1 new $dot 1 existing $dot Page 1 of 1"
     }
-    (Field 'Filter OpenSSH aliases').SetValue('VA pilot :2222')
+    (Field 'Filter OpenSSH aliases').SetValue('VA ^pilot@ :2222$ !web')
     $null = Wait-Until 'filter isolates the conflicting alias' {
         (Find-Element 'Include OpenSSH alias via' $checkBox) -and
             !(Find-Element 'Include OpenSSH alias web' $checkBox)

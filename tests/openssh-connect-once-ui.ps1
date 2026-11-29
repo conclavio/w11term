@@ -50,8 +50,12 @@ try {
     } catch {
         throw "$($_.Exception.Message). OpenSSH preview: $((Get-NativeTextLabels) -join ' | ')"
     }
+    Click 'Show OpenSSH alias search syntax'
+    $null = Wait-Until 'OpenSSH alias search help opens' { Find-Element 'OpenSSH alias search syntax' }
+    Click 'Hide OpenSSH alias search syntax'
+    $null = Wait-Until 'OpenSSH alias search help closes' { !(Find-Element 'OpenSSH alias search syntax') }
     foreach ($name in 'blocked-route','blocked-trust') {
-        (Field $aliasSearch).SetValue($name)
+        (Field $aliasSearch).SetValue(('^{0}$' -f $name))
         $null = Wait-Until "blocked OpenSSH alias '$name'" {
             $connection = Find-Element 'Connect once' $button
             (Find-Element "Cannot import $name") -and $connection -and !$connection.Current.IsEnabled
@@ -63,7 +67,8 @@ try {
         (Find-Element 'No matching OpenSSH aliases') -and
             !(Find-Element 'Cannot import blocked-trust') -and !(Find-Element 'Connect once' $button)
     }
-    (Field $aliasSearch).SetValue("PSSH $($peer.host):$($peer.port)")
+    $aliasQuery = 'PSSH ^{0}@{1}:{2}$ !blocked' -f $peer.user, $peer.host, $peer.port
+    (Field $aliasSearch).SetValue($aliasQuery)
     $null = Wait-Until 'the connection preview uses the selected config despite the matching profile name' {
         $connection = Find-Element 'Connect once' $button
         $save = Find-Element 'Profile already exists' $button

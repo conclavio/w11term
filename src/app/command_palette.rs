@@ -3,7 +3,7 @@ use host_groups::WindowRunScope;
 use w11term::shortcuts::BINDINGS;
 use w11term::terminal::BookmarkScreen;
 
-pub(super) mod fuzzy;
+mod fuzzy;
 mod highlight;
 mod pins;
 pub(super) mod query;

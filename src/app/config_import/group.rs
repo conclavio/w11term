@@ -193,6 +193,7 @@ impl Editor {
         revision: u64,
         report: &ImportReport,
         catalog: &Profiles,
+        show_search_help: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let action = move |change| Message::ImportConfig(Action::Group(id, revision, change));
@@ -292,17 +293,21 @@ impl Editor {
                         .placeholder_text("Group name")
                         .text(&self.name)
                         .on_text_changed(ctx.callback(move |name| action(Change::Name(name)))),
-                    TextBox::new()
-                        .automation_name("Filter OpenSSH aliases")
-                        .placeholder_text("Search by alias, host, user or port")
-                        .text(&self.query)
-                        .on_text_changed(
-                            self.query_changed
-                                .get_or_init(|| {
-                                    ctx.callback(move |query| action(Change::Filter(query)))
-                                })
-                                .clone(),
-                        ),
+                    alias_search_field(
+                        TextBox::new()
+                            .automation_name("Filter OpenSSH aliases")
+                            .placeholder_text("Search by alias, host, user or port")
+                            .text(&self.query)
+                            .on_text_changed(
+                                self.query_changed
+                                    .get_or_init(|| {
+                                        ctx.callback(move |query| action(Change::Filter(query)))
+                                    })
+                                    .clone(),
+                            ),
+                        show_search_help,
+                        ctx.callback(move |_| Message::ImportConfig(Action::ToggleSearchHelp(id))),
+                    ),
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)
@@ -356,11 +361,17 @@ impl Editor {
                             .into()
                     },
                 )),
-                ScrollViewer::new().grid_row(1).content(
-                    StackPanel::new()
-                        .spacing(12.0)
-                        .children((optional_lines(&report.warnings), content)),
-                ),
+                ScrollViewer::new()
+                    .grid_row(1)
+                    .content(StackPanel::new().spacing(12.0).children((
+                        if show_search_help {
+                            alias_search_help()
+                        } else {
+                            View::empty()
+                        },
+                        optional_lines(&report.warnings),
+                        content,
+                    ))),
             ))
     }
 }
@@ -523,7 +534,7 @@ mod tests {
             warnings: vec![],
         };
         let catalog = Profiles::default();
-        let query = "BLD ops@build-03.test:22";
+        let query = "BLD ^ops@build-03.test:22$ !build-02";
         let mut editor = Editor::new(&report, query);
         assert_eq!(editor.query, query);
         assert_eq!(editor.shown(), [3]);
