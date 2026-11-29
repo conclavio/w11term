@@ -23,6 +23,16 @@ public static class HealthSplitterInput {
     [StructLayout(LayoutKind.Sequential)]
     struct Rect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out Rect rect);
+
+    public static int ClientWidth(IntPtr window) {
+        IntPtr prior = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        try {
+            Rect rect;
+            if (!GetClientRect(window, out rect)) throw new InvalidOperationException("GetClientRect failed");
+            return rect.Right - rect.Left;
+        } finally { SetThreadDpiAwarenessContext(prior); }
+    }
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
 
     public static bool SetWidth(IntPtr window, int width) {
@@ -211,10 +221,13 @@ try {
     $null = Wait-Until 'reset clears the saved override' { !(Get-SavedWidth) }
     try {
         $null = Wait-Until 'reset restores automatic sizing' {
-            [Math]::Abs((Get-HealthWidth) - $initial) -lt 8
+            $clientDips = [HealthSplitterInput]::ClientWidth($window) / $scale
+            $automatic = [Math]::Min(420.0, [Math]::Max(272.0, $clientDips * 0.34))
+            [Math]::Abs((Get-HealthWidth) - $automatic) -lt 4
         }
     } catch {
-        throw "$_ Initial width $initial, displayed $(Get-HealthWidth)."
+        $clientDips = [HealthSplitterInput]::ClientWidth($window) / $scale
+        throw "$_ Client width $clientDips DIPs, displayed $(Get-HealthWidth)."
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
