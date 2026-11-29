@@ -1242,6 +1242,25 @@ impl TerminalApp {
     }
 }
 
+fn search_help(height: f64) -> View {
+    let tip = |text: &str| {
+        TextBlock::new()
+            .font_size(13.0)
+            .text_wrapping(TextWrapping::Wrap)
+            .text(text)
+    };
+    ScrollViewer::new()
+        .max_height(height)
+        .content(StackPanel::new().spacing(3.0).children((
+            TextBlock::new().text("Command search syntax"),
+            tip("rnmtb matches Rename tab by letters in order."),
+            tip("'raw matches a literal substring. 'tab' matches a whole word."),
+            tip("^open matches the start of a name. F8$ matches the end of a shortcut."),
+            tip("!recent excludes a term. tab | pane matches either term."),
+            tip(r"Use \ to escape a space or operator, as in ^rename\ tab."),
+        )))
+}
+
 pub(super) fn view(
     rows: &[Row],
     selected: usize,
@@ -1256,6 +1275,16 @@ pub(super) fn view(
         .picker
         .as_ref()
         .filter(|_| mode == Search::RunningCommands);
+    let show_help = mode == Search::Window
+        && app
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.palette_search_help);
+    let help_height = if show_help {
+        ((app.window_height - 232.0) * 0.55).clamp(60.0, 156.0)
+    } else {
+        0.0
+    };
     let search_height = if mode == Search::CommandHistory {
         if narrow_history { 304.0 } else { 232.0 }
     } else if mode == Search::RunningCommands {
@@ -1293,8 +1322,8 @@ pub(super) fn view(
         } else {
             0.0
         };
-    let page =
-        ((app.window_height - search_height - header_height) / 40.0).clamp(1.0, 10.0) as usize;
+    let page = ((app.window_height - search_height - header_height - help_height) / 40.0)
+        .clamp(1.0, 10.0) as usize;
     let first = selected / page * page;
     let search_label = mode.placeholder();
     let split_details = matches!(
@@ -1320,8 +1349,23 @@ pub(super) fn view(
     } else {
         TextTrimming::None
     };
+    let help_button = if mode == Search::Window {
+        Button::new()
+            .grid_column(1)
+            .style(ButtonStyle::Subtle)
+            .automation_name(if show_help {
+                "Hide command search syntax"
+            } else {
+                "Show command search syntax"
+            })
+            .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerSearchHelp)))
+            .content("?")
+            .tooltip_with(title_tools::below("Command search syntax · F1"))
+    } else {
+        View::empty()
+    };
     let search = Grid::new()
-        .columns([GridLength::STAR, GridLength::Auto])
+        .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
         .children((
             TextBox::new()
                 .element_ref(input)
@@ -1335,8 +1379,9 @@ pub(super) fn view(
                 })
                 .automation_name(search_label)
                 .on_text_changed(ctx.callback(Message::PickerQuery)),
+            help_button,
             Button::new()
-                .grid_column(1)
+                .grid_column(2)
                 .style(ButtonStyle::Subtle)
                 .automation_name(match mode {
                     Search::Tabs => "Close tab search",
@@ -1548,6 +1593,11 @@ pub(super) fn view(
     pane_picker::Picker::overlay(
         StackPanel::new().spacing(6.0).children((
             search,
+            if show_help {
+                search_help(help_height)
+            } else {
+                View::empty()
+            },
             history_controls,
             StackPanel::new().spacing(4.0).keyed_children(results),
             reopen_window,

@@ -346,6 +346,7 @@ pub(super) struct Picker {
     matches: Vec<Choice>,
     commands: Vec<command_palette::Row>,
     palette_pin: std::cell::OnceCell<Callback<()>>,
+    pub(super) palette_search_help: bool,
     bookmarks: Option<Result<Vec<BookmarkEntry>, &'static str>>,
     saved_manuals: Option<Result<command_reference::SavedManualLookup, String>>,
     workspaces: workspace_search::State,
@@ -1217,6 +1218,17 @@ impl TerminalApp {
         picker.selected = selected;
     }
 
+    pub(super) fn toggle_palette_search_help(&mut self, ctx: &ComponentContext<Self>) {
+        if let Some(picker) = self
+            .picker
+            .as_mut()
+            .filter(|picker| picker.mode == Mode::Commands(command_palette::Search::Window))
+        {
+            picker.palette_search_help = !picker.palette_search_help;
+            self.focus_picker_input(0, ctx);
+        }
+    }
+
     pub(super) fn toggle_palette_pin(
         &mut self,
         launch: Option<&Arc<()>>,
@@ -1442,6 +1454,7 @@ impl TerminalApp {
             matches,
             commands,
             palette_pin: std::cell::OnceCell::new(),
+            palette_search_help: false,
             bookmarks: None,
             saved_manuals: None,
             workspaces: workspace_search::State::default(),

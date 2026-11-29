@@ -255,6 +255,7 @@ pub enum Shortcut {
     FindAllPanes,
     PickerMove(isize),
     PickerAccept,
+    PickerSearchHelp,
     PickerPinAction,
     PickerReopenTabInWindow,
     PickerCancel,
@@ -1683,6 +1684,9 @@ impl State {
                 let repeat = message.lParam.0 & (1 << 30) != 0;
                 let action = match (stage, vk) {
                     (_, 0x1b) => Shortcut::PickerCancel,
+                    (PickerStage::Palette, 0x70) if modifiers().is_empty() => {
+                        Shortcut::PickerSearchHelp
+                    }
                     (PickerStage::Palette, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerPinAction
                     }
@@ -3033,7 +3037,7 @@ mod tests {
             wParam: WPARAM(vk),
             ..Default::default()
         };
-        for vk in [0x76, 0x09, 0x28, 0x26] {
+        for vk in [0x76, 0x70, 0x09, 0x28, 0x26] {
             assert!(state.handle(&key(WM_KEYDOWN, vk)));
             assert!(state.handle(&key(WM_KEYUP, vk)));
         }
@@ -3046,6 +3050,7 @@ mod tests {
             *actions.borrow(),
             [
                 Shortcut::CommandPalette,
+                Shortcut::PickerSearchHelp,
                 Shortcut::PickerMove(1),
                 Shortcut::PickerMove(1),
                 Shortcut::PickerMove(-1),

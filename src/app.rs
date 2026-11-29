@@ -7507,6 +7507,7 @@ impl Component for TerminalApp {
                 Shortcut::KeyboardHints => self.open_hints(),
                 Shortcut::HintKey(key) => self.hint_key(key, context),
                 Shortcut::PickerAccept => self.accept_picker(context),
+                Shortcut::PickerSearchHelp => self.toggle_palette_search_help(context),
                 Shortcut::PickerPinAction => self.toggle_palette_pin(None, context),
                 Shortcut::PickerReopenTabInWindow => {
                     if let Some(group) = self.picker.as_ref().and_then(|p| p.selected_closed_tab())

@@ -37,8 +37,23 @@ try {
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','ready')
     $field = Open-Palette 'Move pane to existing tab'
     if (Find-Element 'Recent actions') { throw 'A new window should have no recent palette actions' }
-    $disabled = Search-Command $field 'move existing' ('Move pane to existing tab' + [char]0x2026)
+    $moveAction = 'Move pane to existing tab' + [char]0x2026
+    $disabled = Search-Command $field 'move existing' $moveAction
     if ($disabled.Current.IsEnabled) { throw 'Move needs a second terminal tab' }
+    Press-Key 0x70 # F1 while the palette is open
+    $null = Wait-Until 'command search syntax and the current result remain visible together' {
+        (Find-Element 'rnmtb matches Rename tab by letters in order.' -Visible) -and
+            (Find-Element $moveAction ([System.Windows.Automation.ControlType]::Button) -Visible)
+    }
+    $hideHelp = Wait-Until 'the search syntax close button is available' {
+        Find-Element 'Hide command search syntax' ([System.Windows.Automation.ControlType]::Button)
+    }
+    Invoke-Button $hideHelp
+    $field = Wait-PickerEditor 'Search commands' 'closing command search syntax'
+    $null = Wait-Until 'closing search syntax removes the guide' { !(Find-Element 'Command search syntax' ([System.Windows.Automation.ControlType]::Text)) }
+    if ($field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne 'move existing') {
+        throw 'The command search guide changed the current query'
+    }
     Press-Key 13
     if (!(Find-Element 'Search commands')) { throw 'Enter executed a disabled command' }
     # These are addressed to the fixture HWND. They must never reach the SSH channel.
