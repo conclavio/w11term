@@ -17,7 +17,7 @@ pub use disk::{RemotePath, Usage as DiskUsage};
 pub use docker::{CONTAINER_LOG_LINES, Container, ContainerId};
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use log_range::LogRange;
-pub use network::{NetworkSample, PacketProblemReading, PacketProblems};
+pub use network::{MAX_INTERFACES, NetworkSample, PacketProblemReading, PacketProblems};
 mod pressure;
 mod processes;
 mod report;

@@ -25,10 +25,16 @@ pub(super) fn summary(reading: &Reading) -> String {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct InterfaceId {
+    pub(super) name: Arc<[u8]>,
+    pub(super) index: u32,
+}
+
 struct Row {
-    key: String,
+    id: InterfaceId,
     name: String,
-    rates: String,
+    rates: Option<(u64, u64)>,
     problems: PacketProblemReading,
     capture_name: Option<String>,
 }
@@ -45,25 +51,21 @@ impl Rows {
         let revision = previous
             .and_then(|reading| reading.network.as_ref())
             .map_or(0, |rows| {
-                let changed = prior_sample.is_none_or(|prior| prior.names().ne(sample.names()));
+                let changed =
+                    prior_sample.is_none_or(|prior| prior.identities().ne(sample.identities()));
                 rows.revision.wrapping_add(u64::from(changed))
             });
         let data: Rc<[Row]> = sample
-            .names()
-            .map(|raw_name| {
+            .identities()
+            .map(|(raw_name, index)| {
                 let name = diagnostics::safe_text(&String::from_utf8_lossy(raw_name));
-                let rates = prior_sample
-                    .and_then(|prior| sample.rates(prior, raw_name))
-                    .map_or_else(
-                        || "Measuring traffic…".into(),
-                        |(receive, transmit)| {
-                            format!("RX {}/s · TX {}/s", bytes(receive), bytes(transmit))
-                        },
-                    );
                 Row {
-                    key: format!("{raw_name:?}"),
+                    id: InterfaceId {
+                        name: raw_name.into(),
+                        index,
+                    },
                     name,
-                    rates,
+                    rates: prior_sample.and_then(|prior| sample.rates(prior, raw_name)),
                     problems: sample.packet_problems(prior_sample, raw_name),
                     capture_name: std::str::from_utf8(raw_name)
                         .ok()
@@ -88,10 +90,22 @@ impl Rows {
         }
     }
 
+    pub(super) fn contains(&self, id: &InterfaceId) -> bool {
+        self.data.binary_search_by(|row| row.id.cmp(id)).is_ok()
+    }
+
+    pub(super) fn measurements(&self) -> impl Iterator<Item = (&InterfaceId, (u64, u64))> + Clone {
+        self.data
+            .iter()
+            .filter_map(|row| row.rates.map(|rates| (&row.id, rates)))
+    }
+
     fn source(
         &self,
         source: flame_graph::Connection,
         capture_idle: bool,
+        selected_history: Option<InterfaceId>,
+        window: resource_history::Window,
         sender: LocalSender<Message>,
     ) -> VirtualSource {
         let keys = self.data.clone();
@@ -99,8 +113,15 @@ impl Rows {
         VirtualSource::new(
             self.revision,
             data.len(),
-            move |index| keys[index].key.clone(),
-            move |index| data[index].view(source, capture_idle, &sender),
+            move |index| {
+                let id = &keys[index].id;
+                format!("{:?}:{}", id.name, id.index)
+            },
+            move |index| {
+                let row = &data[index];
+                let history = (selected_history.as_ref() == Some(&row.id)).then_some(&window);
+                row.view(source, capture_idle, history, &sender)
+            },
         )
     }
 }
@@ -110,8 +131,13 @@ impl Row {
         &self,
         source: flame_graph::Connection,
         capture_idle: bool,
+        history: Option<&resource_history::Window>,
         sender: &LocalSender<Message>,
     ) -> View {
+        let rates = self.rates.map_or_else(
+            || "Measuring traffic…".into(),
+            |(receive, transmit)| format!("RX {}/s · TX {}/s", bytes(receive), bytes(transmit)),
+        );
         let problems = match self.problems {
             PacketProblemReading::Unavailable => "Packet counters unavailable".into(),
             PacketProblemReading::Measuring => "Measuring errors and drops…".into(),
@@ -128,32 +154,54 @@ impl Row {
         };
         let summary = StackPanel::new().spacing(2.0).children((
             caption(&self.name),
-            caption(&self.rates).automation_name(format!("{} · {}", self.name, self.rates)),
+            caption(&rates).automation_name(format!("{} · {rates}", self.name)),
             caption(&problems).automation_name(format!("{} · {problems}", self.name)),
         ));
-        let Some(name) = self.capture_name.clone() else {
-            return summary;
-        };
-        let label = format!("Capture packets on {name}");
-        Grid::new()
-            .columns([GridLength::STAR, GridLength::Pixel(32.0)])
-            .column_spacing(5.0)
+        let capture = self.capture_name.clone().map(|name| {
+            let label = format!("Capture packets on {name}");
+            title_tools::button(&label)
+                .width(32.0)
+                .height(32.0)
+                .is_enabled(capture_idle)
+                .on_click(sender.callback(move |_| {
+                    Message::Health(Action::CaptureInterface(source, name.clone()))
+                }))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e968}")
+                        .tooltip_with(title_tools::below(label)),
+                )
+        });
+        let verb = if history.is_some() { "Hide" } else { "Show" };
+        let label = format!("{verb} history for {}", self.name);
+        let id = self.id.clone();
+        let buttons = StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .grid_column(1)
+            .spacing(5.0)
             .children((
-                summary,
                 title_tools::button(&label)
                     .width(32.0)
                     .height(32.0)
-                    .grid_column(1)
-                    .is_enabled(capture_idle)
                     .on_click(sender.callback(move |_| {
-                        Message::Health(Action::CaptureInterface(source, name.clone()))
+                        Message::Health(Action::ToggleNetworkHistory(source, id.clone()))
                     }))
                     .content(
                         FontIcon::new()
-                            .glyph("\u{e968}")
+                            .glyph("\u{e81c}")
                             .tooltip_with(title_tools::below(label)),
                     ),
-            ))
+                capture.unwrap_or_else(View::empty),
+            ));
+        StackPanel::new().spacing(4.0).children((
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(5.0)
+                .children((summary, buttons)),
+            history.map_or_else(View::empty, |window| {
+                window.network_overview(&self.id, &self.name)
+            }),
+        ))
     }
 }
 
@@ -166,11 +214,12 @@ fn is_named_interface(name: &str) -> bool {
 
 pub(super) fn view(
     reading: &Reading,
-    connection: Option<Connection>,
+    panel: &Panel,
     capture_idle: bool,
     sender: LocalSender<Message>,
 ) -> View {
-    let (Some(rows), Some(Connection { pane, generation })) = (&reading.network, connection) else {
+    let (Some(rows), Some(Connection { pane, generation })) = (&reading.network, panel.connection)
+    else {
         return caption("This Linux host did not report network counters.").into();
     };
     if rows.data.is_empty() {
@@ -179,11 +228,45 @@ pub(super) fn view(
     let source = flame_graph::Connection { pane, generation };
     StackPanel::new().spacing(5.0).children((
         caption("Traffic rates and packet counts since the previous sample"),
-        ItemsRepeater::new().virtual_source(rows.source(source, capture_idle, sender)),
+        ItemsRepeater::new().virtual_source(rows.source(
+            source,
+            capture_idle,
+            panel.network_history.clone(),
+            reading.history.clone(),
+            sender,
+        )),
     ))
 }
 
 impl TerminalApp {
+    pub(super) fn toggle_network_history(
+        &mut self,
+        source: flame_graph::Connection,
+        id: InterfaceId,
+    ) {
+        let panel = &mut self.health;
+        if panel.open
+            && panel.saved.is_none()
+            && panel.inventory.is_none()
+            && panel.processes.is_none()
+            && panel.disk.is_none()
+            && panel.device_mounts.is_none()
+            && panel.expanded[Resource::Network as usize]
+            && panel.connection
+                == Some(Connection {
+                    pane: source.pane,
+                    generation: source.generation,
+                })
+            && panel
+                .reading
+                .as_ref()
+                .and_then(|reading| reading.network.as_ref())
+                .is_some_and(|rows| rows.contains(&id))
+        {
+            panel.network_history = (panel.network_history.as_ref() != Some(&id)).then_some(id);
+        }
+    }
+
     pub(super) fn capture_health_interface(
         &mut self,
         source: flame_graph::Connection,

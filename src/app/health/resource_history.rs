@@ -1,6 +1,6 @@
 use super::*;
-use std::collections::VecDeque;
-use w11term::ssh::health::Memory;
+use std::collections::{BTreeSet, VecDeque};
+use w11term::ssh::health::{MAX_INTERFACES, Memory};
 
 const SLOTS: usize = 24;
 const LONG_INTERVAL: Duration = Duration::from_secs(12);
@@ -21,6 +21,7 @@ struct Slot {
     total: Option<u8>,
     cores: BTreeMap<u32, u8>,
     memory: MemoryUsage,
+    network: BTreeMap<network::InterfaceId, (u64, u64)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -108,6 +109,7 @@ impl History {
                 total,
                 cores: cores.collect(),
                 memory,
+                network: BTreeMap::new(),
             }));
             return;
         }
@@ -123,6 +125,30 @@ impl History {
         }
     }
 
+    fn add_network<'a>(
+        &mut self,
+        rates: impl Iterator<Item = (&'a network::InterfaceId, (u64, u64))> + Clone,
+    ) {
+        let Some(slot) = self
+            .measured
+            .back_mut()
+            .filter(|slot| slot.number == self.slot)
+        else {
+            return;
+        };
+        let slot = Arc::make_mut(slot);
+        for (id, (receive, transmit)) in rates.clone() {
+            let peak = slot.network.entry(id.clone()).or_default();
+            peak.0 = peak.0.max(receive);
+            peak.1 = peak.1.max(transmit);
+        }
+        // Repeated refreshes can see different links in one interval.
+        if slot.network.len() > MAX_INTERFACES {
+            let active: BTreeSet<_> = rates.map(|(id, _)| id).collect();
+            slot.network.retain(|id, _| active.contains(id));
+        }
+    }
+
     fn window(&self) -> Window {
         Window {
             latest: self.slot,
@@ -135,6 +161,7 @@ impl History {
         at: Instant,
         snapshot: &Snapshot,
         previous: Option<&Snapshot>,
+        network: Option<&network::Rows>,
     ) -> Sample {
         let consecutive = self.advance(at, snapshot.uptime_seconds);
         let previous = previous.filter(|_| consecutive);
@@ -146,6 +173,9 @@ impl History {
                 .filter_map(|&(id, usage)| usage.map(|usage| (id, usage))),
             MemoryUsage::new(&snapshot.memory),
         );
+        if consecutive && let Some(network) = network {
+            self.add_network(network.measurements());
+        }
         Sample {
             total,
             cores,
@@ -155,7 +185,7 @@ impl History {
 }
 
 impl Window {
-    fn series(&self, reading: impl Fn(&Slot) -> Option<u8>) -> [Option<u8>; SLOTS] {
+    fn series<T: Copy>(&self, reading: impl Fn(&Slot) -> Option<T>) -> [Option<T>; SLOTS] {
         let mut series = [None; SLOTS];
         for slot in &*self.measured {
             let offset = (self.latest - slot.number) as usize;
@@ -180,7 +210,7 @@ impl Window {
     }
 
     fn cpu_chart(&self, name: &str, core: Option<u32>, font_size: f64) -> View {
-        chart(name, self.cpu_series(core), font_size).unwrap_or_else(|| {
+        percent_chart(name, self.cpu_series(core), font_size).unwrap_or_else(|| {
             if core.is_none() {
                 caption("Waiting for CPU history…").into()
             } else {
@@ -191,13 +221,7 @@ impl Window {
 
     pub(super) fn memory_overview(&self) -> View {
         let row = |name, points| {
-            let Some(plot) = chart(name, points, 12.0) else {
-                return View::empty();
-            };
-            Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto])
-                .column_spacing(6.0)
-                .children((caption(name), Border::new().grid_column(1).content(plot)))
+            percent_chart(name, points, 12.0).map_or_else(View::empty, |plot| chart_row(name, plot))
         };
         StackPanel::new().spacing(3.0).children((
             caption("Last 2 minutes · Dots mark missing intervals"),
@@ -205,26 +229,79 @@ impl Window {
             row("Swap used", self.series(|slot| slot.memory.swap)),
         ))
     }
+
+    fn network_series(&self, id: &network::InterfaceId) -> [Option<(u64, u64)>; SLOTS] {
+        self.series(|slot| slot.network.get(id).copied())
+    }
+
+    pub(super) fn network_overview(&self, id: &network::InterfaceId, name: &str) -> View {
+        let series = self.network_series(id);
+        let Some(scale) = series.iter().flatten().map(|&(rx, tx)| rx.max(tx)).max() else {
+            return caption("Waiting for comparable traffic samples…").into();
+        };
+        let row = |direction, points| {
+            chart(
+                &format!("{name} {direction}"),
+                points,
+                scale.max(1),
+                12.0,
+                |rate| format!("{}/s", bytes(rate)),
+            )
+            .map_or_else(View::empty, |plot| chart_row(direction, plot))
+        };
+        StackPanel::new().spacing(3.0).children((
+            caption("Last 2 minutes · Shared RX/TX scale"),
+            row("RX", series.map(|point| point.map(|(rx, _)| rx))),
+            row("TX", series.map(|point| point.map(|(_, tx)| tx))),
+        ))
+    }
 }
 
-fn chart(name: &str, points: [Option<u8>; SLOTS], font_size: f64) -> Option<View> {
-    let peak = points.iter().copied().flatten().max()?;
+fn chart_row(name: &str, plot: View) -> View {
+    Grid::new()
+        .columns([GridLength::Star(1.0), GridLength::Auto])
+        .column_spacing(6.0)
+        .children((caption(name), Border::new().grid_column(1).content(plot)))
+}
+
+fn percent_chart(name: &str, points: [Option<u8>; SLOTS], font_size: f64) -> Option<View> {
+    chart(
+        name,
+        points.map(|point| point.map(u64::from)),
+        100,
+        font_size,
+        |usage| format!("{usage}%"),
+    )
+}
+
+fn chart(
+    name: &str,
+    points: [Option<u64>; SLOTS],
+    scale: u64,
+    font_size: f64,
+    format_value: impl Fn(u64) -> String,
+) -> Option<View> {
+    let peak = format_value(points.iter().copied().flatten().max()?);
+    let label = format!("{name} history · Peak {peak}");
     let plot: String = points
         .into_iter()
         .map(|point| match point {
             None => '·',
             Some(0) => '_',
-            Some(usage) => HEIGHTS[(usize::from(usage) * HEIGHTS.len()).div_ceil(100) - 1],
+            Some(value) => {
+                let level = (u128::from(value) * HEIGHTS.len() as u128).div_ceil(u128::from(scale));
+                HEIGHTS[level as usize - 1]
+            }
         })
         .collect();
     let observed = points.iter().position(Option::is_some).unwrap_or(SLOTS);
     let samples: Vec<_> = points[observed..]
         .iter()
-        .map(|point| point.map_or_else(|| "–".into(), |usage| format!("{usage}%")))
+        .map(|point| point.map_or_else(|| "–".into(), &format_value))
         .collect();
     Some(
         RichTextBlock::new()
-            .automation_name(format!("{name} history · Peak {peak}%"))
+            .automation_name(&label)
             .font_family("Consolas")
             .font_size(font_size)
             .text_wrapping(TextWrapping::NoWrap)
@@ -237,7 +314,7 @@ fn chart(name: &str, points: [Option<u8>; SLOTS], font_size: f64) -> Option<View
                 },
             )]))
             .tooltip_with(title_tools::below(format!(
-                "{name} history · Peak {peak}%\nOldest to newest\n{}",
+                "{label}\nOldest to newest\n{}",
                 samples.join("  ")
             ))),
     )
@@ -392,5 +469,51 @@ mod tests {
             [None; SLOTS]
         );
         assert_eq!(used_percentage(u64::MAX, u64::MAX), Some(100));
+    }
+
+    #[test]
+    fn network_peaks_preserve_zero_gaps_and_interface_replacement() {
+        let start = Instant::now();
+        let mut history = History::default();
+        let original = network::InterfaceId {
+            name: (&b"eth0"[..]).into(),
+            index: 2,
+        };
+        let replacement = network::InterfaceId {
+            index: 3,
+            ..original.clone()
+        };
+        let memory = MemoryUsage {
+            ram: Some(1),
+            swap: None,
+        };
+
+        history.advance(start, 300);
+        history.add(None, std::iter::empty(), memory);
+        history.add_network([(&original, (u64::MAX, 0))].into_iter());
+        let frozen = history.window();
+        history.add(None, std::iter::empty(), memory);
+        history.add_network([(&original, (100, 50))].into_iter());
+
+        history.advance(start + POLL, 305);
+        history.add(None, std::iter::empty(), memory);
+        assert_eq!(history.window().network_series(&replacement), [None; SLOTS]);
+
+        history.advance(start + POLL * 2, 310);
+        history.add(None, std::iter::empty(), memory);
+        history.add_network([(&replacement, (0, 0))].into_iter());
+        let current = history.window();
+        assert_eq!(
+            &current.network_series(&original)[SLOTS - 3..],
+            &[Some((u64::MAX, 50)), None, None]
+        );
+        assert_eq!(
+            &current.network_series(&replacement)[SLOTS - 3..],
+            &[None, None, Some((0, 0))]
+        );
+        assert_eq!(
+            frozen.network_series(&original)[SLOTS - 1],
+            Some((u64::MAX, 0))
+        );
     }
 }

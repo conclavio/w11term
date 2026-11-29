@@ -47,6 +47,7 @@ pub enum Action {
     Control(inventory_control::Action),
     Processes(process_list::Action),
     CaptureInterface(flame_graph::Connection, String),
+    ToggleNetworkHistory(flame_graph::Connection, network::InterfaceId),
     SaveSnapshot(flame_graph::Connection),
     CompareLive(flame_graph::Connection),
     LiveComparisonLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
@@ -102,6 +103,7 @@ pub(super) struct Panel {
     next_sample: Option<Instant>,
     last_process_start: Option<Instant>,
     history: resource_history::History,
+    network_history: Option<network::InterfaceId>,
     reading: Option<Reading>,
     error: Option<String>,
     disk: Option<disk::Navigation>,
@@ -168,6 +170,7 @@ impl Panel {
         self.next_sample = None;
         self.last_process_start = None;
         self.history = resource_history::History::default();
+        self.network_history = None;
         self.error = None;
         self.baseline_picker = None;
         self.baseline_error = None;
@@ -279,20 +282,23 @@ impl Panel {
                 {
                     self.disk = None;
                 }
-                let sample = self.history.observe(
-                    now,
-                    &snapshot,
-                    self.reading
-                        .as_ref()
-                        .map(|reading| reading.snapshot.as_ref()),
-                );
-                self.reading = Some(Reading::new(
+                let reading = Reading::new(
                     Arc::from(snapshot),
-                    sample,
+                    &mut self.history,
+                    now,
                     self.reading.as_ref(),
                     connection,
                     ctx.sender(),
-                ));
+                );
+                if self.network_history.as_ref().is_some_and(|id| {
+                    reading
+                        .network
+                        .as_ref()
+                        .is_none_or(|rows| !rows.contains(id))
+                }) {
+                    self.network_history = None;
+                }
+                self.reading = Some(reading);
                 if let Some(browser) = &mut self.processes {
                     browser.replace(self.reading.as_ref());
                 }
@@ -315,18 +321,20 @@ impl Panel {
 impl Reading {
     fn new(
         snapshot: Arc<Snapshot>,
-        sample: resource_history::Sample,
+        history: &mut resource_history::History,
+        now: Instant,
         previous: Option<&Self>,
         connection: Connection,
         sender: LocalSender<Message>,
     ) -> Self {
         let before = previous.map(|reading| &reading.snapshot);
-        let cores =
-            resource_history::core_rows(sample.cores.clone(), sample.window.clone(), previous);
         let network = snapshot
             .network
             .as_ref()
             .map(|network| network::Rows::new(network, previous));
+        let sample = history.observe(now, &snapshot, before.map(Arc::as_ref), network.as_ref());
+        let cores =
+            resource_history::core_rows(sample.cores.clone(), sample.window.clone(), previous);
         let mounts = disk::MountRows::new(
             &snapshot.mounts,
             snapshot.block_io.as_ref(),
@@ -531,6 +539,7 @@ impl TerminalApp {
             }
             Action::Processes(action) if self.health.open => self.health.process_action(action),
             Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
+            Action::ToggleNetworkHistory(source, id) => self.toggle_network_history(source, id),
             Action::SaveSnapshot(source) => self.save_health_snapshot(source, ctx),
             Action::CompareLive(source) => self.compare_live_health(source, ctx),
             Action::LiveComparisonLoaded(ticket, result) => {
@@ -974,7 +983,7 @@ fn health_resources(
             Resource::Network,
             "Network",
             network::summary(reading),
-            &|| network::view(reading, health.connection, capture_idle, ctx.sender()),
+            &|| network::view(reading, health, capture_idle, ctx.sender()),
         ),
         KeyedView::new(
             "load",

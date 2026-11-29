@@ -160,6 +160,9 @@ try {
         (Find-Element '4 interfaces') -and (Find-Element "eth0${dot}$measuring") -and
             (Find-Element "eth0${dot}$measuringProblems")
     }
+    $waitingForTraffic = 'Waiting for comparable traffic samples' + [char]0x2026
+    Click-Health 'Show history for eth0'
+    $null = Wait-Until 'network history waits for comparable rates' { Find-Element $waitingForTraffic }
     Write-Snapshot -Second
     Click-Health 'Refresh SSH Health'
     $null = Wait-Until 'the combined CPU usage uses two snapshots' { Find-Element '25%' }
@@ -172,6 +175,15 @@ try {
             (Find-Element "eth0${dot}RX errors 2, drops 7${dot}TX errors 0, drops 3") -and
             (Find-Element "quiet0${dot}No errors or drops") -and (Find-Element "lo${dot}$measuringProblems") -and
             (Find-Element "veth0${dot}$measuringProblems")
+    }
+    $rxHistory = "eth0 RX history${dot}Peak 2.0 KiB/s"
+    $null = Wait-Until 'the open network histories distinguish traffic from known zero' {
+        (Find-Element $rxHistory) -and (Find-Element "eth0 TX history${dot}Peak 0 B/s")
+    }
+    Click-Health 'Show history for veth0'
+    $null = Wait-Until 'the replacement interface opens without inheriting history' {
+        (Find-Element $waitingForTraffic) -and (Find-Element 'Hide history for veth0' $button) -and
+            !(Find-Element $rxHistory)
     }
     Set-NativeExpansion 'Network' $false
     Set-NativeExpansion 'Disk I/O' $true

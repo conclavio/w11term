@@ -1,7 +1,7 @@
 use super::{bytes_per_second, comparable_interval};
 use std::{collections::BTreeMap, time::Duration};
 
-const MAX_INTERFACES: usize = 512;
+pub const MAX_INTERFACES: usize = 512;
 
 #[derive(Debug)]
 pub struct NetworkSample {
@@ -47,6 +47,13 @@ pub enum PacketProblemReading {
 impl NetworkSample {
     pub fn names(&self) -> impl ExactSizeIterator<Item = &[u8]> {
         self.interfaces.keys().map(Vec::as_slice)
+    }
+
+    /// Interface names and kernel indices, in name order.
+    pub fn identities(&self) -> impl ExactSizeIterator<Item = (&[u8], u32)> {
+        self.interfaces
+            .iter()
+            .map(|(name, link)| (name.as_slice(), link.index))
     }
 
     /// Receive and transmit byte rates, averaged over the comparable interval.
