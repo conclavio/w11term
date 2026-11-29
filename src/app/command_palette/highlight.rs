@@ -66,7 +66,7 @@ fn runs(text: &str, mut ranges: Vec<Range<usize>>) -> Vec<RichTextRun> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fuzzy::highlights;
+    use super::super::query::Query;
     use super::*;
 
     fn matched_text(text: &str, spans: Vec<Range<usize>>) -> Vec<String> {
@@ -80,7 +80,7 @@ mod tests {
     fn highlights_the_scored_subsequence_and_the_literal_shortcut() {
         let label = "process PowerShell history";
         let chord = "Ctrl+Shift+F";
-        let [label_spans, chord_spans] = highlights(label, chord, &["psh", "shift+f"]);
+        let [label_spans, chord_spans] = Query::new("psh shift+f").highlights(label, chord);
         assert_eq!(matched_text(label, label_spans), ["P", "Sh"]);
         assert_eq!(matched_text(chord, chord_spans), ["Shift+F"]);
     }
@@ -88,7 +88,7 @@ mod tests {
     #[test]
     fn keeps_clusters_intact_when_folding_or_matching_literal_words() {
         let label = "İ Cafe\u{301} 🦀";
-        let [label_spans, chord_spans] = highlights(label, "F7", &["i", "e", "🦀"]);
+        let [label_spans, chord_spans] = Query::new("i e 🦀").highlights(label, "F7");
         assert_eq!(matched_text(label, label_spans), ["İ", "e\u{301}", "🦀"]);
         assert!(chord_spans.is_empty());
     }
@@ -98,7 +98,7 @@ mod tests {
         let prefix = "a".repeat(1100);
         let text = format!("{prefix} PowerShell");
         let term = format!("{}psh", "a".repeat(70));
-        let [label_spans, _] = highlights(&text, "", &[&term]);
+        let [label_spans, _] = Query::new(&term).highlights(&text, "");
         assert_eq!(
             matched_text(&text, label_spans).concat(),
             format!("{}PSh", "a".repeat(70))

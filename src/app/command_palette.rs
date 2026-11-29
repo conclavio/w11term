@@ -5,6 +5,7 @@ use w11term::terminal::BookmarkScreen;
 
 pub(super) mod fuzzy;
 mod highlight;
+mod query;
 mod recent;
 pub(super) use recent::RecentActions;
 
@@ -293,6 +294,7 @@ fn filter_commands(rows: Vec<Row>, query: &str) -> Vec<Row> {
 }
 
 fn filter_rows(rows: Vec<Row>, query: &str, allow_fuzzy: bool) -> Vec<Row> {
+    let pattern = allow_fuzzy.then(|| query::Query::new(query));
     let query = query.trim().to_lowercase();
     let words: Vec<_> = query.split_whitespace().collect();
     let mut matches: Vec<_> = rows
@@ -300,8 +302,8 @@ fn filter_rows(rows: Vec<Row>, query: &str, allow_fuzzy: bool) -> Vec<Row> {
         .filter_map(|row| {
             let label = row.label.to_lowercase();
             let chord = row.chord.to_lowercase();
-            let rank = if allow_fuzzy {
-                fuzzy::rank(&row.label, &label, &chord, &words, |_| true)?
+            let rank = if let Some(pattern) = &pattern {
+                pattern.rank(&row.label, &label, &chord)?
             } else {
                 words
                     .iter()
@@ -1302,12 +1304,9 @@ pub(super) fn view(
                 .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerCancel)))
                 .content(TextBlock::new().text("×")),
         ));
-    let highlight_query = if mode == Search::Window {
-        query.to_lowercase()
-    } else {
-        String::new()
-    };
-    let highlight_words: Vec<_> = highlight_query.split_whitespace().collect();
+    let pattern = (mode == Search::Window)
+        .then(|| query::Query::new(query))
+        .filter(|query| !query.is_empty());
     let mut results = Vec::new();
     for (index, row) in rows.iter().enumerate().skip(first).take(page) {
         if recent_count > 0 && (index == first || index == recent_count) {
@@ -1327,11 +1326,10 @@ pub(super) fn view(
         } else {
             format!("{}    {}", row.label, row.chord)
         };
-        let [label_highlights, chord_highlights] = if highlight_words.is_empty() {
-            Default::default()
-        } else {
-            fuzzy::highlights(&row.label, &row.chord, &highlight_words)
-        };
+        let [label_highlights, chord_highlights] =
+            pattern.as_ref().map_or_else(Default::default, |query| {
+                query.highlights(&row.label, &row.chord)
+            });
         let button = Button::new()
             .automation_name(&caption)
             .is_enabled(row.enabled)

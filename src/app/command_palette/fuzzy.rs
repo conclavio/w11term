@@ -34,7 +34,7 @@ impl Label {
         Self(letters)
     }
 
-    fn score(&self, term: &str, ranges: Option<&mut Vec<Range<usize>>>) -> Option<i64> {
+    pub(super) fn score(&self, term: &str, ranges: Option<&mut Vec<Range<usize>>>) -> Option<i64> {
         let width = self.0.len();
         let length = term.chars().count();
         let cells = width.saturating_mul(length);
@@ -111,7 +111,13 @@ impl Label {
         Some(score)
     }
 
-    fn mark_literal(&self, folded: &str, start: usize, term: &str, ranges: &mut Vec<Range<usize>>) {
+    pub(super) fn mark_literal(
+        &self,
+        folded: &str,
+        start: usize,
+        term: &str,
+        ranges: &mut Vec<Range<usize>>,
+    ) {
         let first = folded[..start].chars().count();
         let letters = self.0.iter().skip(first).take(term.chars().count());
         ranges.extend(letters.map(|letter| letter.source.clone()));
@@ -188,29 +194,4 @@ fn rank_terms(
         }
     }
     Some((count, Reverse(score)))
-}
-
-pub(super) fn highlights(label: &str, chord: &str, words: &[&str]) -> [Vec<Range<usize>>; 2] {
-    let literal_label = label.to_lowercase();
-    let literal_chord = chord.to_lowercase();
-    let mut label_letters = None;
-    let mut chord_letters = None;
-    let mut label_ranges = Vec::new();
-    let mut chord_ranges = Vec::new();
-    for word in words {
-        if let Some(start) = literal_label.find(word) {
-            label_letters
-                .get_or_insert_with(|| Label::new(label))
-                .mark_literal(&literal_label, start, word, &mut label_ranges);
-        } else if let Some(start) = literal_chord.find(word) {
-            chord_letters
-                .get_or_insert_with(|| Label::new(chord))
-                .mark_literal(&literal_chord, start, word, &mut chord_ranges);
-        } else {
-            let _ = label_letters
-                .get_or_insert_with(|| Label::new(label))
-                .score(word, Some(&mut label_ranges));
-        }
-    }
-    [label_ranges, chord_ranges]
 }

@@ -1,0 +1,312 @@
+use super::fuzzy::Label;
+use std::{cmp::Reverse, ops::Range};
+
+type Rank = (usize, Reverse<i64>);
+type Highlights = [Vec<Range<usize>>; 2];
+type Token = Vec<(char, bool)>;
+
+pub(super) struct Query(Vec<Vec<Term>>);
+
+struct Term {
+    text: String,
+    mode: MatchMode,
+    excluded: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MatchMode {
+    Fuzzy,
+    Contains,
+    Word,
+    Prefix,
+    Suffix,
+    Whole,
+}
+
+#[derive(Clone, Copy)]
+enum Match {
+    Literal { column: usize, start: usize },
+    Fuzzy(i64),
+    Excluded,
+}
+
+struct Field<'a> {
+    original: &'a str,
+    folded: &'a str,
+    letters: Option<Label>,
+}
+
+impl<'a> Field<'a> {
+    fn new(original: &'a str, folded: &'a str) -> Self {
+        Self {
+            original,
+            folded,
+            letters: None,
+        }
+    }
+
+    fn letters(&mut self) -> &Label {
+        self.letters
+            .get_or_insert_with(|| Label::new(self.original))
+    }
+
+    fn mark(&mut self, start: usize, term: &str, ranges: &mut Vec<Range<usize>>) {
+        let folded = self.folded;
+        self.letters().mark_literal(folded, start, term, ranges);
+    }
+}
+
+impl Query {
+    pub(super) fn new(input: &str) -> Self {
+        let folded = input.to_lowercase();
+        let mut tokens = tokenize(&folded).peekable();
+        let is_bar = |token: &Token| token.as_slice() == [('|', false)];
+        let mut groups = Vec::new();
+        while let Some(first) = tokens.next() {
+            let mut group = vec![Term::new(&first)];
+            // A standalone bar joins its neighboring terms into one alternative group.
+            while tokens.next_if(is_bar).is_some() {
+                let Some(next) = tokens.next_if(|token| !is_bar(token)) else {
+                    break;
+                };
+                group.push(Term::new(&next));
+            }
+            groups.push(group);
+        }
+        Self(groups)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn rank(&self, label: &str, folded_label: &str, folded_chord: &str) -> Option<Rank> {
+        self.match_fields(
+            [
+                Field::new(label, folded_label),
+                Field::new("", folded_chord),
+            ],
+            None,
+        )
+    }
+
+    pub(super) fn highlights(&self, label: &str, chord: &str) -> Highlights {
+        let mut ranges = Highlights::default();
+        let result = self.match_fields(
+            [
+                Field::new(label, &label.to_lowercase()),
+                Field::new(chord, &chord.to_lowercase()),
+            ],
+            Some(&mut ranges),
+        );
+        if result.is_some() {
+            ranges
+        } else {
+            Highlights::default()
+        }
+    }
+
+    fn match_fields(
+        &self,
+        mut fields: [Field<'_>; 2],
+        mut ranges: Option<&mut Highlights>,
+    ) -> Option<Rank> {
+        let mut fuzzy_terms = 0;
+        let mut total_score = 0;
+        for group in &self.0 {
+            let (term, matched) = group
+                .iter()
+                .filter_map(|term| Some((term, term.find(&mut fields)?)))
+                .min_by_key(|(_, matched)| match matched {
+                    Match::Literal { .. } => (0, Reverse(0)),
+                    Match::Excluded => (1, Reverse(0)),
+                    Match::Fuzzy(score) => (2, Reverse(*score)),
+                })?;
+            if let Match::Fuzzy(score) = matched {
+                fuzzy_terms += 1;
+                total_score += score;
+            }
+            if let Some(ranges) = ranges.as_deref_mut() {
+                match matched {
+                    Match::Literal { column, start } => {
+                        fields[column].mark(start, &term.text, &mut ranges[column])
+                    }
+                    Match::Fuzzy(_) => {
+                        let _ = fields[0].letters().score(&term.text, Some(&mut ranges[0]));
+                    }
+                    Match::Excluded => (),
+                }
+            }
+        }
+        Some((fuzzy_terms, Reverse(total_score)))
+    }
+}
+
+impl Term {
+    fn new(original: &[(char, bool)]) -> Self {
+        let excluded = original.starts_with(&[('!', false)]);
+        let token = if excluded { &original[1..] } else { original };
+        let (mode, text) = if let Some(quoted) = token.strip_prefix(&[('\'', false)]) {
+            if let Some(word) = quoted.strip_suffix(&[('\'', false)]) {
+                (MatchMode::Word, word)
+            } else {
+                (MatchMode::Contains, quoted)
+            }
+        } else {
+            let prefixed = token.strip_prefix(&[('^', false)]);
+            let body = prefixed.unwrap_or(token);
+            let suffixed = body.strip_suffix(&[('$', false)]);
+            let mode = match (prefixed.is_some(), suffixed.is_some(), excluded) {
+                (true, true, _) => MatchMode::Whole,
+                (true, false, _) => MatchMode::Prefix,
+                (false, true, _) => MatchMode::Suffix,
+                (false, false, true) => MatchMode::Contains,
+                (false, false, false) => MatchMode::Fuzzy,
+            };
+            (mode, suffixed.unwrap_or(body))
+        };
+        // A partially entered operator stays searchable as literal punctuation.
+        if text.is_empty() {
+            return Self {
+                text: original.iter().map(|&(character, _)| character).collect(),
+                mode: MatchMode::Contains,
+                excluded: false,
+            };
+        }
+        Self {
+            text: text.iter().map(|&(character, _)| character).collect(),
+            mode,
+            excluded,
+        }
+    }
+
+    fn find(&self, fields: &mut [Field<'_>; 2]) -> Option<Match> {
+        let literal = fields.iter().enumerate().find_map(|(column, field)| {
+            let start = self.mode.literal(field.folded, &self.text)?;
+            Some(Match::Literal { column, start })
+        });
+        if self.excluded {
+            return literal.is_none().then_some(Match::Excluded);
+        }
+        literal.or_else(|| {
+            if self.mode == MatchMode::Fuzzy {
+                fields[0]
+                    .letters()
+                    .score(&self.text, None)
+                    .map(Match::Fuzzy)
+            } else {
+                None
+            }
+        })
+    }
+}
+
+impl MatchMode {
+    fn literal(self, field: &str, text: &str) -> Option<usize> {
+        match self {
+            Self::Fuzzy | Self::Contains => field.find(text),
+            Self::Prefix => field.starts_with(text).then_some(0),
+            Self::Suffix => field.strip_suffix(text).map(str::len),
+            Self::Whole => (field == text).then_some(0),
+            Self::Word => field.match_indices(text).find_map(|(start, matched)| {
+                let end = start + matched.len();
+                let word = |c: char| c.is_alphanumeric() || c == '_';
+                let after = field[end..].chars().next();
+                let before = field[..start].chars().next_back();
+                (!before.is_some_and(word) && !after.is_some_and(word)).then_some(start)
+            }),
+        }
+    }
+}
+
+fn tokenize(input: &str) -> impl Iterator<Item = Token> + '_ {
+    let mut input = input.chars().peekable();
+    std::iter::from_fn(move || {
+        let mut token = Token::new();
+        while let Some(character) = input.next() {
+            if character == '\\'
+                && let Some(escaped) = input.next_if(|next| {
+                    next.is_whitespace() || matches!(next, '\\' | '\'' | '!' | '^' | '$' | '|')
+                })
+            {
+                token.push((escaped, true));
+            } else if character.is_whitespace() {
+                if !token.is_empty() {
+                    break;
+                }
+            } else {
+                token.push((character, false));
+            }
+        }
+        (!token.is_empty()).then_some(token)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn matches(query: &str, label: &str, chord: &str) -> bool {
+        Query::new(query)
+            .rank(label, &label.to_lowercase(), &chord.to_lowercase())
+            .is_some()
+    }
+
+    #[test]
+    fn matches_literal_words_and_anchors_independently() {
+        assert!(matches("rst", "Restart pane", ""));
+        assert!(!matches("'rst", "Restart pane", ""));
+        assert!(matches("'tab", "Tabular view", ""));
+        assert!(!matches("'tab'", "Tabular view", ""));
+        assert!(matches("'tab'", "Open tab menu", ""));
+        assert!(!matches("'tab'", "Open tab_contents", ""));
+        assert!(matches(r"^rename\ tab$", "Rename tab", "F8"));
+        assert!(!matches(r"^rename\ tab$", "Rename tab title", "F8"));
+        assert!(matches("^rename f8$", "Rename tab", "Ctrl+F8"));
+    }
+
+    #[test]
+    fn alternatives_bind_adjacent_terms_and_exclusions_are_literal() {
+        let query = "^open tab$ | pane$ !closed";
+        assert!(matches(query, "Open pane", ""));
+        assert!(matches(query, "Open tab", ""));
+        assert!(!matches(query, "Close pane", ""));
+        assert!(!matches(query, "Open closed tab", ""));
+        assert!(matches("!^close !pane$", "Open editor", ""));
+        assert!(!matches("!^close", "Close editor", ""));
+        assert!(!matches("!pane$", "Open pane", ""));
+        assert!(matches("!rst", "Restart pane", ""));
+        assert!(!matches("!shift", "Open tab", "Ctrl+Shift+N"));
+    }
+
+    #[test]
+    fn escaped_characters_stay_literal_and_unfinished_queries_are_safe() {
+        assert!(matches(r"^send\ \!$", "Send !", ""));
+        assert!(matches(r"\|", "A | B", ""));
+        assert!(!matches(r"\|", "A or B", ""));
+        assert!(matches("open |", "Open pane", ""));
+        assert!(matches("!", "Send !", ""));
+        assert!(!matches("!", "Open pane", ""));
+        assert!(matches(r"'c:\work", r"Open C:\work", ""));
+    }
+
+    #[test]
+    fn highlights_the_best_alternative_and_skips_negative_terms() {
+        let label = "Paste raw";
+        let chord = "Ctrl+Shift+V";
+        let query = Query::new("pstrw | 'raw !copy shift+v$");
+        let [label_hit, chord_hit] = query.highlights(label, chord);
+        let marked = |source: &str, ranges: Vec<Range<usize>>| {
+            ranges
+                .into_iter()
+                .map(|range| &source[range])
+                .collect::<String>()
+        };
+        assert_eq!(
+            query.rank(label, &label.to_lowercase(), &chord.to_lowercase()),
+            Some((0, Reverse(0)))
+        );
+        assert_eq!(marked(label, label_hit), "raw");
+        assert_eq!(marked(chord, chord_hit), "Shift+V");
+    }
+}
