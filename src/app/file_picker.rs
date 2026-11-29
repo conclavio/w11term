@@ -100,9 +100,10 @@ pub(super) enum Purpose {
         save: bool,
     },
     SavePacketExcerpt(PathBuf, &'static str),
+    SavePacketExcerptZip(PathBuf),
     PacketExcerptFolder {
         path: PathBuf,
-        save: bool,
+        mode: PacketExcerptFolderMode,
     },
     WiresharkExecutable(PathBuf),
     OpenSyscallTrace(PathBuf),
@@ -141,6 +142,12 @@ pub(super) enum DiagnosticStage {
     Open,
     Baseline,
     Candidate(Kind),
+}
+
+pub(super) enum PacketExcerptFolderMode {
+    Open,
+    Export,
+    Import,
 }
 
 fn is_local_folder(folder: &Path) -> bool {
@@ -561,15 +568,41 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 None
             }
-            Purpose::PacketExcerptFolder { path, save } => {
-                dialog.SetTitle(if save {
-                    w!("Choose a folder for paired packet excerpts")
-                } else {
-                    w!("Open paired packet excerpts")
+            Purpose::PacketExcerptFolder { path, mode } => {
+                dialog.SetTitle(match mode {
+                    PacketExcerptFolderMode::Open => w!("Open paired packet excerpts"),
+                    PacketExcerptFolderMode::Export => {
+                        w!("Choose a folder for paired packet excerpts")
+                    }
+                    PacketExcerptFolderMode::Import => {
+                        w!("Choose a folder for imported packet excerpts")
+                    }
                 })?;
                 options |= FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 if let Some(folder) = path.parent() {
                     local_folder(&dialog, folder);
+                }
+                None
+            }
+            Purpose::SavePacketExcerptZip(folder) => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(w!("Save packet excerpt ZIP"))?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("ZIP archive"),
+                    pszSpec: w!("*.zip"),
+                }])?;
+                dialog.SetDefaultExtension(w!("zip"))?;
+                let mut name = folder
+                    .file_name()
+                    .unwrap_or(std::ffi::OsStr::new("packet-excerpts"))
+                    .to_os_string();
+                name.push(".zip");
+                let wide: Vec<_> = name.encode_wide().chain(Some(0)).collect();
+                dialog.SetFileName(PCWSTR(wide.as_ptr()))?;
+                options &= !FOS_OVERWRITEPROMPT;
+                options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
+                if let Some(parent) = folder.parent() {
+                    local_folder(&dialog, parent);
                 }
                 None
             }

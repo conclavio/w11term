@@ -188,7 +188,16 @@ impl CaptureExcerptPairPlan {
     }
 
     pub fn save(self, parent: &Path) -> Result<CaptureExcerptPair> {
-        publish_pair(parent, |stage| self.write_pair(stage))
+        publish_pair(parent, |stage, folder| {
+            let mut excerpts = self.write_pair(stage)?;
+            for excerpt in &mut excerpts {
+                excerpt.path = published_capture_path(&excerpt.path, folder)?;
+            }
+            Ok(CaptureExcerptPair {
+                folder: folder.to_owned(),
+                excerpts,
+            })
+        })
     }
 
     fn write_pair(self, stage: &Path) -> Result<[CaptureExcerpt; 2]> {
@@ -219,10 +228,7 @@ impl CaptureExcerptPairPlan {
     }
 }
 
-fn publish_pair(
-    parent: &Path,
-    write: impl FnOnce(&Path) -> Result<[CaptureExcerpt; 2]>,
-) -> Result<CaptureExcerptPair> {
+fn publish_pair<T>(parent: &Path, write: impl FnOnce(&Path, &Path) -> Result<T>) -> Result<T> {
     ensure!(parent.is_absolute(), "Choose an absolute export folder");
     const PREFIX: &str = ".w11term-packet-excerpts-";
     let stage = tempfile::Builder::new().prefix(PREFIX).tempdir_in(parent)?;
@@ -233,20 +239,16 @@ fn publish_pair(
         .and_then(|name| name.strip_prefix(PREFIX))
         .context("Naming the packet excerpt folder")?;
     let folder = parent.join(format!("packet-excerpts-{suffix}"));
-    let mut excerpts = write(stage.path())?;
-    for excerpt in &mut excerpts {
-        excerpt.path = folder.join(
-            excerpt
-                .path
-                .file_name()
-                .context("Naming a packet excerpt")?,
-        );
-    }
+    let prepared = write(stage.path(), &folder)?;
     crate::local_files::publish_new_directory(stage.path(), &folder)
         .with_context(|| format!("Publishing paired excerpts in {}", folder.display()))?;
     // The old staging name is free after the move. Disarm its cleanup.
     let _ = stage.keep();
-    Ok(CaptureExcerptPair { folder, excerpts })
+    Ok(prepared)
+}
+
+fn published_capture_path(path: &Path, folder: &Path) -> Result<PathBuf> {
+    Ok(folder.join(path.file_name().context("Naming a packet excerpt")?))
 }
 
 impl CaptureExcerptPlan {

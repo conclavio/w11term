@@ -682,6 +682,24 @@ try {
     [IO.File]::WriteAllText($dropFixture, (ConvertTo-Json -InputObject @($reversed) -Compress))
     Invoke-Button (Wait-Until 'drop a copied packet excerpt folder' { Find-Element 'Drop fixture diagnostic' $button })
     Wait-ExcerptComparison -Reversed
+
+    $zipPath = Join-Path $State 'shared packet excerpts.zip'
+    $null = & $Cli pack-packet-excerpts $folder --output-file $zipPath
+    if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the ZIP drop fixture' }
+    $received = Join-Path $State 'shared excerpts destination'
+    $null = [IO.Directory]::CreateDirectory($received)
+    Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
+    [IO.File]::WriteAllText($dropFixture, (ConvertTo-Json -InputObject @($zipPath) -Compress))
+    Invoke-Button (Wait-Until 'drop a packet excerpt ZIP' { Find-Element 'Drop fixture diagnostic' $button })
+    $dialog = Wait-Until 'owned extraction destination for a dropped ZIP' {
+        Find-OwnedDialog 'Choose a folder for imported packet excerpts'
+    }
+    Select-DialogItem $dialog 'shared excerpts destination'
+    $null = Wait-Until 'accept the extraction destination' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-ExcerptComparison
+    if (!(Get-ChildItem -LiteralPath $received -Directory -Filter 'packet-excerpts-*')) {
+        throw 'The dropped ZIP was not extracted to the selected folder'
+    }
 } finally {
     Close-Artifact
 }

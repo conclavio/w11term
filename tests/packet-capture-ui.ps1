@@ -364,6 +364,16 @@ function Invoke-ExcerptHistoryAction([string]$Label, [string]$Action) {
     })
 }
 
+function Open-PacketZip([string]$Path) {
+    Click ('Open saved diagnostic' + [char]0x2026)
+    $dialog = Wait-Until 'owned diagnostic picker for the ZIP' { Find-OwnedDialog 'Open saved diagnostic' }
+    $null = Wait-Until 'enter the saved ZIP path' { [FixtureDialog]::SetFilename($dialog, $Path, '') }
+    $null = Wait-Until 'select the ZIP' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-Until 'owned packet ZIP extraction destination' {
+        Find-OwnedDialog 'Choose a folder for imported packet excerpts'
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -1469,6 +1479,59 @@ try {
     $null = Wait-Until 'the history menu can open the After excerpt by itself' {
         (Test-CaptureFile $pairedAfter) -and !(Find-Element 'Back to capture' $button)
     }
+
+    Click 'Return to diagnostics overview'
+    Invoke-ExcerptHistoryAction $pairLabel ('Save pair as ZIP' + [char]0x2026)
+    $dialog = Wait-Until 'owned packet ZIP save dialog' { Find-OwnedDialog 'Save packet excerpt ZIP' }
+    $sourcePair = Split-Path -Parent $pairedBefore
+    $suggestedZip = [IO.Path]::GetFileName($sourcePair) + '.zip'
+    $sharedArchive = Join-Path $State 'viewer shared pair.zip'
+    $null = Wait-Until 'replace the suggested ZIP filename' {
+        [FixtureDialog]::SetFilename($dialog, $sharedArchive, $suggestedZip)
+    }
+    $null = Wait-Until 'confirm ZIP export' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the ZIP export is announced after publication' {
+        [IO.File]::Exists($sharedArchive) -and (Find-Element "Saved packet excerpt ZIP${dot}$sharedArchive")
+    }
+
+    $received = Join-Path $State 'received packet pairs'
+    $null = [IO.Directory]::CreateDirectory($received)
+    $dialog = Open-PacketZip $sharedArchive
+    $null = Wait-Until 'cancel ZIP import' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancelling import leaves the overview usable' {
+        $open = Find-Element ('Open saved diagnostic' + [char]0x2026) $button
+        $open -and $open.Current.IsEnabled -and !(Find-OwnedDialog 'Choose a folder for imported packet excerpts')
+    }
+    if (Get-ChildItem -LiteralPath $received -Force) { throw 'A cancelled import left files behind' }
+
+    $dialog = Open-PacketZip $sharedArchive
+    Select-DialogItem $dialog 'received packet pairs'
+    $null = Wait-Until 'confirm ZIP extraction destination' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the imported ZIP opens as a mixed-format comparison' {
+        (Find-Element "Before${dot}before.pcap${dot}PCAP") -and
+            (Find-Element "After${dot}after.pcapng${dot}PCAPNG") -and
+            (Find-Element 'Back to capture' $button)
+    }
+    $receivedPair = (Get-ChildItem -LiteralPath $received -Directory -Filter 'packet-excerpts-*').FullName
+    if (!$receivedPair) { throw 'The ZIP import did not publish a pair' }
+    foreach ($name in @('before.pcap', 'after.pcapng', 'w11term-packet-excerpts.json')) {
+        $expected = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $sourcePair $name)))
+        if ($expected -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $receivedPair $name)))) {
+            throw "The native ZIP round trip changed $name"
+        }
+    }
+    $receivedBefore = Join-Path $receivedPair 'before.pcap'
+    $receivedAfter = Join-Path $receivedPair 'after.pcapng'
+    $null = Wait-Until 'the imported files enter history as a pair in order' {
+        $catalog = [IO.File]::ReadAllText($pairCatalogPath) | ConvertFrom-Json
+        $catalog.entries | Where-Object {
+            $_.paths.Count -eq 2 -and
+                [FixtureDialog]::SameFile($receivedBefore, $_.paths[0]) -and
+                [FixtureDialog]::SameFile($receivedAfter, $_.paths[1])
+        }
+    }
+    Click 'Back to capture'
+    $null = Wait-Until 'the Before side now opens from the imported folder' { Test-CaptureFile $receivedBefore }
 } finally {
     Close-FixtureApp $app
 }

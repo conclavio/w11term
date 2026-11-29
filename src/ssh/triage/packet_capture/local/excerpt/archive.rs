@@ -1,12 +1,12 @@
 use super::{
-    CaptureExcerpt, CaptureExcerptPair, SourceStamp, manifest, open_source, publish_pair,
-    read_format,
+    CaptureExcerpt, CaptureExcerptPair, LocalCapture, SourceStamp, manifest, open_source,
+    publish_pair, published_capture_path, read_format,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs::File,
     io::{self, BufReader, Read, Seek, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -16,27 +16,53 @@ const MAX_ZIP_BYTES: u64 = 2 * MAX_CAPTURE_BYTES + 16 * 1024 * 1024;
 impl CaptureExcerptPair {
     /// Write a portable ZIP containing exactly the two excerpts and their optional manifest.
     pub fn pack_folder(folder: &Path, destination: &Path) -> Result<()> {
+        let paths = Self::paths_in(folder)?;
+        Self::write_zip(folder, paths.each_ref().map(PathBuf::as_path), destination)
+    }
+
+    /// Pack the exact files from an existing Diagnostics entry.
+    pub fn pack_saved_pair(paths: [&Path; 2], destination: &Path) -> Result<()> {
+        let folder = paths[0]
+            .parent()
+            .filter(|folder| paths[1].parent() == Some(folder))
+            .context("The two excerpts must share an export folder")?;
+        let current = Self::paths_in(folder)?;
+        ensure!(
+            current.each_ref().map(PathBuf::as_path) == paths,
+            "The saved excerpt files changed. Reopen the folder before exporting its ZIP"
+        );
+        Self::write_zip(folder, paths, destination)
+    }
+
+    fn write_zip(folder: &Path, paths: [&Path; 2], destination: &Path) -> Result<()> {
         ensure!(
             destination.is_absolute(),
             "Choose an absolute packet excerpt ZIP path"
         );
-        let paths = Self::paths_in(folder)?;
         let (verification, manifest_bytes) = manifest::Manifest::read_document(folder)?
             .map_or(([None, None], None), |(manifest, bytes)| {
                 (manifest.into_parts().0.map(Some), Some(bytes))
             });
         crate::transcript::save_with(destination, false, |file| {
-            write_archive(
-                file,
-                paths.iter().map(|path| path.as_path()).zip(verification),
-                manifest_bytes,
-            )
-            .map_err(io::Error::other)
+            write_archive(file, paths.into_iter().zip(verification), manifest_bytes)
+                .map_err(io::Error::other)
         })
     }
 
     /// Validate and unpack a portable ZIP into a newly published pair folder.
     pub fn unpack_archive(archive: &Path, parent: &Path) -> Result<Self> {
+        let (folder, captures) = Self::unpack_and_open(archive, parent)?;
+        Ok(Self {
+            folder,
+            excerpts: captures.map(|capture| CaptureExcerpt {
+                path: capture.path,
+                packets: capture.summary.stats.packets,
+            }),
+        })
+    }
+
+    /// Return the validated captures at their published paths for immediate comparison.
+    pub fn unpack_and_open(archive: &Path, parent: &Path) -> Result<(PathBuf, [LocalCapture; 2])> {
         ensure!(
             archive.is_absolute(),
             "Choose an absolute packet excerpt ZIP path"
@@ -59,18 +85,18 @@ impl CaptureExcerptPair {
             !archive.has_overlapping_entries()?,
             "Overlapping packet excerpt ZIP entries"
         );
-        publish_pair(parent, |stage| {
+        publish_pair(parent, |stage, folder| {
             unpack_entries(&mut archive, stage)?;
             let file = archive.into_inner();
             ensure!(
                 stamp == SourceStamp::from(&file.get_ref().metadata()?),
                 "The packet excerpt ZIP changed during extraction"
             );
-            let excerpts = Self::open(Self::paths_in(stage)?)?;
-            Ok(excerpts.map(|capture| CaptureExcerpt {
-                path: capture.path,
-                packets: capture.summary.stats.packets,
-            }))
+            let mut captures = Self::open(Self::paths_in(stage)?)?;
+            for capture in &mut captures {
+                capture.path = published_capture_path(&capture.path, folder)?;
+            }
+            Ok((folder.to_owned(), captures))
         })
     }
 }

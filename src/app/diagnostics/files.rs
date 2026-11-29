@@ -1,7 +1,8 @@
-use super::file_picker::DiagnosticStage;
+use super::file_picker::{DiagnosticStage, PacketExcerptFolderMode};
 use super::*;
 use anyhow::{Result, bail, ensure};
 use std::path::PathBuf;
+use w11term::ssh::PacketCaptureExcerptPair;
 
 pub enum Action {
     Browse,
@@ -22,6 +23,9 @@ pub enum Pick {
 pub enum Selection {
     Files(Pick, Artifact),
     ExcerptFolder(PathBuf),
+    ExcerptArchive(PathBuf),
+    ImportArchive { archive: PathBuf, parent: PathBuf },
+    ArchiveSaved(PathBuf),
 }
 
 fn message(action: Action) -> Message {
@@ -75,6 +79,25 @@ fn picked_artifact(paths: Vec<PathBuf>, stage: DiagnosticStage) -> Result<Option
     Ok(Some(artifact))
 }
 
+fn open_selection(paths: Vec<PathBuf>) -> Result<Option<Selection>> {
+    if let [path] = paths.as_slice()
+        && path.is_absolute()
+    {
+        if path.is_dir() {
+            return Ok(Some(Selection::ExcerptFolder(path.clone())));
+        }
+        if path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+        {
+            return Ok(Some(Selection::ExcerptArchive(path.clone())));
+        }
+    }
+    Ok(picked_artifact(paths, DiagnosticStage::Open)?
+        .map(|artifact| Selection::Files(Pick::Open, artifact)))
+}
+
 impl TerminalApp {
     pub(super) fn diagnostics_file_actions(&self, ctx: &ViewContext<Self>) -> Vec<KeyedView> {
         let idle = self.diagnostics_recent.file_picker.is_none();
@@ -101,7 +124,9 @@ impl TerminalApp {
                             .on_click(ctx.callback(|_| message(Action::BrowseExcerptFolder)))
                             .content("Open paired packet excerpts…"),
                         TextBlock::new()
-                            .text("Drop a diagnostic file or packet excerpt folder here")
+                            .text(
+                                "Drop a diagnostic file, packet excerpt folder or packet ZIP here",
+                            )
                             .text_wrapping(TextWrapping::Wrap),
                     )),
                 ),
@@ -167,16 +192,7 @@ impl TerminalApp {
                     .into_iter()
                     .map(|item| PathBuf::from(item.path))
                     .collect();
-                self.resolve_diagnostic_selection(ctx, move || {
-                    if let [path] = paths.as_slice()
-                        && path.is_absolute()
-                        && path.is_dir()
-                    {
-                        return Ok(Some(Selection::ExcerptFolder(path.clone())));
-                    }
-                    Ok(picked_artifact(paths, DiagnosticStage::Open)?
-                        .map(|artifact| Selection::Files(Pick::Open, artifact)))
-                });
+                self.resolve_diagnostic_selection(ctx, move || open_selection(paths));
                 return;
             }
             Action::Dropped(_) => return,
@@ -227,6 +243,21 @@ impl TerminalApp {
                 );
                 self.note_comparison_busy(started);
             }
+            Ok(Some(Selection::ExcerptArchive(archive))) => {
+                self.browse_packet_zip_destination(archive, ctx)
+            }
+            Ok(Some(Selection::ImportArchive { archive, parent })) => {
+                self.diagnostics_recent.status = None;
+                let started = self.compare_saved_packet_captures(
+                    packet_capture::SavedComparison::ExcerptArchive { archive, parent },
+                    ctx,
+                );
+                self.note_comparison_busy(started);
+            }
+            Ok(Some(Selection::ArchiveSaved(path))) => {
+                self.diagnostics_recent.status =
+                    Some(format!("Saved packet excerpt ZIP · {}", path.display()));
+            }
             Ok(Some(Selection::Files(Pick::Baseline, before))) => {
                 self.browse_diagnostic(before.paths[0].clone(), Pick::Candidate(before), ctx);
             }
@@ -253,6 +284,9 @@ impl TerminalApp {
                 owner,
                 file_picker::Purpose::OpenDiagnostic { path, stage },
             )?;
+            if matches!(pick, Pick::Open) {
+                return open_selection(paths);
+            }
             Ok(picked_artifact(paths, stage)?.map(|artifact| Selection::Files(pick, artifact)))
         });
     }
@@ -262,9 +296,59 @@ impl TerminalApp {
             return;
         };
         self.resolve_diagnostic_selection(ctx, move || {
-            let purpose = file_picker::Purpose::PacketExcerptFolder { path, save: false };
+            let purpose = file_picker::Purpose::PacketExcerptFolder {
+                path,
+                mode: PacketExcerptFolderMode::Open,
+            };
             Ok(file_picker::pick(owner, purpose)?
                 .map(|folder| Selection::ExcerptFolder(folder.path)))
+        });
+    }
+
+    fn browse_packet_zip_destination(&mut self, archive: PathBuf, ctx: &ComponentContext<Self>) {
+        if self.packet_capture.pending.is_some() {
+            self.note_comparison_busy(false);
+            return;
+        }
+        let Some(owner) = self.keyboard.hwnd().map(|hwnd| hwnd.0 as usize) else {
+            return;
+        };
+        self.resolve_diagnostic_selection(ctx, move || {
+            let purpose = file_picker::Purpose::PacketExcerptFolder {
+                path: archive.clone(),
+                mode: PacketExcerptFolderMode::Import,
+            };
+            Ok(
+                file_picker::pick(owner, purpose)?.map(|folder| Selection::ImportArchive {
+                    archive,
+                    parent: folder.path,
+                }),
+            )
+        });
+    }
+
+    pub(super) fn browse_packet_zip_export(
+        &mut self,
+        artifact: &Artifact,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some((paths, folder)) = packet_archive_source(artifact) else {
+            return;
+        };
+        let Some(owner) = self.keyboard.hwnd().map(|hwnd| hwnd.0 as usize) else {
+            return;
+        };
+        let paths = paths.map(Path::to_path_buf);
+        let purpose = file_picker::Purpose::SavePacketExcerptZip(folder.to_owned());
+        self.resolve_diagnostic_selection(ctx, move || {
+            let Some(destination) = file_picker::pick(owner, purpose)? else {
+                return Ok(None);
+            };
+            PacketCaptureExcerptPair::pack_saved_pair(
+                paths.each_ref().map(PathBuf::as_path),
+                &destination.path,
+            )?;
+            Ok(Some(Selection::ArchiveSaved(destination.path)))
         });
     }
 

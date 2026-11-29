@@ -41,12 +41,21 @@ pub enum Action {
 pub enum RecentAction {
     Open,
     OpenExcerpt(usize),
+    SaveExcerptZip,
     Pin(bool),
     CopyPaths,
     Forget,
     SetBaseline,
     ClearBaseline,
     Compare(Arc<Entry>),
+}
+
+fn packet_archive_source(artifact: &Artifact) -> Option<([&Path; 2], &Path)> {
+    let paths = artifact.packet_excerpt_pair()?;
+    let folder = paths[0]
+        .parent()
+        .filter(|folder| paths[1].parent() == Some(folder))?;
+    Some((paths, folder))
 }
 
 enum Edit {
@@ -256,8 +265,11 @@ fn diagnostic_file_menu(
             items.extend([
                 MenuItem::item("open-before", "Open Before capture"),
                 MenuItem::item("open-after", "Open After capture"),
-                MenuItem::separator("file-actions"),
             ]);
+            if packet_archive_source(&entry.artifact).is_some() {
+                items.push(MenuItem::item("save-pair-zip", "Save pair as ZIP…"));
+            }
+            items.push(MenuItem::separator("file-actions"));
         }
         items.extend([
             MenuItem::item("pin", pin),
@@ -288,6 +300,7 @@ fn diagnostic_file_menu(
                 let action = match label.as_str() {
                     "Open Before capture" => RecentAction::OpenExcerpt(0),
                     "Open After capture" => RecentAction::OpenExcerpt(1),
+                    "Save pair as ZIP…" => RecentAction::SaveExcerptZip,
                     label if label == pin => RecentAction::Pin(!entry.pinned),
                     label if label == copy => RecentAction::CopyPaths,
                     "Use as baseline" => RecentAction::SetBaseline,
@@ -546,6 +559,9 @@ impl TerminalApp {
                         {
                             self.open_saved_packet_capture(path.to_path_buf().into(), ctx);
                         }
+                    }
+                    RecentAction::SaveExcerptZip => {
+                        self.browse_packet_zip_export(&entry.artifact, ctx)
                     }
                     RecentAction::Pin(pinned) => {
                         self.edit_diagnostics_recent(Edit::Pin(entry, pinned), ctx)

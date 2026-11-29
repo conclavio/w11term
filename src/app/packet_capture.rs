@@ -85,6 +85,7 @@ pub(super) enum SavedComparison {
     Captures([CaptureInput; 2]),
     ExcerptPair([PathBuf; 2]),
     ExcerptFolder(PathBuf),
+    ExcerptArchive { archive: PathBuf, parent: PathBuf },
 }
 
 #[derive(Clone, Copy)]
@@ -1286,9 +1287,12 @@ impl TerminalApp {
             return false;
         }
         self.set_diagnostics_drawer(Some(diagnostics::Drawer::PacketCapture));
-        let ticket = self
-            .packet_capture
-            .begin("Comparing saved packet captures…");
+        let status = if matches!(saved, SavedComparison::ExcerptArchive { .. }) {
+            "Importing packet excerpt ZIP…"
+        } else {
+            "Comparing saved packet captures…"
+        };
+        let ticket = self.packet_capture.begin(status);
         work(ctx, ticket, move || {
             let outcome = match saved {
                 SavedComparison::Captures([before, after]) => {
@@ -1299,6 +1303,11 @@ impl TerminalApp {
                 SavedComparison::ExcerptPair(paths) => compare_excerpt_pair(paths)?,
                 SavedComparison::ExcerptFolder(folder) => {
                     compare_excerpt_pair(PacketCaptureExcerptPair::paths_in(&folder)?)?
+                }
+                SavedComparison::ExcerptArchive { archive, parent } => {
+                    let (_, captures) =
+                        PacketCaptureExcerptPair::unpack_and_open(&archive, &parent)?;
+                    build_excerpt_comparison(captures)
                 }
             };
             Ok(Some(outcome))
@@ -1717,7 +1726,7 @@ impl TerminalApp {
             let plan = prepare()?;
             let purpose = file_picker::Purpose::PacketExcerptFolder {
                 path: plan.before_source().to_owned(),
-                save: true,
+                mode: file_picker::PacketExcerptFolderMode::Export,
             };
             let Some(folder) = file_picker::pick(owner, purpose)? else {
                 return Ok(None);
@@ -2212,12 +2221,14 @@ fn compare_captures(
 }
 
 fn compare_excerpt_pair(paths: [PathBuf; 2]) -> anyhow::Result<Outcome> {
-    let [before, after] = PacketCaptureExcerptPair::open(paths)?.map(OpenedCapture::plain);
-    Ok(build_capture_comparison(
-        before,
-        after,
-        ComparisonSource::SavedExcerptPair,
-    ))
+    Ok(build_excerpt_comparison(PacketCaptureExcerptPair::open(
+        paths,
+    )?))
+}
+
+fn build_excerpt_comparison(captures: [LocalPacketCapture; 2]) -> Outcome {
+    let [before, after] = captures.map(OpenedCapture::plain);
+    build_capture_comparison(before, after, ComparisonSource::SavedExcerptPair)
 }
 
 fn build_capture_comparison(

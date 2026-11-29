@@ -1880,6 +1880,8 @@ For an offline report from that folder, use `w11term-cli compare-packet-excerpts
 
 Use `w11term-cli pack-packet-excerpts FOLDER --output-file pair.zip` to share the captures and their manifest as one ZIP. Use `w11term-cli unpack-packet-excerpts pair.zip --output-dir DIR` to validate the ZIP and publish a new pair folder. Open or compare the folder shown in the JSON reply with the usual commands. Both operations verify the capture digests when the manifest is present. Each archived capture has a 1 GiB limit.
 
+In Diagnostics overview, choose **Save pair as ZIP…** from the pair's file menu. To import a ZIP, choose **Open saved diagnostic…** or drop the ZIP onto the saved diagnostics area, then choose a parent folder. w11term validates the ZIP, opens the extracted pair for comparison, and adds it to history.
+
 ```powershell
 $summary = & $ctl inspect-packet-capture '.\loopback.pcap' | ConvertFrom-Json
 $summary.packets
