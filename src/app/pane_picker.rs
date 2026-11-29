@@ -396,6 +396,7 @@ pub(super) struct Picker {
     palette_pin: std::cell::OnceCell<Callback<()>>,
     pub(super) palette_search_help: bool,
     bookmarks: Option<Result<Vec<BookmarkEntry>, &'static str>>,
+    sftp_bookmarks: Option<Result<file_drawer::BookmarkList, String>>,
     saved_manuals: Option<Result<command_reference::SavedManualLookup, String>>,
     workspaces: workspace_search::State,
     text: text_search::Results,
@@ -497,6 +498,20 @@ impl Picker {
             Some(Err(message)) => Some(message),
             Some(Ok(_)) => None,
         }
+    }
+
+    pub(super) fn sftp_bookmark_error(&self, app: &TerminalApp) -> Option<&str> {
+        let Mode::Commands(Search::SftpBookmarks(origin)) = self.mode else {
+            return None;
+        };
+        if app.sftp_bookmark_origin() != Some(origin) {
+            return Some("The SSH connection changed. Reopen SFTP bookmark search.");
+        }
+        self.sftp_bookmarks
+            .as_ref()?
+            .as_ref()
+            .err()
+            .map(String::as_str)
     }
 
     pub(super) fn saved_manual_status(&self) -> Option<&str> {
@@ -1155,6 +1170,24 @@ impl TerminalApp {
         );
     }
 
+    pub(super) fn open_sftp_bookmark_search(
+        &mut self,
+        origin: clipboard_paste::Origin,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.picker.is_some() || self.sftp_bookmark_origin() != Some(origin) {
+            return;
+        }
+        let bookmarks = self
+            .sftp_bookmark_list(origin)
+            .map_err(|error| format!("{error:#}"));
+        self.start_picker(Mode::Commands(Search::SftpBookmarks(origin)), ctx);
+        if let Some(picker) = &mut self.picker {
+            picker.sftp_bookmarks = Some(bookmarks);
+            self.refresh_open_commands();
+        }
+    }
+
     pub(super) fn saved_manuals_read(
         &mut self,
         launch: &Arc<()>,
@@ -1357,6 +1390,13 @@ impl TerminalApp {
             Mode::Commands(command_palette::Search::Bookmarks(origin, screen)) => {
                 self.bookmark_rows(origin, screen, query)
             }
+            Mode::Commands(Search::SftpBookmarks(origin)) => self
+                .picker
+                .as_ref()
+                .filter(|_| self.sftp_bookmark_origin() == Some(origin))
+                .and_then(|picker| picker.sftp_bookmarks.as_ref()?.as_ref().ok())
+                .map(|bookmarks| bookmarks.search_rows(origin, query))
+                .unwrap_or_default(),
             Mode::Commands(command_palette::Search::SavedManuals) => self
                 .picker
                 .as_ref()
@@ -1690,6 +1730,7 @@ impl TerminalApp {
             palette_pin: std::cell::OnceCell::new(),
             palette_search_help: false,
             bookmarks: None,
+            sftp_bookmarks: None,
             saved_manuals: None,
             workspaces: workspace_search::State::default(),
             text: text_search::Results::default(),

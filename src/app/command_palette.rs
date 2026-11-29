@@ -17,6 +17,7 @@ pub(super) const FIND_CLOSED_TAB_LABEL: &str = "Recently closed tabs…";
 pub(super) const FIND_COMMAND_HISTORY_LABEL: &str = "Find command history…";
 pub(super) const FIND_RUNNING_COMMANDS_LABEL: &str = "Find running commands…";
 pub(super) const FIND_BOOKMARK_LABEL: &str = "Find scrollback bookmark…";
+const FIND_SFTP_BOOKMARK_LABEL: &str = "Find SFTP bookmark…";
 pub(super) const FIND_SAVED_MANUAL_LABEL: &str = "Find saved manual…";
 const FIND_SAVED_COMMAND_LABEL: &str = "Find saved command…";
 pub(super) const FIND_PROFILE_LABEL: &str = "Find profile…";
@@ -54,6 +55,7 @@ pub(super) enum Search {
     GroupRuns(TabId),
     WindowGroupRuns(WindowRunScope),
     Bookmarks(clipboard_paste::Origin, BookmarkScreen),
+    SftpBookmarks(clipboard_paste::Origin),
     SavedManuals,
 }
 
@@ -72,6 +74,7 @@ impl Search {
                 | Self::ClosedTabs
                 | Self::CommandHistory
                 | Self::Bookmarks(..)
+                | Self::SftpBookmarks(_)
                 | Self::SavedManuals
                 | Self::SavedCommands(_)
                 | Self::Profiles(_)
@@ -111,6 +114,7 @@ impl Search {
                 axis: Axis::Rows, ..
             }) => "Search profiles to split below",
             Self::Bookmarks(..) => "Search scrollback bookmarks",
+            Self::SftpBookmarks(_) => "Search SFTP bookmarks",
             Self::SavedManuals => "Search saved manuals",
             Self::SavedCommands(_) => "Search saved commands",
             Self::GroupRecent(_) => "Search recent group commands",
@@ -154,6 +158,10 @@ impl Search {
             Self::Profiles(_) => "No matching profiles",
             Self::Bookmarks(..) if query.is_empty() => "No retained scrollback bookmarks",
             Self::Bookmarks(..) => "No matching scrollback bookmarks",
+            Self::SftpBookmarks(_) if query.trim().is_empty() => {
+                "No bookmarked folders for this SSH connection"
+            }
+            Self::SftpBookmarks(_) => "No matching SFTP bookmarks",
             Self::SavedManuals if query.trim().is_empty() => "No saved manuals",
             Self::SavedManuals => "No matching saved manuals",
             _ => "No matching commands",
@@ -164,6 +172,8 @@ impl Search {
 #[derive(Clone, Debug, PartialEq)]
 pub enum CommandId {
     UnavailablePin(w11term::palette_pins::Entry),
+    FindSftpBookmark(Option<clipboard_paste::Origin>),
+    OpenSftpBookmark(clipboard_paste::Origin, String, String),
     Menu(String),
     MoveTabToExistingWindow(Option<TabId>, u64),
     MovePaneToNewWindow(Option<u64>),
@@ -829,6 +839,13 @@ impl TerminalApp {
             enabled: pane.is_some() && self.export.pending.is_none(),
         });
         let frame = live.map(|tab| tab.session.frames.load());
+        let sftp_bookmarks = self.sftp_bookmark_origin();
+        rows.push(Row {
+            id: CommandId::FindSftpBookmark(sftp_bookmarks),
+            label: FIND_SFTP_BOOKMARK_LABEL.into(),
+            chord: String::new(),
+            enabled: sftp_bookmarks.is_some(),
+        });
         if let Some(origin) = origin
             && let Some(frame) = &frame
             && let Some(screen) = frame.bookmark_screen()
@@ -1318,6 +1335,20 @@ impl TerminalApp {
             CommandId::FindScrollbackBookmark(origin, screen) => {
                 return self.open_bookmark_search(origin, screen, ctx);
             }
+            CommandId::FindSftpBookmark(Some(origin)) => {
+                return self.open_sftp_bookmark_search(origin, ctx);
+            }
+            CommandId::OpenSftpBookmark(origin, profile, path)
+                if self.sftp_bookmark_origin() == Some(origin) =>
+            {
+                Message::Files(FileAction::OpenBookmark(
+                    origin.pane,
+                    origin.connection,
+                    profile,
+                    path,
+                ))
+            }
+            CommandId::FindSftpBookmark(None) | CommandId::OpenSftpBookmark(..) => return,
             CommandId::OpenScrollbackBookmark(origin, screen, row) => {
                 return self.reveal_bookmark(origin, screen, row);
             }
@@ -1479,6 +1510,16 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "#3 matches run 3 exactly. #3 | #12 matches either run. !#3 excludes run 3.",
                 "'ready' matches a whole word. !debug excludes a term.",
                 r"Use \ to escape rule punctuation, as in \^ready\$.",
+            ],
+        ),
+        Search::SftpBookmarks(_) => (
+            "SFTP bookmark search syntax",
+            [
+                "bldout matches build-output by letters in the folder name.",
+                "'build matches a literal substring. 'logs' matches a whole word.",
+                "^/srv/ limits matches to paths under /srv. logs$ matches a path ending in logs.",
+                "!archive excludes a term. logs | work matches either term.",
+                r"Use \ to escape a space or operator. Enter opens the folder in SFTP.",
             ],
         ),
         Search::Bookmarks(..) => (
@@ -1678,6 +1719,7 @@ pub(super) fn view(
             | Search::GroupRuns(_)
             | Search::WindowGroupRuns(_)
             | Search::Bookmarks(..)
+            | Search::SftpBookmarks(_)
             | Search::SavedManuals
     ) {
         TextTrimming::CharacterEllipsis
@@ -1697,6 +1739,7 @@ pub(super) fn view(
             Search::GroupRuns(_) | Search::WindowGroupRuns(WindowRunScope::All) => "group run",
             Search::WindowGroupRuns(WindowRunScope::ArmedOutputAlerts) => "armed output alert",
             Search::Bookmarks(..) => "scrollback bookmark",
+            Search::SftpBookmarks(_) => "SFTP bookmark",
             Search::SavedManuals => "saved manual",
             Search::SavedCommands(_) => "saved command",
             _ => "command",
@@ -1743,6 +1786,7 @@ pub(super) fn view(
                     Search::RunningCommands => "Close running command search",
                     Search::Profiles(_) => "Close profile search",
                     Search::Bookmarks(..) => "Close bookmark search",
+                    Search::SftpBookmarks(_) => "Close SFTP bookmark search",
                     Search::SavedManuals => "Close saved manual search",
                     Search::SavedCommands(_) => "Close saved command search",
                     Search::GroupRecent(_) => "Close recent group command search",
@@ -1753,9 +1797,10 @@ pub(super) fn view(
         ));
     let pattern = match mode {
         Search::Window | Search::SavedCommands(_) => Some(query::Query::new(query)),
-        Search::Profiles(_) | Search::Bookmarks(..) | Search::SavedManuals => {
-            Some(query::Query::names_and_details(query))
-        }
+        Search::Profiles(_)
+        | Search::Bookmarks(..)
+        | Search::SftpBookmarks(_)
+        | Search::SavedManuals => Some(query::Query::names_and_details(query)),
         _ => None,
     }
     .filter(|query| !query.is_empty());
@@ -1819,6 +1864,17 @@ pub(super) fn view(
                             .map(|range| (range.start + offset)..(range.end + offset)),
                     );
                     [label, platform]
+                } else if matches!(mode, Search::SftpBookmarks(_)) {
+                    let name = row.label.rsplit('/').next().unwrap_or(&row.label);
+                    let [name_matches, mut path_matches] =
+                        query.highlight_fields([(name, true), (&row.label, false)]);
+                    let offset = row.label.len() - name.len();
+                    path_matches.extend(
+                        name_matches
+                            .into_iter()
+                            .map(|range| (range.start + offset)..(range.end + offset)),
+                    );
+                    [path_matches, Vec::new()]
                 } else if let Some(name) = row.saved_command_name()
                     && let Some(prefix) = row.label.strip_suffix(name)
                 {
@@ -1877,6 +1933,7 @@ pub(super) fn view(
                         picker
                             .window_history_status()
                             .or_else(|| picker.bookmark_status(app))
+                            .or_else(|| picker.sftp_bookmark_error(app))
                             .or_else(|| picker.saved_manual_status())
                     })
                     .unwrap_or_else(|| {

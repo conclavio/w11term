@@ -1,4 +1,5 @@
 use super::*;
+use command_palette::{CommandId, Row, query::Query};
 use w11term::profiles::{BookmarkPeer, bookmark_directory};
 
 #[derive(Clone)]
@@ -10,12 +11,38 @@ pub enum Action {
     Remove(String),
 }
 
-pub(super) struct List {
+pub(in crate::app) struct List {
     pub(super) profile: String,
     paths: Vec<String>,
 }
 
 impl List {
+    pub(in crate::app) fn search_rows(
+        &self,
+        origin: clipboard_paste::Origin,
+        query: &str,
+    ) -> Vec<Row> {
+        let pattern = Query::names_and_details(query);
+        let mut rows = self
+            .paths
+            .iter()
+            .filter_map(|path| {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                let rank = pattern.rank(name, &name.to_lowercase(), &path.to_lowercase())?;
+                Some((rank, path))
+            })
+            .collect::<Vec<_>>();
+        rows.sort_by_key(|(rank, _)| *rank);
+        rows.into_iter()
+            .map(|(_, path)| Row {
+                id: CommandId::OpenSftpBookmark(origin, self.profile.clone(), path.clone()),
+                label: path.clone(),
+                chord: String::new(),
+                enabled: true,
+            })
+            .collect()
+    }
+
     pub(super) fn panel(
         &self,
         files: &FileDrawer,
@@ -110,6 +137,26 @@ impl List {
 }
 
 impl FileDrawer {
+    pub(super) fn check_bookmark(
+        &mut self,
+        store: &ProfileStore,
+        profile: &str,
+        peer: &BookmarkPeer,
+        path: &str,
+    ) -> Result<()> {
+        let paths = store.list_bookmarks(profile, peer)?;
+        let found = paths.iter().any(|saved| saved == path);
+        if let Some(list) = self
+            .bookmarks
+            .as_mut()
+            .filter(|list| list.profile == profile)
+        {
+            list.paths = paths;
+        }
+        ensure!(found, "This bookmark was removed");
+        Ok(())
+    }
+
     pub(super) fn bookmark_action(
         &mut self,
         pane: u64,
@@ -152,12 +199,7 @@ impl FileDrawer {
             }
             Action::Remove(path) => store.remove_bookmark(profile, &peer, &path)?,
             Action::Open(path) => {
-                let paths = store.list_bookmarks(profile, &peer)?;
-                let found = paths.contains(&path);
-                if let Some(list) = &mut self.bookmarks {
-                    list.paths = paths;
-                }
-                ensure!(found, "This bookmark was removed");
+                self.check_bookmark(store, profile, &peer, &path)?;
                 let description = format!("bookmark {path}");
                 return self.browse_named(pane, session, path, description, None, context);
             }
@@ -170,5 +212,96 @@ impl FileDrawer {
             paths,
         });
         Ok(())
+    }
+}
+
+impl TerminalApp {
+    pub(in crate::app) fn sftp_bookmark_origin(&self) -> Option<clipboard_paste::Origin> {
+        let active = self.tabs.active_id()?;
+        let Page::Terminal(tab) = &self.tabs.get(active)?.page else {
+            return None;
+        };
+        let frame = tab.session.frames.load();
+        if !tab.files.can_reveal_path()
+            || tab.profile_name.is_none()
+            || frame.prompt.is_some()
+            || tab.session.prompts.current().is_some()
+        {
+            return None;
+        }
+        tab.session.ssh_connection_at(frame.connection_generation)?;
+        Some(clipboard_paste::Origin {
+            pane: tab.session.pane_id,
+            group: self.tabs.group_id(active)?,
+            connection: frame.connection_generation,
+        })
+    }
+
+    pub(in crate::app) fn sftp_bookmark_list(
+        &self,
+        origin: clipboard_paste::Origin,
+    ) -> Result<List> {
+        ensure!(
+            self.sftp_bookmark_origin() == Some(origin),
+            "The SSH connection has changed"
+        );
+        let tab = self
+            .tabs
+            .active()
+            .and_then(|active| match &active.page {
+                Page::Terminal(tab) => Some(tab),
+                _ => None,
+            })
+            .context("The SSH pane has closed")?;
+        let profile = tab
+            .profile_name
+            .clone()
+            .context("Bookmarks require a saved SSH profile")?;
+        let connection = tab
+            .session
+            .ssh_connection_at(origin.connection)
+            .context("The SSH connection has changed")?;
+        let paths = self
+            .store
+            .list_bookmarks(&profile, &BookmarkPeer::from_connection(&connection))?;
+        Ok(List { profile, paths })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn searches_folder_names_and_literal_paths_without_changing_spelling() {
+        let origin = clipboard_paste::Origin {
+            pane: 7,
+            group: 3,
+            connection: 2,
+        };
+        let list = List {
+            profile: "Fleet".into(),
+            paths: [
+                "/",
+                "/build/Pilot's Work",
+                "/build/archive/Pilot's Work",
+                "/tmp/Pilot's Work",
+                "/build/雪 logs",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        };
+        let rows = list.search_rows(origin, "^/build/ pltwrk !archive");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].id,
+            CommandId::OpenSftpBookmark(origin, "Fleet".into(), "/build/Pilot's Work".into())
+        );
+        assert_eq!(
+            list.search_rows(origin, r"^/build/雪\ logs$")[0].label,
+            "/build/雪 logs"
+        );
+        assert_eq!(list.search_rows(origin, "^/$")[0].label, "/");
+        assert!(list.search_rows(origin, "arcv pltwrk").is_empty());
     }
 }

@@ -4292,6 +4292,7 @@ async fn native_sftp_bookmarks_reopen_on_the_active_channel_and_preserve_the_old
             "/Pilot's Work/deeper",
             "/Pilot's Work",
             "/",
+            "/Pilot's Work",
             "/",
             "/stable",
             "/Pilot's Work",

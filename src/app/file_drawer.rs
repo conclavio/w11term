@@ -38,6 +38,7 @@ mod toolbar;
 mod transfer_queue;
 mod uploads;
 
+pub(super) use bookmarks::List as BookmarkList;
 use folder_batch::{Kind as FolderBatchKind, Origin as FolderBatchOrigin};
 use history::{FolderHistory, HistoryDirection};
 pub use preview::PreviewKind;
@@ -109,6 +110,7 @@ pub enum FileAction {
     ShowTransfer(u64),
     ShowSavedDownload(u64, SavedDownload),
     Bookmarks(u64, u64, bookmarks::Action),
+    OpenBookmark(u64, u64, String, String),
     ResetDefaultFolder(u64, u64, SftpStartFolder),
     OpenDefaultFolder(u64, u64, SftpStartFolder),
     Search(u64, u64, find::Action),
@@ -3505,6 +3507,7 @@ impl TerminalApp {
             | ShowSavedDownload(id, _)
             | Close(id)
             | Bookmarks(id, ..)
+            | OpenBookmark(id, ..)
             | ResetDefaultFolder(id, ..)
             | OpenDefaultFolder(id, ..)
             | Search(id, ..)
@@ -3599,7 +3602,10 @@ impl TerminalApp {
                 || self.diagnostics_open
                 || self.triage.open
                 || self.packet_capture.open)
-            && matches!(action, Toggle | OpenHere | ShowTransfer(_))
+            && matches!(
+                action,
+                Toggle | OpenHere | ShowTransfer(_) | OpenBookmark(..)
+            )
         {
             self.command_reference.close();
             self.diagnostics_open = false;
@@ -3752,6 +3758,22 @@ impl TerminalApp {
                     )?;
                 }
                 Bookmarks(..) => {}
+                OpenBookmark(_, generation, profile, path)
+                    if may_open_dialog
+                        && generation == files.generation
+                        && files.can_reveal_path() =>
+                {
+                    let (current, peer) =
+                        transfer_profile(generation).context("The SSH connection has changed")?;
+                    ensure!(current == profile, "The active SSH profile changed");
+                    files.open = true;
+                    self.initial_grid.set(None);
+                    crate::input::clear_grid();
+                    files.check_bookmark(&self.store, &profile, &peer, &path)?;
+                    let description = format!("bookmark {path}");
+                    files.browse_named(pane, session, path, description, None, context)?;
+                }
+                OpenBookmark(..) => {}
                 ResetDefaultFolder(_, generation, kind)
                 | OpenDefaultFolder(_, generation, kind)
                     if files.open

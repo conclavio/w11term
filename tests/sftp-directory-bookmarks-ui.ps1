@@ -37,6 +37,17 @@ function Bookmark-Panel {
     Invoke-SftpFolderAction $bookmarks
     $null = Wait-Until 'bookmark panel' { Find-Element 'Back to files' $button }
 }
+function Open-SftpBookmarkPicker {
+    Run-Palette ('Find SFTP bookmark' + [char]0x2026) -Enter
+    Wait-PickerEditor 'Search SFTP bookmarks' 'opening the SFTP bookmark picker'
+}
+function Jump-ToBookmark {
+    $search = Open-SftpBookmarkPicker
+    $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('^/ pltwrk !deeper')
+    $null = Wait-Until 'fuzzy bookmark match preserves the path' { Find-Element $bookmark $button }
+    Press-Key 13
+    $null = Wait-Until 'SFTP picker closes after opening the bookmark' { !(Find-Element 'Search SFTP bookmarks') }
+}
 function Assert-NoBookmark {
     if ((Find-Element $openBookmark $button) -or (Find-Element $removeBookmark $button)) {
         throw "Unexpected bookmark for '$bookmark'"
@@ -53,6 +64,17 @@ function Wait-OpenError {
         }
     }
 }
+function Focus-FixtureWindow {
+    if ([FixtureMessages]::GetForegroundWindow() -ne $window -and
+        ![FixtureMessages]::SetForegroundWindow($window)) {
+        $null = [FixtureMessages]::ShowWindowAsync($window, 7)
+        $null = Wait-Until 'fixture window to minimize' { [FixtureMessages]::IsIconic($window) }
+        $null = [FixtureMessages]::ShowWindowAsync($window, 9)
+    }
+    $null = Wait-Until 'fixture window to receive keyboard input' {
+        [FixtureMessages]::GetForegroundWindow() -eq $window -and ![FixtureMessages]::IsIconic($window)
+    }
+}
 
 for ($launch = 1; $launch -le 2; $launch++) {
     $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State "gui-$launch.log")
@@ -62,7 +84,19 @@ for ($launch = 1; $launch -le 2; $launch++) {
         $pane = ((Control @('list')).sessions | Where-Object label -eq 'palette-ssh').id
         $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','ready')
         $generation = ((Control @('list')).sessions | Where-Object id -eq $pane).connection_generation
-        Run-Palette 'SFTP files'
+        Focus-FixtureWindow
+        if ($launch -eq 1) {
+            Run-Palette 'SFTP files'
+        } else {
+            Jump-ToBookmark
+            Listing $bookmark 'bookmark-witness.txt'
+            Click ('Go to folder' + [char]0x2026)
+            $path = Wait-Until 'the folder navigation dialog' {
+                Find-Element 'Remote folder path' ([System.Windows.Automation.ControlType]::Edit)
+            }
+            $path.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('/')
+            Click 'Open'
+        }
         Listing '/' 'stable/'
         if ($launch -eq 1) {
             Enter-Folder "Pilot's Work"
@@ -76,8 +110,7 @@ for ($launch = 1; $launch -le 2; $launch++) {
             Click 'Back to files'
             Enter-Folder 'deeper'
             Listing "$bookmark/deeper" 'child-witness.txt'
-            Bookmark-Panel
-            Click $openBookmark
+            Jump-ToBookmark
             Listing $bookmark 'bookmark-witness.txt'
 
             $otherPane = (Control @('open','--profile','other-bookmark-profile','--activate')).pane
@@ -85,6 +118,13 @@ for ($launch = 1; $launch -le 2; $launch++) {
             $null = Control @('wait-for-text','--pane',"$otherPane",'--timeout','15','ready')
             Run-Palette 'SFTP files'
             Listing '/' 'stable/'
+            $null = Open-SftpBookmarkPicker
+            $null = Wait-Until 'a different SSH account has no bookmarked folders' {
+                (Find-Element 'No bookmarked folders for this SSH connection') -and !(Find-Element $bookmark $button)
+            }
+            Press-Key 0x1b
+            $null = Wait-Until 'Escape dismisses the other account picker' { !(Find-Element 'Search SFTP bookmarks') }
+            Wait-Focus $otherPane
             Bookmark-Panel
             Assert-NoBookmark
         } else {
@@ -92,8 +132,7 @@ for ($launch = 1; $launch -le 2; $launch++) {
             Listing '/stable' 'stable-witness.txt'
             Click 'stable-witness.txt'
             $null = Control @('sftp','--pane',"$pane",'rename',$bookmark,'/temporarily-away')
-            Bookmark-Panel
-            Click $openBookmark
+            Jump-ToBookmark
             Wait-OpenError
             Listing '/stable' 'stable-witness.txt'
             $download = 'Download' + [char]0x2026
@@ -114,8 +153,9 @@ for ($launch = 1; $launch -le 2; $launch++) {
             Listing $bookmark 'bookmark-witness.txt'
         }
     } catch {
-        $details = [IO.File]::ReadAllText((Join-Path $State "gui-$launch.log"))
-        throw "$_ (launch $launch) at $($_.ScriptStackTrace). GUI: $details"
+        $failure = $_
+        $details = Get-Content -LiteralPath (Join-Path $State "gui-$launch.log") -Raw -ErrorAction SilentlyContinue
+        throw "$failure (launch $launch) at $($failure.ScriptStackTrace). GUI: $details"
     } finally {
         if (!$app.HasExited) {
             $null = $app.CloseMainWindow()
