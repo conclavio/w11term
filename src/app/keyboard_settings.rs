@@ -32,7 +32,7 @@ impl TerminalApp {
         match edit {
             Edit::Show if page.is_none() => {
                 let query = Query::new(&self.settings_filter);
-                let filter = if query.keyboard_section() {
+                let filter = if query.opens_unfiltered_keyboard() {
                     String::new()
                 } else {
                     self.settings_filter.clone()
@@ -126,7 +126,7 @@ fn shortcut_caption(shortcuts: &Shortcuts, binding: &Binding) -> String {
 }
 
 fn matches_shortcut(query: &Query, binding: &Binding, caption: &str) -> bool {
-    query.matches(&[binding.label, caption])
+    query.shortcut(binding.label, caption)
 }
 
 pub(super) fn matches_any(query: &Query, shortcuts: &Shortcuts) -> bool {
@@ -138,6 +138,7 @@ pub(super) fn matches_any(query: &Query, shortcuts: &Shortcuts) -> bool {
 pub(super) fn keyboard_view(
     page: &KeyboardPage,
     shortcuts: &Shortcuts,
+    show_search_help: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let mut rows = vec![
@@ -211,11 +212,18 @@ pub(super) fn keyboard_view(
         let query = Query::new(&page.filter);
         rows.push(KeyedView::new(
             "filter",
-            TextBox::new()
-                .automation_name("Search keyboard shortcuts")
-                .placeholder_text("Search by action or shortcut")
-                .text(&page.filter)
-                .on_text_changed(ctx.callback(|filter| Message::Keyboard(Edit::Filter(filter)))),
+            settings_search::search_with_help(
+                TextBox::new()
+                    .automation_name("Search keyboard shortcuts")
+                    .placeholder_text("Search by action or shortcut")
+                    .text(&page.filter)
+                    .on_text_changed(
+                        ctx.callback(|filter| Message::Keyboard(Edit::Filter(filter))),
+                    ),
+                show_search_help,
+                None,
+                ctx,
+            ),
         ));
         let first_result = rows.len();
         for binding in BINDINGS {
@@ -280,6 +288,16 @@ mod tests {
         let caption = shortcut_caption(&shortcuts, binding);
         assert!(matches_shortcut(
             &Query::new("palette f7"),
+            binding,
+            &caption
+        ));
+        assert!(matches_shortcut(
+            &Query::new("^keyboard$ cmdplt ^f7$ !close"),
+            binding,
+            &caption
+        ));
+        assert!(!matches_shortcut(
+            &Query::new("^keyboard$ cmdplt ^f70$"),
             binding,
             &caption
         ));

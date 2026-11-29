@@ -35,15 +35,27 @@ try {
     $edit = [System.Windows.Automation.ControlType]::Edit
     $value = [System.Windows.Automation.ValuePattern]::Pattern
     $search = Wait-Until 'Settings search editor' { Find-Element 'Search settings' $edit }
-    $search.GetCurrentPattern($value).SetValue('copyOnSelect')
+    $settingsQuery = '^interaction$ atcpsl !block'
+    $search.GetCurrentPattern($value).SetValue($settingsQuery)
     $condition = [System.Windows.Automation.AndCondition]::new(
         [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, 'Automatically copy selection'),
         [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty, $true)
     )
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-    $toggle = Wait-Until 'copy-on-select setting is visible without unrelated settings' {
+    $null = Wait-Until 'copy-on-select setting is visible without unrelated settings' {
         $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
-        if ($item -and !$item.Current.IsOffscreen -and !(Find-Element 'Edit profile palette-ssh' $button)) {
+        $item -and !$item.Current.IsOffscreen -and !(Find-Element 'Edit profile palette-ssh' $button)
+    }
+    Invoke-Button (Find-Element 'Show settings search syntax' $button)
+    $null = Wait-Until 'settings syntax guide keeps the query and matching control' {
+        (Find-Element 'Settings search syntax') -and $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition) -and
+            (Find-Element 'Search settings' $edit).GetCurrentPattern($value).Current.Value -ceq $settingsQuery
+    }
+    Invoke-Button (Find-Element 'Hide settings search syntax' $button)
+    $null = Wait-Until 'settings syntax guide closes' { !(Find-Element 'Settings search syntax') }
+    $toggle = Wait-Until 'the filtered toggle is ready after syntax help' {
+        $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+        if ($item -and !$item.Current.IsOffscreen) {
             $item.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
         }
     }
@@ -60,7 +72,7 @@ try {
     $null = Wait-Until 'a settings search with no matches has a visible status' {
         Find-Element 'No settings match this search.' -Visible
     }
-    $shortcutQuery = 'command palette f7'
+    $shortcutQuery = '^keyboard$ cmdplt ^f7$ !close'
     $search.GetCurrentPattern($value).SetValue($shortcutQuery)
     Invoke-Button (Wait-Until 'a shortcut query finds Keyboard' { Find-Element 'Keyboard' $button -Visible })
     $shortcuts = Wait-Until 'Keyboard receives the query from Settings' {
@@ -70,7 +82,7 @@ try {
     $null = Wait-Until 'only the matching shortcut is editable' {
         (Find-Element 'Edit Command palette' $button -Visible) -and !(Find-Element 'Edit Close pane' $button)
     }
-    $shortcuts.GetCurrentPattern($value).SetValue('focus left')
+    $shortcuts.GetCurrentPattern($value).SetValue('^focus fcslt left$ !right')
     $null = Wait-Until 'Keyboard can refine its own query' {
         (Find-Element 'Edit Focus left' $button -Visible) -and !(Find-Element 'Edit Command palette' $button)
     }

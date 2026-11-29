@@ -1,26 +1,46 @@
 use super::*;
 
-pub(super) struct Query(Vec<String>);
+const KEYBOARD_FIELDS: [(&str, bool); 3] = [
+    ("Tools", true),
+    ("Keyboard", true),
+    ("shortcuts keys keybindings remap", false),
+];
+
+pub(super) struct Query(command_palette::query::Query);
 
 impl Query {
     pub(super) fn new(input: &str) -> Self {
-        Self(input.split_whitespace().map(str::to_lowercase).collect())
+        Self(command_palette::query::Query::names_and_details(input))
     }
 
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    pub(super) fn matches(&self, fields: &[&str]) -> bool {
-        if self.is_empty() {
-            return true;
-        }
-        let text = fields.join(" ").to_lowercase();
-        self.0.iter().all(|term| text.contains(term))
+    pub(super) fn keyboard_section(&self) -> bool {
+        self.0
+            .rank_text_fields(KEYBOARD_FIELDS.into_iter())
+            .is_some()
     }
 
-    pub(super) fn keyboard_section(&self) -> bool {
-        self.matches(&["Tools", "Keyboard", "shortcuts keys keybindings remap"])
+    pub(super) fn opens_unfiltered_keyboard(&self) -> bool {
+        self.keyboard_section() && !self.0.has_exclusions()
+    }
+
+    pub(super) fn shortcut(&self, label: &str, caption: &str) -> bool {
+        self.0
+            .rank_text_fields(
+                [(label, true), (caption, false)]
+                    .into_iter()
+                    .chain(KEYBOARD_FIELDS),
+            )
+            .is_some()
+    }
+
+    fn setting(&self, section: &str, label: &str, keywords: &str) -> bool {
+        self.0
+            .rank_text_fields([(section, true), (label, true), (keywords, false)].into_iter())
+            .is_some()
     }
 }
 
@@ -40,7 +60,7 @@ impl<'a> Section<'a> {
     }
 
     fn setting(&mut self, label: &'static str, keywords: &str, view: impl FnOnce() -> View) {
-        if self.query.matches(&[self.title, label, keywords]) {
+        if self.query.setting(self.title, label, keywords) {
             self.rows.push(KeyedView::new(label, view()));
         }
     }
@@ -58,6 +78,47 @@ impl<'a> Section<'a> {
             StackPanel::new().spacing(12.0).keyed_children(self.rows),
         ));
     }
+}
+
+pub(super) fn search_with_help(
+    field: TextBox,
+    show_help: bool,
+    width: Option<f64>,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let help = if show_help {
+        command_palette::search_guide(
+            130.0,
+            "Settings search syntax",
+            [
+                "cmdplt matches Command palette by letters in order.",
+                "'cursor' matches a whole word. ^appearance$ selects the Appearance section.",
+                "Use ^f7$ to find shortcuts assigned exactly to F7.",
+                "!paste excludes a term. cursor | font matches either term.",
+                r"Use \ to escape a space or operator, as in ^cursor\ guide$.",
+            ],
+        )
+    } else {
+        View::empty()
+    };
+    let mut search = StackPanel::new().spacing(6.0);
+    if let Some(width) = width {
+        search = search.width(width);
+    }
+    search.children((
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .children((
+                field,
+                command_palette::search_help_button(
+                    "settings",
+                    show_help,
+                    false,
+                    ctx.callback(|_| Message::ToggleSettingsSearchHelp),
+                ),
+            )),
+        help,
+    ))
 }
 
 fn field(label: &str, control: View) -> View {
@@ -314,12 +375,16 @@ impl TerminalApp {
                     .spacing(8.0)
                     .children((
                         TextBlock::new().text("Settings").font_size(26.0),
-                        TextBox::new()
-                            .width((self.width - 64.0).clamp(1.0, 440.0))
-                            .automation_name("Search settings")
-                            .placeholder_text("Search settings")
-                            .text(&self.settings_filter)
-                            .on_text_changed(ctx.callback(Message::FilterSettings)),
+                        search_with_help(
+                            TextBox::new()
+                                .automation_name("Search settings")
+                                .placeholder_text("Search settings")
+                                .text(&self.settings_filter)
+                                .on_text_changed(ctx.callback(Message::FilterSettings)),
+                            self.settings_search_help,
+                            Some((self.width - 64.0).clamp(1.0, 440.0)),
+                            ctx,
+                        ),
                     )),
                 ScrollViewer::new().grid_row(1).content(
                     StackPanel::new()
@@ -494,10 +559,24 @@ mod tests {
 
     #[test]
     fn settings_match_words_in_any_order_across_labels_sections_and_aliases() {
-        let osc52 = &["Interaction", "Allow remote clipboard copy", "OSC 52 osc52"];
-        assert!(Query::new(" 52 REMOTE interaction ").matches(osc52));
-        assert!(Query::new("Osc52").matches(osc52));
-        assert!(!Query::new("clipboard ligatures").matches(osc52));
-        assert!(Query::new(" \t ").matches(osc52));
+        let matches = |query| {
+            Query::new(query).setting("Interaction", "Allow remote clipboard copy", "OSC 52 osc52")
+        };
+        assert!(matches(" 52 REMOTE interaction "));
+        assert!(matches("Osc52"));
+        assert!(!matches("clipboard ligatures"));
+        assert!(matches(" \t "));
+        assert!(matches("^interaction$ rmtclp 'osc52' !paste"));
+        assert!(matches(r"^allow\ remote | ^copy !paste"));
+        assert!(!matches("^interaction$ !clipboard"));
+    }
+
+    #[test]
+    fn keyboard_section_routes_exclusions_to_the_shortcut_list() {
+        assert!(Query::new("^keyboard$").opens_unfiltered_keyboard());
+        let query = Query::new("^keyboard$ !close");
+        assert!(!query.opens_unfiltered_keyboard());
+        assert!(query.shortcut("Command palette", "F7"));
+        assert!(!query.shortcut("Close pane", "Ctrl+W"));
     }
 }

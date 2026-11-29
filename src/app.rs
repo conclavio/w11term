@@ -1378,6 +1378,7 @@ pub struct TerminalApp {
     profile_action_error: Option<String>,
     profile_filter: String,
     settings_filter: String,
+    settings_search_help: bool,
     width: f64,
     selection_pending: bool,
     selection_epoch: u64,
@@ -1586,6 +1587,7 @@ pub enum Message {
     SetProfilePin(String, bool),
     FilterProfiles(String),
     FilterSettings(String),
+    ToggleSettingsSearchHelp,
     StartupProfile(String),
     ClearStartupWorkspace,
     WindowActivation(bool),
@@ -3838,6 +3840,7 @@ impl TerminalApp {
         } else {
             if settings {
                 self.settings_filter.clear();
+                self.settings_search_help = false;
             }
             self.tabs.insert(AppTab {
                 label: if settings {
@@ -5939,6 +5942,7 @@ impl Component for TerminalApp {
             profile_action_error: None,
             profile_filter: String::new(),
             settings_filter: String::new(),
+            settings_search_help: false,
             width: client_size.0,
             window_height: client_size.1,
             client_size,
@@ -7897,6 +7901,14 @@ impl Component for TerminalApp {
                     self.settings_filter = query;
                 }
             }
+            Message::ToggleSettingsSearchHelp => {
+                if matches!(
+                    self.tabs.active().map(|tab| &tab.page),
+                    Some(Page::Settings(None | Some(SettingsEditor::Keyboard(_))))
+                ) {
+                    self.settings_search_help = !self.settings_search_help;
+                }
+            }
             Message::MoveProfile(name, delta, order) => {
                 match self.store.move_profile(&name, delta, &order) {
                     Ok(catalog) => {
@@ -8608,6 +8620,7 @@ impl Component for TerminalApp {
                     keyboard_settings::keyboard_view(
                         page,
                         &self.appearance.read().unwrap().shortcuts,
+                        self.settings_search_help,
                         context,
                     )
                 }

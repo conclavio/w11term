@@ -130,6 +130,10 @@ impl Query {
         self.groups.is_empty()
     }
 
+    pub(in crate::app) fn has_exclusions(&self) -> bool {
+        self.groups.iter().flatten().any(|term| term.excluded)
+    }
+
     pub(super) fn rank(&self, label: &str, folded_label: &str, folded_chord: &str) -> Option<Rank> {
         self.rank_fields([(label, folded_label, true), ("", folded_chord, false)])
     }
