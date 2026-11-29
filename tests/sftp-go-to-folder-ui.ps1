@@ -94,6 +94,24 @@ try {
     Listing '/' 'moved/'
     Run-Palette 'SFTP files'
     $null = Wait-Until 'drawer closed' { !(Find-Element $folderAction $button) }
+    Run-Palette ('Find visited SFTP folder' + [char]0x2026) -Enter
+    $visited = Wait-PickerEditor 'Search visited SFTP folders' 'opening the visited folder picker'
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $visited.GetCurrentPattern($value).SetValue('missing')
+    $null = Wait-Until 'the failed path is missing from visited folders' {
+        Find-Element 'No matching visited folders'
+    }
+    $visited.GetCurrentPattern($value).SetValue('^/ yr1 !missing')
+    $null = Wait-Until 'the child from the abandoned branch matches its abbreviation' {
+        Find-Element "$parent/$child" $button
+    }
+    Press-Key 13
+    Listing "$parent/$child" 'witness.txt'
+    History-Buttons $true $false
+    Click 'Back'
+    Listing '/' 'moved/'
+    Run-Palette 'SFTP files'
+    $null = Wait-Until 'drawer closes after revisiting a folder' { !(Find-Element $folderAction $button) }
     foreach ($c in 'after-navigation'.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','10','after-navigation')
 } finally {

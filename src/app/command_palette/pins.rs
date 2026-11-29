@@ -43,7 +43,10 @@ impl Row {
             CommandId::ScrollToBookmark(_, true) => "previous_bookmark",
             CommandId::ScrollToBookmark(_, false) => "next_bookmark",
             CommandId::FindScrollbackBookmark(..) => "find_scrollback_bookmark",
-            CommandId::FindSftpBookmark(_) => "find_sftp_bookmark",
+            CommandId::FindSftpFolder(scope, _) => match scope {
+                SftpFolderScope::Bookmarks => "find_sftp_bookmark",
+                SftpFolderScope::Visited => "find_visited_sftp_folder",
+            },
             CommandId::FindSavedManuals => "find_saved_manuals",
             CommandId::FindSavedCommands(_) => "find_saved_commands",
             CommandId::SelectAll(_) => "select_all",

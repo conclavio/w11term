@@ -5017,6 +5017,8 @@ async fn native_go_to_folder_recovers_and_preserves_the_listing_on_error() {
             "/",
             parent,
             "/",
+            child, // Reopen a previously visited folder from the replaced branch.
+            "/",   // Back returns to the directory the picker opened from.
         ]
     );
     assert_eq!(fs::read(trace).unwrap(), b"after-navigation");
