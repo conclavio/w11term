@@ -74,7 +74,7 @@ try {
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','ready')
 
     Run-Palette $findProfile
-    Select-Search 'local PALETTE' "Palette PowerShell${dot}Local"
+    Select-Search 'local PLPSH' "Palette PowerShell${dot}Local"
     $local = Wait-Until 'the selected local profile opens in another pane' {
         ((Control @('list')).sessions | Where-Object { $_.label -ceq 'Palette PowerShell' -and $_.active }).id
     }
@@ -99,7 +99,7 @@ try {
     if (@((Control @('list')).sessions).Count -ne $ids.Count) { throw 'Canceling the split created a pane' }
 
     Invoke-NativeMenuAction 'Pane layout' $findRight
-    Select-Search "$port NORTH TEST@127.0.0.1" $north 'Search profiles to split right'
+    Select-Search "$port FLTNRTH TEST@127.0.0.1" $north 'Search profiles to split right'
     $right = Wait-Until 'SSH opens on the PowerShell tab' {
         ((Control @('list')).sessions | Where-Object {
             $_.label -ceq 'Fleet North' -and $_.active -and $_.tab_id -eq $tabId

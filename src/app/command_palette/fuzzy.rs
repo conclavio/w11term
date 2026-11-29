@@ -123,12 +123,16 @@ pub(super) fn rank(
     literal_label: &str,
     chord: &str,
     words: &[&str],
+    can_fuzz: impl Fn(&str) -> bool,
 ) -> Option<(usize, Reverse<i64>)> {
     let mut fuzzy = None;
     let mut count = 0;
     let mut score = 0;
     for word in words {
         if !literal_label.contains(word) && !chord.contains(word) {
+            if !can_fuzz(word) {
+                return None;
+            }
             score += fuzzy
                 .get_or_insert_with(|| Label::new(label))
                 .score(word, None)?;

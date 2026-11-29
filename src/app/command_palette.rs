@@ -301,7 +301,7 @@ fn filter_rows(rows: Vec<Row>, query: &str, allow_fuzzy: bool) -> Vec<Row> {
             let label = row.label.to_lowercase();
             let chord = row.chord.to_lowercase();
             let rank = if allow_fuzzy {
-                fuzzy::rank(&row.label, &label, &chord, &words)?
+                fuzzy::rank(&row.label, &label, &chord, &words, |_| true)?
             } else {
                 words
                     .iter()
@@ -346,11 +346,25 @@ pub(super) fn profile_search_rows(
     query: &str,
 ) -> Vec<Row> {
     let query = profile_query::Query::new(query);
+    let words: Vec<_> = query.words().collect();
     let mut matches = Vec::new();
     for name in &catalog.profile_order {
         let endpoint = catalog.profiles.get(name).map(profile_query::address);
         let details = endpoint.as_deref().unwrap_or("Local");
-        if let Some(rank) = query.rank(name, details) {
+        let rank = query
+            .rank(name, details)
+            .map(|literal| (Default::default(), literal))
+            .or_else(|| {
+                fuzzy::rank(
+                    name,
+                    &name.to_lowercase(),
+                    &details.to_lowercase(),
+                    &words,
+                    profile_abbreviation,
+                )
+                .map(|rank| (rank, (true, true)))
+            });
+        if let Some(rank) = rank {
             matches.push((
                 rank,
                 Row {
@@ -364,6 +378,10 @@ pub(super) fn profile_search_rows(
     }
     matches.sort_by_key(|(rank, _)| *rank);
     matches.into_iter().map(|(_, row)| row).collect()
+}
+
+fn profile_abbreviation(word: &str) -> bool {
+    word.chars().all(char::is_alphanumeric) && word.chars().any(char::is_alphabetic)
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1543,6 +1561,15 @@ mod tests {
         assert_eq!(labels("west lab")[0], "West lab · ops@[2001:db8::1]:6789");
         assert!(labels("west east").is_empty());
         assert_eq!(
+            labels("WSTLB 6792"),
+            ["West    lab · ops@[2001:db8::1]:6792"]
+        );
+        assert_eq!(
+            labels("wstlb ops@[2001:db8::1]:6789"),
+            ["West lab · ops@[2001:db8::1]:6789"]
+        );
+        assert!(labels("wstlb@6792").is_empty());
+        assert_eq!(
             profile_search_rows(&catalog, ProfileDestination::Tab, "6792")[0].id,
             CommandId::LaunchProfile(
                 ProfileDestination::Tab,
@@ -1565,6 +1592,41 @@ mod tests {
             commands[0].id,
             CommandId::Profile(WINDOW_PROFILE_LABEL.into())
         );
+    }
+
+    #[test]
+    fn profile_abbreviations_rank_after_literal_results() {
+        let mut catalog = Profiles::default();
+        let names = [
+            "Process settings history",
+            "PowerShell",
+            "Remote psh helper",
+            "Staging 6 run 79 node 2",
+        ];
+        for name in names {
+            catalog.local.insert(
+                name.into(),
+                serde_json::from_value(serde_json::json!({"executable": "powershell.exe"}))
+                    .unwrap(),
+            );
+        }
+        catalog.profile_order = names.map(String::from).into();
+
+        let labels = |query| {
+            profile_search_rows(&catalog, ProfileDestination::Window, query)
+                .into_iter()
+                .map(|row| row.label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels("psh"),
+            [
+                "Remote psh helper · Local",
+                "PowerShell · Local",
+                "Process settings history · Local"
+            ]
+        );
+        assert!(labels("6792").is_empty());
     }
 
     #[test]
