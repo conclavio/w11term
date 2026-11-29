@@ -33,6 +33,7 @@ impl ConversationView {
 
 #[derive(Clone)]
 pub enum Change {
+    Swap,
     View(ConversationView),
     Filter(String),
     Page { list: u64, page: usize },
@@ -69,11 +70,47 @@ pub struct ConversationSelection {
     elapsed: Option<RangeInclusive<usize>>,
 }
 
+type ElapsedModel = (RangeInclusive<usize>, Arc<PacketCaptureComparison>);
+
+pub(super) struct SwapRequest {
+    model: Arc<PacketCaptureComparison>,
+    captures: [Arc<LocalPacketCapture>; 2],
+    elapsed: Option<(RangeInclusive<usize>, Range<i128>)>,
+}
+
+pub struct SwappedComparison {
+    whole: Arc<PacketCaptureComparison>,
+    elapsed: Option<ElapsedModel>,
+}
+
+impl SwapRequest {
+    pub(super) fn compare(self) -> anyhow::Result<SwappedComparison> {
+        let whole = self
+            .model
+            .with_swapped_sources(self.captures.each_ref().map(Arc::as_ref));
+        let elapsed = self
+            .elapsed
+            .map(|(range, offsets)| {
+                let [before, after] = self.captures;
+                let paths = [after.path.clone(), before.path.clone()];
+                whole
+                    .rescan_elapsed(paths, offsets)
+                    .map(|model| (range, Arc::new(model)))
+            })
+            .transpose()?;
+        Ok(SwappedComparison {
+            whole: Arc::new(whole),
+            elapsed,
+        })
+    }
+}
+
 pub(super) struct Comparison {
     model: Arc<PacketCaptureComparison>,
-    elapsed_model: Option<(RangeInclusive<usize>, Arc<PacketCaptureComparison>)>,
-    paths: [PathBuf; 2],
+    elapsed_model: Option<ElapsedModel>,
+    captures: [Arc<LocalPacketCapture>; 2],
     reports: [Option<Arc<report::Status>>; 2],
+    swapped: bool,
     revision: Arc<()>,
     conversation_view: ConversationView,
     conversation_query: String,
@@ -91,14 +128,15 @@ pub(super) struct Comparison {
 impl Comparison {
     pub(super) fn new(
         model: Arc<PacketCaptureComparison>,
-        paths: [PathBuf; 2],
+        captures: [Arc<LocalPacketCapture>; 2],
         reports: [Option<Arc<report::Status>>; 2],
     ) -> Self {
         Self {
             model,
             elapsed_model: None,
-            paths,
+            captures,
             reports,
+            swapped: false,
             revision: Arc::new(()),
             conversation_view: ConversationView::Ip,
             conversation_query: String::new(),
@@ -112,6 +150,59 @@ impl Comparison {
             timeline_range: None,
             limit_elapsed_interval: false,
         }
+    }
+
+    pub(super) fn swap_request(&self, revision: &Arc<()>) -> Option<SwapRequest> {
+        if !Arc::ptr_eq(revision, &self.revision) {
+            return None;
+        }
+        let elapsed = if let Some((range, model)) = &self.elapsed_model {
+            let window = model.window.as_ref()?;
+            Some((range.clone(), window.start_offset_ns..window.end_offset_ns))
+        } else {
+            None
+        };
+        Some(SwapRequest {
+            model: self.model.clone(),
+            captures: self.captures.clone(),
+            elapsed,
+        })
+    }
+
+    pub(super) fn install_swapped(&mut self, revision: &Arc<()>, swapped: SwappedComparison) {
+        if !Arc::ptr_eq(revision, &self.revision) {
+            return;
+        }
+        let selected_pair = self
+            .selected
+            .and_then(|row| self.row(self.page * ROWS_PER_PAGE + row))
+            .map(|row| row.endpoints);
+        self.model = swapped.whole;
+        self.elapsed_model = swapped.elapsed;
+        self.captures.swap(0, 1);
+        self.reports.swap(0, 1);
+        self.swapped = !self.swapped;
+        self.source = 1 - self.source;
+        self.revision = Arc::new(());
+        self.apply_filter();
+        if let Some(endpoints) = selected_pair
+            && let Some(index) = (0..self.row_count()).find(|&index| {
+                self.row(index)
+                    .is_some_and(|row| row.endpoints == endpoints)
+            })
+        {
+            self.page = index / ROWS_PER_PAGE;
+            self.selected = Some(index % ROWS_PER_PAGE);
+        }
+    }
+
+    pub(super) fn swapped_baseline(&self) -> Option<OpenedCapture> {
+        self.swapped
+            .then(|| OpenedCapture::with_report(self.captures[0].clone(), self.reports[0].clone()))
+    }
+
+    fn paths(&self) -> [PathBuf; 2] {
+        self.captures.each_ref().map(|capture| capture.path.clone())
     }
 
     fn page_count(&self) -> usize {
@@ -205,7 +296,7 @@ impl Comparison {
         timeline.before_origin_unix_ns?;
         timeline.after_origin_unix_ns?;
         Some((
-            self.paths.clone(),
+            self.paths(),
             timeline.offset_range(range.clone())?,
             self.model.clone(),
         ))
@@ -228,7 +319,11 @@ impl Comparison {
             .timeline
             .as_ref()?
             .occupied_range(side, range.clone())?;
-        Some((self.paths.get(side)?.clone(), bounds, self.model.clone()))
+        Some((
+            self.captures.get(side)?.path.clone(),
+            bounds,
+            self.model.clone(),
+        ))
     }
 
     pub(super) fn install_elapsed(
@@ -300,7 +395,11 @@ impl Comparison {
             Some(range) => Some(self.source_interval(selection.source, range.clone())?),
             None => None,
         };
-        Some((self.paths.get(selection.source)?.clone(), endpoints, bounds))
+        Some((
+            self.captures.get(selection.source)?.path.clone(),
+            endpoints,
+            bounds,
+        ))
     }
 
     fn both_intervals(
@@ -338,7 +437,7 @@ impl Comparison {
             BothSelection::Timeline(_) => return None,
         };
         Some(ComparisonInputs {
-            captures: self.paths.clone(),
+            captures: self.paths(),
             endpoints,
             intervals: self.both_intervals(elapsed)?,
         })
@@ -396,7 +495,7 @@ impl Comparison {
                 self.selected =
                     row.filter(|&row| row < ROWS_PER_PAGE && start + row < self.row_count());
             }
-            Change::Source(source) if source < self.paths.len() => self.source = source,
+            Change::Source(source) if source < self.captures.len() => self.source = source,
             Change::ProtocolsExpanded(expanded) => self.protocols_expanded = expanded,
             Change::TimelineExpanded(expanded) => self.timeline_expanded = expanded,
             Change::CompareWholeCaptures if self.elapsed_model.take().is_some() => {
@@ -445,7 +544,7 @@ impl Comparison {
             {
                 let interval = self.model.timeline.as_ref()?.occupied_range(side, range)?;
                 return Some((
-                    self.paths.get(side)?.clone(),
+                    self.captures.get(side)?.path.clone(),
                     WiresharkFilter::Interval(interval),
                 ));
             }
@@ -482,6 +581,13 @@ impl Comparison {
                     .is_enabled(idle)
                     .on_click(ctx.callback(|_| message(Action::BackToCapture)))
                     .content("Back to capture"),
+            ),
+            KeyedView::new(
+                "swap-captures",
+                Button::new()
+                    .is_enabled(idle)
+                    .on_click(action(Change::Swap))
+                    .content("Swap captures"),
             ),
             KeyedView::new(
                 "export",

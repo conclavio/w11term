@@ -153,6 +153,16 @@ impl CaptureComparison {
         Self::from_scans([before, after], None)
     }
 
+    /// Compare the same whole-capture scans in the opposite order, with role-specific provenance.
+    pub fn with_swapped_sources(&self, [before, after]: [&LocalCapture; 2]) -> Self {
+        let mut swapped = Self::new(after, before);
+        swapped.clip_history.clone_from(&self.clip_history);
+        for selection in &mut swapped.clip_history {
+            selection.swap_sides();
+        }
+        swapped
+    }
+
     pub fn compare_elapsed(paths: [PathBuf; 2], offsets: Range<i128>) -> Result<Self> {
         Self::scan_elapsed(paths, offsets, [None; 2], [None; 2])
     }

@@ -534,7 +534,7 @@ fn moved_excerpts_preserve_original_clocks_and_verify_both_captures() {
             None,
             [
                 Some(11_125_000_000..15_125_000_000),
-                Some(41_500_000_000..45_500_000_000),
+                Some(42_500_000_000..45_500_000_000),
             ],
         )
         .unwrap()
@@ -573,6 +573,45 @@ fn moved_excerpts_preserve_original_clocks_and_verify_both_captures() {
     let window = scoped.window.as_ref().unwrap();
     assert_eq!(window.before.start_unix_ns, 11_625_000_000);
     assert_eq!(window.after.start_unix_ns, 42_000_000_000);
+    let swapped = reopened.with_swapped_sources([&before, &after]);
+    let swapped_timeline = swapped.timeline.as_ref().unwrap();
+    assert_eq!(
+        [
+            swapped_timeline.before_origin_unix_ns,
+            swapped_timeline.after_origin_unix_ns
+        ],
+        [
+            timeline.after_origin_unix_ns,
+            timeline.before_origin_unix_ns
+        ],
+    );
+    let clips = serde_json::to_value(&reopened.clip_history).unwrap();
+    let swapped_clips = serde_json::to_value(&swapped.clip_history).unwrap();
+    assert_ne!(clips[0]["before"], clips[0]["after"]);
+    assert_eq!(swapped_clips[0]["before"], clips[0]["after"]);
+    assert_eq!(swapped_clips[0]["after"], clips[0]["before"]);
+    let restored = swapped.with_swapped_sources([&after, &before]);
+    let mut restored_json = Vec::new();
+    restored.write_json(&mut restored_json).unwrap();
+    assert_eq!(restored_json, expected);
+    let swapped_window = swapped
+        .rescan_elapsed(
+            [paths[1].clone(), paths[0].clone()],
+            1_500_000_000..2_500_000_000,
+        )
+        .unwrap();
+    assert_eq!(
+        [swapped_window.before.packets, swapped_window.after.packets],
+        [0, 1]
+    );
+    assert_eq!(
+        swapped_window.window.as_ref().unwrap().before.start_unix_ns,
+        42_000_000_000
+    );
+    assert_eq!(
+        serde_json::to_value(&swapped_window.clip_history).unwrap(),
+        swapped_clips
+    );
     let elapsed = compare_excerpts(
         root.path(),
         "relocated pair",
@@ -606,7 +645,7 @@ fn moved_excerpts_preserve_original_clocks_and_verify_both_captures() {
     assert_eq!(nested.clip_history.len(), 2);
     assert_eq!(
         nested.clip_history[0].to_string(),
-        "Elapsed +1000000000 to +5000000000 ns"
+        "Before Elapsed +1000000000 to +5000000000 ns · After Elapsed +2000000000 to +5000000000 ns"
     );
     assert_eq!(
         nested.clip_history[1].to_string(),

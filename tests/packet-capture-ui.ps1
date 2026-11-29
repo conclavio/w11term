@@ -749,6 +749,52 @@ try {
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliScopedPath))) {
         throw 'The elapsed comparison export differs from the CLI'
     }
+    Set-Field 'Filter conversations' '192.0.2.1'
+    $row = Wait-Until 'the scoped conversation can be selected before swapping' {
+        Find-Element "192.0.2.1 $bothDirections 192.0.2.2" ([System.Windows.Automation.ControlType]::ListItem)
+    }
+    $row.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $parked = "$slowerCapture.swap-test"
+    [IO.File]::Move($slowerCapture, $parked)
+    try {
+        Click 'Swap captures'
+        $null = Wait-Until 'a failed elapsed rescan leaves the displayed order intact' {
+            (Find-Element "Before${dot}IP conversations.pcap${dot}PCAP") -and
+                (Find-Element "Capture change${dot}-1 packets${dot}-38 captured bytes${dot}+0 truncated${dot}-38 original bytes") -and
+                (Get-NativeTextLabels | Where-Object { $_ -like 'Scanning the before capture: Opening the capture file*' })
+        }
+    } finally {
+        [IO.File]::Move($parked, $slowerCapture)
+    }
+    Click 'Swap captures'
+    $null = Wait-Until 'swapping preserves the elapsed interval and flips the difference' {
+        (Find-Element "Before${dot}IP conversations spaced out.pcap${dot}PCAP") -and
+            (Find-Element "After${dot}IP conversations.pcap${dot}PCAP") -and
+            (Find-Element "Comparing elapsed interval${dot}+0.786432 to +1.048576 s") -and
+            (Find-Element "Capture change${dot}+1 packets${dot}+38 captured bytes${dot}+0 truncated${dot}+38 original bytes")
+    }
+    $null = Wait-Until 'the conversation filter is retained after swapping' { Find-Element 'Matching conversations 1 of 1' }
+    $selectedFilterPath = $conversationCapture + '.filter'
+    [IO.File]::Delete($selectedFilterPath)
+    Click 'Open conversation in Wireshark'
+    $null = Wait-Until 'the selected conversation and elapsed filter still target their original file' {
+        $expected = "($ipv4Filter) && " +
+            '(frame.time >= "1970-01-01T00:00:01.786432000Z" && frame.time < "1970-01-01T00:00:02.048576000Z")'
+        [IO.File]::Exists($selectedFilterPath) -and [IO.File]::ReadAllText($selectedFilterPath) -ceq $expected
+    }
+    $swappedBase = Join-Path $State 'swapped elapsed comparison'
+    Save-PacketComparison $swappedBase -Json
+    $null = Wait-Until 'the swapped elapsed report was saved' { [IO.File]::Exists("$swappedBase.json") }
+    $cliSwappedPath = Join-Path $State 'swapped elapsed CLI.json'
+    $null = & $Cli compare-packet-captures $slowerCapture $conversationCapture --elapsed-ns '786432000:1048576000' --output-file $cliSwappedPath
+    if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText("$swappedBase.json") -cne [IO.File]::ReadAllText($cliSwappedPath)) {
+        throw 'The swapped elapsed report differs from reversed CLI inputs'
+    }
+    Click 'Swap captures'
+    $null = Wait-Until 'swapping again restores the elapsed comparison' {
+        Find-Element "Capture change${dot}-1 packets${dot}-38 captured bytes${dot}+0 truncated${dot}-38 original bytes"
+    }
+    Set-Field 'Filter conversations' ''
     Click 'Compare whole captures'
     $null = Wait-Until 'the full comparison returns without choosing the files again' {
         (Find-Element 'IP conversation changes 3') -and !(Find-Element 'Compare whole captures' $button)

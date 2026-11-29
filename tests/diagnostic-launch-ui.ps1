@@ -665,6 +665,19 @@ try {
             (Find-Element 'Before verified capture report') -and !(Find-Element 'After verified capture report') -and
                 (Find-Element "After capture${dot}Saved capture report could not be verified${dot}File SHA-256 differs from the expected digest")
         }
+        Invoke-Button (Find-Element 'Swap captures' $button)
+        $null = Wait-Until 'the valid report and the warning follow their captures' {
+            (Find-Element "Before${dot}candidate packets.pcapng${dot}PCAPNG") -and
+                (Find-Element "After${dot}baseline packets.pcap${dot}PCAP") -and
+                (Find-Element "Capture change${dot}-1 packets${dot}-20 captured bytes${dot}+0 truncated${dot}-20 original bytes") -and
+                !(Find-Element 'Before verified capture report') -and (Find-Element 'After verified capture report') -and
+                (Find-Element "Before capture${dot}Saved capture report could not be verified${dot}File SHA-256 differs from the expected digest")
+        }
+        Invoke-Button (Find-Element 'Back to capture' $button)
+        $null = Wait-Until 'Back to capture opens the new baseline with its report warning' {
+            !(Find-Element 'Back to capture' $button) -and (Find-Element $afterPackets) -and
+                (Find-Element "Saved capture report could not be verified${dot}File SHA-256 differs from the expected digest")
+        }
     } finally {
         [IO.File]::WriteAllBytes($packetReports[1], $packetReportBackup)
     }

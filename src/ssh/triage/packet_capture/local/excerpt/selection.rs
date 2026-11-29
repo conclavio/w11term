@@ -30,6 +30,10 @@ enum Clock {
 }
 
 impl ExcerptSelection {
+    pub(in crate::ssh::triage::packet_capture::local) fn swap_sides(&mut self) {
+        std::mem::swap(&mut self.before, &mut self.after);
+    }
+
     pub(super) fn new(
         conversation: Option<ConversationEndpoints>,
         times: [Option<ExcerptTime>; 2],

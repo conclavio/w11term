@@ -118,11 +118,12 @@ pub enum Outcome {
     Loaded(OpenedCapture),
     Compared {
         comparison: Arc<PacketCaptureComparison>,
-        baseline: Option<Arc<LocalPacketCapture>>,
-        paths: [PathBuf; 2],
+        captures: [Arc<LocalPacketCapture>; 2],
+        install_before: bool,
         reports: [Option<Arc<report::Status>>; 2],
         history: ComparisonHistory,
     },
+    Swapped(Arc<()>, compare::SwappedComparison),
     ComparedElapsed(Arc<()>, RangeInclusive<usize>, Arc<PacketCaptureComparison>),
     Wireshark(PathBuf),
     Opened,
@@ -1482,6 +1483,19 @@ impl TerminalApp {
             }
             Action::CompareCapture => self.choose_capture_file(FileChoice::Compare, ctx),
             Action::CompareRepeat => self.compare_repeated_packet_capture(ctx),
+            Action::Comparison(revision, compare::Change::Swap) => {
+                let Some(request) = panel
+                    .comparison
+                    .as_ref()
+                    .and_then(|comparison| comparison.swap_request(&revision))
+                else {
+                    return;
+                };
+                let ticket = panel.begin("Swapping packet captures…");
+                work(ctx, ticket, move || {
+                    Ok(Some(Outcome::Swapped(revision, request.compare()?)))
+                });
+            }
             Action::Comparison(revision, compare::Change::OpenRouter) => {
                 if let Some(evidence) = panel
                     .comparison
@@ -1570,7 +1584,15 @@ impl TerminalApp {
                     self.open_packet_viewer(capture, Some(filter), ctx);
                 }
             }
-            Action::BackToCapture => panel.comparison = None,
+            Action::BackToCapture => {
+                if let Some(baseline) = panel
+                    .comparison
+                    .take()
+                    .and_then(|comparison| comparison.swapped_baseline())
+                {
+                    panel.install_local(baseline);
+                }
+            }
             Action::ChooseWireshark => self.choose_capture_file(FileChoice::Wireshark, ctx),
             Action::SaveTimelineExcerpt(path) => {
                 let Some(LoadedCapture::Local(capture)) = &panel.loaded else {
@@ -2117,16 +2139,19 @@ impl TerminalApp {
             }
             Ok(Some(Outcome::Compared {
                 comparison,
-                baseline,
-                paths,
+                captures,
+                install_before,
                 reports,
                 history,
             })) => {
-                if let Some(baseline) = baseline {
-                    panel.install_local(OpenedCapture::with_report(baseline, reports[0].clone()));
+                if install_before {
+                    panel.install_local(OpenedCapture::with_report(
+                        captures[0].clone(),
+                        reports[0].clone(),
+                    ));
                 }
-                panel.comparison =
-                    Some(compare::Comparison::new(comparison, paths.clone(), reports));
+                let paths = captures.each_ref().map(|capture| capture.path.clone());
+                panel.comparison = Some(compare::Comparison::new(comparison, captures, reports));
                 match history {
                     ComparisonHistory::Captures(reports) => {
                         for (path, report) in paths.into_iter().zip(reports) {
@@ -2141,6 +2166,11 @@ impl TerminalApp {
                     ComparisonHistory::ExcerptPair => {
                         self.remember_diagnostic(ArtifactKind::PacketCapture, paths, ctx);
                     }
+                }
+            }
+            Ok(Some(Outcome::Swapped(revision, swapped))) => {
+                if let Some(comparison) = &mut panel.comparison {
+                    comparison.install_swapped(&revision, swapped);
                 }
             }
             Ok(Some(Outcome::Wireshark(path))) => {
@@ -2241,8 +2271,8 @@ fn build_capture_comparison(
             &before.capture,
             &after.capture,
         )),
-        paths: [before.capture.path.clone(), after.capture.path.clone()],
-        baseline: (!matches!(source, ComparisonSource::CurrentBaseline)).then_some(before.capture),
+        captures: [before.capture, after.capture],
+        install_before: !matches!(source, ComparisonSource::CurrentBaseline),
         reports: [before.report, after.report],
         history: match source {
             ComparisonSource::SavedExcerptPair => ComparisonHistory::ExcerptPair,
