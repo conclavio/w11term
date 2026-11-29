@@ -2008,12 +2008,17 @@ Use `--change-kind result|added|missing|count|unaligned|timing` to select one ex
 
 Use `--alignment reliable|uncertain` to select rows by alignment confidence. Viewer and CLI JSON exports record the selection in `alignment_filter`. In a reliable-only `--fail-on-change` check, uncertain rows that pass the other filters are counted in `excluded_uncertain_changes` when present. If the check finds only those uncertain matches, it exits inconclusive even though the displayed results are empty.
 
+Use `--time-from-ms` and `--time-through-ms` to select changes by when the calls started. Both bounds are inclusive and either can be omitted. Values are signed milliseconds with up to six decimal places, relative to the start of each run or to the selected `--anchor`. A pair qualifies if its working or failing start is inside the window. In a repeated group, one changed pair must satisfy both the time window and any errno search. The report gives that pair's source lines, while group counts and representative values still describe the whole group.
+
+JSON records the bounds in `time_window.from_ns` and `time_window.through_ns`. When a change has no qualifying pair with a known time but a missing timestamp could put it inside the window, the report counts it in `unplaced_time_changes`. These changes make `--fail-on-change` inconclusive if the check otherwise finds no reliable match.
+
 Use `--min-timing-ms` and `--min-timing-percent` with `--include-timing`. Milliseconds can have up to six decimal places. The percentage is a whole number from 0 to 100. A zero disables that minimum, and identical durations stay out of timing-only results. Custom minima appear in the JSON `timing_thresholds` object as nanoseconds and percent.
 
 ```powershell
 $report = & $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --filter 'openat ENOENT' | ConvertFrom-Json
 $report.changes
 & $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --anchor '1:12,1:15'
+& $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --anchor '1:12,1:15' --time-from-ms -2 --time-through-ms 8.75
 & $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --include-timing --min-timing-ms 0.2 --min-timing-percent 15
 & $ctl compare-syscall-traces --working '.\working.21' --working '.\working.22' --failing '.\failing.77' --failing '.\failing.78' --include-timing --output-file '.\syscall-comparison.json'
 ```

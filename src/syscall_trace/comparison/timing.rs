@@ -1,9 +1,56 @@
 use crate::syscall_trace::milliseconds_to_ns;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::fmt;
 
 const NS_PER_MS: u64 = 1_000_000;
+
+/// An inclusive interval relative to each run's start or an aligned call pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct TimeWindow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from_ns: Option<i128>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    through_ns: Option<i128>,
+}
+
+impl TimeWindow {
+    pub fn parse(from_ms: Option<&str>, through_ms: Option<&str>) -> Result<Option<Self>> {
+        let from_ns = from_ms.map(signed_milliseconds).transpose()?;
+        let through_ns = through_ms.map(signed_milliseconds).transpose()?;
+        ensure!(
+            from_ns
+                .zip(through_ns)
+                .is_none_or(|(from, through)| from <= through),
+            "The time window start must be at or before its end"
+        );
+        Ok((from_ns.is_some() || through_ns.is_some()).then_some(Self {
+            from_ns,
+            through_ns,
+        }))
+    }
+
+    pub(super) fn contains(self, ns: i128) -> bool {
+        self.from_ns.is_none_or(|from| ns >= from)
+            && self.through_ns.is_none_or(|through| ns <= through)
+    }
+
+    pub(super) fn can_include_run_elapsed(self) -> bool {
+        self.through_ns.is_none_or(|through| through >= 0)
+    }
+}
+
+fn signed_milliseconds(text: &str) -> Result<i128> {
+    let text = text.trim();
+    let (magnitude, sign) = match text.as_bytes().first() {
+        Some(b'-') => (&text[1..], -1),
+        Some(b'+') => (&text[1..], 1),
+        _ => (text, 1),
+    };
+    milliseconds_to_ns(magnitude)
+        .map(|ns| i128::from(ns) * sign)
+        .context("Time window bounds must be signed milliseconds with up to six decimal places")
+}
 
 /// A matched call must meet both thresholds to count as a timing-only change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

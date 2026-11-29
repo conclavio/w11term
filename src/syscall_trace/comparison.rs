@@ -10,7 +10,7 @@ use std::{
 mod report;
 mod timing;
 pub use report::ChangeCheckStatus;
-pub use timing::TimingThresholds;
+pub use timing::{TimeWindow, TimingThresholds};
 
 const MAX_ROWS: usize = 20_000;
 const LOOKAHEAD: usize = 48;
@@ -89,6 +89,7 @@ pub struct Scope {
     include_timing: bool,
     kind: Option<Kind>,
     alignment: Option<Alignment>,
+    time_window: Option<TimeWindow>,
 }
 
 impl Scope {
@@ -97,11 +98,17 @@ impl Scope {
             include_timing: include_timing || kind == Some(Kind::Timing),
             kind,
             alignment: None,
+            time_window: None,
         }
     }
 
     pub fn with_alignment(mut self, alignment: Option<Alignment>) -> Self {
         self.alignment = alignment;
+        self
+    }
+
+    pub fn with_time_window(mut self, window: Option<TimeWindow>) -> Self {
+        self.time_window = window;
         self
     }
 
@@ -115,6 +122,10 @@ impl Scope {
 
     pub fn alignment(self) -> Option<Alignment> {
         self.alignment
+    }
+
+    pub fn time_window(self) -> Option<TimeWindow> {
+        self.time_window
     }
 
     pub fn includes(self, kind: Kind) -> bool {
@@ -139,6 +150,7 @@ pub struct Row {
     pub durations: [Option<u64>; 2],
     pub uncertain: bool,
     pub result_changes: usize,
+    changing_samples: Option<Box<[bool]>>,
 }
 
 impl Row {
@@ -154,6 +166,19 @@ impl Row {
 pub struct RowMatch {
     pub index: usize,
     pub sample: Option<usize>,
+}
+
+#[derive(Default)]
+struct SearchResults {
+    matches: Vec<RowMatch>,
+    unplaced: Vec<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WindowMatch {
+    Inside,
+    Outside,
+    Unplaced,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -337,11 +362,25 @@ impl Comparison {
     }
 
     pub fn search(&self, query: &str) -> Vec<RowMatch> {
+        self.search_evidence(query, Scope::new(true, None), None)
+            .matches
+    }
+
+    fn search_evidence(
+        &self,
+        query: &str,
+        scope: Scope,
+        anchor: Option<TimingAnchor>,
+    ) -> SearchResults {
         let terms: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
-        self.rows
-            .iter()
-            .enumerate()
-            .filter_map(|(index, row)| {
+        let window = scope.time_window();
+        let mut results = SearchResults::default();
+        for (index, row) in self.rows.iter().enumerate() {
+            if !self.row_in_scope(index, scope) {
+                continue;
+            }
+            let mut missing = Vec::new();
+            if !terms.is_empty() {
                 let fields = [
                     row.call.as_ref(),
                     row.resource.as_ref(),
@@ -349,35 +388,95 @@ impl Comparison {
                     row.kind.label(),
                 ]
                 .map(str::to_lowercase);
-                let missing: Vec<_> = terms
-                    .iter()
-                    .filter(|term| !fields.iter().any(|field| field.contains(term.as_str())))
-                    .collect();
-                if missing.is_empty() {
-                    return Some(RowMatch {
-                        index,
-                        sample: None,
-                    });
+                missing.extend(
+                    terms
+                        .iter()
+                        .filter(|term| !fields.iter().any(|field| field.contains(term.as_str()))),
+                );
+            }
+            if missing.is_empty() && window.is_none() {
+                results.matches.push(RowMatch {
+                    index,
+                    sample: None,
+                });
+                continue;
+            }
+
+            let mut unplaced = false;
+            let sample = (0..row.evidence_count()).find(|&sample| {
+                let placement = window.map_or(WindowMatch::Inside, |window| {
+                    self.evidence_in_window(row, sample, window, anchor)
+                });
+                if placement == WindowMatch::Outside
+                    || !self.evidence_matches_terms(row, sample, &missing)
+                {
+                    return false;
                 }
-                let sample = (0..row.evidence_count()).find(|&sample| {
-                    let errors = [0, 1].map(|side| {
-                        self.event(row, side, sample)
-                            .and_then(|event| self.traces[side].events[event].error.as_deref())
-                            .map(str::to_lowercase)
-                    });
-                    missing.iter().all(|term| {
-                        errors
-                            .iter()
-                            .flatten()
-                            .any(|error| error.contains(term.as_str()))
-                    })
-                })?;
-                Some(RowMatch {
+                unplaced |= placement == WindowMatch::Unplaced;
+                placement == WindowMatch::Inside
+            });
+            if let Some(sample) = sample {
+                results.matches.push(RowMatch {
                     index,
                     sample: Some(sample),
-                })
-            })
-            .collect()
+                });
+            } else if unplaced {
+                results.unplaced.push(index);
+            }
+        }
+        results
+    }
+
+    fn evidence_matches_terms(&self, row: &Row, sample: usize, terms: &[&String]) -> bool {
+        if terms.is_empty() {
+            return true;
+        }
+        let errors = [0, 1].map(|side| {
+            self.event(row, side, sample)
+                .and_then(|event| self.traces[side].events[event].error.as_deref())
+                .map(str::to_lowercase)
+        });
+        terms.iter().all(|term| {
+            errors
+                .iter()
+                .flatten()
+                .any(|error| error.contains(term.as_str()))
+        })
+    }
+
+    fn evidence_in_window(
+        &self,
+        row: &Row,
+        sample: usize,
+        window: TimeWindow,
+        anchor: Option<TimingAnchor>,
+    ) -> WindowMatch {
+        if row
+            .changing_samples
+            .as_ref()
+            .is_some_and(|samples| !samples.get(sample).copied().unwrap_or(false))
+            || (row.kind == Kind::Count && sample < row.sample)
+        {
+            return WindowMatch::Outside;
+        }
+        let mut placement = WindowMatch::Outside;
+        for side in 0..2 {
+            let Some(event) = self.event(row, side, sample) else {
+                continue;
+            };
+            let offset = match anchor {
+                Some(anchor) => self.offset_from_anchor_ns(anchor, side, event),
+                None => self.traces[side].relative_start(event).map(i128::from),
+            };
+            match offset {
+                Some(ns) if window.contains(ns) => return WindowMatch::Inside,
+                None if anchor.is_some() || window.can_include_run_elapsed() => {
+                    placement = WindowMatch::Unplaced;
+                }
+                _ => (),
+            }
+        }
+        placement
     }
 
     fn non_timing_full(&self, timing_rows: &[usize]) -> bool {
@@ -539,6 +638,26 @@ impl Comparison {
                 .map(|call| call.result.clone())
         });
         let durations = runs.map(|run| run.and_then(|run| run.duration));
+        let changing_samples = match runs {
+            [Some(left), Some(right)]
+                if matches!(difference.kind, Kind::Result | Kind::Timing)
+                    && spans[0].len().max(spans[1].len()) > 1 =>
+            {
+                let pairs = left.calls.iter().zip(&right.calls);
+                Some(
+                    pairs
+                        .map(|(left, right)| match difference.kind {
+                            Kind::Result => left.result != right.result,
+                            _ => left
+                                .duration
+                                .zip(right.duration)
+                                .is_some_and(|(a, b)| self.timing_thresholds.matches(a, b)),
+                        })
+                        .collect(),
+                )
+            }
+            _ => None,
+        };
         let row = Row {
             kind: difference.kind,
             call,
@@ -550,6 +669,7 @@ impl Comparison {
             durations,
             uncertain: uncertain || runs.iter().flatten().any(|run| run.uncertain),
             result_changes: difference.changes,
+            changing_samples,
         };
         if let Some(index) = replace {
             self.rows[index] = row;

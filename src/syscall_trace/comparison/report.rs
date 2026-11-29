@@ -1,4 +1,7 @@
-use super::{Alignment, Comparison, Kind, Row, RowMatch, Scope, TimingAnchor, TimingThresholds};
+use super::{
+    Alignment, Comparison, Kind, Row, Scope, TimeWindow, TimingAnchor, TimingThresholds,
+    WindowMatch,
+};
 use crate::syscall_trace::{
     CaptureCoverage, CapturePresetMismatch, MAX_QUERY_CHARS, MergeOrder, Outcome, SourceCapture,
     Trace, duration_delta_ms,
@@ -30,8 +33,15 @@ impl Comparison {
         output: impl Write,
     ) -> io::Result<()> {
         let filter = report_filter(query);
-        let rows = self.matching_evidence(filter, scope);
-        self.write_visible_scoped_json(filter, scope, &rows, anchor, output)
+        let (rows, unplaced) = self.matching_evidence(filter, scope, anchor);
+        self.write_report(
+            filter,
+            scope,
+            &rows,
+            anchor,
+            (CaptureCoverage::new(&self.traces), None, unplaced.len()),
+            output,
+        )
     }
 
     /// Check the same changes as the JSON report and preserve evidence for every outcome.
@@ -53,7 +63,8 @@ impl Comparison {
         output: impl Write,
     ) -> io::Result<ChangeCheckStatus> {
         let filter = report_filter(query);
-        let mut rows = self.matching_evidence(filter, scope.with_alignment(None));
+        let (mut rows, unplaced) =
+            self.matching_evidence(filter, scope.with_alignment(None), anchor);
         let mut excluded_uncertain_changes = 0;
         rows.retain(|&(index, _)| {
             let uncertain = self.rows[index].uncertain;
@@ -68,6 +79,12 @@ impl Comparison {
             .filter(|&&(index, _)| self.rows[index].uncertain)
             .count();
         let confirmed_changes = rows.len() - uncertain_changes;
+        let unplaced_time_changes = unplaced
+            .into_iter()
+            .filter(|&index| {
+                self.row_in_scope(index, scope) || scope.alignment() == Some(Alignment::Reliable)
+            })
+            .count();
         let [working_incomplete_records, failing_incomplete_records] =
             self.traces.each_ref().map(|trace| trace.incomplete);
         let coverage = CaptureCoverage::new(&self.traces);
@@ -77,6 +94,7 @@ impl Comparison {
         } else if self.limited_for(scope.includes(Kind::Timing))
             || uncertain_changes != 0
             || excluded_uncertain_changes != 0
+            || unplaced_time_changes != 0
             || working_incomplete_records != 0
             || failing_incomplete_records != 0
             || capture_inconclusive
@@ -99,31 +117,28 @@ impl Comparison {
             scope,
             &rows,
             anchor,
-            (coverage, Some(check)),
+            (coverage, Some(check), unplaced_time_changes),
             output,
         )?;
         Ok(status)
     }
 
-    fn matching_evidence(&self, filter: &str, scope: Scope) -> Vec<(usize, usize)> {
-        let matches = if filter.is_empty() {
-            (0..self.rows.len())
-                .map(|index| RowMatch {
-                    index,
-                    sample: None,
-                })
-                .collect()
-        } else {
-            self.search(filter)
-        };
-        matches
+    fn matching_evidence(
+        &self,
+        filter: &str,
+        scope: Scope,
+        anchor: Option<TimingAnchor>,
+    ) -> (Vec<(usize, usize)>, Vec<usize>) {
+        let matches = self.search_evidence(filter, scope, anchor);
+        let rows = matches
+            .matches
             .into_iter()
-            .filter(|matched| self.row_in_scope(matched.index, scope))
             .map(|matched| {
                 let row = &self.rows[matched.index];
                 (matched.index, matched.sample.unwrap_or(row.sample))
             })
-            .collect()
+            .collect();
+        (rows, matches.unplaced)
     }
 
     /// Write a report from the viewer's ordered (row index, evidence index) selection.
@@ -157,7 +172,7 @@ impl Comparison {
             scope,
             rows,
             anchor,
-            (CaptureCoverage::new(&self.traces), None),
+            (CaptureCoverage::new(&self.traces), None, 0),
             output,
         )
     }
@@ -168,11 +183,20 @@ impl Comparison {
         scope: Scope,
         rows: &[(usize, usize)],
         anchor: Option<TimingAnchor>,
-        (coverage, change_check): (CaptureCoverage, Option<ChangeCheck>),
+        (coverage, change_check, unplaced_time_changes): (
+            CaptureCoverage,
+            Option<ChangeCheck>,
+            usize,
+        ),
         output: impl Write,
     ) -> io::Result<()> {
         if rows.iter().any(|&(index, sample)| {
-            !self.row_in_scope(index, scope) || sample >= self.rows[index].evidence_count()
+            !self.row_in_scope(index, scope)
+                || sample >= self.rows[index].evidence_count()
+                || scope.time_window().is_some_and(|window| {
+                    self.evidence_in_window(&self.rows[index], sample, window, anchor)
+                        != WindowMatch::Inside
+                })
         }) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -188,6 +212,8 @@ impl Comparison {
             include_timing: scope.include_timing(),
             change_kind: scope.kind(),
             alignment_filter: scope.alignment(),
+            time_window: scope.time_window(),
+            unplaced_time_changes: (unplaced_time_changes != 0).then_some(unplaced_time_changes),
             timing_thresholds: self.timing_thresholds.custom(),
             limited: self.limited_for(scope.includes(Kind::Timing)),
             timing_limited: self.timing_limited.then_some(true),
@@ -246,6 +272,10 @@ struct Report<'a> {
     change_kind: Option<Kind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     alignment_filter: Option<Alignment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    time_window: Option<TimeWindow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unplaced_time_changes: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     timing_thresholds: Option<TimingThresholds>,
     limited: bool,

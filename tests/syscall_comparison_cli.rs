@@ -579,6 +579,233 @@ fn uses_even_an_unchanged_call_as_a_timing_reference() {
 }
 
 #[test]
+fn time_window_requires_a_changed_pair_and_applies_errno_to_that_pair() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    fs::write(
+        path.join("working.strace"),
+        concat!(
+            "21 1700000000.000000 execve(\"/bin/diag\", [\"diag\"], NULL) = 0\n",
+            "21 1700000000.001000 access(\"/tmp/settings\", R_OK) = -1 ENOENT (Missing)\n",
+            "21 1700000000.002000 access(\"/tmp/settings\", R_OK) = 0\n",
+            "21 1700000000.004000 access(\"/tmp/settings\", R_OK) = 0\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        path.join("failing.strace"),
+        concat!(
+            "87 1800000000.000000 execve(\"/bin/diag\", [\"diag\"], NULL) = 0\n",
+            "87 1800000000.001000 access(\"/tmp/settings\", R_OK) = -1 ENOENT (Missing)\n",
+            "87 1800000000.002501 access(\"/tmp/settings\", R_OK) = -1 EACCES (Denied)\n",
+            "87 1800000000.004000 access(\"/tmp/settings\", R_OK) = -1 EROFS (Read-only)\n",
+        ),
+    )
+    .unwrap();
+    let inputs = ["--working", "working.strace", "--failing", "failing.strace"];
+    let checked = [&inputs[..], &["--fail-on-change"]].concat();
+
+    let unchanged = report(&compare(
+        path,
+        &[&checked[..], &["--time-through-ms", "1"]].concat(),
+    ));
+    assert_eq!(unchanged["time_window"], json!({"through_ns": 1_000_000}));
+    assert_eq!(unchanged["changes"], json!([]));
+    assert_eq!(unchanged["change_check"]["status"], "unchanged");
+
+    let anchored = [
+        &checked[..],
+        &[
+            "--anchor",
+            "1:4,1:4",
+            "--time-from-ms",
+            "-1.499",
+            "--time-through-ms",
+            "-1.499",
+            "--change-kind",
+            "result",
+        ],
+    ]
+    .concat();
+    let match_output = compare(
+        path,
+        &[&anchored[..], &["--filter", "access EACCES"]].concat(),
+    );
+    let change = report_with_code(&match_output, 2);
+    let [pair] = change["changes"].as_array().unwrap().as_slice() else {
+        panic!("{change}");
+    };
+    assert_eq!(pair["evidence_pair"], 2);
+    assert_eq!(
+        pair["working_evidence"]["offset_from_anchor_ns"],
+        -2_000_000
+    );
+    assert_eq!(
+        pair["failing_evidence"]["offset_from_anchor_ns"],
+        -1_499_000
+    );
+    assert_eq!(
+        change["time_window"],
+        json!({"from_ns": -1_499_000, "through_ns": -1_499_000})
+    );
+    let different_pair = report(&compare(
+        path,
+        &[&anchored[..], &["--filter", "access EROFS"]].concat(),
+    ));
+    assert_eq!(different_pair["changes"], json!([]));
+    assert_eq!(different_pair["change_check"]["status"], "unchanged");
+
+    for (options, message) in [
+        (
+            &["--time-from-ms", "0.0000001"][..],
+            "up to six decimal places",
+        ),
+        (
+            &["--time-from-ms", "4", "--time-through-ms", "-1"][..],
+            "start must be at or before its end",
+        ),
+        (
+            &["--time-from-ms", "0", "--time-from-ms", "3"][..],
+            "specify --time-from-ms only once",
+        ),
+    ] {
+        let failed = compare(path, &[&inputs[..], options].concat());
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(failed.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&failed.stderr).unwrap();
+        assert!(
+            error["error"].as_str().unwrap().contains(message),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn time_window_reports_unplaced_changes_and_keeps_known_one_sided_evidence() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    fs::write(
+        path.join("working.strace"),
+        concat!(
+            "21 1700000000.000000 execve(\"/bin/diag\", [\"diag\"], NULL) = 0\n",
+            "21 1700000000.010000 access(\"/tmp/settings\", R_OK) = 0\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        path.join("failing.strace"),
+        concat!(
+            "87 1800000000.000000 execve(\"/bin/diag\", [\"diag\"], NULL) = 0\n",
+            "87 access(\"/tmp/settings\", R_OK) = -1 EACCES (Denied)\n",
+            "87 1800000000.002000 access(\"/tmp/extra\", R_OK) = 0\n",
+        ),
+    )
+    .unwrap();
+    let inputs = ["--working", "working.strace", "--failing", "failing.strace"];
+    let timed = [&inputs[..], &["--time-through-ms", "+2"]].concat();
+    let result = report(&compare(path, &timed));
+    let [addition] = result["changes"].as_array().unwrap().as_slice() else {
+        panic!("{result}");
+    };
+    assert_eq!(result["time_window"], json!({"through_ns": 2_000_000}));
+    assert_eq!(result["unplaced_time_changes"], 1);
+    assert_eq!(addition["kind"], "added");
+    assert!(addition["working_evidence"].is_null());
+    assert_eq!(addition["failing_evidence"]["elapsed_ns"], 2_000_000);
+    let checked = [&timed[..], &["--fail-on-change", "--change-kind", "result"]].concat();
+    let inconclusive = report_with_code(&compare(path, &checked), 1);
+    assert_eq!(inconclusive["change_check"]["status"], "inconclusive");
+    assert_eq!(inconclusive["changes"], json!([]));
+    assert_eq!(inconclusive["unplaced_time_changes"], 1);
+    let no_match = report(&compare(
+        path,
+        &[&checked[..], &["--filter", "ENOENT"]].concat(),
+    ));
+    assert_eq!(no_match["change_check"]["status"], "unchanged");
+    assert!(no_match.get("unplaced_time_changes").is_none());
+
+    let before_run = report(&compare(
+        path,
+        &[
+            &inputs[..],
+            &["--time-through-ms", "-0.000001", "--fail-on-change"],
+        ]
+        .concat(),
+    ));
+    assert_eq!(before_run["changes"], json!([]));
+    assert_eq!(before_run["change_check"]["status"], "unchanged");
+    assert!(before_run.get("unplaced_time_changes").is_none());
+
+    let working_inside = [
+        &inputs[..],
+        &[
+            "--time-from-ms",
+            "10",
+            "--fail-on-change",
+            "--filter",
+            "EACCES",
+        ],
+    ]
+    .concat();
+    let match_report = report_with_code(&compare(path, &working_inside), 2);
+    assert_eq!(match_report["change_check"]["status"], "changed");
+    assert!(match_report.get("unplaced_time_changes").is_none());
+}
+
+#[test]
+fn time_window_uses_extra_calls_for_count_changes_and_thresholds_for_timing() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    fs::write(
+        path.join("working.strace"),
+        concat!(
+            "21 1700000000.000000 execve(\"/bin/diag\", [\"diag\"], NULL) = 0\n",
+            "21 1700000000.001000 access(\"/tmp/counter\", R_OK) = 0\n",
+            "21 1700000000.002000 access(\"/tmp/counter\", R_OK) = 0\n",
+            "21 1700000000.004000 clock_nanosleep(0, 0, 0x0, NULL) = 0 <0.002000>\n",
+            "21 1700000000.006000 clock_nanosleep(0, 0, 0x0, NULL) = 0 <0.002000>\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        path.join("failing.strace"),
+        concat!(
+            "87 1800000000.000000 execve(\"/bin/diag\", [\"diag\"], NULL) = 0\n",
+            "87 1800000000.001000 access(\"/tmp/counter\", R_OK) = 0\n",
+            "87 1800000000.004000 clock_nanosleep(0, 0, 0x0, NULL) = 0 <0.002200>\n",
+            "87 1800000000.006000 clock_nanosleep(0, 0, 0x0, NULL) = 0 <0.005000>\n",
+        ),
+    )
+    .unwrap();
+    let inputs = ["--working", "working.strace", "--failing", "failing.strace"];
+    for (kind, before, at) in [("count", "1", "2"), ("timing", "4", "6")] {
+        let scoped = [&inputs[..], &["--change-kind", kind]].concat();
+        let early = report(&compare(
+            path,
+            &[&scoped[..], &["--time-through-ms", before]].concat(),
+        ));
+        assert_eq!(early["changes"], json!([]), "{kind}");
+        let exact = report(&compare(
+            path,
+            &[
+                &scoped[..],
+                &["--time-from-ms", at, "--time-through-ms", at],
+            ]
+            .concat(),
+        ));
+        let [pair] = exact["changes"].as_array().unwrap().as_slice() else {
+            panic!("{exact}");
+        };
+        assert_eq!(pair["kind"], kind);
+        assert_eq!(pair["evidence_pair"], 2);
+        assert_eq!(
+            pair["working_evidence"]["elapsed_ns"],
+            at.parse::<u64>().unwrap() * 1_000_000
+        );
+    }
+}
+
+#[test]
 fn compares_split_runs_and_rejects_mismatched_input_sets() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

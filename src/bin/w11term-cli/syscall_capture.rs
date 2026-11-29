@@ -9,8 +9,8 @@ use w11term::{
     ssh::verify_syscall_capture_report,
     syscall_trace::{
         ChangeCheckStatus, Comparison, ComparisonAlignment, ComparisonKind, ComparisonScope,
-        SummaryBudget, SummaryBudgetMetric, SummaryBudgetStatus, SummaryComparison, SummarySort,
-        TimingThresholds, Trace, TraceInput, milliseconds_to_ns,
+        ComparisonTimeWindow, SummaryBudget, SummaryBudgetMetric, SummaryBudgetStatus,
+        SummaryComparison, SummarySort, TimingThresholds, Trace, TraceInput, milliseconds_to_ns,
     },
 };
 
@@ -266,6 +266,7 @@ pub(super) const COMPARE_HELP: &str = concat!(
     "[--alignment reliable|uncertain] ",
     "[--working-report PATH] [--failing-report PATH] ",
     "[--min-timing-ms MS] [--min-timing-percent PERCENT] ",
+    "[--time-from-ms MS] [--time-through-ms MS] ",
     "[--anchor WORKING_FILE:LINE,FAILING_FILE:LINE] [--fail-on-change] [--output-file PATH]",
 );
 
@@ -281,6 +282,8 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
     let mut include_timing = false;
     let mut minimum_ms = None;
     let mut minimum_percent = None;
+    let mut time_from = None;
+    let mut time_through = None;
     let mut fail_on_change = false;
     let mut anchor = None;
     while let Some(flag) = args.next() {
@@ -326,6 +329,15 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
                 ensure!(anchor.is_none(), "specify {flag} only once");
                 anchor = Some(parse_anchor(value()?)?);
             }
+            "--time-from-ms" | "--time-through-ms" => {
+                let target = if flag == "--time-from-ms" {
+                    &mut time_from
+                } else {
+                    &mut time_through
+                };
+                ensure!(target.is_none(), "specify {flag} only once");
+                *target = Some(value()?.as_str());
+            }
             "--min-timing-ms" | "--min-timing-percent" => {
                 let target = if flag == "--min-timing-ms" {
                     &mut minimum_ms
@@ -347,7 +359,10 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
             _ => bail!("unknown option {flag} for {COMPARE_VERB}"),
         }
     }
-    let scope = ComparisonScope::new(include_timing, change_kind).with_alignment(alignment);
+    let window = ComparisonTimeWindow::parse(time_from, time_through)?;
+    let scope = ComparisonScope::new(include_timing, change_kind)
+        .with_alignment(alignment)
+        .with_time_window(window);
     ensure!(
         scope.include_timing() || (minimum_ms.is_none() && minimum_percent.is_none()),
         "Timing thresholds require --include-timing or --change-kind timing"
