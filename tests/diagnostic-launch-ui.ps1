@@ -332,6 +332,39 @@ try {
     $null = Wait-Until 'the reopened graph uses the candidate report frequency' {
         Find-Element "2 seconds${dot}79 Hz${dot}Frame pointers${dot}cpu-clock:u"
     }
+    $null = Wait-Until 'comparison history has both verified CPU reports' {
+        $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
+        $pair = $recent.comparisons | Where-Object { $_.kind -eq 'cpu-profile' } | Select-Object -First 1
+        $pair -and $pair.capture_reports[0] -and $pair.capture_reports[1] -and
+            [FixtureDialog]::SameFile($pair.capture_reports[0], $beforeCpuReport) -and
+            [FixtureDialog]::SameFile($pair.capture_reports[1], $afterCpuReport)
+    }
+    Close-Artifact
+
+    Open-Artifact @('--open-cpu-profile','"saved CPU.folded"') 'CPU flame graph'
+    $null = Wait-Until 'saved CPU profile is ready' { Find-Element '5 samples' }
+    Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
+    $cpuPair = "CPU profiles${dot}baseline CPU.folded $([char]0x2192) candidate CPU.folded"
+    Invoke-Button (Wait-Until 'saved comparison is available after restart' {
+        Find-Element "Reopen comparison $cpuPair" $button
+    })
+    $null = Wait-Until 'reopened CPU comparison keeps its original order and sampling details' {
+        (Find-Element "Before${dot}baseline CPU.folded${dot}5 samples") -and
+            (Find-Element "After${dot}candidate CPU.folded${dot}6 samples") -and
+            (Find-Element $differentCpuSampling)
+    }
+    Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
+    Invoke-Button (Wait-Until 'forgetting the reopened comparison is available' {
+        $forget = Find-Element "Forget comparison $cpuPair" $button
+        if ($forget -and $forget.Current.IsEnabled) { $forget }
+    })
+    $null = Wait-Until 'forgetting removes the comparison and keeps its saved files' {
+        $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
+        (-not ($recent.comparisons | Where-Object { $_.kind -eq 'cpu-profile' })) -and
+            (Find-RecentArtifact $recent.entries @('baseline CPU.folded')) -and
+            (Find-RecentArtifact $recent.entries @('candidate CPU.folded')) -and
+            (-not (Find-Element "Reopen comparison $cpuPair" $button))
+    }
     Close-Artifact
 
     Open-Artifact @('--open-triage-report','"baseline triage.json"','--compare-with','"candidate triage.json"') 'Linux performance triage'
@@ -352,10 +385,15 @@ try {
     }
     $null = Wait-Until 'recent history retains both split trace sets' {
         $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
-        $working = $recent.entries | Where-Object { $_.paths[0] -eq (Join-Path $State 'working trace.600') }
-        $failing = $recent.entries | Where-Object { $_.paths[0] -eq (Join-Path $State 'failing trace.700') }
-        $working -and $failing -and $working.paths[1] -eq (Join-Path $State 'working trace.601') -and
-            $failing.paths[1] -eq (Join-Path $State 'failing trace.701')
+        $working = Find-RecentArtifact $recent.entries @('working trace.600','working trace.601')
+        $failing = Find-RecentArtifact $recent.entries @('failing trace.700','failing trace.701')
+        $pair = $recent.comparisons | Where-Object { $_.kind -eq 'syscall-trace' } | Select-Object -First 1
+        $working -and $failing -and $pair -and $pair.sides.Count -eq 2 -and
+            $pair.sides[0].Count -eq 2 -and $pair.sides[1].Count -eq 2 -and
+            [FixtureDialog]::SameFile($pair.sides[0][0], (Join-Path $State 'working trace.600')) -and
+            [FixtureDialog]::SameFile($pair.sides[0][1], (Join-Path $State 'working trace.601')) -and
+            [FixtureDialog]::SameFile($pair.sides[1][0], (Join-Path $State 'failing trace.700')) -and
+            [FixtureDialog]::SameFile($pair.sides[1][1], (Join-Path $State 'failing trace.701'))
     }
     Invoke-Button (Find-Element 'Back to working trace' $button)
     $null = Wait-Until 'the working side reopens as a merged trace' { Find-Element 'Files merged by epoch timestamp' }

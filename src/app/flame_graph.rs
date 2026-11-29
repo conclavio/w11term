@@ -1206,6 +1206,12 @@ impl TerminalApp {
                         install_baseline,
                     })) => {
                         let [before_report, after_report] = view.take_history_report_paths();
+                        let sides = view
+                            .results
+                            .comparison()
+                            .paths()
+                            .clone()
+                            .map(|path| vec![path]);
                         let before = if install_baseline {
                             let source = view.source(ProfileSide::Before);
                             let path = source.path.clone();
@@ -1236,6 +1242,7 @@ impl TerminalApp {
                             after_report,
                             ctx,
                         );
+                        self.remember_diagnostic_comparison(ArtifactKind::CpuProfile, sides, ctx);
                     }
                     Ok(Some(Outcome::ComparisonFiltered(results))) => {
                         if let Some(comparison) = &mut panel.comparison {

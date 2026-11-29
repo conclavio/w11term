@@ -863,20 +863,32 @@ impl TerminalApp {
                         comparison,
                         install_baseline,
                     })) => {
-                        let before = if install_baseline {
-                            let (report, path) = comparison.model.before_source();
-                            panel.load_report(report, path.clone(), None);
-                            path
-                        } else {
-                            None
-                        };
-                        let path = comparison.model.after_path().map(std::path::Path::to_owned);
-                        panel.comparison = Some(*comparison);
-                        if let Some(before) = before {
-                            self.remember_diagnostic(ArtifactKind::TriageReport, [before], ctx);
+                        let (report, before) = comparison.model.before_source();
+                        if install_baseline {
+                            panel.load_report(report, before.clone(), None);
                         }
-                        if let Some(path) = path {
-                            self.remember_diagnostic(ArtifactKind::TriageReport, [path], ctx);
+                        let after = comparison.model.after_path().map(std::path::Path::to_owned);
+                        panel.comparison = Some(*comparison);
+                        if install_baseline && let Some(before) = &before {
+                            self.remember_diagnostic(
+                                ArtifactKind::TriageReport,
+                                [before.clone()],
+                                ctx,
+                            );
+                        }
+                        if let Some(after) = &after {
+                            self.remember_diagnostic(
+                                ArtifactKind::TriageReport,
+                                [after.clone()],
+                                ctx,
+                            );
+                        }
+                        if let (Some(before), Some(after)) = (before, after) {
+                            self.remember_diagnostic_comparison(
+                                ArtifactKind::TriageReport,
+                                [vec![before], vec![after]],
+                                ctx,
+                            );
                         }
                     }
                     Ok(None) => (),

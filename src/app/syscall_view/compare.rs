@@ -217,6 +217,7 @@ impl TerminalApp {
                     match result {
                         Ok(Some(comparison)) => {
                             let [working, failing] = comparison.traces().clone();
+                            let sides = [working.paths(), failing.paths()];
                             let before = if page.loaded.is_none() {
                                 page.load(working.clone());
                                 Some(working)
@@ -234,6 +235,11 @@ impl TerminalApp {
                                 self.remember_syscall_trace(&before, None, ctx);
                             }
                             self.remember_syscall_trace(&failing, None, ctx);
+                            self.remember_diagnostic_comparison(
+                                w11term::diagnostic_history::Kind::SyscallTrace,
+                                sides,
+                                ctx,
+                            );
                         }
                         Ok(None) => (),
                         Err(error) => page.status = Some(error),

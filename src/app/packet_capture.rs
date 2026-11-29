@@ -2154,7 +2154,7 @@ impl TerminalApp {
                 panel.comparison = Some(compare::Comparison::new(comparison, captures, reports));
                 match history {
                     ComparisonHistory::Captures(reports) => {
-                        for (path, report) in paths.into_iter().zip(reports) {
+                        for (path, report) in paths.iter().cloned().zip(reports) {
                             self.remember_diagnostic_file(
                                 ArtifactKind::PacketCapture,
                                 path,
@@ -2162,6 +2162,11 @@ impl TerminalApp {
                                 ctx,
                             );
                         }
+                        self.remember_diagnostic_comparison(
+                            ArtifactKind::PacketCapture,
+                            paths.map(|path| vec![path]),
+                            ctx,
+                        );
                     }
                     ComparisonHistory::ExcerptPair => {
                         self.remember_diagnostic(ArtifactKind::PacketCapture, paths, ctx);

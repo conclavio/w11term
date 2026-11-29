@@ -1,6 +1,6 @@
 use super::*;
 use std::{cell::RefCell, collections::VecDeque, path::Path};
-use w11term::diagnostic_history::{Artifact, Entry, Kind, Store};
+use w11term::diagnostic_history::{Artifact, Catalog, Edit, Entry, Kind, SavedComparison, Store};
 use w11term::options::DiagnosticLaunch;
 use w11term::syscall_trace::{Trace, TraceInput};
 
@@ -36,7 +36,9 @@ pub enum Action {
     Open,
     Close,
     Recent(Arc<Entry>, RecentAction),
-    RecentReady(Result<Vec<Entry>, String>),
+    RecentReady(Result<Catalog, String>),
+    ReopenComparison(Arc<SavedComparison>),
+    ForgetComparison(Arc<SavedComparison>),
     Files(files::Action),
 }
 
@@ -60,13 +62,6 @@ fn packet_archive_source(artifact: &Artifact) -> Option<([&Path; 2], &Path)> {
     Some((paths, folder))
 }
 
-enum Edit {
-    Load,
-    Remember(Artifact, Option<std::path::PathBuf>),
-    Pin(Arc<Entry>, bool),
-    Forget(Arc<Entry>),
-}
-
 fn remembered_trace(entry: &Entry) -> TraceInput {
     TraceInput::remembered(entry.artifact.paths.clone(), entry.capture_report.clone())
 }
@@ -88,6 +83,7 @@ fn remembered_packet_capture(entry: &Entry) -> packet_capture::CaptureInput {
 #[derive(Default)]
 pub(super) struct Recent {
     entries: Vec<RecentRow>,
+    comparisons: Vec<Arc<SavedComparison>>,
     baseline: Option<Arc<Entry>>,
     edits: VecDeque<Edit>,
     pending: bool,
@@ -138,17 +134,19 @@ enum BaselineMenu {
 }
 
 impl Recent {
-    fn receive_catalog(&mut self, result: Result<Vec<Entry>, String>) {
+    fn receive_catalog(&mut self, result: Result<Catalog, String>) {
         self.pending = false;
-        let entries = match result {
-            Ok(entries) => entries,
+        let catalog = match result {
+            Ok(catalog) => catalog,
             Err(error) => {
                 self.catalog_error = Some(error);
                 return;
             }
         };
+        self.comparisons = catalog.comparisons.into_iter().map(Arc::new).collect();
         let mut previous = std::mem::take(&mut self.entries);
-        self.entries = entries
+        self.entries = catalog
+            .entries
             .into_iter()
             .map(|entry| {
                 if let Some(index) = previous.iter().position(|row| *row.entry == entry) {
@@ -597,6 +595,12 @@ impl TerminalApp {
                 self.close_empty_diagnostics_window(ctx);
             }
             Action::Files(action) => self.diagnostic_files_action(action, ctx),
+            Action::ReopenComparison(comparison) if self.diagnostics_open => {
+                self.reopen_diagnostic_comparison(&comparison, ctx);
+            }
+            Action::ForgetComparison(comparison) if self.diagnostics_open => {
+                self.edit_diagnostics_recent(Edit::ForgetComparison((*comparison).clone()), ctx);
+            }
             Action::Recent(entry, RecentAction::Open) if self.diagnostics_open => {
                 self.open_history_diagnostic(&entry.artifact, ctx);
             }
@@ -616,10 +620,12 @@ impl TerminalApp {
                         self.browse_packet_zip_export(&entry.artifact, ctx)
                     }
                     RecentAction::Pin(pinned) => {
-                        self.edit_diagnostics_recent(Edit::Pin(entry, pinned), ctx)
+                        self.edit_diagnostics_recent(Edit::Pin(entry.artifact.clone(), pinned), ctx)
                     }
                     RecentAction::CopyPaths => self.copy_diagnostic_paths(&entry.artifact),
-                    RecentAction::Forget => self.edit_diagnostics_recent(Edit::Forget(entry), ctx),
+                    RecentAction::Forget => {
+                        self.edit_diagnostics_recent(Edit::Forget(entry.artifact.clone()), ctx)
+                    }
                     RecentAction::SetBaseline
                         if !matches!(
                             self.diagnostics_recent.baseline_menu(&entry),
@@ -673,6 +679,17 @@ impl TerminalApp {
             ),
             ctx,
         );
+    }
+
+    pub(super) fn remember_diagnostic_comparison(
+        &mut self,
+        kind: Kind,
+        sides: [Vec<std::path::PathBuf>; 2],
+        ctx: &ComponentContext<Self>,
+    ) {
+        if sides[0] != sides[1] && sides.iter().all(|paths| !paths.is_empty()) {
+            self.edit_diagnostics_recent(Edit::RememberComparison(kind, sides), ctx);
+        }
     }
 
     pub(super) fn remember_syscall_trace(
@@ -793,6 +810,37 @@ impl TerminalApp {
         self.note_comparison_busy(started);
     }
 
+    fn reopen_diagnostic_comparison(
+        &mut self,
+        selected: &SavedComparison,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(comparison) = self
+            .diagnostics_recent
+            .comparisons
+            .iter()
+            .find(|comparison| comparison.same_sources(selected))
+        else {
+            return;
+        };
+        let [before, after] = std::array::from_fn(|side| {
+            let artifact = Artifact {
+                kind: comparison.kind,
+                paths: comparison.sides[side].clone(),
+            };
+            let capture_report = self
+                .history_diagnostic(&artifact)
+                .and_then(|entry| entry.capture_report.clone())
+                .or_else(|| comparison.capture_reports[side].clone());
+            Entry {
+                artifact,
+                pinned: false,
+                capture_report,
+            }
+        });
+        self.compare_history_entries(&before, &after, ctx);
+    }
+
     fn write_next_diagnostics_edit(&mut self, ctx: &ComponentContext<Self>) {
         let recent = &mut self.diagnostics_recent;
         if recent.pending {
@@ -804,18 +852,9 @@ impl TerminalApp {
         recent.pending = true;
         ctx.spawn_background_with_rejection(
             move |_| {
-                let result = (|| {
-                    let store = Store::user()?;
-                    match edit {
-                        Edit::Load => store.list(),
-                        Edit::Remember(artifact, report) => {
-                            store.remember_with_report(&artifact, report.as_deref())
-                        }
-                        Edit::Pin(entry, pinned) => store.set_pinned(&entry.artifact, pinned),
-                        Edit::Forget(entry) => store.forget(&entry.artifact),
-                    }
-                })()
-                .map_err(|error: anyhow::Error| format!("{error:#}"));
+                let result = Store::user()
+                    .and_then(|store| store.apply(edit))
+                    .map_err(|error: anyhow::Error| format!("{error:#}"));
                 Message::Diagnostics(Action::RecentReady(result))
             },
             Message::Diagnostics(Action::RecentReady(Err(
@@ -1079,12 +1118,73 @@ impl TerminalApp {
                             .chain(baseline)
                             .chain(activity)
                             .chain(pinned)
+                            .chain(self.diagnostics_comparison_rows(ctx))
                             .chain(rows)
                             .chain(recent),
                         ),
                     ),
                 ),
             ))
+    }
+
+    fn diagnostics_comparison_rows(&self, ctx: &ViewContext<Self>) -> Vec<KeyedView> {
+        let recent = &self.diagnostics_recent;
+        if recent.comparisons.is_empty() {
+            return Vec::new();
+        }
+        let mut rows = vec![KeyedView::new(
+            "comparison-history-heading",
+            TextBlock::new().text("Recent comparisons").font_size(16.0),
+        )];
+        for (index, comparison) in recent.comparisons.iter().enumerate() {
+            let kind = match comparison.kind {
+                Kind::TriageReport => "Linux triage reports",
+                Kind::CpuProfile => "CPU profiles",
+                Kind::PacketCapture => "Packet captures",
+                Kind::SyscallTrace => "Syscall traces",
+            };
+            let [before, after] = comparison.sides.each_ref().map(|paths| {
+                let filename = display_filename(&paths[0]);
+                if paths.len() == 1 {
+                    filename
+                } else {
+                    format!("{filename} (+{})", paths.len() - 1)
+                }
+            });
+            let caption = format!("{kind} · {before} → {after}");
+            let forget_label = format!("Forget comparison {caption}");
+            let reopen = comparison.clone();
+            let forget = comparison.clone();
+            rows.push(KeyedView::new(
+                format!("saved-comparison-{index}"),
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(6.0)
+                    .children((
+                        Button::new()
+                            .automation_name(format!("Reopen comparison {caption}"))
+                            .horizontal_alignment(HorizontalAlignment::Stretch)
+                            .on_click(ctx.callback(move |_| {
+                                Message::Diagnostics(Action::ReopenComparison(reopen.clone()))
+                            }))
+                            .content(
+                                TextBlock::new()
+                                    .text(caption)
+                                    .text_trimming(TextTrimming::CharacterEllipsis),
+                            ),
+                        Button::new()
+                            .grid_column(1)
+                            .style(ButtonStyle::Subtle)
+                            .automation_name(forget_label)
+                            .is_enabled(!recent.pending)
+                            .on_click(ctx.callback(move |_| {
+                                Message::Diagnostics(Action::ForgetComparison(forget.clone()))
+                            }))
+                            .content("Forget"),
+                    )),
+            ));
+        }
+        rows
     }
 
     fn diagnostics_stored_rows(&self, pinned: bool, ctx: &ViewContext<Self>) -> Vec<KeyedView> {
@@ -1259,7 +1359,7 @@ mod tests {
         );
 
         recent.pending = true;
-        recent.receive_catalog(Ok(Vec::new()));
+        recent.receive_catalog(Ok(Catalog::default()));
         assert!(!recent.pending);
         assert_eq!(recent.status.as_deref(), Some(saved));
         assert!(recent.catalog_error.is_none());
