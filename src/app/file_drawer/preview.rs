@@ -12,6 +12,7 @@ pub enum PreviewKind {
     Text,
     Image,
     Tail,
+    Log,
     Properties,
     Checksum(u64),
 }
@@ -54,6 +55,7 @@ pub(super) struct EntryPreview {
     opening_link: bool,
     comparison: Option<Comparison>,
     tail: Option<TailView>,
+    log: Option<log_document::Document>,
     status: Option<String>,
     pub(super) cancel: TransferCancel,
     // Terminal output can re-render the window while the user selects text.
@@ -384,10 +386,14 @@ impl EntryPreview {
         &self,
         pane: u64,
         files: &FileDrawer,
+        ssh: &SshOptions,
         named_profile: bool,
         context: &ViewContext<TerminalApp>,
     ) -> View {
         let generation = files.generation;
+        if let Some(log) = &self.log {
+            return log.dialog(pane, generation, self.serial, ssh, context);
+        }
         let revision = files.listing_revision;
         let picking = files.picking.is_some();
         self.view
@@ -406,6 +412,7 @@ impl EntryPreview {
                             PreviewKind::Text => "Loading preview…",
                             PreviewKind::Image => "Loading image preview…",
                             PreviewKind::Tail => "Reading the end of the file…",
+                            PreviewKind::Log => unreachable!("log documents have their own dialog"),
                             PreviewKind::Properties => "Loading properties…",
                             PreviewKind::Checksum(_) => "Calculating SHA-256 over SFTP…",
                         })
@@ -418,6 +425,7 @@ impl EntryPreview {
                             PreviewKind::Image => {
                                 ("sftp-image-error", "Could not preview this image.")
                             }
+                            PreviewKind::Log => unreachable!("log documents have their own dialog"),
                             PreviewKind::Tail => {
                                 ("sftp-tail-error", "Could not read the file tail.")
                             }
@@ -520,6 +528,20 @@ impl EntryPreview {
                             .orientation(Orientation::Horizontal)
                             .spacing(6.0)
                             .children((
+                                Button::new()
+                                    .is_enabled(ready && !manual && !following)
+                                    .on_click(context.callback({
+                                        let target = self.target.clone();
+                                        move |_| {
+                                            Message::Files(FileAction::Preview(
+                                                pane,
+                                                generation,
+                                                target.clone(),
+                                                PreviewKind::Log,
+                                            ))
+                                        }
+                                    }))
+                                    .content("Open full log…"),
                                 Button::new()
                                     .is_enabled(ready && !manual)
                                     .on_click(context.callback(move |_| {
@@ -754,6 +776,7 @@ impl EntryPreview {
                     .close_button_text(match self.kind {
                         PreviewKind::Text | PreviewKind::Image => "Close preview",
                         PreviewKind::Tail => "Close tail",
+                        PreviewKind::Log => unreachable!("log documents have their own dialog"),
                         PreviewKind::Properties => "Close properties",
                         PreviewKind::Checksum(_) if matches!(self.content, Contents::Loading) => {
                             "Cancel calculation"
@@ -831,6 +854,7 @@ impl EntryPreview {
         let (name, id) = match self.kind {
             PreviewKind::Text | PreviewKind::Image => ("File contents", "sftp-preview-text"),
             PreviewKind::Tail => ("File tail", "sftp-file-tail"),
+            PreviewKind::Log => unreachable!("log documents have their own renderer"),
             PreviewKind::Properties => ("File properties", "sftp-properties-text"),
             PreviewKind::Checksum(_) => ("SHA-256 digest", "sftp-checksum-text"),
         };
@@ -919,7 +943,15 @@ impl FileDrawer {
             "Open the file listing before starting a preview"
         );
         let path = self.checked_target_path(&target)?;
+        let mut log = None;
         let operation = match kind {
+            PreviewKind::Log => {
+                ensure!(target.is_regular_file(), "Select a regular file");
+                let document = log_document::Document::new(path.clone())?;
+                let output = document.output.clone();
+                log = Some(document);
+                Operation::CaptureLog { path, output }
+            }
             PreviewKind::Text | PreviewKind::Image | PreviewKind::Tail => {
                 ensure!(target.is_regular_file(), "Select a regular file to preview");
                 match kind {
@@ -959,11 +991,64 @@ impl FileDrawer {
             opening_link: false,
             comparison: None,
             tail: (kind == PreviewKind::Tail).then(TailView::default),
+            log,
             status: None,
             cancel: TransferCancel::default(),
             view: OnceCell::new(),
         });
         Ok((self.dialog_serial, operation))
+    }
+
+    pub(super) fn update_log(
+        &mut self,
+        pane: u64,
+        serial: u64,
+        reply: Result<Value, String>,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        if let Some(preview) = self
+            .preview
+            .as_mut()
+            .filter(|preview| preview.serial == serial)
+            && let Some(log) = &mut preview.log
+        {
+            log.finish_capture(
+                reply,
+                log_document::Request {
+                    pane,
+                    generation: self.generation,
+                    serial,
+                    cancel: preview.cancel.clone(),
+                    context,
+                },
+            );
+        }
+    }
+
+    pub(super) fn log_action(
+        &mut self,
+        pane: u64,
+        serial: u64,
+        action: log_document::Action,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        if let Some(preview) = self
+            .preview
+            .as_mut()
+            .filter(|preview| preview.serial == serial)
+            && let Some(log) = &mut preview.log
+        {
+            log.act(
+                action,
+                log_document::Request {
+                    pane,
+                    generation: self.generation,
+                    serial,
+                    cancel: preview.cancel.clone(),
+                    context,
+                },
+            );
+        }
     }
 
     pub(super) fn finish_preview(&mut self, serial: u64, reply: Result<Value, String>) {
@@ -985,6 +1070,7 @@ impl FileDrawer {
                 _ => Err("Missing text in the SFTP preview reply".into()),
             },
             PreviewKind::Image => ImagePreview::from_reply(&value).map(Contents::Image),
+            PreviewKind::Log => unreachable!("log snapshots use update_log"),
             PreviewKind::Tail => serde_json::from_value(value)
                 .map(Contents::Tail)
                 .map_err(|error| format!("Invalid file tail reply. {error}")),
@@ -1619,7 +1705,12 @@ impl FileDrawer {
         if self.preview.take().is_some() {
             if matches!(
                 self.pending.as_ref().map(|p| &p.step),
-                Some(Step::Preview(_) | Step::CompareReference(..) | Step::OpenLinkTarget(_))
+                Some(
+                    Step::Preview(_)
+                        | Step::Log(_)
+                        | Step::CompareReference(..)
+                        | Step::OpenLinkTarget(_)
+                )
             ) {
                 self.pending.take();
             }

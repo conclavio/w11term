@@ -1,0 +1,346 @@
+use anyhow::{Context, Result, ensure};
+use regex::{Regex, RegexBuilder};
+use std::{
+    fs::File,
+    io::{BufRead, BufReader, Seek, SeekFrom},
+    ops::Range,
+    sync::Arc,
+};
+use w11term::sftp::TransferCancel;
+
+const STRIDE: usize = 256;
+pub(super) const PAGE_LINES: usize = 48;
+const LINE_LIMIT: usize = 64 * 1024;
+const DISPLAY_LIMIT: usize = 2048;
+const QUERY_LIMIT: usize = 4096;
+
+pub(super) struct Index {
+    // The capture and each subsequent request have exclusive use of the
+    // underlying file cursor. Each new reader starts with an explicit seek.
+    source: Arc<File>,
+    offsets: Vec<u64>,
+    pub(super) lines: usize,
+    pub(super) long_lines: usize,
+}
+
+pub struct Page {
+    pub(super) first: usize,
+    pub(super) lines: Vec<String>,
+    pub(super) matched: Option<usize>,
+}
+
+#[derive(Clone, Default, Eq, PartialEq)]
+pub(super) struct Query {
+    pub(super) text: String,
+    pub(super) regex: bool,
+    pub(super) match_case: bool,
+}
+
+impl Query {
+    fn compile(&self) -> Result<Regex> {
+        ensure!(!self.text.is_empty(), "Enter text to find");
+        ensure!(self.text.len() <= QUERY_LIMIT, "Search is limited to 4 KiB");
+        let pattern = if self.regex {
+            self.text.clone()
+        } else {
+            regex::escape(&self.text)
+        };
+        Ok(RegexBuilder::new(&pattern)
+            .case_insensitive(!self.match_case)
+            .size_limit(1024 * 1024)
+            .build()?)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Direction {
+    First,
+    Next,
+    Previous,
+}
+
+fn check_cancel(cancel: &TransferCancel) -> Result<()> {
+    ensure!(!cancel.is_cancelled(), "Log request cancelled");
+    Ok(())
+}
+
+impl Index {
+    pub(super) fn build(source: Arc<File>, cancel: &TransferCancel) -> Result<Self> {
+        let mut reader = BufReader::with_capacity(64 * 1024, source.try_clone()?);
+        reader.seek(SeekFrom::Start(0))?;
+        let mut offsets = vec![0];
+        let mut lines = 0usize;
+        let mut long_lines = 0;
+        let mut offset = 0u64;
+        let mut start = 0u64;
+        loop {
+            check_cancel(cancel)?;
+            let bytes = reader.fill_buf()?;
+            if bytes.is_empty() {
+                break;
+            }
+            for (i, &byte) in bytes.iter().enumerate() {
+                if byte == b'\n' {
+                    let next = offset + i as u64 + 1;
+                    long_lines += usize::from(next - start - 1 > LINE_LIMIT as u64);
+                    start = next;
+                    lines += 1;
+                    if lines.is_multiple_of(STRIDE) {
+                        offsets.push(next);
+                    }
+                } else if byte == 0 {
+                    anyhow::bail!("The remote file contains NUL bytes");
+                }
+            }
+            let consumed = bytes.len();
+            reader.consume(consumed);
+            offset += consumed as u64;
+        }
+        if offset > start {
+            lines += 1;
+            long_lines += usize::from(offset - start > LINE_LIMIT as u64);
+        }
+        Ok(Self {
+            source,
+            offsets,
+            lines,
+            long_lines,
+        })
+    }
+
+    fn reader_at(&self, line: usize, cancel: &TransferCancel) -> Result<BufReader<File>> {
+        let block = line / STRIDE;
+        let mut reader = BufReader::with_capacity(64 * 1024, self.source.try_clone()?);
+        reader.seek(SeekFrom::Start(self.offsets[block]))?;
+        let mut skipped = Vec::new();
+        for _ in block * STRIDE..line {
+            read_line(&mut reader, &mut skipped, 0, cancel)?;
+        }
+        Ok(reader)
+    }
+
+    pub(super) fn last_page(&self) -> usize {
+        self.lines.saturating_sub(1) / PAGE_LINES * PAGE_LINES
+    }
+
+    pub(super) fn page(
+        &self,
+        line: usize,
+        matched: Option<usize>,
+        cancel: &TransferCancel,
+    ) -> Result<Page> {
+        let first = line.min(self.lines.saturating_sub(1));
+        let mut reader = self.reader_at(first, cancel)?;
+        let mut bytes = Vec::new();
+        let mut lines = Vec::new();
+        for _ in first..self.lines.min(first + PAGE_LINES) {
+            let clipped = read_line(&mut reader, &mut bytes, DISPLAY_LIMIT, cancel)?;
+            // Replace stray non-UTF-8 and control bytes for display. Search
+            // uses the source bytes decoded as UTF-8 with the same replacement.
+            let text = String::from_utf8_lossy(&bytes);
+            let mut row = text
+                .chars()
+                .map(|ch| {
+                    if ch != '\t' && ch.is_control() {
+                        '�'
+                    } else {
+                        ch
+                    }
+                })
+                .collect::<String>();
+            if clipped {
+                row.push('…');
+            }
+            lines.push(row);
+        }
+        Ok(Page {
+            first,
+            lines,
+            matched,
+        })
+    }
+
+    pub(super) fn find(
+        &self,
+        query: &Query,
+        direction: Direction,
+        position: usize,
+        cancel: &TransferCancel,
+    ) -> Result<Option<usize>> {
+        let regex = query.compile()?;
+        let position = position.min(self.lines.saturating_sub(1));
+        match direction {
+            Direction::First => self.scan(0..self.lines, false, &regex, cancel),
+            Direction::Next => match self.scan(position + 1..self.lines, false, &regex, cancel)? {
+                Some(hit) => Ok(Some(hit)),
+                None => self.scan(0..position, false, &regex, cancel),
+            },
+            Direction::Previous => match self.scan(0..position, true, &regex, cancel)? {
+                Some(hit) => Ok(Some(hit)),
+                None => self.scan(position + 1..self.lines, true, &regex, cancel),
+            },
+        }
+    }
+
+    fn scan(
+        &self,
+        range: Range<usize>,
+        reverse: bool,
+        regex: &Regex,
+        cancel: &TransferCancel,
+    ) -> Result<Option<usize>> {
+        if range.is_empty() {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        if reverse {
+            // Search backward by sparse-index block. Within a block retain
+            // only its last match, without buffering all the lines.
+            for block in (range.start / STRIDE..=(range.end - 1) / STRIDE).rev() {
+                let start = range.start.max(block * STRIDE);
+                let end = range.end.min((block + 1) * STRIDE);
+                let mut reader = self.reader_at(start, cancel)?;
+                let mut last = None;
+                for line in start..end {
+                    if !read_line(&mut reader, &mut bytes, LINE_LIMIT, cancel)?
+                        && regex.is_match(&String::from_utf8_lossy(&bytes))
+                    {
+                        last = Some(line);
+                    }
+                }
+                if last.is_some() {
+                    return Ok(last);
+                }
+            }
+        } else {
+            let mut reader = self.reader_at(range.start, cancel)?;
+            for line in range {
+                if !read_line(&mut reader, &mut bytes, LINE_LIMIT, cancel)?
+                    && regex.is_match(&String::from_utf8_lossy(&bytes))
+                {
+                    return Ok(Some(line));
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+// Drain even an arbitrarily long line with a fixed-size working buffer.
+fn read_line(
+    reader: &mut impl BufRead,
+    output: &mut Vec<u8>,
+    limit: usize,
+    cancel: &TransferCancel,
+) -> Result<bool> {
+    output.clear();
+    let mut length = 0usize;
+    loop {
+        check_cancel(cancel)?;
+        let buffer = reader
+            .fill_buf()
+            .context("Could not read the log snapshot")?;
+        if buffer.is_empty() {
+            break;
+        }
+        let end = buffer.iter().position(|byte| *byte == b'\n');
+        let chunk = end.unwrap_or(buffer.len());
+        let copy = chunk.min(limit.saturating_sub(output.len()));
+        output.extend_from_slice(&buffer[..copy]);
+        length += chunk;
+        reader.consume(chunk + usize::from(end.is_some()));
+        if end.is_some() {
+            break;
+        }
+    }
+    if length <= limit && output.last() == Some(&b'\r') {
+        output.pop();
+    }
+    Ok(length > limit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufWriter, Write};
+
+    #[test]
+    fn indexes_a_million_lines_and_searches_outside_the_last_page() -> Result<()> {
+        let output = Arc::new(tempfile::tempfile()?);
+        let mut write = BufWriter::new(output.try_clone()?);
+        for line in 1..=1_000_000 {
+            match line {
+                200 => write.write_all(b"ERROR [overheat]\r\n")?,
+                999_999 => write.write_all(b"ERROR [overheat]\n")?,
+                1_000_000 => write.write_all("last 雪".as_bytes())?,
+                _ => writeln!(write, "heartbeat {line}")?,
+            }
+        }
+        write.flush()?;
+        drop(write);
+
+        let cancel = TransferCancel::default();
+        let index = Index::build(output, &cancel)?;
+        assert_eq!(index.lines, 1_000_000);
+        assert_eq!(index.offsets.len(), 1_000_000 / STRIDE + 1);
+        let page = index.page(index.last_page(), None, &cancel)?;
+        assert_eq!(page.lines.last().map(String::as_str), Some("last 雪"));
+        assert!(page.lines.len() <= PAGE_LINES);
+        let literal = Query {
+            text: "[OVERHEAT]".into(),
+            ..Default::default()
+        };
+        let regex = Query {
+            text: r"^ERROR \[overheat\]$".into(),
+            regex: true,
+            match_case: true,
+        };
+        assert_eq!(
+            index.find(&literal, Direction::First, 0, &cancel)?,
+            Some(199)
+        );
+        assert_eq!(
+            index.find(&regex, Direction::Next, 199, &cancel)?,
+            Some(999_998)
+        );
+        assert_eq!(
+            index.find(&regex, Direction::Previous, 199, &cancel)?,
+            Some(999_998)
+        );
+        assert_eq!(
+            index.find(&regex, Direction::Next, 999_998, &cancel)?,
+            Some(199)
+        );
+        cancel.cancel();
+        assert!(index.find(&regex, Direction::First, 0, &cancel).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn indexes_long_and_blank_lines_without_matching_a_truncated_prefix() -> Result<()> {
+        let output = Arc::new(tempfile::tempfile()?);
+        let mut file = output.try_clone()?;
+        file.write_all(b"\n")?;
+        file.write_all(&vec![b'x'; LINE_LIMIT * 3])?;
+        file.write_all(b"\r\nxx\r\n")?;
+        drop(file);
+
+        let cancel = TransferCancel::default();
+        let index = Index::build(output, &cancel)?;
+        assert_eq!(index.lines, 3);
+        assert_eq!(index.long_lines, 1);
+        let page = index.page(0, None, &cancel)?;
+        assert_eq!(page.lines[0], "");
+        assert_eq!(page.lines[1].chars().count(), DISPLAY_LIMIT + 1);
+        assert!(page.lines[1].ends_with('…'));
+        assert_eq!(page.lines[2], "xx");
+        let pattern = Query {
+            text: "^x+$".into(),
+            regex: true,
+            match_case: true,
+        };
+        assert_eq!(index.find(&pattern, Direction::First, 0, &cancel)?, Some(2));
+        assert_eq!(index.find(&pattern, Direction::Next, 2, &cancel)?, None);
+        Ok(())
+    }
+}

@@ -1133,6 +1133,7 @@ impl Panel {
                         "Preview text"
                     };
                     entry_actions.push(preview("preview", label, PreviewKind::Text));
+                    entry_actions.push(preview("full-log", "Open full log", PreviewKind::Log));
                     entry_actions.push(preview("tail", "Tail text file", PreviewKind::Tail));
                     if let Some(id) = files.reference_id() {
                         let target = FileTarget::Search(serial, hit.clone());

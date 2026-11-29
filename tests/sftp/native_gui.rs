@@ -6042,3 +6042,36 @@ async fn native_mixed_ssh_and_powershell() {
     );
     server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens a native SFTP log snapshot and searches outside the last page in WinUI"]
+async fn native_sftp_log_document_searches_the_whole_capture() {
+    use std::io::{BufWriter, Write};
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let parent = remote.path().join("shell directory");
+    fs::create_dir_all(&parent).unwrap();
+    let log = parent.join("server.log");
+    let mut output = BufWriter::new(fs::File::create(&log).unwrap());
+    writeln!(output, "2026-11-29T12:00:00Z ERROR [redacted] early marker").unwrap();
+    for i in 2..9_999 {
+        writeln!(output, "2026-11-29T12:00:00Z heartbeat number {i}").unwrap();
+    }
+    writeln!(output, "2026-11-29T12:00:00Z ERROR [redacted] late marker").unwrap();
+    writeln!(output, "end-of-log").unwrap();
+    drop(output);
+    let trace = remote.path().join("transfer-trace");
+    fs::write(&trace, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("sftp-log-document-ui.ps1", &ssh, state.path());
+    let requests = fs::read_to_string(trace).unwrap();
+    assert_eq!(
+        requests.matches("OPEN /shell directory/server.log").count(),
+        1
+    );
+    assert_eq!(requests.lines().filter(|line| *line == "CLOSE").count(), 1);
+    assert!(!requests.contains("WRITE"));
+    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    server.abort();
+}

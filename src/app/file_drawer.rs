@@ -29,6 +29,7 @@ pub(super) mod folder_picker;
 mod folder_report;
 mod history;
 mod link_target;
+mod log_document;
 mod options;
 mod preview;
 mod properties;
@@ -150,6 +151,7 @@ pub enum FileAction {
     RefreshTail(u64, u64, u64),
     SetTailFollow(u64, u64, u64, bool),
     PollTail(u64, u64, u64),
+    Log(u64, u64, u64, log_document::Action),
     ClosePreview(u64, u64, u64),
     OpenLinkTarget(u64, u64, u64),
     LinkTargetListed(u64, u64, u64, Result<link_target::Listing, String>),
@@ -663,6 +665,7 @@ enum Step {
     Listing(String, Option<HistoryDirection>),
     IdentifyDelete(ListedEntry),
     Preview(u64),
+    Log(u64),
     CompareReference(u64, u64),
     OpenLinkTarget(u64),
     FolderReport(u64),
@@ -1734,7 +1737,7 @@ impl FileDrawer {
             return Some(editor.dialog(pane, self.generation, context));
         }
         if let Some(preview) = &self.preview {
-            return Some(preview.dialog(pane, self, named_profile, context));
+            return Some(preview.dialog(pane, self, ssh, named_profile, context));
         }
         if let Some(space) = &self.folder_report {
             let progress = self
@@ -2868,7 +2871,10 @@ impl FileDrawer {
                 progress: tx_progress,
                 cancel: if matches!(
                     step,
-                    Step::Preview(_) | Step::CompareReference(..) | Step::OpenLinkTarget(_)
+                    Step::Preview(_)
+                        | Step::Log(_)
+                        | Step::CompareReference(..)
+                        | Step::OpenLinkTarget(_)
                 ) {
                     self.preview.as_ref().map(|p| p.cancel.clone())
                 } else if let Step::RenamePreflight(batch) = &step {
@@ -3034,6 +3040,7 @@ impl FileDrawer {
         self.cached.borrow_mut().take();
         match (self.pending.take().unwrap().step, result) {
             (Step::Preview(serial), reply) => self.finish_preview(serial, reply),
+            (Step::Log(serial), reply) => self.update_log(id, serial, reply, context),
             (Step::CompareReference(serial, reference), reply) => {
                 self.finish_preview(serial, reply);
                 if may_open_dialog {
@@ -3546,6 +3553,7 @@ impl TerminalApp {
             | RefreshTail(id, ..)
             | SetTailFollow(id, ..)
             | PollTail(id, ..)
+            | Log(id, ..)
             | ClosePreview(id, ..)
             | OpenLinkTarget(id, ..)
             | LinkTargetListed(id, ..)
@@ -3659,6 +3667,12 @@ impl TerminalApp {
             Tick(_)
                 | Picked(..)
                 | ComparisonReady(..)
+                | Log(
+                    _,
+                    _,
+                    _,
+                    log_document::Action::Loaded(_) | log_document::Action::Read(_)
+                )
                 | Listed(..)
                 | LinkTargetListed(..)
                 | Drop(..)
@@ -3886,6 +3900,11 @@ impl TerminalApp {
                     outcome = TransferOutcome::Cancelled;
                 }
                 ClosePreview(_, _, serial) => files.close_preview(serial),
+                Log(_, generation, serial, action) => {
+                    if generation == files.generation {
+                        files.log_action(pane, serial, action, context);
+                    }
+                }
                 TextReference(_, generation, action) => {
                     if may_open_dialog && generation == files.generation {
                         files.reference_action(pane, action, session, context)?;
@@ -4429,10 +4448,18 @@ impl TerminalApp {
                         && (!files.busy() || matches!(kind, PreviewKind::Checksum(_)))
                     {
                         let (serial, operation) = files.begin_preview(target, kind)?;
-                        if let Err(error) =
-                            files.job(pane, session, operation, Step::Preview(serial), context)
-                        {
-                            files.finish_preview(serial, Err(format!("{error:#}")));
+                        let step = if kind == PreviewKind::Log {
+                            Step::Log(serial)
+                        } else {
+                            Step::Preview(serial)
+                        };
+                        if let Err(error) = files.job(pane, session, operation, step, context) {
+                            let reply = Err(format!("{error:#}"));
+                            if kind == PreviewKind::Log {
+                                files.update_log(pane, serial, reply, context);
+                            } else {
+                                files.finish_preview(serial, reply);
+                            }
                         }
                     }
                 }
