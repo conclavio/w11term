@@ -928,7 +928,7 @@ Open **SSH Health** and expand **CPU** to see recent utilization for the whole h
 
 ## Find Linux processes
 
-Open **Processes** in SSH Health to browse the latest process sample. Filter by name or enter a PID for an exact match. Sort by CPU usage, resident memory, PID, or name. The view keeps your filter and sort order as samples refresh. A dash means a process still needs two comparable CPU readings. A partial reading can omit processes when the scan reaches its time or output bounds.
+Open **Processes** in SSH Health to browse the latest process sample. Filter by name or enter a PID for an exact match. Sort by CPU usage, resident memory, PID, or name. The view keeps your filter and sort order as samples refresh. A dash means a process still needs two comparable CPU readings. A partial reading can omit processes when the scan reaches its time or output bounds. Use a row's **Profile PID** action to open CPU capture settings for that process. Review checks its PID and start time on the selected SSH connection. Recording starts after you approve the review and choose a destination.
 
 ## Inspect Linux pressure stalls
 

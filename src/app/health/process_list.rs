@@ -26,6 +26,7 @@ pub enum Action {
     Filter(Arc<()>, String),
     Order(Arc<()>, Order),
     Page(Arc<()>, usize),
+    Profile(Arc<()>, u32, u64),
 }
 
 pub(super) struct Row {
@@ -50,7 +51,7 @@ impl Row {
         }
     }
 
-    fn view(&self) -> View {
+    fn view(&self, visit: &Arc<()>, can_profile: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let cpu = self.cpu.map_or_else(
             || "—".into(),
             |usage| format!("{}.{}%", usage / 10, usage % 10),
@@ -65,6 +66,22 @@ impl Row {
         } else {
             &self.name
         };
+        let visit = visit.clone();
+        let pid = self.pid;
+        let started = self.started;
+        let label = format!("Profile PID {pid}");
+        let profile = title_tools::button(&label)
+            .width(32.0)
+            .height(32.0)
+            .grid_column(3)
+            .vertical_alignment(VerticalAlignment::Center)
+            .is_enabled(can_profile)
+            .on_click(ctx.callback(move |_| message(Action::Profile(visit.clone(), pid, started))))
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e9d2}")
+                    .tooltip_with(title_tools::below(label)),
+            );
         table().children((
             detail(name, &format!("PID {}", self.pid)),
             caption(&cpu)
@@ -77,6 +94,7 @@ impl Row {
                 .grid_column(2)
                 .vertical_alignment(VerticalAlignment::Center)
                 .horizontal_alignment(HorizontalAlignment::Right),
+            profile,
         ))
     }
 }
@@ -170,7 +188,12 @@ impl Browser {
         self.page(self.page);
     }
 
-    pub(super) fn view(&self, eligible: bool, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+    pub(super) fn view(
+        &self,
+        eligible: bool,
+        can_profile: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
         let visit = self.visit.clone();
         let mut body = vec![KeyedView::new(
             "back",
@@ -274,7 +297,10 @@ impl Browser {
                 .take(PAGE)
                 .map(|&index| {
                     let row = &self.rows[index];
-                    KeyedView::new(format!("process-{}-{}", row.pid, row.started), row.view())
+                    KeyedView::new(
+                        format!("process-{}-{}", row.pid, row.started),
+                        row.view(&self.visit, can_profile, ctx),
+                    )
                 }),
         );
         body
@@ -291,6 +317,7 @@ fn table() -> Grid {
             GridLength::Star(1.0),
             GridLength::Pixel(48.0),
             GridLength::Pixel(64.0),
+            GridLength::Pixel(32.0),
         ])
         .column_spacing(6.0)
 }

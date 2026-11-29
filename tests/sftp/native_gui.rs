@@ -382,7 +382,7 @@ async fn native_ssh_health_samples_without_blocking_the_shell() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "browses and refreshes the full process sample in the native SSH Health sidebar"]
+#[ignore = "browses, refreshes, and reviews a process for CPU profiling from SSH Health"]
 async fn native_ssh_health_processes_filter_rank_and_refresh() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, _, server) =
@@ -414,24 +414,26 @@ async fn native_ssh_health_processes_filter_rank_and_refresh() {
         .collect();
     let baseline = format!(
         "process-units\t100.50\t100\t4096\n\
-         process\t22\t7\t20\t10\t256\tworker alpha\n\
+         process\t42\t7\t20\t10\t256\tworker alpha\n\
          process\t222\t12\t25\t5\t128000\tworker beta\n\
          process\t444\t40\t10\t0\t1024\told process\n\
          {helpers}process-end\tcomplete\n"
     );
     let second = format!(
         "process-units\t101.50\t100\t4096\n\
-         process\t22\t7\t170\t20\t256\tworker alpha\n\
+         process\t42\t7\t170\t20\t256\tworker alpha\n\
          process\t222\t12\t25\t5\t128000\tworker beta\n\
          process\t444\t60\t950\t0\t1024\treplacement process\n\
          {helpers}process-end\tpartial\n"
     );
     fs::write(root.join("health-process-sample"), baseline).unwrap();
     fs::write(root.join("health-process-sample-second"), second).unwrap();
+    fs::write(root.join("profile-start-ticks"), "7").unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-health-processes-ui.ps1", &ssh, state.path());
 
+    assert!(!root.join("profile-captured").exists());
     let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
     assert_eq!(pty.lines().count(), 1);
     let trace = fs::read_to_string(root.join("health-trace")).unwrap();

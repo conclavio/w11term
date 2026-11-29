@@ -442,6 +442,20 @@ impl TerminalApp {
             }
             Action::Inventory(action) => self.health_inventory_action(action, ctx),
             Action::Control(action) => self.health_control_action(action, ctx),
+            Action::Processes(process_list::Action::Profile(visit, pid, started))
+                if self.health.open =>
+            {
+                if self.health.process_browser(&visit).is_some()
+                    && let Some(Connection { pane, generation }) = self.health.connection
+                    && let Some(pid) = std::num::NonZeroU32::new(pid)
+                {
+                    self.show_health_process_profile(
+                        flame_graph::Connection { pane, generation },
+                        pid,
+                        started,
+                    );
+                }
+            }
             Action::Processes(action) if self.health.open => self.health.process_action(action),
             Action::Resize(epoch, action) => self.resize_health(epoch, action),
             Action::Sample(ticket, result)
@@ -572,7 +586,11 @@ impl TerminalApp {
             ));
         } else if let Some(processes) = processes {
             body.extend(sampling_label(health));
-            body.extend(processes.view(health.connection.is_some(), ctx));
+            body.extend(processes.view(
+                health.connection.is_some(),
+                self.flame_graph.pending.is_none(),
+                ctx,
+            ));
         } else {
             let open = |column, label, accessible, action: fn() -> Message| {
                 Button::new()

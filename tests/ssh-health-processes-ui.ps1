@@ -7,6 +7,7 @@ $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $first = Join-Path $fixture 'health-process-sample'
 $second = Join-Path $fixture 'health-process-sample-second'
 $value = [System.Windows.Automation.ValuePattern]::Pattern
+$editType = [System.Windows.Automation.ControlType]::Edit
 $dot = ' ' + [char]0xb7 + ' '
 
 function Click-ProcessView([string]$Name) {
@@ -34,7 +35,7 @@ try {
     Click-ProcessView 'Processes'
     $null = Wait-Until 'the first full process sample appears' {
         (Find-Element '28 of 28 processes') -and
-            (Find-Element 'CPU for PID 22 unavailable') -and
+            (Find-Element 'CPU for PID 42 unavailable') -and
             !(Find-Element 'Late audit task')
     }
     Click-ProcessView 'Next page'
@@ -50,13 +51,13 @@ try {
     Filter-Processes 'worker'
     Select-NativeComboItem 'Process order' 'Resident memory' -Close
     $null = Wait-Until 'resident memory order brings the larger worker first' {
-        $small = Find-Element 'PID 22'
+        $small = Find-Element 'PID 42'
         $large = Find-Element 'PID 222'
         $small -and $large -and $large.Current.BoundingRectangle.Top -lt $small.Current.BoundingRectangle.Top
     }
-    Filter-Processes '22'
+    Filter-Processes '42'
     $null = Wait-Until 'numeric input matches the exact PID' {
-        (Find-Element '1 of 28 processes') -and (Find-Element 'PID 22') -and !(Find-Element 'PID 222')
+        (Find-Element '1 of 28 processes') -and (Find-Element 'PID 42') -and !(Find-Element 'PID 222')
     }
 
     $marker = 'shell-live-with-process-browser/'
@@ -68,11 +69,11 @@ try {
     [IO.File]::Copy($second, $first, $true)
     Click-ProcessView 'Refresh processes'
     $null = Wait-Until 'refresh keeps the query and reports interval CPU and partial coverage' {
-        (Find-Element "CPU for PID 22${dot}160.0%") -and (Find-Element '1 of 28 processes') -and
+        (Find-Element "CPU for PID 42${dot}160.0%") -and (Find-Element '1 of 28 processes') -and
             (Find-Element 'Partial process sample')
     }
     $field = Find-Element 'Filter processes'
-    if ($field.GetCurrentPattern($value).Current.Value -cne '22') { throw 'Refresh lost the query' }
+    if ($field.GetCurrentPattern($value).Current.Value -cne '42') { throw 'Refresh lost the query' }
 
     Filter-Processes '444'
     $null = Wait-Until 'a replacement PID gets a new row without an inherited CPU reading' {
@@ -85,6 +86,35 @@ try {
         (Sessions | Where-Object id -eq $local).active -and
             (Find-Element 'Select a connected Linux SSH pane') -and
             !(Find-Element 'Filter processes') -and !(Find-Element 'replacement process')
+    }
+
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    Filter-Processes '42'
+    Click-ProcessView 'Profile PID 42'
+    $null = Wait-Until 'the selected PID is pinned in the flame graph form' {
+        (Find-Element 'Linux process ID: 42') -and !(Find-Element 'Record CPU profile' $button)
+    }
+    $duration = Wait-Until 'CPU profile duration' { Find-Element 'Duration in seconds' $editType }
+    $duration.GetCurrentPattern($value).SetValue('2')
+    Click-ProcessView 'Review CPU profile'
+    $null = Wait-Until 'the live identity matches the sampled process and permits recording' {
+        (Find-Element "PID 42${dot}worker") -and (Find-Element 'Record CPU profile' $button)
+    }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $null = Wait-Until 'another pane cannot record the reviewed process' {
+        $record = Find-Element 'Record CPU profile' $button
+        $record -and !$record.Current.IsEnabled
+    }
+
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    [IO.File]::WriteAllText((Join-Path $fixture 'profile-start-ticks'), '60')
+    Click-ProcessView 'Review CPU profile'
+    $null = Wait-Until 'PID reuse invalidates the selected process and clears approval' {
+        (Find-Element 'This PID now belongs to a different process. Select a current process in SSH Health.') -and
+            !(Find-Element 'Record CPU profile' $button)
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
