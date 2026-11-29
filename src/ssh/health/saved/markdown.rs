@@ -2,17 +2,23 @@ use super::{Document, Header};
 use std::io::{self, Write};
 
 impl Document {
-    pub(in crate::app::health::saved) fn write_comparison_markdown(
+    pub fn write_comparison_markdown(
+        &self,
+        output: impl Write,
+        changes_only: bool,
+    ) -> io::Result<()> {
+        let archive = self.archive.as_ref().ok_or_else(comparison_required)?;
+        let names = archive.names();
+        self.write_markdown_named(names.each_ref().map(String::as_str), output, changes_only)
+    }
+
+    fn write_markdown_named(
         &self,
         names: [&str; 2],
         mut output: impl Write,
+        changes_only: bool,
     ) -> io::Result<()> {
-        let after = self.after.as_ref().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "No SSH Health comparison is open",
-            )
-        })?;
+        let after = self.after.as_ref().ok_or_else(comparison_required)?;
 
         writeln!(output, "# SSH Health snapshot comparison\n")?;
         writeln!(output, "Sample times use the viewer's Windows time zone.\n")?;
@@ -21,24 +27,45 @@ impl Document {
         }
         write_sample(&mut output, "Before", names[0], &self.header)?;
         write_sample(&mut output, "After", names[1], &after.header)?;
+        let mut sections_written = false;
         for section in &self.sections {
+            let changes = section.changes.as_ref().filter(|_| changes_only);
+            if changes_only && changes.is_none_or(|changes| !changes.any()) {
+                continue;
+            }
+            sections_written = true;
             writeln!(output, "## {}\n", section.title)?;
             if !section.summary.is_empty() {
                 writeln!(output, "{}\n", section.summary)?;
             }
-            for (label, reading) in &*section.rows {
+            let mut rows_written = false;
+            for (index, (label, reading)) in section.rows.iter().enumerate() {
+                if changes.is_some_and(|changes| changes.rows.binary_search(&index).is_err()) {
+                    continue;
+                }
+                rows_written = true;
                 write!(output, "- {}", literal(label))?;
                 for line in reading.lines() {
                     write!(output, "  \n  {line}")?;
                 }
                 writeln!(output)?;
             }
-            if !section.rows.is_empty() {
+            if rows_written {
                 writeln!(output)?;
             }
         }
+        if changes_only && !sections_written {
+            writeln!(output, "No differences in the readings.")?;
+        }
         output.flush()
     }
+}
+
+fn comparison_required() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "An SSH Health comparison is required",
+    )
 }
 
 fn write_sample(
@@ -69,7 +96,7 @@ fn literal(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::health::saved::document::{ComparisonHeader, Section};
+    use crate::ssh::health::saved::{ComparisonHeader, Section};
     use pulldown_cmark::{Event, Parser, Tag};
 
     #[test]
@@ -100,7 +127,7 @@ mod tests {
         };
         let mut output = Vec::new();
         report
-            .write_comparison_markdown(["before data.json", "after.json"], &mut output)
+            .write_markdown_named(["before data.json", "after.json"], &mut output, false)
             .unwrap();
         let text = String::from_utf8(output).unwrap();
         assert!(text.starts_with("# SSH Health snapshot comparison\n"));

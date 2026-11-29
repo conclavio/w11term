@@ -1,6 +1,6 @@
 use super::{
-    command_reference, cpu_profile, dotfile_profiles, dotfiles, packet_capture, syscall_capture,
-    tool_bundles, triage, workspace_file,
+    command_reference, cpu_profile, dotfile_profiles, dotfiles, health, packet_capture,
+    syscall_capture, tool_bundles, triage, workspace_file,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -85,6 +85,7 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             syscall_capture::verify_report,
         ),
         triage::COMPARE_VERB => (triage::COMPARE_HELP, triage::compare_files),
+        health::COMPARE_VERB => (health::COMPARE_HELP, health::compare_files),
         packet_capture::INSPECT_VERB => {
             (packet_capture::INSPECT_HELP, packet_capture::inspect_file)
         }

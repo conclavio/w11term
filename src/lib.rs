@@ -9,6 +9,7 @@ pub mod cpu_profile;
 pub mod credential_vault;
 pub mod demo;
 pub mod diagnostic_history;
+pub mod diagnostic_text;
 pub mod durable;
 pub mod enroll;
 pub mod events;

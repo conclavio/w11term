@@ -1,6 +1,7 @@
 use super::*;
 use std::{cell::RefCell, collections::VecDeque, path::Path};
 use w11term::diagnostic_history::{Artifact, Catalog, Edit, Entry, Kind, SavedComparison, Store};
+pub(super) use w11term::diagnostic_text::{safe_text, ssh_endpoint};
 use w11term::options::DiagnosticLaunch;
 use w11term::syscall_trace::{Trace, TraceInput};
 
@@ -9,20 +10,6 @@ mod search;
 pub(super) use search::{HistorySearch, baseline_caption};
 
 pub(super) const LABEL: &str = "Diagnostics overview";
-
-pub(super) fn safe_text(text: &str) -> String {
-    let mut safe = String::with_capacity(text.len());
-    for c in text.chars() {
-        if (c.is_control() && c != '\t')
-            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        {
-            safe.extend(c.escape_default());
-        } else {
-            safe.push(c);
-        }
-    }
-    safe
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Drawer {
@@ -299,14 +286,6 @@ impl Activity {
             }
             ActivityState::Finished(summary) => summary,
         }
-    }
-}
-
-pub(super) fn ssh_endpoint(user: &str, host: &str, port: u16) -> String {
-    if host.contains(':') && !host.starts_with('[') {
-        format!("{user}@[{host}]:{port}")
-    } else {
-        format!("{user}@{host}:{port}")
     }
 }
 

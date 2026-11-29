@@ -966,6 +966,8 @@ In the live **SSH Health** header, choose **Compare with saved SSH Health snapsh
 
 Use **Save reopenable SSH Health comparison…** to keep both frozen inputs in one JSON file. Reopen it through **Diagnostics overview → Open saved diagnostic…**, recent diagnostics, or `w11term --open-health-comparison PATH`. The file embeds both readings and their source names, so it travels independently of the original snapshot files.
 
+Use `w11term-cli compare-ssh-health BEFORE AFTER` to compare snapshots offline in a script. It writes Markdown by default, with `--changes-only` available to focus on differences. [SSH Health comparison commands](CONTROL.md#open-ssh-diagnostics)
+
 ## Inspect systemd services
 
 Open **SSH Health** from the tab menu, then choose **Systemd services**. The view combines installed service files and loaded units with failed services first. Filter by unit name, state, or description. Choose a service to read up to 200 recent journal entries, then use **Back to services** to return to the same filter.

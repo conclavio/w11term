@@ -2,15 +2,14 @@ use super::*;
 use std::{io::BufWriter, path::PathBuf};
 use w11term::diagnostic_history::Kind;
 
-mod document;
-pub(in crate::app) use document::artifact_kind;
+use w11term::ssh::health::saved as document;
+pub(in crate::app) use w11term::ssh::health::saved::artifact_kind;
 
 const TITLE: &str = "Saved SSH Health snapshot";
 const COMPARISON_TITLE: &str = "SSH Health snapshot comparison";
 const EXPORT: &str = "Export comparison as Markdown…";
 const SAVE_COMPARISON: &str = "Save reopenable SSH Health comparison…";
 const CHANGES_ONLY: &str = "Changes only";
-const LIVE_READING: &str = "Frozen live reading";
 
 enum Source {
     Snapshot(PathBuf),
@@ -582,18 +581,12 @@ impl TerminalApp {
         let Some(document) = self.health_comparison_document(visit).cloned() else {
             return;
         };
-        let Some(archive) = &document.archive else {
+        if document.archive.is_none() {
             return;
-        };
-        let names = archive.names();
+        }
         self.begin_text_export(
             text_export::Subject::SshHealthComparison,
-            move |file| {
-                document.write_comparison_markdown(
-                    names.each_ref().map(String::as_str),
-                    BufWriter::new(file),
-                )
-            },
+            move |file| document.write_comparison_markdown(BufWriter::new(file), false),
             ctx,
         );
     }

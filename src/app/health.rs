@@ -1,5 +1,6 @@
 use super::*;
 use tokio::sync::oneshot;
+use w11term::diagnostic_text::bytes;
 use w11term::ssh::health::{Process, Processes, Snapshot};
 
 mod block_io;
@@ -453,20 +454,6 @@ fn process_ranking(reading: &Reading, cpu: bool) -> View {
 
 fn percent(value: Option<u8>) -> String {
     value.map_or_else(|| "Measuring…".into(), |value| format!("{value}%"))
-}
-
-fn bytes(value: u64) -> String {
-    for (unit, scale) in [
-        ("TiB", 1u64 << 40),
-        ("GiB", 1 << 30),
-        ("MiB", 1 << 20),
-        ("KiB", 1 << 10),
-    ] {
-        if value >= scale {
-            return format!("{:.1} {unit}", value as f64 / scale as f64);
-        }
-    }
-    format!("{value} B")
 }
 
 fn detail(label: &str, value: &str) -> View {

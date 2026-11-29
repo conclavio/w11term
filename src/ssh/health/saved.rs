@@ -1,12 +1,13 @@
-use super::super::{bytes, diagnostics};
+use super::Report;
+use crate::diagnostic_history::Kind;
+use crate::diagnostic_text::{bytes, safe_text, ssh_endpoint};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Local};
 use serde::Deserialize;
 use std::{fs::File, io::Read, path::Path, sync::Arc};
-use w11term::diagnostic_history::Kind;
 
 mod archive;
-pub(super) use archive::Archive;
+pub use archive::Archive;
 mod compare;
 mod markdown;
 
@@ -168,40 +169,40 @@ struct Process {
     cpu_tenths_percent: Option<u64>,
 }
 
-pub(super) struct Document {
-    pub(super) header: Header,
-    pub(super) after: Option<ComparisonHeader>,
-    pub(super) sections: Vec<Section>,
-    pub(super) archive: Option<Arc<Archive>>,
+pub struct Document {
+    pub header: Header,
+    pub after: Option<ComparisonHeader>,
+    pub sections: Vec<Section>,
+    pub archive: Option<Arc<Archive>>,
 }
 
-pub(super) struct Header {
-    pub(super) endpoint: String,
-    pub(super) sampled_at: String,
-    pub(super) previous_sampled_at: Option<String>,
-    pub(super) stale: bool,
-    pub(super) host_summary: String,
+pub struct Header {
+    pub endpoint: String,
+    pub sampled_at: String,
+    pub previous_sampled_at: Option<String>,
+    pub stale: bool,
+    pub host_summary: String,
 }
 
-pub(super) struct ComparisonHeader {
-    pub(super) header: Header,
-    pub(super) same_endpoint: bool,
+pub struct ComparisonHeader {
+    pub header: Header,
+    pub same_endpoint: bool,
 }
 
-pub(super) struct Section {
-    pub(super) title: &'static str,
-    pub(super) summary: String,
-    pub(super) rows: Arc<[(String, String)]>,
-    pub(super) changes: Option<Changes>,
+pub struct Section {
+    pub title: &'static str,
+    pub summary: String,
+    pub rows: Arc<[(String, String)]>,
+    pub changes: Option<Changes>,
 }
 
-pub(super) struct Changes {
-    pub(super) summary: bool,
-    pub(super) rows: Arc<[usize]>,
+pub struct Changes {
+    pub summary: bool,
+    pub rows: Arc<[usize]>,
 }
 
 impl Changes {
-    pub(super) fn any(&self) -> bool {
+    pub fn any(&self) -> bool {
         self.summary || !self.rows.is_empty()
     }
 }
@@ -221,7 +222,7 @@ impl Section {
     }
 }
 
-pub(in crate::app) fn artifact_kind(path: &Path) -> Option<Kind> {
+pub fn artifact_kind(path: &Path) -> Option<Kind> {
     read_bounded(path, ARCHIVE_BYTES, "SSH Health comparison exceeds 17 MiB")
         .ok()
         .and_then(|data| serde_json::from_slice::<Marker>(&data).ok())
@@ -252,7 +253,7 @@ fn read_bounded(path: &Path, max: u64, too_large: &str) -> Result<Vec<u8>> {
 }
 
 impl Document {
-    pub(super) fn open(path: &Path) -> Result<Self> {
+    pub fn open(path: &Path) -> Result<Self> {
         Self::parse(&read_snapshot(path)?)
     }
 
@@ -260,18 +261,15 @@ impl Document {
         Snapshot::parse(data)?.document()
     }
 
-    pub(super) fn compare(before: &Path, after: &Path) -> Result<Self> {
+    pub fn compare(before: &Path, after: &Path) -> Result<Self> {
         Archive::from_files(before, after)?.document()
     }
 
-    pub(super) fn compare_with_live(
-        before: &Path,
-        report: &super::super::report::Report,
-    ) -> Result<Self> {
+    pub fn compare_with_live(before: &Path, report: &Report) -> Result<Self> {
         Archive::from_live(before, &report.document())?.document()
     }
 
-    pub(super) fn open_archive(path: &Path) -> Result<Self> {
+    pub fn open_archive(path: &Path) -> Result<Self> {
         Archive::open(path)?.document()
     }
 }
@@ -357,7 +355,7 @@ impl Snapshot {
             self.load_average.fifteen_minutes
         );
         Ok(Header {
-            endpoint: diagnostics::ssh_endpoint(
+            endpoint: ssh_endpoint(
                 &display(&self.endpoint.user),
                 &display(&self.endpoint.host),
                 self.endpoint.port,
@@ -534,13 +532,13 @@ impl Snapshot {
     }
 }
 
-pub(super) fn display(value: &str) -> String {
+pub fn display(value: &str) -> String {
     let mut chars = value.chars();
     let mut short: String = chars.by_ref().take(384).collect();
     if chars.next().is_some() {
         short.push('…');
     }
-    diagnostics::safe_text(&short)
+    safe_text(&short)
 }
 
 fn percent(value: Option<u8>) -> String {

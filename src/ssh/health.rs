@@ -21,6 +21,7 @@ pub use network::{NetworkSample, PacketProblemReading, PacketProblems};
 mod pressure;
 mod processes;
 mod report;
+pub mod saved;
 mod services;
 pub use pressure::{PressureStalls, ResourceStalls};
 pub use processes::{Process, ProcessSample, Processes};

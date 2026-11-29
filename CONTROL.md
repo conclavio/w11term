@@ -1779,6 +1779,8 @@ For saved SSH Health readings, use `open-diagnostic --window ID --kind health-sn
 
 For a self-contained file from **Save reopenable SSH Health comparison…**, use `open-diagnostic --window ID --kind health-comparison --file PATH` or launch `w11term --open-health-comparison PATH`. The file contains both readings.
 
+Use `w11term-cli compare-ssh-health BEFORE AFTER` to compare saved snapshots from the command line. One self-contained comparison file is also accepted as input. The default output is Markdown. Add `--changes-only` to keep just changed readings and coverage changes, or use `--format json` to create a self-contained file for the viewer. Use `--output-file PATH` to save to a new file.
+
 With `--kind syscall-trace`, use `--working-report PATH` to attach the capture report for a single `--file` trace. Use `--failing-report PATH` for a single `--compare-with` trace. The viewer checks each report against the bytes it loads and includes the capture outcome and preset from the first view. Direct `open-diagnostic` requests use `working_report` and `failing_report` with absolute paths. The same flags work with `w11term --open-syscall-trace` when launching a diagnostic window directly.
 
 For a CPU profile, pass `--before-report PATH` with `--open-cpu-profile` or `open-diagnostic --kind cpu-profile --file PATH`. Pass `--after-report PATH` with the profile supplied to `--compare-with`. Direct `open-diagnostic` requests use absolute `before_report` and `after_report` paths. The viewer opens with the verified sampling settings and remembers the report paths in Recent Diagnostics. If a supplied report fails verification, the open fails and a control request returns the verification error.

@@ -19,6 +19,8 @@ mod diagnostics;
 mod dotfile_profiles;
 #[path = "w11term-cli/dotfiles.rs"]
 mod dotfiles;
+#[path = "w11term-cli/health.rs"]
+mod health;
 #[path = "w11term-cli/offline.rs"]
 mod offline;
 #[path = "w11term-cli/packet_capture.rs"]
@@ -361,6 +363,7 @@ async fn main() -> ExitCode {
         println!(
             "w11term-cli [--pid PID] ssh-health-snapshot --pane ID [--connection-generation N] [--processes] [--output-file PATH]"
         );
+        println!("{}", health::COMPARE_HELP);
         println!("{}", triage::COMPARE_HELP);
         println!(
             "\n{}\n{}\n{}\n{}\n{}\n{}\n{}",

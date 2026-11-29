@@ -7,7 +7,7 @@ pub(super) const KIND: &str = "w11term-ssh-health-comparison";
 const VERSION: u32 = 1;
 
 #[derive(Deserialize, Serialize)]
-pub(in crate::app::health::saved) struct Archive {
+pub struct Archive {
     kind: String,
     schema_version: u32,
     before: Entry,
@@ -82,7 +82,7 @@ impl Archive {
             schema_version: VERSION,
             before: Entry::read(before).context("Opening baseline SSH Health snapshot")?,
             after: Entry {
-                name: super::super::LIVE_READING.into(),
+                name: "Frozen live reading".into(),
                 sample: to_raw_value(reading).context("Reading live SSH Health sample")?,
             },
         })
@@ -102,11 +102,11 @@ impl Archive {
         Ok(document)
     }
 
-    pub(in crate::app::health::saved) fn names(&self) -> [String; 2] {
+    pub fn names(&self) -> [String; 2] {
         [&self.before, &self.after].map(|entry| display(&entry.name))
     }
 
-    pub(in crate::app::health::saved) fn write(&self, mut output: impl Write) -> io::Result<()> {
+    pub fn write(&self, mut output: impl Write) -> io::Result<()> {
         serde_json::to_writer_pretty(&mut output, self).map_err(io::Error::other)?;
         writeln!(output)?;
         output.flush()
