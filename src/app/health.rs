@@ -47,6 +47,9 @@ pub enum Action {
     Processes(process_list::Action),
     CaptureInterface(flame_graph::Connection, String),
     SaveSnapshot(flame_graph::Connection),
+    CompareLive(flame_graph::Connection),
+    LiveComparisonLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
+    ReturnFromLiveComparison(Arc<()>),
     ExportSavedComparison(Arc<()>),
     SavedExpanded(Arc<()>, usize, bool),
     SavedChangesOnly(Arc<()>, bool),
@@ -87,6 +90,8 @@ struct Rankings {
 pub(super) struct Panel {
     pub(super) open: bool,
     saved: Option<saved::ViewState>,
+    baseline_picker: Option<Arc<()>>,
+    baseline_error: Option<String>,
     connection: Option<Connection>,
     endpoint: Option<String>,
     expanded: [bool; 6],
@@ -108,7 +113,8 @@ pub(super) struct Panel {
 
 impl Panel {
     pub(super) fn has_inventory_filter(&self) -> bool {
-        self.connection.is_some()
+        self.saved.is_none()
+            && self.connection.is_some()
             && (self.processes.is_some()
                 || self
                     .inventory
@@ -161,6 +167,8 @@ impl Panel {
         self.last_process_start = None;
         self.cpu_history = cpu_history::History::default();
         self.error = None;
+        self.baseline_picker = None;
+        self.baseline_error = None;
     }
 
     fn wants_processes(&self) -> bool {
@@ -535,6 +543,11 @@ impl TerminalApp {
             Action::Processes(action) if self.health.open => self.health.process_action(action),
             Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
             Action::SaveSnapshot(source) => self.save_health_snapshot(source, ctx),
+            Action::CompareLive(source) => self.compare_live_health(source, ctx),
+            Action::LiveComparisonLoaded(ticket, result) => {
+                self.live_health_comparison_loaded(ticket, result, ctx);
+            }
+            Action::ReturnFromLiveComparison(visit) => self.return_from_live_comparison(&visit),
             Action::ExportSavedComparison(visit) => {
                 self.export_saved_health_comparison(&visit, ctx)
             }
@@ -766,6 +779,11 @@ impl TerminalApp {
                 KeyedView::new("health-error", caption(&triage::display_output(error))),
             );
         }
+        if inventory.is_none()
+            && let Some(error) = &health.baseline_error
+        {
+            body.insert(0, KeyedView::new("baseline-error", caption(error)));
+        }
         Grid::new()
             .rows([GridLength::Auto, GridLength::Star(1.0)])
             .children((
@@ -787,7 +805,7 @@ impl TerminalApp {
                             caption(&triage::display_output(endpoint)),
                         )),
                         inventory.map_or_else(
-                            || report::save_button(health, self.export.pending.is_none(), ctx),
+                            || report::snapshot_buttons(health, self.export.pending.is_none(), ctx),
                             |view| view.follow_button(ctx),
                         ),
                         title_tools::button(refresh)

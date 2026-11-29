@@ -6,6 +6,7 @@ use std::io::{self, BufWriter, Write};
 use w11term::ssh::health::PacketProblemReading;
 
 const SAVE: &str = "Save SSH Health snapshot…";
+const COMPARE: &str = "Compare with saved SSH Health snapshot…";
 
 #[derive(serde::Serialize)]
 struct Endpoint {
@@ -14,7 +15,7 @@ struct Endpoint {
     port: u16,
 }
 
-struct Report {
+pub(super) struct Report {
     endpoint: Endpoint,
     snapshot: Arc<Snapshot>,
     previous: Option<Arc<Snapshot>>,
@@ -33,7 +34,7 @@ impl Report {
         output.flush()
     }
 
-    fn document(&self) -> Value {
+    pub(super) fn document(&self) -> Value {
         let current = &self.snapshot;
         let memory = &current.memory;
         let pressure = &current.pressure;
@@ -194,22 +195,43 @@ fn encoded_if_non_utf8(bytes: &[u8]) -> Option<String> {
         .then(|| STANDARD.encode(bytes))
 }
 
-pub(super) fn save_button(health: &Panel, allowed: bool, ctx: &ViewContext<TerminalApp>) -> View {
+pub(super) fn snapshot_buttons(
+    health: &Panel,
+    allowed: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
     let Some(Connection { pane, generation }) =
         health.connection.filter(|_| health.reading.is_some())
     else {
         return View::empty();
     };
     let source = flame_graph::Connection { pane, generation };
-    title_tools::button(SAVE)
+    let allowed = allowed && health.baseline_picker.is_none();
+    let button = |label, glyph, action| {
+        title_tools::button(label)
+            .is_enabled(allowed)
+            .on_click(action)
+            .content(
+                FontIcon::new()
+                    .glyph(glyph)
+                    .tooltip_with(title_tools::below(label)),
+            )
+    };
+    StackPanel::new()
         .grid_column(1)
-        .is_enabled(allowed)
-        .on_click(ctx.callback(move |_| Message::Health(Action::SaveSnapshot(source))))
-        .content(
-            FontIcon::new()
-                .glyph("\u{e74e}")
-                .tooltip_with(title_tools::below(SAVE)),
-        )
+        .orientation(Orientation::Horizontal)
+        .children((
+            button(
+                COMPARE,
+                "\u{e8ab}",
+                ctx.callback(move |_| Message::Health(Action::CompareLive(source))),
+            ),
+            button(
+                SAVE,
+                "\u{e74e}",
+                ctx.callback(move |_| Message::Health(Action::SaveSnapshot(source))),
+            ),
+        ))
 }
 
 impl TerminalApp {
@@ -218,9 +240,23 @@ impl TerminalApp {
         source: flame_graph::Connection,
         ctx: &ComponentContext<Self>,
     ) {
+        if self.export.pending.is_some() || self.health.baseline_picker.is_some() {
+            return;
+        }
+        let Some(report) = self.freeze_health_reading(source) else {
+            return;
+        };
+        self.begin_text_export(
+            text_export::Subject::SshHealthSnapshot,
+            move |file| report.write(file),
+            ctx,
+        );
+    }
+
+    pub(super) fn freeze_health_reading(&self, source: flame_graph::Connection) -> Option<Report> {
         let health = &self.health;
-        if self.export.pending.is_some()
-            || !health.open
+        if !health.open
+            || health.saved.is_some()
             || health.inventory.is_some()
             || health.connection
                 != Some(Connection {
@@ -228,17 +264,15 @@ impl TerminalApp {
                     generation: source.generation,
                 })
         {
-            return;
+            return None;
         }
-        let Some((reading, link)) = health.reading.as_ref().zip(
-            self.triage_session()
-                .filter(|session| session.pane_id == source.pane)
-                .and_then(|session| session.ssh_connection_at(source.generation)),
-        ) else {
-            return;
-        };
+        let reading = health.reading.as_ref()?;
+        let link = self
+            .triage_session()
+            .filter(|session| session.pane_id == source.pane)?
+            .ssh_connection_at(source.generation)?;
         let (host, user, port, _) = link.verified_endpoint();
-        let report = Report {
+        Some(Report {
             endpoint: Endpoint {
                 host: host.into(),
                 user: user.into(),
@@ -251,11 +285,6 @@ impl TerminalApp {
             stale: health.error.is_some(),
             cpu: reading.cpu,
             cores: reading.core_usage.clone(),
-        };
-        self.begin_text_export(
-            text_export::Subject::SshHealthSnapshot,
-            move |file| report.write(file),
-            ctx,
-        );
+        })
     }
 }

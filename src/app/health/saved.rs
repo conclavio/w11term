@@ -1,5 +1,8 @@
 use super::*;
-use std::{io::BufWriter, path::PathBuf};
+use std::{
+    io::BufWriter,
+    path::{Path, PathBuf},
+};
 use w11term::diagnostic_history::Kind;
 
 mod document;
@@ -9,15 +12,32 @@ const TITLE: &str = "Saved SSH Health snapshot";
 const COMPARISON_TITLE: &str = "SSH Health snapshot comparison";
 const EXPORT: &str = "Export comparison as Markdown…";
 const CHANGES_ONLY: &str = "Changes only";
+const LIVE_READING: &str = "Frozen live reading";
 
 enum Source {
     Snapshot(PathBuf),
-    Comparison([PathBuf; 2]),
+    Comparison {
+        before: PathBuf,
+        after: Option<PathBuf>,
+    },
 }
 
 pub struct Loaded {
     source: Source,
     document: Arc<document::Document>,
+}
+
+impl Loaded {
+    fn new(source: Source, document: document::Document) -> Box<Self> {
+        Box::new(Self {
+            source,
+            document: Arc::new(document),
+        })
+    }
+
+    fn live_comparison(&self) -> bool {
+        matches!(self.source, Source::Comparison { after: None, .. })
+    }
 }
 
 pub(super) enum ViewState {
@@ -38,6 +58,16 @@ pub(super) enum ViewState {
 }
 
 impl ViewState {
+    fn ready(visit: Arc<()>, loaded: Box<Loaded>) -> Self {
+        let expanded = vec![false; loaded.document.sections.len()];
+        Self::Ready {
+            visit,
+            loaded,
+            expanded,
+            changes_only: false,
+        }
+    }
+
     pub(super) fn pending(&self) -> Option<Arc<()>> {
         match self {
             Self::Loading { ticket, .. } => Some(ticket.clone()),
@@ -55,6 +85,7 @@ impl ViewState {
 
     pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let mut action = None;
+        let mut back = None;
         let body = match self {
             Self::Loading { .. } => caption("Opening saved SSH Health data…").into(),
             Self::Failed { error, .. } => caption(&document::display(error)).into(),
@@ -69,9 +100,20 @@ impl ViewState {
                 match &loaded.source {
                     Source::Snapshot(path) => rows.push(KeyedView::new(
                         "snapshot",
-                        metadata(&document.header, path, "", true),
+                        metadata(&document.header, Some(path), "", true),
                     )),
-                    Source::Comparison([before, after]) => {
+                    Source::Comparison { before, after } => {
+                        if loaded.live_comparison() {
+                            let return_visit = visit.clone();
+                            back = Some((
+                                "Return to SSH Health",
+                                ctx.callback(move |_| {
+                                    Message::Health(Action::ReturnFromLiveComparison(
+                                        return_visit.clone(),
+                                    ))
+                                }),
+                            ));
+                        }
                         let export_visit = visit.clone();
                         action = Some(
                             title_tools::button(EXPORT)
@@ -107,11 +149,11 @@ impl ViewState {
                             ),
                             KeyedView::new(
                                 "before",
-                                metadata(&document.header, before, "Before · ", false),
+                                metadata(&document.header, Some(before), "Before · ", false),
                             ),
                             KeyedView::new(
                                 "after",
-                                metadata(&comparison.header, after, "After · ", false),
+                                metadata(&comparison.header, after.as_deref(), "After · ", false),
                             ),
                         ]);
                         if !comparison.same_endpoint {
@@ -134,7 +176,7 @@ impl ViewState {
                 if sections.peek().is_none() {
                     rows.push(KeyedView::new(
                         "no-changes",
-                        caption("No differences in the saved readings"),
+                        caption("No differences in the readings"),
                     ));
                 }
                 rows.extend(sections.map(|(index, section)| {
@@ -179,6 +221,7 @@ impl ViewState {
                         },
                         ctx.callback(|_| Message::Health(Action::Close)),
                         action,
+                        back,
                         ctx,
                     )),
                 Border::new()
@@ -216,7 +259,7 @@ fn section_rows(section: &document::Section, changes_only: bool) -> View {
 
 fn metadata(
     header: &document::Header,
-    path: &std::path::Path,
+    path: Option<&Path>,
     prefix: &str,
     include_host: bool,
 ) -> View {
@@ -227,7 +270,13 @@ fn metadata(
     };
     let mut rows = vec![
         KeyedView::new("endpoint", caption(&format!("{prefix}{}", header.endpoint))),
-        KeyedView::new("path", caption(&document::display(&path.to_string_lossy()))),
+        KeyedView::new(
+            "path",
+            caption(&path.map_or_else(
+                || LIVE_READING.into(),
+                |path| document::display(&path.to_string_lossy()),
+            )),
+        ),
         KeyedView::new(
             "sample",
             caption(&format!("{prefix}{sample} {}", header.sampled_at)),
@@ -246,27 +295,132 @@ fn metadata(
 }
 
 impl TerminalApp {
+    pub(super) fn compare_live_health(
+        &mut self,
+        source: flame_graph::Connection,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.export.pending.is_some() || self.health.baseline_picker.is_some() {
+            return;
+        }
+        let Some((report, owner)) = self.freeze_health_reading(source).zip(self.keyboard.hwnd())
+        else {
+            return;
+        };
+        let owner = owner.0 as usize;
+        let ticket = Arc::new(());
+        self.health.baseline_error = None;
+        self.health.baseline_picker = Some(ticket.clone());
+        let rejected = Message::Health(Action::LiveComparisonLoaded(
+            ticket.clone(),
+            Err("SSH Health comparison worker unavailable".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |scope| {
+                let load = || -> anyhow::Result<_> {
+                    if scope.is_cancelled() {
+                        return Ok(None);
+                    }
+                    let Some(selection) =
+                        file_picker::pick(owner, file_picker::Purpose::OpenHealthBaseline)?
+                    else {
+                        return Ok(None);
+                    };
+                    if scope.is_cancelled() {
+                        return Ok(None);
+                    }
+                    let before = selection.path;
+                    let document = document::Document::compare_with_live(&before, &report)?;
+                    Ok(Some(Loaded::new(
+                        Source::Comparison {
+                            before,
+                            after: None,
+                        },
+                        document,
+                    )))
+                };
+                Message::Health(Action::LiveComparisonLoaded(
+                    ticket,
+                    load().map_err(|error| format!("{error:#}")),
+                ))
+            },
+            rejected,
+        );
+    }
+
+    pub(super) fn live_health_comparison_loaded(
+        &mut self,
+        ticket: Arc<()>,
+        result: Result<Option<Box<Loaded>>, String>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if !self
+            .health
+            .baseline_picker
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(pending, &ticket))
+        {
+            return;
+        }
+        self.health.baseline_picker = None;
+        match result {
+            Ok(Some(loaded)) => {
+                if let Source::Comparison { before, .. } = &loaded.source {
+                    self.remember_diagnostic(Kind::HealthSnapshot, [before.clone()], ctx);
+                }
+                self.health.pending = None;
+                self.health.saved = Some(ViewState::ready(ticket, loaded));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.health.baseline_error = Some(format!(
+                    "Could not compare SSH Health · {}",
+                    document::display(&error)
+                ))
+            }
+        }
+    }
+
+    pub(super) fn return_from_live_comparison(&mut self, visit: &Arc<()>) {
+        if let Some(ViewState::Ready {
+            visit: current,
+            loaded,
+            ..
+        }) = &self.health.saved
+            && Arc::ptr_eq(current, visit)
+            && loaded.live_comparison()
+        {
+            self.health.saved = None;
+            self.health.next_sample = None;
+        }
+    }
+
     pub(in crate::app) fn open_saved_health_snapshot(
         &mut self,
         path: PathBuf,
         ctx: &ComponentContext<Self>,
     ) {
-        self.begin_saved_health(Source::Snapshot(path), ctx);
+        self.begin_saved_health(path, None, ctx);
     }
 
     pub(in crate::app) fn compare_saved_health_snapshots(
         &mut self,
-        paths: [PathBuf; 2],
+        [before, after]: [PathBuf; 2],
         ctx: &ComponentContext<Self>,
     ) -> bool {
         if self.health.snapshot_ticket().is_some() {
             return false;
         }
-        self.begin_saved_health(Source::Comparison(paths), ctx);
+        self.begin_saved_health(before, Some(after), ctx);
         true
     }
 
-    fn begin_saved_health(&mut self, source: Source, ctx: &ComponentContext<Self>) {
+    fn begin_saved_health(
+        &mut self,
+        before: PathBuf,
+        after: Option<PathBuf>,
+        ctx: &ComponentContext<Self>,
+    ) {
         self.close_health();
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
@@ -274,7 +428,7 @@ impl TerminalApp {
         self.health.open = true;
         self.health.saved = Some(ViewState::Loading {
             ticket: ticket.clone(),
-            comparison: matches!(source, Source::Comparison(_)),
+            comparison: after.is_some(),
         });
         let rejected = Message::Health(Action::SavedLoaded(
             ticket.clone(),
@@ -285,19 +439,24 @@ impl TerminalApp {
                 let result = if scope.is_cancelled() {
                     Ok(None)
                 } else {
-                    let document = match &source {
-                        Source::Snapshot(path) => document::Document::open(path),
-                        Source::Comparison([before, after]) => {
-                            document::Document::compare(before, after)
+                    let (source, document) = match after {
+                        Some(after) => {
+                            let document = document::Document::compare(&before, &after);
+                            (
+                                Source::Comparison {
+                                    before,
+                                    after: Some(after),
+                                },
+                                document,
+                            )
+                        }
+                        None => {
+                            let document = document::Document::open(&before);
+                            (Source::Snapshot(before), document)
                         }
                     };
                     document
-                        .map(|document| {
-                            Some(Box::new(Loaded {
-                                source,
-                                document: Arc::new(document),
-                            }))
-                        })
+                        .map(|document| Some(Loaded::new(source, document)))
                         .map_err(|error| format!("{error:#}"))
                 };
                 Message::Health(Action::SavedLoaded(ticket, result))
@@ -330,24 +489,19 @@ impl TerminalApp {
                     Source::Snapshot(path) => {
                         self.remember_diagnostic(Kind::HealthSnapshot, [path.clone()], ctx);
                     }
-                    Source::Comparison(paths) => {
-                        for path in paths {
-                            self.remember_diagnostic(Kind::HealthSnapshot, [path.clone()], ctx);
+                    Source::Comparison { before, after } => {
+                        self.remember_diagnostic(Kind::HealthSnapshot, [before.clone()], ctx);
+                        if let Some(after) = after {
+                            self.remember_diagnostic(Kind::HealthSnapshot, [after.clone()], ctx);
+                            self.remember_diagnostic_comparison(
+                                Kind::HealthSnapshot,
+                                [vec![before.clone()], vec![after.clone()]],
+                                ctx,
+                            );
                         }
-                        self.remember_diagnostic_comparison(
-                            Kind::HealthSnapshot,
-                            paths.clone().map(|path| vec![path]),
-                            ctx,
-                        );
                     }
                 }
-                let expanded = vec![false; loaded.document.sections.len()];
-                ViewState::Ready {
-                    visit: ticket,
-                    loaded,
-                    expanded,
-                    changes_only: false,
-                }
+                ViewState::ready(ticket, loaded)
             }
             Ok(None) => ViewState::Failed {
                 error: "Opening saved SSH Health data was canceled.".into(),
@@ -373,15 +527,21 @@ impl TerminalApp {
         if !self.health.open || !Arc::ptr_eq(current, visit) {
             return;
         }
-        let Source::Comparison(paths) = &loaded.source else {
+        let Source::Comparison { before, after } = &loaded.source else {
             return;
         };
         let document = loaded.document.clone();
-        let names = paths.each_ref().map(|path| {
+        let filename = |path: &Path| {
             path.file_name()
                 .map(|name| document::display(&name.to_string_lossy()))
                 .unwrap_or_else(|| "Unnamed snapshot".into())
-        });
+        };
+        let names = [
+            filename(before),
+            after
+                .as_deref()
+                .map_or_else(|| LIVE_READING.into(), filename),
+        ];
         self.begin_text_export(
             text_export::Subject::SshHealthComparison,
             move |file| {

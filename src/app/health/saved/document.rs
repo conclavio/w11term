@@ -258,14 +258,27 @@ impl Document {
     }
 
     pub(super) fn compare(before: &Path, after: &Path) -> Result<Self> {
-        let read = |path: &Path| Snapshot::parse(&read_bounded(path)?);
-        let before = read(before).context("Opening Before SSH Health snapshot")?;
-        let after = read(after).context("Opening After SSH Health snapshot")?;
+        let before = Snapshot::read(before).context("Opening Before SSH Health snapshot")?;
+        let after = Snapshot::read(after).context("Opening After SSH Health snapshot")?;
+        compare::build(&before, &after)
+    }
+
+    pub(super) fn compare_with_live(
+        before: &Path,
+        report: &super::super::report::Report,
+    ) -> Result<Self> {
+        let before = Snapshot::read(before).context("Opening baseline SSH Health snapshot")?;
+        let after =
+            serde_json::from_value(report.document()).context("Reading live SSH Health sample")?;
         compare::build(&before, &after)
     }
 }
 
 impl Snapshot {
+    fn read(path: &Path) -> Result<Self> {
+        Self::parse(&read_bounded(path)?)
+    }
+
     fn parse(data: &[u8]) -> Result<Self> {
         let marker: Marker = serde_json::from_slice(data).context("Invalid SSH Health snapshot")?;
         ensure!(

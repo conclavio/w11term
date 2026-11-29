@@ -69,6 +69,7 @@ pub(super) enum Purpose {
     SshLogSnapshot,
     SshHealthSnapshot,
     SshHealthComparison,
+    OpenHealthBaseline,
     GroupJsonReport(String),
     GroupRunComparison(String),
     FolderComparison,
@@ -310,6 +311,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::CompareLocalFolder
                 | Purpose::OpenRecording
                 | Purpose::OpenDiagnostic { .. }
+                | Purpose::OpenHealthBaseline
                 | Purpose::OpenTriageReport(_)
                 | Purpose::VerifyRawPerfData(_)
                 | Purpose::CompareTriageReport(_)
@@ -448,6 +450,16 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 if let Some(folder) = path.parent() {
                     local_folder(&dialog, folder);
                 }
+                None
+            }
+            Purpose::OpenHealthBaseline => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(w!("Choose baseline SSH Health snapshot"))?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("SSH Health snapshots"),
+                    pszSpec: w!("*.json"),
+                }])?;
+                options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 None
             }
             Purpose::OpenPacketCapture(ref path) | Purpose::ComparePacketCapture(ref path) => {

@@ -506,7 +506,7 @@ pub(super) fn header(
     close: Callback<()>,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
-    header_with_action(title, close_name, close, None, ctx)
+    header_with_action(title, close_name, close, None, None, ctx)
 }
 
 pub(super) fn header_with_action(
@@ -514,6 +514,7 @@ pub(super) fn header_with_action(
     close_name: &str,
     close: Callback<()>,
     action: Option<View>,
+    back: Option<(&str, Callback<()>)>,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let close = Button::new().automation_name(close_name).on_click(close);
@@ -526,13 +527,19 @@ pub(super) fn header_with_action(
     } else {
         close.grid_column(2).content("Close")
     };
+    let (back_name, back) = back.unwrap_or_else(|| {
+        (
+            "Return to diagnostics overview",
+            ctx.callback(|_| Message::Diagnostics(Action::Open)),
+        )
+    });
     Grid::new()
         .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
         .column_spacing(8.0)
         .children((
             Button::new()
-                .automation_name("Return to diagnostics overview")
-                .on_click(ctx.callback(|_| Message::Diagnostics(Action::Open)))
+                .automation_name(back_name)
+                .on_click(back)
                 .content("Back"),
             TextBlock::new()
                 .grid_column(1)

@@ -63,6 +63,57 @@ try {
     Click-HealthSnapshot $save
     Save-Json (Wait-OwnedDialog $title) 'stale-health.json'
 
+    $compareLive = 'Compare with saved SSH Health snapshot' + [char]0x2026
+    $baselineTitle = 'Choose baseline SSH Health snapshot'
+    Click-HealthSnapshot $compareLive
+    $baselineDialog = Wait-OwnedDialog $baselineTitle
+    $null = Wait-Until 'cancel the live comparison picker' { [FixtureDialog]::ClickButton($baselineDialog, 2) }
+    $null = Wait-Until 'canceling leaves live Health open' {
+        (Find-Element 'SSH Health panel') -and (Find-Element 'replacement worker')
+    }
+
+    [IO.File]::WriteAllText($mode, 'sample')
+    Click-HealthSnapshot 'Refresh processes'
+    $null = Wait-Until 'the live reading is current before comparing' {
+        (Find-Element 'replacement worker') -and
+            (-not (Find-Element 'The server rejected the SSH exec request for SSH Health'))
+    }
+    $invalidBaseline = Join-Path $State 'invalid-baseline.json'
+    [IO.File]::WriteAllText($invalidBaseline, '{"kind":"wrong-report"}')
+    Click-HealthSnapshot $compareLive
+    $baselineDialog = Wait-OwnedDialog $baselineTitle
+    $null = Wait-Until 'enter the invalid baseline' { [FixtureDialog]::SetFilename($baselineDialog, $invalidBaseline, '') }
+    $null = Wait-Until 'open the invalid baseline' { [FixtureDialog]::ClickButton($baselineDialog, 1) }
+    $null = Wait-Until 'an invalid baseline displays an error without closing live Health' {
+        (Find-Element "Could not compare SSH Health${dot}Opening baseline SSH Health snapshot: Choose an exported SSH Health snapshot") -and
+            (Find-Element 'SSH Health panel')
+    }
+
+    Click-HealthSnapshot $compareLive
+    $baselineDialog = Wait-OwnedDialog $baselineTitle
+    Set-Reading 'selected'
+    $null = Wait-Until 'live Health takes a newer reading while choosing the baseline' { Find-Element 'worker' }
+    $null = Wait-Until 'enter the baseline snapshot' { [FixtureDialog]::SetFilename($baselineDialog, $selectedPath, '') }
+    $null = Wait-Until 'open the baseline snapshot' { [FixtureDialog]::ClickButton($baselineDialog, 1) }
+    $null = Wait-Until 'the saved baseline is compared to the frozen live reading' {
+        (Find-Element 'SSH Health snapshot comparison') -and (Find-Element 'Frozen live reading') -and
+            (Find-Element "Available${dot}Before 6.0 MiB${dot}After 8.0 MiB${dot}Change +2.0 MiB")
+    }
+    if ((Control @('list')).sessions[0].id -ne $remote) { throw 'Live comparison changed the SSH pane' }
+    Click-HealthSnapshot ('Export comparison as Markdown' + [char]0x2026)
+    $liveExport = Wait-OwnedDialog 'Export SSH Health comparison as Markdown'
+    $liveMarkdown = Join-Path $State 'live-comparison.md'
+    $null = Wait-Until 'select the live comparison export location' { [FixtureDialog]::SetFilename($liveExport, $liveMarkdown, 'ssh-health-comparison.md') }
+    $null = Wait-Until 'accept the live comparison export' { [FixtureDialog]::ClickButton($liveExport, 1) }
+    $null = Wait-Until 'the exported report identifies the frozen live After reading' {
+        [IO.File]::Exists($liveMarkdown) -and
+            [IO.File]::ReadAllText($liveMarkdown).Contains('Snapshot ` Frozen live reading `')
+    }
+    Click-HealthSnapshot 'Return to SSH Health'
+    $null = Wait-Until 'returning restores the newer live Health reading' {
+        (Find-Element 'SSH Health panel') -and (Find-Element 'worker')
+    }
+
     Run-Palette 'Diagnostics overview'
     Click-HealthSnapshot ('Open saved diagnostic' + [char]0x2026)
     $open = Wait-OwnedDialog 'Open saved diagnostic'
@@ -207,7 +258,7 @@ try {
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-snapshot','--file',$winterFile,'--compare-with',$sameReadings)
     (Wait-CheckBox 'Changes only' Off).Toggle()
     $null = Wait-Until 'identical measurements show an empty filter result' {
-        (Find-Element 'No differences in the saved readings') -and (-not (Find-Element 'Total memory'))
+        (Find-Element 'No differences in the readings') -and (-not (Find-Element 'Total memory'))
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
