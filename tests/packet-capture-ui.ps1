@@ -341,6 +341,21 @@ function Open-BothInWireshark([string]$Action, [string]$Before, [string]$BeforeF
     }
 }
 
+function Save-PairedExcerpts([string]$Action, [string]$FolderName) {
+    $parent = Join-Path $State $FolderName
+    $null = [IO.Directory]::CreateDirectory($parent)
+    Click $Action
+    $dialog = Wait-Until 'owned paired excerpt destination dialog' {
+        Find-OwnedDialog 'Choose a folder for paired packet excerpts'
+    }
+    Select-DialogItem $dialog $FolderName
+    $null = Wait-Until 'confirm paired excerpt output folder' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-Until 'the joined excerpt folder is published' {
+        $published = @(Get-ChildItem -LiteralPath $parent -Directory -Filter 'packet-excerpts-*')
+        if ($published.Count -eq 1) { $published[0].FullName }
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -531,6 +546,20 @@ try {
     }
     $openBoth = 'Open both conversations in Wireshark'
     Open-BothInWireshark $openBoth $conversationCapture $ipv4Filter $olderCapture $ipv4Filter
+    $paired = Save-PairedExcerpts ('Save both conversation excerpts' + [char]0x2026) 'paired conversation output'
+    $pairedBefore = Join-Path $paired 'before.pcap'
+    $pairedAfter = Join-Path $paired 'after.pcapng'
+    $afterSummary = & $Cli inspect-packet-capture $pairedAfter | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $afterSummary.format -cne 'pcapng' -or
+        !$afterSummary.complete -or $afterSummary.packets -ne 0 -or $afterSummary.interfaces.Count -ne 1) {
+        throw 'The empty side of the paired PCAPNG export was unreadable'
+    }
+    $expectedBefore = Join-Path $State 'expected paired conversation.pcap'
+    $null = & $Cli clip-packet-capture $conversationCapture --ip-pair '192.0.2.1,192.0.2.2' --output-file $expectedBefore
+    if ($LASTEXITCODE -ne 0 -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($pairedBefore)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($expectedBefore))) {
+        throw 'The paired Before conversation differed from the individual clip'
+    }
     Remove-Item -LiteralPath ($conversationCapture + '.filter') -ErrorAction Stop
     $parked = Join-Path $State 'temporarily unavailable after capture.pcapng'
     [IO.File]::Move($olderCapture, $parked)
@@ -704,6 +733,16 @@ try {
     if ($LASTEXITCODE -ne 0 -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($beforeExcerpt)) -cne
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliExcerpt))) {
         throw 'The saved Before excerpt differs from the CLI'
+    }
+    $paired = Save-PairedExcerpts ('Save both interval excerpts' + [char]0x2026) 'paired interval output'
+    $expectedAfter = Join-Path $State 'after range cli.pcap'
+    $null = & $Cli clip-packet-capture $slowerCapture --elapsed-ns '786432000:3145728000' --output-file $expectedAfter
+    if ($LASTEXITCODE -ne 0 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $paired 'before.pcap'))) -cne
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($beforeExcerpt)) -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $paired 'after.pcap'))) -cne
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($expectedAfter))) {
+        throw 'The paired timeline export did not preserve each capture and elapsed interval'
     }
     Click 'Compare selected interval'
     $null = Wait-Until 'the report compares the complete selected range' {
@@ -988,9 +1027,10 @@ try {
     $null = Wait-Until 'elapsed filtering is unavailable for a capture without a timestamp origin' {
         $open = Find-Element 'Open conversation in Wireshark' $button
         $both = Find-Element $openBoth $button
+        $saveBoth = Find-Element ('Save both conversation excerpts' + [char]0x2026) $button
         (Find-Element 'The selected capture has no timestamped records to align the interval.') -and
             $open -and !$open.Current.IsEnabled -and $both -and !$both.Current.IsEnabled -and
-            ![IO.File]::Exists($emptyCapture + '.filter')
+            $saveBoth -and !$saveBoth.Current.IsEnabled -and ![IO.File]::Exists($emptyCapture + '.filter')
     }
     (Wait-CheckBox $elapsedLabel ([System.Windows.Automation.ToggleState]::On)).Toggle()
     Click 'Open conversation in Wireshark'

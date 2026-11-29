@@ -40,6 +40,57 @@ pub struct CaptureExcerpt {
     pub packets: u32,
 }
 
+pub struct CaptureExcerptPairPlan([CaptureExcerptPlan; 2]);
+
+pub struct CaptureExcerptPair {
+    pub folder: PathBuf,
+    pub excerpts: [CaptureExcerpt; 2],
+}
+
+impl CaptureExcerptPairPlan {
+    pub(super) fn new(plans: [CaptureExcerptPlan; 2]) -> Self {
+        Self(plans)
+    }
+
+    pub fn before_source(&self) -> &Path {
+        self.0[0].source()
+    }
+
+    pub fn save(self, parent: &Path) -> Result<CaptureExcerptPair> {
+        ensure!(parent.is_absolute(), "Choose an absolute export folder");
+        const PREFIX: &str = ".w11term-packet-excerpts-";
+        let stage = tempfile::Builder::new().prefix(PREFIX).tempdir_in(parent)?;
+        let suffix = stage
+            .path()
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .and_then(|name| name.strip_prefix(PREFIX))
+            .context("Naming the packet excerpt folder")?;
+        let folder = parent.join(format!("packet-excerpts-{suffix}"));
+        let names = [
+            format!("before.{}", self.0[0].extension()),
+            format!("after.{}", self.0[1].extension()),
+        ];
+        let [before, after] = self.0;
+        let mut before = before
+            .save_with_empty(stage.path().join(&names[0]), true)
+            .context("Saving the Before excerpt")?;
+        let mut after = after
+            .save_with_empty(stage.path().join(&names[1]), true)
+            .context("Saving the After excerpt")?;
+        crate::local_files::publish_new_directory(stage.path(), &folder)
+            .with_context(|| format!("Publishing paired excerpts in {}", folder.display()))?;
+        // The old staging name is free after the move. Disarm its cleanup.
+        let _ = stage.keep();
+        before.path = folder.join(&names[0]);
+        after.path = folder.join(&names[1]);
+        Ok(CaptureExcerptPair {
+            folder,
+            excerpts: [before, after],
+        })
+    }
+}
+
 impl CaptureExcerptPlan {
     pub fn elapsed(source: PathBuf, bounds: Range<i128>) -> Result<Self> {
         Self::prepare(source, Some(ExcerptTime::Elapsed(bounds)), None, None)
@@ -125,6 +176,10 @@ impl CaptureExcerptPlan {
     }
 
     pub fn save(self, destination: PathBuf) -> Result<CaptureExcerpt> {
+        self.save_with_empty(destination, false)
+    }
+
+    fn save_with_empty(self, destination: PathBuf, allow_empty: bool) -> Result<CaptureExcerpt> {
         ensure!(
             destination.is_absolute() && destination.file_name().is_some(),
             "Choose an absolute excerpt file path"
@@ -160,13 +215,17 @@ impl CaptureExcerptPlan {
                 self.endpoints.is_some(),
                 selected,
             ),
-            Format::PcapNg => {
-                pcapng::write_excerpt(&mut source, self.stamp.bytes, &mut output, selected)
-            }
+            Format::PcapNg => pcapng::write_excerpt(
+                &mut source,
+                self.stamp.bytes,
+                &mut output,
+                allow_empty,
+                selected,
+            ),
         }
         .context("Reading source packets for the excerpt")?;
         ensure!(
-            packets != 0,
+            allow_empty || packets != 0,
             if self.endpoints.is_some() {
                 "No packets match the selected conversation and time limits"
             } else {

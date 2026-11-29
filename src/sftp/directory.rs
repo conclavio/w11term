@@ -8,9 +8,7 @@ use windows::{
     Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
         FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ, FILE_WRITE_ATTRIBUTES,
-        MOVE_FILE_FLAGS, MoveFileExW,
     },
-    core::HSTRING,
 };
 
 mod selection;
@@ -124,14 +122,7 @@ fn new_staged_file(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 fn publish(stage: &tempfile::TempDir, destination: &Path) -> Result<()> {
-    // No REPLACE_EXISTING or COPY_ALLOWED. Both names are siblings on the same volume.
-    let result = unsafe {
-        MoveFileExW(
-            &HSTRING::from(stage.path().as_os_str()),
-            &HSTRING::from(destination.as_os_str()),
-            MOVE_FILE_FLAGS(0),
-        )
-    };
+    let result = crate::local_files::publish_new_directory(stage.path(), destination);
     if let Err(error) = result {
         ensure!(
             std::fs::symlink_metadata(destination).is_err(),

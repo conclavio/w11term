@@ -49,6 +49,7 @@ pub enum Change {
     LimitElapsedInterval(bool),
     Open(ConversationSelection),
     OpenBoth(BothSelection),
+    SaveBoth(BothSelection),
     SaveConversationExcerpt(ConversationSelection),
     Export,
     OpenRouter,
@@ -315,11 +316,11 @@ impl Comparison {
         }
     }
 
-    pub(super) fn both_viewer_request(
+    pub(super) fn both_inputs(
         &self,
         revision: &Arc<()>,
         selection: BothSelection,
-    ) -> Option<ComparisonViewerRequest> {
+    ) -> Option<ComparisonInputs> {
         if !Arc::ptr_eq(revision, &self.revision) {
             return None;
         }
@@ -336,10 +337,22 @@ impl Comparison {
             }
             BothSelection::Timeline(_) => return None,
         };
-        Some(ComparisonViewerRequest {
+        Some(ComparisonInputs {
             captures: self.paths.clone(),
             endpoints,
             intervals: self.both_intervals(elapsed)?,
+        })
+    }
+
+    pub(super) fn both_excerpt_job(
+        &self,
+        revision: &Arc<()>,
+        selection: BothSelection,
+    ) -> Option<impl FnOnce() -> anyhow::Result<PacketCaptureExcerptPairPlan> + use<>> {
+        let inputs = self.both_inputs(revision, selection)?;
+        let model = Arc::clone(&self.model);
+        Some(move || {
+            model.prepare_paired_excerpts(inputs.captures, inputs.endpoints, inputs.intervals)
         })
     }
 
@@ -868,7 +881,7 @@ impl Comparison {
                     "The selected capture has no timestamped records to align the interval.",
                 ));
             }
-            let can_open_both =
+            let can_use_both =
                 idle && self.selected.is_some() && self.both_intervals(elapsed.as_ref()).is_some();
             let selection = ConversationSelection {
                 list,
@@ -876,6 +889,7 @@ impl Comparison {
                 source: self.source,
                 elapsed,
             };
+            let both = BothSelection::Conversation(selection.clone());
             let can_open = idle && self.selected.is_some() && can_scope;
             fields.extend([
                 KeyedView::new(
@@ -889,20 +903,28 @@ impl Comparison {
                                 .on_click(action(Change::Open(selection.clone())))
                                 .content("Open conversation in Wireshark"),
                             Button::new()
-                                .is_enabled(can_open_both)
+                                .is_enabled(can_use_both)
                                 .automation_name("Open both conversations in Wireshark")
-                                .on_click(action(Change::OpenBoth(BothSelection::Conversation(
-                                    selection.clone(),
-                                ))))
+                                .on_click(action(Change::OpenBoth(both.clone())))
                                 .content("Open both"),
                         )),
                 ),
                 KeyedView::new(
-                    "save-conversation-excerpt",
-                    Button::new()
-                        .is_enabled(can_open)
-                        .on_click(action(Change::SaveConversationExcerpt(selection)))
-                        .content("Save conversation excerpt…"),
+                    "save-conversation-excerpts",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            Button::new()
+                                .is_enabled(can_open)
+                                .on_click(action(Change::SaveConversationExcerpt(selection)))
+                                .content("Save conversation excerpt…"),
+                            Button::new()
+                                .is_enabled(can_use_both)
+                                .automation_name("Save both conversation excerpts…")
+                                .on_click(action(Change::SaveBoth(both)))
+                                .content("Save both…"),
+                        )),
                 ),
                 KeyedView::new(
                     "choose-wireshark",

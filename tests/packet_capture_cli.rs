@@ -50,6 +50,41 @@ fn raw_ip_capture(pairs: impl IntoIterator<Item = (u32, u32)>) -> Vec<u8> {
     }))
 }
 
+#[test]
+fn paired_excerpt_failure_leaves_no_published_files() {
+    use w11term::ssh::{LocalPacketCapture, PacketCaptureComparison, PacketConversationEndpoints};
+
+    let root = tempfile::tempdir().unwrap();
+    let before = root.path().join("before source.pcap");
+    let after = root.path().join("after source.pcap");
+    let output = root.path().join("exports");
+    fs::create_dir(&output).unwrap();
+    let records = raw_ip_capture([(0xc0000201, 0xc0000202)]);
+    fs::write(&before, &records).unwrap();
+    let mut damaged = records.clone();
+    damaged.push(1); // An incomplete second packet header fails during the full excerpt scan.
+    fs::write(&after, &damaged).unwrap();
+    let comparison = PacketCaptureComparison::new(
+        &LocalPacketCapture::open(before.clone()).unwrap(),
+        &LocalPacketCapture::open(after.clone()).unwrap(),
+    );
+    let plan = comparison
+        .prepare_paired_excerpts(
+            [before.clone(), after.clone()],
+            Some(PacketConversationEndpoints::Ip {
+                a: "192.0.2.1".parse().unwrap(),
+                b: "192.0.2.2".parse().unwrap(),
+            }),
+            [None, None],
+        )
+        .unwrap();
+    let error = plan.save(&output).err().expect("the After scan must fail");
+    assert!(format!("{error:#}").contains("Saving the After excerpt"));
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+    assert_eq!(fs::read(before).unwrap(), records);
+    assert_eq!(fs::read(after).unwrap(), damaged);
+}
+
 fn raw_capture(packets: impl IntoIterator<Item = impl AsRef<[u8]>>) -> Vec<u8> {
     raw_capture_with_spacing(packets, 1)
 }

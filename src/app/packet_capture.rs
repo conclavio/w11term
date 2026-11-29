@@ -8,8 +8,9 @@ use w11term::{
     diagnostic_history::Kind as ArtifactKind,
     ssh::{
         CaptureReportDetails, CaptureReportVerification, CaptureStop, LocalPacketCapture,
-        PacketCapture, PacketCaptureComparison, PacketCaptureExcerpt, PacketCaptureExcerptPlan,
-        PacketCaptureInterfaces, PacketCapturePlan, PacketConversationEndpoints, ip_protocol_label,
+        PacketCapture, PacketCaptureComparison, PacketCaptureExcerpt, PacketCaptureExcerptPair,
+        PacketCaptureExcerptPairPlan, PacketCaptureExcerptPlan, PacketCaptureInterfaces,
+        PacketCapturePlan, PacketConversationEndpoints, ip_protocol_label,
         open_capture_comparison_in_wireshark, open_capture_in_wireshark,
         open_capture_interval_in_wireshark, open_capture_pair_in_wireshark,
         verify_packet_capture_report,
@@ -94,6 +95,7 @@ pub enum Outcome {
     SettingsLoaded(PathBuf, PacketCaptureOptions),
     SettingsSaved(PathBuf),
     ExcerptSaved(PacketCaptureExcerpt),
+    ExcerptPairSaved(PacketCaptureExcerptPair),
     Loaded(OpenedCapture),
     Compared {
         comparison: Arc<PacketCaptureComparison>,
@@ -123,7 +125,7 @@ enum WiresharkFilter {
     Conversation(PacketConversationEndpoints, Option<Range<i128>>),
 }
 
-struct ComparisonViewerRequest {
+struct ComparisonInputs {
     captures: [PathBuf; 2],
     endpoints: Option<PacketConversationEndpoints>,
     intervals: [Option<Range<i128>>; 2],
@@ -1507,11 +1509,21 @@ impl TerminalApp {
                 let Some(request) = panel
                     .comparison
                     .as_ref()
-                    .and_then(|comparison| comparison.both_viewer_request(&revision, selection))
+                    .and_then(|comparison| comparison.both_inputs(&revision, selection))
                 else {
                     return;
                 };
                 self.open_packet_comparison_viewers(request, ctx);
+            }
+            Action::Comparison(revision, compare::Change::SaveBoth(selection)) => {
+                let Some(prepare) = panel
+                    .comparison
+                    .as_ref()
+                    .and_then(|comparison| comparison.both_excerpt_job(&revision, selection))
+                else {
+                    return;
+                };
+                self.save_paired_capture_excerpts(prepare, ctx);
             }
             Action::Comparison(revision, change) => {
                 if let Some((capture, filter)) = panel
@@ -1626,7 +1638,7 @@ impl TerminalApp {
 
     fn open_packet_comparison_viewers(
         &mut self,
-        request: ComparisonViewerRequest,
+        request: ComparisonInputs,
         ctx: &ComponentContext<Self>,
     ) {
         let configured = self.packet_capture.wireshark.clone();
@@ -1662,6 +1674,26 @@ impl TerminalApp {
                 return Ok(None);
             };
             Ok(Some(Outcome::ExcerptSaved(plan.save(file.path)?)))
+        });
+    }
+
+    fn save_paired_capture_excerpts(
+        &mut self,
+        prepare: impl FnOnce() -> anyhow::Result<PacketCaptureExcerptPairPlan> + Send + 'static,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(owner) = self.keyboard.hwnd().map(|window| window.0 as usize) else {
+            return;
+        };
+        let ticket = self.packet_capture.begin("Saving paired packet excerpts…");
+        work(ctx, ticket, move || {
+            let plan = prepare()?;
+            let purpose =
+                file_picker::Purpose::PacketExcerptFolder(plan.before_source().to_owned());
+            let Some(folder) = file_picker::pick(owner, purpose)? else {
+                return Ok(None);
+            };
+            Ok(Some(Outcome::ExcerptPairSaved(plan.save(&folder.path)?)))
         });
     }
 
@@ -2069,6 +2101,18 @@ impl TerminalApp {
             Ok(Some(Outcome::Opened)) => panel.status = Some("Opened capture in Wireshark".into()),
             Ok(Some(Outcome::OpenedBoth)) => {
                 panel.status = Some("Opened both captures in Wireshark".into());
+            }
+            Ok(Some(Outcome::ExcerptPairSaved(pair))) => {
+                let [before, after] = pair.excerpts;
+                panel.status = Some(format!(
+                    "Saved paired packet excerpts · Before {} packets · After {} packets · {}",
+                    before.packets,
+                    after.packets,
+                    pair.folder.display(),
+                ));
+                for excerpt in [before, after] {
+                    self.remember_diagnostic(ArtifactKind::PacketCapture, [excerpt.path], ctx);
+                }
             }
             Ok(_) => (),
             Err(error) => panel.status = Some(error),

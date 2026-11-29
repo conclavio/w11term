@@ -177,6 +177,24 @@ impl CaptureComparison {
         CaptureExcerptPlan::conversation_absolute(path, endpoints, bounds, stamp)
     }
 
+    pub fn prepare_paired_excerpts(
+        &self,
+        paths: [PathBuf; 2],
+        endpoints: Option<ConversationEndpoints>,
+        intervals: [Option<Range<i128>>; 2],
+    ) -> Result<super::CaptureExcerptPairPlan> {
+        let prepare = |side, path, bounds| match endpoints {
+            Some(endpoints) => self.prepare_conversation_excerpt(side, path, endpoints, bounds),
+            None => self.prepare_excerpt(side, path, bounds.context("Select an elapsed interval")?),
+        };
+        let [before, after] = paths;
+        let [before_bounds, after_bounds] = intervals;
+        Ok(super::CaptureExcerptPairPlan::new([
+            prepare(0, before, before_bounds).context("Preparing the Before excerpt")?,
+            prepare(1, after, after_bounds).context("Preparing the After excerpt")?,
+        ]))
+    }
+
     pub fn rescan_elapsed(&self, paths: [PathBuf; 2], offsets: Range<i128>) -> Result<Self> {
         Self::scan_elapsed(paths, offsets, self.source_stamps.map(Some))
     }

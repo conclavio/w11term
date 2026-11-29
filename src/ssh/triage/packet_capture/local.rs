@@ -16,7 +16,7 @@ mod excerpt;
 mod search;
 mod summary;
 pub use compare::{CaptureComparison, ConversationChange, ConversationEndpoints};
-pub use excerpt::{CaptureExcerpt, CaptureExcerptPlan};
+pub use excerpt::{CaptureExcerpt, CaptureExcerptPair, CaptureExcerptPairPlan, CaptureExcerptPlan};
 pub use search::ConversationQuery;
 pub use summary::ip_protocol_label;
 use summary::{

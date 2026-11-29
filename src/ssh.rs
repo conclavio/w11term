@@ -36,9 +36,11 @@ pub use triage::cpu_profile::{
 };
 pub use triage::packet_capture::{
     Capture as PacketCapture, CaptureComparison as PacketCaptureComparison,
-    CaptureExcerpt as PacketCaptureExcerpt, CaptureExcerptPlan as PacketCaptureExcerptPlan,
-    CaptureInterfaces as PacketCaptureInterfaces, CaptureReportDetails, CaptureReportReview,
-    CaptureReportVerification, ConversationChange as PacketConversationChange,
+    CaptureExcerpt as PacketCaptureExcerpt, CaptureExcerptPair as PacketCaptureExcerptPair,
+    CaptureExcerptPairPlan as PacketCaptureExcerptPairPlan,
+    CaptureExcerptPlan as PacketCaptureExcerptPlan, CaptureInterfaces as PacketCaptureInterfaces,
+    CaptureReportDetails, CaptureReportReview, CaptureReportVerification,
+    ConversationChange as PacketConversationChange,
     ConversationEndpoints as PacketConversationEndpoints,
     ConversationQuery as PacketConversationQuery, LocalCapture as LocalPacketCapture,
     Plan as PacketCapturePlan, ip_protocol_label, open_capture_comparison_in_wireshark,

@@ -16,6 +16,7 @@ pub mod hints;
 pub mod https;
 pub mod interaction;
 pub mod keys;
+mod local_files;
 pub mod openrouter;
 pub mod options;
 pub mod palette_pins;

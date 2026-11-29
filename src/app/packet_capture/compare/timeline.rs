@@ -223,19 +223,27 @@ impl Comparison {
                         .content(format!("Save {label} excerpt…")),
                 ));
             }
-            let revision = Arc::clone(&self.revision);
-            let can_open_both = self.both_intervals(Some(&selected)).is_some();
+            let can_use_both = idle && self.both_intervals(Some(&selected)).is_some();
+            let both_action = |change: Change| {
+                let revision = Arc::clone(&self.revision);
+                ctx.callback(move |_| message(Action::Comparison(revision.clone(), change.clone())))
+            };
+            let both = BothSelection::Timeline(selected);
             fields.push(KeyedView::new(
-                "open-both-intervals",
-                Button::new()
-                    .is_enabled(idle && can_open_both)
-                    .on_click(ctx.callback(move |_| {
-                        message(Action::Comparison(
-                            revision.clone(),
-                            Change::OpenBoth(BothSelection::Timeline(selected.clone())),
-                        ))
-                    }))
-                    .content("Open both intervals in Wireshark"),
+                "paired-interval-actions",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        Button::new()
+                            .is_enabled(can_use_both)
+                            .on_click(both_action(Change::OpenBoth(both.clone())))
+                            .content("Open both intervals in Wireshark"),
+                        Button::new()
+                            .is_enabled(can_use_both)
+                            .on_click(both_action(Change::SaveBoth(both)))
+                            .content("Save both interval excerpts…"),
+                    )),
             ));
         }
         let revision = Arc::clone(&self.revision);

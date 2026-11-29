@@ -28,8 +28,9 @@ mod report;
 mod ring;
 mod settings;
 pub use local::{
-    CaptureComparison, CaptureExcerpt, CaptureExcerptPlan, ConversationChange,
-    ConversationEndpoints, ConversationQuery, LocalCapture, ip_protocol_label,
+    CaptureComparison, CaptureExcerpt, CaptureExcerptPair, CaptureExcerptPairPlan,
+    CaptureExcerptPlan, ConversationChange, ConversationEndpoints, ConversationQuery, LocalCapture,
+    ip_protocol_label,
 };
 pub use report::{
     CaptureReportDetails, CaptureReportReview, CaptureReportVerification,
