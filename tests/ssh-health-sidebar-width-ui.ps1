@@ -205,9 +205,16 @@ try {
         throw "$_ Last width $saved, displayed $(Get-HealthWidth), saved $(Get-SavedWidth)."
     }
     if ([Math]::Abs($wider - $saved - 64) -gt 1) { throw "Width menu moved from $saved to $wider" }
-    Invoke-NativeMenuAction 'SSH Health sidebar width' 'Reset sidebar width'
-    $null = Wait-Until 'reset restores automatic sizing and clears the saved override' {
-        !(Get-SavedWidth) -and [Math]::Abs((Get-HealthWidth) - $initial) -lt 8
+    $menuItems = [System.Windows.Automation.ControlType]::MenuItem
+    $null = Wait-Until 'the widening menu has closed' { !(Find-Element 'Widen sidebar' $menuItems -Visible) }
+    Invoke-Button (Get-NativeMenuAction 'SSH Health sidebar width' 'Reset sidebar width' -VisibleItem)
+    $null = Wait-Until 'reset clears the saved override' { !(Get-SavedWidth) }
+    try {
+        $null = Wait-Until 'reset restores automatic sizing' {
+            [Math]::Abs((Get-HealthWidth) - $initial) -lt 8
+        }
+    } catch {
+        throw "$_ Initial width $initial, displayed $(Get-HealthWidth)."
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

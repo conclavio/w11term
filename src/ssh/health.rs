@@ -414,7 +414,7 @@ mod tests {
     fn optional_stall_records_keep_zero_and_distinguish_missing_windows() {
         let snapshot = parse(
             b"w11term-health-v1\n\
-            uptime\t42\nload\t1\t2\t3\ncpu\tcpu\t10\t0\t20\t50\nmemory\tMemTotal\t8096\n\
+            uptime\t42\nload\t1\t2\t3\ncpu\tcpu\t10\t0\t20\t50\nmemory\tMemTotal\t8096\nmemory\tMemFree\t4096\n\
             pressure\tcpu\tfull avg10=99.99 avg60=20.00 avg300=10.00 total=1\n\
             pressure\tcpu\tsome avg10=15.25 avg60=3.00 avg300=0.00 total=6000\n\
             pressure\tmemory\tsome avg60=4.50 avg10=6.25 avg300=1.00 total=7000\n\
