@@ -91,14 +91,31 @@ Export, inspect, and import individual workspace files offline.
 
 Export writes a new portable workspace JSON file. It refuses an existing destination. Inspect
 validates the file and returns the same layout and required SSH profile names as `get-workspace`,
-plus the absolute `file_path`. With `--profiles PATH`, `profile_check` gives the absolute
-`profiles_path` and sorted `missing_ssh_profiles`. Otherwise, `profile_check` is null.
+plus the absolute `file_path`. When a profile catalog is checked, `profile_check` gives its
+absolute `profiles_path` and sorted `missing_ssh_profiles`. The field is null when inspection
+skips the catalog.
 
 Import saves a new catalog entry with the name from the file unless you supply `--name`. It
 refuses an existing name. A workspace can be imported before its SSH profiles are available.
 Import saves the launch recipe for later use. Export and import return `name`, the absolute
 `file_path`, `tab_count`, and `pane_count` in the JSON reply. Both use the local workspace catalog
 under `W11TERM_DATA_DIR` when set, or the app’s normal data directory.
+
+Use `--replace OLD NEW` on inspect or import to map a saved SSH profile name to a name in the
+destination catalog. Repeat it for each source name. The default profile catalog supplies the
+replacement targets unless you pass `--profiles PATH`. Both commands report the resulting
+`profile_check` and a `profile_remap` with the `replacements` object and `updated_panes` count.
+Import also reports `profile_check` when you pass `--profiles` on its own.
+
+```powershell
+& $ctl inspect-workspace-file '.\fleet-ops.json' --profiles '.\profiles.json' --replace 'Build old' 'Build here'
+& $ctl import-workspace '.\fleet-ops.json' --name 'Fleet Ops copy' --profiles '.\profiles.json' --replace 'Build old' 'Build here'
+```
+
+The mapping applies to every reference to the source name, even when that name exists in the
+destination catalog. Each replacement must be a saved SSH profile, and startup commands and
+durable sessions keep their existing host and account checks. An invalid mapping prevents the
+whole import. The original JSON file remains available for use on another machine.
 
 `resize` routes to the window that owns the pane, including after a live tab transfer. Closing one window leaves the process pipe and the remaining windows’ sessions accessible.
 

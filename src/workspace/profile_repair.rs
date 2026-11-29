@@ -76,29 +76,38 @@ impl Workspace {
         Ok(missing.into_values().collect())
     }
 
-    fn repair_profiles(
+    /// Apply explicit SSH profile mappings to a layout in memory. Wrapped
+    /// sources retain the account checks used when opening a workspace.
+    pub fn remap_ssh_profiles(
         mut self,
         replacements: &BTreeMap<String, String>,
         profiles: &BTreeMap<String, SshOptions>,
     ) -> Result<(Self, usize)> {
         ensure!(!replacements.is_empty(), "Choose a replacement SSH profile");
+        self.validate()?;
         let mut applied = BTreeSet::new();
         let mut pane_count = 0;
         for tab in &mut self.tabs {
             pane_count += tab
                 .layout
-                .repair_profiles(replacements, profiles, &mut applied)?;
+                .remap_ssh_profiles(replacements, profiles, &mut applied)?;
         }
-        ensure!(
-            applied.len() == replacements.len(),
-            "A missing SSH profile is no longer in the layout"
-        );
+        if let Some(name) = replacements.keys().find(|name| !applied.contains(*name)) {
+            anyhow::bail!("SSH profile {name} is no longer in the layout");
+        }
         Ok((self, pane_count))
+    }
+
+    pub fn referenced_ssh_profiles(&self) -> impl Iterator<Item = &str> {
+        self.tabs
+            .iter()
+            .flat_map(|tab| tab.layout.panes())
+            .filter_map(|pane| pane.source.ssh_profile())
     }
 }
 
 impl SavedLayout {
-    fn repair_profiles(
+    fn remap_ssh_profiles(
         &mut self,
         replacements: &BTreeMap<String, String>,
         profiles: &BTreeMap<String, SshOptions>,
@@ -106,17 +115,13 @@ impl SavedLayout {
     ) -> Result<usize> {
         match self {
             Self::Split { first, second, .. } => {
-                Ok(first.repair_profiles(replacements, profiles, applied)?
-                    + second.repair_profiles(replacements, profiles, applied)?)
+                Ok(first.remap_ssh_profiles(replacements, profiles, applied)?
+                    + second.remap_ssh_profiles(replacements, profiles, applied)?)
             }
             Self::Leaf(pane) => {
                 if let Some(name) = pane.source.ssh_profile()
                     && let Some(replacement) = replacements.get(name)
                 {
-                    ensure!(
-                        !profiles.contains_key(name),
-                        "SSH profile {name} is available again. Review the workspace profiles again."
-                    );
                     let updated = pane
                         .source
                         .replacement(replacement, profiles)
@@ -144,10 +149,18 @@ impl WorkspaceStore {
     ) -> Result<usize> {
         self.edit(|catalog| {
             catalog.check_entry(name, expected)?;
+            if let Some(name) = replacements
+                .keys()
+                .find(|name| profiles.contains_key(*name))
+            {
+                anyhow::bail!(
+                    "SSH profile {name} is available again. Review the workspace profiles again."
+                );
+            }
             let (updated, pane_count) = expected
                 .layout
                 .clone()
-                .repair_profiles(replacements, profiles)?;
+                .remap_ssh_profiles(replacements, profiles)?;
             catalog.workspaces.insert(name.to_owned(), updated);
             Ok(pane_count)
         })

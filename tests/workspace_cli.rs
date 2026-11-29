@@ -5,8 +5,9 @@ use std::{
     process::{Command, Output},
 };
 use w11term::{
+    options::SshOptions,
     pane_layout::{Axis, Layout},
-    workspace::{SavedSource, Workspace, WorkspaceFile, WorkspaceStore},
+    workspace::{SavedSource, SshStartup, Workspace, WorkspaceFile, WorkspaceStore},
 };
 
 fn run(directory: &Path, args: &[&str]) -> Output {
@@ -150,12 +151,188 @@ fn round_trips_a_workspace_between_catalogs_and_checks_profiles_offline() {
 
     let renamed = result(run(
         destination.path(),
-        &["import-workspace", "fleet ops.json", "--name", "Fleet copy"],
+        &[
+            "import-workspace",
+            "fleet ops.json",
+            "--name",
+            "Fleet copy",
+            "--profiles",
+            "profiles.json",
+        ],
     ));
     assert_eq!(renamed["name"], "Fleet copy");
+    assert_eq!(renamed["profile_check"], checked["profile_check"]);
+    assert!(renamed.get("profile_remap").is_none());
     assert_eq!(
         destination_store.entry("Fleet copy").unwrap().layout,
         layout
+    );
+}
+
+#[test]
+fn previews_and_imports_explicit_profile_mappings_without_changing_the_source_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let original_path = dir.path().join("shared desk.json");
+    let profiles_path = dir.path().join("destination profiles.json");
+    let store = WorkspaceStore::new(dir.path().join("workspaces.json"));
+    let settings = json!({"host":"build.example.test","user":"build","auth":"none"});
+    let ssh: SshOptions = serde_json::from_value(settings.clone()).unwrap();
+    let startup = SshStartup::new(&ssh, "/work".into(), "private-startup-command".into()).unwrap();
+    let mut split = Layout::Leaf(1);
+    assert!(split.split(1, 2, Axis::Columns));
+    let workspace = Workspace::capture(
+        [(&split, 2), (&Layout::Leaf(3), 3), (&Layout::Leaf(4), 4)],
+        1,
+        |id| {
+            Ok(match id {
+                1 => SavedSource::Startup {
+                    connection: Box::new(SavedSource::SavedProfile("Build old".into())),
+                    launch: startup.clone(),
+                },
+                2 => SavedSource::SavedProfile("Logs old".into()),
+                3 => SavedSource::SavedProfile("Build old".into()),
+                _ => SavedSource::SavedProfile("Later".into()),
+            })
+        },
+    )
+    .unwrap();
+    WorkspaceFile::new("Shared desk".into(), workspace)
+        .export(&original_path)
+        .unwrap();
+    let original = fs::read(&original_path).unwrap();
+    fs::write(
+        &profiles_path,
+        serde_json::to_vec(&json!({"profiles":{
+            "Build old":{"host":"different.example.test","user":"other","auth":"none"},
+            "Build here":settings,
+            "Logs here":{"host":"logs.example.test","user":"ops","auth":"none"},
+            "Local":{"backend":"local","executable":"cmd.exe"}
+        }}))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let profile_flags = ["--profiles", "destination profiles.json"];
+    let mapping_flags = [
+        "--replace",
+        "Build old",
+        "Build here",
+        "--replace",
+        "Logs old",
+        "Logs here",
+    ];
+    for (flags, error) in [
+        (
+            vec!["--replace", "Build old", "Logs here"],
+            "startup destination has changed",
+        ),
+        (
+            vec!["--replace", "Logs old", "Local"],
+            "Unknown workspace profile Local",
+        ),
+        (
+            vec!["--replace", "Unused", "Build here"],
+            "Unused is no longer in the layout",
+        ),
+        (
+            vec![
+                "--replace",
+                "Build old",
+                "Build here",
+                "--replace",
+                "Build old",
+                "Logs here",
+            ],
+            "provide only one replacement for SSH profile Build old",
+        ),
+    ] {
+        for verb in ["inspect-workspace-file", "import-workspace"] {
+            let mut args = vec![verb, "shared desk.json"];
+            args.extend(profile_flags);
+            args.extend(&flags);
+            rejected(run(dir.path(), &args), error);
+            assert!(!store.path().exists());
+        }
+    }
+
+    let mut inspect = vec!["inspect-workspace-file", "shared desk.json"];
+    inspect.extend(profile_flags);
+    inspect.extend(mapping_flags);
+    let preview = result(run(dir.path(), &inspect));
+    assert_eq!(preview["active_tab"], 1);
+    assert_eq!(preview["tabs"][0]["focused_slot"], 2);
+    assert_eq!(preview["tabs"][0]["layout"][1]["source"]["startup"], true);
+    assert!(!preview.to_string().contains("private-startup-command"));
+    assert_eq!(
+        preview["required_ssh_profiles"],
+        json!(["Build here", "Later", "Logs here"])
+    );
+    assert_eq!(
+        preview["profile_check"],
+        json!({
+            "profiles_path": profiles_path,
+            "missing_ssh_profiles": ["Later"],
+        })
+    );
+    assert_eq!(
+        preview["profile_remap"],
+        json!({
+            "replacements": {"Build old": "Build here", "Logs old": "Logs here"},
+            "updated_panes": 3,
+        })
+    );
+    assert!(!store.path().exists());
+
+    let mut import = vec![
+        "import-workspace",
+        "shared desk.json",
+        "--name",
+        "This desk",
+    ];
+    import.extend(profile_flags);
+    import.extend(mapping_flags);
+    let saved = result(run(dir.path(), &import));
+    assert_eq!(saved["name"], "This desk");
+    assert_eq!(saved["tab_count"], 3);
+    assert_eq!(saved["pane_count"], 4);
+    assert_eq!(saved["profile_remap"], preview["profile_remap"]);
+    assert_eq!(saved["profile_check"], preview["profile_check"]);
+    let entry = store.entry("This desk").unwrap();
+    let first = entry.layout.tabs[0].layout.panes().next().unwrap();
+    assert_eq!(
+        first.source,
+        SavedSource::Startup {
+            connection: Box::new(SavedSource::SavedProfile("Build here".into())),
+            launch: startup,
+        }
+    );
+    assert_eq!(
+        entry.layout.referenced_ssh_profiles().collect::<Vec<_>>(),
+        ["Build here", "Logs here", "Build here", "Later"]
+    );
+    rejected(run(dir.path(), &import), "already exists");
+    assert_eq!(store.entry("This desk").unwrap(), entry);
+    assert_eq!(fs::read(&original_path).unwrap(), original);
+
+    fs::copy(&profiles_path, dir.path().join("profiles.json")).unwrap();
+    let using_default = result(run(
+        dir.path(),
+        &[
+            "import-workspace",
+            "shared desk.json",
+            "--replace",
+            "Build old",
+            "Build here",
+        ],
+    ));
+    assert_eq!(using_default["profile_remap"]["updated_panes"], 2);
+    assert_eq!(
+        using_default["profile_check"]["profiles_path"],
+        json!(dir.path().join("profiles.json"))
+    );
+    assert_eq!(
+        using_default["profile_check"]["missing_ssh_profiles"],
+        json!(["Later", "Logs old"])
     );
 }
 
