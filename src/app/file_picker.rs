@@ -30,6 +30,7 @@ pub(super) enum Purpose {
     WorkspaceFile {
         save: bool,
     },
+    WorkspaceShortcut(String),
     SaveDotfilesBundle {
         current: PathBuf,
         suggestion: String,
@@ -763,6 +764,30 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 } else {
                     options |= FOS_FILEMUSTEXIST;
                 }
+                None
+            }
+            Purpose::WorkspaceShortcut(suggestion) => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(w!("Save Windows shortcut"))?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Windows shortcut"),
+                    pszSpec: w!("*.lnk"),
+                }])?;
+                dialog.SetDefaultExtension(w!("lnk"))?;
+                let filename: Vec<_> = suggestion.encode_utf16().chain([0]).collect();
+                dialog.SetFileName(PCWSTR(filename.as_ptr()))?;
+                if let Ok(desktop) = SHGetKnownFolderItem::<IShellItem>(
+                    &FOLDERID_Desktop,
+                    KNOWN_FOLDER_FLAG(0),
+                    None,
+                ) {
+                    let _ = dialog.SetDefaultFolder(&desktop);
+                }
+                options |= FOS_PATHMUSTEXIST
+                    | FOS_DONTADDTORECENT
+                    | FOS_NOTESTFILECREATE
+                    | FOS_NODEREFERENCELINKS;
+                options &= !FOS_OVERWRITEPROMPT;
                 None
             }
             Purpose::PrivatePageMarkdown => {

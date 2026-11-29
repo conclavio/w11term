@@ -1,0 +1,183 @@
+use anyhow::{Context, Result, ensure};
+use std::{ffi::OsStr, fs::File, io, os::windows::ffi::OsStrExt, path::Path};
+use w11term::{
+    transcript, windows_args,
+    workspace::{WorkspaceIdentity, WorkspaceStore},
+};
+use windows::{
+    Win32::{
+        System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+            CoUninitialize, IPersistFile,
+        },
+        UI::Shell::{IShellLinkW, ShellLink},
+    },
+    core::{Interface, PCWSTR},
+};
+
+pub fn filename(name: &str) -> String {
+    let stem: String = name
+        .chars()
+        .take(60)
+        .map(|ch| {
+            if ch.is_control() || r#"<>:"/\|?*"#.contains(ch) {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    format!("w11term - {}.lnk", stem.trim_end_matches([' ', '.']))
+}
+
+pub fn save(destination: &Path, profiles: &Path, identity: &WorkspaceIdentity) -> Result<()> {
+    WorkspaceStore::open()?.name_for_identity(identity)?;
+    write_link(destination, &std::env::current_exe()?, profiles, identity)
+}
+
+fn write_link(
+    destination: &Path,
+    exe: &Path,
+    profiles: &Path,
+    identity: &WorkspaceIdentity,
+) -> Result<()> {
+    ensure!(
+        destination
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("lnk")),
+        "Use a .lnk file name for the Windows shortcut"
+    );
+    let parent = destination
+        .parent()
+        .context("Choose a folder for the Windows shortcut")?;
+    let staging = tempfile::tempdir_in(parent).context("Creating a temporary shortcut folder")?;
+    let staged = staging.path().join("workspace.lnk");
+    let _apartment = Apartment::new()?;
+    let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }?;
+    let directory = exe
+        .parent()
+        .context("The w11term executable has no parent folder")?;
+    let arguments = arguments(profiles, identity);
+    ensure!(
+        arguments.len() + exe.as_os_str().encode_wide().count() + 3 <= 32_767,
+        "The workspace shortcut command line is too long"
+    );
+    unsafe {
+        link.SetPath(PCWSTR(terminated(exe.as_os_str()).as_ptr()))?;
+        link.SetWorkingDirectory(PCWSTR(terminated(directory.as_os_str()).as_ptr()))?;
+        link.SetArguments(PCWSTR(arguments.as_ptr()))?;
+        let persist = link.cast::<IPersistFile>()?;
+        persist.Save(PCWSTR(terminated(staged.as_os_str()).as_ptr()), false)?;
+    }
+    let mut contents = File::open(staged)?;
+    transcript::save_with(destination, false, |output| {
+        io::copy(&mut contents, output).map(|_| ())
+    })
+}
+
+fn arguments(profiles: &Path, identity: &WorkspaceIdentity) -> Vec<u16> {
+    let id = identity.shortcut_argument();
+    let args = [
+        OsStr::new("--profiles"),
+        profiles.as_os_str(),
+        OsStr::new("--switch-workspace-id"),
+        OsStr::new(id.as_ref()),
+    ];
+    let mut line = Vec::new();
+    for (index, arg) in args.into_iter().enumerate() {
+        if index != 0 {
+            line.push(u16::from(b' '));
+        }
+        windows_args::push_quoted(&mut line, arg);
+    }
+    line.push(0);
+    line
+}
+
+fn terminated(value: &OsStr) -> Vec<u16> {
+    value.encode_wide().chain([0]).collect()
+}
+
+struct Apartment;
+
+impl Apartment {
+    fn new() -> Result<Self> {
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+        Ok(Self)
+    }
+}
+
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use windows::Win32::{
+        Foundation::{HLOCAL, LocalFree},
+        System::Com::STGM_READ,
+        UI::Shell::CommandLineToArgvW,
+    };
+
+    #[test]
+    fn shell_link_preserves_the_executable_and_workspace_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("Ops workspace.lnk");
+        let exe = std::env::current_exe().unwrap();
+        let profiles = dir.path().join("Ops configs").join("夜間 profiles.json");
+        let identity = WorkspaceIdentity::Legacy(r#"Night shift "Ops"\"#.into());
+        write_link(&destination, &exe, &profiles, &identity).unwrap();
+        let bytes = std::fs::read(&destination).unwrap();
+        assert!(write_link(&destination, &exe, &profiles, &identity).is_err());
+        assert_eq!(std::fs::read(&destination).unwrap(), bytes);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        let _apartment = Apartment::new().unwrap();
+        let link: IShellLinkW =
+            unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }.unwrap();
+        let mut target = [0; 1024];
+        // Begin with argv[0], then ask the Windows parser to decode the arguments
+        // read back from the real shortcut.
+        let prefix: Vec<_> = "w11term.exe ".encode_utf16().collect();
+        let mut command = [0; 4096];
+        command[..prefix.len()].copy_from_slice(&prefix);
+        unsafe {
+            link.cast::<IPersistFile>()
+                .unwrap()
+                .Load(
+                    PCWSTR(terminated(destination.as_os_str()).as_ptr()),
+                    STGM_READ,
+                )
+                .unwrap();
+            link.GetPath(&mut target, std::ptr::null_mut(), 0).unwrap();
+            link.GetArguments(&mut command[prefix.len()..]).unwrap();
+        }
+        let target = unsafe { PCWSTR(target.as_ptr()).to_string() }.unwrap();
+        assert_eq!(
+            PathBuf::from(target).canonicalize().unwrap(),
+            exe.canonicalize().unwrap()
+        );
+        let mut count = 0;
+        let argv = unsafe { CommandLineToArgvW(PCWSTR(command.as_ptr()), &mut count) };
+        assert!(!argv.is_null());
+        let args = unsafe {
+            let parsed = std::slice::from_raw_parts(argv, count as usize)
+                .iter()
+                .skip(1)
+                .map(|arg| arg.to_string())
+                .collect::<Result<Vec<_>, _>>();
+            LocalFree(Some(HLOCAL(argv.cast())));
+            parsed.unwrap()
+        };
+        let options = w11term::options::Options::parse_from(args)
+            .unwrap()
+            .unwrap();
+        assert!(options.switch_workspace);
+        assert_eq!(options.workspace_shortcut, Some(identity));
+        assert_eq!(options.profiles_path, profiles);
+    }
+}

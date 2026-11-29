@@ -42,6 +42,7 @@ pub mod transcript;
 pub mod triage_comparison;
 pub mod wav;
 pub mod windows_appearance;
+pub mod windows_args;
 mod windows_dirs;
 pub mod windows_release;
 pub mod workspace;

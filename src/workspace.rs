@@ -6,6 +6,7 @@ use crate::pane_layout::{Axis, Layout};
 use crate::tabs::TabTitle;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -552,6 +553,22 @@ pub enum WorkspaceIdentity {
 }
 
 impl WorkspaceIdentity {
+    pub fn shortcut_argument(&self) -> Cow<'_, str> {
+        match self {
+            Self::Legacy(name) => Cow::Owned(format!("legacy:{name}")),
+            Self::Unique(id) => Cow::Borrowed(id),
+        }
+    }
+
+    pub(crate) fn from_shortcut_argument(argument: String) -> Result<Self> {
+        let identity = match argument.strip_prefix("legacy:") {
+            Some(name) => Self::Legacy(name.to_owned()),
+            None => Self::Unique(argument),
+        };
+        identity.validate()?;
+        Ok(identity)
+    }
+
     fn fresh() -> Self {
         Self::Unique(format!("{:032x}", rand::random::<u128>()))
     }
@@ -634,6 +651,16 @@ impl WorkspaceStore {
             identity: catalog.identity(name),
             layout,
         })
+    }
+
+    pub fn name_for_identity(&self, identity: &WorkspaceIdentity) -> Result<String> {
+        let catalog = self.load_catalog()?;
+        catalog
+            .workspaces
+            .keys()
+            .find(|name| &catalog.identity(name) == identity)
+            .cloned()
+            .context("The saved workspace for this shortcut no longer exists")
     }
 
     fn load_catalog(&self) -> Result<Catalog> {
@@ -1486,20 +1513,27 @@ mod tests {
         );
         assert!(store.entry("ops").is_err());
         assert_eq!(store.entry("New ops").unwrap(), original);
+        assert_eq!(
+            store.name_for_identity(&original.identity).unwrap(),
+            "New ops"
+        );
 
         store.save("ops", &layout).unwrap();
         let reused = store.entry("ops").unwrap();
         assert!(matches!(reused.identity, WorkspaceIdentity::Unique(_)));
         assert_ne!(reused.identity, original.identity);
+        assert_eq!(store.name_for_identity(&reused.identity).unwrap(), "ops");
         assert!(store.remove("ops", &original).is_err());
 
         store.remove("New ops", &original).unwrap();
         store.save("New ops", &layout).unwrap();
         assert_ne!(store.entry("New ops").unwrap().identity, original.identity);
+        assert!(store.name_for_identity(&original.identity).is_err());
         assert_eq!(store.entry("ops").unwrap(), reused);
         store.remove("ops", &reused).unwrap();
         store.save("ops", &layout).unwrap();
         assert_ne!(store.entry("ops").unwrap().identity, reused.identity);
+        assert!(store.name_for_identity(&reused.identity).is_err());
     }
 
     #[test]

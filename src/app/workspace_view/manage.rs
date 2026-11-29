@@ -1,5 +1,5 @@
 use super::*;
-use w11term::workspace::{WorkspaceEntry, WorkspaceFile};
+use w11term::workspace::{WorkspaceEntry, WorkspaceFile, WorkspaceIdentity};
 
 mod repair;
 
@@ -14,6 +14,10 @@ impl Editor {
     pub(super) fn export_file(&self) -> Option<WorkspaceFile> {
         matches!(self.mode, Mode::Manage)
             .then(|| WorkspaceFile::new(self.original.clone(), self.entry.layout.clone()))
+    }
+
+    pub(super) fn shortcut(&self) -> Option<(&str, &WorkspaceIdentity)> {
+        matches!(self.mode, Mode::Manage).then_some((&self.original, &self.entry.identity))
     }
 }
 
@@ -277,9 +281,6 @@ pub(super) fn view(
                     .spacing(8.0)
                     .children((
                         Button::new()
-                            .on_click(click(Action::ReviewRepair))
-                            .content("Repair SSH profiles…"),
-                        Button::new()
                             .is_enabled(!page.transfer.pending())
                             .on_click(context.callback(move |_| {
                                 Message::Workspace(WorkspaceAction::Transfer(
@@ -288,6 +289,23 @@ pub(super) fn view(
                                 ))
                             }))
                             .content("Export workspace…"),
+                        Button::new()
+                            .is_enabled(!page.transfer.pending())
+                            .on_click(context.callback(move |_| {
+                                Message::Workspace(WorkspaceAction::Transfer(
+                                    id,
+                                    transfer::Action::CreateShortcut,
+                                ))
+                            }))
+                            .content("Save Windows shortcut…"),
+                    )),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        Button::new()
+                            .on_click(click(Action::ReviewRepair))
+                            .content("Repair SSH profiles…"),
                         Button::new().on_click(click(Action::Back)).content("Back"),
                     )),
                 status,

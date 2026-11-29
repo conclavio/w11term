@@ -711,6 +711,8 @@ For an existing name, **Update saved workspace** opens a review of the saved and
 
 Use `w11term --switch-workspace "Admin console"` for the same behavior from a launcher. Workspaces match within the same Windows user, session, elevation level, workspace catalog and profile file. **Append in this window** adds a fresh copy of the layout to the current window. `w11term --workspace "Admin console"` always opens a new window. When multiple windows have the same workspace open, switching from one of those windows keeps its sessions selected. Switching from elsewhere lists the matching process IDs so you can choose the window yourself.
 
+Choose **Manage… → Save Windows shortcut…** to save a Windows shortcut on your desktop or in another folder. Double-click it to focus the workspace if it is open or restore its saved layout. The shortcut follows workspace renames and uses the profile catalog you selected when saving it. Create a new shortcut if you move the app or profile catalog.
+
 Choose **Open in new window** beside a saved workspace to restore its layout in a separate window within the same running instance. The source window stays open, and the new copy is registered for **Switch workspace** and **Find window…**.
 
 Choose **Manage…** beside a saved workspace to rename or remove it. A renamed workspace still switches to its existing window. Removing the saved layout asks for confirmation and leaves any open windows and sessions running. If you save a new workspace under the old name, it has its own identity.

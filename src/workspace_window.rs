@@ -1,4 +1,6 @@
 //! Coordinate explicitly requested workspace switches before any sessions start.
+pub mod shortcut;
+
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
@@ -65,11 +67,19 @@ impl Opening {
 pub type Launch = (Options, Option<Rc<Opening>>);
 
 pub fn prepare(options: Options) -> Result<Option<Launch>> {
-    let Some(name) = &options.workspace else {
+    if options.workspace.is_none() && options.workspace_shortcut.is_none() {
         return Ok(Some((options, None)));
-    };
+    }
     let store = WorkspaceStore::open()?;
-    let identity = store.entry(name)?.identity;
+    let (name, identity) = if let Some(identity) = &options.workspace_shortcut {
+        (store.name_for_identity(identity)?, identity.clone())
+    } else {
+        let name = options
+            .workspace
+            .as_ref()
+            .context("Missing workspace name")?;
+        (name.clone(), store.entry(name)?.identity)
+    };
     let key = workspace_key(store.path(), &options.profiles_path, &identity)?;
     ensure!(
         options
@@ -94,7 +104,7 @@ pub fn prepare(options: Options) -> Result<Option<Launch>> {
     if options.switch_workspace && focus_existing(&key, None)? {
         return Ok(None);
     }
-    let opening = Opening::load(&store, name, &options.profiles_path, &identity, key, lock)?;
+    let opening = Opening::load(&store, &name, &options.profiles_path, &identity, key, lock)?;
     Ok(Some((options, Some(opening))))
 }
 

@@ -1344,6 +1344,7 @@ pub struct Options {
     pub diagnostic: Option<DiagnosticLaunch>,
     pub workspace: Option<String>,
     pub switch_workspace: bool,
+    pub workspace_shortcut: Option<crate::workspace::WorkspaceIdentity>,
     pub expected_workspace_key: Option<String>,
     pub benchmark: bool,
     pub smoke_seconds: Option<u64>,
@@ -1368,6 +1369,7 @@ impl Options {
         let mut profile = None;
         let mut workspace_name = None;
         let mut switch_workspace = false;
+        let mut workspace_shortcut = None;
         let mut expected_workspace_key = None;
         let mut explicit_source = false;
         let mut profiles_path: Option<PathBuf> = None;
@@ -1452,9 +1454,23 @@ impl Options {
                 }
                 "--profile" => profile = Some(value(&mut args, &arg)?),
                 "--workspace" | "--switch-workspace" => {
-                    ensure!(workspace_name.is_none(), "Choose one workspace");
+                    ensure!(
+                        workspace_name.is_none() && workspace_shortcut.is_none(),
+                        "Choose one workspace"
+                    );
                     workspace_name = Some(value(&mut args, &arg)?);
                     switch_workspace = arg == "--switch-workspace";
+                }
+                "--switch-workspace-id" => {
+                    ensure!(
+                        workspace_name.is_none() && workspace_shortcut.is_none(),
+                        "Choose one workspace"
+                    );
+                    workspace_shortcut =
+                        Some(crate::workspace::WorkspaceIdentity::from_shortcut_argument(
+                            value(&mut args, &arg)?,
+                        )?);
+                    switch_workspace = true;
                 }
                 "--expected-workspace-key" => {
                     expected_workspace_key = Some(value(&mut args, &arg)?);
@@ -1536,19 +1552,20 @@ impl Options {
         let diagnostic = diagnostic
             .map(|before| DiagnosticLaunch::from_paths(before, comparison_paths, capture_reports))
             .transpose()?;
+        let workspace_requested = workspace_name.is_some() || workspace_shortcut.is_some();
         ensure!(
             diagnostic.is_none()
-                || !(explicit_source || workspace_name.is_some() || list_profiles || benchmark),
+                || !(explicit_source || workspace_requested || list_profiles || benchmark),
             "A saved diagnostic launch cannot be combined with a terminal source, workspace, --tab, --list-profiles or --benchmark"
         );
         ensure!(
-            workspace_name.is_none() || !(explicit_source || list_profiles || benchmark),
+            !workspace_requested || !(explicit_source || list_profiles || benchmark),
             "--workspace cannot be combined with a terminal source, --tab, --list-profiles or --benchmark"
         );
         ensure!(
             !paused
                 || (!list_profiles
-                    && workspace_name.is_none()
+                    && !workspace_requested
                     && matches!(&source, Source::TimedReplay(_))
                     && profile.is_none()),
             "--paused requires --replay-timed"
@@ -1605,7 +1622,7 @@ impl Options {
         } else if !explicit_source
             && !ssh_override
             && diagnostic.is_none()
-            && workspace_name.is_none()
+            && !workspace_requested
             && !benchmark
             && smoke_seconds.is_none()
             && let Ok(profiles) = load_profiles(&profiles_path)
@@ -1697,7 +1714,7 @@ impl Options {
             "--rows must be 1..500"
         );
         ensure!(
-            expected_workspace_key.is_none() || switch_workspace,
+            expected_workspace_key.is_none() || (switch_workspace && workspace_name.is_some()),
             "--expected-workspace-key requires --switch-workspace"
         );
         Ok(Some(Self {
@@ -1705,6 +1722,7 @@ impl Options {
             diagnostic,
             workspace: workspace_name,
             switch_workspace,
+            workspace_shortcut,
             expected_workspace_key,
             benchmark,
             smoke_seconds,
@@ -2569,6 +2587,41 @@ mod tests {
         let mut oversized = vec![open, "work.42"];
         oversized.extend([compare, "fail.78"].repeat(DiagnosticKind::SyscallTrace.max_paths() + 1));
         assert!(parse(&oversized).is_err());
+    }
+
+    #[test]
+    fn a_workspace_shortcut_selects_one_valid_saved_identity() {
+        let parse = |args: &[&str]| {
+            Options::parse_from(
+                ["--profiles", "profiles.json"]
+                    .iter()
+                    .chain(args)
+                    .map(|arg| arg.to_string()),
+            )
+        };
+        let flag = "--switch-workspace-id";
+        let id = "f8758c134c514a74bbe026f13a9916ca";
+        let options = parse(&[flag, id]).unwrap().unwrap();
+        assert_eq!(
+            options.workspace_shortcut,
+            Some(crate::workspace::WorkspaceIdentity::Unique(id.into()))
+        );
+        assert!(options.workspace.is_none());
+        assert!(options.switch_workspace);
+        assert!(matches!(options.source, Source::Demo));
+        for args in [
+            vec![flag, "invalid"],
+            vec![flag, "legacy:"],
+            vec![flag, id, flag, id],
+            vec!["--workspace", "Desk", flag, id],
+            vec![flag, id, "--switch-workspace", "Desk"],
+            vec![flag, id, "--expected-workspace-key", "key"],
+            vec![flag, id, "--demo"],
+            vec![flag, id, "--list-profiles"],
+            vec![flag, id, "--benchmark"],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

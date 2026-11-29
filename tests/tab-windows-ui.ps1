@@ -567,6 +567,23 @@ function Test-ManageWorkspace {
     })
 
     $window = $manager
+    $shortcut = Join-Path $State 'Cockpit shortcut.lnk'
+    Invoke-WorkspaceButton $manager ('Save Windows shortcut' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save Windows shortcut'
+    $null = Wait-Until 'enter a workspace shortcut path' {
+        [FixtureDialog]::SetFilename($dialog, $shortcut, 'w11term - two-windows.lnk') -or
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $shortcut)
+    }
+    $null = Wait-Until 'confirm the workspace shortcut' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the Windows shortcut is saved' {
+        $prefix = 'Saved Windows shortcut to '
+        foreach ($label in Get-NativeTextLabels) {
+            if ($label.StartsWith($prefix, [StringComparison]::Ordinal) -and
+                [IO.File]::Exists($shortcut) -and
+                [FixtureDialog]::SameFile($shortcut, $label.Substring($prefix.Length))) { return $true }
+        }
+    }
+
     $portable = Join-Path $State 'portable workspace.json'
     $export = 'Export workspace' + [char]0x2026
     Invoke-WorkspaceButton $manager $export

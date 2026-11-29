@@ -86,34 +86,12 @@ impl Drop for Attributes {
     }
 }
 
-// Quote a Windows argv element using CommandLineToArgvW's backslash rules.
-fn argument(line: &mut Vec<u16>, arg: &OsStr) {
-    let quote = u16::from(b'"');
-    let slash = u16::from(b'\\');
-    line.push(quote);
-    let mut slashes = 0;
-    for c in arg.encode_wide() {
-        if c == slash {
-            slashes += 1;
-            continue;
-        }
-        line.extend(std::iter::repeat_n(
-            slash,
-            if c == quote { slashes * 2 + 1 } else { slashes },
-        ));
-        slashes = 0;
-        line.push(c);
-    }
-    line.extend(std::iter::repeat_n(slash, slashes * 2));
-    line.push(quote);
-}
-
 fn command_line(options: &LocalOptions, host_exe: Option<&Path>) -> Result<Vec<u16>> {
     let mut cmd = Vec::new();
-    argument(&mut cmd, options.executable.as_os_str());
+    crate::windows_args::push_quoted(&mut cmd, options.executable.as_os_str());
     let mut append = |arg: &OsStr| {
         cmd.push(u16::from(b' '));
-        argument(&mut cmd, arg);
+        crate::windows_args::push_quoted(&mut cmd, arg);
     };
     for arg in &options.args {
         append(OsStr::new(arg));

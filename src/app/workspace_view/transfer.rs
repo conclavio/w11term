@@ -1,6 +1,7 @@
 use super::*;
+use crate::workspace_window::shortcut;
 use std::{fmt::Write as _, path::PathBuf};
-use w11term::workspace::WorkspaceFile;
+use w11term::workspace::{WorkspaceFile, WorkspaceIdentity};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -24,6 +25,7 @@ pub struct ImportDraft {
 pub enum Action {
     Import,
     Export,
+    CreateShortcut,
     Name(String),
     Save,
     Cancel,
@@ -33,11 +35,17 @@ pub enum Action {
 pub enum Outcome {
     Import(ImportDraft),
     Export(PathBuf),
+    Shortcut(PathBuf),
 }
 
 enum Transfer {
     Import,
     Export(WorkspaceFile),
+    Shortcut {
+        filename: String,
+        profiles: PathBuf,
+        identity: WorkspaceIdentity,
+    },
 }
 
 impl TerminalApp {
@@ -48,6 +56,7 @@ impl TerminalApp {
         context: &ComponentContext<Self>,
     ) {
         let owner = self.keyboard.hwnd().map(|window| window.0 as usize);
+        let profiles = self.store.path().to_owned();
         let Some(page) = self.workspace_page_mut(id) else {
             return;
         };
@@ -97,6 +106,9 @@ impl TerminalApp {
                         Ok(Some(Outcome::Export(path))) => {
                             format!("Exported workspace to {}", path.display())
                         }
+                        Ok(Some(Outcome::Shortcut(path))) => {
+                            format!("Saved Windows shortcut to {}", path.display())
+                        }
                         Ok(None) => String::new(),
                         Err(error) => error,
                     };
@@ -110,20 +122,40 @@ impl TerminalApp {
                 };
                 Transfer::Export(file)
             }
+            Action::CreateShortcut => {
+                let Some((name, identity)) =
+                    page.editor.as_ref().and_then(manage::Editor::shortcut)
+                else {
+                    return;
+                };
+                Transfer::Shortcut {
+                    filename: shortcut::filename(name),
+                    profiles,
+                    identity: identity.clone(),
+                }
+            }
         };
         let Some(owner) = owner else { return };
         if page.transfer.pending() || page.switching || page.transfer.review.is_some() {
             return;
         }
-        let save = matches!(&action, Transfer::Export(_));
+        let (purpose, status) = match &action {
+            Transfer::Import => (
+                file_picker::Purpose::WorkspaceFile { save: false },
+                "Choosing a workspace file…",
+            ),
+            Transfer::Export(_) => (
+                file_picker::Purpose::WorkspaceFile { save: true },
+                "Choosing a workspace destination…",
+            ),
+            Transfer::Shortcut { filename, .. } => (
+                file_picker::Purpose::WorkspaceShortcut(filename.clone()),
+                "Choosing where to save the Windows shortcut…",
+            ),
+        };
         let ticket = Arc::new(());
         page.transfer.pending = Some(ticket.clone());
-        page.status = if save {
-            "Choosing a workspace destination…"
-        } else {
-            "Choosing a workspace file…"
-        }
-        .into();
+        page.status = status.into();
         let rejected = Message::Workspace(WorkspaceAction::Transfer(
             id,
             Action::Finished(
@@ -134,9 +166,7 @@ impl TerminalApp {
         context.spawn_background_with_rejection(
             move |scope| {
                 let result = (|| -> anyhow::Result<_> {
-                    let Some(selection) =
-                        file_picker::pick(owner, file_picker::Purpose::WorkspaceFile { save })?
-                    else {
+                    let Some(selection) = file_picker::pick(owner, purpose)? else {
                         return Ok(None);
                     };
                     if scope.is_cancelled() {
@@ -157,6 +187,12 @@ impl TerminalApp {
                         Transfer::Export(document) => {
                             document.export(&path)?;
                             Outcome::Export(path)
+                        }
+                        Transfer::Shortcut {
+                            profiles, identity, ..
+                        } => {
+                            shortcut::save(&path, &profiles, &identity)?;
+                            Outcome::Shortcut(path)
                         }
                     }))
                 })()
