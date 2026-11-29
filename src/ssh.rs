@@ -6,6 +6,7 @@ mod durability;
 mod folder_mount_fixture;
 mod folder_share;
 mod game_resume;
+pub mod health;
 mod herdr;
 mod known_hosts;
 mod local_forward;

@@ -489,6 +489,21 @@ impl Session {
         self.ssh_connection.subscribe()
     }
 
+    pub fn health_connection_generation(&self) -> Option<u64> {
+        if self.player.read().unwrap().rustmush {
+            return None;
+        }
+        self.ssh_connection_generation()
+    }
+
+    pub fn health_target(&self, generation: u64) -> anyhow::Result<ssh::health::Target> {
+        anyhow::ensure!(
+            !self.player.read().unwrap().rustmush,
+            "SSH Health requires a Linux pane outside a game session"
+        );
+        ssh::health::Target::new(&self.ssh_connection, generation)
+    }
+
     pub fn triage_target(&self) -> anyhow::Result<ssh::TriageTarget> {
         anyhow::ensure!(
             !self.player.read().unwrap().rustmush,

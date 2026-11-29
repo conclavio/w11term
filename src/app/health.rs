@@ -1,0 +1,467 @@
+use super::*;
+use tokio::sync::oneshot;
+use w11term::ssh::health::Snapshot;
+
+pub(super) const LABEL: &str = "SSH Health";
+const POLL: Duration = Duration::from_secs(5);
+const RETRY: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Connection {
+    pane: u64,
+    generation: u64,
+}
+
+enum Resource {
+    Cpu,
+    Memory,
+    Disk,
+}
+
+pub enum Action {
+    Open,
+    Close,
+    Poll,
+    Refresh,
+    Expanded(usize, bool),
+    Sample(Arc<()>, Result<Snapshot, String>),
+}
+
+struct Pending {
+    ticket: Arc<()>,
+    _cancel: oneshot::Sender<()>,
+}
+
+struct Reading {
+    snapshot: Snapshot,
+    cpu: Option<u8>,
+    cores: VirtualSource,
+    mounts: VirtualSource,
+    timestamp: String,
+}
+
+#[derive(Default)]
+pub(super) struct Panel {
+    pub(super) open: bool,
+    connection: Option<Connection>,
+    endpoint: Option<String>,
+    expanded: [bool; 3],
+    timer: Option<crate::ui_timer::RetryTimer>,
+    pending: Option<Pending>,
+    next_sample: Option<Instant>,
+    reading: Option<Reading>,
+    error: Option<String>,
+}
+
+impl Panel {
+    pub(super) fn close(&mut self) {
+        self.open = false;
+        self.timer = None;
+        self.select(None, None);
+    }
+
+    fn select(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
+        self.connection = connection;
+        self.endpoint = endpoint;
+        self.pending = None;
+        self.reading = None;
+        self.next_sample = None;
+        self.error = None;
+    }
+
+    fn finish(&mut self, result: Result<Snapshot, String>) {
+        let now = Instant::now();
+        match result {
+            Ok(snapshot) => {
+                self.reading = Some(Reading::new(snapshot, self.reading.as_ref()));
+                self.error = None;
+                self.next_sample = Some(now + POLL);
+            }
+            Err(error) => {
+                self.error = Some(error);
+                self.next_sample = Some(now + RETRY);
+            }
+        }
+    }
+}
+
+impl Reading {
+    fn new(snapshot: Snapshot, previous: Option<&Self>) -> Self {
+        let before = previous.map(|reading| &reading.snapshot);
+        let cpu = before.and_then(|before| snapshot.cpu.utilization(before.cpu));
+        let cores = rows(
+            snapshot.cores.iter().map(|(&id, &ticks)| {
+                let usage = before
+                    .and_then(|before| before.cores.get(&id))
+                    .and_then(|&before| ticks.utilization(before));
+                (format!("CPU {id}"), percent(usage))
+            }),
+            previous.map(|before| &before.cores),
+        );
+        let mounts = rows(
+            snapshot.mounts.iter().map(|mount| {
+                let path = diagnostics::safe_text(&mount.path).replace('\t', "\\t");
+                let filesystem = diagnostics::safe_text(&mount.filesystem);
+                let detail = mount.space.as_ref().map_or(filesystem.clone(), |space| {
+                    format!(
+                        "{filesystem} · {} free of {}",
+                        bytes(space.available),
+                        bytes(space.total)
+                    )
+                });
+                (path, detail)
+            }),
+            previous.map(|before| &before.mounts),
+        );
+        Self {
+            snapshot,
+            cpu,
+            cores,
+            mounts,
+            timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+        }
+    }
+}
+
+// The current rows keep no state of their own. Their position is their key
+// so value updates preserve the viewport between samples.
+fn rows(
+    data: impl IntoIterator<Item = (String, String)>,
+    old: Option<&VirtualSource>,
+) -> VirtualSource {
+    let data: Vec<_> = data.into_iter().collect();
+    let len = data.len();
+    let revision = old.map_or(0, |old| {
+        old.key_revision().wrapping_add(u64::from(old.len() != len))
+    });
+    VirtualSource::new(
+        revision,
+        len,
+        |index| index.to_string(),
+        move |index| {
+            let (label, value) = &data[index];
+            detail(label, value)
+        },
+    )
+}
+
+fn percent(value: Option<u8>) -> String {
+    value.map_or_else(|| "Measuring…".into(), |value| format!("{value}%"))
+}
+
+fn bytes(value: u64) -> String {
+    for (unit, scale) in [
+        ("TiB", 1u64 << 40),
+        ("GiB", 1 << 30),
+        ("MiB", 1 << 20),
+        ("KiB", 1 << 10),
+    ] {
+        if value >= scale {
+            return format!("{:.1} {unit}", value as f64 / scale as f64);
+        }
+    }
+    format!("{value} B")
+}
+
+fn detail(label: &str, value: &str) -> View {
+    StackPanel::new()
+        .spacing(2.0)
+        .margin(Thickness::xy(0.0, 4.0))
+        .children((
+            TextBlock::new()
+                .text(label)
+                .text_trimming(TextTrimming::CharacterEllipsis)
+                .tooltip_with(title_tools::below(label)),
+            caption(value),
+        ))
+}
+
+fn caption(value: &str) -> TextBlock {
+    TextBlock::new()
+        .text(value)
+        .font_size(12.0)
+        .foreground(Color::rgb(184, 184, 184))
+        .text_wrapping(TextWrapping::Wrap)
+}
+
+impl TerminalApp {
+    pub(super) fn health_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        match action {
+            Action::Open if !self.health.open => {
+                self.command_reference.close();
+                self.set_diagnostics_drawer(None);
+                self.health.open = true;
+                let sender = ctx.sender();
+                self.health.timer = crate::ui_timer::RetryTimer::with_next_delay(1000, move || {
+                    sender.send(Message::Health(Action::Poll));
+                    1000
+                })
+                .ok();
+            }
+            Action::Close => self.health.close(),
+            Action::Refresh => self.health.next_sample = None,
+            Action::Expanded(index, open) => self.health.expanded[index] = open,
+            Action::Sample(ticket, result)
+                if self
+                    .health
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| Arc::ptr_eq(&pending.ticket, &ticket)) =>
+            {
+                self.health.pending = None;
+                self.health.finish(result);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn reconcile_health(&mut self, ctx: &ComponentContext<Self>) {
+        if !self.health.open {
+            return;
+        }
+        if self.command_reference.open
+            || self.diagnostics_open
+            || self.triage.open
+            || self.flame_graph.open
+            || self.packet_capture.open
+        {
+            self.health.close();
+            return;
+        }
+        let connection = self.triage_session().and_then(|session| {
+            let generation = session.health_connection_generation()?;
+            Some(Connection {
+                pane: session.pane_id,
+                generation,
+            })
+        });
+        if self.health.connection != connection {
+            let endpoint = connection.and_then(|connection| {
+                let link = self
+                    .triage_session()?
+                    .ssh_connection_at(connection.generation)?;
+                let (host, user, port, _) = link.verified_endpoint();
+                Some(diagnostics::ssh_endpoint(user, host, port))
+            });
+            self.health.select(connection, endpoint);
+        }
+        let Some(connection) = connection else { return };
+        if self.health.pending.is_some()
+            || self
+                .health
+                .next_sample
+                .is_some_and(|next| Instant::now() < next)
+        {
+            return;
+        }
+        let Some(session) = self.triage_session() else {
+            return;
+        };
+        let target = match session.health_target(connection.generation) {
+            Ok(target) => target,
+            Err(error) => {
+                self.health.finish(Err(error.to_string()));
+                return;
+            }
+        };
+        let (cancel, canceled) = oneshot::channel();
+        let ticket = Arc::new(());
+        self.health.pending = Some(Pending {
+            ticket: ticket.clone(),
+            _cancel: cancel,
+        });
+        let rejected = Message::Health(Action::Sample(
+            ticket.clone(),
+            Err("SSH Health worker is unavailable".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                let result = target
+                    .sample_blocking(canceled)
+                    .map_err(|error| format!("{error:#}"));
+                Message::Health(Action::Sample(ticket, result))
+            },
+            rejected,
+        );
+    }
+
+    pub(super) fn with_health(&self, content: View, ctx: &ViewContext<Self>) -> View {
+        let width = (self.width * 0.34).clamp(272.0, 420.0);
+        self.diagnostics_layout(content, "ssh-health", self.health_view(ctx), width)
+    }
+
+    fn health_view(&self, ctx: &ViewContext<Self>) -> View {
+        let health = &self.health;
+        let refresh = "Refresh SSH Health";
+        let close = "Close SSH Health";
+        let endpoint = health
+            .endpoint
+            .as_deref()
+            .unwrap_or("Select a connected Linux SSH pane");
+        let mut body = Vec::new();
+        if let Some(reading) = &health.reading {
+            let status = if health.error.is_some() {
+                "Stale · Last sampled"
+            } else {
+                "Last sampled"
+            };
+            body.push(KeyedView::new(
+                "last-sampled",
+                caption(&format!("{status} {}", reading.timestamp)),
+            ));
+            body.extend(health_resources(health, reading, ctx));
+        } else if health.pending.is_some() {
+            body.push(KeyedView::new(
+                "waiting",
+                caption("Collecting host health…"),
+            ));
+        }
+        if let Some(error) = &health.error {
+            body.insert(
+                0,
+                KeyedView::new("health-error", caption(&triage::display_output(error))),
+            );
+        }
+        Grid::new()
+            .rows([GridLength::Auto, GridLength::Star(1.0)])
+            .children((
+                Grid::new()
+                    .margin(10.0)
+                    .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
+                    .children((
+                        StackPanel::new().spacing(3.0).children((
+                            TextBlock::new()
+                                .text("Health")
+                                .automation_name("SSH Health panel")
+                                .font_size(18.0),
+                            caption(&triage::display_output(endpoint)),
+                        )),
+                        title_tools::button(refresh)
+                            .grid_column(1)
+                            .is_enabled(health.connection.is_some() && health.pending.is_none())
+                            .on_click(ctx.callback(|_| Message::Health(Action::Refresh)))
+                            .content(
+                                FontIcon::new()
+                                    .glyph("\u{e72c}")
+                                    .tooltip_with(title_tools::below(refresh)),
+                            ),
+                        title_tools::button(close)
+                            .grid_column(2)
+                            .on_click(ctx.callback(|_| Message::Health(Action::Close)))
+                            .content(
+                                FontIcon::new()
+                                    .glyph("\u{e8bb}")
+                                    .tooltip_with(title_tools::below(close)),
+                            ),
+                    )),
+                ScrollViewer::new()
+                    .grid_row(1)
+                    .margin(Thickness::new(10.0, 0.0, 10.0, 10.0))
+                    .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                    .content(StackPanel::new().spacing(7.0).keyed_children(body)),
+            ))
+    }
+}
+
+fn health_resources(
+    health: &Panel,
+    reading: &Reading,
+    ctx: &ViewContext<TerminalApp>,
+) -> [KeyedView; 5] {
+    let snapshot = &reading.snapshot;
+    let expand = |resource: Resource, label: &str, caption: String, content: &dyn Fn() -> View| {
+        let index = resource as usize;
+        let expanded = health.expanded[index];
+        KeyedView::new(
+            label,
+            Expander::new()
+                .automation_name(label)
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .is_expanded(expanded)
+                .on_is_expanded_changed(
+                    ctx.callback(move |open| Message::Health(Action::Expanded(index, open))),
+                )
+                .slots([
+                    SlotView::new(ExpanderSlot::Header, detail(label, &caption)),
+                    SlotView::new(
+                        ExpanderSlot::Content,
+                        if expanded { content() } else { View::empty() },
+                    ),
+                ]),
+        )
+    };
+    let memory = &snapshot.memory;
+    let disk = snapshot
+        .mounts
+        .iter()
+        .rev()
+        .find(|item| item.path == "/")
+        .and_then(|item| item.space.as_ref())
+        .and_then(|space| space.used_percent())
+        .map_or_else(
+            || format!("{} mountpoints", snapshot.mounts.len()),
+            |used| format!("/ · {used}% used"),
+        );
+    let seconds = snapshot.uptime_seconds;
+    let [one, five, fifteen] = snapshot.load;
+    [
+        expand(Resource::Cpu, "CPU", percent(reading.cpu), &|| {
+            ItemsRepeater::new()
+                .virtual_source(reading.cores.clone())
+                .into()
+        }),
+        expand(
+            Resource::Memory,
+            "Memory",
+            format!(
+                "{} available of {}",
+                bytes(memory.available),
+                bytes(memory.total)
+            ),
+            &|| {
+                StackPanel::new().children((
+                    detail("Used (from available)", &bytes(memory.used())),
+                    detail("Free", &bytes(memory.free)),
+                    detail("Cache and reclaimable memory", &bytes(memory.cache)),
+                    detail("Buffers", &bytes(memory.buffers)),
+                    detail(
+                        "In use excluding cache and buffers",
+                        &bytes(memory.in_use_excluding_cache()),
+                    ),
+                    detail(
+                        "Swap used",
+                        &format!(
+                            "{} of {}",
+                            bytes(memory.swap_total - memory.swap_free),
+                            bytes(memory.swap_total)
+                        ),
+                    ),
+                ))
+            },
+        ),
+        expand(Resource::Disk, "Disk", disk, &|| {
+            ItemsRepeater::new()
+                .virtual_source(reading.mounts.clone())
+                .into()
+        }),
+        KeyedView::new(
+            "load",
+            detail(
+                "Load average",
+                &format!("{one:.2} / {five:.2} / {fifteen:.2}"),
+            ),
+        ),
+        KeyedView::new(
+            "uptime",
+            detail(
+                "Uptime",
+                &format!(
+                    "{}d {:02}h {:02}m",
+                    seconds / 86_400,
+                    seconds / 3600 % 24,
+                    seconds / 60 % 60
+                ),
+            ),
+        ),
+    ]
+}

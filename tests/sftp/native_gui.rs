@@ -355,6 +355,32 @@ async fn native_cpu_flame_graph_reopens_profiles_offline_and_exports_the_zoom() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks native resource trees and cancellation over a tool-only SSH channel"]
+async fn native_ssh_health_samples_without_blocking_the_shell() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    fs::write(root.join("health-trace"), []).unwrap();
+    fs::write(root.join("pty-trace"), []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        fs::read_to_string(root.join("pty-trace"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "collects a reviewed SSH triage report and reopens it without an SSH pane"]
 async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
     let transports = Arc::new(AtomicUsize::new(0));

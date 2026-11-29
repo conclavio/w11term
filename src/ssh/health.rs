@@ -1,0 +1,375 @@
+//! Read-only Linux samples over a session channel separate from the terminal.
+use super::{ConnectionShare, ShareSlot, triage};
+use anyhow::{Context, Result, bail, ensure};
+use std::{collections::BTreeMap, time::Duration};
+use tokio::sync::{oneshot, watch};
+
+const PROBE: &str = include_str!("health-probe.sh");
+const DEADLINE: Duration = Duration::from_secs(4);
+const MAX_OUTPUT: usize = 256 * 1024;
+const MAX_CPUS: usize = 4096;
+const MAX_MOUNTS: usize = 2048;
+
+pub struct Target {
+    link: ConnectionShare,
+    lease: watch::Receiver<()>,
+}
+
+impl Target {
+    pub(crate) fn new(slot: &ShareSlot, generation: u64) -> Result<Self> {
+        let (link, lease) = slot
+            .forward_lease(generation)
+            .context("The pane no longer has that authenticated SSH connection")?;
+        Ok(Self { link, lease })
+    }
+
+    /// Cancel if the pane retires this session or the sidebar drops its sender.
+    pub fn sample_blocking(self, mut cancel: oneshot::Receiver<()>) -> Result<Snapshot> {
+        super::NETWORK.block_on(async move {
+            let Self { link, mut lease } = self;
+            let sample = async {
+                let _permit = link.lock_health().await;
+                let command = format!("/bin/sh -c {}", triage::quote(PROBE));
+                let mut stdout = Vec::new();
+                triage::read_diagnostic(
+                    &link,
+                    "SSH Health",
+                    command,
+                    MAX_OUTPUT,
+                    &mut stdout,
+                    None,
+                )
+                .await?;
+                parse(&stdout)
+            };
+            tokio::select! {
+                biased;
+                _ = &mut cancel => bail!("SSH Health sampling was canceled"),
+                _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
+                response = tokio::time::timeout(DEADLINE, sample) => response.context("SSH Health probe timed out")?,
+            }
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CpuTicks([u64; 8]);
+
+impl CpuTicks {
+    pub fn utilization(self, previous: Self) -> Option<u8> {
+        let mut total = 0u128;
+        let mut idle = 0u128;
+        for (index, (now, before)) in self.0.into_iter().zip(previous.0).enumerate() {
+            // Linux iowait can decrease as tasks move between CPUs.
+            let delta = if index == 4 {
+                now.saturating_sub(before)
+            } else {
+                now.checked_sub(before)?
+            };
+            total += u128::from(delta);
+            if matches!(index, 3 | 4) {
+                idle += u128::from(delta);
+            }
+        }
+        (total > 0).then(|| ((100 * (total - idle) + total / 2) / total) as u8)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Memory {
+    pub total: u64,
+    pub available: u64,
+    pub free: u64,
+    pub cache: u64,
+    pub buffers: u64,
+    pub swap_total: u64,
+    pub swap_free: u64,
+}
+
+impl Memory {
+    pub fn used(&self) -> u64 {
+        self.total.saturating_sub(self.available)
+    }
+
+    pub fn in_use_excluding_cache(&self) -> u64 {
+        self.total
+            .saturating_sub(self.free)
+            .saturating_sub(self.cache)
+            .saturating_sub(self.buffers)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Space {
+    pub total: u64,
+    pub used: u64,
+    pub available: u64,
+}
+
+impl Space {
+    /// Match the usable-space basis of df, which excludes reserved blocks.
+    pub fn used_percent(&self) -> Option<u8> {
+        let (used, available) = (u128::from(self.used), u128::from(self.available));
+        let total = used + available;
+        (total > 0).then(|| (100 * used).div_ceil(total) as u8)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Mount {
+    pub id: u32,
+    pub path: String,
+    pub filesystem: String,
+    pub space: Option<Space>,
+}
+
+#[derive(Debug)]
+pub struct Snapshot {
+    pub uptime_seconds: u64,
+    pub load: [f64; 3],
+    pub cpu: CpuTicks,
+    pub cores: BTreeMap<u32, CpuTicks>,
+    pub memory: Memory,
+    pub mounts: Vec<Mount>,
+}
+
+fn cpu_ticks(fields: &mut std::str::Split<'_, char>) -> Result<CpuTicks> {
+    let mut ticks = [0; 8];
+    for (index, value) in ticks.iter_mut().enumerate() {
+        match fields.next() {
+            Some(field) => *value = field.parse().context("Invalid CPU counter")?,
+            None if index >= 4 => break,
+            None => bail!("CPU counters are incomplete"),
+        }
+    }
+    Ok(CpuTicks(ticks))
+}
+
+fn memory(fields: BTreeMap<&str, u64>) -> Result<Memory> {
+    let total = *fields.get("MemTotal").context("Missing memory total")?;
+    ensure!(total != 0, "Invalid memory total");
+    let free = *fields.get("MemFree").context("Missing free memory")?;
+    let buffers = fields.get("Buffers").copied().unwrap_or_default();
+    let cache = fields
+        .get("Cached")
+        .copied()
+        .unwrap_or_default()
+        .saturating_add(fields.get("SReclaimable").copied().unwrap_or_default())
+        .saturating_sub(fields.get("Shmem").copied().unwrap_or_default());
+    let available = fields
+        .get("MemAvailable")
+        .copied()
+        .unwrap_or_else(|| free.saturating_add(buffers).saturating_add(cache));
+    let swap_total = fields.get("SwapTotal").copied().unwrap_or_default();
+    Ok(Memory {
+        total,
+        available: available.min(total),
+        free,
+        cache,
+        buffers,
+        swap_total,
+        swap_free: fields
+            .get("SwapFree")
+            .copied()
+            .unwrap_or_default()
+            .min(swap_total),
+    })
+}
+
+fn mount_path(encoded: &str) -> String {
+    let mut bytes = Vec::with_capacity(encoded.len());
+    let mut source = encoded.as_bytes();
+    while let Some((&first, rest)) = source.split_first() {
+        let decoded = source.get(..4).and_then(|escape| match escape {
+            b"\\040" => Some(b' '),
+            b"\\011" => Some(b'\t'),
+            b"\\012" => Some(b'\n'),
+            b"\\134" => Some(b'\\'),
+            _ => None,
+        });
+        if let Some(byte) = decoded {
+            bytes.push(byte);
+            source = &source[4..];
+        } else {
+            bytes.push(first);
+            source = rest;
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn parse(raw: &[u8]) -> Result<Snapshot> {
+    let text = String::from_utf8_lossy(raw);
+    let text = text
+        .strip_prefix("w11term-health-v1\n")
+        .and_then(|text| text.strip_suffix("end\n"))
+        .context("Incomplete or unsupported Linux Health reply")?;
+    let mut uptime_seconds = None;
+    let mut load = None;
+    let mut cpu = None;
+    let mut cores = BTreeMap::new();
+    let mut meminfo = BTreeMap::new();
+    let mut mounts = BTreeMap::new();
+    let mut spaces = BTreeMap::new();
+    for line in text.lines() {
+        let mut fields = line.split('\t');
+        match fields.next().context("Missing Health record type")? {
+            "uptime" => {
+                let value = fields.next().context("Missing uptime")?;
+                uptime_seconds = Some(value.split('.').next().unwrap_or(value).parse()?);
+            }
+            "load" => {
+                let values = fields
+                    .map(|field| field.parse().context("Invalid load average"))
+                    .collect::<Result<Vec<f64>>>()?;
+                ensure!(
+                    values.len() == 3
+                        && values
+                            .iter()
+                            .all(|value| value.is_finite() && *value >= 0.0),
+                    "Invalid load averages"
+                );
+                load = Some([values[0], values[1], values[2]]);
+            }
+            "cpu" => {
+                let label = fields.next().context("Missing CPU label")?;
+                let ticks = cpu_ticks(&mut fields)?;
+                if label == "cpu" {
+                    cpu = Some(ticks);
+                } else {
+                    let index = label
+                        .strip_prefix("cpu")
+                        .context("Invalid CPU label")?
+                        .parse()?;
+                    ensure!(
+                        cores.len() < MAX_CPUS,
+                        "Too many logical CPUs in Health reply"
+                    );
+                    ensure!(
+                        cores.insert(index, ticks).is_none(),
+                        "Duplicate logical CPU"
+                    );
+                }
+            }
+            "memory" => {
+                let field = fields.next().context("Missing memory field")?;
+                let kib: u64 = fields.next().context("Missing memory amount")?.parse()?;
+                meminfo.insert(
+                    field,
+                    kib.checked_mul(1024).context("Invalid memory amount")?,
+                );
+            }
+            "mount" => {
+                let id = fields.next().context("Missing mount ID")?.parse()?;
+                let path = fields.next().context("Missing mount path")?;
+                ensure!(path.starts_with('/'), "Invalid mount path");
+                let filesystem = fields.next().context("Missing filesystem type")?.to_owned();
+                ensure!(
+                    mounts.len() < MAX_MOUNTS,
+                    "Too many mountpoints in Health reply"
+                );
+                ensure!(
+                    mounts
+                        .insert(
+                            id,
+                            Mount {
+                                id,
+                                path: mount_path(path),
+                                filesystem,
+                                space: None
+                            }
+                        )
+                        .is_none(),
+                    "Duplicate mount ID"
+                );
+            }
+            "space" => {
+                let total = fields.next().context("Missing filesystem size")?.parse()?;
+                let used = fields.next().context("Missing used space")?.parse()?;
+                let available = fields.next().context("Missing available space")?.parse()?;
+                let path = line
+                    .splitn(5, '\t')
+                    .nth(4)
+                    .context("Missing filesystem path")?;
+                spaces.insert(
+                    path,
+                    Space {
+                        total,
+                        used,
+                        available,
+                    },
+                );
+            }
+            _ => bail!("Unknown record in Linux Health reply"),
+        }
+    }
+    let mut mounts: Vec<_> = mounts.into_values().collect();
+    // A path may refer to multiple mounts. df reports the visible mount only.
+    for item in mounts.iter_mut().rev() {
+        item.space = spaces.remove(item.path.as_str());
+    }
+    mounts.sort_by(|a, b| a.path.cmp(&b.path).then(a.id.cmp(&b.id)));
+    Ok(Snapshot {
+        uptime_seconds: uptime_seconds.context("Missing uptime")?,
+        load: load.context("Missing load averages")?,
+        cpu: cpu.context("Missing aggregate CPU counters")?,
+        cores,
+        memory: memory(meminfo)?,
+        mounts,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_busy_cores_are_visible_beneath_a_quiet_aggregate() {
+        let aggregate_before = CpuTicks([1000, 0, 0, 2400, 0, 0, 0, 0]);
+        let aggregate_after = CpuTicks([1200, 0, 0, 3000, 0, 0, 0, 0]);
+        assert_eq!(aggregate_after.utilization(aggregate_before), Some(25));
+        let core = CpuTicks([50, 0, 0, 150, 0, 0, 0, 0]);
+        assert_eq!(
+            CpuTicks([150, 0, 0, 150, 0, 0, 0, 0]).utilization(core),
+            Some(100)
+        );
+        assert_eq!(
+            CpuTicks([50, 0, 0, 250, 0, 0, 0, 0]).utilization(core),
+            Some(0)
+        );
+        assert_eq!(core.utilization(core), None);
+        assert_eq!(CpuTicks([4; 8]).utilization(core), None);
+    }
+
+    #[test]
+    fn memory_and_mounts_keep_the_reported_measurement_basis() {
+        let snapshot = parse(b"w11term-health-v1\n\
+            uptime\t124.51\nload\t0.52\t1.64\t2.33\ncpu\tcpu\t50\t0\t15\t108\n\
+            cpu\tcpu4\t50\t0\t15\t108\nmemory\tMemTotal\t8192\nmemory\tMemAvailable\t4096\n\
+            memory\tMemFree\t2048\nmemory\tCached\t1024\nmemory\tSReclaimable\t512\n\
+            memory\tShmem\t256\nmemory\tBuffers\t128\nmemory\tSwapTotal\t1024\nmemory\tSwapFree\t768\n\
+            mount\t17\t/\text4\nmount\t21\t/media/New\\040Drive\txfs\nmount\t28\t/net\tnfs4\n\
+            space\t100\t50\t40\t/\nspace\t500\t123\t377\t/media/New Drive\nend\n").unwrap();
+        assert_eq!(snapshot.uptime_seconds, 124);
+        assert_eq!(snapshot.cores.keys().copied().collect::<Vec<_>>(), [4]);
+        assert_eq!(snapshot.memory.used(), 4096 * 1024);
+        assert_eq!(snapshot.memory.cache, 1280 * 1024);
+        assert_eq!(
+            snapshot.memory.swap_total - snapshot.memory.swap_free,
+            256 * 1024
+        );
+        assert_eq!(
+            snapshot.mounts[0].space.as_ref().unwrap().used_percent(),
+            Some(56)
+        );
+        assert_eq!(snapshot.mounts[1].path, "/media/New Drive");
+        assert_eq!(snapshot.mounts[1].space.as_ref().unwrap().total, 500);
+        assert!(snapshot.mounts[2].space.is_none());
+    }
+
+    #[test]
+    fn truncated_frames_and_nonfinite_loads_are_rejected() {
+        assert!(parse(b"w11term-health-v1\nuptime\t12\n").is_err());
+        assert!(parse(b"w11term-health-v1\nload\tNaN\t0\t0\nend\n").is_err());
+    }
+}

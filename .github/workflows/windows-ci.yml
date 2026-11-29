@@ -188,6 +188,8 @@ jobs:
       - *checkout
       - name: Verify samples, deadline and cleanup with Linux shell utilities
         run: python3 tests/linux-triage.py
+      - name: Read live Health counters and mounts on Linux
+        run: python3 tests/linux-health.py
       - name: Verify CPU profile identity, byte limits, deadline and cleanup
         run: python3 tests/linux-cpu-profile.py
       - name: Verify CPU command arguments, exit status and cleanup

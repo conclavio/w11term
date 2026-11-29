@@ -184,7 +184,7 @@ impl Target {
     }
 }
 
-trait DiagnosticStdout: Send {
+pub(super) trait DiagnosticStdout: Send {
     fn write(&mut self, bytes: &[u8]) -> impl std::future::Future<Output = Result<()>> + Send;
 }
 
@@ -353,11 +353,11 @@ fn command() -> String {
     )
 }
 
-fn quote(value: &str) -> String {
+pub(super) fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-async fn read_diagnostic(
+pub(super) async fn read_diagnostic(
     link: &ConnectionShare,
     operation: &str,
     command: String,

@@ -91,6 +91,7 @@ mod disconnect_ssh;
 mod durable_view;
 mod explorer;
 mod flame_graph;
+mod health;
 #[cfg(feature = "ui-smoke")]
 mod ime_smoke;
 mod inspector;
@@ -1067,6 +1068,7 @@ fn tab_menu_message(label: String) -> Message {
         "Terminal inspector" => Message::ToggleInspector,
         command_reference::LABEL => Message::CommandReference(command_reference::Action::Open),
         diagnostics::LABEL => Message::Diagnostics(diagnostics::Action::Open),
+        health::LABEL => Message::Health(health::Action::Open),
         triage::LABEL => Message::Triage(triage::Action::Open),
         flame_graph::LABEL => Message::FlameGraph(flame_graph::Action::Open),
         packet_capture::LABEL => Message::PacketCapture(packet_capture::Action::Open),
@@ -1396,6 +1398,7 @@ pub struct TerminalApp {
     diagnostics_open: bool,
     diagnostics_recent: diagnostics::Recent,
     diagnostic_control: diagnostics::ControlOpen,
+    health: health::Panel,
     triage: triage::Panel,
     flame_graph: flame_graph::Panel,
     packet_capture: packet_capture::Panel,
@@ -1603,6 +1606,7 @@ pub enum Message {
     SavedCommands(saved_commands::Edit),
     CommandReference(command_reference::Action),
     Diagnostics(diagnostics::Action),
+    Health(health::Action),
     Triage(triage::Action),
     FlameGraph(flame_graph::Action),
     PacketCapture(packet_capture::Action),
@@ -1871,9 +1875,11 @@ impl TerminalApp {
             tab.files.cancel_entry_dialog();
             tab.files.end_filter_edit();
         }
-        let editing_files = tab.files.entry_dialog_open() || tab.files.filter_editing();
-        self.keyboard
-            .watch_file_drawer(tab.files.open.then_some(tab.session.pane_id));
+        let editing_files =
+            !self.health.open && (tab.files.entry_dialog_open() || tab.files.filter_editing());
+        self.keyboard.watch_file_drawer(
+            (tab.files.open && !self.health.open).then_some(tab.session.pane_id),
+        );
         self.clipboard.connection_changed(
             tab.session.pane_id,
             frame.connection_generation,
@@ -1901,7 +1907,7 @@ impl TerminalApp {
                 .or_else(|| {
                     tab.files
                         .keyboard_search(tab.session.pane_id)
-                        .filter(|_| prompt_id.is_none())
+                        .filter(|_| prompt_id.is_none() && !self.health.open)
                 }),
         );
         // A browser can pass through Connecting or Failed after Choose. Keep
@@ -4720,6 +4726,7 @@ impl TerminalApp {
                 KeyAction::FindCommandHistory,
             ),
             MenuItem::item("command-reference", command_reference::LABEL),
+            MenuItem::item("ssh-health", health::LABEL),
             diagnostics::menu(),
             MenuItem::item("openrouter-draft", openrouter_assistance::DRAFT),
             command_menu_item(
@@ -5995,6 +6002,7 @@ impl Component for TerminalApp {
             diagnostics_open: false,
             diagnostics_recent: diagnostics::Recent::default(),
             diagnostic_control: diagnostics::ControlOpen::default(),
+            health: Default::default(),
             triage: Default::default(),
             flame_graph: Default::default(),
             packet_capture: Default::default(),
@@ -6130,10 +6138,12 @@ impl Component for TerminalApp {
 
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         let _native = self.keyboard.scope().enter();
+        let health_was_open = self.health.open;
         self.reconcile_broadcast();
         if !matches!(
             &message,
             Message::FrameReady(..)
+                | Message::Health(..)
                 | Message::FolderShare(folder_shares::Action::Panel(..))
                 | Message::LocalForward(local_forwards::Action::Panel(..))
                 | Message::WindowActivation(_)
@@ -7906,6 +7916,7 @@ impl Component for TerminalApp {
             Message::SavedCommands(edit) => self.edit_saved_commands(edit),
             Message::CommandReference(action) => self.command_reference_action(action, context),
             Message::Diagnostics(action) => self.diagnostics_action(action, context),
+            Message::Health(action) => self.health_action(action, context),
             Message::Triage(action) => self.triage_action(action, context),
             Message::FlameGraph(action) => self.flame_graph_action(action, context),
             Message::PacketCapture(action) => self.packet_capture_action(action, context),
@@ -8571,6 +8582,12 @@ impl Component for TerminalApp {
         }
         self.discard_inactive_paste();
         self.reconcile_broadcast();
+        self.reconcile_health(context);
+        if health_was_open != self.health.open
+            && let Some(id) = self.tabs.active_id()
+        {
+            self.connection_ui(id);
+        }
     }
 
     fn view(&self, input: &Self::Input, context: &mut ViewContext<Self>) -> View {
@@ -8734,6 +8751,8 @@ impl Component for TerminalApp {
             self.with_diagnostics(content, context)
         } else if self.command_reference.open {
             self.with_command_reference(content, context)
+        } else if self.health.open {
+            self.with_health(content, context)
         } else {
             self.with_file_drawer(content, context)
         };

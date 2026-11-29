@@ -334,6 +334,47 @@ impl server::Handler for Peer {
         command: &[u8],
         s: &mut server::Session,
     ) -> anyhow::Result<()> {
+        #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-v1")
+            && let Ok(mode) = fs::read_to_string(self.root.join("health-mode"))
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("health-trace"))?,
+                "probe {c}"
+            )?;
+            if mode == "reject" {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            s.channel_success(c)?;
+            let handle = s.handle();
+            let response = if mode == "oversize" {
+                vec![b'x'; 256 * 1024 + 1]
+            } else {
+                fs::read(self.root.join("health-sample"))?
+            };
+            let release = self.root.join("health-release");
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(12), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, response).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
         if let Some((_, args)) = std::str::from_utf8(command)
             .ok()
             .filter(|command| command.starts_with("/bin/bash -c '# w11term-packet-capture-v1"))
@@ -944,6 +985,15 @@ impl server::Handler for Peer {
         Ok(())
     }
     async fn channel_close(&mut self, c: ChannelId, _: &mut server::Session) -> anyhow::Result<()> {
+        #[cfg(feature = "ui-smoke")]
+        if self.root.join("health-trace").is_file() {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("health-trace"))?,
+                "close {c}"
+            )?;
+        }
         self.forwarded.remove(&c);
         Ok(())
     }

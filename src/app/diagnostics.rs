@@ -299,7 +299,7 @@ impl Activity {
     }
 }
 
-fn ssh_endpoint(user: &str, host: &str, port: u16) -> String {
+pub(super) fn ssh_endpoint(user: &str, host: &str, port: u16) -> String {
     if host.contains(':') && !host.starts_with('[') {
         format!("{user}@[{host}]:{port}")
     } else {

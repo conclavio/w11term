@@ -3608,6 +3608,7 @@ impl TerminalApp {
         };
         if visible
             && (self.command_reference.open
+                || self.health.open
                 || self.diagnostics_open
                 || self.triage.open
                 || self.packet_capture.open)
@@ -3617,6 +3618,7 @@ impl TerminalApp {
             )
         {
             self.command_reference.close();
+            self.health.close();
             self.diagnostics_open = false;
             self.triage.open = false;
             self.packet_capture.open = false;
