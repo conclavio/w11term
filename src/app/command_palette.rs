@@ -3,7 +3,7 @@ use host_groups::WindowRunScope;
 use w11term::shortcuts::BINDINGS;
 use w11term::terminal::BookmarkScreen;
 
-mod fuzzy;
+pub(super) mod fuzzy;
 mod highlight;
 mod recent;
 pub(super) use recent::RecentActions;
@@ -360,7 +360,7 @@ pub(super) fn profile_search_rows(
                     &name.to_lowercase(),
                     &details.to_lowercase(),
                     &words,
-                    profile_abbreviation,
+                    fuzzy::can_abbreviate_name,
                 )
                 .map(|rank| (rank, (true, true)))
             });
@@ -378,10 +378,6 @@ pub(super) fn profile_search_rows(
     }
     matches.sort_by_key(|(rank, _)| *rank);
     matches.into_iter().map(|(_, row)| row).collect()
-}
-
-fn profile_abbreviation(word: &str) -> bool {
-    word.chars().all(char::is_alphanumeric) && word.chars().any(char::is_alphabetic)
 }
 
 #[derive(Clone, PartialEq, Eq)]

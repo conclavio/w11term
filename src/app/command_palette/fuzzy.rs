@@ -126,16 +126,64 @@ pub(super) fn rank(
     can_fuzz: impl Fn(&str) -> bool,
 ) -> Option<(usize, Reverse<i64>)> {
     let mut fuzzy = None;
+    rank_terms(
+        words,
+        can_fuzz,
+        |word| literal_label.contains(word) || chord.contains(word),
+        |word| {
+            fuzzy
+                .get_or_insert_with(|| Label::new(label))
+                .score(word, None)
+        },
+    )
+}
+
+pub(in crate::app) fn can_abbreviate_name(word: &str) -> bool {
+    word.chars().all(char::is_alphanumeric) && word.chars().any(char::is_alphabetic)
+}
+
+pub(in crate::app) fn rank_names<'a>(
+    names: impl Iterator<Item = &'a str>,
+    address: &str,
+    words: &[&str],
+) -> Option<(usize, Reverse<i64>)> {
+    let names: Vec<_> = names.collect();
+    let literals: Vec<_> = names.iter().map(|name| name.to_lowercase()).collect();
+    let address = address.to_lowercase();
+    let mut labels = None;
+    rank_terms(
+        words,
+        can_abbreviate_name,
+        |word| address.contains(word) || literals.iter().any(|name| name.contains(word)),
+        |word| {
+            let labels = labels.get_or_insert_with(|| {
+                names
+                    .iter()
+                    .map(|name| Label::new(name))
+                    .collect::<Vec<_>>()
+            });
+            labels
+                .iter()
+                .filter_map(|label| label.score(word, None))
+                .max()
+        },
+    )
+}
+
+fn rank_terms(
+    words: &[&str],
+    can_fuzz: impl Fn(&str) -> bool,
+    matches_literal: impl Fn(&str) -> bool,
+    mut score_term: impl FnMut(&str) -> Option<i64>,
+) -> Option<(usize, Reverse<i64>)> {
     let mut count = 0;
     let mut score = 0;
     for word in words {
-        if !literal_label.contains(word) && !chord.contains(word) {
+        if !matches_literal(word) {
             if !can_fuzz(word) {
                 return None;
             }
-            score += fuzzy
-                .get_or_insert_with(|| Label::new(label))
-                .score(word, None)?;
+            score += score_term(word)?;
             count += 1;
         }
     }

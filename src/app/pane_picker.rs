@@ -184,11 +184,8 @@ struct Choice {
 }
 
 impl Choice {
-    fn rank(&self, query: &str) -> Option<u8> {
-        if query.is_empty() {
-            return Some(0);
-        }
-        [&self.title, &self.label, &self.destination]
+    fn name_fields(&self) -> impl Iterator<Item = &str> {
+        [&self.title, &self.label]
             .into_iter()
             .chain(self.pane_name.iter())
             .chain(self.profile.iter())
@@ -199,6 +196,14 @@ impl Choice {
                     .as_ref()
                     .map(w11term::tabs::TabTitle::as_str),
             )
+    }
+
+    fn rank(&self, query: &str) -> Option<u8> {
+        if query.is_empty() {
+            return Some(0);
+        }
+        self.name_fields()
+            .chain(std::iter::once(self.destination.as_str()))
             .filter_map(|field| {
                 let field = field.to_lowercase();
                 if field == query {
@@ -407,11 +412,27 @@ impl Picker {
         }
     }
 
-    fn filter(choices: Vec<Choice>, query: &str) -> Vec<Choice> {
+    fn filter(choices: Vec<Choice>, query: &str, mode: Mode) -> Vec<Choice> {
         let needle = query.trim().to_lowercase();
+        let words: Vec<_> = needle.split_whitespace().collect();
         let mut matches: Vec<_> = choices
             .into_iter()
-            .filter_map(|choice| Some((choice.rank(&needle)?, choice)))
+            .filter_map(|choice| {
+                let rank = choice
+                    .rank(&needle)
+                    .map(|rank| (rank, Default::default()))
+                    .or_else(|| {
+                        if mode != Mode::Focus {
+                            return None;
+                        }
+                        let names = choice
+                            .name_fields()
+                            .filter(|name| *name != choice.destination);
+                        command_palette::fuzzy::rank_names(names, &choice.destination, &words)
+                            .map(|rank| (3, rank))
+                    })?;
+                Some((rank, choice))
+            })
             .collect();
         matches.sort_by_key(|(rank, _)| *rank);
         matches.into_iter().map(|(_, choice)| choice).collect()
@@ -751,7 +772,7 @@ impl TerminalApp {
                 .iter()
                 .map(|entry| entry.row(None, None))
                 .collect();
-            return Picker::filter(choices, query);
+            return Picker::filter(choices, query, mode);
         }
         let (window_filter, stripped) = if matches!(mode, Mode::Focus | Mode::Destination { .. }) {
             let Some(parsed) = tab_windows::window_query(query) else {
@@ -785,7 +806,11 @@ impl TerminalApp {
                 );
             }
         }
-        Picker::filter(choices, window_filter.map_or(query, |_| stripped.as_str()))
+        Picker::filter(
+            choices,
+            window_filter.map_or(query, |_| stripped.as_str()),
+            mode,
+        )
     }
 
     pub(super) fn open_command_palette(&mut self, ctx: &ComponentContext<Self>) {
@@ -1725,7 +1750,7 @@ mod tests {
             ]
         };
         let ids = |query| {
-            Picker::filter(choices(), query)
+            Picker::filter(choices(), query, Mode::Focus)
                 .into_iter()
                 .map(|row| row.pane)
                 .collect::<Vec<_>>()
@@ -1734,6 +1759,29 @@ mod tests {
         assert_eq!(ids(" üIlD "), [2]);
         assert_eq!(ids("PILOT@game"), [2, 3]);
         assert!(ids("missing").is_empty());
+    }
+
+    #[test]
+    fn focus_search_combines_name_abbreviations_with_literal_endpoint_terms() {
+        let choices = || {
+            vec![
+                row(1, "Logs", "dev1", "pilot@game:6789"),
+                row(2, "Build output", "dev2", "pilot@game:6792"),
+                row(3, "bldout index", "tools", "user@server:22"),
+            ]
+        };
+        let ids = |query, mode| {
+            Picker::filter(choices(), query, mode)
+                .into_iter()
+                .map(|choice| choice.pane)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("bldout", Mode::Focus), [3, 2]);
+        assert_eq!(ids("BldOut PILOT@game 6792", Mode::Focus), [2]);
+        assert_eq!(ids("dev2 pilot@game", Mode::Focus), [2]);
+        assert!(ids("pltgm", Mode::Focus).is_empty());
+        assert_eq!(ids("bldout", Mode::Destination { source: 1 }), [3]);
+        assert_eq!(ids("bldout", Mode::HostRoster(3)), [3]);
     }
 
     #[test]
@@ -1761,7 +1809,10 @@ mod tests {
                 assert_eq!(choice.rank(query), Some(0));
             }
         }
-        assert_eq!(Picker::filter(vec![second, first], "DÉPLOY")[0].pane, 7);
+        assert_eq!(
+            Picker::filter(vec![second, first], "DÉPLOY", Mode::Focus)[0].pane,
+            7
+        );
 
         let mut choice = row(9, "Logs", "Logs", "user@host");
         choice.pane_name = Some("Logs".into());

@@ -2544,7 +2544,7 @@ try {
         $newLine = [Convert]::ToBase64String([byte[]]@(13,10))
         $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','--base64',$newLine)
 
-        Open-CrossWindowPaneSearch $origin "Window $newOwner Moved PowerShell" 'Tab 1 / pane 2'
+        Open-CrossWindowPaneSearch $origin "Window $newOwner MvdPSh" 'Tab 1 / pane 2'
         Press-Key 13
         Expect-Focus $destination $moved.id 'Enter restores the other window and selects the exact split pane'
         if ((Shell-State $moved.id 'afterPaneSearch' $destination) -ne $localIdentity) {
