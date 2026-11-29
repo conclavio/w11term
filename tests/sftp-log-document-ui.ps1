@@ -7,6 +7,9 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
 $button = [System.Windows.Automation.ControlType]::Button
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$disk = Join-Path (Join-Path $fixture 'shell directory') 'server.log'
+$utf8 = [Text.UTF8Encoding]::new($false)
 
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
@@ -54,6 +57,45 @@ try {
     Wait-Log 'heartbeat number 49'
     Click 'Last page'
     Wait-Log 'end-of-log'
+    Click 'First page'
+    Wait-Log 'early marker'
+    $delta = (1..26 | ForEach-Object { "live append $_" }) -join "`n"
+    [IO.File]::AppendAllText($disk, "$delta`n", $utf8)
+    $notice = 'New log output (' + $utf8.GetByteCount("$delta`n") + ' bytes). Follow to see it.'
+    $null = Wait-Until 'paused log notices new bytes' { Find-Element $notice }
+    Wait-Log 'early marker'
+    if (Find-Element 'Pause follow' $button) { throw 'The log started following while paused' }
+
+    Click 'Follow log'
+    Wait-Log 'live append 26'
+    $null = Wait-Until 'the last line was brought into the viewport' {
+        $field = Find-Element 'Log lines'
+        if ($field) {
+            $scroll = Find-NativeVerticalScroll $field
+            $scroll -and $scroll.Current.VerticalScrollPercent -ge 99.5
+        }
+    }
+    Click 'Pause follow'
+    Click 'First page'
+    Wait-Log 'early marker'
+    [IO.File]::WriteAllText($disk, "new log file`n", $utf8)
+    $null = Wait-Until 'shorter file while paused' {
+        Find-Element 'The remote log became shorter. Follow to open the current log.'
+    }
+    Wait-Log 'early marker'
+    Click 'Follow log'
+    Wait-Log 'new log file'
+    $null = Wait-Until 'truncation marker' {
+        Find-Element 'Log became shorter. Line numbering restarted.'
+    }
+
+    # A different file with the same length must reset the document, too.
+    [IO.File]::Move($disk, "$disk.previous")
+    [IO.File]::WriteAllText($disk, "same size ok`n", $utf8)
+    Wait-Log 'same size ok'
+    $null = Wait-Until 'replacement marker' {
+        Find-Element 'Log was replaced or rewritten. Line numbering restarted.'
+    }
     Click 'Close log'
     $null = Wait-Until 'return to file list' { Find-Element 'server.log' $button }
     $current = (Control @('list')).sessions | Where-Object id -eq $pane.id

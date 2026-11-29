@@ -6044,8 +6044,8 @@ async fn native_mixed_ssh_and_powershell() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "opens a native SFTP log snapshot and searches outside the last page in WinUI"]
-async fn native_sftp_log_document_searches_the_whole_capture() {
+#[ignore = "searches and follows a native SFTP log through append, truncation, and replacement in WinUI"]
+async fn native_sftp_log_document_searches_and_follows() {
     use std::io::{BufWriter, Write};
     let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
         unreachable!()
@@ -6064,13 +6064,28 @@ async fn native_sftp_log_document_searches_the_whole_capture() {
     let trace = remote.path().join("transfer-trace");
     fs::write(&trace, []).unwrap();
     let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("fixture-root"),
+        remote.path().to_str().unwrap(),
+    )
+    .unwrap();
+    let initial_size = fs::metadata(&log).unwrap().len();
     drive_mixed_gui("sftp-log-document-ui.ps1", &ssh, state.path());
     let requests = fs::read_to_string(trace).unwrap();
     assert_eq!(
-        requests.matches("OPEN /shell directory/server.log").count(),
-        1
+        requests
+            .lines()
+            .filter(|line| *line == "READ 32768")
+            .count(),
+        1,
+        "following an append should not download another copy of the old log"
     );
-    assert_eq!(requests.lines().filter(|line| *line == "CLOSE").count(), 1);
+    let suffix = format!("READ {initial_size}");
+    assert_eq!(
+        requests.lines().filter(|line| *line == suffix).count(),
+        1,
+        "the write to the remote file should be picked up as one suffix read"
+    );
     assert!(!requests.contains("WRITE"));
     assert_eq!(channels.load(Ordering::Relaxed), 2);
     server.abort();

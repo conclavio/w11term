@@ -947,10 +947,9 @@ impl FileDrawer {
         let operation = match kind {
             PreviewKind::Log => {
                 ensure!(target.is_regular_file(), "Select a regular file");
-                let document = log_document::Document::new(path.clone())?;
-                let output = document.output.clone();
+                let (document, operation) = log_document::Document::open(path);
                 log = Some(document);
-                Operation::CaptureLog { path, output }
+                operation
             }
             PreviewKind::Text | PreviewKind::Image | PreviewKind::Tail => {
                 ensure!(target.is_regular_file(), "Select a regular file to preview");
@@ -997,6 +996,28 @@ impl FileDrawer {
             view: OnceCell::new(),
         });
         Ok((self.dialog_serial, operation))
+    }
+
+    pub(super) fn poll_log(
+        &mut self,
+        pane: u64,
+        session: &Session,
+        serial: u64,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        if self.pending.is_some() {
+            return;
+        }
+        if let Some(preview) = self
+            .preview
+            .as_mut()
+            .filter(|preview| preview.serial == serial)
+            && let Some(log) = &mut preview.log
+            && let Some(operation) = log.poll()
+            && let Err(error) = self.job(pane, session, operation, Step::Log(serial), context)
+        {
+            self.update_log(pane, serial, Err(format!("{error:#}")), context);
+        }
     }
 
     pub(super) fn update_log(

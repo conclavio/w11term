@@ -3671,7 +3671,9 @@ impl TerminalApp {
                     _,
                     _,
                     _,
-                    log_document::Action::Loaded(_) | log_document::Action::Read(_)
+                    log_document::Action::Loaded(_)
+                        | log_document::Action::Read(_)
+                        | log_document::Action::Jumped(_)
                 )
                 | Listed(..)
                 | LinkTargetListed(..)
@@ -3735,6 +3737,7 @@ impl TerminalApp {
                     | FocusSearch(..)
                     | Sort(..)
                     | OptionsExpanded(..)
+                    | Log(..)
                     | ShowTransfer(..)
             );
         if !editor_typing
@@ -3742,6 +3745,7 @@ impl TerminalApp {
                 action,
                 Tick(_)
                     | PollTail(..)
+                    | Log(_, _, _, log_document::Action::Poll)
                     | EditName(..)
                     | FocusFilter(..)
                     | FocusSearch(..)
@@ -3900,11 +3904,16 @@ impl TerminalApp {
                     outcome = TransferOutcome::Cancelled;
                 }
                 ClosePreview(_, _, serial) => files.close_preview(serial),
-                Log(_, generation, serial, action) => {
-                    if generation == files.generation {
+                Log(_, generation, serial, action) if generation == files.generation => {
+                    if matches!(action, log_document::Action::Poll) {
+                        if visible && may_open_dialog {
+                            files.poll_log(pane, session, serial, context);
+                        }
+                    } else {
                         files.log_action(pane, serial, action, context);
                     }
                 }
+                Log(..) => {}
                 TextReference(_, generation, action) => {
                     if may_open_dialog && generation == files.generation {
                         files.reference_action(pane, action, session, context)?;

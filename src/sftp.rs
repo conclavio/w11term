@@ -53,6 +53,7 @@ mod editor;
 mod file_tail;
 mod log_snapshot;
 pub use file_tail::FileTail;
+pub use log_snapshot::{LogChange, LogOutput, LogReport, LogVersion};
 mod find;
 mod folder_comparison;
 pub use folder_comparison::{
@@ -539,7 +540,8 @@ pub enum Operation {
     #[serde(skip)]
     CaptureLog {
         path: String,
-        output: Arc<std::fs::File>,
+        previous: Option<LogVersion>,
+        output: Option<LogOutput>,
     },
     #[serde(skip)]
     EntryProperties {
@@ -1981,10 +1983,14 @@ impl Engine {
                     .await?
             }
             PreviewImage { path } => self.read_preview_image(&path, cancel).await?,
-            CaptureLog { path, output } => {
-                self.capture_log(&path, &output, cancel).await?;
-                ok
-            }
+            CaptureLog {
+                path,
+                previous,
+                output,
+            } => serde_json::to_value(
+                self.capture_log(&path, previous.as_ref(), output, cancel)
+                    .await?,
+            )?,
             PreviewTail { path } => {
                 serde_json::to_value(self.read_file_tail(&path, cancel).await?)?
             }

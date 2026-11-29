@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use regex::{Regex, RegexBuilder};
 use std::{
     fs::File,
-    io::{BufRead, BufReader, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Take, Write},
     ops::Range,
     sync::Arc,
 };
@@ -19,8 +19,50 @@ pub(super) struct Index {
     // underlying file cursor. Each new reader starts with an explicit seek.
     source: Arc<File>,
     offsets: Vec<u64>,
+    scan: Scan,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Stats {
     pub(super) lines: usize,
     pub(super) long_lines: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Scan {
+    complete: usize,
+    long: usize,
+    line_start: u64,
+    bytes: u64,
+}
+
+type LogReader = Take<BufReader<File>>;
+
+impl Scan {
+    fn consume(&mut self, bytes: &[u8], offsets: &mut Vec<u64>) -> Result<()> {
+        for (i, &byte) in bytes.iter().enumerate() {
+            if byte == b'\n' {
+                let newline = self.bytes + i as u64;
+                self.long += usize::from(newline - self.line_start > LINE_LIMIT as u64);
+                self.line_start = newline + 1;
+                self.complete += 1;
+                if self.complete.is_multiple_of(STRIDE) {
+                    offsets.push(self.line_start);
+                }
+            } else if byte == 0 {
+                anyhow::bail!("The remote file contains NUL bytes");
+            }
+        }
+        self.bytes += bytes.len() as u64;
+        Ok(())
+    }
+
+    fn stats(self) -> Stats {
+        Stats {
+            lines: self.complete + usize::from(self.bytes > self.line_start),
+            long_lines: self.long + usize::from(self.bytes - self.line_start > LINE_LIMIT as u64),
+        }
+    }
 }
 
 pub struct Page {
@@ -69,49 +111,68 @@ impl Index {
         let mut reader = BufReader::with_capacity(64 * 1024, source.try_clone()?);
         reader.seek(SeekFrom::Start(0))?;
         let mut offsets = vec![0];
-        let mut lines = 0usize;
-        let mut long_lines = 0;
-        let mut offset = 0u64;
-        let mut start = 0u64;
+        let mut scan = Scan::default();
         loop {
             check_cancel(cancel)?;
             let bytes = reader.fill_buf()?;
             if bytes.is_empty() {
                 break;
             }
-            for (i, &byte) in bytes.iter().enumerate() {
-                if byte == b'\n' {
-                    let next = offset + i as u64 + 1;
-                    long_lines += usize::from(next - start - 1 > LINE_LIMIT as u64);
-                    start = next;
-                    lines += 1;
-                    if lines.is_multiple_of(STRIDE) {
-                        offsets.push(next);
-                    }
-                } else if byte == 0 {
-                    anyhow::bail!("The remote file contains NUL bytes");
-                }
-            }
+            scan.consume(bytes, &mut offsets)?;
             let consumed = bytes.len();
             reader.consume(consumed);
-            offset += consumed as u64;
-        }
-        if offset > start {
-            lines += 1;
-            long_lines += usize::from(offset - start > LINE_LIMIT as u64);
         }
         Ok(Self {
             source,
             offsets,
-            lines,
-            long_lines,
+            scan,
         })
     }
 
-    fn reader_at(&self, line: usize, cancel: &TransferCancel) -> Result<BufReader<File>> {
+    pub(super) fn append(&mut self, data: &File, size: u64, cancel: &TransferCancel) -> Result<()> {
+        let mut source = BufReader::with_capacity(64 * 1024, data.try_clone()?);
+        source.seek(SeekFrom::Start(0))?;
+        let mut output = self.source.try_clone()?;
+        output.seek(SeekFrom::Start(self.scan.bytes))?;
+        let mut scan = self.scan;
+        let mut offsets = Vec::new();
+        loop {
+            check_cancel(cancel)?;
+            let bytes = source.fill_buf()?;
+            if bytes.is_empty() {
+                break;
+            }
+            scan.consume(bytes, &mut offsets)?;
+            ensure!(
+                scan.bytes <= size,
+                "Log update exceeded the reported length"
+            );
+            output.write_all(bytes)?;
+            let written = bytes.len();
+            source.consume(written);
+        }
+        ensure!(
+            scan.bytes == size,
+            "Log update did not match the reported length"
+        );
+        check_cancel(cancel)?;
+        // Only publish offsets after the entire update is on disk. Readers are
+        // bounded by scan.bytes, so even a partial write leaves the old view valid.
+        self.offsets.extend(offsets);
+        self.scan = scan;
+        Ok(())
+    }
+
+    pub(super) fn stats(&self) -> Stats {
+        self.scan.stats()
+    }
+
+    fn reader_at(&self, line: usize, cancel: &TransferCancel) -> Result<LogReader> {
         let block = line / STRIDE;
         let mut reader = BufReader::with_capacity(64 * 1024, self.source.try_clone()?);
-        reader.seek(SeekFrom::Start(self.offsets[block]))?;
+        let offset = self.offsets[block];
+        reader.seek(SeekFrom::Start(offset))?;
+        let mut reader = reader.take(self.scan.bytes - offset);
         let mut skipped = Vec::new();
         for _ in block * STRIDE..line {
             read_line(&mut reader, &mut skipped, 0, cancel)?;
@@ -120,7 +181,7 @@ impl Index {
     }
 
     pub(super) fn last_page(&self) -> usize {
-        self.lines.saturating_sub(1) / PAGE_LINES * PAGE_LINES
+        self.stats().lines.saturating_sub(1) / PAGE_LINES * PAGE_LINES
     }
 
     pub(super) fn page(
@@ -129,11 +190,11 @@ impl Index {
         matched: Option<usize>,
         cancel: &TransferCancel,
     ) -> Result<Page> {
-        let first = line.min(self.lines.saturating_sub(1));
+        let first = line.min(self.stats().lines.saturating_sub(1));
         let mut reader = self.reader_at(first, cancel)?;
         let mut bytes = Vec::new();
         let mut lines = Vec::new();
-        for _ in first..self.lines.min(first + PAGE_LINES) {
+        for _ in first..self.stats().lines.min(first + PAGE_LINES) {
             let clipped = read_line(&mut reader, &mut bytes, DISPLAY_LIMIT, cancel)?;
             // Replace stray non-UTF-8 and control bytes for display. Search
             // uses the source bytes decoded as UTF-8 with the same replacement.
@@ -168,16 +229,18 @@ impl Index {
         cancel: &TransferCancel,
     ) -> Result<Option<usize>> {
         let regex = query.compile()?;
-        let position = position.min(self.lines.saturating_sub(1));
+        let position = position.min(self.stats().lines.saturating_sub(1));
         match direction {
-            Direction::First => self.scan(0..self.lines, false, &regex, cancel),
-            Direction::Next => match self.scan(position + 1..self.lines, false, &regex, cancel)? {
-                Some(hit) => Ok(Some(hit)),
-                None => self.scan(0..position, false, &regex, cancel),
-            },
+            Direction::First => self.scan(0..self.stats().lines, false, &regex, cancel),
+            Direction::Next => {
+                match self.scan(position + 1..self.stats().lines, false, &regex, cancel)? {
+                    Some(hit) => Ok(Some(hit)),
+                    None => self.scan(0..position, false, &regex, cancel),
+                }
+            }
             Direction::Previous => match self.scan(0..position, true, &regex, cancel)? {
                 Some(hit) => Ok(Some(hit)),
-                None => self.scan(position + 1..self.lines, true, &regex, cancel),
+                None => self.scan(position + 1..self.stats().lines, true, &regex, cancel),
             },
         }
     }
@@ -281,7 +344,7 @@ mod tests {
 
         let cancel = TransferCancel::default();
         let index = Index::build(output, &cancel)?;
-        assert_eq!(index.lines, 1_000_000);
+        assert_eq!(index.stats().lines, 1_000_000);
         assert_eq!(index.offsets.len(), 1_000_000 / STRIDE + 1);
         let page = index.page(index.last_page(), None, &cancel)?;
         assert_eq!(page.lines.last().map(String::as_str), Some("last 雪"));
@@ -317,6 +380,43 @@ mod tests {
     }
 
     #[test]
+    fn extends_an_unterminated_line_and_keeps_the_last_good_index_on_failed_append() -> Result<()> {
+        let cancel = TransferCancel::default();
+        let output = Arc::new(tempfile::tempfile()?);
+        let mut initial = output.try_clone()?;
+        for _ in 0..STRIDE - 1 {
+            initial.write_all(b"row\n")?;
+        }
+        initial.write_all(b"incomplete ")?;
+        let size = initial.metadata()?.len();
+        let mut index = Index::build(output, &cancel)?;
+
+        let mut invalid = tempfile::tempfile()?;
+        invalid.write_all(&vec![b'x'; 64 * 1024])?;
+        invalid.write_all(b"\0")?;
+        assert!(
+            index
+                .append(&invalid, size + 64 * 1024 + 1, &cancel)
+                .is_err()
+        );
+        let previous = index.page(STRIDE - 1, None, &cancel)?;
+        assert_eq!(previous.lines, ["incomplete "]);
+
+        let mut valid = tempfile::tempfile()?;
+        let suffix = "雪\nnext line\n".as_bytes();
+        valid.write_all(suffix)?;
+        index.append(&valid, size + suffix.len() as u64, &cancel)?;
+        assert_eq!(index.stats().lines, STRIDE + 1);
+        assert_eq!(index.offsets, [0, size + 4]);
+        assert_eq!(
+            index.page(STRIDE - 1, None, &cancel)?.lines,
+            ["incomplete 雪", "next line"]
+        );
+        assert_eq!(index.page(STRIDE, None, &cancel)?.lines, ["next line"]);
+        Ok(())
+    }
+
+    #[test]
     fn indexes_long_and_blank_lines_without_matching_a_truncated_prefix() -> Result<()> {
         let output = Arc::new(tempfile::tempfile()?);
         let mut file = output.try_clone()?;
@@ -327,8 +427,8 @@ mod tests {
 
         let cancel = TransferCancel::default();
         let index = Index::build(output, &cancel)?;
-        assert_eq!(index.lines, 3);
-        assert_eq!(index.long_lines, 1);
+        assert_eq!(index.stats().lines, 3);
+        assert_eq!(index.stats().long_lines, 1);
         let page = index.page(0, None, &cancel)?;
         assert_eq!(page.lines[0], "");
         assert_eq!(page.lines[1].chars().count(), DISPLAY_LIMIT + 1);
