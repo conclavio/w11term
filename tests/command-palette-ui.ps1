@@ -14,15 +14,19 @@ function Search-Command($Field, [string]$Query, [string]$Expected) {
     }
 }
 
+function Wait-PowerShellTerminal([uint64]$Pane) {
+    $null = Wait-Until "PowerShell terminal document for pane $Pane" {
+        $doc = Find-Element ('Terminal ' + [char]0xb7 + ' Palette PowerShell') ([System.Windows.Automation.ControlType]::Document)
+        $doc -and $doc.Current.AutomationId -ceq "w11term-pane-$Pane"
+    }
+}
+
 function Cancel-TabRename([uint64]$Pane) {
     $null = Wait-Until 'tab name dialog' { Find-Element 'Tab name' }
     Invoke-Button (Wait-Until 'cancel rename' { Find-Element 'Cancel' ([System.Windows.Automation.ControlType]::Button) })
     $null = Wait-Until 'tab name dialog to close' { !(Find-Element 'Tab name') }
     # The edit disappears before the dialog finishes returning input to the terminal.
-    $null = Wait-Until 'PowerShell pane ready for F7 after Cancel' {
-        $doc = Find-Element ('Terminal ' + [char]0xb7 + ' Palette PowerShell') ([System.Windows.Automation.ControlType]::Document)
-        $doc -and $doc.Current.AutomationId -ceq "w11term-pane-$Pane"
-    }
+    Wait-PowerShellTerminal $Pane
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', 'palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -55,9 +59,14 @@ try {
     $local = Wait-Until 'new PowerShell pane' { ((Control @('list')).sessions | Where-Object label -eq 'Palette PowerShell').id }
     Wait-Focus $local
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
+    Wait-PowerShellTerminal $local
     foreach ($c in "'palette-local-' + (40+2)".ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     Press-Key 13
-    $null = Control @('wait-for-text','--pane',"$local",'--timeout','10','palette-local-42')
+    try {
+        $null = Control @('wait-for-text','--pane',"$local",'--timeout','10','palette-local-42')
+    } catch {
+        throw "$_ PowerShell screen: $((Control @('get-text','--pane',"$local")).text)"
+    }
 
     $field = Open-Palette 'Rename tab'
     $renameAction = 'Rename tab' + [char]0x2026
@@ -112,6 +121,10 @@ try {
     $app.Dispose()
     $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', '"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'restart-gui.log')
     $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe after restart' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $restarted = ((Control @('list')).sessions | Where-Object label -eq 'Palette PowerShell').id
+    $null = Control @('wait-for-text','--pane',"$restarted",'--timeout','15','PS ')
+    Wait-PowerShellTerminal $restarted
     $field = Open-Palette 'Pinned actions after restart'
     $null = Wait-Until 'the pin survives restart and is selected on open' {
         (Find-Element 'Pinned actions') -and (Find-Element $renameAction) -and (Find-Element 'Unpin selected action')

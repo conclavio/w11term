@@ -446,6 +446,9 @@ try {
     $null = Wait-Until 'the Ready filter keeps the running East pane out of the picker' {
         (Find-Element 'No matching SSH hosts in this roster') -and @(Get-PickerRows).Count -eq 0
     }
+    $eastOwner = (Control @('list-ssh-groups')).windows | Where-Object { $_.groups.label -ccontains $eastTab }
+    $eastGroup = $eastOwner.groups | Where-Object label -ceq $eastTab
+    if (!$eastOwner.window_id -or !$eastGroup.tab_id) { throw 'East is missing from the SSH group listing' }
     [IO.File]::WriteAllText((Join-Path $State 'release-east'), '')
     $null = Control @('wait-for-text','--pane',"$east",'--timeout','15','East finished east-probe')
     $null = Wait-Until 'East appears in the open picker when it becomes ready' {
@@ -460,7 +463,10 @@ try {
     }
     Press-Key 13
     Wait-Focus $west
+    $null = Control @('wait-ssh-group-run','--window',"$($eastOwner.window_id)",'--tab',"$($eastGroup.tab_id)",
+        '--run','1','--timeout','15','--require-success')
     Choose-GroupCommand $alertPicker
+    Expect-Field $alertField ''
     $null = Wait-Until 'settlement retires the background alert from the picker' { Find-Element 'No armed SSH output alerts' }
     Press-Key 27
     $null = Wait-Until 'the empty alert picker closes' { !(Find-Element $alertField $edit) }
