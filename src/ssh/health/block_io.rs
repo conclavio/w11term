@@ -23,6 +23,7 @@ struct Device {
 
 pub struct BlockDeviceReading<'a> {
     pub identifier: (u32, u32),
+    pub sequence: u64,
     pub name: &'a [u8],
     pub in_flight: u32,
     pub usage: Option<BlockIoUsage>,
@@ -49,6 +50,7 @@ impl BlockIoSample {
             });
             BlockDeviceReading {
                 identifier,
+                sequence: device.sequence,
                 name: &device.name,
                 in_flight: device.in_flight,
                 usage,

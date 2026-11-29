@@ -18,8 +18,14 @@ if ! IFS= read -r -d '' resolved < <(timeout -k 1 1 realpath -ez -- "$directory"
     printf '%s\n' 'The disk scan path could not be resolved without following a symbolic link.' >&2
     exit 2
 fi
-if ! mount_id=$(timeout -k 1 1 findmnt --noheadings --raw --output ID --target "$directory" 2>/dev/null) ||
-   [[ "$mount_id" != "$1" ]]; then
+columns=ID
+expected=$1
+if [[ -n ${3:-} ]]; then
+    columns=ID,MAJ:MIN
+    expected+=" $3"
+fi
+if ! mount=$(timeout -k 1 1 findmnt --noheadings --raw --output "$columns" --target "$directory" 2>/dev/null) ||
+   [[ "$mount" != "$expected" ]]; then
     printf '%s\n' 'The selected mount changed or the directory is on a different mount.' >&2
     exit 2
 fi

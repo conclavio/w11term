@@ -184,6 +184,7 @@ pub struct Mount {
     pub id: u32,
     pub path: RemotePath,
     pub filesystem: String,
+    pub device_number: Option<(u32, u32)>,
     pub space: Option<Space>,
 }
 
@@ -317,6 +318,10 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
                     .context("Missing mount path")?;
                 let _ = fields.next();
                 let filesystem = fields.next().context("Missing filesystem type")?.to_owned();
+                let device_number = fields
+                    .next()
+                    .and_then(|value| value.split_once(':'))
+                    .and_then(|(major, minor)| Some((major.parse().ok()?, minor.parse().ok()?)));
                 ensure!(
                     mounts.len() < MAX_MOUNTS,
                     "Too many mountpoints in Health reply"
@@ -329,6 +334,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
                                 id,
                                 path: RemotePath::mount(path)?,
                                 filesystem,
+                                device_number,
                                 space: None
                             }
                         )
@@ -411,7 +417,7 @@ mod tests {
             cpu\tcpu4\t50\t0\t15\t108\nmemory\tMemTotal\t8192\nmemory\tMemAvailable\t4096\n\
             memory\tMemFree\t2048\nmemory\tCached\t1024\nmemory\tSReclaimable\t512\n\
             memory\tShmem\t256\nmemory\tBuffers\t128\nmemory\tSwapTotal\t1024\nmemory\tSwapFree\t768\n\
-            mount\t17\t/\text4\nmount\t21\t/media/New\\040Drive\txfs\nmount\t28\t/net\tnfs4\n\
+            mount\t17\t/\text4\t8:1\nmount\t21\t/media/New\\040Drive\txfs\t259:2\nmount\t28\t/net\tnfs4\n\
             space\t100\t50\t40\t/\nspace\t500\t123\t377\t/media/New Drive\nend\n").unwrap();
         assert_eq!(snapshot.uptime_seconds, 124);
         assert!(!snapshot.pressure.available());
@@ -427,6 +433,9 @@ mod tests {
             Some(56)
         );
         assert_eq!(snapshot.mounts[1].path.display(), "/media/New Drive");
+        assert_eq!(snapshot.mounts[0].device_number, Some((8, 1)));
+        assert_eq!(snapshot.mounts[1].device_number, Some((259, 2)));
+        assert_eq!(snapshot.mounts[2].device_number, None);
         assert_eq!(snapshot.mounts[1].space.as_ref().unwrap().total, 500);
         assert!(snapshot.mounts[2].space.is_none());
     }

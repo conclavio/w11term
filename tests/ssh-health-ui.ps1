@@ -12,7 +12,7 @@ $diskTrace = Join-Path $fixture 'disk-trace'
 $diskRelease = Join-Path $fixture 'disk-release'
 $tick = [char]9
 
-function Write-Snapshot([switch]$Second, [switch]$Cooled) {
+function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced) {
     $totalUser = if ($Second -or $Cooled) { 1200 } else { 1000 }
     $totalIdle = if ($Cooled) { 3800 } elseif ($Second) { 3000 } else { 2400 }
     $lines = @('w11term-health-v1', "uptime${tick}86461.10", "load${tick}0.24${tick}0.40${tick}0.32",
@@ -28,8 +28,8 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled) {
         "memory${tick}MemFree${tick}2097152", "memory${tick}Buffers${tick}131072",
         "memory${tick}Cached${tick}2097152", "memory${tick}SwapTotal${tick}1048576",
         "memory${tick}SwapFree${tick}786432",
-        "mount${tick}21${tick}/${tick}ext4", "mount${tick}22${tick}/data\040archive${tick}xfs",
-        "mount${tick}42${tick}/net${tick}nfs4",
+        "mount${tick}21${tick}/${tick}ext4${tick}8:0", "mount${tick}22${tick}/data\040archive${tick}xfs${tick}259:0",
+        "mount${tick}23${tick}/archive-bind${tick}xfs${tick}259:0", "mount${tick}42${tick}/net${tick}nfs4${tick}0:50",
         "space${tick}10000000000${tick}2100000000${tick}7900000000${tick}/"
     )
     if ($Second -or $Cooled) {
@@ -41,8 +41,8 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled) {
             "pressure${tick}io${tick}some avg10=7.25 avg60=2.00 avg300=0.75 total=123450"
         )
     }
+    $sampleTime = if ($Cooled) { '86471.60' } elseif ($Second) { '86466.35' } else { '86461.10' }
     if (!$Cooled) {
-        $netTime = if ($Second) { '86466.35' } else { '86461.10' }
         $ethRx = if ($Second) { 11776 } else { 1024 }
         $loRx = if ($Second) { 0 } else { 100 }
         $vethIndex = if ($Second) { 11 } else { 10 }
@@ -50,31 +50,37 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled) {
         $ethErrors = if ($Second) { 82 } else { 80 }
         $ethDrops = if ($Second) { 14 } else { 7 }
         $ethTxDrops = if ($Second) { 33 } else { 30 }
-        $readSectors = if ($Second) { 121 } else { 100 }
-        $writtenSectors = if ($Second) { 242 } else { 200 }
-        $busyMs = if ($Second) { 11150 } else { 8000 }
-        $inFlight = if ($Second) { 2 } else { 7 }
-        $seq = if ($Second) { 22 } else { 20 }
         $lines += @(
             "network${tick}eth0${tick}2${tick}${ethRx}${tick}2048${tick}${ethErrors}${tick}${ethDrops}${tick}20${tick}${ethTxDrops}",
             "network${tick}lo${tick}1${tick}${loRx}${tick}100${tick}3${tick}6${tick}0${tick}0",
             "network${tick}veth0${tick}${vethIndex}${tick}${vethRx}${tick}100${tick}0${tick}0${tick}0${tick}0",
             "network${tick}quiet0${tick}4${tick}100${tick}200${tick}10${tick}20${tick}30${tick}40",
-            "network-end${tick}${netTime}${tick}complete",
-            "block-io${tick}259${tick}0${tick}nvme0n1${tick}15${tick}${readSectors}${tick}${writtenSectors}${tick}${busyMs}${tick}${inFlight}",
-            "block-io${tick}8${tick}0${tick}sda${tick}18${tick}0${tick}0${tick}0${tick}0",
-            "block-io${tick}8${tick}16${tick}sdb${tick}${seq}${tick}${readSectors}${tick}${writtenSectors}${tick}${busyMs}${tick}3",
-            "block-io-end${tick}${netTime}${tick}complete"
+            "network-end${tick}${sampleTime}${tick}complete"
         )
     }
+    $readSectors = if ($Second -or $Cooled) { 121 } else { 100 }
+    $writtenSectors = if ($Second -or $Cooled) { 242 } else { 200 }
+    $busyMs = if ($Second -or $Cooled) { 11150 } else { 8000 }
+    $inFlight = if ($Second -or $Cooled) { 2 } else { 7 }
+    $seq = if ($Second -or $Cooled) { 22 } else { 20 }
+    $nvmeSequence = if ($Replaced) { 16 } else { 15 }
+    $lines += @(
+        "block-io${tick}259${tick}0${tick}nvme0n1${tick}${nvmeSequence}${tick}${readSectors}${tick}${writtenSectors}${tick}${busyMs}${tick}${inFlight}",
+        "block-io${tick}8${tick}0${tick}sda${tick}18${tick}0${tick}0${tick}0${tick}0",
+        "block-io${tick}8${tick}16${tick}sdb${tick}${seq}${tick}${readSectors}${tick}${writtenSectors}${tick}${busyMs}${tick}3",
+        "block-io-end${tick}${sampleTime}${tick}complete"
+    )
     $lines += 'end'
     [IO.File]::WriteAllText((Join-Path $fixture 'health-sample'), ($lines -join "`n") + "`n")
 }
 
 function Click-Health([string]$Name) {
+    $scroll = @{ scroll = $null }
     Invoke-Button (Wait-Until "enabled '$Name'" {
-        $element = Find-Element $Name $button -Visible
-        if ($element -and $element.Current.IsEnabled) { $element }
+        $element = Find-Element $Name $button
+        if (!$element -or !$element.Current.IsEnabled) { return }
+        if ($element.Current.IsOffscreen) { Move-NativeControlIntoView $element $scroll }
+        else { $element }
     })
 }
 
@@ -241,11 +247,20 @@ try {
     $null = Wait-Until 'disk includes local and remote mountpoints' {
         (Find-Element '/data archive') -and (Find-Element '/net') -and (Find-Element 'nfs4')
     }
+    Set-NativeExpansion 'Disk' $false
+    Set-NativeExpansion 'Disk I/O' $true
+    Click-Health 'Browse mountpoints for nvme0n1'
+    $null = Wait-Until 'the device browser shows its bind mounts and excludes other filesystems' {
+        (Find-Element 'Device 259:0') -and (Find-Element 'Scan disk /data archive' $button) -and
+            (Find-Element 'Scan disk /archive-bind' $button) -and !(Find-Element 'Scan disk /net' $button) -and
+            !(Find-Element 'Scan disk /' $button)
+    }
     if (Get-Content -LiteralPath $diskTrace) { throw 'Disk scanned before selecting a mount' }
     [IO.File]::WriteAllText($diskMode, 'hold')
     Click-Health 'Scan disk /data archive'
-    $null = Wait-Until 'mount ID and path reach the tool-only disk channel' {
-        Get-Content -LiteralPath $diskTrace | Where-Object { $_ -match '^scan [0-9]+ 22 /data archive$' }
+    $rootScan = '^scan [0-9]+ 22 /data archive device=259:0$'
+    $null = Wait-Until 'mount ID, device number and path reach the tool-only disk channel' {
+        Get-Content -LiteralPath $diskTrace | Where-Object { $_ -match $rootScan }
     }
     Assert-LiveShell $remote 'shell-live-during-disk-scan/'
     [IO.File]::WriteAllText($diskMode, 'sample')
@@ -262,13 +277,13 @@ try {
     Click-Health 'Up'
     $null = Wait-Until 'Up rescans the parent on the same mount' {
         (Find-Element 'Scan directory logs' $button) -and
-            @(Get-Content -LiteralPath $diskTrace | Where-Object { $_ -match '^scan [0-9]+ 22 /data archive$' }).Count -eq 2
+            @(Get-Content -LiteralPath $diskTrace | Where-Object { $_ -match $rootScan }).Count -eq 2
     }
     Remove-Item -LiteralPath $diskRelease -ErrorAction Stop
     [IO.File]::WriteAllText($diskMode, 'hold')
     Click-Health 'Rescan'
     $scan = Wait-Until 'the rescan is held before cancellation' {
-        $requests = @(Get-Content -LiteralPath $diskTrace | Where-Object { $_ -match '^scan [0-9]+ 22 /data archive$' })
+        $requests = @(Get-Content -LiteralPath $diskTrace | Where-Object { $_ -match $rootScan })
         if ($requests.Count -eq 3) { $requests[-1] }
     }
     $scanChannel = $scan.Split(' ')[1]
@@ -277,8 +292,17 @@ try {
         (Find-Element 'Disk scan stopped') -and ((Get-Content -LiteralPath $trace) -contains "close $scanChannel")
     }
     Click-Health 'Mounts'
-    $null = Wait-Until 'the mount list returns without starting a scan' { Find-Element 'Scan disk /data archive' $button }
-    Set-NativeExpansion 'Disk' $false
+    $null = Wait-Until 'the scoped mount list returns without starting a scan' {
+        (Find-Element 'Scan disk /data archive' $button) -and !(Find-Element 'Scan disk /net' $button)
+    }
+    Write-Snapshot -Cooled -Replaced
+    Click-Health 'Refresh SSH Health'
+    $null = Wait-Until 'a replacement device retires the original mount list' {
+        (Find-Element 'The selected block device changed or is unavailable.') -and
+            !(Find-Element 'Scan disk /data archive' $button)
+    }
+    Click-Health 'Back to Disk I/O'
+    Set-NativeExpansion 'Disk I/O' $false
 
     [IO.File]::WriteAllText($mode, 'reject')
     Click-Health 'Refresh SSH Health'

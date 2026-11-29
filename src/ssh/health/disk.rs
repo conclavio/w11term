@@ -104,6 +104,26 @@ impl Target {
         directory: RemotePath,
         cancel: oneshot::Receiver<()>,
     ) -> Result<Usage> {
+        self.disk_usage(None, mount_id, directory, cancel)
+    }
+
+    pub fn disk_usage_on_device_blocking(
+        self,
+        mount_id: u32,
+        device: (u32, u32),
+        directory: RemotePath,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<Usage> {
+        self.disk_usage(Some(device), mount_id, directory, cancel)
+    }
+
+    fn disk_usage(
+        self,
+        device: Option<(u32, u32)>,
+        mount_id: u32,
+        directory: RemotePath,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<Usage> {
         ensure!(
             directory.as_bytes().len() < 4096,
             "The disk scan path is too long"
@@ -112,8 +132,9 @@ impl Target {
         for byte in directory.as_bytes() {
             write!(escaped, "\\0{byte:03o}").expect("writing octal path to a string");
         }
+        let device = device.map_or_else(String::new, |(major, minor)| format!(" {major}:{minor}"));
         let command = format!(
-            "/bin/bash -c {} w11term-health-disk {mount_id} {}",
+            "/bin/bash -c {} w11term-health-disk {mount_id} {}{device}",
             triage::quote(PROBE),
             triage::quote(&escaped)
         );

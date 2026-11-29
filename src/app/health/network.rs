@@ -192,6 +192,7 @@ impl TerminalApp {
         if self.health.open
             && self.health.inventory.is_none()
             && self.health.processes.is_none()
+            && self.health.device_mounts.is_none()
             && self.health.expanded[Resource::Network as usize]
             && self.health.connection
                 == Some(Connection {

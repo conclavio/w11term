@@ -458,6 +458,9 @@ impl server::Handler for Peer {
             && let Ok(mode) = fs::read_to_string(self.root.join("disk-mode"))
         {
             let (mount, argument) = arguments.split_once(' ').unwrap();
+            let (argument, device) = argument
+                .split_once(' ')
+                .map_or((argument, None), |(path, device)| (path, Some(device)));
             let encoded = argument
                 .strip_prefix('\'')
                 .unwrap()
@@ -471,11 +474,12 @@ impl server::Handler for Peer {
                 directory.push(u8::from_str_radix(std::str::from_utf8(&chunk[2..])?, 8)?);
             }
             let directory = String::from_utf8(directory)?;
+            let device = device.map_or_else(String::new, |device| format!(" device={device}"));
             writeln!(
                 fs::OpenOptions::new()
                     .append(true)
                     .open(self.root.join("disk-trace"))?,
-                "scan {c} {mount} {directory}"
+                "scan {c} {mount} {directory}{device}"
             )?;
             let header = b"w11term-health-disk-v1\0".as_slice();
             let payload = match (mount, directory.as_str()) {

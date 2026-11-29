@@ -8,6 +8,7 @@ struct Row {
     name: String,
     usage: Option<BlockIoUsage>,
     in_flight: u32,
+    mounted: Option<disk::Device>,
 }
 
 impl Row {
@@ -20,7 +21,7 @@ impl Row {
         })
     }
 
-    fn view(&self) -> View {
+    fn view(&self, connection: Connection, sender: &LocalSender<Message>) -> View {
         let queue = format!("{} in flight", self.in_flight);
         let (activity, rate) = match self.usage {
             Some(usage) => {
@@ -38,11 +39,37 @@ impl Row {
             }
             None => (format!("Measuring I/O… · {queue}"), View::empty()),
         };
-        StackPanel::new().spacing(2.0).children((
+        let metrics = StackPanel::new().spacing(2.0).children((
             caption(&self.name),
             caption(&activity).automation_name(format!("{} · {activity}", self.name)),
             rate,
-        ))
+        ));
+        let Some(device) = self.mounted.clone() else {
+            return metrics;
+        };
+        let label = format!("Browse mountpoints for {}", self.name);
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Pixel(32.0)])
+            .column_spacing(5.0)
+            .children((
+                metrics,
+                title_tools::button(&label)
+                    .grid_column(1)
+                    .width(32.0)
+                    .height(32.0)
+                    .on_click(sender.callback(move |_| {
+                        Message::Health(Action::Disk(disk::Action::DeviceMounts {
+                            pane: connection.pane,
+                            generation: connection.generation,
+                            device: device.clone(),
+                        }))
+                    }))
+                    .content(
+                        FontIcon::new()
+                            .glyph("\u{e8b7}")
+                            .tooltip_with(title_tools::below(label)),
+                    ),
+            ))
     }
 }
 
@@ -53,7 +80,13 @@ pub(super) struct Rows {
 }
 
 impl Rows {
-    pub(super) fn new(sample: &BlockIoSample, previous: Option<&Reading>) -> Self {
+    pub(super) fn new(
+        sample: &BlockIoSample,
+        mounts: &disk::MountRows,
+        previous: Option<&Reading>,
+        connection: Connection,
+        sender: LocalSender<Message>,
+    ) -> Self {
         let previous_sample = previous.and_then(|reading| reading.snapshot.block_io.as_ref());
         let mut devices: Vec<_> = sample
             .readings(previous_sample)
@@ -64,6 +97,11 @@ impl Rows {
                     name: diagnostics::safe_text(&String::from_utf8_lossy(reading.name)),
                     usage: reading.usage,
                     in_flight: reading.in_flight,
+                    mounted: mounts.for_device(reading.identifier).map(|_| disk::Device {
+                        number: reading.identifier,
+                        sequence: reading.sequence,
+                        name: reading.name.to_vec(),
+                    }),
                 }
             })
             .collect();
@@ -100,7 +138,7 @@ impl Rows {
             revision,
             devices.len(),
             move |index| source_keys[index],
-            move |index| devices[index].view(),
+            move |index| devices[index].view(connection, &sender),
         );
         Self {
             keys,

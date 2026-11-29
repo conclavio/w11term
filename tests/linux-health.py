@@ -42,7 +42,7 @@ class HealthProbe(unittest.TestCase):
         for line in Path("/proc/self/mountinfo").read_bytes().splitlines():
             before, after = line.split(b" - ", 1)
             fields = before.split()
-            expected.add((fields[0], fields[4], after.split()[0]))
+            expected.add((fields[0], fields[4], after.split()[0], fields[2]))
         self.assertEqual({tuple(fields) for fields in records[b"mount"]}, expected)
 
         expected_pressure = set()
@@ -161,15 +161,18 @@ class HealthProbe(unittest.TestCase):
         self.assertEqual(entry[6], b"wk) x?end?z")
         self.assertIn(b"process-end\tcomplete", lines)
 
-    def disk_probe(self, path, mount_id=None):
+    def disk_probe(self, path, mount_id=None, device=None):
         if mount_id is None:
             mount_id = subprocess.check_output(
                 ["findmnt", "--noheadings", "--raw", "--output", "ID", "--target", path],
                 text=True,
             ).strip()
         encoded = "".join(f"\\0{byte:03o}" for byte in os.fsencode(path))
+        args = ["/bin/bash", ROOT / "src/ssh/health-disk-probe.sh", mount_id, encoded]
+        if device is not None:
+            args.append(device)
         return subprocess.run(
-            ["/bin/bash", ROOT / "src/ssh/health-disk-probe.sh", mount_id, encoded],
+            args,
             capture_output=True,
             timeout=8,
         )
@@ -199,6 +202,15 @@ class HealthProbe(unittest.TestCase):
             mismatch = self.disk_probe(directory, "0")
             self.assertEqual(mismatch.returncode, 2)
             self.assertIn(b"selected mount changed", mismatch.stderr)
+            device = subprocess.check_output(
+                ["findmnt", "--noheadings", "--raw", "--output", "MAJ:MIN", "--target", directory],
+                text=True,
+            ).strip()
+            self.assertEqual(self.disk_probe(directory, device=device).returncode, 0)
+            major, minor = map(int, device.split(":"))
+            mismatch_device = self.disk_probe(directory, device=f"{major}:{minor + 1}")
+            self.assertEqual(mismatch_device.returncode, 2)
+            self.assertIn(b"selected mount changed", mismatch_device.stderr)
             refused = self.disk_probe(link)
             self.assertEqual(refused.returncode, 2)
             self.assertIn(b"symbolic link", refused.stderr)

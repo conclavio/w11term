@@ -1,10 +1,18 @@
 use super::*;
-use w11term::ssh::health::{DiskUsage, Mount, RemotePath};
+use std::collections::BTreeMap;
+use w11term::ssh::health::{BlockIoSample, DiskUsage, Mount, RemotePath};
 
 pub enum Action {
+    DeviceMounts {
+        pane: u64,
+        generation: u64,
+        device: Device,
+    },
+    BackToDevices(Arc<()>),
     Mount {
         pane: u64,
         generation: u64,
+        device_number: Option<(u32, u32)>,
         mount_id: u32,
         path: RemotePath,
     },
@@ -17,8 +25,70 @@ pub enum Action {
 }
 
 #[derive(Clone)]
+pub struct Device {
+    pub(super) number: (u32, u32),
+    pub(super) sequence: u64,
+    pub(super) name: Vec<u8>,
+}
+
+impl Device {
+    fn exists(&self, snapshot: &Snapshot) -> bool {
+        snapshot.block_io.as_ref().is_some_and(|sample| {
+            sample.readings(None).any(|reading| {
+                reading.identifier == self.number
+                    && reading.sequence == self.sequence
+                    && reading.name == self.name.as_slice()
+            })
+        })
+    }
+}
+
+pub(super) struct DeviceMounts {
+    device: Device,
+    visit: Arc<()>,
+}
+
+impl DeviceMounts {
+    pub(super) fn available(&self, snapshot: &Snapshot) -> bool {
+        self.device.exists(snapshot)
+    }
+
+    fn number(&self) -> (u32, u32) {
+        self.device.number
+    }
+
+    pub(super) fn view(&self, health: &Panel, ctx: &ViewContext<TerminalApp>) -> View {
+        let visit = self.visit.clone();
+        let back = Button::new()
+            .style(ButtonStyle::Subtle)
+            .on_click(ctx.callback(move |_| message(Action::BackToDevices(visit.clone()))))
+            .content("Back to Disk I/O");
+        let name = diagnostics::safe_text(&String::from_utf8_lossy(&self.device.name));
+        let (major, minor) = self.number();
+        let body = match health.reading.as_ref() {
+            Some(reading) if self.available(&reading.snapshot) => {
+                if let Some(scan) = &health.disk {
+                    scan.view(ctx)
+                } else if let Some(rows) = reading.mounts.for_device(self.number()) {
+                    ItemsRepeater::new().virtual_source(rows.clone()).into()
+                } else {
+                    caption("No matching mountpoints in the latest sample.").into()
+                }
+            }
+            _ => caption("The selected block device changed or is unavailable.").into(),
+        };
+        StackPanel::new().spacing(5.0).children((
+            back,
+            detail(&name, &format!("Device {major}:{minor}")),
+            body,
+        ))
+    }
+}
+
+#[derive(Clone)]
 struct Location {
     mount_id: u32,
+    device_number: Option<(u32, u32)>,
     root: RemotePath,
     directory: RemotePath,
 }
@@ -50,14 +120,69 @@ fn path_label(path: &str) -> String {
     diagnostics::safe_text(path).replace('\t', "\\t")
 }
 
-pub(super) fn mount_rows(
-    mounts: &[Mount],
+pub(super) struct MountRows {
+    pub(super) all: VirtualSource,
+    devices: BTreeMap<(u32, u32), VirtualSource>,
+}
+
+impl MountRows {
+    pub(super) fn new(
+        mounts: &[Mount],
+        block_io: Option<&BlockIoSample>,
+        previous: Option<&Self>,
+        connection: Connection,
+        sender: LocalSender<Message>,
+    ) -> Self {
+        let all = mount_rows(
+            mounts.iter(),
+            previous.map(|old| &old.all),
+            connection,
+            None,
+            sender.clone(),
+        );
+        let mut grouped: BTreeMap<_, Vec<_>> = block_io
+            .into_iter()
+            .flat_map(|sample| sample.readings(None))
+            .map(|device| (device.identifier, Vec::new()))
+            .collect();
+        for mount in mounts {
+            if let Some(group) = mount
+                .device_number
+                .and_then(|number| grouped.get_mut(&number))
+            {
+                group.push(mount);
+            }
+        }
+        let devices = grouped
+            .into_iter()
+            .filter(|(_, mounts)| !mounts.is_empty())
+            .map(|(number, mounts)| {
+                let source = mount_rows(
+                    mounts.into_iter(),
+                    previous.and_then(|old| old.for_device(number)),
+                    connection,
+                    Some(number),
+                    sender.clone(),
+                );
+                (number, source)
+            })
+            .collect();
+        Self { all, devices }
+    }
+
+    pub(super) fn for_device(&self, number: (u32, u32)) -> Option<&VirtualSource> {
+        self.devices.get(&number)
+    }
+}
+
+fn mount_rows<'a>(
+    mounts: impl Iterator<Item = &'a Mount>,
     old: Option<&VirtualSource>,
     connection: Connection,
+    device_number: Option<(u32, u32)>,
     sender: LocalSender<Message>,
 ) -> VirtualSource {
     let mounts: Vec<_> = mounts
-        .iter()
         .map(|mount| {
             let label = path_label(&mount.path.display());
             let filesystem = diagnostics::safe_text(&mount.filesystem);
@@ -91,6 +216,7 @@ pub(super) fn mount_rows(
                     message(Action::Mount {
                         pane: connection.pane,
                         generation: connection.generation,
+                        device_number,
                         mount_id,
                         path: path.clone(),
                     })
@@ -117,9 +243,14 @@ impl Navigation {
     }
 
     pub(super) fn mount_exists(&self, mounts: &[Mount]) -> bool {
-        mounts
-            .iter()
-            .any(|mount| mount.id == self.location.mount_id && mount.path == self.location.root)
+        mounts.iter().any(|mount| {
+            mount.id == self.location.mount_id
+                && mount.path == self.location.root
+                && self
+                    .location
+                    .device_number
+                    .is_none_or(|number| mount.device_number == Some(number))
+        })
     }
 
     fn apply(&mut self, result: Result<Box<DiskUsage>, String>, sender: LocalSender<Message>) {
@@ -217,29 +348,83 @@ impl Navigation {
 impl TerminalApp {
     pub(super) fn health_disk_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let health = &self.health;
-        if !health.open || !health.expanded[Resource::Disk as usize] {
+        if !health.open {
             return;
         }
         let Some(connection) = health.connection else {
+            return;
+        };
+        let action = match action {
+            Action::DeviceMounts {
+                pane,
+                generation,
+                device,
+            } => {
+                if health.device_mounts.is_none()
+                    && health.expanded[Resource::BlockIo as usize]
+                    && connection == (Connection { pane, generation })
+                    && self.profile_connection()
+                        == Some(flame_graph::Connection { pane, generation })
+                    && health.reading.as_ref().is_some_and(|reading| {
+                        device.exists(&reading.snapshot)
+                            && reading.mounts.for_device(device.number).is_some()
+                    })
+                {
+                    self.health.disk = None;
+                    self.health.device_mounts = Some(DeviceMounts {
+                        device,
+                        visit: Arc::new(()),
+                    });
+                }
+                return;
+            }
+            Action::BackToDevices(visit) => {
+                if health
+                    .device_mounts
+                    .as_ref()
+                    .is_some_and(|scope| Arc::ptr_eq(&scope.visit, &visit))
+                {
+                    self.health.disk = None;
+                    self.health.device_mounts = None;
+                }
+                return;
+            }
+            action => action,
+        };
+        let scope = if let Some(device) = &health.device_mounts {
+            if !health
+                .reading
+                .as_ref()
+                .is_some_and(|reading| device.available(&reading.snapshot))
+            {
+                return;
+            }
+            Some(device.number())
+        } else if health.expanded[Resource::Disk as usize] {
+            None
+        } else {
             return;
         };
         let location = match action {
             Action::Mount {
                 pane,
                 generation,
+                device_number,
                 mount_id,
                 path,
-            } if connection == (Connection { pane, generation })
+            } if scope == device_number
+                && connection == (Connection { pane, generation })
                 && health.reading.as_ref().is_some_and(|reading| {
-                    reading
-                        .snapshot
-                        .mounts
-                        .iter()
-                        .any(|mount| mount.id == mount_id && mount.path == path)
+                    reading.snapshot.mounts.iter().any(|mount| {
+                        mount.id == mount_id
+                            && mount.path == path
+                            && scope.is_none_or(|number| mount.device_number == Some(number))
+                    })
                 }) =>
             {
                 Location {
                     mount_id,
+                    device_number,
                     root: path.clone(),
                     directory: path,
                 }
@@ -305,7 +490,11 @@ impl TerminalApp {
         let target = session.health_target(connection.generation);
         let ticket = Arc::new(());
         let (cancel, canceled) = oneshot::channel();
-        let (mount_id, directory) = (location.mount_id, location.directory.clone());
+        let (mount_id, device_number, directory) = (
+            location.mount_id,
+            location.device_number,
+            location.directory.clone(),
+        );
         self.health.pending = None;
         self.health.disk_revision = self.health.disk_revision.wrapping_add(1);
         self.health.disk = Some(Navigation {
@@ -321,7 +510,11 @@ impl TerminalApp {
         ctx.spawn_background_with_rejection(
             move |_| {
                 let result = target
-                    .and_then(|target| target.disk_usage_blocking(mount_id, directory, canceled))
+                    .and_then(|target| match device_number {
+                        Some(number) => target
+                            .disk_usage_on_device_blocking(mount_id, number, directory, canceled),
+                        None => target.disk_usage_blocking(mount_id, directory, canceled),
+                    })
                     .map(Box::new)
                     .map_err(|error| format!("{error:#}"));
                 message(Action::Finished(ticket, result))

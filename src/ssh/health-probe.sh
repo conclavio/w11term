@@ -76,7 +76,7 @@ awk 'function network(    path, line, scan, row, separator, name, counters, inde
      }
      FILENAME == "/proc/self/mountinfo" {
          for (i = 7; i < NF; i++)
-             if ($i == "-") { printf "mount\t%s\t%s\t%s\n", $1, $5, $(i + 1); break }
+             if ($i == "-") { printf "mount\t%s\t%s\t%s\t%s\n", $1, $5, $(i + 1), $3; break }
      }
      END {
          network()

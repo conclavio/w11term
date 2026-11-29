@@ -57,7 +57,7 @@ struct Reading {
     cpu: Option<u8>,
     cpu_window: cpu_history::Window,
     cores: VirtualSource,
-    mounts: VirtualSource,
+    mounts: disk::MountRows,
     network: Option<network::Rows>,
     block_io: Option<block_io::Rows>,
     rankings: Option<Rankings>,
@@ -86,6 +86,7 @@ pub(super) struct Panel {
     reading: Option<Reading>,
     error: Option<String>,
     disk: Option<disk::Navigation>,
+    device_mounts: Option<disk::DeviceMounts>,
     disk_revision: u64,
     inventory: Option<inventory::Browser>,
     processes: Option<process_list::Browser>,
@@ -124,6 +125,7 @@ impl Panel {
         self.pending = None;
         self.reading = None;
         self.disk = None;
+        self.device_mounts = None;
         self.next_sample = None;
         self.last_process_start = None;
         self.cpu_history = cpu_history::History::default();
@@ -144,7 +146,7 @@ impl Panel {
     fn set_expanded(&mut self, index: usize, open: bool) {
         let was_sampling_processes = self.wants_processes();
         self.expanded[index] = open;
-        if index == Resource::Disk as usize && !open {
+        if index == Resource::Disk as usize && !open && self.device_mounts.is_none() {
             self.disk = None;
         }
         self.adjust_process_sampling(was_sampling_processes);
@@ -173,6 +175,7 @@ impl Panel {
             Action::Open
                 if self.connection.is_some()
                     && self.inventory.is_none()
+                    && self.device_mounts.is_none()
                     && self.processes.is_none() =>
             {
                 self.disk = None;
@@ -228,6 +231,10 @@ impl Panel {
                     .disk
                     .as_ref()
                     .is_some_and(|disk| !disk.mount_exists(&snapshot.mounts))
+                    || self
+                        .device_mounts
+                        .as_ref()
+                        .is_some_and(|mounts| !mounts.available(&snapshot))
                 {
                     self.disk = None;
                 }
@@ -276,16 +283,17 @@ impl Reading {
             .network
             .as_ref()
             .map(|network| network::Rows::new(network, previous));
+        let mounts = disk::MountRows::new(
+            &snapshot.mounts,
+            snapshot.block_io.as_ref(),
+            previous.map(|before| &before.mounts),
+            connection,
+            sender.clone(),
+        );
         let block_io = snapshot
             .block_io
             .as_ref()
-            .map(|sample| block_io::Rows::new(sample, previous));
-        let mounts = disk::mount_rows(
-            &snapshot.mounts,
-            previous.map(|before| &before.mounts),
-            connection,
-            sender,
-        );
+            .map(|sample| block_io::Rows::new(sample, &mounts, previous, connection, sender));
         let rankings = match &snapshot.processes {
             Processes::Sample(sample) => {
                 let previous = before.and_then(|before| match &before.processes {
@@ -454,10 +462,14 @@ impl TerminalApp {
             Action::Close => self.health.close(),
             Action::Refresh => self.health.next_sample = None,
             Action::Expanded(index, open) => self.health.set_expanded(index, open),
-            Action::Disk(action) if self.health.inventory.is_none() => {
+            Action::Disk(action)
+                if self.health.inventory.is_none() && self.health.processes.is_none() =>
+            {
                 self.health_disk_action(action, ctx)
             }
-            Action::Inventory(action) => self.health_inventory_action(action, ctx),
+            Action::Inventory(action) if self.health.device_mounts.is_none() => {
+                self.health_inventory_action(action, ctx)
+            }
             Action::Control(action) => self.health_control_action(action, ctx),
             Action::Processes(process_list::Action::Profile(visit, pid, started))
                 if self.health.open =>
@@ -583,6 +595,8 @@ impl TerminalApp {
             (inventory.title(), inventory.refresh_label())
         } else if processes.is_some() {
             (process_list::TITLE, process_list::REFRESH)
+        } else if health.device_mounts.is_some() {
+            ("Device mounts", "Refresh SSH Health")
         } else {
             ("Health", "Refresh SSH Health")
         };
@@ -608,6 +622,12 @@ impl TerminalApp {
                 health.connection.is_some(),
                 self.flame_graph.pending.is_none(),
                 ctx,
+            ));
+        } else if let Some(device_mounts) = &health.device_mounts {
+            body.extend(sampling_label(health));
+            body.push(KeyedView::new(
+                "device-mounts",
+                device_mounts.view(health, ctx),
             ));
         } else {
             let open = |column, label, accessible, action: fn() -> Message| {
@@ -834,7 +854,7 @@ fn health_resources(
             health.disk.as_ref().map_or_else(
                 || {
                     ItemsRepeater::new()
-                        .virtual_source(reading.mounts.clone())
+                        .virtual_source(reading.mounts.all.clone())
                         .into()
                 },
                 |disk| disk.view(ctx),
