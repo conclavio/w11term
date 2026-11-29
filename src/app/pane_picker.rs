@@ -1,4 +1,5 @@
 use super::*;
+use command_palette::{CommandResults, Search};
 use tab_windows::{PaneDestination, SearchScope, SearchTarget};
 use w11term::terminal::{BookmarkEntry, BookmarkScreen, FrameStore, Snapshot};
 mod running_commands;
@@ -391,7 +392,7 @@ pub(super) struct Picker {
     input: ElementRef<TextBox>,
     default_side: ElementRef<Button>,
     matches: Vec<Choice>,
-    commands: Vec<command_palette::Row>,
+    commands: CommandResults,
     palette_pin: std::cell::OnceCell<Callback<()>>,
     pub(super) palette_search_help: bool,
     bookmarks: Option<Result<Vec<BookmarkEntry>, &'static str>>,
@@ -442,11 +443,27 @@ impl Picker {
             .clone()
     }
 
+    pub(super) fn palette_availability_control(
+        &self,
+        checked: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let launch = self.launch.clone();
+        CheckBox::new()
+            .automation_name("Available actions only")
+            .is_checked(checked)
+            .on_is_checked_changed(
+                ctx.callback(move |checked| Message::PaletteAvailable(launch.clone(), checked)),
+            )
+            .content("Available actions only")
+            .tooltip_with(title_tools::below("Available actions only · F6"))
+    }
+
     pub(super) fn selected_closed_tab(&self) -> Option<TabId> {
         if self.mode != Mode::Commands(command_palette::Search::ClosedTabs) {
             return None;
         }
-        let entry = self.commands.get(self.selected)?;
+        let entry = self.commands.rows.get(self.selected)?;
         match entry.id {
             command_palette::CommandId::ReopenTabFromHistory(group) if entry.enabled => Some(group),
             _ => None,
@@ -457,9 +474,9 @@ impl Picker {
         let Mode::Commands(command_palette::Search::Bookmarks(_, screen)) = self.mode else {
             return false;
         };
-        !self.commands.is_empty()
+        !self.commands.rows.is_empty()
             && (frame.bookmark_screen() != Some(screen)
-                || self.commands.iter().any(|choice| {
+                || self.commands.rows.iter().any(|choice| {
                     matches!(
                         choice.id,
                         command_palette::CommandId::OpenScrollbackBookmark(_, _, row)
@@ -562,7 +579,7 @@ impl Picker {
 
     fn result_count(&self) -> usize {
         match self.mode {
-            Mode::Commands(_) => self.commands.len(),
+            Mode::Commands(_) => self.commands.rows.len(),
             Mode::Text => self.text.rows.len(),
             _ => self.matches.len(),
         }
@@ -575,7 +592,7 @@ impl Picker {
         let page_size = match self.mode {
             Mode::Placement { .. } => return None,
             Mode::Commands(search) => {
-                command_palette::page_layout(&self.commands, &self.query, search, app).page_size
+                command_palette::page_layout(&self.commands, search, app).page_size
             }
             Mode::Text => Self::text_page_size(app.window_height),
             _ => self.search_layout(app).page_size,
@@ -1309,12 +1326,12 @@ impl TerminalApp {
         })
     }
 
-    fn picker_command_rows(&self, mode: Mode, query: &str) -> Vec<command_palette::Row> {
+    fn picker_command_rows(&self, mode: Mode, query: &str) -> CommandResults {
         let fuzzy = self
             .picker
             .as_ref()
             .is_some_and(|picker| picker.mode == mode && picker.fuzzy_search);
-        match mode {
+        let rows = match mode {
             Mode::Commands(command_palette::Search::Tabs) => self.tab_search_rows(query),
             Mode::Commands(command_palette::Search::Windows) => self.window_search_rows(query),
             Mode::Commands(command_palette::Search::ClosedTabs) => self.closed_tab_rows(query),
@@ -1365,8 +1382,9 @@ impl TerminalApp {
             Mode::Commands(command_palette::Search::WindowGroupRuns(scope)) => {
                 self.window_group_run_rows(scope, query, fuzzy)
             }
-            _ => self.command_rows(query),
-        }
+            _ => return self.command_rows(query),
+        };
+        rows.into()
     }
 
     pub(super) fn refresh_open_commands(&mut self) {
@@ -1379,9 +1397,10 @@ impl TerminalApp {
         let commands = self.picker_command_rows(picker.mode, &picker.query);
         let selected = picker
             .commands
+            .rows
             .get(picker.selected)
-            .and_then(|previous| commands.iter().position(|row| row.id == previous.id))
-            .unwrap_or_else(|| picker.selected.min(commands.len().saturating_sub(1)));
+            .and_then(|previous| commands.rows.iter().position(|row| row.id == previous.id))
+            .unwrap_or_else(|| picker.selected.min(commands.rows.len().saturating_sub(1)));
         let picker = self.picker.as_mut().unwrap();
         picker.commands = commands;
         picker.selected = selected;
@@ -1435,8 +1454,26 @@ impl TerminalApp {
         }) else {
             return;
         };
-        if let Some(row) = picker.commands.get(picker.selected) {
+        if let Some(row) = picker.commands.rows.get(picker.selected) {
             self.pinned_palette_actions.toggle(row);
+            self.refresh_open_commands();
+            self.focus_picker_input(0, ctx);
+        }
+    }
+
+    pub(super) fn set_palette_available(
+        &mut self,
+        launch: Option<&Arc<()>>,
+        enabled: bool,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.palette_available_only != enabled
+            && self.picker.as_ref().is_some_and(|picker| {
+                picker.mode == Mode::Commands(Search::Window)
+                    && launch.is_none_or(|launch| Arc::ptr_eq(&picker.launch, launch))
+            })
+        {
+            self.palette_available_only = enabled;
             self.refresh_open_commands();
             self.focus_picker_input(0, ctx);
         }
@@ -1448,7 +1485,9 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         let Some(picker) = &self.picker else { return };
-        if !picker.mode.has_commands() || !picker.commands.iter().any(|r| r.id == id && r.enabled) {
+        if !picker.mode.has_commands()
+            || !picker.commands.rows.iter().any(|r| r.id == id && r.enabled)
+        {
             return;
         }
         // A profile, pane, selection, or remote connection can change while the palette is open.
@@ -1468,14 +1507,14 @@ impl TerminalApp {
             }
             return;
         }
-        let rows = self.picker_command_rows(picker.mode, &picker.query);
-        if let Some(row) = rows.iter().find(|row| row.id == id && row.enabled) {
+        let commands = self.picker_command_rows(picker.mode, &picker.query);
+        if let Some(row) = commands.rows.iter().find(|row| row.id == id && row.enabled) {
             if picker.mode == Mode::Commands(command_palette::Search::Window) {
                 self.recent_palette_actions.record(row);
             }
             self.run_palette_command(id, ctx);
         } else if let Some(picker) = &mut self.picker {
-            picker.commands = rows;
+            picker.commands = commands;
             picker.move_by(0);
         }
     }
@@ -1587,7 +1626,7 @@ impl TerminalApp {
             self.pinned_palette_actions.reload();
         }
         let (matches, commands) = if previous.is_some() {
-            (vec![], vec![])
+            (vec![], CommandResults::default())
         } else if mode.has_commands() {
             if matches!(
                 mode,
@@ -1609,16 +1648,16 @@ impl TerminalApp {
             }
             (vec![], self.picker_command_rows(mode, ""))
         } else if mode == Mode::Text {
-            (vec![], vec![])
+            (vec![], CommandResults::default())
         } else {
-            (self.picker_choices(mode, ""), vec![])
+            (self.picker_choices(mode, ""), CommandResults::default())
         };
         let active = self.tabs.active().and_then(AppTab::pane_id);
         let selected_tab = (mode == Mode::Commands(command_palette::Search::Tabs))
             .then(|| self.tabs.active_group_id())
             .flatten()
             .and_then(|group| {
-                commands.iter().position(|row| {
+                commands.rows.iter().position(|row| {
                     row.id == command_palette::CommandId::FocusTab(self.registry.window_id(), group)
                 })
             });
@@ -1823,7 +1862,7 @@ impl TerminalApp {
         if let Some(picker) = &self.picker
             && picker.mode.has_commands()
         {
-            if let Some(row) = picker.commands.get(picker.selected) {
+            if let Some(row) = picker.commands.rows.get(picker.selected) {
                 self.choose_command(row.id.clone(), ctx);
             }
             return;

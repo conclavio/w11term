@@ -25,6 +25,16 @@ function Get-CommandPageEnd([int]$First) {
     }
 }
 
+function Wait-Availability([System.Windows.Automation.ToggleState]$Expected) {
+    return Wait-Until "available-actions filter is $Expected" {
+        $check = Find-Element 'Available actions only' ([System.Windows.Automation.ControlType]::CheckBox)
+        if ($check) {
+            $toggle = $check.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+            if ($toggle.Current.ToggleState -eq $Expected) { $toggle }
+        }
+    }
+}
+
 function Wait-PowerShellTerminal([uint64]$Pane) {
     $null = Wait-Until "PowerShell terminal document for pane $Pane" {
         $doc = Find-Element ('Terminal ' + [char]0xb7 + ' Palette PowerShell') ([System.Windows.Automation.ControlType]::Document)
@@ -75,6 +85,30 @@ try {
     }
     Press-Key 13
     if (!(Find-Element 'Search commands')) { throw 'Enter executed a disabled command' }
+    $moveQuery = '^move\ pane\ to\ existing\ tab'
+    $null = Search-Command $field $moveQuery $moveAction
+    $null = Wait-Availability Off
+    Press-Key 0x75 # F6
+    $null = Wait-Availability On
+    $null = Wait-Until 'the scope hides the unavailable exact match' {
+        (Find-Element 'No available commands match') -and !(Find-Element $moveAction)
+    }
+    $field = Wait-PickerEditor 'Search commands' 'changing the availability filter'
+    if ($field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $moveQuery) {
+        throw 'The availability filter changed the command query'
+    }
+    if (!(Search-Command $field "^sett 'settings'" 'Settings').Current.IsEnabled) {
+        throw 'The availability filter removed an enabled command'
+    }
+    Press-Key 0x1b
+    $null = Wait-Until 'filtered palette to close' { !(Find-Element 'Search commands') }
+    Wait-Focus $remote
+    $field = Open-Palette $moveAction
+    (Wait-Availability On).Toggle()
+    $null = Wait-Availability Off
+    $field = Wait-PickerEditor 'Search commands' 'clearing the availability filter'
+    $disabled = Search-Command $field $moveQuery $moveAction
+    if ($disabled.Current.IsEnabled) { throw 'Clearing the filter must restore the disabled command' }
     # These are addressed to the fixture HWND. They must never reach the SSH channel.
     Post-Key 0x102 ([uint32][char]'z')
     Press-Key 0x28

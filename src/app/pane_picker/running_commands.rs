@@ -99,7 +99,7 @@ impl Picker {
         if self.mode != Mode::Commands(Search::RunningCommands) {
             return None;
         }
-        match self.commands.get(self.selected)?.id {
+        match self.commands.rows.get(self.selected)?.id {
             CommandId::FocusRunningCommand(pane, target) => Some((pane, target)),
             _ => None,
         }

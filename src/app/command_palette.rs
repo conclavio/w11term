@@ -252,6 +252,55 @@ pub(super) struct Row {
     pub enabled: bool,
 }
 
+#[derive(Default)]
+pub(super) struct CommandResults {
+    pub(super) rows: Vec<Row>,
+    pinned_count: usize,
+    recent_count: usize,
+}
+
+impl From<Vec<Row>> for CommandResults {
+    fn from(rows: Vec<Row>) -> Self {
+        Self {
+            rows,
+            ..Self::default()
+        }
+    }
+}
+
+impl CommandResults {
+    fn window(
+        mut rows: Vec<Row>,
+        query: &str,
+        available_only: bool,
+        pins: &PinnedActions,
+        recent: &RecentActions,
+    ) -> Self {
+        pins.add_unavailable(&mut rows);
+        let mut rows = filter_commands(rows, query);
+        let (pinned_count, recent_count) = if query.trim().is_empty() {
+            let pinned = pins.promote(&mut rows);
+            let recent = recent.promote(&mut rows[pinned..]);
+            let shown = if available_only {
+                rows[..pinned].iter().filter(|row| row.enabled).count()
+            } else {
+                pinned
+            };
+            (shown, recent)
+        } else {
+            (0, 0)
+        };
+        if available_only {
+            rows.retain(|row| row.enabled);
+        }
+        Self {
+            rows,
+            pinned_count,
+            recent_count,
+        }
+    }
+}
+
 impl Row {
     fn saved_command_name(&self) -> Option<&str> {
         match &self.id {
@@ -570,7 +619,7 @@ impl TerminalApp {
         )
     }
 
-    pub(super) fn command_rows(&self, query: &str) -> Vec<Row> {
+    pub(super) fn command_rows(&self, query: &str) -> CommandResults {
         let mut rows = vec![Row {
             id: CommandId::FindSavedManuals,
             label: FIND_SAVED_MANUAL_LABEL.into(),
@@ -1043,13 +1092,13 @@ impl TerminalApp {
                 }));
             }
         }
-        self.pinned_palette_actions.add_unavailable(&mut rows);
-        let mut rows = filter_commands(rows, query);
-        if query.trim().is_empty() {
-            let pinned = self.pinned_palette_actions.promote(&mut rows);
-            self.recent_palette_actions.promote(&mut rows[pinned..]);
-        }
-        rows
+        CommandResults::window(
+            rows,
+            query,
+            self.palette_available_only,
+            &self.pinned_palette_actions,
+            &self.recent_palette_actions,
+        )
     }
 
     fn saved_command_target_ready(&self, target: SavedCommandTarget) -> bool {
@@ -1520,8 +1569,7 @@ pub(super) struct PageLayout<'a> {
 }
 
 pub(super) fn page_layout<'a>(
-    rows: &[Row],
-    query: &str,
+    results: &CommandResults,
     mode: Search,
     app: &'a TerminalApp,
 ) -> PageLayout<'a> {
@@ -1546,22 +1594,18 @@ pub(super) fn page_layout<'a>(
         running.map_or(332.0, pane_picker::Picker::running_controls_height)
     } else if mode.fuzzy_search_label().is_some() {
         192.0
-    } else if mode == Search::ClosedTabs && !rows.is_empty() {
+    } else if mode == Search::ClosedTabs && !results.rows.is_empty() {
         196.0
     } else if mode == Search::Window {
-        198.0
+        234.0
     } else {
         156.0
     };
-    let (pinned_count, recent_count) = if mode == Search::Window && query.trim().is_empty() {
-        let pinned = app.pinned_palette_actions.visible_count(rows);
-        (
-            pinned,
-            app.recent_palette_actions.visible_count(&rows[pinned..]),
-        )
-    } else {
-        (0, 0)
-    };
+    let CommandResults {
+        pinned_count,
+        recent_count,
+        ..
+    } = *results;
     let pin_error = (mode == Search::Window)
         .then_some(app.pinned_palette_actions.error.as_deref())
         .flatten();
@@ -1592,7 +1636,7 @@ pub(super) fn page_layout<'a>(
 }
 
 pub(super) fn view(
-    rows: &[Row],
+    commands: &CommandResults,
     selected: usize,
     query: &str,
     input: &ElementRef<TextBox>,
@@ -1607,7 +1651,8 @@ pub(super) fn view(
         recent_count,
         pin_error,
         workspace_status,
-    } = page_layout(rows, query, mode, app);
+    } = page_layout(commands, mode, app);
+    let rows = &commands.rows;
     let show_help = help_height > 0.0;
     let narrow_history = app.width < 520.0;
     let running = app
@@ -1837,6 +1882,8 @@ pub(super) fn view(
                     .unwrap_or_else(|| {
                         if mode.is_profiles() && app.profile_error.is_some() {
                             "Could not load profiles"
+                        } else if mode == Search::Window && app.palette_available_only {
+                            "No available commands match"
                         } else {
                             mode.empty(query)
                         }
@@ -1900,6 +1947,13 @@ pub(super) fn view(
         .picker
         .as_ref()
         .map_or_else(View::empty, |picker| picker.fuzzy_search_control(ctx));
+    let availability = if mode == Search::Window {
+        app.picker.as_ref().map_or_else(View::empty, |picker| {
+            picker.palette_availability_control(app.palette_available_only, ctx)
+        })
+    } else {
+        View::empty()
+    };
     let reopen_window = if mode == Search::ClosedTabs && !rows.is_empty() {
         let group = app
             .picker
@@ -1937,6 +1991,7 @@ pub(super) fn view(
     pane_picker::Picker::overlay(
         StackPanel::new().spacing(6.0).children((
             search,
+            availability,
             if show_help {
                 search_help(help_height, mode)
             } else {

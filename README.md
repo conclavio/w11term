@@ -75,7 +75,9 @@ Open **More → Command palette…** or press **Ctrl+Shift+K** to search actions
 
 With an empty search, **Recent actions** shows up to six actions you chose from the palette, newest first. The list belongs to the current window and shows actions available in the current tab or pane. Typing a query uses the usual search ranking.
 
-Highlight an action and choose **Pin selected action**, or press **Ctrl+Enter**, to keep it in **Pinned actions** above recents. Pins are shared across windows and survive app restarts. Press the same shortcut or choose **Unpin selected action** to remove a pin. Unavailable pins stay visible and can still be removed.
+Check **Available actions only** or press **F6** in the command palette to hide actions you cannot run from the current tab or pane. The window remembers the filter when you reopen the palette. Clear it to see unavailable commands and manage any hidden pins.
+
+Highlight an action and choose **Pin selected action**, or press **Ctrl+Enter**, to keep it in **Pinned actions** above recents. Pins are shared across windows and survive app restarts. Press the same shortcut or choose **Unpin selected action** to remove a pin.
 
 Matching letters appear in bold in the command name or keyboard shortcut, so you can see which parts of each result matched your query.
 

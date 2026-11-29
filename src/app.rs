@@ -1409,6 +1409,7 @@ pub struct TerminalApp {
     picker: Option<pane_picker::Picker>,
     recent_palette_actions: command_palette::RecentActions,
     pinned_palette_actions: command_palette::PinnedActions,
+    palette_available_only: bool,
     running_interrupt_pending: Option<pane_picker::PendingRunningInterrupt>,
     remote_text_reveal: Option<u64>,
     title_editor: Option<tab_title::Editor>,
@@ -1469,6 +1470,7 @@ pub enum Message {
     InspectSshRoute(u64, bool),
     PaletteChoose(command_palette::CommandId),
     PaletteTogglePin(Arc<()>),
+    PaletteAvailable(Arc<()>, bool),
     PickerQuery(String),
     OpenRunningCommands,
     RunningCommandsTick(Arc<()>),
@@ -5999,6 +6001,7 @@ impl Component for TerminalApp {
             picker: None,
             recent_palette_actions: command_palette::RecentActions::default(),
             pinned_palette_actions: command_palette::PinnedActions::default(),
+            palette_available_only: false,
             running_interrupt_pending: None,
             remote_text_reveal: None,
             title_editor: None,
@@ -6140,6 +6143,7 @@ impl Component for TerminalApp {
                     saved_commands::Edit::Name(_) | saved_commands::Edit::Text(_)
                 )
                 | Message::PickerQuery(..)
+                | Message::PaletteAvailable(..)
                 | Message::RunningCommandsTick(..)
                 | Message::PickerFuzzy(..)
                 | Message::RunningInterrupt(..)
@@ -6422,6 +6426,9 @@ impl Component for TerminalApp {
             Message::HostGroup(action) => self.handle_host_group(action, context),
             Message::PaletteChoose(id) => self.choose_command(id, context),
             Message::PaletteTogglePin(launch) => self.toggle_palette_pin(Some(&launch), context),
+            Message::PaletteAvailable(launch, enabled) => {
+                self.set_palette_available(Some(&launch), enabled, context);
+            }
             Message::PickerQuery(query) => self.filter_picker(query, context),
             Message::OpenRunningCommands => self.open_running_commands(context),
             Message::RunningCommandsTick(launch) => self.refresh_running_commands(&launch),
@@ -7665,6 +7672,9 @@ impl Component for TerminalApp {
                 Shortcut::PickerHistoryOption(option) => self.cycle_window_history(option, context),
                 Shortcut::PickerSaveHistory => self.save_window_history(context),
                 Shortcut::PickerToggleFuzzy => self.toggle_picker_fuzzy(context),
+                Shortcut::PaletteToggleAvailable => {
+                    self.set_palette_available(None, !self.palette_available_only, context);
+                }
                 Shortcut::PickerWatchRunningCommand => self.toggle_selected_running_command_watch(),
                 Shortcut::PickerRunningOutput => self.toggle_running_command_output(),
                 Shortcut::PickerReviewRunningInterrupt => {

@@ -268,6 +268,7 @@ pub enum Shortcut {
     PickerHistoryOption(HistoryPickerOption),
     PickerSaveHistory,
     PickerToggleFuzzy,
+    PaletteToggleAvailable,
     PickerWatchRunningCommand,
     PickerRunningOutput,
     PickerReviewRunningInterrupt,
@@ -1768,6 +1769,9 @@ impl State {
                     (PickerStage::CommandHistory, 0x75) if modifiers().is_empty() => {
                         Shortcut::PickerHistoryOption(HistoryPickerOption::Fuzzy)
                     }
+                    (PickerStage::Palette, 0x75) if modifiers().is_empty() => {
+                        Shortcut::PaletteToggleAvailable
+                    }
                     (PickerStage::CommandHistory, 0x76) if modifiers().is_empty() => {
                         Shortcut::PickerHistoryOption(HistoryPickerOption::Status)
                     }
@@ -3079,7 +3083,7 @@ mod tests {
             wParam: WPARAM(vk),
             ..Default::default()
         };
-        for vk in [0x76, 0x70, 0x09, 0x28, 0x26, 0x22, 0x21] {
+        for vk in [0x76, 0x70, 0x75, 0x09, 0x28, 0x26, 0x22, 0x21] {
             assert!(state.handle(&key(WM_KEYDOWN, vk)));
             assert!(state.handle(&key(WM_KEYUP, vk)));
         }
@@ -3093,6 +3097,7 @@ mod tests {
             [
                 Shortcut::CommandPalette,
                 Shortcut::PickerSearchHelp,
+                Shortcut::PaletteToggleAvailable,
                 Shortcut::PickerMove(1),
                 Shortcut::PickerMove(1),
                 Shortcut::PickerMove(-1),

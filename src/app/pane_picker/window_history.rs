@@ -60,7 +60,11 @@ impl Drop for Search {
 
 impl Picker {
     fn selected_window_command(&self) -> Option<(Selection, Option<Range<usize>>)> {
-        let row = self.commands.get(self.selected).filter(|row| row.enabled)?;
+        let row = self
+            .commands
+            .rows
+            .get(self.selected)
+            .filter(|row| row.enabled)?;
         match &row.id {
             command_palette::CommandId::OpenWindowCommand(pane, link, hit) => {
                 Some(((*pane, *link), hit.clone()))
@@ -85,7 +89,7 @@ impl Picker {
                 })
             })
             .unwrap_or(0);
-        self.commands = rows;
+        self.commands = rows.into();
     }
 
     pub(super) fn uses_history_worker(&self) -> bool {
@@ -376,7 +380,7 @@ impl TerminalApp {
             picker.set_window_history_rows(rows, selection);
             return;
         }
-        picker.commands.clear();
+        picker.commands = CommandResults::default();
         let request = Arc::new(());
         let rejected = Message::WindowHistory(Action::Ready(request.clone(), None));
         picker.window_history.request = Some(request.clone());

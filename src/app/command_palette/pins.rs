@@ -159,13 +159,6 @@ impl PinnedActions {
         }
         count
     }
-
-    pub(super) fn visible_count(&self, rows: &[Row]) -> usize {
-        self.entries
-            .iter()
-            .filter(|entry| unique_match(rows, entry).is_some())
-            .count()
-    }
 }
 
 #[cfg(test)]
@@ -217,5 +210,33 @@ mod tests {
             assert!(matches!(rows[0].id, CommandId::UnavailablePin(_)));
             assert_eq!(pins.selected_state(&rows[0]), Some(true));
         }
+    }
+
+    #[test]
+    fn availability_keeps_the_original_pin_resolution_and_recent_sections() {
+        let pins = pins();
+        let mut recent = RecentActions::default();
+        recent.record(&settings());
+        let rows = || {
+            let mut disabled = rename(9);
+            disabled.enabled = false;
+            vec![rename(8), disabled, settings()]
+        };
+        let all = CommandResults::window(rows(), "", false, &pins, &recent);
+        assert_eq!((all.pinned_count, all.recent_count), (1, 1));
+        assert!(matches!(all.rows[0].id, CommandId::UnavailablePin(_)));
+
+        // Hiding the second candidate must not make the first an unambiguous pin.
+        let available = CommandResults::window(rows(), "", true, &pins, &recent);
+        assert_eq!((available.pinned_count, available.recent_count), (0, 1));
+        assert_eq!(available.rows[0].label, "Settings");
+        assert_eq!(available.rows[1].id, rename(8).id);
+        assert_eq!(available.rows.len(), 2);
+
+        let filtered =
+            CommandResults::window(rows(), "^rename rnm !unavailable", true, &pins, &recent);
+        assert_eq!((filtered.pinned_count, filtered.recent_count), (0, 0));
+        assert_eq!(filtered.rows.len(), 1);
+        assert_eq!(filtered.rows[0].id, rename(8).id);
     }
 }

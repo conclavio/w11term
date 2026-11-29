@@ -61,10 +61,10 @@ impl HistoryExport {
             search_mode: if options.fuzzy { "fuzzy" } else { "literal" },
             include_output: options.searches_output(),
             expired_results: 0,
-            commands: Vec::with_capacity(picker.commands.len()),
+            commands: Vec::with_capacity(picker.commands.rows.len()),
         };
         let mut panes = HashMap::new();
-        for row in &picker.commands {
+        for row in &picker.commands.rows {
             let command_palette::CommandId::OpenWindowCommand(pane, link, hit) = &row.id else {
                 continue;
             };
@@ -140,7 +140,7 @@ impl Picker {
         Button::new()
             .style(ButtonStyle::Subtle)
             .horizontal_alignment(HorizontalAlignment::Right)
-            .is_enabled(app.export.pending.is_none() && !self.commands.is_empty())
+            .is_enabled(app.export.pending.is_none() && !self.commands.rows.is_empty())
             .on_click(ctx.callback(move |_| Message::WindowHistory(Action::Save(launch.clone()))))
             .content("Save results as JSON…")
             .tooltip_with(title_tools::below("Save history results · Ctrl+S"))
@@ -154,7 +154,7 @@ impl TerminalApp {
         }
         let Some(picker) = self.picker.as_ref().filter(|picker| {
             picker.mode == Mode::Commands(command_palette::Search::CommandHistory)
-                && !picker.commands.is_empty()
+                && !picker.commands.rows.is_empty()
         }) else {
             return;
         };

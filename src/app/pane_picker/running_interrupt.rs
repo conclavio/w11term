@@ -348,7 +348,7 @@ impl TerminalApp {
                 }
                 let review = Arc::new(Review {
                     selection,
-                    label: picker.commands[picker.selected].label.clone(),
+                    label: picker.commands.rows[picker.selected].label.clone(),
                 });
                 let state = &mut self.picker.as_mut().unwrap().running_interrupt;
                 state.review = Some(review);

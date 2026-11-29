@@ -40,7 +40,7 @@ impl RecentActions {
         self.0.truncate(LIMIT);
     }
 
-    pub(super) fn promote(&self, rows: &mut [Row]) {
+    pub(super) fn promote(&self, rows: &mut [Row]) -> usize {
         let mut start = 0;
         for action in &self.0 {
             if let Some(index) = action.enabled_index(&rows[start..]) {
@@ -48,13 +48,7 @@ impl RecentActions {
                 start += 1;
             }
         }
-    }
-
-    pub(super) fn visible_count(&self, rows: &[Row]) -> usize {
-        self.0
-            .iter()
-            .filter(|action| action.enabled_index(rows).is_some())
-            .count()
+        start
     }
 }
 
@@ -87,8 +81,7 @@ mod tests {
         recent.record(&menu("Settings"));
         recent.record(&rename(2, true));
         let mut rows = [menu("Command reference"), menu("Settings"), rename(3, true)];
-        recent.promote(&mut rows);
-        assert_eq!(recent.visible_count(&rows), 2);
+        assert_eq!(recent.promote(&mut rows), 2);
         assert_eq!(rows[0].id, CommandId::RenamePane(Some((3, 1))));
         assert_eq!(rows[1].label, "Settings");
         assert_eq!(rows[2].label, "Command reference");
@@ -107,8 +100,7 @@ mod tests {
             menu("Action 0"),
             rename(2, false),
         ];
-        recent.promote(&mut rows);
-        assert_eq!(recent.visible_count(&rows), 0);
+        assert_eq!(recent.promote(&mut rows), 0);
         assert_eq!(rows[0].label, "Command reference");
 
         let mut rows = [
@@ -117,8 +109,7 @@ mod tests {
             rename(3, true),
             menu("Action 1"),
         ];
-        recent.promote(&mut rows);
-        assert_eq!(recent.visible_count(&rows), 1);
+        assert_eq!(recent.promote(&mut rows), 1);
         assert_eq!(rows[0].label, "Action 1");
         assert_eq!(rows[1].label, "Command reference");
     }
