@@ -53,18 +53,29 @@ try {
     }
     Invoke-Button (Find-Element 'Hide settings search syntax' $button)
     $null = Wait-Until 'settings syntax guide closes' { !(Find-Element 'Settings search syntax') }
-    $toggle = Wait-Until 'the filtered toggle is ready after syntax help' {
+    $togglePattern = [System.Windows.Automation.TogglePattern]::Pattern
+    $toggleState = [System.Windows.Automation.ToggleState]
+    $toggle = Wait-Until 'the filtered toggle is visible and on after syntax help' {
         $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
-        if ($item -and !$item.Current.IsOffscreen) {
-            $item.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+        if ($item -and $item.Current.IsEnabled -and !$item.Current.IsOffscreen) {
+            $pattern = $item.GetCurrentPattern($togglePattern)
+            if ($pattern.Current.ToggleState -eq $toggleState::On) { $pattern }
         }
     }
     $toggle.Toggle()
-    $null = Wait-Until 'editing a filtered setting saves its value' {
-        if (Test-Path -LiteralPath $env:W11TERM_SETTINGS_PATH) {
-            $appearance = Get-Content -LiteralPath $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json
-            $appearance.interaction.copyOnSelect -eq $false
+    try {
+        $null = Wait-Until 'editing a filtered setting saves its value' {
+            $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+            if ($item -and $item.GetCurrentPattern($togglePattern).Current.ToggleState -eq $toggleState::Off) {
+                $appearance = Get-Content -LiteralPath $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json
+                $appearance.interaction.copyOnSelect -eq $false
+            }
         }
+    } catch {
+        $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+        $current = if ($item) { $item.GetCurrentPattern($togglePattern).Current.ToggleState } else { 'missing' }
+        $failure = (Get-NativeTextLabels) | Where-Object { $_ -like 'Settings could not be saved:*' }
+        throw "$($_.Exception.Message). Switch state $current. Save error $failure"
     }
 
     $search = Find-Element 'Search settings' $edit

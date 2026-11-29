@@ -5,8 +5,10 @@ use std::{
     collections::BTreeMap,
     io::Write,
     path::{Path, PathBuf},
+    time::Duration,
 };
 use windows::{
+    Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION},
     Win32::Graphics::DirectWrite::{
         DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory,
     },
@@ -167,8 +169,32 @@ impl Appearance {
         serde_json::to_writer_pretty(&mut file, self)?;
         file.write_all(b"\n")?;
         file.as_file().sync_all()?;
-        file.persist(path).context("Saving appearance settings")?;
-        Ok(())
+        persist_settings(file, path, std::thread::sleep)
+    }
+}
+
+fn persist_settings(
+    mut file: tempfile::NamedTempFile,
+    path: &Path,
+    mut wait: impl FnMut(Duration),
+) -> Result<()> {
+    // Windows can report either code while another process has the destination
+    // open. Retry only the atomic replacement and keep the already-synced file.
+    let mut delays_ms = [10, 25, 50].into_iter();
+    loop {
+        match file.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                let retryable = error.error.raw_os_error().is_some_and(|code| {
+                    code == ERROR_ACCESS_DENIED.0 as i32 || code == ERROR_SHARING_VIOLATION.0 as i32
+                });
+                let Some(delay) = delays_ms.next().filter(|_| retryable) else {
+                    return Err(error).context("Saving appearance settings");
+                };
+                file = error.file;
+                wait(Duration::from_millis(delay));
+            }
+        }
     }
 }
 
@@ -308,5 +334,35 @@ mod tests {
         assert!(saved.interaction.visual_bell);
         assert!(!saved.interaction.copy_on_select);
         assert_eq!(saved.extra["other_setting"], 42);
+    }
+
+    #[test]
+    fn saving_preferences_retries_atomic_replace_after_a_windows_reader_closes() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        std::fs::write(&path, r#"{"interaction":{"copyOnSelect":true}}"#).unwrap();
+        let mut reader = Some(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ.0)
+                .open(&path)
+                .unwrap(),
+        );
+        let mut replacement = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
+        replacement
+            .write_all(br#"{"interaction":{"copyOnSelect":false}}"#)
+            .unwrap();
+        replacement.as_file().sync_all().unwrap();
+
+        persist_settings(replacement, &path, |_| {
+            assert!(Appearance::load(&path).unwrap().interaction.copy_on_select);
+            drop(reader.take().expect("first retry closes the reader"));
+        })
+        .unwrap();
+        assert!(reader.is_none(), "an open reader must exercise the retry");
+        assert!(!Appearance::load(&path).unwrap().interaction.copy_on_select);
     }
 }
