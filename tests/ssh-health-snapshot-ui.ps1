@@ -204,6 +204,31 @@ try {
         (Find-Element 'SSH Health panel') -and (Find-Element 'worker')
     }
 
+    $historyTitle = 'Save SSH Health history'
+    Click-HealthSnapshot ($historyTitle + [char]0x2026)
+    $historyDialog = Wait-OwnedDialog $historyTitle
+    Set-Reading 'next'
+    $null = Wait-Until 'Health moves on while the history save dialog is open' {
+        Find-Element 'replacement worker'
+    }
+    $historyName = 'selected-health-history.json'
+    Save-Json $historyDialog $historyName 'ssh-health-history.json'
+    $history = [IO.File]::ReadAllText((Join-Path $State $historyName)) | ConvertFrom-Json
+    $lastBucket = $history.buckets[-1]
+    $sampledAt = [DateTimeOffset]::Parse($history.sampled_at, [Globalization.CultureInfo]::InvariantCulture)
+    if ($history.kind -cne 'w11term-ssh-health-history' -or $history.schema_version -ne 1 -or
+        $history.endpoint.host -cne $controlReport.endpoint.host -or
+        $history.endpoint.user -cne $controlReport.endpoint.user -or
+        $history.endpoint.port -ne $controlReport.endpoint.port -or
+        $history.bucket_seconds -ne 5 -or $history.buckets.Count -ne 24 -or
+        $null -ne $history.buckets[0].peaks -or $history.stale -or
+        $lastBucket.peaks.memory.ram_used_percent -ne 25 -or
+        $lastBucket.peaks.pressure.io_some_percent -ne 2.5 -or
+        $lastBucket.last_sampled_at -cne $history.sampled_at -or
+        $sampledAt.Offset -ne $sampledAt.ToLocalTime().Offset) {
+        throw 'The history export did not freeze the earlier charts and local sample time'
+    }
+
     Run-Palette 'Diagnostics overview'
     Click-HealthSnapshot ('Open saved diagnostic' + [char]0x2026)
     $open = Wait-OwnedDialog 'Open saved diagnostic'

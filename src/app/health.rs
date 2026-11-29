@@ -50,6 +50,7 @@ pub enum Action {
     ToggleNetworkHistory(flame_graph::Connection, network::InterfaceId),
     ToggleDiskHistory(flame_graph::Connection, disk::Device),
     SaveSnapshot(flame_graph::Connection),
+    SaveHistory(flame_graph::Connection),
     CompareLive(flame_graph::Connection),
     LiveComparisonLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
     ReturnFromLiveComparison(Arc<()>),
@@ -368,8 +369,10 @@ impl Reading {
             .block_io
             .as_ref()
             .map(|sample| block_io::Rows::new(sample, &mounts, previous));
+        let timestamp = chrono::Local::now().fixed_offset();
         let sample = history.observe(
             now,
+            timestamp,
             &snapshot,
             before.map(Arc::as_ref),
             network.as_ref(),
@@ -431,7 +434,7 @@ impl Reading {
             network,
             block_io,
             rankings,
-            timestamp: chrono::Local::now().fixed_offset(),
+            timestamp,
         }
     }
 }
@@ -573,6 +576,7 @@ impl TerminalApp {
             Action::ToggleNetworkHistory(source, id) => self.toggle_network_history(source, id),
             Action::ToggleDiskHistory(source, id) => self.toggle_disk_history(source, id),
             Action::SaveSnapshot(source) => self.save_health_snapshot(source, ctx),
+            Action::SaveHistory(source) => self.save_health_history(source, ctx),
             Action::CompareLive(source) => self.compare_live_health(source, ctx),
             Action::LiveComparisonLoaded(ticket, result) => {
                 self.live_health_comparison_loaded(ticket, result, ctx);
@@ -744,14 +748,14 @@ impl TerminalApp {
                 ctx,
             ));
         } else if let Some(processes) = processes {
-            body.extend(sampling_label(health));
+            body.extend(sampling_label(health, self.export.pending.is_none(), ctx));
             body.extend(processes.view(
                 health.connection.is_some(),
                 self.flame_graph.pending.is_none(),
                 ctx,
             ));
         } else if let Some(device_mounts) = &health.device_mounts {
-            body.extend(sampling_label(health));
+            body.extend(sampling_label(health, self.export.pending.is_none(), ctx));
             body.push(KeyedView::new(
                 "device-mounts",
                 device_mounts.view(health, ctx),
@@ -789,7 +793,7 @@ impl TerminalApp {
                         }),
                     )),
             ));
-            body.extend(sampling_label(health));
+            body.extend(sampling_label(health, self.export.pending.is_none(), ctx));
             if let Some(reading) = &health.reading {
                 body.extend(health_resources(
                     health,
@@ -892,7 +896,11 @@ impl TerminalApp {
     }
 }
 
-fn sampling_label(health: &Panel) -> Option<KeyedView> {
+fn sampling_label(
+    health: &Panel,
+    can_export: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> Option<KeyedView> {
     let reading = health.reading.as_ref()?;
     let status = if health.error.is_some() {
         "Stale · Last sampled"
@@ -901,10 +909,16 @@ fn sampling_label(health: &Panel) -> Option<KeyedView> {
     };
     Some(KeyedView::new(
         "last-sampled",
-        caption(&format!(
-            "{status} {}",
-            reading.timestamp.format("%H:%M:%S")
-        )),
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .children((
+                caption(&format!(
+                    "{status} {}",
+                    reading.timestamp.format("%H:%M:%S")
+                ))
+                .vertical_alignment(VerticalAlignment::Center),
+                report::history_button(health, can_export, ctx),
+            )),
     ))
 }
 

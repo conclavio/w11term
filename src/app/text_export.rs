@@ -70,6 +70,7 @@ pub enum Subject {
     SshLoginReport(u64),
     SshLogSnapshot,
     SshHealthSnapshot,
+    SshHealthHistory,
     SshHealthComparison,
     SshHealthComparisonArchive,
 }
@@ -108,6 +109,7 @@ impl Subject {
             Self::SshLoginReport(_) => "SSH login report".into(),
             Self::SshLogSnapshot => "SSH log snapshot".into(),
             Self::SshHealthSnapshot => "SSH Health snapshot".into(),
+            Self::SshHealthHistory => "SSH Health history".into(),
             Self::SshHealthComparison => "SSH Health comparison".into(),
             Self::SshHealthComparisonArchive => "SSH Health comparison file".into(),
         }
@@ -182,6 +184,7 @@ impl Subject {
             }
             Self::SshLogSnapshot => file_picker::Purpose::SshLogSnapshot,
             Self::SshHealthSnapshot => file_picker::Purpose::SshHealthSnapshot,
+            Self::SshHealthHistory => file_picker::Purpose::SshHealthHistory,
             Self::SshHealthComparison => file_picker::Purpose::SshHealthComparison,
             Self::SshHealthComparisonArchive => file_picker::Purpose::SshHealthComparisonArchive,
         })

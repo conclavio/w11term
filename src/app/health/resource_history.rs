@@ -1,4 +1,5 @@
 use super::*;
+use chrono::{DateTime, FixedOffset};
 use std::collections::{BTreeSet, VecDeque};
 use w11term::ssh::health::{
     BlockIoUsage, MAX_BLOCK_DEVICES, MAX_INTERFACES, Memory, PressureStalls,
@@ -7,6 +8,8 @@ use w11term::ssh::health::{
 const SLOTS: usize = 24;
 const LONG_INTERVAL: Duration = Duration::from_secs(12);
 const HEIGHTS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
+mod export;
 
 #[derive(Default)]
 pub(super) struct History {
@@ -20,6 +23,7 @@ pub(super) struct History {
 #[derive(Clone)]
 struct Slot {
     number: u64,
+    last_sampled_at: Option<DateTime<FixedOffset>>,
     total: Option<u8>,
     cores: BTreeMap<u32, u8>,
     memory: MemoryUsage,
@@ -170,6 +174,7 @@ impl History {
         {
             self.measured.push_back(Arc::new(Slot {
                 number: self.slot,
+                last_sampled_at: None,
                 total,
                 cores: cores.collect(),
                 memory,
@@ -208,6 +213,7 @@ impl History {
     pub(super) fn observe(
         &mut self,
         at: Instant,
+        timestamp: DateTime<FixedOffset>,
         snapshot: &Snapshot,
         previous: Option<&Snapshot>,
         network: Option<&network::Rows>,
@@ -224,6 +230,7 @@ impl History {
             MemoryUsage::new(&snapshot.memory),
         );
         if let Some(slot) = self.current_slot() {
+            slot.last_sampled_at = Some(timestamp);
             slot.add_pressure(&snapshot.pressure);
             if consecutive {
                 if let Some(network) = network {
