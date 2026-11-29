@@ -1868,6 +1868,8 @@ Select a conversation and choose **Save conversation excerpt…** or **Save port
 
 In a comparison, choose **Save both…** beside the conversation excerpt action or **Save both interval excerpts…** in the timeline. Choose a parent folder. w11term creates a new `packet-excerpts-…` folder with separate Before and After files in their original formats, using each capture's own timestamp bounds. A side with zero matches becomes a readable empty capture. The folder is published after both source scans and both writes succeed. [PCAPNG format](https://www.ietf.org/archive/id/draft-ietf-opsawg-pcapng-06.html)
 
+The pair appears as one **Before + After** entry in Diagnostics history. Choose it to compare the two excerpts again in the original order. The entry's menu can pin the pair, copy both paths, or open one capture on its own. A reopened pair uses the timestamps available in the saved excerpts for its timeline.
+
 ```powershell
 $summary = & $ctl inspect-packet-capture '.\loopback.pcap' | ConvertFrom-Json
 $summary.packets

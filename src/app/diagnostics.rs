@@ -1,5 +1,5 @@
 use super::*;
-use std::{cell::RefCell, collections::VecDeque};
+use std::{cell::RefCell, collections::VecDeque, path::Path};
 use w11term::diagnostic_history::{Artifact, Entry, Kind, Store};
 use w11term::options::DiagnosticLaunch;
 use w11term::syscall_trace::{Trace, TraceInput};
@@ -40,6 +40,7 @@ pub enum Action {
 
 pub enum RecentAction {
     Open,
+    OpenExcerpt(usize),
     Pin(bool),
     CopyPaths,
     Forget,
@@ -118,6 +119,7 @@ struct RecentRow {
 
 #[derive(Clone, PartialEq, Eq)]
 enum BaselineMenu {
+    Unavailable,
     Choose,
     Selected,
     Compare(Arc<Entry>),
@@ -125,6 +127,9 @@ enum BaselineMenu {
 
 impl Recent {
     fn baseline_menu(&self, entry: &Entry) -> BaselineMenu {
+        if entry.artifact.packet_excerpt_pair().is_some() {
+            return BaselineMenu::Unavailable;
+        }
         match self.baseline.as_ref() {
             Some(before) if before.artifact == entry.artifact => BaselineMenu::Selected,
             Some(before) if before.artifact.kind == entry.artifact.kind => {
@@ -246,11 +251,20 @@ fn diagnostic_file_menu(
         } else {
             "Copy paths"
         };
-        let mut items = vec![
+        let mut items = Vec::new();
+        if matches!(baseline, BaselineMenu::Unavailable) {
+            items.extend([
+                MenuItem::item("open-before", "Open Before capture"),
+                MenuItem::item("open-after", "Open After capture"),
+                MenuItem::separator("file-actions"),
+            ]);
+        }
+        items.extend([
             MenuItem::item("pin", pin),
             MenuItem::item("copy-paths", copy),
-        ];
+        ]);
         match &baseline {
+            BaselineMenu::Unavailable => (),
             BaselineMenu::Selected => {
                 items.push(MenuItem::item("clear-baseline", "Clear baseline"));
             }
@@ -272,6 +286,8 @@ fn diagnostic_file_menu(
             items,
             ctx.callback(move |label: String| {
                 let action = match label.as_str() {
+                    "Open Before capture" => RecentAction::OpenExcerpt(0),
+                    "Open After capture" => RecentAction::OpenExcerpt(1),
                     label if label == pin => RecentAction::Pin(!entry.pinned),
                     label if label == copy => RecentAction::CopyPaths,
                     "Use as baseline" => RecentAction::SetBaseline,
@@ -305,7 +321,21 @@ fn diagnostic_file_menu(
 }
 
 fn artifact_filename(artifact: &Artifact) -> String {
-    let path = &artifact.paths[0];
+    if let Some([before, after]) = artifact.packet_excerpt_pair() {
+        if before.parent() == after.parent()
+            && let Some(folder) = before.parent().and_then(Path::file_name)
+        {
+            return format!(
+                "Before + After · {}",
+                triage::display_output(&folder.to_string_lossy())
+            );
+        }
+        return format!("{} + {}", display_filename(before), display_filename(after));
+    }
+    display_filename(&artifact.paths[0])
+}
+
+fn display_filename(path: &Path) -> String {
     triage::display_output(
         &path
             .file_name()
@@ -437,7 +467,10 @@ impl TerminalApp {
                 before,
                 after: Some(after),
             } => {
-                self.compare_saved_packet_captures(before.into(), after.into(), ctx);
+                self.compare_saved_packet_captures(
+                    packet_capture::SavedComparison::Captures([before.into(), after.into()]),
+                    ctx,
+                );
             }
         }
     }
@@ -494,16 +527,31 @@ impl TerminalApp {
                     RecentAction::Open if entry.artifact.kind == Kind::CpuProfile => {
                         self.open_saved_cpu_profile(remembered_cpu_profile(&entry), ctx);
                     }
-                    RecentAction::Open if entry.artifact.kind == Kind::PacketCapture => {
+                    RecentAction::Open
+                        if entry.artifact.kind == Kind::PacketCapture
+                            && entry.artifact.paths.len() == 1 =>
+                    {
                         self.open_saved_packet_capture(remembered_packet_capture(&entry), ctx);
                     }
                     RecentAction::Open => self.open_diagnostic_artifact(&entry.artifact, ctx),
+                    RecentAction::OpenExcerpt(side) => {
+                        if let Some(paths) = entry.artifact.packet_excerpt_pair()
+                            && let Some(path) = paths.get(side)
+                        {
+                            self.open_saved_packet_capture(path.to_path_buf().into(), ctx);
+                        }
+                    }
                     RecentAction::Pin(pinned) => {
                         self.edit_diagnostics_recent(Edit::Pin(entry, pinned), ctx)
                     }
                     RecentAction::CopyPaths => self.copy_diagnostic_paths(&entry.artifact),
                     RecentAction::Forget => self.edit_diagnostics_recent(Edit::Forget(entry), ctx),
-                    RecentAction::SetBaseline => {
+                    RecentAction::SetBaseline
+                        if !matches!(
+                            self.diagnostics_recent.baseline_menu(&entry),
+                            BaselineMenu::Unavailable
+                        ) =>
+                    {
                         self.diagnostics_recent.baseline = Some(entry);
                         self.diagnostics_recent.status = None;
                     }
@@ -536,8 +584,10 @@ impl TerminalApp {
                                 }
                                 Kind::PacketCapture => {
                                     let started = self.compare_saved_packet_captures(
-                                        remembered_packet_capture(&current),
-                                        remembered_packet_capture(&entry),
+                                        packet_capture::SavedComparison::Captures([
+                                            remembered_packet_capture(&current),
+                                            remembered_packet_capture(&entry),
+                                        ]),
                                         ctx,
                                     );
                                     self.note_comparison_busy(started);
@@ -688,6 +738,14 @@ impl TerminalApp {
         artifact: &Artifact,
         ctx: &ComponentContext<Self>,
     ) {
+        if let Some(paths) = artifact.packet_excerpt_pair() {
+            let started = self.compare_saved_packet_captures(
+                packet_capture::SavedComparison::ExcerptPair(paths.map(Path::to_path_buf)),
+                ctx,
+            );
+            self.note_comparison_busy(started);
+            return;
+        }
         match (artifact.kind, artifact.paths.as_slice()) {
             (Kind::TriageReport, [path]) => {
                 self.set_diagnostics_drawer(Some(Drawer::Triage));
@@ -754,9 +812,13 @@ impl TerminalApp {
             (Kind::CpuProfile, [before], [after]) => {
                 self.compare_saved_profiles(before.clone().into(), after.clone().into(), ctx)
             }
-            (Kind::PacketCapture, [before], [after]) => {
-                self.compare_saved_packet_captures(before.clone().into(), after.clone().into(), ctx)
-            }
+            (Kind::PacketCapture, [before], [after]) => self.compare_saved_packet_captures(
+                packet_capture::SavedComparison::Captures([
+                    before.clone().into(),
+                    after.clone().into(),
+                ]),
+                ctx,
+            ),
             (Kind::SyscallTrace, before, after) => {
                 self.compare_saved_syscall_traces(
                     before.to_vec().into(),
@@ -953,11 +1015,13 @@ impl TerminalApp {
                 ));
             }
             let artifact = &entry.artifact;
+            let pair = artifact.packet_excerpt_pair();
             let path = &artifact.paths[0];
             let filename = artifact_filename(artifact);
             let kind = match artifact.kind {
                 Kind::TriageReport => "Linux triage report",
                 Kind::CpuProfile => "Folded CPU profile",
+                Kind::PacketCapture if pair.is_some() => "Packet excerpts",
                 Kind::PacketCapture => "Packet capture",
                 Kind::SyscallTrace => "Syscall trace",
             };
@@ -968,6 +1032,13 @@ impl TerminalApp {
                 format!(" · {count} files")
             } else {
                 String::new()
+            };
+            let location = match pair {
+                Some([before, after]) if before.parent() == after.parent() => {
+                    before.parent().unwrap_or(before).display().to_string()
+                }
+                Some([before, after]) => format!("{} + {}", before.display(), after.display()),
+                None => path.display().to_string(),
             };
             let open = entry.clone();
             let menu = diagnostic_file_menu(
@@ -1002,8 +1073,7 @@ impl TerminalApp {
                         )),
                     TextBlock::new()
                         .text(triage::display_output(&format!(
-                            "{kind}{scope} · {}",
-                            path.display()
+                            "{kind}{scope} · {location}"
                         )))
                         .text_wrapping(TextWrapping::Wrap),
                 )),

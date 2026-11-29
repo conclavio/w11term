@@ -47,6 +47,23 @@ impl Artifact {
             && count <= self.kind.max_paths()
             && self.paths.iter().all(|path| path.is_absolute())
     }
+
+    /// The ordered paths of an exported Before/After pair in Diagnostics history.
+    pub fn packet_excerpt_pair(&self) -> Option<[&Path; 2]> {
+        if let (Kind::PacketCapture, [before, after]) = (self.kind, self.paths.as_slice())
+            && before != after
+            && before.is_absolute()
+            && after.is_absolute()
+        {
+            Some([before.as_path(), after.as_path()])
+        } else {
+            None
+        }
+    }
+
+    fn valid_for_history(&self) -> bool {
+        self.valid() || self.packet_excerpt_pair().is_some()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -67,7 +84,7 @@ pub struct Entry {
 
 impl Entry {
     fn valid(&self) -> bool {
-        self.artifact.valid()
+        self.artifact.valid_for_history()
             && self.capture_report.as_ref().is_none_or(|path| {
                 path.is_absolute()
                     && matches!(
@@ -155,8 +172,8 @@ impl Store {
         capture_report: Option<&Path>,
     ) -> Result<Vec<Entry>> {
         ensure!(
-            artifact.valid(),
-            "Recent diagnostics requires absolute artifact paths"
+            artifact.valid_for_history(),
+            "Recent diagnostics requires a valid set of absolute artifact paths"
         );
         self.update(|entries| {
             let index = entries.iter().position(|entry| entry.artifact == *artifact);
@@ -275,6 +292,47 @@ mod tests {
         open().forget(&artifact).unwrap();
         assert!(open().list().unwrap().is_empty());
         assert_eq!(std::fs::read(first).unwrap(), b"trace");
+    }
+
+    #[test]
+    fn packet_excerpt_pairs_round_trip_in_comparison_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store {
+            path: dir.path().join("history.json"),
+        };
+        let before = dir.path().join("before.pcap");
+        let after = dir.path().join("after.pcapng");
+        let pair = Artifact {
+            kind: Kind::PacketCapture,
+            paths: vec![before.clone(), after.clone()],
+        };
+        assert!(!pair.valid()); // The launch and control flags still accept one capture per side.
+        store.remember(&pair).unwrap();
+        store.set_pinned(&pair, true).unwrap();
+        store.remember(&pair).unwrap();
+        let entries = store.list().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].pinned);
+        assert_eq!(
+            entries[0].artifact.packet_excerpt_pair(),
+            Some([before.as_path(), after.as_path()])
+        );
+        assert!(store.remember_with_report(&pair, Some(&before)).is_err());
+        for paths in [
+            vec![before.clone(), before.clone()],
+            vec![before.clone(), PathBuf::from("relative.pcap")],
+            vec![before.clone(), after, dir.path().join("third.pcap")],
+        ] {
+            assert!(
+                store
+                    .remember(&Artifact {
+                        paths,
+                        ..pair.clone()
+                    })
+                    .is_err()
+            );
+        }
+        assert_eq!(store.list().unwrap(), entries);
     }
 
     #[test]

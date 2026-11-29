@@ -81,6 +81,23 @@ pub enum PairDestination {
     Excerpt,
 }
 
+pub(super) enum SavedComparison {
+    Captures([CaptureInput; 2]),
+    ExcerptPair([PathBuf; 2]),
+}
+
+#[derive(Clone, Copy)]
+enum ComparisonSource {
+    CurrentBaseline,
+    SavedCaptures,
+    SavedExcerptPair,
+}
+
+pub enum ComparisonHistory {
+    Captures([Option<PathBuf>; 2]),
+    ExcerptPair,
+}
+
 pub enum Outcome {
     Interfaces(flame_graph::Connection, PacketCaptureInterfaces),
     Reviewed(u64, Box<PacketCapturePlan>),
@@ -102,7 +119,7 @@ pub enum Outcome {
         baseline: Option<Arc<LocalPacketCapture>>,
         paths: [PathBuf; 2],
         reports: [Option<Arc<report::Status>>; 2],
-        report_paths_to_remember: [Option<PathBuf>; 2],
+        history: ComparisonHistory,
     },
     ComparedElapsed(Arc<()>, RangeInclusive<usize>, Arc<PacketCaptureComparison>),
     Wireshark(PathBuf),
@@ -1261,8 +1278,7 @@ fn resolve_wireshark(configured: Option<PathBuf>) -> anyhow::Result<PathBuf> {
 impl TerminalApp {
     pub(super) fn compare_saved_packet_captures(
         &mut self,
-        before: CaptureInput,
-        after: CaptureInput,
+        saved: SavedComparison,
         ctx: &ComponentContext<Self>,
     ) -> bool {
         if self.packet_capture.pending.is_some() {
@@ -1273,8 +1289,15 @@ impl TerminalApp {
             .packet_capture
             .begin("Comparing saved packet captures…");
         work(ctx, ticket, move || {
+            let ([before, after], source) = match saved {
+                SavedComparison::Captures(inputs) => (inputs, ComparisonSource::SavedCaptures),
+                SavedComparison::ExcerptPair(paths) => (
+                    paths.map(CaptureInput::from),
+                    ComparisonSource::SavedExcerptPair,
+                ),
+            };
             let before = OpenedCapture::open(before).context("Opening the before capture")?;
-            compare_captures(before, after, true).map(Some)
+            compare_captures(before, after, source).map(Some)
         });
         true
     }
@@ -1833,7 +1856,7 @@ impl TerminalApp {
                             OpenedCapture::with_report(Arc::new(capture), report)
                         }
                     };
-                    compare_captures(before, file.path.into(), false)?
+                    compare_captures(before, file.path.into(), ComparisonSource::CurrentBaseline)?
                 }
                 FileChoice::Save => Outcome::Destination(file.path),
                 FileChoice::Wireshark => Outcome::Wireshark(file.path),
@@ -1891,7 +1914,11 @@ impl TerminalApp {
                 OpenedCapture::plain(original.open().context("Opening the original capture")?);
             let after =
                 OpenedCapture::plain(repeated.open().context("Opening the repeated capture")?);
-            Ok(Some(build_capture_comparison(before, after, false)))
+            Ok(Some(build_capture_comparison(
+                before,
+                after,
+                ComparisonSource::CurrentBaseline,
+            )))
         });
     }
 
@@ -2078,15 +2105,27 @@ impl TerminalApp {
                 baseline,
                 paths,
                 reports,
-                report_paths_to_remember,
+                history,
             })) => {
                 if let Some(baseline) = baseline {
                     panel.install_local(OpenedCapture::with_report(baseline, reports[0].clone()));
                 }
                 panel.comparison =
                     Some(compare::Comparison::new(comparison, paths.clone(), reports));
-                for (path, report) in paths.into_iter().zip(report_paths_to_remember) {
-                    self.remember_diagnostic_file(ArtifactKind::PacketCapture, path, report, ctx);
+                match history {
+                    ComparisonHistory::Captures(reports) => {
+                        for (path, report) in paths.into_iter().zip(reports) {
+                            self.remember_diagnostic_file(
+                                ArtifactKind::PacketCapture,
+                                path,
+                                report,
+                                ctx,
+                            );
+                        }
+                    }
+                    ComparisonHistory::ExcerptPair => {
+                        self.remember_diagnostic(ArtifactKind::PacketCapture, paths, ctx);
+                    }
                 }
             }
             Ok(Some(Outcome::Wireshark(path))) => {
@@ -2110,9 +2149,11 @@ impl TerminalApp {
                     after.packets,
                     pair.folder.display(),
                 ));
-                for excerpt in [before, after] {
-                    self.remember_diagnostic(ArtifactKind::PacketCapture, [excerpt.path], ctx);
-                }
+                self.remember_diagnostic(
+                    ArtifactKind::PacketCapture,
+                    [before.path, after.path],
+                    ctx,
+                );
             }
             Ok(_) => (),
             Err(error) => panel.status = Some(error),
@@ -2158,16 +2199,16 @@ impl TerminalApp {
 fn compare_captures(
     before: OpenedCapture,
     after: CaptureInput,
-    install_baseline: bool,
+    source: ComparisonSource,
 ) -> anyhow::Result<Outcome> {
     let after = OpenedCapture::open(after).context("Opening the after capture")?;
-    Ok(build_capture_comparison(before, after, install_baseline))
+    Ok(build_capture_comparison(before, after, source))
 }
 
 fn build_capture_comparison(
     before: OpenedCapture,
     after: OpenedCapture,
-    install_baseline: bool,
+    source: ComparisonSource,
 ) -> Outcome {
     Outcome::Compared {
         comparison: Arc::new(PacketCaptureComparison::new(
@@ -2175,9 +2216,12 @@ fn build_capture_comparison(
             &after.capture,
         )),
         paths: [before.capture.path.clone(), after.capture.path.clone()],
-        baseline: install_baseline.then_some(before.capture),
+        baseline: (!matches!(source, ComparisonSource::CurrentBaseline)).then_some(before.capture),
         reports: [before.report, after.report],
-        report_paths_to_remember: [before.report_to_remember, after.report_to_remember],
+        history: match source {
+            ComparisonSource::SavedExcerptPair => ComparisonHistory::ExcerptPair,
+            _ => ComparisonHistory::Captures([before.report_to_remember, after.report_to_remember]),
+        },
     }
 }
 

@@ -356,6 +356,14 @@ function Save-PairedExcerpts([string]$Action, [string]$FolderName) {
     }
 }
 
+function Invoke-ExcerptHistoryAction([string]$Label, [string]$Action) {
+    $trigger = "File actions for $Label"
+    $search = @{scroll = $null}
+    Invoke-Button (Get-NativeMenuAction $trigger $Action -Reveal {
+        Move-NativeControlIntoView (Find-Element $trigger $button) $search
+    })
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -560,6 +568,17 @@ try {
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($expectedBefore))) {
         throw 'The paired Before conversation differed from the individual clip'
     }
+    $pairLabel = "Before + After${dot}" + [IO.Path]::GetFileName($paired)
+    $pairCatalogPath = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
+    Click 'Return to diagnostics overview'
+    Invoke-ExcerptHistoryAction $pairLabel 'Pin'
+    $null = Wait-Until 'both excerpts are pinned in a single ordered history entry' {
+        $catalog = [IO.File]::ReadAllText($pairCatalogPath) | ConvertFrom-Json
+        $entries = @($catalog.entries | Where-Object { $_.paths -contains $pairedBefore -or $_.paths -contains $pairedAfter })
+        $entries.Count -eq 1 -and $entries[0].pinned -and $entries[0].kind -ceq 'packet-capture' -and
+            $entries[0].paths.Count -eq 2 -and $entries[0].paths[0] -ceq $pairedBefore -and $entries[0].paths[1] -ceq $pairedAfter
+    }
+    Click 'Packet capture'
     Remove-Item -LiteralPath ($conversationCapture + '.filter') -ErrorAction Stop
     $parked = Join-Path $State 'temporarily unavailable after capture.pcapng'
     [IO.File]::Move($olderCapture, $parked)
@@ -1388,6 +1407,32 @@ try {
     Select-Capture $other
     $null = Wait-Until 'opening another capture clears the repeat link' {
         (Test-CaptureFile $other) -and !(Find-Element $repeatCompareLabel $button)
+    }
+
+    Click 'Return to diagnostics overview'
+    $parkedExcerpt = "$pairedAfter.parked"
+    [IO.File]::Move($pairedAfter, $parkedExcerpt)
+    try {
+        Click "Reopen $pairLabel"
+        $null = Wait-Until 'a missing After excerpt leaves the previous capture selected' {
+            $warning = Get-NativeTextLabels | Where-Object { $_ -like 'Opening the after capture: Opening the capture file:*' }
+            $warning -and
+                (Test-CaptureFile $other) -and !(Find-Element 'Back to capture' $button)
+        }
+    } finally {
+        [IO.File]::Move($parkedExcerpt, $pairedAfter)
+    }
+    Click 'Return to diagnostics overview'
+    Click "Reopen $pairLabel"
+    $null = Wait-Until 'the pinned pair reopens in the correct order with the recorded counts' {
+        (Find-Element "Before${dot}before.pcap${dot}PCAP") -and
+            (Find-Element "After${dot}after.pcapng${dot}PCAPNG") -and
+            (Find-Element "Capture change${dot}-3 packets${dot}-146 captured bytes${dot}+0 truncated${dot}-146 original bytes")
+    }
+    Click 'Return to diagnostics overview'
+    Invoke-ExcerptHistoryAction $pairLabel 'Open After capture'
+    $null = Wait-Until 'the history menu can open the After excerpt by itself' {
+        (Test-CaptureFile $pairedAfter) -and !(Find-Element 'Back to capture' $button)
     }
 } finally {
     Close-FixtureApp $app
