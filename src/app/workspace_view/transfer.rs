@@ -123,8 +123,10 @@ impl TerminalApp {
                 Transfer::Export(file)
             }
             Action::CreateShortcut => {
-                let Some((name, identity)) =
-                    page.editor.as_ref().and_then(manage::Editor::shortcut)
+                let Some((name, identity)) = page
+                    .editor
+                    .as_ref()
+                    .and_then(manage::Editor::saved_workspace)
                 else {
                     return;
                 };

@@ -16,7 +16,7 @@ impl Editor {
             .then(|| WorkspaceFile::new(self.original.clone(), self.entry.layout.clone()))
     }
 
-    pub(super) fn shortcut(&self) -> Option<(&str, &WorkspaceIdentity)> {
+    pub(super) fn saved_workspace(&self) -> Option<(&str, &WorkspaceIdentity)> {
         matches!(self.mode, Mode::Manage).then_some((&self.original, &self.entry.identity))
     }
 }
@@ -202,6 +202,7 @@ pub(super) fn view(
     id: TabId,
     page: &WorkspacePage,
     editor: &Editor,
+    startup_workspace: Option<&WorkspaceIdentity>,
     context: &ViewContext<TerminalApp>,
 ) -> View {
     let click = |action: Action| {
@@ -261,6 +262,7 @@ pub(super) fn view(
         )),
         Mode::Manage => {
             let name = editor.name.trim();
+            let opens_at_startup = startup_workspace == Some(&editor.entry.identity);
             panel.children((
                 heading.text(format!("Manage workspace {}", editor.original)),
                 TextBox::new()
@@ -314,6 +316,18 @@ pub(super) fn view(
                         Button::new()
                             .on_click(click(Action::ReviewRepair))
                             .content("Repair SSH profiles…"),
+                        Button::new()
+                            .on_click(context.callback(move |_| {
+                                Message::Workspace(WorkspaceAction::SetStartup(
+                                    id,
+                                    !opens_at_startup,
+                                ))
+                            }))
+                            .content(if opens_at_startup {
+                                "Stop opening at startup"
+                            } else {
+                                "Start with this workspace"
+                            }),
                         Button::new().on_click(click(Action::Back)).content("Back"),
                     )),
                 status,

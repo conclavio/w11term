@@ -1565,6 +1565,7 @@ pub enum Message {
     SetProfilePin(String, bool),
     FilterProfiles(String),
     StartupProfile(String),
+    ClearStartupWorkspace,
     WindowActivation(bool),
     SettingsMenu,
     Keyboard(keyboard_settings::Edit),
@@ -2739,11 +2740,16 @@ impl TerminalApp {
                 MenuItem::item(format!("startup-profile-{index}"), label.clone())
             })
             .collect::<Vec<_>>();
-        profiles.push(TextBlock::new().text("Startup profile").into());
+        let startup_heading = if self.catalog.startup_workspace.is_some() {
+            "Fallback startup profile"
+        } else {
+            "Startup profile"
+        };
+        profiles.push(TextBlock::new().text(startup_heading).into());
         profiles.push(
             Button::new()
                 .horizontal_alignment(HorizontalAlignment::Left)
-                .automation_name(format!("Startup profile, {startup_label}"))
+                .automation_name(format!("{startup_heading}, {startup_label}"))
                 .is_enabled(self.profile_error.is_none())
                 .content(
                     StackPanel::new()
@@ -2760,6 +2766,15 @@ impl TerminalApp {
                     context.callback(Message::StartupProfile),
                 )),
         );
+        if self.catalog.startup_workspace.is_some() {
+            profiles.push(
+                Button::new()
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .is_enabled(self.profile_error.is_none())
+                    .on_click(context.callback(|_| Message::ClearStartupWorkspace))
+                    .content("Clear startup workspace"),
+            );
+        }
         profiles.push(
             TextBox::new()
                 .automation_name("Filter profiles")
@@ -5955,7 +5970,7 @@ impl Component for TerminalApp {
             window_timer: None,
             host_group_timer: None,
             native_bound: false,
-            window_error: None,
+            window_error: input.warning.clone(),
             pending_directory_copy: None,
             export: Default::default(),
             history_reference: None,
@@ -7959,6 +7974,14 @@ impl Component for TerminalApp {
                                 Some(format!("Could not set startup profile. {error:#}"));
                         }
                     }
+                }
+            }
+            Message::ClearStartupWorkspace => {
+                if self.catalog.startup_workspace.is_some()
+                    && let Err(error) = self.set_startup_workspace_preference(None)
+                {
+                    self.profile_action_error =
+                        Some(format!("Could not clear the startup workspace. {error:#}"));
                 }
             }
             Message::SettingsMenu => {

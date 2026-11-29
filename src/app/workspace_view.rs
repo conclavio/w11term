@@ -1,6 +1,7 @@
 use super::*;
 use w11term::workspace::{
-    SavedLayout, SavedPane, SavedSource, SshStartup, Workspace, WorkspaceLaunch, WorkspaceStore,
+    SavedLayout, SavedPane, SavedSource, SshStartup, Workspace, WorkspaceIdentity, WorkspaceLaunch,
+    WorkspaceStore,
 };
 
 mod duplicate;
@@ -224,6 +225,7 @@ pub enum WorkspaceAction {
     Open(TabId, String),
     OpenInWindow(TabId, String),
     Manage(TabId, manage::Action),
+    SetStartup(TabId, bool),
     Transfer(TabId, transfer::Action),
 }
 
@@ -438,7 +440,63 @@ impl TerminalApp {
                     page.manage(action, &profiles);
                 }
             }
+            WorkspaceAction::SetStartup(id, enabled) => {
+                self.set_workspace_startup_from_page(id, enabled)
+            }
             WorkspaceAction::Transfer(id, action) => self.workspace_transfer(id, action, context),
+        }
+    }
+
+    fn set_workspace_startup_from_page(&mut self, id: TabId, enabled: bool) {
+        let Some((name, identity)) = self
+            .workspace_page_mut(id)
+            .and_then(|page| page.editor.as_ref()?.saved_workspace())
+            .map(|(name, identity)| (name.to_owned(), identity.clone()))
+        else {
+            return;
+        };
+        let result = (|| -> anyhow::Result<String> {
+            if enabled {
+                let entry = WorkspaceStore::open()?.entry(&name)?;
+                anyhow::ensure!(
+                    entry.identity == identity,
+                    "Workspace {name} changed. Open its settings again."
+                );
+                WorkspaceLaunch::resolve(entry.layout, self.store.path())?;
+                self.set_startup_workspace_preference(Some(identity))?;
+                Ok(format!("Will open {name} at startup"))
+            } else {
+                anyhow::ensure!(
+                    self.catalog.startup_workspace.as_ref() == Some(&identity),
+                    "The startup workspace changed. Choose again."
+                );
+                self.set_startup_workspace_preference(None)?;
+                Ok(format!("{name} was cleared from startup"))
+            }
+        })();
+        if let Some(page) = self.workspace_page_mut(id) {
+            page.status = result.unwrap_or_else(|error| format!("{error:#}"));
+        }
+    }
+
+    pub(super) fn set_startup_workspace_preference(
+        &mut self,
+        workspace: Option<WorkspaceIdentity>,
+    ) -> anyhow::Result<()> {
+        match self
+            .store
+            .set_startup_workspace(workspace, self.catalog.startup_workspace.as_ref())
+        {
+            Ok(catalog) => {
+                self.catalog = catalog;
+                self.profile_error = None;
+                self.profile_action_error = None;
+                Ok(())
+            }
+            Err(error) => {
+                self.refresh_profiles();
+                Err(error)
+            }
         }
     }
 
@@ -542,7 +600,13 @@ impl TerminalApp {
             return save::view(id, replacement, context);
         }
         if let Some(editor) = &page.editor {
-            return manage::view(id, page, editor, context);
+            return manage::view(
+                id,
+                page,
+                editor,
+                self.catalog.startup_workspace.as_ref(),
+                context,
+            );
         }
         if let Some(editor) = &page.startup {
             let fields = editor.fields.borrow();

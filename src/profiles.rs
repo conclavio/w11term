@@ -1,5 +1,6 @@
 //! Profile persistence preserves unrelated JSON fields and replaces the file atomically.
 use crate::options::{Profiles, SshOptions, SshRecipientSets, SshRosterDefaults, load_profiles};
+use crate::workspace::WorkspaceIdentity;
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -56,6 +57,7 @@ const SHARE_TOKEN: &str = "folder_share_id";
 const SHARE_EPOCH: &str = "folder_share_epoch";
 const PINNED_PROFILES: &str = "pinned_profiles";
 const STARTUP_PROFILE: &str = "startup_profile";
+const STARTUP_WORKSPACE: &str = "startup_workspace";
 const SFTP_DOWNLOAD_FOLDER: &str = "sftp_download_folder";
 const SSH_HOST_GROUPS: &str = "ssh_host_groups";
 const SSH_RECIPIENT_SETS: &str = "ssh_recipient_sets";
@@ -95,6 +97,7 @@ struct CatalogEdit {
     order: Option<Vec<String>>,
     pinned_profiles: Option<BTreeSet<String>>,
     startup: Option<Option<String>>, // None leaves the setting untouched.
+    startup_workspace: Option<Option<WorkspaceIdentity>>,
     ssh_host_groups: Option<BTreeMap<String, Vec<String>>>,
     ssh_recipient_sets: Option<BTreeMap<String, SshRecipientSets>>,
     roster_defaults: Option<RosterDefaultsEdit>,
@@ -640,6 +643,26 @@ impl ProfileStore {
         })
     }
 
+    pub fn set_startup_workspace(
+        &self,
+        workspace: Option<WorkspaceIdentity>,
+        expected: Option<&WorkspaceIdentity>,
+    ) -> Result<Profiles> {
+        if let Some(identity) = &workspace {
+            identity.validate()?;
+        }
+        self.modify(|_, catalog| {
+            ensure!(
+                catalog.startup_workspace.as_ref() == expected,
+                "The startup workspace changed on disk; choose again"
+            );
+            Ok(CatalogEdit {
+                startup_workspace: Some(workspace),
+                ..Default::default()
+            })
+        })
+    }
+
     /// Move one position relative to the catalog shown to the user. Validate
     /// membership and order while holding the same lock used by profile edits.
     pub fn move_profile(
@@ -1177,6 +1200,15 @@ impl ProfileStore {
             }
             Some(None) => {
                 fields.remove(STARTUP_PROFILE);
+            }
+            None => {}
+        }
+        match edit.startup_workspace {
+            Some(Some(workspace)) => {
+                fields.insert(STARTUP_WORKSPACE.into(), serde_json::to_value(workspace)?);
+            }
+            Some(None) => {
+                fields.remove(STARTUP_WORKSPACE);
             }
             None => {}
         }
@@ -1847,6 +1879,36 @@ mod order_tests {
         let catalog = store.set_profile_pin("Renamed local", false).unwrap();
         assert!(catalog.pinned_profiles.is_empty());
         assert!(disk(&store).get(PINNED_PROFILES).is_none());
+    }
+
+    #[test]
+    fn startup_workspace_edits_keep_the_fallback_profile_and_check_stale_changes() {
+        let (_dir, store) = fixture();
+        let workspace = WorkspaceIdentity::Legacy("Operations".into());
+        let another = WorkspaceIdentity::Legacy("Build desk".into());
+        store.set_startup_profile(Some("Alpha"), None).unwrap();
+        let catalog = store
+            .set_startup_workspace(Some(workspace.clone()), None)
+            .unwrap();
+        assert_eq!(catalog.startup_workspace, Some(workspace.clone()));
+        assert_eq!(
+            disk(&store)[STARTUP_WORKSPACE],
+            json!({"legacy": "Operations"})
+        );
+        assert_eq!(disk(&store)[STARTUP_PROFILE], "Alpha");
+        let saved = disk(&store);
+        assert!(store.set_startup_workspace(Some(another), None).is_err());
+        assert_eq!(disk(&store), saved);
+
+        let catalog = store
+            .set_startup_profile(Some("Lima"), Some("Alpha"))
+            .unwrap();
+        assert_eq!(catalog.startup_workspace, Some(workspace.clone()));
+        let catalog = store.set_startup_workspace(None, Some(&workspace)).unwrap();
+        assert_eq!(catalog.startup_workspace, None);
+        assert_eq!(catalog.startup_profile.as_deref(), Some("Lima"));
+        assert!(disk(&store).get(STARTUP_WORKSPACE).is_none());
+        assert_eq!(disk(&store)["theme"]["tone"], "dark");
     }
 
     #[test]

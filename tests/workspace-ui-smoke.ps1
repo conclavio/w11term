@@ -56,6 +56,81 @@ function Open-WorkspacePicker {
     Wait-Until 'workspace search box' { Find-Element 'Find workspace' }
 }
 
+function Test-StartupWorkspace {
+    $manager = $null
+    $restored = $null
+    $follower = $null
+    $fallback = $null
+    try {
+        $manager = Start-WorkspaceGui @('--demo') 'startup-manager.err'
+        $app = $manager
+        $window = Wait-InputWindow
+        $null = Open-WorkspacePicker
+        Invoke-Button (Wait-Until 'manage the startup workspace' { Find-Element 'Manage workspace two-tabs' })
+        Invoke-Button (Wait-Until 'choose a startup workspace' { Find-Element 'Start with this workspace' })
+        $null = Wait-Until 'the selected workspace is marked for startup' {
+            (Find-Element 'Stop opening at startup') -and
+                ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).startup_workspace.legacy -ceq 'two-tabs'
+        }
+        $field = Find-Element 'New workspace name'
+        $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Startup desk')
+        Invoke-Button (Wait-Until 'rename is enabled for the selected workspace' {
+            $button = Find-Element 'Rename workspace'
+            if ($button -and $button.Current.IsEnabled) { $button }
+        })
+        $null = Wait-Until 'the startup workspace is renamed' { Find-Element 'Switch to workspace Startup desk' }
+        Stop-WorkspaceGui $manager
+
+        $restored = Start-WorkspaceGui @() 'startup-restore.err'
+        $app = $restored
+        $window = Wait-InputWindow
+        $sessions = Wait-Until 'a normal launch restores the renamed startup workspace' {
+            $reply = & $ctl --pid $restored.Id list 2>$null | ConvertFrom-Json
+            $panes = @($reply.result.sessions)
+            if ($reply.ok -and $panes.Count -eq 3 -and
+                ($panes | Where-Object { $_.active -and $_.tab_title -ceq 'Build console' })) { $panes }
+        }
+        $ids = @($sessions.id | Sort-Object) -join ','
+        $follower = Start-WorkspaceGui @() 'startup-focus.err'
+        if (-not $follower.WaitForExit(20000) -or $follower.ExitCode -ne 0) {
+            throw "A normal launch did not focus the existing startup workspace. See $state\startup-focus.err"
+        }
+        $reply = & $ctl --pid $restored.Id list | ConvertFrom-Json
+        if (-not $reply.ok -or (@($reply.result.sessions.id | Sort-Object) -join ',') -ne $ids) {
+            throw 'Launching again replaced the existing startup workspace panes'
+        }
+        Stop-WorkspaceGui $restored
+
+        $broken = [IO.File]::ReadAllText($catalog) | ConvertFrom-Json -AsHashtable
+        $broken.workspaces['Startup desk'] = $broken.workspaces['missing-profile']
+        [IO.File]::WriteAllText($catalog, ($broken | ConvertTo-Json -Depth 40), $encoding)
+        $fallback = Start-WorkspaceGui @() 'startup-fallback.err'
+        $app = $fallback
+        $window = Wait-InputWindow
+        $warning = 'Could not open the startup workspace. Unknown workspace profile absent-profile  ' + [char]0xb7 + '  Dismiss'
+        $null = Wait-Until 'the fallback profile opens and gives the startup failure reason' {
+            $reply = & $ctl --pid $fallback.Id list 2>$null | ConvertFrom-Json
+            $reply.ok -and @($reply.result.sessions).Count -eq 1 -and
+                $reply.result.sessions[0].label -ceq 'Startup fallback' -and (Find-Element $warning)
+        }
+        Invoke-Button (Find-Element $warning)
+        Run-Palette 'Settings'
+        $null = Wait-Until 'Settings labels the saved startup profile as the fallback' {
+            Find-Element ('Fallback startup profile, Startup fallback ' + [char]0xb7 + ' Local')
+        }
+        Invoke-Button (Wait-Until 'clear the unavailable startup workspace' { Find-Element 'Clear startup workspace' })
+        $null = Wait-Until 'clearing the workspace preserves the startup profile' {
+            $saved = [IO.File]::ReadAllText($profiles) | ConvertFrom-Json
+            -not $saved.startup_workspace -and $saved.startup_profile -ceq 'Startup fallback'
+        }
+    } finally {
+        Stop-WorkspaceGui $fallback
+        Stop-WorkspaceGui $follower
+        Stop-WorkspaceGui $restored
+        Stop-WorkspaceGui $manager
+    }
+}
+
 $terminal = $null
 $quick = $null
 $picker = $null
@@ -67,7 +142,7 @@ try {
     $env:W11TERM_SETTINGS_PATH = Join-Path $state 'settings.json'
     [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","workspaces":"F8","find_workspace":"F9"}}', $encoding)
     Remove-Item -LiteralPath Env:W11TERM_UI_SMOKE, Env:W11TERM_WORKSPACE_SMOKE -ErrorAction SilentlyContinue
-    [IO.File]::WriteAllText($profiles, '{"profiles":{"Build remote":{"host":"build.example.test","port":2290,"user":"ops","auth":"none"}}}', $encoding)
+    [IO.File]::WriteAllText($profiles, '{"startup_profile":"Startup fallback","profiles":{"Build remote":{"host":"build.example.test","port":2290,"user":"ops","auth":"none"},"Startup fallback":{"backend":"local","executable":"cmd.exe","args":["/d","/q"]}}}', $encoding)
     $fixture = @'
 {
   "version": 1,
@@ -259,6 +334,8 @@ try {
     if (-not $saved.'saved-by-smoke' -or -not $saved.'two-tabs' -or -not $saved.'missing-profile') {
         throw "Saving did not preserve all three named workspaces. See $catalog"
     }
+    Remove-Item -LiteralPath Env:W11TERM_UI_SMOKE, Env:W11TERM_WORKSPACE_SMOKE
+    Test-StartupWorkspace
     Write-Output "Workspace smoke passed. Artifacts: $state"
 } finally {
     Stop-WorkspaceGui $duplicate

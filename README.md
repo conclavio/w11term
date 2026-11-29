@@ -41,7 +41,7 @@ cargo run -- ssh user@example.com --port 2222 --host-key SHA256:verified-fingerp
 cargo run -- ssh play@conclav.io --port 6789 --auth none
 ```
 
-Without a launch target, the app opens the **local terminal lab** until you choose a startup profile. The lab’s ANSI colors, Unicode text, and kitty image are actual VT traffic processed by the same engine used for SSH. Typing in the lab exercises local echo. Use `--demo` to open the lab directly.
+Without a launch target, the app opens the **local terminal lab** until you choose a startup profile or workspace. The lab’s ANSI colors, Unicode text, and kitty image are actual VT traffic processed by the same engine used for SSH. Typing in the lab exercises local echo. Use `--demo` to open the lab directly.
 
 `profiles.json` contains the three initial targets. `root` uses the local `hostinger` key; both `play` profiles use SSH `none` authentication, without contacting the agent or offering a private key. The key is excluded by `.gitignore`. Profiles load from the current working directory, then beside the executable or up to two parent directories (for development builds), or from an explicit `--profiles C:\path\to\profiles.json`. Relative identity and user certificate paths resolve beside that configuration file. CLI SSH options can override a profile.
 
@@ -61,7 +61,7 @@ Terminal applications can request the pane's light or dark preference with `CSI 
 
 In **Settings → Profiles**, use **Filter profiles** to find a profile by name or SSH address, then choose **Edit…**. Use the up and down arrow buttons to arrange SSH and local shell profiles together. Each move takes one step in the full catalog order, even while the list is filtered. The **+** menu, split submenus, command palette, and remote session browser use that order. Changes are saved immediately in `profiles.json` and appear in other open windows when you switch to them.
 
-In the same section, set **Startup profile** to a saved SSH or local shell profile. The choice is saved in the current profile catalog and applies on the next launch without a target. Explicit profile, workspace and replay launches use their requested target. Choose **Terminal lab** to restore the default.
+In the same section, set **Startup profile** to a saved SSH or local shell profile. The choice applies to launches without a target and becomes the fallback when you choose a startup workspace. Choose **Terminal lab** for the built-in demo. Explicit launches use their requested target.
 
 Use the pin button beside an SSH or local profile to keep that profile in the **+** menu. Pinned profiles follow the catalog order. Open **Other profiles** or use **Find Profile…** for the rest. The pins are saved in the current profile catalog and follow profile renames.
 
@@ -708,6 +708,8 @@ Check **Follow shell directory** under **File options** to track later directory
 Use **More → Workspaces…** to name and save your current terminal tabs. A workspace remembers tab order, split directions and proportions, the focused pane in each tab and which tab you were using. Under **Switch workspace**, search by workspace, tab, pane, profile, or SSH address. You can combine terms in any order, such as `bcon ops@buildbox` for a workspace containing a **Build console** tab and a pane on that host. Names support fuzzy matches and SSH addresses match literally. Select a workspace to bring its live window forward or reopen the saved layout. Saving a workspace associates the current window with that name.
 
 Choose **Find workspace…** in the command palette from any tab. Use Up and Down to choose a result, Enter to switch, or Esc to return to your tab. Assign a direct shortcut under **Settings → Keyboard**.
+
+Choose **Manage… → Start with this workspace** to use a saved layout on ordinary launches. w11term focuses its existing window or restores the layout, even after a workspace rename. If the saved layout cannot open, w11term shows the reason and opens the fallback startup profile or terminal lab. Use **Stop opening at startup** in Manage or **Clear startup workspace** under **Settings → Profiles** to return to profile startup.
 
 For an existing name, **Update saved workspace** opens a review of the saved and proposed tab lists and pane counts. Choose **Replace saved workspace** to save the reviewed layout. If another window changes that workspace while the review is open, review the current layout before replacing it.
 

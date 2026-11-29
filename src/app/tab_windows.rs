@@ -190,15 +190,17 @@ fn search_subscribers(
 pub struct WindowLaunch {
     pub(super) options: Options,
     pub(super) opening: Option<Rc<crate::workspace_window::Opening>>,
+    pub(super) warning: Option<String>,
     pub(super) transfer: Option<Rc<Transfer>>,
     pub(super) child: Option<Rc<ChildWindow>>,
 }
 
 impl WindowLaunch {
-    pub fn initial((options, opening): crate::workspace_window::Launch) -> Self {
+    pub fn initial(launch: crate::workspace_window::Launch) -> Self {
         Self {
-            options,
-            opening,
+            options: launch.options,
+            opening: launch.opening,
+            warning: launch.warning,
             transfer: None,
             child: None,
         }
@@ -219,6 +221,7 @@ impl PartialEq for WindowLaunch {
     fn eq(&self, other: &Self) -> bool {
         self.options == other.options
             && self.opening == other.opening
+            && self.warning == other.warning
             && self.transfer.as_ref().map(|t| t.id()) == other.transfer.as_ref().map(|t| t.id())
             && self.child.as_ref().map(|w| w.window.registry.window_id())
                 == other.child.as_ref().map(|w| w.window.registry.window_id())
@@ -402,6 +405,7 @@ impl TerminalApp {
         let launch = WindowLaunch {
             options: self.window_launch.clone(),
             opening: None,
+            warning: None,
             transfer: None,
             child: Some(Rc::new(ChildWindow {
                 window,
@@ -1391,6 +1395,7 @@ impl TerminalApp {
             let launch = WindowLaunch {
                 options: self.window_launch.clone(),
                 opening: None,
+                warning: None,
                 transfer: Some(transfer.clone()),
                 child: None,
             };

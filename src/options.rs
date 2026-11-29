@@ -946,6 +946,7 @@ pub struct Profiles {
     pub profile_order: Vec<String>,
     pub pinned_profiles: BTreeSet<String>,
     pub startup_profile: Option<String>,
+    pub startup_workspace: Option<crate::workspace::WorkspaceIdentity>,
     pub ssh_host_groups: BTreeMap<String, Vec<String>>,
     pub ssh_recipient_sets: BTreeMap<String, SshRecipientSets>,
     pub ssh_host_group_defaults: BTreeMap<String, SshRosterDefaults>,
@@ -961,6 +962,7 @@ impl Default for Profiles {
             local,
             pinned_profiles: BTreeSet::new(),
             startup_profile: None,
+            startup_workspace: None,
             ssh_host_groups: BTreeMap::new(),
             ssh_recipient_sets: BTreeMap::new(),
             ssh_host_group_defaults: BTreeMap::new(),
@@ -1058,6 +1060,8 @@ pub(crate) fn parse_profiles(bytes: &[u8], path: &Path) -> Result<Profiles> {
         #[serde(default)]
         startup_profile: Option<String>,
         #[serde(default)]
+        startup_workspace: Option<crate::workspace::WorkspaceIdentity>,
+        #[serde(default)]
         ssh_host_groups: BTreeMap<String, Vec<String>>,
         #[serde(default)]
         ssh_recipient_sets: BTreeMap<String, SshRecipientSets>,
@@ -1066,6 +1070,11 @@ pub(crate) fn parse_profiles(bytes: &[u8], path: &Path) -> Result<Profiles> {
     }
     let document: Document =
         serde_json::from_slice(bytes).with_context(|| format!("parsing {}", path.display()))?;
+    if let Some(workspace) = &document.startup_workspace {
+        workspace
+            .validate()
+            .context("Invalid startup workspace identity")?;
+    }
     let explicit_order: Option<Vec<String>> = document
         .profile_order
         .map(serde_json::from_value)
@@ -1075,6 +1084,7 @@ pub(crate) fn parse_profiles(bytes: &[u8], path: &Path) -> Result<Profiles> {
         has_explicit_order: explicit_order.is_some(),
         pinned_profiles: document.pinned_profiles,
         startup_profile: document.startup_profile,
+        startup_workspace: document.startup_workspace,
         ssh_host_groups: document.ssh_host_groups,
         ssh_recipient_sets: document.ssh_recipient_sets,
         ssh_host_group_defaults: document.ssh_host_group_defaults,
@@ -1345,6 +1355,7 @@ pub struct Options {
     pub workspace: Option<String>,
     pub switch_workspace: bool,
     pub workspace_shortcut: Option<crate::workspace::WorkspaceIdentity>,
+    pub startup_workspace: Option<crate::workspace::WorkspaceIdentity>,
     pub expected_workspace_key: Option<String>,
     pub benchmark: bool,
     pub smoke_seconds: Option<u64>,
@@ -1609,6 +1620,7 @@ impl Options {
             || host_key.is_some()
             || host_key_alias.is_some();
         let mut initial_profile = profile.clone().filter(|_| !ssh_override);
+        let mut startup_workspace = None;
         if !extra_profiles.is_empty() {
             let profiles = load_profiles(&profiles_path)?;
             for name in &extra_profiles {
@@ -1626,11 +1638,14 @@ impl Options {
             && !benchmark
             && smoke_seconds.is_none()
             && let Ok(profiles) = load_profiles(&profiles_path)
-            && let Some(name) = &profiles.startup_profile
-            && let Some(startup) = profiles.source(name)
         {
-            source = startup;
-            initial_profile = Some(name.clone());
+            if let Some(name) = &profiles.startup_profile
+                && let Some(startup) = profiles.source(name)
+            {
+                source = startup;
+                initial_profile = Some(name.clone());
+            }
+            startup_workspace = profiles.startup_workspace;
         }
         if let Source::Ssh(ssh) = &mut source {
             if let Some(port) = port {
@@ -1723,6 +1738,7 @@ impl Options {
             workspace: workspace_name,
             switch_workspace,
             workspace_shortcut,
+            startup_workspace,
             expected_workspace_key,
             benchmark,
             smoke_seconds,
@@ -2173,7 +2189,8 @@ mod tests {
                 "Remote":{"host":"ssh.test","user":"pilot","auth":"none"},
                 "Local":{"backend":"local","executable":"cmd.exe"}
             },
-            "startup_profile":"Remote"
+            "startup_profile":"Remote",
+            "startup_workspace":{"legacy":"Original desk"}
         });
         let parse = |args: &[&str]| {
             Options::parse_from(
@@ -2189,11 +2206,16 @@ mod tests {
         let implicit = parse(&["--cols", "100", "--rows", "30"]);
         assert!(matches!(implicit.source, Source::Ssh(ssh) if ssh.host == "ssh.test"));
         assert_eq!(implicit.initial_profile.as_deref(), Some("Remote"));
+        assert_eq!(
+            implicit.startup_workspace,
+            Some(crate::workspace::WorkspaceIdentity::Legacy(
+                "Original desk".into()
+            ))
+        );
         assert_eq!((implicit.cols, implicit.rows), (Some(100), Some(30)));
-        assert!(matches!(
-            parse(&["--profile", "Local"]).source,
-            Source::Local(_)
-        ));
+        let explicit_profile = parse(&["--profile", "Local"]);
+        assert!(matches!(explicit_profile.source, Source::Local(_)));
+        assert!(explicit_profile.startup_workspace.is_none());
         for args in [
             &["--demo"][..],
             &["--tab", "Local"],
@@ -2201,12 +2223,13 @@ mod tests {
             &["--smoke-seconds", "1"],
             &["--benchmark"],
         ] {
-            assert_eq!(parse(args).source, Source::Demo);
+            let explicit = parse(args);
+            assert_eq!(explicit.source, Source::Demo);
+            assert!(explicit.startup_workspace.is_none(), "{args:?}");
         }
-        assert_eq!(
-            parse(&["--replay", "sample.vt"]).source,
-            Source::Replay("sample.vt".into())
-        );
+        let replay = parse(&["--replay", "sample.vt"]);
+        assert_eq!(replay.source, Source::Replay("sample.vt".into()));
+        assert!(replay.startup_workspace.is_none());
         for (option, kind) in [
             ("--open-cpu-profile", DiagnosticKind::CpuProfile),
             ("--open-triage-report", DiagnosticKind::TriageReport),
@@ -2216,6 +2239,7 @@ mod tests {
             let launch = parse(&[option, "saved diagnostic.42"]);
             assert_eq!(launch.initial_profile, None);
             assert_eq!(launch.source, Source::Demo);
+            assert!(launch.startup_workspace.is_none());
             let Some(DiagnosticLaunch::Open(artifact)) = launch.diagnostic else {
                 panic!("Expected to open {kind:?}");
             };
@@ -2231,7 +2255,9 @@ mod tests {
         assert!(matches!(parse(&[]).source, Source::Local(_)));
         doc["startup_profile"] = "unavailable".into();
         std::fs::write(&path, doc.to_string()).unwrap();
-        assert_eq!(parse(&[]).source, Source::Demo);
+        let no_fallback = parse(&[]);
+        assert_eq!(no_fallback.source, Source::Demo);
+        assert!(no_fallback.startup_workspace.is_some());
         std::fs::write(&path, b"{").unwrap();
         assert_eq!(parse(&[]).source, Source::Demo);
     }

@@ -588,7 +588,7 @@ impl WorkspaceIdentity {
         Self::Unique(format!("{:032x}", rand::random::<u128>()))
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         match self {
             Self::Legacy(name) => validate_name(name),
             Self::Unique(id) => {
@@ -675,7 +675,7 @@ impl WorkspaceStore {
             .keys()
             .find(|name| &catalog.identity(name) == identity)
             .cloned()
-            .context("The saved workspace for this shortcut no longer exists")
+            .context("The saved workspace no longer exists")
     }
 
     fn load_catalog(&self) -> Result<Catalog> {
