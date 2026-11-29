@@ -8,6 +8,8 @@ const PER_PAGE: usize = 32;
 #[derive(Default)]
 pub(super) struct Browser {
     query: String,
+    fuzzy: bool,
+    show_help: bool,
     pub(super) query_revision: u64,
     page: usize,
     input: ElementRef<TextBox>,
@@ -30,10 +32,21 @@ impl Browser {
     fn set_query(&mut self, query: String) {
         if self.query != query {
             self.query = query;
-            self.query_revision = self.query_revision.wrapping_add(1);
-            self.page = 0;
-            self.cached.get_mut().take();
+            self.invalidate_matches();
         }
+    }
+
+    fn set_fuzzy(&mut self, enabled: bool) {
+        if self.fuzzy != enabled {
+            self.fuzzy = enabled;
+            self.invalidate_matches();
+        }
+    }
+
+    fn invalidate_matches(&mut self) {
+        self.query_revision = self.query_revision.wrapping_add(1);
+        self.page = 0;
+        self.cached.get_mut().take();
     }
 
     fn matches(&self, listing: &Arc<[DiscoveredSession]>) -> Ref<'_, Matches> {
@@ -43,30 +56,45 @@ impl Browser {
             .as_ref()
             .is_some_and(|m| Arc::ptr_eq(&m.listing, listing))
         {
-            let needle = self.query.to_lowercase();
-            let indices = listing
-                .iter()
-                .enumerate()
-                .filter_map(|(index, entry)| {
-                    let found = needle.is_empty()
-                        || [
-                            entry.display_name.as_str(),
-                            &entry.reference.name,
-                            backend_name(entry.reference.backend),
-                            &entry.command,
-                            &entry.directory,
-                        ]
-                        .iter()
-                        .any(|field| field.to_lowercase().contains(&needle));
-                    found.then_some(index)
-                })
-                .collect();
+            let indices = self.match_indices(listing);
             self.cached.replace(Some(Matches {
                 listing: listing.clone(),
                 indices,
             }));
         }
         Ref::map(self.cached.borrow(), |cached| cached.as_ref().unwrap())
+    }
+
+    fn match_indices(&self, listing: &[DiscoveredSession]) -> Vec<usize> {
+        if self.fuzzy {
+            let query = command_palette::query::Query::names_and_details(&self.query);
+            if query.is_empty() {
+                return (0..listing.len()).collect();
+            }
+            let mut ranked: Vec<_> = listing
+                .iter()
+                .enumerate()
+                .filter_map(|(index, entry)| {
+                    let rank = query.rank_text_fields(search_fields(entry).into_iter())?;
+                    Some((rank, index))
+                })
+                .collect();
+            ranked.sort_unstable();
+            ranked.into_iter().map(|(_, index)| index).collect()
+        } else {
+            let needle = self.query.to_lowercase();
+            listing
+                .iter()
+                .enumerate()
+                .filter_map(|(index, entry)| {
+                    let found = needle.is_empty()
+                        || search_fields(entry)
+                            .iter()
+                            .any(|(field, _)| field.to_lowercase().contains(&needle));
+                    found.then_some(index)
+                })
+                .collect()
+        }
     }
 
     fn unique(&self, listing: &Arc<[DiscoveredSession]>) -> Option<DurableReference> {
@@ -79,6 +107,16 @@ impl Browser {
         };
         Some(listing[*index].reference.clone())
     }
+}
+
+fn search_fields(entry: &DiscoveredSession) -> [(&str, bool); 5] {
+    [
+        (&entry.display_name, true),
+        (&entry.reference.name, false),
+        (backend_name(entry.reference.backend), false),
+        (&entry.command, true),
+        (&entry.directory, false),
+    ]
 }
 
 fn backend_name(backend: Backend) -> &'static str {
@@ -98,6 +136,8 @@ pub struct ListVersion {
 pub enum Action {
     Discover { name: String, herdr: bool },
     Query(TabId, String),
+    Fuzzy(TabId, bool),
+    ToggleSearchHelp(TabId),
     Focus(TabId, u8),
     Page(TabId, ListVersion, usize),
     Pick(TabId, ListVersion, DurableAction),
@@ -163,27 +203,74 @@ pub(super) fn discovery_view(
         ),
         KeyedView::new(
             "search",
-            TextBox::new()
-                .element_ref(&browser.input)
-                .automation_name("Search remote sessions")
-                .automation_id(keyboard.session_search_tag(id))
-                .placeholder_text("Search remote sessions")
-                .is_enabled(active)
-                .text(&browser.query)
-                .on_text_changed(
-                    context.callback(move |query| Message::Discovery(Action::Query(id, query))),
-                ),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    TextBox::new()
+                        .element_ref(&browser.input)
+                        .automation_name("Search remote sessions")
+                        .automation_id(keyboard.session_search_tag(id))
+                        .placeholder_text("Search remote sessions")
+                        .is_enabled(active)
+                        .text(&browser.query)
+                        .on_text_changed(
+                            context.callback(move |query| {
+                                Message::Discovery(Action::Query(id, query))
+                            }),
+                        ),
+                    if active {
+                        command_palette::search_help_button(
+                            "remote session",
+                            browser.show_help,
+                            false,
+                            context.callback(move |_| {
+                                Message::Discovery(Action::ToggleSearchHelp(id))
+                            }),
+                        )
+                    } else {
+                        View::empty()
+                    },
+                )),
         ),
         KeyedView::new(
-            "refresh",
-            Button::new()
-                .is_enabled(active && state.phase == DurablePhase::Choosing)
-                .on_click(context.callback(move |_| {
-                    Message::Discovery(Action::Pick(id, version, DurableAction::Refresh))
-                }))
-                .content("Refresh"),
+            "controls",
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children((
+                    CheckBox::new()
+                        .automation_name("Fuzzy remote session search")
+                        .is_enabled(active)
+                        .is_checked(browser.fuzzy)
+                        .on_is_checked_changed(context.callback(move |enabled| {
+                            Message::Discovery(Action::Fuzzy(id, enabled))
+                        }))
+                        .content("Fuzzy search"),
+                    Button::new()
+                        .is_enabled(active && state.phase == DurablePhase::Choosing)
+                        .on_click(context.callback(move |_| {
+                            Message::Discovery(Action::Pick(id, version, DurableAction::Refresh))
+                        }))
+                        .content("Refresh"),
+                )),
         ),
     ];
+    if browser.show_help {
+        rows.push(KeyedView::new(
+            "search-help",
+            command_palette::search_guide(
+                148.0,
+                "Remote session search syntax",
+                [
+                    "With Fuzzy search on, nghtsh matches Night shift by letters in order.",
+                    "^tmux$ selects the tmux backend. tmux | herdr accepts either backend.",
+                    "!archive excludes a term. 'build' matches a whole word.",
+                    r"Use \ to escape a space or operator, as in ^night\ shift$.",
+                    "Turn off Fuzzy search to search for the exact text you type.",
+                ],
+            ),
+        ));
+    }
     if state.phase == DurablePhase::Choosing {
         let summary = match (browser.query.is_empty(), count) {
             (false, 0) => "No matching sessions".into(),
@@ -408,6 +495,8 @@ impl TerminalApp {
             Action::Page(id, ..)
             | Action::Pick(id, ..)
             | Action::Query(id, _)
+            | Action::Fuzzy(id, _)
+            | Action::ToggleSearchHelp(id)
             | Action::Focus(id, _) => *id,
         };
         if !self.discovery_input_available(id) {
@@ -430,6 +519,13 @@ impl TerminalApp {
             Action::Query(_, text) => {
                 browser.set_query(text);
                 self.connection_ui(id);
+            }
+            Action::Fuzzy(_, enabled) => {
+                browser.set_fuzzy(enabled);
+                self.connection_ui(id);
+            }
+            Action::ToggleSearchHelp(_) => {
+                browser.show_help = !browser.show_help;
             }
             Action::Focus(_, attempt) => {
                 let sender = context.sender();
@@ -592,5 +688,68 @@ mod tests {
         assert!(browser.unique(&refreshed).is_none());
         browser.set_query(" ".into());
         assert!(browser.unique(&both).is_none());
+    }
+
+    #[test]
+    fn session_search_ranks_fuzzy_matches_and_invalidates_choices_on_mode_change() {
+        let listing: Arc<[_]> = vec![
+            candidate(Backend::Tmux, "$7", "Night shift", "", ""),
+            candidate(Backend::Tmux, "$8", "Night shift archive", "", ""),
+            candidate(Backend::Tmux, "$9", "Nghtsh", "", ""),
+            candidate(
+                Backend::Zmx,
+                "w11term-001",
+                "w11term-001",
+                "/srv/build[2]",
+                "Survey-Recorder",
+            ),
+            candidate(Backend::Herdr, "t17", "Build (t17)", "", ""),
+        ]
+        .into();
+        let mut browser = Browser::default();
+        browser.set_query("nghtsh".into());
+        assert_eq!(browser.unique(&listing), Some(listing[2].reference.clone()));
+        let literal = browser.version(1);
+        browser.page = 1;
+        browser.set_fuzzy(true);
+        assert_ne!(literal, browser.version(1));
+        assert_eq!(browser.page, 0);
+        let matches = browser.matches(&listing);
+        assert_eq!(matches.indices.len(), 3);
+        assert_eq!(
+            matches.indices[0], 2,
+            "literal matches rank above abbreviations"
+        );
+        drop(matches);
+        assert!(browser.unique(&listing).is_none());
+
+        for (query, index) in [
+            ("nghtsh ^tmux$ !archive !$9", 0),
+            ("^$8$ ^tmux$", 1),
+            ("srvyrcrdr ^zmx$ /srv/build[2]", 3),
+            ("bld ^herdr$", 4),
+        ] {
+            browser.set_query(query.into());
+            assert_eq!(
+                browser.unique(&listing),
+                Some(listing[index].reference.clone())
+            );
+        }
+        browser.set_query("srbd ^zmx$".into());
+        assert!(
+            browser.matches(&listing).indices.is_empty(),
+            "paths are literal fields"
+        );
+        browser.set_query("^tmux$ | ^herdr$".into());
+        assert_eq!(browser.matches(&listing).indices, [0, 1, 2, 4]);
+        browser.set_query("  ".into());
+        assert_eq!(browser.matches(&listing).indices, [0, 1, 2, 3, 4]);
+        assert!(browser.unique(&listing).is_none());
+
+        browser.set_query("^tmux$".into());
+        let fuzzy = browser.version(1);
+        browser.set_fuzzy(false);
+        assert_ne!(fuzzy, browser.version(1));
+        assert!(browser.matches(&listing).indices.is_empty());
     }
 }
