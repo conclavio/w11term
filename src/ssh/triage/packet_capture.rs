@@ -62,9 +62,20 @@ impl PacketCaptureOptions {
         if tmpfs { "/dev/shm" } else { "/tmp" }
     }
 
+    pub fn supports_interface(name: &str) -> bool {
+        name.len() <= 63
+            && name
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-:@".contains(&b))
+    }
+
     pub fn validate(self) -> Result<Self> {
         ensure!(
-            valid_interface(&self.interface),
+            Self::supports_interface(&self.interface),
             "Select a Linux interface such as eth0, lo, or any"
         );
         ensure!(
@@ -155,17 +166,6 @@ impl PacketCaptureOptions {
     }
 }
 
-fn valid_interface(name: &str) -> bool {
-    name.len() <= 63
-        && name
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-:@".contains(&b))
-}
-
 #[derive(Serialize)]
 pub struct CaptureInterface {
     pub name: String,
@@ -192,7 +192,7 @@ fn parse_interfaces(bytes: &[u8]) -> CaptureInterfaces {
             continue;
         }
         let name = entry.split_whitespace().next().unwrap_or_default();
-        if !valid_interface(name) || !entry.starts_with(name) {
+        if !PacketCaptureOptions::supports_interface(name) || !entry.starts_with(name) {
             continue;
         }
         let detail = entry[name.len()..].trim();

@@ -831,6 +831,10 @@ impl server::Handler for Peer {
                 s.eof(c)?;
                 s.close(c)?;
             } else if args.starts_with("inspect ") {
+                let trace = self.root.join("pcap-review-trace");
+                if trace.is_file() {
+                    writeln!(fs::OpenOptions::new().append(true).open(trace)?, "{args}")?;
+                }
                 s.data(
                     c,
                     b"w11term-packet-plan-v1\ttmpfs\t12:34\t/dev/shm\n".to_vec(),

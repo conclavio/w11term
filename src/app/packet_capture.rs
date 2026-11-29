@@ -24,6 +24,8 @@ pub(super) use report::CaptureInput;
 use report::OpenedCapture;
 
 pub(super) const LABEL: &str = "Packet capture";
+const HEALTH_INTERFACE_PANE_HINT: &str =
+    "Return to the SSH pane where you selected this interface, or choose an interface here.";
 
 #[derive(Clone, Copy)]
 pub enum Field {
@@ -309,6 +311,7 @@ pub(super) struct Panel {
     pub(super) open: bool,
     pub(super) activity: Option<diagnostics::Activity>,
     inputs: Inputs,
+    interface_source: Option<flame_graph::Connection>,
     interface_input: ElementRef<TextBox>,
     settings_expanded: bool,
     interfaces: Option<(flame_graph::Connection, PacketCaptureInterfaces)>,
@@ -500,6 +503,7 @@ impl Panel {
                     sha256: sha256.to_owned(),
                 });
                 self.inputs = options.into();
+                self.interface_source = None;
                 self.review = None;
                 self.status = Some(
                     "Capture settings restored. Review the selected SSH pane before capturing."
@@ -512,6 +516,13 @@ impl Panel {
                 self.status = Some(format!("Invalid recorded capture settings: {error:#}"))
             }
         }
+    }
+
+    fn can_review_from(&self, active: Option<flame_graph::Connection>) -> bool {
+        active.is_some()
+            && self
+                .interface_source
+                .is_none_or(|source| active == Some(source))
     }
 
     fn conversation_interval_checkbox(
@@ -626,10 +637,11 @@ impl Panel {
             && !list.interfaces.is_empty()
         {
             let source = *source;
+            let same_connection = self.can_review_from(active);
             let selected = list
                 .interfaces
                 .iter()
-                .position(|entry| entry.name == inputs.interface);
+                .position(|entry| same_connection && entry.name == inputs.interface);
             let names: Vec<_> = list
                 .interfaces
                 .iter()
@@ -718,7 +730,7 @@ impl Panel {
                 "review",
                 button(
                     "Review packet capture",
-                    idle && active.is_some() && !inputs.interface.trim().is_empty(),
+                    idle && self.can_review_from(active) && !inputs.interface.trim().is_empty(),
                     || Action::Review,
                 ),
             ),
@@ -738,6 +750,8 @@ impl Panel {
         }
         if active.is_none() {
             fields.push(text("choose-pane", "Select a connected Linux SSH pane."));
+        } else if !self.can_review_from(active) {
+            fields.push(text("choose-pane", HEALTH_INTERFACE_PANE_HINT));
         }
         if let Some(review) = &self.review {
             let plan = &review.plan;
@@ -780,7 +794,7 @@ impl Panel {
                     rotation.files, rotation.bytes_per_file
                 )));
             }
-            if !ready {
+            if !ready && self.interface_source.is_none() {
                 fields.push(text(
                     "stale",
                     "Return to the reviewed SSH connection or review the selected pane.",
@@ -1335,6 +1349,29 @@ impl TerminalApp {
         self.diagnostics_layout(content, "packet-capture", panel, width)
     }
 
+    pub(super) fn open_health_packet_capture(
+        &mut self,
+        source: flame_graph::Connection,
+        name: String,
+    ) {
+        if self.profile_connection() != Some(source) || self.packet_capture.pending.is_some() {
+            return;
+        }
+        self.command_reference.close();
+        self.set_diagnostics_drawer(Some(diagnostics::Drawer::PacketCapture));
+        let panel = &mut self.packet_capture;
+        panel.inputs = Inputs {
+            interface: name,
+            ..Inputs::default()
+        };
+        panel.interface_source = Some(source);
+        panel.interfaces = None;
+        panel.review = None;
+        panel.repeat_draft = None;
+        panel.comparison = None;
+        panel.status = None;
+    }
+
     pub(super) fn packet_capture_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         match action {
             Action::Open => {
@@ -1401,6 +1438,9 @@ impl TerminalApp {
                 };
                 if *current != value {
                     *current = value;
+                    if matches!(field, Field::Interface) {
+                        panel.interface_source = None;
+                    }
                     panel.review = None;
                     panel.status = None;
                 }
@@ -1412,12 +1452,13 @@ impl TerminalApp {
             }
             Action::ListInterfaces => self.list_packet_interfaces(ctx),
             Action::SelectInterface(source, name) if active == Some(source) => {
-                if panel.inputs.interface != name
+                if (panel.inputs.interface != name || !panel.can_review_from(active))
                     && panel.interfaces.as_ref().is_some_and(|(bound, list)| {
                         *bound == source && list.interfaces.iter().any(|entry| entry.name == name)
                     })
                 {
                     panel.inputs.interface = name;
+                    panel.interface_source = None;
                     panel.review = None;
                     panel.status = None;
                 }
@@ -1790,7 +1831,16 @@ impl TerminalApp {
             let session = self
                 .triage_session()
                 .context("Select a connected Linux SSH pane")?;
-            Ok((session.pane_id, session.triage_target()?, options))
+            let target = session.triage_target()?;
+            anyhow::ensure!(
+                self.packet_capture
+                    .can_review_from(Some(flame_graph::Connection {
+                        pane: session.pane_id,
+                        generation: target.connection_generation(),
+                    })),
+                "{HEALTH_INTERFACE_PANE_HINT}"
+            );
+            Ok((session.pane_id, target, options))
         });
         let panel = &mut self.packet_capture;
         panel.review = None;
@@ -2101,6 +2151,7 @@ impl TerminalApp {
             }
             Ok(Some(Outcome::SettingsLoaded(path, settings))) => {
                 panel.inputs = settings.into();
+                panel.interface_source = None;
                 panel.review = None;
                 panel.repeat_draft = None;
                 panel.status = Some(format!(

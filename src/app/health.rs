@@ -40,6 +40,7 @@ pub enum Action {
     Inventory(inventory::Action),
     Control(inventory_control::Action),
     Processes(process_list::Action),
+    CaptureInterface(flame_graph::Connection, String),
     Resize(u64, width::Action),
 }
 
@@ -55,7 +56,7 @@ struct Reading {
     cpu_window: cpu_history::Window,
     cores: VirtualSource,
     mounts: VirtualSource,
-    network: Option<VirtualSource>,
+    network: Option<network::Rows>,
     rankings: Option<Rankings>,
     timestamp: String,
 }
@@ -271,7 +272,7 @@ impl Reading {
         let network = snapshot
             .network
             .as_ref()
-            .map(|network| network::rows(network, previous));
+            .map(|network| network::Rows::new(network, previous));
         let mounts = disk::mount_rows(
             &snapshot.mounts,
             previous.map(|before| &before.mounts),
@@ -465,6 +466,7 @@ impl TerminalApp {
                 }
             }
             Action::Processes(action) if self.health.open => self.health.process_action(action),
+            Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
             Action::Resize(epoch, action) => self.resize_health(epoch, action),
             Action::Sample(ticket, result)
                 if self
@@ -634,7 +636,12 @@ impl TerminalApp {
             ));
             body.extend(sampling_label(health));
             if let Some(reading) = &health.reading {
-                body.extend(health_resources(health, reading, ctx));
+                body.extend(health_resources(
+                    health,
+                    reading,
+                    self.packet_capture.pending.is_none(),
+                    ctx,
+                ));
             } else if health.pending.is_some() {
                 body.push(KeyedView::new(
                     "waiting",
@@ -738,6 +745,7 @@ fn sampling_label(health: &Panel) -> Option<KeyedView> {
 fn health_resources(
     health: &Panel,
     reading: &Reading,
+    capture_idle: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> [KeyedView; 7] {
     let snapshot = &reading.snapshot;
@@ -834,7 +842,7 @@ fn health_resources(
             Resource::Network,
             "Network",
             network::summary(snapshot.network.as_ref()),
-            &|| network::view(reading),
+            &|| network::view(reading, health.connection, capture_idle, ctx.sender()),
         ),
         KeyedView::new(
             "load",

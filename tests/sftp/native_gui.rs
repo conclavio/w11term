@@ -382,6 +382,46 @@ async fn native_ssh_health_samples_without_blocking_the_shell() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens a bounded capture draft from an SSH Health interface and checks its connection"]
+async fn native_ssh_health_opens_packet_capture_on_the_selected_connection() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("pcap-review-trace", ""),
+        (
+            "health-sample",
+            concat!(
+                "w11term-health-v1\nuptime\t100.0\nload\t0.1\t0.2\t0.3\n",
+                "cpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\n",
+                "network\tlo\t1\t100\t200\nnetwork\teth0\t2\t400\t500\n",
+                "network\tany\t3\t100\t200\nnetwork\t42\t4\t200\t300\n",
+                "network-end\t100.0\tcomplete\nend\n"
+            ),
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-packet-capture-ui.ps1", &ssh, state.path());
+    let reviews = fs::read_to_string(root.join("pcap-review-trace")).unwrap();
+    let inspections: Vec<_> = reviews.lines().collect();
+    assert_eq!(inspections.len(), 2, "{reviews}");
+    assert!(inspections[0].starts_with("inspect 'lo' "), "{reviews}");
+    assert!(inspections[1].starts_with("inspect 'eth0' "), "{reviews}");
+    assert!(!root.join("pcap-started").exists());
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "browses, refreshes, and reviews a process for CPU profiling from SSH Health"]
 async fn native_ssh_health_processes_filter_rank_and_refresh() {
     let accepted = Arc::new(AtomicUsize::new(0));
