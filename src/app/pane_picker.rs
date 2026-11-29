@@ -1200,7 +1200,10 @@ impl TerminalApp {
             return;
         }
         let rows = self.picker_command_rows(picker.mode, &picker.query);
-        if rows.iter().any(|r| r.id == id && r.enabled) {
+        if let Some(row) = rows.iter().find(|row| row.id == id && row.enabled) {
+            if picker.mode == Mode::Commands(command_palette::Search::Window) {
+                self.recent_palette_actions.record(row);
+            }
             self.run_palette_command(id, ctx);
         } else if let Some(picker) = &mut self.picker {
             picker.commands = rows;

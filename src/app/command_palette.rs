@@ -4,6 +4,8 @@ use w11term::shortcuts::BINDINGS;
 use w11term::terminal::BookmarkScreen;
 
 mod fuzzy;
+mod recent;
+pub(super) use recent::RecentActions;
 
 pub(super) const FIND_TAB_LABEL: &str = "Find tab…";
 pub(super) const FIND_WINDOW_LABEL: &str = "Find window…";
@@ -943,7 +945,11 @@ impl TerminalApp {
                 enabled: origin.is_some(),
             }));
         }
-        filter_commands(rows, query)
+        let mut rows = filter_commands(rows, query);
+        if query.trim().is_empty() {
+            self.recent_palette_actions.promote(&mut rows);
+        }
+        rows
     }
 
     fn group_saved_rows(&self, group: TabId) -> impl Iterator<Item = Row> + '_ {
@@ -1216,7 +1222,14 @@ pub(super) fn view(
     } else {
         156.0
     };
-    let page = ((app.window_height - search_height) / 40.0).clamp(1.0, 10.0) as usize;
+    let recent_count = if mode == Search::Window && query.trim().is_empty() {
+        app.recent_palette_actions.visible_count(rows)
+    } else {
+        0
+    };
+    let header_height = if recent_count == 0 { 0.0 } else { 44.0 };
+    let page =
+        ((app.window_height - search_height - header_height) / 40.0).clamp(1.0, 10.0) as usize;
     let first = selected / page * page;
     let search_label = mode.placeholder();
     let split_details = matches!(mode, Search::Windows | Search::SavedManuals);
@@ -1276,6 +1289,17 @@ pub(super) fn view(
         ));
     let mut results = Vec::new();
     for (index, row) in rows.iter().enumerate().skip(first).take(page) {
+        if recent_count > 0 && (index == first || index == recent_count) {
+            let section = if index < recent_count {
+                "Recent actions"
+            } else {
+                "Other actions"
+            };
+            results.push(KeyedView::new(
+                section,
+                TextBlock::new().text(section).font_size(12.0),
+            ));
+        }
         let id = row.id.clone();
         let caption = if row.chord.is_empty() {
             row.label.clone()

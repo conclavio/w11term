@@ -14,6 +14,17 @@ function Search-Command($Field, [string]$Query, [string]$Expected) {
     }
 }
 
+function Cancel-TabRename([uint64]$Pane) {
+    $null = Wait-Until 'tab name dialog' { Find-Element 'Tab name' }
+    Invoke-Button (Wait-Until 'cancel rename' { Find-Element 'Cancel' ([System.Windows.Automation.ControlType]::Button) })
+    $null = Wait-Until 'tab name dialog to close' { !(Find-Element 'Tab name') }
+    # The edit disappears before the dialog finishes returning input to the terminal.
+    $null = Wait-Until 'PowerShell pane ready for F7 after Cancel' {
+        $doc = Find-Element ('Terminal ' + [char]0xb7 + ' Palette PowerShell') ([System.Windows.Automation.ControlType]::Document)
+        $doc -and $doc.Current.AutomationId -ceq "w11term-pane-$Pane"
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', 'palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -21,6 +32,7 @@ try {
     $remote = ((Control @('list')).sessions | Where-Object label -eq 'palette-ssh').id
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','ready')
     $field = Open-Palette 'Move pane to existing tab'
+    if (Find-Element 'Recent actions') { throw 'A new window should have no recent palette actions' }
     $disabled = Search-Command $field 'move existing' ('Move pane to existing tab' + [char]0x2026)
     if ($disabled.Current.IsEnabled) { throw 'Move needs a second terminal tab' }
     Press-Key 13
@@ -38,7 +50,8 @@ try {
     Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' })
     Invoke-Button (Wait-Until 'palette menu binding' { Find-Element ('Command palette' + [char]0x2026 + '    F7') })
     $field = Wait-Until 'palette from caret' { Find-Element 'Search commands' }
-    $button = Search-Command $field 'new palette powershell' ('New tab with Palette PowerShell ' + [char]0xb7 + ' Local')
+    $powerShellAction = 'New tab with Palette PowerShell ' + [char]0xb7 + ' Local'
+    $button = Search-Command $field 'new palette powershell' $powerShellAction
     Invoke-Button $button
     $local = Wait-Until 'new PowerShell pane' { ((Control @('list')).sessions | Where-Object label -eq 'Palette PowerShell').id }
     Wait-Focus $local
@@ -48,18 +61,22 @@ try {
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','10','palette-local-42')
 
     $field = Open-Palette 'Rename tab'
-    $null = Search-Command $field 'rnmtb' ('Rename tab' + [char]0x2026)
+    $renameAction = 'Rename tab' + [char]0x2026
+    $null = Search-Command $field 'rnmtb' $renameAction
     Press-Key 13
-    $null = Wait-Until 'tab name dialog' { Find-Element 'Tab name' }
-    Invoke-Button (Wait-Until 'cancel rename' { Find-Element 'Cancel' ([System.Windows.Automation.ControlType]::Button) })
-    $null = Wait-Until 'tab name dialog to close' { !(Find-Element 'Tab name') }
-    # WinUI hides the edit before the dialog finishes returning input to the terminal.
-    $null = Wait-Until 'PowerShell pane ready for F7 after Cancel' {
-        $doc = Find-Element ('Terminal ' + [char]0xb7 + ' Palette PowerShell') ([System.Windows.Automation.ControlType]::Document)
-        $doc -and $doc.Current.AutomationId -ceq "w11term-pane-$local"
+    Cancel-TabRename $local
+
+    $field = Open-Palette 'Recent actions'
+    $null = Wait-Until 'unfiltered palette shows the recent native invocations' {
+        (Find-Element 'Recent actions') -and (Find-Element 'Other actions') -and
+            (Find-Element $renameAction) -and (Find-Element $powerShellAction)
     }
+    Press-Key 13
+    Cancel-TabRename $local
+
     $field = Open-Palette 'Settings'
     $null = Search-Command $field 'settings' 'Settings'
+    $null = Wait-Until 'typing removes the recent section' { !(Find-Element 'Recent actions') }
     Press-Key 13
     $null = Wait-Until 'settings utility tab' { Find-Element 'Keyboard' }
     $field = Open-Palette 'Copy selection'
