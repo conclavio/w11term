@@ -3215,7 +3215,7 @@ async fn native_inspect_reads_background_ssh_without_disturbing_powershell() {
 async fn native_inspector_tracks_other_panes_on_the_same_ssh_transport() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), _remote, channels, server) =
-        fixture_counting_accepts(false, 4, accepted.clone()).await
+        fixture_counting_accepts(false, 5, accepted.clone()).await
     else {
         unreachable!()
     };
@@ -3228,7 +3228,7 @@ async fn native_inspector_tracks_other_panes_on_the_same_ssh_transport() {
     );
     assert_eq!(
         channels.load(Ordering::Relaxed),
-        4,
+        5,
         "one shell per pane or restart"
     );
     server.abort();

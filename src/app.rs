@@ -1235,6 +1235,7 @@ struct CaretMenuBinding {
     previous: Option<previous_pane::Target>,
     forward: Option<local_forwards::Origin>,
     directory_split: Option<directory_split::Origin>,
+    shared_ssh_split: Option<directory_split::SharedSshOrigin>,
     pane: Option<u64>,
     paste: Option<clipboard_paste::Origin>,
     group: Option<TabId>,
@@ -1482,6 +1483,7 @@ pub enum Message {
     SplitPane(Axis, Option<String>),
     FindSplitProfile(Axis),
     OpenInDirectory(directory_split::Destination, directory_split::Origin),
+    SplitOnSshConnection(Axis, directory_split::SharedSshOrigin),
     OpenExplorer(directory_split::Origin),
     CopyCurrentDirectory(directory_split::Origin),
     DirectoryCopyReady(Arc<()>, Result<String, String>),
@@ -4293,6 +4295,7 @@ impl TerminalApp {
         let closed_group = self.closed_tabs.back().map(|closed| closed.group);
         let closed_pane = self.closed_pane.as_ref().map(|closed| closed.id);
         let forward = self.forward_origin();
+        let shared_ssh_split = self.shared_ssh_split_origin();
         let broadcast = self.broadcast_offer();
         let close_other_tabs = self.bulk_close_offer(bulk_tab_close::Scope::Other);
         let close_tabs_right = self.bulk_close_offer(bulk_tab_close::Scope::Right);
@@ -4310,6 +4313,7 @@ impl TerminalApp {
             && binding.closed_pane == closed_pane
             && binding.arrangement == arrangement
             && binding.directory_split == directory_split
+            && binding.shared_ssh_split == shared_ssh_split
             && binding.exited == exited
             && binding.pending_ssh == pending_ssh
             && binding.pending_retry == pending_retry
@@ -4350,6 +4354,9 @@ impl TerminalApp {
             live_profile::SAVE => live_profile::open(paste),
             directory_split::OPEN_EXPLORER => {
                 directory_split::explorer_message(split_target.as_ref())
+            }
+            label if let Some(axis) = directory_split::shared_axis(label) => {
+                directory_split::shared_split_message(axis, shared_ssh_split)
             }
             label if let Some(color) = tab_colors::from_menu(label) => group
                 .map_or(Message::ControlIdle, |group| {
@@ -4440,6 +4447,7 @@ impl TerminalApp {
             closed_pane,
             forward,
             directory_split,
+            shared_ssh_split,
             pane,
             paste,
             group,
@@ -5046,6 +5054,27 @@ impl TerminalApp {
         };
         let can_split_directory = directory.is_some();
         let mut items = Vec::from(self.split_items());
+        if self.tabs.active().is_some_and(
+            |tab| matches!(&tab.page, Page::Terminal(tab) if tab.session.is_direct_ssh_shell()),
+        ) {
+            let available = self.shared_ssh_split_origin().is_some();
+            items.push(MenuItem::submenu(
+                "split-shared-ssh",
+                "Split on this SSH connection",
+                [
+                    command_menu_item(
+                        "split-shared-right",
+                        directory_split::SHARED_RIGHT,
+                        available,
+                    ),
+                    command_menu_item(
+                        "split-shared-below",
+                        directory_split::SHARED_BELOW,
+                        available,
+                    ),
+                ],
+            ));
+        }
         items.push(self.pane_text_size_menu());
         items.extend([
             self.binding_menu_enabled(
@@ -7576,6 +7605,9 @@ impl Component for TerminalApp {
             Message::FindSplitProfile(axis) => self.open_profile_search(Some(axis), context),
             Message::OpenInDirectory(destination, origin) => {
                 self.open_in_directory(destination, origin, context)
+            }
+            Message::SplitOnSshConnection(axis, origin) => {
+                self.split_on_ssh_connection(axis, origin, context);
             }
             Message::OpenExplorer(origin) => self.open_explorer(origin, context),
             Message::CopyCurrentDirectory(origin) => self.copy_current_directory(origin, context),

@@ -65,6 +65,8 @@ impl Row {
             }
             CommandId::OpenExplorer(_) => "open_explorer",
             CommandId::CopyCurrentDirectory(_) => "copy_current_directory",
+            CommandId::SplitOnSshConnection(Axis::Columns, _) => "split_right_on_ssh_connection",
+            CommandId::SplitOnSshConnection(Axis::Rows, _) => "split_below_on_ssh_connection",
             _ => return None,
         };
         Some((Kind::Action, action))

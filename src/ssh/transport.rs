@@ -1,7 +1,7 @@
 use super::durability::{LifecycleError, Program};
 use super::game_resume;
 use super::negotiation::{InitialSshAlgorithms, VerifiedHandshake};
-use super::sharing::{ConnectionShare, ShareSlot, Sharing, ShellChannel};
+use super::sharing::{ConnectionOffer, ConnectionShare, ShareSlot, Sharing, ShellChannel};
 use super::{
     AdditionalSshAuthentication, ConnectionProgress, ConnectionStep, SESSION_SETUP_TIMEOUT,
     SshKeySource, VerifiedSshAuthentication, agent,
@@ -1169,7 +1169,7 @@ async fn connect_shell(
     options: SshOptions,
     prompts: Option<Prompts>,
     credentials: &mut [EndpointCredentials],
-    source: Option<ConnectionShare>,
+    source: Option<ConnectionOffer>,
     published: ShareSlot,
     durable_peer: Option<String>,
     output: &mpsc::Sender<Event>,
@@ -1182,21 +1182,31 @@ async fn connect_shell(
             ConnectionStep::OpeningSessionChannel,
         )
     };
-    if let Some(link) = source.filter(|link| link.matches(&options, prompts.as_ref())) {
-        opening_session().await?;
-        match link.open_shell().await {
-            Ok(channel) => {
-                return Ok(OpenShell {
-                    link: Arc::new(link),
-                    channel,
-                    published,
-                });
+    if let Some(offer) = source {
+        let required = matches!(offer, ConnectionOffer::Require(_));
+        let link = offer.into_connection();
+        if link.matches(&options, prompts.as_ref()) {
+            opening_session().await?;
+            match link.open_shell().await {
+                Ok(channel) => {
+                    return Ok(OpenShell {
+                        link: Arc::new(link),
+                        channel,
+                        published,
+                    });
+                }
+                Err(error) if required => {
+                    return Err(
+                        error.context("Could not open another shell on this SSH connection")
+                    );
+                }
+                // No PTY, shell or application input was requested before falling back.
+                Err(error) => log::debug!(
+                    "split channel unavailable, opening independent SSH connection: {error}"
+                ),
             }
-            // The new pane can still get its own login on single-channel
-            // servers. No PTY, shell or application input was requested.
-            Err(error) => log::debug!(
-                "split channel unavailable, opening independent SSH connection: {error}"
-            ),
+        } else if required {
+            anyhow::bail!("The original SSH connection is no longer available for this split");
         }
     }
     let link = Arc::new(
@@ -1282,6 +1292,7 @@ impl Driver {
             .sharing
             .offered
             .take()
+            .map(ConnectionOffer::into_connection)
             .filter(|link| link.matches(&options, self.prompts.as_ref()));
         let scan = async {
             let link = match offered {
@@ -1318,7 +1329,7 @@ impl Driver {
                 },
                 result = &mut scan => {
                     let (link, entries) = result?;
-                    self.sharing.offered = Some(link);
+                    self.sharing.offered = Some(ConnectionOffer::Prefer(link));
                     return Ok(entries);
                 }
             }
@@ -1370,6 +1381,7 @@ impl Driver {
         can_stop: bool,
         attempt: &mut PendingAttempt,
     ) -> Result<()> {
+        let shared_only = matches!(self.sharing.offered, Some(ConnectionOffer::Require(_)));
         let mut failures = 0u32;
         let mut deadline = None;
         let window = Duration::from_secs(self.options.player.reconnect_window_seconds.get().into());
@@ -1471,6 +1483,7 @@ impl Driver {
                 || matches!(program, Program::End(_))
                 || error.downcast_ref::<Permanent>().is_some()
                 || error.downcast_ref::<LifecycleError>().is_some()
+                || shared_only
                 || !self.options.player.reconnect
             {
                 return Err(error);
