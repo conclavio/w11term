@@ -1,9 +1,10 @@
 use super::*;
 use w11term::ssh::health::{
-    CONTAINER_LOG_LINES, Container, ContainerId, JOURNAL_LINES, LogFollow, Service, ServiceUnit,
-    Target,
+    CONTAINER_LOG_LINES, Container, ContainerId, JOURNAL_LINES, LogFollow, LogRange, Service,
+    ServiceUnit, Target,
 };
 
+mod history;
 mod log;
 
 const PAGE: usize = 20;
@@ -111,13 +112,14 @@ pub enum Action {
     Filter(String),
     Page(usize),
     Log(Arc<()>, InventoryTarget),
+    History(Arc<()>, history::Action),
     Document(Arc<()>, log::Action),
     Finished(Arc<()>, Result<Data, String>),
 }
 
 pub enum Data {
     List(Vec<Row>),
-    Log(log::Snapshot),
+    Log(log::Snapshot, Option<LogRange>),
 }
 
 pub struct Row {
@@ -182,6 +184,7 @@ pub(super) struct Browser {
     matches: Vec<usize>,
     selected: Option<(InventoryTarget, String)>,
     log: Option<log::Document>,
+    history: history::History,
     pending: Option<Pending>,
     started: bool,
     error: Option<String>,
@@ -204,6 +207,7 @@ impl Browser {
             matches: Vec::new(),
             selected: None,
             log: None,
+            history: history::History::default(),
             pending: None,
             started: false,
             error: None,
@@ -267,12 +271,19 @@ impl Browser {
 
     pub(super) fn follow_button(&self, ctx: &ViewContext<TerminalApp>) -> View {
         self.log.as_ref().map_or_else(View::empty, |log| {
-            log.follow_button(!self.pending() && self.action_review.is_none(), ctx)
+            log.follow_button(
+                !self.pending() && self.action_review.is_none() && self.history.permits_follow(),
+                ctx,
+            )
         })
     }
 
     pub(super) fn pending(&self) -> bool {
         self.pending.is_some()
+    }
+
+    pub(super) fn can_refresh(&self) -> bool {
+        !self.pending() && !self.history.editing()
     }
 
     fn selected_row(&self, target: &InventoryTarget) -> Option<&Row> {
@@ -284,7 +295,11 @@ impl Browser {
     }
 
     pub(super) fn review_name(&self, visit: &Arc<()>, target: &InventoryTarget) -> Option<&str> {
-        if !Arc::ptr_eq(visit, &self.visit) || self.pending() || self.action_review.is_some() {
+        if !Arc::ptr_eq(visit, &self.visit)
+            || self.pending()
+            || self.action_review.is_some()
+            || self.history.editing()
+        {
             return None;
         }
         self.selected_row(target).map(|row| row.name.as_str())
@@ -334,10 +349,14 @@ impl Browser {
         }
         if let Some((target, name)) = &self.selected {
             let name = diagnostics::safe_text(name);
-            let count = format!(
-                "{} · up to {} recent entries",
-                labels.log_name, labels.lines
-            );
+            let count = if self.history.loaded.is_some() {
+                format!("{} · historical range", labels.log_name)
+            } else {
+                format!(
+                    "{} · up to {} recent entries",
+                    labels.log_name, labels.lines
+                )
+            };
             body.push(KeyedView::new("selected", detail(&name, &count)));
             if self.action_review.is_none() && matches!(target, InventoryTarget::Container(_)) {
                 body.push(KeyedView::new(
@@ -350,12 +369,18 @@ impl Browser {
                     "inventory-state",
                     caption(&diagnostics::safe_text(&row.status)),
                 ));
-                let enabled = change_allowed && !self.pending();
+                let enabled = change_allowed && !self.pending() && !self.history.editing();
                 let actions = self.action_review.as_ref().map_or_else(
                     || inventory_control::buttons(&self.visit, target, enabled, ctx),
                     |review| review.view(enabled, ctx),
                 );
                 body.push(KeyedView::new("inventory-action", actions));
+            }
+            if self.action_review.is_none() {
+                body.push(KeyedView::new(
+                    "log-history",
+                    self.history.view(&self.visit, !self.pending(), ctx),
+                ));
             }
             if let Some(log) = &self.log {
                 body.extend(log.view(labels, ctx));
@@ -498,7 +523,9 @@ impl TerminalApp {
             Action::Back if !browser.listing() => {
                 browser.pending = None;
                 browser.selected = None;
+                browser.visit = Arc::new(());
                 browser.log = None;
+                browser.history = history::History::default();
                 browser.error = None;
                 browser.started = true;
                 browser.action_review = None;
@@ -507,7 +534,7 @@ impl TerminalApp {
                 self.health.inventory = None;
                 self.health.next_sample = None;
             }
-            Action::Refresh if !browser.pending() => {
+            Action::Refresh if browser.can_refresh() => {
                 if let Some(log) = browser.log.as_mut() {
                     log.pause_follow();
                 }
@@ -534,6 +561,22 @@ impl TerminalApp {
                     browser.error = None;
                 }
             }
+            Action::History(visit, action)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && !browser.listing()
+                    && !browser.pending()
+                    && browser.action_review.is_none() =>
+            {
+                if matches!(&action, history::Action::Open)
+                    && let Some(log) = &mut browser.log
+                {
+                    log.pause_follow();
+                }
+                if browser.history.update(action) {
+                    browser.started = false;
+                    browser.error = None;
+                }
+            }
             Action::Document(visit, action) => {
                 if let Some(log) = browser.log.as_mut() {
                     log.update(&visit, action, ctx);
@@ -552,7 +595,8 @@ impl TerminalApp {
                         browser.rows = rows;
                         browser.update_matches();
                     }
-                    Ok(Data::Log(snapshot)) => {
+                    Ok(Data::Log(snapshot, range)) => {
+                        browser.history.loaded = range;
                         if let Some(log) = &mut browser.log {
                             log.replace(snapshot);
                         } else {
@@ -572,7 +616,11 @@ impl TerminalApp {
             .inventory
             .as_ref()
             .zip(self.health.connection)
-            .filter(|(browser, _)| !browser.pending() && browser.action_review.is_none())
+            .filter(|(browser, _)| {
+                !browser.pending()
+                    && browser.action_review.is_none()
+                    && browser.history.permits_follow()
+            })
         else {
             return;
         };
@@ -624,6 +672,14 @@ impl TerminalApp {
             .context("The SSH pane is closed")
             .and_then(|session| session.health_target(connection.generation));
         let browser = self.health.inventory.as_mut().unwrap();
+        let selection = if browser.started {
+            None
+        } else {
+            browser.selected.as_ref().map(|(target, _)| target.clone())
+        };
+        if selection.is_none() {
+            browser.refresh_state = false;
+        }
         browser.started = true;
         let target = match target {
             Ok(target) => target,
@@ -632,12 +688,8 @@ impl TerminalApp {
                 return;
             }
         };
-        let selection = if std::mem::take(&mut browser.refresh_state) {
-            None
-        } else {
-            browser.selected.as_ref().map(|(target, _)| target.clone())
-        };
         let kind = browser.kind;
+        let range = browser.history.requested;
         let (cancel, canceled) = oneshot::channel();
         let ticket = Arc::new(());
         browser.pending = Some(Pending {
@@ -653,12 +705,16 @@ impl TerminalApp {
         ctx.spawn_background_with_rejection(
             move |_| {
                 let response = match (selection, kind) {
-                    (Some(InventoryTarget::Service(unit)), _) => target
-                        .service_journal_blocking(unit, canceled)
-                        .map(|text| Data::Log(log::Snapshot::new(&text))),
-                    (Some(InventoryTarget::Container(id)), _) => target
-                        .container_logs_blocking(id, canceled)
-                        .map(|text| Data::Log(log::Snapshot::new(&text))),
+                    (Some(InventoryTarget::Service(unit)), _) => match range {
+                        Some(range) => target.service_log_range_blocking(unit, range, canceled),
+                        None => target.service_journal_blocking(unit, canceled),
+                    }
+                    .map(|text| Data::Log(log::Snapshot::new(&text), range)),
+                    (Some(InventoryTarget::Container(id)), _) => match range {
+                        Some(range) => target.container_log_range_blocking(id, range, canceled),
+                        None => target.container_logs_blocking(id, canceled),
+                    }
+                    .map(|text| Data::Log(log::Snapshot::new(&text), range)),
                     (None, Kind::Systemd) => target
                         .services_blocking(canceled)
                         .map(|rows| Data::List(rows.into_iter().map(Row::from).collect())),

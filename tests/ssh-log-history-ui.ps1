@@ -1,0 +1,97 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$mode = Join-Path $fixture 'log-history-mode'
+$trace = Join-Path $fixture 'log-history-trace'
+$valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+$invariant = [Globalization.CultureInfo]::InvariantCulture
+$dot = ' ' + [char]0xb7 + ' '
+$rangeButton = 'Time range' + [char]0x2026
+
+function Click-History([string]$Name) {
+    $scroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $item = Find-Element $Name $button
+        if (!$item -or !$item.Current.IsEnabled) { return }
+        if ($item.Current.IsOffscreen) {
+            Move-NativeControlIntoView $item $scroll
+        } else { $item }
+    })
+}
+
+function Set-Field([string]$Name, [string]$Text) {
+    $item = Wait-Until "'$Name' text field" { Find-Element $Name }
+    $item.GetCurrentPattern($valuePattern).SetValue($Text)
+}
+
+function Load-LogRange([string]$Start, [string]$End, [string]$Scope) {
+    $from = [DateTimeOffset]::Parse($Start, $invariant).ToLocalTime()
+    $before = [DateTimeOffset]::Parse($End, $invariant).ToLocalTime()
+    Click-History $rangeButton
+    Set-Field 'Log range from' ($from.ToString('yyyy-MM-dd HH:mm', $invariant))
+    Set-Field 'Log range before' ($before.ToString('yyyy-MM-dd HH:mm', $invariant))
+    Click-History 'Load range'
+    $fromLabel = $from.ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+    $beforeLabel = $before.ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+    $expected = "From $fromLabel${dot}Before $beforeLabel"
+    $null = Wait-Until 'loaded scope reflects both Windows time boundaries' {
+        (Find-Element $Scope) -and (Find-Element $expected)
+    }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $remote = (Control @('list')).sessions[0].id
+    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Click-History 'Docker containers'
+    Click-History 'Logs for web'
+
+    Click-History $rangeButton
+    Set-Field 'Log range from' '2025-12-31T16:10:00-08:00'
+    Set-Field 'Log range before' '2026-01-01T00:05:00Z'
+    Click-History 'Load range'
+    $null = Wait-Until 'reversed instants are rejected' { Find-Element 'From must be earlier than Before' }
+    if (([IO.File]::ReadAllLines($trace)).Count -ne 0) { throw 'An invalid range ran a remote command' }
+    Click-History 'Cancel'
+
+    Load-LogRange '2026-01-01T00:05:00Z' '2026-01-01T00:10:00Z' "Container logs${dot}historical range"
+    $follow = Find-Element 'Follow log' $button
+    if (!$follow -or $follow.Current.IsEnabled) { throw 'Follow should be disabled in a historical range' }
+    Set-Field 'Find in container logs' 'historical docker stderr'
+    Click-History 'Find'
+    $null = Wait-Until 'search finds the older Docker event from stderr' {
+        Find-Element "Match 1 of 1${dot}line 2"
+    }
+
+    [IO.File]::WriteAllText($mode, 'overflow')
+    Click-History 'Refresh container logs'
+    $null = Wait-Until 'an oversized range reports a limit and retains the last searchable result' {
+        $status = Find-Element "Previous result${dot}Remote SSH Docker log history output exceeds its byte limit"
+        $status -and (Find-Element "Match 1 of 1${dot}line 2")
+    }
+    [IO.File]::WriteAllText($mode, 'ok')
+    Click-History 'Recent logs'
+    $null = Wait-Until 'recent tail and follow are restored' {
+        $item = Find-Element 'Follow log' $button
+        $item -and $item.Current.IsEnabled -and !(Find-Element 'Recent logs' $button)
+    }
+
+    Click-History 'Back to containers'
+    Click-History 'Back to Health'
+    Click-History 'Systemd services'
+    Click-History 'Journal for worker@demo.service'
+    Load-LogRange '2026-07-01T00:05:00Z' '2026-07-01T00:10:00Z' "Service journal${dot}historical range"
+    Set-Field 'Find in service journal' 'historical journal record'
+    Click-History 'Find'
+    $null = Wait-Until 'search finds the older systemd entry' { Find-Element "Match 1 of 1${dot}line 1" }
+} catch {
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+} finally {
+    Close-FixtureApp $app
+}

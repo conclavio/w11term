@@ -580,7 +580,7 @@ impl TerminalApp {
                                 health.connection.is_some()
                                     && inventory.map_or_else(
                                         || health.pending.is_none(),
-                                        |view| !view.pending(),
+                                        inventory::Browser::can_refresh,
                                     ),
                             )
                             .on_click(ctx.callback({

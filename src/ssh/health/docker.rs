@@ -1,4 +1,4 @@
-use super::{ChangeOutcome, ControlAction, LogFollow, Target, triage};
+use super::{ChangeOutcome, ControlAction, LogFollow, LogRange, Target, triage};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{collections::HashSet, time::Duration};
@@ -115,6 +115,24 @@ impl Target {
             true,
         )?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    pub fn container_log_range_blocking(
+        self,
+        id: ContainerId,
+        range: LogRange,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<String> {
+        self.read_log_range(
+            "SSH Docker log history",
+            format!(
+                "LC_ALL=C docker container logs --timestamps {} -- {}",
+                range.docker_options(),
+                id.full(),
+            ),
+            cancel,
+            true,
+        )
     }
 
     pub fn change_container_blocking(

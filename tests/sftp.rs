@@ -518,6 +518,65 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("log-history-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.contains(" --since=")
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("log-history-trace"))?,
+                "{c} {command}"
+            )?;
+            let id = fs::read_to_string(self.root.join("docker-id"))?;
+            let docker = command
+                == format!(
+                    "LC_ALL=C docker container logs --timestamps --since=2026-01-01T00:05:00Z --until=2026-01-01T00:09:59.999999999Z -- {id}"
+                );
+            let journal = command
+                == "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service'";
+            if !docker && !journal {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            s.channel_success(c)?;
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "overflow" {
+                    for _ in 0..33 {
+                        if handle.data(c, vec![b'x'; 32 * 1024]).await.is_err() {
+                            return;
+                        }
+                    }
+                } else if docker {
+                    let _ = handle
+                        .data(
+                            c,
+                            b"2026-01-01T00:05:00.000000000Z historical docker stdout\n".to_vec(),
+                        )
+                        .await;
+                    let _ = handle
+                        .extended_data(
+                            c,
+                            1,
+                            b"2026-01-01T00:09:59.999999999Z historical docker stderr\n".to_vec(),
+                        )
+                        .await;
+                } else {
+                    let _ = handle
+                        .data(
+                            c,
+                            b"2026-07-01T00:05:03+0000 historical journal record\n".to_vec(),
+                        )
+                        .await;
+                }
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("docker-control-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("actual=$(LC_ALL=C docker container inspect ")

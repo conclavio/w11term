@@ -6246,6 +6246,59 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reads bounded historical Docker and systemd log ranges in the Windows time zone"]
+async fn native_ssh_log_history_uses_absolute_ranges_and_bounds_output() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let selected = "a".repeat(64);
+    let container = json!({"ID":selected,"Names":"web","Image":"nginx","State":"running","Status":"Up","Ports":""});
+    fs::write(root.join("docker-id"), selected).unwrap();
+    fs::write(root.join("docker-list"), container.to_string()).unwrap();
+    for (name, value) in [
+        ("log-history-mode", "ok"),
+        ("log-history-trace", ""),
+        ("pty-trace", ""),
+        ("services-mode", "ok"),
+        ("services-trace", ""),
+        (
+            "services-output",
+            "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded active running Demo worker\ninstalled\nworker@demo.service enabled enabled\nend\n",
+        ),
+        (
+            "journal-output",
+            "2026-11-28T18:20:00+0000 recent journal record\n",
+        ),
+        ("docker-mode", "ok"),
+        ("docker-trace", ""),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-log-history-ui.ps1", &ssh, state.path());
+
+    let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(shell.lines().count(), 1);
+    let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    let commands: Vec<_> = trace
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            command
+        })
+        .collect();
+    assert_eq!(commands.len(), 3);
+    assert!(commands[0].contains("docker container logs --timestamps --since="));
+    assert_eq!(commands[1], commands[0]);
+    assert!(commands[2].contains("journalctl --no-pager"));
+    assert!(commands.iter().all(|command| !command.contains("--follow")));
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "reviews Docker controls through the native SSH Health sidebar and checks exact targeting"]
 async fn native_ssh_docker_controls_require_review_and_report_remote_outcomes() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {

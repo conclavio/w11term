@@ -1,13 +1,22 @@
+function Read-LiveLogTrace([string]$Trace) {
+    $stream = [IO.File]::Open($Trace, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    $reader = [IO.StreamReader]::new($stream)
+    try {
+        $events = $reader.ReadToEnd() -split '\r?\n'
+        if ($events.Length -gt 1) { $events[0..($events.Length - 2)] }
+    } finally { $reader.Dispose() }
+}
+
 function Wait-LiveLogChannel([string]$Trace, [int]$Count) {
     Wait-Until "follow channel $Count opened" {
-        $runs = @((Get-Content -LiteralPath $Trace) | Where-Object { $_ -like 'follow *' })
+        $runs = @((Read-LiveLogTrace $Trace) | Where-Object { $_ -like 'follow *' })
         if ($runs.Count -eq $Count) { $runs[-1].Split(' ')[1] }
     }
 }
 
 function Wait-LiveLogClose([string]$Trace, [string]$Channel) {
     $null = Wait-Until "TERM and close on follow channel $Channel" {
-        $events = [IO.File]::ReadAllLines($Trace)
+        $events = Read-LiveLogTrace $Trace
         ($events -ccontains "term $Channel") -and ($events -ccontains "close $Channel")
     }
 }

@@ -1,4 +1,4 @@
-use super::{ChangeOutcome, ControlAction, LogFollow, Target, triage};
+use super::{ChangeOutcome, ControlAction, LogFollow, LogRange, Target, triage};
 use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::sync::oneshot;
@@ -35,17 +35,21 @@ impl ServiceUnit {
     }
 
     fn journal_command(&self, follow: bool) -> Result<String> {
-        ensure!(
-            self.has_journal(),
-            "Select a running or installed service instance"
-        );
         let (exec, follow) = if follow {
             ("exec env ", " --follow")
         } else {
             ("", "")
         };
+        self.journal_query(exec, &format!("--lines={JOURNAL_LINES}{follow}"))
+    }
+
+    fn journal_query(&self, exec: &str, options: &str) -> Result<String> {
+        ensure!(
+            self.has_journal(),
+            "Select a running or installed service instance"
+        );
         Ok(format!(
-            "{exec}LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines={JOURNAL_LINES}{follow} --unit={}",
+            "{exec}LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso {options} --unit={}",
             triage::quote(self.name())
         ))
     }
@@ -109,6 +113,20 @@ impl Target {
             cancel,
         )?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    pub fn service_log_range_blocking(
+        self,
+        unit: ServiceUnit,
+        range: LogRange,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<String> {
+        self.read_log_range(
+            "SSH service journal history",
+            unit.journal_query("", &range.journal_options())?,
+            cancel,
+            false,
+        )
     }
 
     pub fn follow_service_journal(self, unit: ServiceUnit) -> Result<LogFollow> {
