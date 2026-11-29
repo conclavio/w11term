@@ -12,7 +12,6 @@ $outer, $inner = $jumps
 $button = [System.Windows.Automation.ControlType]::Button
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
-$expand = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
 $separator = [char]0xb7
 $keyField = 'Jump host private key file'
 $browseLabel = 'Browse for jump host private key'
@@ -29,36 +28,33 @@ function Click([string]$Name) {
     })
 }
 function Set-Field([string]$Name, [string]$Text) {
-    $field = Wait-Until "'$Name' field" { Find-Element $Name $edit }
-    $field.SetFocus()
-    $field = Wait-Until "'$Name' editor focused" {
-        $current = Find-Element $Name $edit -Visible
-        if ($current -and $current.Current.HasKeyboardFocus) { $current }
-    }
-    $field.GetCurrentPattern($value).SetValue($Text)
+    # The value provider edits the draft without depending on desktop focus.
     $null = Wait-Until "'$Name' contains the entered value" {
-        (Find-Element $Name $edit).GetCurrentPattern($value).Current.Value -ceq $Text
+        try {
+            $field = Find-Element $Name $edit
+            if (!$field -or !$field.Current.IsEnabled) { return }
+            $editor = $field.GetCurrentPattern($value)
+            if ($editor.Current.Value -ceq $Text) { return $true }
+            $editor.SetValue($Text)
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            # Reacquire the editor if WinUI updates the draft during the edit.
+        }
     }
 }
 function Select-JumpAuth([string]$Name) {
     $combo = [System.Windows.Automation.ControlType]::ComboBox
-    $listItem = [System.Windows.Automation.ControlType]::ListItem
     $selection = [System.Windows.Automation.SelectionPattern]::Pattern
-    $field = Wait-Until 'jump authentication selector' { Find-Element 'Jump host authentication' $combo }
-    $field.SetFocus()
-    $null = Wait-Until 'jump authentication scrolled into view' {
-        Find-Element 'Jump host authentication' $combo -Visible
-    }
-    $popup = $field.GetCurrentPattern($expand)
-    $popup.Expand()
-    $choice = Wait-Until "'$Name' jump authentication option" { Find-Element $Name $listItem -Visible }
-    $choice.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Select-NativeComboItem 'Jump host authentication' $Name -Close
     $null = Wait-Until "'$Name' selected for the draft hop" {
-        $current = (Find-Element 'Jump host authentication' $combo).GetCurrentPattern($selection)
-        $selected = $current.Current.GetSelection()
-        $selected.Count -eq 1 -and $selected[0].Current.Name -ceq $Name
+        try {
+            $field = Find-Element 'Jump host authentication' $combo
+            if (!$field) { return }
+            $selected = $field.GetCurrentPattern($selection).Current.GetSelection()
+            $selected.Count -eq 1 -and $selected[0].Current.Name -ceq $Name
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            # Authentication changes can rebuild the editor.
+        }
     }
-    if ($popup.Current.ExpandCollapseState -eq 'Expanded') { $popup.Collapse() }
 }
 function Key-Value([string]$Label = $keyField) {
     $field = Wait-Until "jump credential field '$Label'" { Find-Element $Label $edit }
