@@ -23,6 +23,7 @@ pub(super) const WINDOW_PROFILE_LABEL: &str = "Open profile in new window…";
 pub(super) const SPLIT_RIGHT_PROFILE_LABEL: &str = "Find profile to split right…";
 pub(super) const SPLIT_BELOW_PROFILE_LABEL: &str = "Find profile to split below…";
 const PROFILE_SEPARATOR: &str = " · ";
+pub(super) const MANUAL_SEPARATOR: &str = " · ";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProfileDestination {
@@ -64,6 +65,7 @@ impl Search {
                 | Self::ClosedTabs
                 | Self::CommandHistory
                 | Self::Bookmarks(..)
+                | Self::SavedManuals
                 | Self::Profiles(_)
         )
     }
@@ -224,6 +226,14 @@ pub(super) struct Row {
     pub(super) label: String,
     pub(super) chord: String,
     pub enabled: bool,
+}
+
+pub(super) fn saved_manual_fields(row: &Row) -> [(&str, bool); 3] {
+    let (platform, detail) = row
+        .chord
+        .split_once(MANUAL_SEPARATOR)
+        .unwrap_or((&row.chord, ""));
+    [(&row.label, true), (platform, false), (detail, row.enabled)]
 }
 
 fn menu_shortcut(message: Message) -> Option<Shortcut> {
@@ -1341,6 +1351,16 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 r"Use \ to escape a space or operator, as in ^deploy\ alpha.",
             ],
         ),
+        Search::SavedManuals => (
+            "Saved manual search syntax",
+            [
+                "tmrgn matches Team rg notes by letters in order.",
+                "'notes' matches a whole word. ^team matches the start of a title.",
+                "^rg$ matches the command name. ^linux$ matches the platform.",
+                "!unavailable hides missing pages. linux | common accepts either platform.",
+                r"Use \ to escape a space or operator, as in ^team\ rg\ notes$.",
+            ],
+        ),
         _ => (
             "Command search syntax",
             [
@@ -1486,6 +1506,7 @@ pub(super) fn view(
             Search::ClosedTabs => "closed tab",
             Search::CommandHistory => "command history",
             Search::Bookmarks(..) => "scrollback bookmark",
+            Search::SavedManuals => "saved manual",
             _ => "command",
         };
         search_help_button(
@@ -1538,7 +1559,9 @@ pub(super) fn view(
         ));
     let pattern = match mode {
         Search::Window => Some(query::Query::new(query)),
-        Search::Profiles(_) | Search::Bookmarks(..) => Some(query::Query::names_and_details(query)),
+        Search::Profiles(_) | Search::Bookmarks(..) | Search::SavedManuals => {
+            Some(query::Query::names_and_details(query))
+        }
         _ => None,
     }
     .filter(|query| !query.is_empty());
@@ -1592,6 +1615,16 @@ pub(super) fn view(
                             .map(|range| (range.start + offset)..(range.end + offset)),
                     );
                     [label, Vec::new()]
+                } else if matches!(&row.id, CommandId::OpenSavedManual(_)) {
+                    let fields = saved_manual_fields(row);
+                    let [label, mut platform, detail] = query.highlight_fields(fields);
+                    let offset = fields[1].0.len() + MANUAL_SEPARATOR.len();
+                    platform.extend(
+                        detail
+                            .into_iter()
+                            .map(|range| (range.start + offset)..(range.end + offset)),
+                    );
+                    [label, platform]
                 } else {
                     query.highlights(&row.label, &row.chord)
                 }

@@ -165,18 +165,24 @@ impl Query {
     }
 
     pub(super) fn highlights(&self, label: &str, chord: &str) -> Highlights {
-        let mut ranges = Highlights::default();
-        let result = self.match_fields(
-            &mut [
-                Field::new(label, &label.to_lowercase(), true),
-                Field::new(chord, &chord.to_lowercase(), false),
-            ],
-            Some(&mut ranges),
-        );
+        self.highlight_fields([(label, true), (chord, false)])
+    }
+
+    pub(super) fn highlight_fields<const N: usize>(
+        &self,
+        fields: [(&str, bool); N],
+    ) -> [Vec<Range<usize>>; N] {
+        let mut ranges = [const { Vec::new() }; N];
+        let folded = fields.map(|(text, _)| text.to_lowercase());
+        let mut fields = std::array::from_fn::<_, N, _>(|index| {
+            let (text, abbreviate) = fields[index];
+            Field::new(text, &folded[index], abbreviate)
+        });
+        let result = self.match_fields(&mut fields, Some(&mut ranges));
         if result.is_some() {
             ranges
         } else {
-            Highlights::default()
+            [const { Vec::new() }; N]
         }
     }
 

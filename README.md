@@ -111,7 +111,7 @@ Choose **Export Markdown…** in the editor to save a UTF-8 copy of the current 
 
 Choose **Review private page removal…** in an existing manual’s editor to archive its saved Markdown and reveal the bundled manual when available. Open that command and platform in the editor and choose **Archived versions…** to preview a saved version. **Use archived draft** loads it into the editor for review before **Save private page**.
 
-From the command palette, choose **Find saved manual…** and search by page title, command name, or platform. Press Enter to open the selected manual beside the current pane, or Esc to leave the search.
+From the command palette, choose **Find saved manual…** and search by page title, command name, or platform. Try `^linux$ ^rg$ tmrgn` to find a Linux page for `rg` titled **Team rg notes**. Press **F1** or choose **?** for search syntax, **Enter** to open the selected manual beside the current pane, or **Esc** to leave the search.
 
 After editing an example, choose **Save as command…**, give it a name, and choose **Save to commands**. This works offline and without a writable terminal. The shared command library keeps the edited text for recall from the command palette or an SSH group. Inserting or sending a saved command takes a separate action.
 
