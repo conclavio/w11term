@@ -41,6 +41,7 @@ mod text_draft;
 mod toolbar;
 mod transfer_queue;
 mod uploads;
+mod vscode;
 
 use folder_batch::{Kind as FolderBatchKind, Origin as FolderBatchOrigin};
 use folder_picker::FolderSource;
@@ -176,6 +177,7 @@ pub enum FileAction {
     StartTextEditor(u64, u64, u64),
     ResumeTextEditor(u64, u64),
     TextEditor(u64, u64, editor::Action),
+    EditorWorkReady(u64, u64, Arc<()>, Result<vscode::Update, String>),
     Rename(u64, u64, ListedEntry),
     RenameMarkedText(u64, u64, u64, rename_batch::Field, String),
     ConfirmRenameMarked(u64, u64, u64),
@@ -3562,6 +3564,7 @@ impl TerminalApp {
             | StartTextEditor(id, ..)
             | ResumeTextEditor(id, ..)
             | TextEditor(id, ..)
+            | EditorWorkReady(id, ..)
             | Rename(id, ..)
             | RenameMarkedText(id, ..)
             | ConfirmRenameMarked(id, ..)
@@ -3660,6 +3663,7 @@ impl TerminalApp {
             Tick(_)
                 | Picked(..)
                 | ComparisonReady(..)
+                | EditorWorkReady(..)
                 | Markdown(_, _, _, markdown::Action::Parsed(_))
                 | Log(
                     _,
@@ -4054,6 +4058,18 @@ impl TerminalApp {
                 ResumeTextEditor(_, serial) => {
                     if may_open_dialog {
                         files.resume_editor(serial);
+                    }
+                }
+                EditorWorkReady(_, id, ticket, result) => {
+                    files.finish_editor_work(id, ticket, result)
+                }
+                TextEditor(
+                    _,
+                    serial,
+                    action @ (editor::Action::OpenCode | editor::Action::ReviewCode),
+                ) => {
+                    if may_open_dialog {
+                        files.start_editor_work(pane, serial, action, context);
                     }
                 }
                 TextEditor(_, serial, action) => {

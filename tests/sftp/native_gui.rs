@@ -6218,3 +6218,34 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     assert!(!trace.contains(&sibling));
     server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "exercises the VS Code working copy and reviewed SSH upload in the native editor"]
+async fn native_sftp_vscode_uploads_only_the_reviewed_snapshot_and_checks_conflicts() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    fs::write(remote.path().join("posix-rename-version"), "1").unwrap();
+    let parent = remote.path().join("shell directory");
+    fs::create_dir_all(&parent).unwrap();
+    let remote_path = parent.join("deploy [雪].sh");
+    let original = "\u{feff}#!/bin/sh\r\nold command\nlast\r\n";
+    let expected = "\u{feff}#!/bin/sh\r\nreviewed command\nlast\r\n";
+    fs::write(&remote_path, original).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("remote-file"),
+        remote_path.to_str().unwrap(),
+    )
+    .unwrap();
+    fs::write(state.path().join("original-copy"), original).unwrap();
+    drive_mixed_gui("sftp-vscode-ui.ps1", &ssh, state.path());
+    assert_eq!(fs::read(&remote_path).unwrap(), expected.as_bytes());
+    let copy = fs::read_to_string(state.path().join("code-trace")).unwrap();
+    assert_eq!(
+        fs::read(copy).unwrap(),
+        b"#!/bin/sh\nlater unscreened edit\nlast\n"
+    );
+    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    server.abort();
+}

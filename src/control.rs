@@ -35,6 +35,7 @@ mod command_history;
 mod find;
 mod registry;
 pub(crate) mod security;
+pub use security::is_elevated;
 mod sftp_transfers;
 mod ssh_groups;
 mod triage;
