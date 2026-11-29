@@ -6127,3 +6127,51 @@ async fn native_sftp_markdown_preview_renders_and_preserves_source() {
     assert_eq!(channels.load(Ordering::Relaxed), 2);
     server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "uses the read-only SSH systemd service list and selected journal beside the shell"]
+async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    fs::write(root.join("services-mode"), "hold").unwrap();
+    fs::write(root.join("services-trace"), []).unwrap();
+    fs::write(root.join("pty-trace"), []).unwrap();
+    fs::write(
+        root.join("services-output"),
+        concat!(
+            "w11term-systemd-services-v1\nloaded\n",
+            "worker@demo.service loaded failed failed Worker demo instance\n",
+            "sshd.service loaded active running Remote shell daemon\n",
+            "installed\nworker@demo.service enabled enabled\nworker@.service disabled\n",
+            "sshd.service enabled enabled\nunused.service static\nend\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("journal-output"),
+        "2026-11-29T04:14:12-0800 worker[42]: exact service marker\n",
+    )
+    .unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-systemd-services-ui.ps1", &ssh, state.path());
+    let trace = fs::read_to_string(root.join("services-trace")).unwrap();
+    let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
+    let shell = pty.lines().next().unwrap();
+    assert!(
+        trace
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(kind, _)| matches!(*kind, "services" | "journal"))
+            .all(|(_, channel)| channel != shell)
+    );
+    assert!(
+        trace
+            .lines()
+            .any(|line| line.ends_with("--lines=200 --unit='worker@demo.service'"))
+    );
+    assert_eq!(pty.lines().count(), 1);
+    server.abort();
+}

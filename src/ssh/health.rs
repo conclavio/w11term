@@ -7,7 +7,9 @@ use tokio::sync::{oneshot, watch};
 mod disk;
 pub use disk::{RemotePath, Usage as DiskUsage};
 mod processes;
+mod services;
 pub use processes::{Process, ProcessSample, Processes};
+pub use services::{JOURNAL_LINES, Service, ServiceUnit};
 
 const PROBE: &str = include_str!("health-probe.sh");
 const DEADLINE: Duration = Duration::from_secs(4);

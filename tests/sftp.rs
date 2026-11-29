@@ -402,6 +402,48 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("services-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && (command.starts_with("/bin/sh -c '# w11term-systemd-services-v1")
+                || command.starts_with("LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl "))
+        {
+            let journal = !command.starts_with("/bin/sh");
+            let kind = if journal { "journal" } else { "services" };
+            let mut trace = fs::OpenOptions::new()
+                .append(true)
+                .open(self.root.join("services-trace"))?;
+            writeln!(trace, "{kind} {c}")?;
+            if journal {
+                writeln!(trace, "{command}")?;
+            }
+            if mode == "reject" || (journal && !command.ends_with("--unit='worker@demo.service'")) {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            s.channel_success(c)?;
+            let handle = s.handle();
+            let release = self.root.join("services-release");
+            let response = fs::read(self.root.join(format!("{kind}-output")))?;
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, response).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if command.starts_with(b"/bin/sh -c '# w11term-health-v1")
             && let Ok(mode) = fs::read_to_string(self.root.join("health-mode"))
         {

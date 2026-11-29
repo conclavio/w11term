@@ -3,6 +3,7 @@ use tokio::sync::oneshot;
 use w11term::ssh::health::{Process, Processes, Snapshot};
 
 mod disk;
+mod services;
 
 pub(super) const LABEL: &str = "SSH Health";
 const POLL: Duration = Duration::from_secs(5);
@@ -28,6 +29,7 @@ pub enum Action {
     Expanded(usize, bool),
     Sample(Arc<()>, Result<Box<Snapshot>, String>),
     Disk(disk::Action),
+    Services(services::Action),
 }
 
 struct Pending {
@@ -66,17 +68,30 @@ pub(super) struct Panel {
     error: Option<String>,
     disk: Option<disk::Navigation>,
     disk_revision: u64,
+    services: Option<services::Browser>,
 }
 
 impl Panel {
+    pub(super) fn has_service_filter(&self) -> bool {
+        self.connection.is_some()
+            && self
+                .services
+                .as_ref()
+                .is_some_and(services::Browser::listing)
+    }
+
     pub(super) fn close(&mut self) {
         self.open = false;
         self.timer = None;
+        self.services = None;
         self.select(None, None);
     }
 
     fn select(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
         self.connection = connection;
+        if let Some(services) = &mut self.services {
+            *services = services::Browser::default();
+        }
         self.endpoint = endpoint;
         self.pending = None;
         self.reading = None;
@@ -364,7 +379,10 @@ impl TerminalApp {
             Action::Close => self.health.close(),
             Action::Refresh => self.health.next_sample = None,
             Action::Expanded(index, open) => self.health.set_expanded(index, open),
-            Action::Disk(action) => self.health_disk_action(action, ctx),
+            Action::Disk(action) if self.health.services.is_none() => {
+                self.health_disk_action(action, ctx)
+            }
+            Action::Services(action) => self.health_services_action(action),
             Action::Sample(ticket, result)
                 if self
                     .health
@@ -410,6 +428,10 @@ impl TerminalApp {
             self.health.select(connection, endpoint);
         }
         let Some(connection) = connection else { return };
+        if self.health.services.is_some() {
+            self.reconcile_services(connection, ctx);
+            return;
+        }
         if self.health.pending.is_some()
             || self
                 .health
@@ -467,35 +489,53 @@ impl TerminalApp {
 
     fn health_view(&self, ctx: &ViewContext<Self>) -> View {
         let health = &self.health;
-        let refresh = "Refresh SSH Health";
+        let refresh = health
+            .services
+            .as_ref()
+            .map_or("Refresh SSH Health", services::Browser::refresh_label);
         let close = "Close SSH Health";
         let endpoint = health
             .endpoint
             .as_deref()
             .unwrap_or("Select a connected Linux SSH pane");
+        let services = health.services.as_ref();
         let mut body = Vec::new();
-        if let Some(reading) = &health.reading {
-            let status = if health.error.is_some() {
-                "Stale · Last sampled"
-            } else {
-                "Last sampled"
-            };
+        if let Some(services) = services {
+            body.extend(services.view(health.connection.is_some(), ctx));
+        } else {
             body.push(KeyedView::new(
-                "last-sampled",
-                caption(&format!("{status} {}", reading.timestamp)),
+                "services",
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .is_enabled(health.connection.is_some())
+                    .on_click(
+                        ctx.callback(|_| Message::Health(Action::Services(services::Action::Open))),
+                    )
+                    .content("Systemd services"),
             ));
-            body.extend(health_resources(health, reading, ctx));
-        } else if health.pending.is_some() {
-            body.push(KeyedView::new(
-                "waiting",
-                caption("Collecting host health…"),
-            ));
-        }
-        if let Some(error) = &health.error {
-            body.insert(
-                0,
-                KeyedView::new("health-error", caption(&triage::display_output(error))),
-            );
+            if let Some(reading) = &health.reading {
+                let status = if health.error.is_some() {
+                    "Stale · Last sampled"
+                } else {
+                    "Last sampled"
+                };
+                body.push(KeyedView::new(
+                    "last-sampled",
+                    caption(&format!("{status} {}", reading.timestamp)),
+                ));
+                body.extend(health_resources(health, reading, ctx));
+            } else if health.pending.is_some() {
+                body.push(KeyedView::new(
+                    "waiting",
+                    caption("Collecting host health…"),
+                ));
+            }
+            if let Some(error) = &health.error {
+                body.insert(
+                    0,
+                    KeyedView::new("health-error", caption(&triage::display_output(error))),
+                );
+            }
         }
         Grid::new()
             .rows([GridLength::Auto, GridLength::Star(1.0)])
@@ -506,15 +546,34 @@ impl TerminalApp {
                     .children((
                         StackPanel::new().spacing(3.0).children((
                             TextBlock::new()
-                                .text("Health")
+                                .text(if services.is_some() {
+                                    "Services"
+                                } else {
+                                    "Health"
+                                })
                                 .automation_name("SSH Health panel")
                                 .font_size(18.0),
                             caption(&triage::display_output(endpoint)),
                         )),
                         title_tools::button(refresh)
                             .grid_column(1)
-                            .is_enabled(health.connection.is_some() && health.pending.is_none())
-                            .on_click(ctx.callback(|_| Message::Health(Action::Refresh)))
+                            .is_enabled(
+                                health.connection.is_some()
+                                    && services.map_or_else(
+                                        || health.pending.is_none(),
+                                        |view| !view.pending(),
+                                    ),
+                            )
+                            .on_click(ctx.callback({
+                                let services = services.is_some();
+                                move |_| {
+                                    Message::Health(if services {
+                                        Action::Services(services::Action::Refresh)
+                                    } else {
+                                        Action::Refresh
+                                    })
+                                }
+                            }))
                             .content(
                                 FontIcon::new()
                                     .glyph("\u{e72c}")
