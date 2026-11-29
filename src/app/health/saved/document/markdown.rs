@@ -83,6 +83,7 @@ mod tests {
             host_summary: String::new(),
         };
         let report = Document {
+            archive: None,
             header: header("u@example.test:22", "2026-01-14 23:30:00 -08:00", false),
             after: Some(ComparisonHeader {
                 header: header("u@other.test:22", "2026-07-14 23:30:00 -07:00", true),

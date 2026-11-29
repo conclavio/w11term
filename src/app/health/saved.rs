@@ -1,21 +1,20 @@
 use super::*;
-use std::{
-    io::BufWriter,
-    path::{Path, PathBuf},
-};
+use std::{io::BufWriter, path::PathBuf};
 use w11term::diagnostic_history::Kind;
 
 mod document;
-pub(in crate::app) use document::recognizes;
+pub(in crate::app) use document::artifact_kind;
 
 const TITLE: &str = "Saved SSH Health snapshot";
 const COMPARISON_TITLE: &str = "SSH Health snapshot comparison";
 const EXPORT: &str = "Export comparison as Markdown…";
+const SAVE_COMPARISON: &str = "Save reopenable SSH Health comparison…";
 const CHANGES_ONLY: &str = "Changes only";
 const LIVE_READING: &str = "Frozen live reading";
 
 enum Source {
     Snapshot(PathBuf),
+    Archive(PathBuf),
     Comparison {
         before: PathBuf,
         after: Option<PathBuf>,
@@ -97,71 +96,96 @@ impl ViewState {
             } => {
                 let document = &loaded.document;
                 let mut rows = Vec::new();
-                match &loaded.source {
-                    Source::Snapshot(path) => rows.push(KeyedView::new(
+                if let Source::Snapshot(path) = &loaded.source {
+                    rows.push(KeyedView::new(
                         "snapshot",
-                        metadata(&document.header, Some(path), "", true),
-                    )),
-                    Source::Comparison { before, after } => {
-                        if loaded.live_comparison() {
-                            let return_visit = visit.clone();
-                            back = Some((
-                                "Return to SSH Health",
-                                ctx.callback(move |_| {
-                                    Message::Health(Action::ReturnFromLiveComparison(
-                                        return_visit.clone(),
-                                    ))
-                                }),
-                            ));
+                        metadata(&document.header, &path.to_string_lossy(), "", true),
+                    ));
+                } else if let (Some(comparison), Some(archive)) =
+                    (&document.after, &document.archive)
+                {
+                    let [mut before_label, mut after_label] = archive.names();
+                    match &loaded.source {
+                        Source::Comparison { before, after } => {
+                            before_label = before.to_string_lossy().into_owned();
+                            if let Some(after) = after {
+                                after_label = after.to_string_lossy().into_owned();
+                            }
                         }
-                        let export_visit = visit.clone();
-                        action = Some(
-                            title_tools::button(EXPORT)
-                                .width(32.0)
-                                .height(32.0)
-                                .is_enabled(export_idle)
-                                .on_click(ctx.callback(move |_| {
-                                    Message::Health(Action::ExportSavedComparison(
-                                        export_visit.clone(),
+                        Source::Archive(path) => rows.push(KeyedView::new(
+                            "comparison-file",
+                            caption(&document::display(&path.to_string_lossy())),
+                        )),
+                        Source::Snapshot(_) => (),
+                    }
+                    if loaded.live_comparison() {
+                        let return_visit = visit.clone();
+                        back = Some((
+                            "Return to SSH Health",
+                            ctx.callback(move |_| {
+                                Message::Health(Action::ReturnFromLiveComparison(
+                                    return_visit.clone(),
+                                ))
+                            }),
+                        ));
+                    }
+                    let save_visit = visit.clone();
+                    let export_visit = visit.clone();
+                    action = Some(
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .children((
+                                comparison_button(
+                                    SAVE_COMPARISON,
+                                    "\u{e74e}",
+                                    export_idle,
+                                    ctx.callback(move |_| {
+                                        Message::Health(Action::SaveComparisonArchive(
+                                            save_visit.clone(),
+                                        ))
+                                    }),
+                                ),
+                                comparison_button(
+                                    EXPORT,
+                                    "\u{e72d}",
+                                    export_idle,
+                                    ctx.callback(move |_| {
+                                        Message::Health(Action::ExportSavedComparison(
+                                            export_visit.clone(),
+                                        ))
+                                    }),
+                                ),
+                            )),
+                    );
+                    let filter_visit = visit.clone();
+                    rows.extend([
+                        KeyedView::new(
+                            "changes-only",
+                            CheckBox::new()
+                                .automation_name(CHANGES_ONLY)
+                                .is_checked(*changes_only)
+                                .on_is_checked_changed(ctx.callback(move |checked| {
+                                    Message::Health(Action::SavedChangesOnly(
+                                        filter_visit.clone(),
+                                        checked,
                                     ))
                                 }))
-                                .content(
-                                    FontIcon::new()
-                                        .glyph("\u{e74e}")
-                                        .tooltip_with(title_tools::below(EXPORT)),
-                                ),
-                        );
-                        let comparison = document.after.as_ref().expect("comparison header");
-                        let filter_visit = visit.clone();
-                        rows.extend([
-                            KeyedView::new(
-                                "changes-only",
-                                CheckBox::new()
-                                    .automation_name(CHANGES_ONLY)
-                                    .is_checked(*changes_only)
-                                    .on_is_checked_changed(ctx.callback(move |checked| {
-                                        Message::Health(Action::SavedChangesOnly(
-                                            filter_visit.clone(),
-                                            checked,
-                                        ))
-                                    }))
-                                    .content(CHANGES_ONLY),
-                            ),
-                            KeyedView::new(
-                                "before",
-                                metadata(&document.header, Some(before), "Before · ", false),
-                            ),
-                            KeyedView::new(
-                                "after",
-                                metadata(&comparison.header, after.as_deref(), "After · ", false),
-                            ),
-                        ]);
-                        if !comparison.same_endpoint {
-                            rows.push(KeyedView::new(
-                                "endpoints",
-                                caption("Different SSH endpoints"),
-                            ));
-                        }
+                                .content(CHANGES_ONLY),
+                        ),
+                        KeyedView::new(
+                            "before",
+                            metadata(&document.header, &before_label, "Before · ", false),
+                        ),
+                        KeyedView::new(
+                            "after",
+                            metadata(&comparison.header, &after_label, "After · ", false),
+                        ),
+                    ]);
+                    if !comparison.same_endpoint {
+                        rows.push(KeyedView::new(
+                            "endpoints",
+                            caption("Different SSH endpoints"),
+                        ));
                     }
                 }
                 let mut sections = document
@@ -257,12 +281,20 @@ fn section_rows(section: &document::Section, changes_only: bool) -> View {
         .into()
 }
 
-fn metadata(
-    header: &document::Header,
-    path: Option<&Path>,
-    prefix: &str,
-    include_host: bool,
-) -> View {
+fn comparison_button(name: &str, glyph: &str, enabled: bool, callback: Callback<()>) -> View {
+    title_tools::button(name)
+        .width(32.0)
+        .height(32.0)
+        .is_enabled(enabled)
+        .on_click(callback)
+        .content(
+            FontIcon::new()
+                .glyph(glyph)
+                .tooltip_with(title_tools::below(name)),
+        )
+}
+
+fn metadata(header: &document::Header, source: &str, prefix: &str, include_host: bool) -> View {
     let sample = if header.stale {
         "Stale · Sampled"
     } else {
@@ -270,13 +302,7 @@ fn metadata(
     };
     let mut rows = vec![
         KeyedView::new("endpoint", caption(&format!("{prefix}{}", header.endpoint))),
-        KeyedView::new(
-            "path",
-            caption(&path.map_or_else(
-                || LIVE_READING.into(),
-                |path| document::display(&path.to_string_lossy()),
-            )),
-        ),
+        KeyedView::new("path", caption(&document::display(source))),
         KeyedView::new(
             "sample",
             caption(&format!("{prefix}{sample} {}", header.sampled_at)),
@@ -400,7 +426,15 @@ impl TerminalApp {
         path: PathBuf,
         ctx: &ComponentContext<Self>,
     ) {
-        self.begin_saved_health(path, None, ctx);
+        self.begin_saved_health(Source::Snapshot(path), ctx);
+    }
+
+    pub(in crate::app) fn open_archived_health_comparison(
+        &mut self,
+        path: PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_saved_health(Source::Archive(path), ctx);
     }
 
     pub(in crate::app) fn compare_saved_health_snapshots(
@@ -411,16 +445,17 @@ impl TerminalApp {
         if self.health.snapshot_ticket().is_some() {
             return false;
         }
-        self.begin_saved_health(before, Some(after), ctx);
+        self.begin_saved_health(
+            Source::Comparison {
+                before,
+                after: Some(after),
+            },
+            ctx,
+        );
         true
     }
 
-    fn begin_saved_health(
-        &mut self,
-        before: PathBuf,
-        after: Option<PathBuf>,
-        ctx: &ComponentContext<Self>,
-    ) {
+    fn begin_saved_health(&mut self, source: Source, ctx: &ComponentContext<Self>) {
         self.close_health();
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
@@ -428,7 +463,7 @@ impl TerminalApp {
         self.health.open = true;
         self.health.saved = Some(ViewState::Loading {
             ticket: ticket.clone(),
-            comparison: after.is_some(),
+            comparison: !matches!(source, Source::Snapshot(_)),
         });
         let rejected = Message::Health(Action::SavedLoaded(
             ticket.clone(),
@@ -439,20 +474,15 @@ impl TerminalApp {
                 let result = if scope.is_cancelled() {
                     Ok(None)
                 } else {
-                    let (source, document) = match after {
-                        Some(after) => {
-                            let document = document::Document::compare(&before, &after);
-                            (
-                                Source::Comparison {
-                                    before,
-                                    after: Some(after),
-                                },
-                                document,
-                            )
-                        }
-                        None => {
-                            let document = document::Document::open(&before);
-                            (Source::Snapshot(before), document)
+                    let document = match &source {
+                        Source::Snapshot(path) => document::Document::open(path),
+                        Source::Archive(path) => document::Document::open_archive(path),
+                        Source::Comparison {
+                            before,
+                            after: Some(after),
+                        } => document::Document::compare(before, after),
+                        Source::Comparison { after: None, .. } => {
+                            Err(anyhow::anyhow!("An After SSH Health snapshot is required"))
                         }
                     };
                     document
@@ -489,6 +519,9 @@ impl TerminalApp {
                     Source::Snapshot(path) => {
                         self.remember_diagnostic(Kind::HealthSnapshot, [path.clone()], ctx);
                     }
+                    Source::Archive(path) => {
+                        self.remember_diagnostic(Kind::HealthComparison, [path.clone()], ctx);
+                    }
                     Source::Comparison { before, after } => {
                         self.remember_diagnostic(Kind::HealthSnapshot, [before.clone()], ctx);
                         if let Some(after) = after {
@@ -511,37 +544,48 @@ impl TerminalApp {
         });
     }
 
-    pub(super) fn export_saved_health_comparison(
-        &mut self,
-        visit: &Arc<()>,
-        ctx: &ComponentContext<Self>,
-    ) {
+    fn health_comparison_document(&self, visit: &Arc<()>) -> Option<&Arc<document::Document>> {
         let Some(ViewState::Ready {
             visit: current,
             loaded,
             ..
         }) = &self.health.saved
         else {
+            return None;
+        };
+        (self.health.open && Arc::ptr_eq(current, visit)).then_some(&loaded.document)
+    }
+
+    pub(super) fn save_health_comparison_archive(
+        &mut self,
+        visit: &Arc<()>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(archive) = self
+            .health_comparison_document(visit)
+            .and_then(|document| document.archive.clone())
+        else {
             return;
         };
-        if !self.health.open || !Arc::ptr_eq(current, visit) {
-            return;
-        }
-        let Source::Comparison { before, after } = &loaded.source else {
+        self.begin_text_export(
+            text_export::Subject::SshHealthComparisonArchive,
+            move |file| archive.write(BufWriter::new(file)),
+            ctx,
+        );
+    }
+
+    pub(super) fn export_saved_health_comparison(
+        &mut self,
+        visit: &Arc<()>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(document) = self.health_comparison_document(visit).cloned() else {
             return;
         };
-        let document = loaded.document.clone();
-        let filename = |path: &Path| {
-            path.file_name()
-                .map(|name| document::display(&name.to_string_lossy()))
-                .unwrap_or_else(|| "Unnamed snapshot".into())
+        let Some(archive) = &document.archive else {
+            return;
         };
-        let names = [
-            filename(before),
-            after
-                .as_deref()
-                .map_or_else(|| LIVE_READING.into(), filename),
-        ];
+        let names = archive.names();
         self.begin_text_export(
             text_export::Subject::SshHealthComparison,
             move |file| {

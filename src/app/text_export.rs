@@ -71,6 +71,7 @@ pub enum Subject {
     SshLogSnapshot,
     SshHealthSnapshot,
     SshHealthComparison,
+    SshHealthComparisonArchive,
 }
 
 impl Subject {
@@ -108,6 +109,7 @@ impl Subject {
             Self::SshLogSnapshot => "SSH log snapshot".into(),
             Self::SshHealthSnapshot => "SSH Health snapshot".into(),
             Self::SshHealthComparison => "SSH Health comparison".into(),
+            Self::SshHealthComparisonArchive => "SSH Health comparison file".into(),
         }
     }
 
@@ -181,6 +183,7 @@ impl Subject {
             Self::SshLogSnapshot => file_picker::Purpose::SshLogSnapshot,
             Self::SshHealthSnapshot => file_picker::Purpose::SshHealthSnapshot,
             Self::SshHealthComparison => file_picker::Purpose::SshHealthComparison,
+            Self::SshHealthComparisonArchive => file_picker::Purpose::SshHealthComparisonArchive,
         })
     }
 }
@@ -305,14 +308,14 @@ impl TerminalApp {
                 }
             }
             Action::Finished(subject, result) if self.export.pending == Some(subject) => {
-                if subject == Subject::SshHealthSnapshot
-                    && let Ok(Some(path)) = &result
-                {
-                    self.remember_diagnostic(
-                        w11term::diagnostic_history::Kind::HealthSnapshot,
-                        [path.clone()],
-                        context,
-                    );
+                use w11term::diagnostic_history::Kind;
+                let artifact = match subject {
+                    Subject::SshHealthSnapshot => Some(Kind::HealthSnapshot),
+                    Subject::SshHealthComparisonArchive => Some(Kind::HealthComparison),
+                    _ => None,
+                };
+                if let (Some(kind), Ok(Some(path))) = (artifact, &result) {
+                    self.remember_diagnostic(kind, [path.clone()], context);
                 }
                 self.export.finish(subject, result);
             }

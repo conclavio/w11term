@@ -68,6 +68,7 @@ fn section(
 
 pub(super) fn build(before: &Snapshot, after: &Snapshot) -> Result<Document> {
     Ok(Document {
+        archive: None,
         header: before.header()?,
         after: Some(ComparisonHeader {
             header: after.header()?,

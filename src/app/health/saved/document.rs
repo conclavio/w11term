@@ -3,12 +3,16 @@ use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Local};
 use serde::Deserialize;
 use std::{fs::File, io::Read, path::Path, sync::Arc};
+use w11term::diagnostic_history::Kind;
 
+mod archive;
+pub(super) use archive::Archive;
 mod compare;
 mod markdown;
 
 const KIND: &str = "w11term-ssh-health";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
+const ARCHIVE_BYTES: u64 = 17 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct Marker {
@@ -168,6 +172,7 @@ pub(super) struct Document {
     pub(super) header: Header,
     pub(super) after: Option<ComparisonHeader>,
     pub(super) sections: Vec<Section>,
+    pub(super) archive: Option<Arc<Archive>>,
 }
 
 pub(super) struct Header {
@@ -216,14 +221,18 @@ impl Section {
     }
 }
 
-pub(in crate::app) fn recognizes(path: &Path) -> bool {
-    read_bounded(path)
+pub(in crate::app) fn artifact_kind(path: &Path) -> Option<Kind> {
+    read_bounded(path, ARCHIVE_BYTES, "SSH Health comparison exceeds 17 MiB")
         .ok()
         .and_then(|data| serde_json::from_slice::<Marker>(&data).ok())
-        .is_some_and(|marker| marker.kind.as_deref() == Some(KIND))
+        .and_then(|marker| match marker.kind.as_deref() {
+            Some(KIND) => Some(Kind::HealthSnapshot),
+            Some(archive::KIND) => Some(Kind::HealthComparison),
+            _ => None,
+        })
 }
 
-fn read_bounded(path: &Path) -> Result<Vec<u8>> {
+fn read_bounded(path: &Path, max: u64, too_large: &str) -> Result<Vec<u8>> {
     let metadata = path
         .metadata()
         .context("Reading the snapshot file information")?;
@@ -231,26 +240,20 @@ fn read_bounded(path: &Path) -> Result<Vec<u8>> {
         metadata.is_file(),
         "Choose a local SSH Health snapshot file"
     );
-    ensure!(
-        metadata.len() <= MAX_BYTES,
-        "SSH Health snapshot exceeds 8 MiB"
-    );
+    ensure!(metadata.len() <= max, "{too_large}");
     let mut data = Vec::new();
     File::open(path)
         .context("Opening SSH Health snapshot")?
-        .take(MAX_BYTES + 1)
+        .take(max + 1)
         .read_to_end(&mut data)
         .context("Reading SSH Health snapshot")?;
-    ensure!(
-        data.len() as u64 <= MAX_BYTES,
-        "SSH Health snapshot exceeds 8 MiB"
-    );
+    ensure!(data.len() as u64 <= max, "{too_large}");
     Ok(data)
 }
 
 impl Document {
     pub(super) fn open(path: &Path) -> Result<Self> {
-        Self::parse(&read_bounded(path)?)
+        Self::parse(&read_snapshot(path)?)
     }
 
     fn parse(data: &[u8]) -> Result<Self> {
@@ -258,27 +261,26 @@ impl Document {
     }
 
     pub(super) fn compare(before: &Path, after: &Path) -> Result<Self> {
-        let before = Snapshot::read(before).context("Opening Before SSH Health snapshot")?;
-        let after = Snapshot::read(after).context("Opening After SSH Health snapshot")?;
-        compare::build(&before, &after)
+        Archive::from_files(before, after)?.document()
     }
 
     pub(super) fn compare_with_live(
         before: &Path,
         report: &super::super::report::Report,
     ) -> Result<Self> {
-        let before = Snapshot::read(before).context("Opening baseline SSH Health snapshot")?;
-        let after =
-            serde_json::from_value(report.document()).context("Reading live SSH Health sample")?;
-        compare::build(&before, &after)
+        Archive::from_live(before, &report.document())?.document()
+    }
+
+    pub(super) fn open_archive(path: &Path) -> Result<Self> {
+        Archive::open(path)?.document()
     }
 }
 
-impl Snapshot {
-    fn read(path: &Path) -> Result<Self> {
-        Self::parse(&read_bounded(path)?)
-    }
+fn read_snapshot(path: &Path) -> Result<Vec<u8>> {
+    read_bounded(path, MAX_BYTES, "SSH Health snapshot exceeds 8 MiB")
+}
 
+impl Snapshot {
     fn parse(data: &[u8]) -> Result<Self> {
         let marker: Marker = serde_json::from_slice(data).context("Invalid SSH Health snapshot")?;
         ensure!(
@@ -321,6 +323,7 @@ impl Snapshot {
         Ok(Document {
             header: self.header()?,
             after: None,
+            archive: None,
             sections: vec![
                 self.cpu(),
                 self.memory(),
@@ -562,7 +565,7 @@ mod tests {
             br#"{"kind":"w11term-ssh-health","schema_version":8}"#,
         )
         .unwrap();
-        assert!(recognizes(file.path()));
+        assert_eq!(artifact_kind(file.path()), Some(Kind::HealthSnapshot));
         let error = Document::open(file.path()).err().unwrap();
         assert_eq!(
             error.to_string(),
@@ -578,7 +581,7 @@ mod tests {
             br#"{"kind":"another-report","schema_version":1}"#,
         )
         .unwrap();
-        assert!(!recognizes(file.path()));
+        assert_eq!(artifact_kind(file.path()), None);
         assert!(Document::open(file.path()).is_err());
         file.as_file().set_len(MAX_BYTES + 1).unwrap();
         let error = Document::open(file.path()).err().unwrap();

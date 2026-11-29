@@ -962,6 +962,8 @@ Select **Changes only** to focus on differences in readings or sample coverage. 
 
 In the live **SSH Health** header, choose **Compare with saved SSH Health snapshot…** to use a saved file as Before and the current reading as After. The After reading is fixed when the file picker opens. Use **Back** to resume the live view for the selected pane.
 
+Use **Save reopenable SSH Health comparison…** to keep both frozen inputs in one JSON file. Reopen it through **Diagnostics overview → Open saved diagnostic…**, recent diagnostics, or `w11term --open-health-comparison PATH`. The file embeds both readings and their source names, so it travels independently of the original snapshot files.
+
 ## Inspect systemd services
 
 Open **SSH Health** from the tab menu, then choose **Systemd services**. The view combines installed service files and loaded units with failed services first. Filter by unit name, state, or description. Choose a service to read up to 200 recent journal entries, then use **Back to services** to return to the same filter.

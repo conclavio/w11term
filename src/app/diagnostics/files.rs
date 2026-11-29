@@ -49,8 +49,7 @@ fn artifact(paths: Vec<PathBuf>) -> Result<Artifact> {
                 .map(str::to_ascii_lowercase);
             match extension.as_deref() {
                 Some("folded" | "collapsed") => Kind::CpuProfile,
-                Some("json") if health::recognizes_snapshot(path) => Kind::HealthSnapshot,
-                Some("json") => Kind::TriageReport,
+                Some("json") => health::saved_artifact_kind(path).unwrap_or(Kind::TriageReport),
                 Some("pcap" | "pcapng" | "cap") => Kind::PacketCapture,
                 Some("strace") => Kind::SyscallTrace,
                 _ if w11term::syscall_trace::file_pids(&paths)?[0].is_some() => Kind::SyscallTrace,
@@ -74,6 +73,10 @@ fn picked_artifact(paths: Vec<PathBuf>, stage: DiagnosticStage) -> Result<Option
         return Ok(None);
     }
     let artifact = artifact(paths)?;
+    ensure!(
+        matches!(stage, DiagnosticStage::Open) || artifact.kind.supports_comparison(),
+        "Open SSH Health comparison files from Open saved diagnostic"
+    );
     if let DiagnosticStage::Candidate(kind) = stage {
         ensure!(
             artifact.kind == kind,

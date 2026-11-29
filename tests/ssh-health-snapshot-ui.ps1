@@ -26,9 +26,9 @@ function Set-Reading([string]$Name) {
     }
 }
 
-function Save-Json([IntPtr]$Dialog, [string]$Name) {
+function Save-Json([IntPtr]$Dialog, [string]$Name, [string]$DefaultName = 'ssh-health.json') {
     $path = Join-Path $State $Name
-    $null = Wait-Until 'select JSON snapshot location' { [FixtureDialog]::SetFilename($Dialog, $path, 'ssh-health.json') }
+    $null = Wait-Until 'select JSON snapshot location' { [FixtureDialog]::SetFilename($Dialog, $path, $DefaultName) }
     $null = Wait-Until 'accept JSON snapshot location' { [FixtureDialog]::ClickButton($Dialog, 1) }
     $null = Wait-Until 'JSON snapshot was saved' { [IO.File]::Exists($path) }
 }
@@ -108,6 +108,28 @@ try {
     $null = Wait-Until 'the exported report identifies the frozen live After reading' {
         [IO.File]::Exists($liveMarkdown) -and
             [IO.File]::ReadAllText($liveMarkdown).Contains('Snapshot ` Frozen live reading `')
+    }
+    $archiveName = 'full-health-comparison.json'
+    $archivePath = Join-Path $State $archiveName
+    $hiddenBaseline = Join-Path $State 'original-baseline.json'
+    [IO.File]::Move($selectedPath, $hiddenBaseline)
+    try {
+        Click-HealthSnapshot ('Save reopenable SSH Health comparison' + [char]0x2026)
+        Save-Json (Wait-OwnedDialog 'Save SSH Health comparison') $archiveName 'ssh-health-comparison.json'
+        $archiveText = [IO.File]::ReadAllText($archivePath)
+        $archive = $archiveText | ConvertFrom-Json
+        if ($archiveText.Contains($State) -or
+            $archive.kind -cne 'w11term-ssh-health-comparison' -or
+            $archive.schema_version -ne 1 -or
+            $archive.before.name -cne 'selected-health.json' -or
+            $archive.before.sample.memory.available_bytes -ne 6MB -or
+            $archive.before.sample.mounts[0].path_bytes_base64 -cne 'L2JhY2t1cP8=' -or
+            $archive.after.name -cne 'Frozen live reading' -or
+            $archive.after.sample.memory.available_bytes -ne 8MB) {
+            throw 'The comparison file did not preserve both frozen inputs'
+        }
+    } finally {
+        [IO.File]::Move($hiddenBaseline, $selectedPath)
     }
     Click-HealthSnapshot 'Return to SSH Health'
     $null = Wait-Until 'returning restores the newer live Health reading' {
@@ -259,6 +281,26 @@ try {
     (Wait-CheckBox 'Changes only' Off).Toggle()
     $null = Wait-Until 'identical measurements show an empty filter result' {
         (Find-Element 'No differences in the readings') -and (-not (Find-Element 'Total memory'))
+    }
+    [IO.File]::Move($selectedPath, $hiddenBaseline)
+    try {
+        $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-comparison','--file',$archivePath)
+        if ($opened.kind -cne 'health-comparison' -or -not $opened.comparison) { throw 'The control receipt did not identify a comparison file' }
+        $null = Wait-Until 'the saved comparison reopens with the original baseline absent' {
+            (Find-Element 'SSH Health snapshot comparison') -and (Find-Element 'Frozen live reading') -and
+                (Find-Element "Available${dot}Before 6.0 MiB${dot}After 8.0 MiB${dot}Change +2.0 MiB")
+        }
+        Click-HealthSnapshot 'Return to diagnostics overview'
+        Click-HealthSnapshot ('Open saved diagnostic' + [char]0x2026)
+        $open = Wait-OwnedDialog 'Open saved diagnostic'
+        $null = Wait-Until 'enter the comparison JSON' { [FixtureDialog]::SetFilename($open, $archivePath, '') }
+        $null = Wait-Until 'open the comparison JSON' { [FixtureDialog]::ClickButton($open, 1) }
+        $null = Wait-Until 'the generic picker recognizes the self-contained comparison' {
+            (Find-Element 'SSH Health snapshot comparison') -and (Find-Element 'selected-health.json')
+        }
+        if ((Control @('list')).sessions.Count -ne 0) { throw 'The comparison file opened a terminal session' }
+    } finally {
+        [IO.File]::Move($hiddenBaseline, $selectedPath)
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

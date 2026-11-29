@@ -13,7 +13,7 @@ mod process_list;
 mod report;
 mod saved;
 mod width;
-pub(super) use saved::recognizes as recognizes_snapshot;
+pub(super) use saved::artifact_kind as saved_artifact_kind;
 
 pub(super) const LABEL: &str = "SSH Health";
 const POLL: Duration = Duration::from_secs(5);
@@ -51,6 +51,7 @@ pub enum Action {
     LiveComparisonLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
     ReturnFromLiveComparison(Arc<()>),
     ExportSavedComparison(Arc<()>),
+    SaveComparisonArchive(Arc<()>),
     SavedExpanded(Arc<()>, usize, bool),
     SavedChangesOnly(Arc<()>, bool),
     SavedLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
@@ -550,6 +551,9 @@ impl TerminalApp {
             Action::ReturnFromLiveComparison(visit) => self.return_from_live_comparison(&visit),
             Action::ExportSavedComparison(visit) => {
                 self.export_saved_health_comparison(&visit, ctx)
+            }
+            Action::SaveComparisonArchive(visit) => {
+                self.save_health_comparison_archive(&visit, ctx)
             }
             Action::SavedExpanded(visit, index, open) => {
                 if let Some(saved::ViewState::Ready {
