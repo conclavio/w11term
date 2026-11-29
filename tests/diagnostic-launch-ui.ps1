@@ -308,9 +308,10 @@ try {
     $splitComparison = @('--open-syscall-trace','"working trace.600"','--open-syscall-trace','"working trace.601"',
         '--compare-with','"failing trace.700"','--compare-with','"failing trace.701"')
     Open-Artifact $splitComparison 'Syscall trace viewer'
+    $firstResultDivergence = "First divergence${dot}Changed result${dot}openat${dot}`"/tmp/settings`""
     $null = Wait-Until 'the split comparison identifies the baseline and first result divergence' {
         (Find-Element "Working${dot}working trace.600") -and (Find-Element "Failing${dot}failing trace.700") -and
-            (Find-Element "First divergence${dot}Changed result${dot}openat${dot}`"/tmp/settings`"")
+            (Find-Element "${firstResultDivergence}${dot}Working PID 600${dot}Failing PID 700")
     }
     $null = Wait-Until 'recent history retains both split trace sets' {
         $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
@@ -394,7 +395,7 @@ try {
     $null = Wait-Until 'both picked syscall runs show their roles and first result divergence' {
         (Find-Element "Working${dot}picker working.710") -and
             (Find-Element "Failing${dot}picker failing.810") -and
-            (Find-Element "First divergence${dot}Changed result${dot}openat${dot}`"/tmp/settings`"")
+            (Find-Element "${firstResultDivergence}${dot}Working PID 710${dot}Failing PID 810")
     }
     $null = Wait-Until 'both picked split sets enter history and the cancelled baseline stays out' {
         $recent = [IO.File]::ReadAllText($history) | ConvertFrom-Json
