@@ -457,13 +457,21 @@ end
         os.execvpe(shell[0], [*shell, "--interactive", "--init-command", startup + setup + "\n" + setup],
                    {**os.environ, **environment})
     output = bytearray()
+    da1_query = b"\x1b[0c"
+    replied_through = 0
 
     def through(pattern, start=0):
+        nonlocal replied_through
         end = time.monotonic() + 10
         while not re.search(pattern, output[start:], re.DOTALL):
             timeout = max(0, end - time.monotonic())
             assert select.select([tty], [], [], timeout)[0], bytes(output)
             output.extend(os.read(tty, 8192))
+            # Fish waits for DA1 as the end of its terminal feature probes.
+            # Answer as w11term does with OSC 52 disabled.
+            while (query_start := output.find(da1_query, replied_through)) >= 0:
+                replied_through = query_start + len(da1_query)
+                os.write(tty, b"\x1b[?65;4;6;18;22c")
         return bytes(output[start:])
 
     try:
