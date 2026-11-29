@@ -67,12 +67,17 @@ try {
     $null = Wait-Until 'fuzzy result has a styled native label' {
         $rename.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $labelId)
     }
+    Invoke-Button (Wait-Until 'pin the selected action' {
+        Find-Element 'Pin selected action' ([System.Windows.Automation.ControlType]::Button)
+    })
+    $null = Wait-PickerEditor 'Search commands' 'pinning the action'
+    $null = Wait-Until 'selected result becomes pinned' { Find-Element 'Unpin selected action' }
     Press-Key 13
     Cancel-TabRename $local
 
-    $field = Open-Palette 'Recent actions'
-    $null = Wait-Until 'unfiltered palette shows the recent native invocations' {
-        (Find-Element 'Recent actions') -and (Find-Element 'Other actions') -and
+    $field = Open-Palette 'Pinned actions'
+    $null = Wait-Until 'unfiltered palette shows the pin and the remaining recent invocation' {
+        (Find-Element 'Pinned actions') -and (Find-Element 'Recent actions') -and (Find-Element 'Other actions') -and
             (Find-Element $renameAction) -and (Find-Element $powerShellAction)
     }
     Press-Key 13
@@ -101,6 +106,21 @@ try {
     }
     foreach ($c in 'ter'.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','10','after')
+
+    $null = $app.CloseMainWindow()
+    if (!$app.WaitForExit(5000)) { throw 'Palette fixture did not close for restart' }
+    $app.Dispose()
+    $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', '"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'restart-gui.log')
+    $window = Wait-InputWindow
+    $field = Open-Palette 'Pinned actions after restart'
+    $null = Wait-Until 'the pin survives restart and is selected on open' {
+        (Find-Element 'Pinned actions') -and (Find-Element $renameAction) -and (Find-Element 'Unpin selected action')
+    }
+    Invoke-Button (Find-Element 'Unpin selected action' ([System.Windows.Automation.ControlType]::Button))
+    $null = Wait-PickerEditor 'Search commands' 'unpinning the action'
+    $null = Wait-Until 'unpinning removes the pinned section without closing the palette' {
+        !(Find-Element 'Pinned actions') -and (Find-Element 'Search commands')
+    }
 } catch {
     throw ($_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace)
 } finally {

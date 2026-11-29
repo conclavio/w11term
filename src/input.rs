@@ -36,6 +36,7 @@ enum LocalMode {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PickerStage {
     Search,
+    Palette,
     Commands,
     ClosedTabs,
     CommandHistory,
@@ -253,6 +254,7 @@ pub enum Shortcut {
     FindAllPanes,
     PickerMove(isize),
     PickerAccept,
+    PickerPinAction,
     PickerReopenTabInWindow,
     PickerCancel,
     PickerHistoryOption(HistoryPickerOption),
@@ -1680,6 +1682,9 @@ impl State {
                 let repeat = message.lParam.0 & (1 << 30) != 0;
                 let action = match (stage, vk) {
                     (_, 0x1b) => Shortcut::PickerCancel,
+                    (PickerStage::Palette, 0x0d) if modifiers() == KeyModifiers::CTRL => {
+                        Shortcut::PickerPinAction
+                    }
                     (PickerStage::RunningCommands, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerConfirmRunningInterrupt
                     }
@@ -1687,7 +1692,8 @@ impl State {
                         Shortcut::PickerReopenTabInWindow
                     }
                     (
-                        PickerStage::Commands
+                        PickerStage::Palette
+                        | PickerStage::Commands
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands,
@@ -1699,6 +1705,7 @@ impl State {
                     }),
                     (
                         PickerStage::Search
+                        | PickerStage::Palette
                         | PickerStage::Commands
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
@@ -1707,6 +1714,7 @@ impl State {
                     ) => Shortcut::PickerAccept,
                     (
                         PickerStage::Search
+                        | PickerStage::Palette
                         | PickerStage::Commands
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
@@ -1715,6 +1723,7 @@ impl State {
                     ) => Shortcut::PickerMove(-1),
                     (
                         PickerStage::Search
+                        | PickerStage::Palette
                         | PickerStage::Commands
                         | PickerStage::ClosedTabs
                         | PickerStage::CommandHistory
@@ -1926,10 +1935,10 @@ impl State {
                         self.picker = Some(match shortcut {
                             Shortcut::FindCommandHistory => PickerStage::CommandHistory,
                             Shortcut::FindClosedTab => PickerStage::ClosedTabs,
-                            Shortcut::CommandPalette
-                            | Shortcut::FindTab
-                            | Shortcut::FindWindow
-                            | Shortcut::FindWorkspace => PickerStage::Commands,
+                            Shortcut::CommandPalette => PickerStage::Palette,
+                            Shortcut::FindTab | Shortcut::FindWindow | Shortcut::FindWorkspace => {
+                                PickerStage::Commands
+                            }
                             _ => PickerStage::Search,
                         });
                         self.local_held.insert(slot, false);

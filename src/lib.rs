@@ -18,6 +18,7 @@ pub mod interaction;
 pub mod keys;
 pub mod openrouter;
 pub mod options;
+pub mod palette_pins;
 pub mod pane_layout;
 pub mod profiles;
 pub mod prompts;

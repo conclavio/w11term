@@ -71,7 +71,9 @@ When creating or editing an SSH profile, **SSH terminal type (TERM)** selects th
 
 Open **More → Command palette…** or press **Ctrl+Shift+K** to search actions for the current window. Search by words in any order, a profile name, or a current shortcut. You can also type letters in order within a command name, such as `rnmtb` for **Rename tab…**. Literal matches appear first, and the fuzzy results favor word starts and groups of consecutive letters. Use Up and Down to highlight a result, then press Enter or click it. Disabled commands stay visible when their pane or connection requirements are unmet. Escape returns to the current pane. The palette also works from Settings and other utility tabs.
 
-With an empty search, **Recent actions** puts up to six actions you chose from the palette at the top, newest first. The list belongs to the current window and shows actions available in the current tab or pane. Typing a query uses the usual search ranking.
+With an empty search, **Recent actions** shows up to six actions you chose from the palette, newest first. The list belongs to the current window and shows actions available in the current tab or pane. Typing a query uses the usual search ranking.
+
+Highlight an action and choose **Pin selected action**, or press **Ctrl+Enter**, to keep it in **Pinned actions** above recents. Pins are shared across windows and survive app restarts. Press the same shortcut or choose **Unpin selected action** to remove a pin. Unavailable pins stay visible and can still be removed.
 
 Matching letters appear in bold in the command name or keyboard shortcut, so you can see which parts of each result matched your query.
 

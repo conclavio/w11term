@@ -5,8 +5,10 @@ use w11term::terminal::BookmarkScreen;
 
 pub(super) mod fuzzy;
 mod highlight;
+mod pins;
 mod query;
 mod recent;
+pub(super) use pins::PinnedActions;
 pub(super) use recent::RecentActions;
 
 pub(super) const FIND_TAB_LABEL: &str = "Find tab…";
@@ -121,6 +123,7 @@ impl Search {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CommandId {
+    UnavailablePin(w11term::palette_pins::Entry),
     Menu(String),
     MoveTabToExistingWindow(Option<TabId>, u64),
     MovePaneToNewWindow(Option<u64>),
@@ -967,9 +970,11 @@ impl TerminalApp {
                 enabled: origin.is_some(),
             }));
         }
+        self.pinned_palette_actions.add_unavailable(&mut rows);
         let mut rows = filter_commands(rows, query);
         if query.trim().is_empty() {
-            self.recent_palette_actions.promote(&mut rows);
+            let pinned = self.pinned_palette_actions.promote(&mut rows);
+            self.recent_palette_actions.promote(&mut rows[pinned..]);
         }
         rows
     }
@@ -1027,6 +1032,7 @@ impl TerminalApp {
             self.close_picker(ctx);
         }
         let message = match id {
+            CommandId::UnavailablePin(_) => return,
             CommandId::FindSavedManuals => return self.open_saved_manual_search(ctx),
             CommandId::SwitchWorkspace(name) => {
                 return self.switch_workspace_from_picker(name, ctx);
@@ -1246,19 +1252,32 @@ pub(super) fn view(
         running.map_or(296.0, pane_picker::Picker::running_controls_height)
     } else if mode == Search::ClosedTabs && !rows.is_empty() {
         196.0
+    } else if mode == Search::Window {
+        198.0
     } else {
         156.0
     };
-    let recent_count = if mode == Search::Window && query.trim().is_empty() {
-        app.recent_palette_actions.visible_count(rows)
+    let (pinned_count, recent_count) = if mode == Search::Window && query.trim().is_empty() {
+        let pinned = app.pinned_palette_actions.visible_count(rows);
+        (
+            pinned,
+            app.recent_palette_actions.visible_count(&rows[pinned..]),
+        )
     } else {
-        0
+        (0, 0)
     };
+    let pin_error = (mode == Search::Window)
+        .then_some(app.pinned_palette_actions.error.as_deref())
+        .flatten();
     let workspace_status = app
         .picker
         .as_ref()
         .and_then(pane_picker::Picker::workspace_status);
-    let header_height = if recent_count == 0 { 0.0 } else { 44.0 }
+    let header_height = match (pinned_count > 0, recent_count > 0) {
+        (true, true) => 66.0,
+        (true, false) | (false, true) => 44.0,
+        (false, false) => 0.0,
+    } + if pin_error.is_some() { 28.0 } else { 0.0 }
         + if workspace_status.is_some() {
             28.0
         } else {
@@ -1341,9 +1360,20 @@ pub(super) fn view(
                 .text_wrapping(TextWrapping::Wrap),
         ));
     }
+    if let Some(error) = pin_error {
+        results.push(KeyedView::new(
+            "pin-status",
+            TextBlock::new()
+                .text(error)
+                .text_wrapping(TextWrapping::Wrap),
+        ));
+    }
+    let recent_end = pinned_count + recent_count;
     for (index, row) in rows.iter().enumerate().skip(first).take(page) {
-        if recent_count > 0 && (index == first || index == recent_count) {
-            let section = if index < recent_count {
+        if recent_end > 0 && (index == first || index == pinned_count || index == recent_end) {
+            let section = if index < pinned_count {
+                "Pinned actions"
+            } else if index < recent_end {
                 "Recent actions"
             } else {
                 "Other actions"
@@ -1486,12 +1516,32 @@ pub(super) fn view(
     } else {
         View::empty()
     };
+    let pin = if mode == Search::Window {
+        let state = rows
+            .get(selected)
+            .and_then(|row| app.pinned_palette_actions.selected_state(row));
+        let label = if state == Some(true) {
+            "Unpin selected action"
+        } else {
+            "Pin selected action"
+        };
+        app.picker.as_ref().map_or_else(View::empty, |picker| {
+            Button::new()
+                .automation_name(label)
+                .is_enabled(state.is_some())
+                .on_click(picker.palette_pin_callback(ctx))
+                .content(format!("{label}  Ctrl+Enter"))
+        })
+    } else {
+        View::empty()
+    };
     pane_picker::Picker::overlay(
         StackPanel::new().spacing(6.0).children((
             search,
             history_controls,
             StackPanel::new().spacing(4.0).keyed_children(results),
             reopen_window,
+            pin,
             history_actions,
             running_controls,
         )),

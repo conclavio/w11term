@@ -345,6 +345,7 @@ pub(super) struct Picker {
     default_side: ElementRef<Button>,
     matches: Vec<Choice>,
     commands: Vec<command_palette::Row>,
+    palette_pin: std::cell::OnceCell<Callback<()>>,
     bookmarks: Option<Result<Vec<BookmarkEntry>, &'static str>>,
     saved_manuals: Option<Result<command_reference::SavedManualLookup, String>>,
     workspaces: workspace_search::State,
@@ -358,6 +359,15 @@ pub(super) struct Picker {
 }
 
 impl Picker {
+    pub(super) fn palette_pin_callback(&self, ctx: &ViewContext<TerminalApp>) -> Callback<()> {
+        self.palette_pin
+            .get_or_init(|| {
+                let launch = self.launch.clone();
+                ctx.callback(move |_| Message::PaletteTogglePin(launch.clone()))
+            })
+            .clone()
+    }
+
     pub(super) fn selected_closed_tab(&self) -> Option<TabId> {
         if self.mode != Mode::Commands(command_palette::Search::ClosedTabs) {
             return None;
@@ -1207,6 +1217,24 @@ impl TerminalApp {
         picker.selected = selected;
     }
 
+    pub(super) fn toggle_palette_pin(
+        &mut self,
+        launch: Option<&Arc<()>>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(picker) = self.picker.as_ref().filter(|picker| {
+            picker.mode == Mode::Commands(command_palette::Search::Window)
+                && launch.is_none_or(|launch| Arc::ptr_eq(&picker.launch, launch))
+        }) else {
+            return;
+        };
+        if let Some(row) = picker.commands.get(picker.selected) {
+            self.pinned_palette_actions.toggle(row);
+            self.refresh_open_commands();
+            self.focus_picker_input(0, ctx);
+        }
+    }
+
     pub(super) fn choose_command(
         &mut self,
         id: command_palette::CommandId,
@@ -1348,6 +1376,9 @@ impl TerminalApp {
         if self.switcher.is_some() {
             self.finish_switcher(false, ctx);
         }
+        if mode == Mode::Commands(command_palette::Search::Window) {
+            self.pinned_palette_actions.reload();
+        }
         let (matches, commands) = if previous.is_some() {
             (vec![], vec![])
         } else if mode.has_commands() {
@@ -1410,6 +1441,7 @@ impl TerminalApp {
             query: String::new(),
             matches,
             commands,
+            palette_pin: std::cell::OnceCell::new(),
             bookmarks: None,
             saved_manuals: None,
             workspaces: workspace_search::State::default(),
@@ -1429,6 +1461,7 @@ impl TerminalApp {
         }
         self.sync_picker_preview(ctx);
         self.keyboard.set_picker(Some(match mode {
+            Mode::Commands(command_palette::Search::Window) => PickerStage::Palette,
             Mode::Commands(command_palette::Search::ClosedTabs) => PickerStage::ClosedTabs,
             Mode::Commands(command_palette::Search::CommandHistory) => PickerStage::CommandHistory,
             Mode::Commands(command_palette::Search::RunningCommands) => {

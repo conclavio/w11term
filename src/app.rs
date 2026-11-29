@@ -1388,6 +1388,7 @@ pub struct TerminalApp {
     switcher: Option<TabSwitcher>,
     picker: Option<pane_picker::Picker>,
     recent_palette_actions: command_palette::RecentActions,
+    pinned_palette_actions: command_palette::PinnedActions,
     running_interrupt_pending: Option<pane_picker::PendingRunningInterrupt>,
     remote_text_reveal: Option<u64>,
     title_editor: Option<tab_title::Editor>,
@@ -1447,6 +1448,7 @@ pub enum Message {
     PaneTextSize(pane_text_size::Change),
     InspectSshRoute(u64, bool),
     PaletteChoose(command_palette::CommandId),
+    PaletteTogglePin(Arc<()>),
     PickerQuery(String),
     OpenRunningCommands,
     RunningCommandsTick(Arc<()>),
@@ -6028,6 +6030,7 @@ impl Component for TerminalApp {
             switcher: None,
             picker: None,
             recent_palette_actions: command_palette::RecentActions::default(),
+            pinned_palette_actions: command_palette::PinnedActions::default(),
             running_interrupt_pending: None,
             remote_text_reveal: None,
             title_editor: None,
@@ -6446,6 +6449,7 @@ impl Component for TerminalApp {
             Message::History(action) => self.handle_history(action, context),
             Message::HostGroup(action) => self.handle_host_group(action, context),
             Message::PaletteChoose(id) => self.choose_command(id, context),
+            Message::PaletteTogglePin(launch) => self.toggle_palette_pin(Some(&launch), context),
             Message::PickerQuery(query) => self.filter_picker(query, context),
             Message::OpenRunningCommands => self.open_running_commands(context),
             Message::RunningCommandsTick(launch) => self.refresh_running_commands(&launch),
@@ -7665,6 +7669,7 @@ impl Component for TerminalApp {
                 Shortcut::KeyboardHints => self.open_hints(),
                 Shortcut::HintKey(key) => self.hint_key(key, context),
                 Shortcut::PickerAccept => self.accept_picker(context),
+                Shortcut::PickerPinAction => self.toggle_palette_pin(None, context),
                 Shortcut::PickerReopenTabInWindow => {
                     if let Some(group) = self.picker.as_ref().and_then(|p| p.selected_closed_tab())
                     {
