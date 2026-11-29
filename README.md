@@ -73,6 +73,8 @@ Open **More → Command palette…** or press **Ctrl+Shift+K** to search actions
 
 With an empty search, **Recent actions** puts up to six actions you chose from the palette at the top, newest first. The list belongs to the current window and shows actions available in the current tab or pane. Typing a query uses the usual search ranking.
 
+Matching letters appear in bold in the command name or keyboard shortcut, so you can see which parts of each result matched your query.
+
 Open **More → Command reference** to browse short manuals beside the terminal. Search for a command like `rg`, a subcommand like `git checkout`, or a task like `comparative benchmark`. Task search includes descriptions and example labels from the selected platform and common pages, including private manuals. **Look up selected command** finds the closest exact manual for a highlighted invocation such as `git checkout -- main.rs`. Selections without an exact command match use ordinary reference search. The platform defaults to Windows for local shells and Linux for WSL and SSH. The platform dropdown also applies to highlighted lookups. Each result identifies its platform and links to the command's documentation where available. w11term supplements tldr-pages with offline manuals for `diskwatch`, `mdd` (mddog), and `netwatch`.
 
 Follow **See also** links to open related manuals offline. **Back to previous manual** restores the previous page, search query, and selected match.

@@ -62,7 +62,12 @@ try {
 
     $field = Open-Palette 'Rename tab'
     $renameAction = 'Rename tab' + [char]0x2026
-    $null = Search-Command $field 'rnmtb' $renameAction
+    $rename = Search-Command $field 'rnmtb' $renameAction
+    $labelId = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'palette-matched-label')
+    $null = Wait-Until 'fuzzy result has a styled native label' {
+        $rename.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $labelId)
+    }
     Press-Key 13
     Cancel-TabRename $local
 
@@ -82,7 +87,12 @@ try {
     $field = Open-Palette 'Copy selection'
     $disabled = Search-Command $field 'copy selection' 'Copy selection    Ctrl+Shift+C'
     if ($disabled.Current.IsEnabled) { throw 'Settings has no terminal selection' }
-    $null = Search-Command $field 'F8' 'Select tab 1    F8'
+    $tab = Search-Command $field 'F8' 'Select tab 1    F8'
+    $shortcutId = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'palette-matched-shortcut')
+    $null = Wait-Until 'shortcut query highlights the native chord label' {
+        $tab.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $shortcutId)
+    }
     Press-Key 13
     Wait-Focus $remote
     foreach ($c in 'ter'.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }

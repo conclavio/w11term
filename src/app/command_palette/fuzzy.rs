@@ -1,4 +1,4 @@
-use std::cmp::Reverse;
+use std::{cmp::Reverse, ops::Range};
 
 const WORD_START: i64 = 12;
 const CONSECUTIVE: i64 = 8;
@@ -11,13 +11,14 @@ pub(super) struct Label(Vec<Letter>);
 struct Letter {
     character: char,
     word_start: bool,
+    source: Range<usize>,
 }
 
 impl Label {
     pub(super) fn new(text: &str) -> Self {
         let mut letters = Vec::with_capacity(text.len());
         let mut previous: Option<char> = None;
-        for character in text.chars() {
+        for (offset, character) in text.char_indices() {
             let word_start = previous.is_none_or(|previous| {
                 !previous.is_alphanumeric() || (previous.is_lowercase() && character.is_uppercase())
             });
@@ -25,6 +26,7 @@ impl Label {
                 letters.push(Letter {
                     character: folded,
                     word_start: word_start && index == 0,
+                    source: offset..offset + character.len_utf8(),
                 });
             }
             previous = Some(character);
@@ -32,7 +34,12 @@ impl Label {
         Self(letters)
     }
 
-    pub(super) fn score(&self, term: &str) -> Option<i64> {
+    fn score(&self, term: &str, ranges: Option<&mut Vec<Range<usize>>>) -> Option<i64> {
+        let width = self.0.len();
+        let length = term.chars().count();
+        let cells = width.saturating_mul(length);
+        let approximate = cells > MAX_SCORE_CELLS;
+        let mut greedy_ranges = Vec::new();
         let mut letters = self.0.iter().enumerate();
         let mut first_match_score = 0;
         let mut previous_index = None;
@@ -48,41 +55,66 @@ impl Label {
             });
             first_match_score += i64::from(letter.word_start) * WORD_START + spacing;
             previous_index = Some(index);
+            if approximate && ranges.is_some() {
+                greedy_ranges.push(letter.source.clone());
+            }
         }
         // Keep unusual names and pasted queries searchable without a large ranking pass.
-        if self.0.len().saturating_mul(term.chars().count()) > MAX_SCORE_CELLS {
+        if approximate {
+            if let Some(ranges) = ranges {
+                ranges.extend(greedy_ranges);
+            }
             return Some(first_match_score);
         }
 
-        let mut previous = vec![None; self.0.len()];
+        let mut trace = ranges.as_ref().map(|_| vec![0; cells]);
+        let mut previous = vec![None; width];
         let mut current = previous.clone();
         for (depth, character) in term.chars().enumerate() {
-            let mut separated: Option<i64> = None;
+            let mut separated: Option<(i64, usize)> = None;
             for (index, letter) in self.0.iter().enumerate() {
                 // Once a gap opens, each extra skipped letter costs one point.
-                separated = separated.map(|score| score - 1).max(
-                    index
-                        .checked_sub(2)
-                        .and_then(|before_gap| previous[before_gap])
-                        .map(|score| score - GAP_OPEN - 1),
+                separated = separated.map(|(score, from)| (score - 1, from)).max(
+                    index.checked_sub(2).and_then(|before| {
+                        previous[before].map(|score| (score - GAP_OPEN - 1, before))
+                    }),
                 );
                 current[index] = if letter.character != character {
                     None
                 } else if depth == 0 {
                     Some(i64::from(letter.word_start) * WORD_START - index as i64)
                 } else {
-                    let adjacent = index
-                        .checked_sub(1)
-                        .and_then(|before| previous[before])
-                        .map(|score| score + CONSECUTIVE);
-                    adjacent
-                        .max(separated)
-                        .map(|score| score + i64::from(letter.word_start) * WORD_START)
+                    let adjacent = index.checked_sub(1).and_then(|before| {
+                        previous[before].map(|score| (score + CONSECUTIVE, before))
+                    });
+                    adjacent.max(separated).map(|(score, from)| {
+                        if let Some(trace) = &mut trace {
+                            trace[depth * width + index] = from;
+                        }
+                        score + i64::from(letter.word_start) * WORD_START
+                    })
                 };
             }
             std::mem::swap(&mut previous, &mut current);
         }
-        previous.into_iter().flatten().max()
+        let (mut index, score) = previous
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, score)| score.map(|score| (index, score)))
+            .max_by_key(|&(index, score)| (score, Reverse(index)))?;
+        if let (Some(ranges), Some(trace)) = (ranges, trace) {
+            for depth in (0..length).rev() {
+                ranges.push(self.0[index].source.clone());
+                index = trace[depth * width + index];
+            }
+        }
+        Some(score)
+    }
+
+    fn mark_literal(&self, folded: &str, start: usize, term: &str, ranges: &mut Vec<Range<usize>>) {
+        let first = folded[..start].chars().count();
+        let letters = self.0.iter().skip(first).take(term.chars().count());
+        ranges.extend(letters.map(|letter| letter.source.clone()));
     }
 }
 
@@ -97,9 +129,36 @@ pub(super) fn rank(
     let mut score = 0;
     for word in words {
         if !literal_label.contains(word) && !chord.contains(word) {
-            score += fuzzy.get_or_insert_with(|| Label::new(label)).score(word)?;
+            score += fuzzy
+                .get_or_insert_with(|| Label::new(label))
+                .score(word, None)?;
             count += 1;
         }
     }
     Some((count, Reverse(score)))
+}
+
+pub(super) fn highlights(label: &str, chord: &str, words: &[&str]) -> [Vec<Range<usize>>; 2] {
+    let literal_label = label.to_lowercase();
+    let literal_chord = chord.to_lowercase();
+    let mut label_letters = None;
+    let mut chord_letters = None;
+    let mut label_ranges = Vec::new();
+    let mut chord_ranges = Vec::new();
+    for word in words {
+        if let Some(start) = literal_label.find(word) {
+            label_letters
+                .get_or_insert_with(|| Label::new(label))
+                .mark_literal(&literal_label, start, word, &mut label_ranges);
+        } else if let Some(start) = literal_chord.find(word) {
+            chord_letters
+                .get_or_insert_with(|| Label::new(chord))
+                .mark_literal(&literal_chord, start, word, &mut chord_ranges);
+        } else {
+            let _ = label_letters
+                .get_or_insert_with(|| Label::new(label))
+                .score(word, Some(&mut label_ranges));
+        }
+    }
+    [label_ranges, chord_ranges]
 }

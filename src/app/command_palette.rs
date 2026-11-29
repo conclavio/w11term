@@ -4,6 +4,7 @@ use w11term::shortcuts::BINDINGS;
 use w11term::terminal::BookmarkScreen;
 
 mod fuzzy;
+mod highlight;
 mod recent;
 pub(super) use recent::RecentActions;
 
@@ -1287,6 +1288,12 @@ pub(super) fn view(
                 .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerCancel)))
                 .content(TextBlock::new().text("×")),
         ));
+    let highlight_query = if mode == Search::Window {
+        query.to_lowercase()
+    } else {
+        String::new()
+    };
+    let highlight_words: Vec<_> = highlight_query.split_whitespace().collect();
     let mut results = Vec::new();
     for (index, row) in rows.iter().enumerate().skip(first).take(page) {
         if recent_count > 0 && (index == first || index == recent_count) {
@@ -1305,6 +1312,11 @@ pub(super) fn view(
             row.label.clone()
         } else {
             format!("{}    {}", row.label, row.chord)
+        };
+        let [label_highlights, chord_highlights] = if highlight_words.is_empty() {
+            Default::default()
+        } else {
+            fuzzy::highlights(&row.label, &row.chord, &highlight_words)
         };
         let button = Button::new()
             .automation_name(&caption)
@@ -1325,18 +1337,17 @@ pub(super) fn view(
                         [GridLength::STAR, GridLength::Auto]
                     })
                     .children((
-                        TextBlock::new()
-                            .text(&row.label)
-                            .text_trimming(trimming)
-                            .horizontal_alignment(HorizontalAlignment::Left),
-                        TextBlock::new()
-                            .grid_column(1)
-                            .text(&row.chord)
-                            .text_trimming(if split_details {
+                        highlight::caption(&row.label, label_highlights, 0, trimming),
+                        highlight::caption(
+                            &row.chord,
+                            chord_highlights,
+                            1,
+                            if split_details {
                                 TextTrimming::CharacterEllipsis
                             } else {
                                 TextTrimming::None
-                            }),
+                            },
+                        ),
                     )),
             );
         results.push(KeyedView::new(index, button));
