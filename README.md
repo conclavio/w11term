@@ -927,6 +927,8 @@ and each jump. Profiles store it in the optional `host_key_alias` field.
 Open **SSH Health** from the tab menu, then choose **Systemd services**. The view combines installed service files and loaded units with failed services first. Filter by unit name, state, or description. Choose a service to read up to 200 recent journal entries, then use **Back to services** to return to the same filter.
 
 The list and journal run as read-only requests on sibling channels of the pane’s existing SSH connection. Journal access follows the SSH account’s existing permissions. Use the refresh icon to update the current list or journal. **Find in service journal** searches every line of the captured snapshot, including earlier pages. Use **Regex** or **Match case** to refine the search, then **Previous match** and **Next match** to move between matching lines.
+
+Open a specific service and choose **Start**, **Stop**, or **Restart**. Review the exact SSH account, host, port, unit, and action before confirming. w11term uses the SSH account’s existing systemd permissions and reports access errors from the remote host. The service state refreshes after a submitted command returns. If the server closes the action channel without reporting an exit status, the viewer marks the outcome unconfirmed so you can check the current state before trying again. [systemctl service commands](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html)
 ## Inspect Docker containers
 
 Open **SSH Health** from the tab menu and choose **Docker containers**. The list includes stopped containers and shows the image, state, status, and port mappings. Filter by any of these fields, the name, or the ID.

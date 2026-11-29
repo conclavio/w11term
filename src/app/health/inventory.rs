@@ -113,6 +113,12 @@ pub struct Row {
     description: String,
 }
 
+struct Pending {
+    ticket: Arc<()>,
+    _cancel: oneshot::Sender<()>,
+    listing: bool,
+}
+
 impl From<Service> for Row {
     fn from(service: Service) -> Self {
         let (mut status, description) = service.runtime.map_or_else(
@@ -162,9 +168,11 @@ pub(super) struct Browser {
     matches: Vec<usize>,
     selected: Option<(LogTarget, String)>,
     log: Option<log::Document>,
-    pending: Option<(Arc<()>, oneshot::Sender<()>)>,
+    pending: Option<Pending>,
     started: bool,
     error: Option<String>,
+    service_review: Option<Arc<service_control::Review>>,
+    refresh_services: bool,
 }
 
 fn message(action: Action) -> Message {
@@ -185,6 +193,8 @@ impl Browser {
             pending: None,
             started: false,
             error: None,
+            service_review: None,
+            refresh_services: false,
         }
     }
 
@@ -242,16 +252,59 @@ impl Browser {
     }
 
     pub(super) fn follow_button(&self, ctx: &ViewContext<TerminalApp>) -> View {
-        self.log
-            .as_ref()
-            .map_or_else(View::empty, |log| log.follow_button(!self.pending(), ctx))
+        self.log.as_ref().map_or_else(View::empty, |log| {
+            log.follow_button(!self.pending() && self.service_review.is_none(), ctx)
+        })
     }
 
     pub(super) fn pending(&self) -> bool {
         self.pending.is_some()
     }
 
-    pub(super) fn view(&self, eligible: bool, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+    fn selected_service(&self, unit: &ServiceUnit) -> Option<&Row> {
+        let (LogTarget::Service(selected), _) = self.selected.as_ref()? else {
+            return None;
+        };
+        if selected != unit || !unit.has_journal() {
+            return None;
+        }
+        self.rows
+            .iter()
+            .find(|row| matches!(&row.target, LogTarget::Service(candidate) if candidate == unit))
+    }
+
+    pub(super) fn review_service(&mut self, visit: &Arc<()>, review: Arc<service_control::Review>) {
+        if Arc::ptr_eq(visit, &self.visit)
+            && !self.pending()
+            && self.service_review.is_none()
+            && self.selected_service(&review.unit).is_some()
+        {
+            if let Some(log) = &mut self.log {
+                log.pause_follow();
+            }
+            self.service_review = Some(review);
+        }
+    }
+
+    pub(super) fn take_service_review(&mut self, review: &Arc<service_control::Review>) -> bool {
+        self.service_review
+            .take_if(|current| Arc::ptr_eq(current, review))
+            .is_some()
+    }
+
+    pub(super) fn refresh_service_inventory(&mut self) {
+        if self.kind == Kind::Systemd {
+            self.service_review = None;
+            self.refresh_services = true;
+        }
+    }
+
+    pub(super) fn view(
+        &self,
+        eligible: bool,
+        service_change_allowed: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
         let labels = self.kind.labels();
         let back = if self.listing() {
             "Back to Health".into()
@@ -275,11 +328,25 @@ impl Browser {
                 labels.log_name, labels.lines
             );
             body.push(KeyedView::new("selected", detail(&name, &count)));
-            if let LogTarget::Container(id) = target {
-                body.push(KeyedView::new(
+            match target {
+                LogTarget::Container(id) => body.push(KeyedView::new(
                     "identity",
                     caption(&format!("ID {}", id.full())).is_text_selection_enabled(true),
-                ));
+                )),
+                LogTarget::Service(unit) => {
+                    if let Some(row) = self.selected_service(unit) {
+                        body.push(KeyedView::new(
+                            "service-state",
+                            caption(&diagnostics::safe_text(&row.status)),
+                        ));
+                        let enabled = service_change_allowed && !self.pending();
+                        let actions = self.service_review.as_ref().map_or_else(
+                            || service_control::buttons(&self.visit, unit, enabled, ctx),
+                            |review| review.view(enabled, ctx),
+                        );
+                        body.push(KeyedView::new("service-action", actions));
+                    }
+                }
             }
             if let Some(log) = &self.log {
                 body.extend(log.view(labels, ctx));
@@ -287,8 +354,8 @@ impl Browser {
         } else {
             self.listing_view(&mut body, labels, ctx);
         }
-        if self.pending() {
-            let status = if self.listing() {
+        if let Some(pending) = &self.pending {
+            let status = if pending.listing {
                 labels.loading_list
             } else {
                 labels.loading_log
@@ -425,6 +492,7 @@ impl TerminalApp {
                 browser.log = None;
                 browser.error = None;
                 browser.started = true;
+                browser.service_review = None;
             }
             Action::Back => {
                 self.health.inventory = None;
@@ -435,6 +503,7 @@ impl TerminalApp {
                     log.pause_follow();
                 }
                 browser.started = false;
+                browser.service_review = None;
             }
             Action::Filter(query) if browser.listing() && browser.query != query => {
                 browser.query = query;
@@ -465,7 +534,7 @@ impl TerminalApp {
                 if browser
                     .pending
                     .as_ref()
-                    .is_some_and(|(current, _)| Arc::ptr_eq(current, &ticket)) =>
+                    .is_some_and(|current| Arc::ptr_eq(&current.ticket, &ticket)) =>
             {
                 browser.pending = None;
                 browser.error = None;
@@ -494,7 +563,7 @@ impl TerminalApp {
             .inventory
             .as_ref()
             .zip(self.health.connection)
-            .filter(|(browser, _)| !browser.pending())
+            .filter(|(browser, _)| !browser.pending() && browser.service_review.is_none())
         else {
             return;
         };
@@ -533,12 +602,9 @@ impl TerminalApp {
         {
             log.poll_follow();
         }
-        if self
-            .health
-            .inventory
-            .as_ref()
-            .is_none_or(|browser| browser.started)
-        {
+        if self.health.inventory.as_ref().is_none_or(|browser| {
+            browser.pending() || (browser.started && !browser.refresh_services)
+        }) {
             return;
         }
         let target = self
@@ -554,11 +620,19 @@ impl TerminalApp {
                 return;
             }
         };
-        let selection = browser.selected.as_ref().map(|(target, _)| target.clone());
+        let selection = if std::mem::take(&mut browser.refresh_services) {
+            None
+        } else {
+            browser.selected.as_ref().map(|(target, _)| target.clone())
+        };
         let kind = browser.kind;
         let (cancel, canceled) = oneshot::channel();
         let ticket = Arc::new(());
-        browser.pending = Some((ticket.clone(), cancel));
+        browser.pending = Some(Pending {
+            ticket: ticket.clone(),
+            _cancel: cancel,
+            listing: selection.is_none(),
+        });
         browser.error = None;
         let rejected = message(Action::Finished(
             ticket.clone(),

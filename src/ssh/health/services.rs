@@ -1,4 +1,4 @@
-use super::{LogFollow, Target, triage};
+use super::{ChangeOutcome, LogFollow, Target, triage};
 use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::sync::oneshot;
@@ -11,6 +11,33 @@ pub const JOURNAL_LINES: usize = 200;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ServiceUnit(String);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ServiceAction {
+    Start,
+    Stop,
+    Restart,
+}
+
+impl ServiceAction {
+    pub const ALL: [Self; 3] = [Self::Start, Self::Stop, Self::Restart];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Start => "Start",
+            Self::Stop => "Stop",
+            Self::Restart => "Restart",
+        }
+    }
+
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Restart => "restart",
+        }
+    }
+}
 
 impl ServiceUnit {
     fn parse(name: &str) -> Result<Self> {
@@ -47,6 +74,15 @@ impl ServiceUnit {
         Ok(format!(
             "{exec}LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines={JOURNAL_LINES}{follow} --unit={}",
             triage::quote(self.name())
+        ))
+    }
+
+    fn change_command(&self, action: ServiceAction) -> Result<String> {
+        ensure!(self.has_journal(), "Select a specific service instance");
+        Ok(format!(
+            "LC_ALL=C SYSTEMD_COLORS=0 systemctl --system --no-ask-password --no-pager {} -- {}",
+            action.verb(),
+            triage::quote(self.name()),
         ))
     }
 }
@@ -104,6 +140,17 @@ impl Target {
 
     pub fn follow_service_journal(self, unit: ServiceUnit) -> Result<LogFollow> {
         Ok(self.follow_log("SSH service journal", unit.journal_command(true)?, false))
+    }
+
+    pub fn change_service_blocking(
+        self,
+        unit: ServiceUnit,
+        action: ServiceAction,
+    ) -> ChangeOutcome {
+        match unit.change_command(action) {
+            Ok(command) => self.change_blocking(command),
+            Err(error) => ChangeOutcome::NotSent(error.to_string()),
+        }
     }
 }
 
@@ -187,6 +234,30 @@ fn parse_installed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changes_one_literal_service_instance_with_a_fixed_systemctl_verb() -> Result<()> {
+        let unit = ServiceUnit::parse(r"worker@host\x2dgroup.service")?;
+        for (action, word) in ServiceAction::ALL
+            .into_iter()
+            .zip(["start", "stop", "restart"])
+        {
+            assert_eq!(
+                unit.change_command(action)?,
+                format!(
+                    r"LC_ALL=C SYSTEMD_COLORS=0 systemctl --system --no-ask-password --no-pager {word} -- 'worker@host\x2dgroup.service'"
+                ),
+            );
+        }
+        assert!(
+            ServiceUnit::parse("worker@.service")?
+                .change_command(ServiceAction::Start)
+                .is_err()
+        );
+        assert!(ServiceUnit::parse("worker@*.service").is_err());
+        assert!(ServiceUnit::parse("worker;command.service").is_err());
+        Ok(())
+    }
 
     #[test]
     fn combines_installed_and_loaded_units_with_failed_services_first() -> Result<()> {

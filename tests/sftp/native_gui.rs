@@ -6262,6 +6262,51 @@ fn assert_follow_channels(root: &Path, shell: &str, expected: usize) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews and executes fixed service actions through the native SSH Health sidebar"]
+async fn native_ssh_systemd_controls_require_review_and_report_remote_outcomes() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("services-mode", "ok"),
+        ("services-trace", ""),
+        ("pty-trace", ""),
+        ("service-control-mode", "hold"),
+        ("service-control-trace", ""),
+        (
+            "services-output",
+            "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded failed failed Demo worker\nsshd.service loaded active running SSH server\ninstalled\nworker@demo.service enabled enabled\nend\n",
+        ),
+        ("journal-output", "fixture service journal\n"),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-systemd-controls-ui.ps1", &ssh, state.path());
+
+    let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(shell.lines().count(), 1);
+    let trace = fs::read_to_string(root.join("service-control-trace")).unwrap();
+    let actions: Vec<_> = trace
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            command
+        })
+        .collect();
+    assert_eq!(
+        actions,
+        ["restart", "start", "stop"].map(|verb| format!(
+            "LC_ALL=C SYSTEMD_COLORS=0 systemctl --system --no-ask-password --no-pager {verb} -- 'worker@demo.service'"
+        ))
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "exercises the VS Code working copy and reviewed SSH upload in the native editor"]
 async fn native_sftp_vscode_uploads_only_the_reviewed_snapshot_and_checks_conflicts() {
     let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {

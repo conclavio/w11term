@@ -1,19 +1,21 @@
-//! Read-only Linux samples over a session channel separate from the terminal.
+//! Linux host tools over session channels separate from the terminal.
 use super::{ConnectionShare, ShareSlot, triage};
 use anyhow::{Context, Result, bail, ensure};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::sync::{oneshot, watch};
 
+mod change;
 mod disk;
 mod docker;
 mod follow;
+pub use change::ChangeOutcome;
 pub use disk::{RemotePath, Usage as DiskUsage};
 pub use docker::{CONTAINER_LOG_LINES, Container, ContainerId};
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 mod processes;
 mod services;
 pub use processes::{Process, ProcessSample, Processes};
-pub use services::{JOURNAL_LINES, Service, ServiceUnit};
+pub use services::{JOURNAL_LINES, Service, ServiceAction, ServiceUnit};
 
 const PROBE: &str = include_str!("health-probe.sh");
 const DEADLINE: Duration = Duration::from_secs(4);

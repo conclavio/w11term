@@ -4,6 +4,7 @@ use w11term::ssh::health::{Process, Processes, Snapshot};
 
 mod disk;
 mod inventory;
+mod service_control;
 
 pub(super) const LABEL: &str = "SSH Health";
 const POLL: Duration = Duration::from_secs(5);
@@ -30,6 +31,7 @@ pub enum Action {
     Sample(Arc<()>, Result<Box<Snapshot>, String>),
     Disk(disk::Action),
     Inventory(inventory::Action),
+    Service(service_control::Action),
 }
 
 struct Pending {
@@ -69,6 +71,7 @@ pub(super) struct Panel {
     disk: Option<disk::Navigation>,
     disk_revision: u64,
     inventory: Option<inventory::Browser>,
+    service_control: service_control::Operations,
 }
 
 impl Panel {
@@ -383,6 +386,7 @@ impl TerminalApp {
                 self.health_disk_action(action, ctx)
             }
             Action::Inventory(action) => self.health_inventory_action(action, ctx),
+            Action::Service(action) => self.health_service_action(action, ctx),
             Action::Sample(ticket, result)
                 if self
                     .health
@@ -497,8 +501,15 @@ impl TerminalApp {
             .as_deref()
             .unwrap_or("Select a connected Linux SSH pane");
         let mut body = Vec::new();
+        if let Some(status) = health.service_control.status() {
+            body.push(KeyedView::new("service-outcome", caption(&status)));
+        }
         if let Some(inventory) = inventory {
-            body.extend(inventory.view(health.connection.is_some(), ctx));
+            body.extend(inventory.view(
+                health.connection.is_some(),
+                self.service_connection().is_some() && !health.service_control.busy(),
+                ctx,
+            ));
         } else {
             let open = |kind, label| {
                 Button::new()

@@ -344,6 +344,61 @@ impl server::Handler for Peer {
         s: &mut server::Session,
     ) -> anyhow::Result<()> {
         #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("service-control-mode"))
+            && let Some(command) = std::str::from_utf8(command)
+                .ok()
+                .filter(|command| command.starts_with("LC_ALL=C SYSTEMD_COLORS=0 systemctl "))
+        {
+            let mut trace = fs::OpenOptions::new()
+                .append(true)
+                .open(self.root.join("service-control-trace"))?;
+            writeln!(trace, "{c} {command}")?;
+            let Some(verb) = ["start", "stop", "restart"].into_iter().find(|verb| {
+                command == format!("LC_ALL=C SYSTEMD_COLORS=0 systemctl --system --no-ask-password --no-pager {verb} -- 'worker@demo.service'")
+            }) else {
+                s.channel_failure(c)?;
+                return Ok(());
+            };
+            s.channel_success(c)?;
+            if mode == "denied" {
+                s.extended_data(c, 1, b"Access denied by the service manager\n".to_vec())?;
+                s.exit_status_request(c, 1)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
+            let root = self.root.clone();
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(12), async {
+                        while !root.join("service-control-release").is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let status = if verb == "stop" {
+                    "inactive dead"
+                } else {
+                    "active running"
+                };
+                let contents = format!(
+                    "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded {status} Demo worker\nsshd.service loaded active running SSH server\ninstalled\nworker@demo.service enabled enabled\nend\n"
+                );
+                if fs::write(root.join("services-output"), contents).is_ok() && mode != "no-status"
+                {
+                    let _ = handle.exit_status_request(c, 0).await;
+                }
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if self.root.join("live-log-trace").is_file()
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("exec env LC_ALL=C ")
