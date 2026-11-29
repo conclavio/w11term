@@ -110,6 +110,39 @@ class HealthProbe(unittest.TestCase):
         self.assertEqual(missing[-1], b"end")
         self.assertFalse(any(line.startswith(b"network") for line in missing))
 
+    def test_disk_io_reads_sector_busy_and_queue_fields_with_device_identity(self):
+        with tempfile.TemporaryDirectory(prefix="w11term-block-io-") as directory:
+            root = Path(directory)
+            stats = root / "diskstats"
+            stats.write_bytes(
+                b" 259 0 nvme0n1 10 21 123 1 44 7 456 43 3 789 99\n"
+                b" 259 1 nvme0n1p1 1 2 30 4 5 6 70 8 9 110 11\n"
+            )
+            device = root / "device"
+            partition = device / "partition"
+            partition.mkdir(parents=True)
+            (device / "diskseq").write_bytes(b"71\n")
+            dev_block = root / "dev-block"
+            dev_block.mkdir()
+            (dev_block / "259:0").symlink_to(device, target_is_directory=True)
+            (dev_block / "259:1").symlink_to(partition, target_is_directory=True)
+            probe = (ROOT / "src/ssh/health-probe.sh").read_bytes().replace(
+                b"/proc/diskstats", os.fsencode(stats)
+            ).replace(b"/sys/dev/block/", os.fsencode(dev_block) + b"/")
+            lines = subprocess.run(
+                ["/bin/sh"], input=probe, capture_output=True, check=True, timeout=7
+            ).stdout.splitlines()
+            stats.unlink()
+            missing = subprocess.run(
+                ["/bin/sh"], input=probe, capture_output=True, check=True, timeout=7
+            ).stdout.splitlines()
+        self.assertIn(b"block-io\t259\t0\tnvme0n1\t71\t123\t456\t789\t3", lines)
+        self.assertIn(b"block-io\t259\t1\tnvme0n1p1\t71\t30\t70\t110\t9", lines)
+        uptime = next(line.split(b"\t")[1] for line in lines if line.startswith(b"uptime\t"))
+        self.assertIn(b"block-io-end\t" + uptime + b"\tcomplete", lines)
+        self.assertEqual(missing[-1], b"end")
+        self.assertFalse(any(line.startswith(b"block-io") for line in missing))
+
     def test_process_rows_preserve_identity_and_sanitize_the_linux_comm_field(self):
         comm_path = Path("/proc/self/comm")
         original = comm_path.read_bytes().removesuffix(b"\n")

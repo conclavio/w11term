@@ -4,12 +4,14 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::sync::{oneshot, watch};
 
+mod block_io;
 mod change;
 mod disk;
 mod docker;
 mod follow;
 mod log_range;
 mod network;
+pub use block_io::{BlockDeviceReading, BlockIoSample, BlockIoUsage};
 pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
 pub use disk::{RemotePath, Usage as DiskUsage};
 pub use docker::{CONTAINER_LOG_LINES, Container, ContainerId};
@@ -30,6 +32,15 @@ const PROCESS_DEADLINE: Duration = Duration::from_secs(7);
 const PROCESS_MAX_OUTPUT: usize = 768 * 1024;
 const MAX_CPUS: usize = 4096;
 const MAX_MOUNTS: usize = 2048;
+
+fn comparable_interval(now: Duration, previous: Duration) -> Option<Duration> {
+    let elapsed = now.checked_sub(previous)?;
+    (!elapsed.is_zero() && elapsed <= Duration::from_secs(30)).then_some(elapsed)
+}
+
+fn bytes_per_second(delta: u128, elapsed: Duration) -> Option<u64> {
+    u64::try_from(delta * 1_000_000_000 / elapsed.as_nanos()).ok()
+}
 
 pub struct Target {
     link: ConnectionShare,
@@ -185,6 +196,7 @@ pub struct Snapshot {
     pub memory: Memory,
     pub pressure: PressureStalls,
     pub network: Option<NetworkSample>,
+    pub block_io: Option<BlockIoSample>,
     pub mounts: Vec<Mount>,
     pub processes: Processes,
 }
@@ -247,6 +259,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
     let mut processes = processes::Decoder::default();
     let mut pressure = PressureStalls::default();
     let mut network = network::Decoder::default();
+    let mut block_io = block_io::Decoder::default();
     for raw_line in body.split(|&byte| byte == b'\n') {
         let line = String::from_utf8_lossy(raw_line);
         let mut fields = line.split('\t');
@@ -342,6 +355,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
             }
             "pressure" => pressure.record(fields),
             "network" | "network-end" => network.record(raw_line),
+            "block-io" | "block-io-end" => block_io.record(raw_line),
             kind @ ("process-units" | "process" | "process-end") => {
                 processes.record(kind, fields)?
             }
@@ -362,6 +376,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
         memory: memory(meminfo)?,
         pressure,
         network: network.finish(),
+        block_io: block_io.finish(),
         mounts,
         processes: processes.finish()?,
     })

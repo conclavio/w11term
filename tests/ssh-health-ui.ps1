@@ -50,12 +50,21 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled) {
         $ethErrors = if ($Second) { 82 } else { 80 }
         $ethDrops = if ($Second) { 14 } else { 7 }
         $ethTxDrops = if ($Second) { 33 } else { 30 }
+        $readSectors = if ($Second) { 121 } else { 100 }
+        $writtenSectors = if ($Second) { 242 } else { 200 }
+        $busyMs = if ($Second) { 11150 } else { 8000 }
+        $inFlight = if ($Second) { 2 } else { 7 }
+        $seq = if ($Second) { 22 } else { 20 }
         $lines += @(
             "network${tick}eth0${tick}2${tick}${ethRx}${tick}2048${tick}${ethErrors}${tick}${ethDrops}${tick}20${tick}${ethTxDrops}",
             "network${tick}lo${tick}1${tick}${loRx}${tick}100${tick}3${tick}6${tick}0${tick}0",
             "network${tick}veth0${tick}${vethIndex}${tick}${vethRx}${tick}100${tick}0${tick}0${tick}0${tick}0",
             "network${tick}quiet0${tick}4${tick}100${tick}200${tick}10${tick}20${tick}30${tick}40",
-            "network-end${tick}${netTime}${tick}complete"
+            "network-end${tick}${netTime}${tick}complete",
+            "block-io${tick}259${tick}0${tick}nvme0n1${tick}15${tick}${readSectors}${tick}${writtenSectors}${tick}${busyMs}${tick}${inFlight}",
+            "block-io${tick}8${tick}0${tick}sda${tick}18${tick}0${tick}0${tick}0${tick}0",
+            "block-io${tick}8${tick}16${tick}sdb${tick}${seq}${tick}${readSectors}${tick}${writtenSectors}${tick}${busyMs}${tick}3",
+            "block-io-end${tick}${netTime}${tick}complete"
         )
     }
     $lines += 'end'
@@ -132,6 +141,12 @@ try {
     $dot = ' ' + [char]0xb7 + ' '
     $measuring = 'Measuring traffic' + [char]0x2026
     $measuringProblems = 'Measuring errors and drops' + [char]0x2026
+    $measuringIo = 'Measuring I/O' + [char]0x2026
+    Set-NativeExpansion 'Disk I/O' $true
+    $null = Wait-Until 'Disk I/O shows the current queue while rates are still measuring' {
+        (Find-Element '3 devices') -and (Find-Element "nvme0n1${dot}$measuringIo${dot}7 in flight")
+    }
+    Set-NativeExpansion 'Disk I/O' $false
     Set-NativeExpansion 'Network' $true
     $null = Wait-Until 'first network sample discovers interfaces without inventing rates' {
         (Find-Element '4 interfaces') -and (Find-Element "eth0${dot}$measuring") -and
@@ -151,6 +166,15 @@ try {
             (Find-Element "veth0${dot}$measuringProblems")
     }
     Set-NativeExpansion 'Network' $false
+    Set-NativeExpansion 'Disk I/O' $true
+    $null = Wait-Until 'Disk I/O shows the busy device, the quiet device, and the replaced device' {
+        (Find-Element "3 devices${dot}Busiest 60%") -and
+            (Find-Element "nvme0n1${dot}60% busy${dot}2 in flight") -and
+            (Find-Element "nvme0n1${dot}Read 2.0 KiB/s${dot}Write 4.0 KiB/s") -and
+            (Find-Element "sda${dot}0% busy${dot}0 in flight") -and
+            (Find-Element "sdb${dot}$measuringIo${dot}3 in flight")
+    }
+    Set-NativeExpansion 'Disk I/O' $false
     $null = Wait-Until 'the pressure summary names all three resources' {
         Find-Element "10 s${dot}CPU 15.25%${dot}Memory 2.50%${dot}I/O 7.25%"
     }
@@ -281,6 +305,7 @@ try {
     Wait-Focus $local
     $null = Wait-Until 'leaving the SSH pane retires its readings and closes the tool channel' {
         (Find-Element 'Select a connected Linux SSH pane') -and
+            !(Find-Element 'Disk I/O') -and
             !(Find-Element '5.0 GiB available of 8.0 GiB') -and
             !(Find-Element "Total CPU history${dot}Peak 25%" -Visible) -and
             ((Get-Content -LiteralPath $trace) -contains "close $channel")

@@ -1,7 +1,7 @@
+use super::{bytes_per_second, comparable_interval};
 use std::{collections::BTreeMap, time::Duration};
 
 const MAX_INTERFACES: usize = 512;
-const MAX_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub struct NetworkSample {
@@ -54,7 +54,7 @@ impl NetworkSample {
         let (elapsed, current, before) = self.comparable(previous, name)?;
         let rate = |current: u64, before| {
             let delta = u128::from(current.checked_sub(before)?);
-            u64::try_from(delta * 1_000_000_000 / elapsed.as_nanos()).ok()
+            bytes_per_second(delta, elapsed)
         };
         Some((
             rate(current.received, before.received)?,
@@ -84,10 +84,7 @@ impl NetworkSample {
         previous: &'a Self,
         name: &[u8],
     ) -> Option<(Duration, &'a Interface, &'a Interface)> {
-        let elapsed = self.uptime.checked_sub(previous.uptime)?;
-        if elapsed.is_zero() || elapsed > MAX_INTERVAL {
-            return None;
-        }
+        let elapsed = comparable_interval(self.uptime, previous.uptime)?;
         let current = self.interfaces.get(name)?;
         let before = previous.interfaces.get(name)?;
         (current.index == before.index).then_some((elapsed, current, before))

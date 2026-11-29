@@ -34,6 +34,35 @@ awk 'function network(    path, line, scan, row, separator, name, counters, inde
          close(path)
          printf "network-end\t%s\t%s\n", uptime, scan < 0 ? "partial" : status
      }
+     function block_io(    path, line, scan, row, fields, device, seq_path, seq, status) {
+         path = "/proc/diskstats"
+         status = "complete"
+         for (row = 0; (scan = getline line < path) > 0; row++) {
+             if (row >= 512) { status = "partial"; break }
+             sub(/^[[:blank:]]+/, "", line)
+             if (split(line, fields, /[[:blank:]]+/) < 14 ||
+                 fields[1] !~ /^[0-9]+$/ || fields[2] !~ /^[0-9]+$/ ||
+                 fields[3] == "" || length(fields[3]) > 63 ||
+                 fields[6] !~ /^[0-9]+$/ || fields[10] !~ /^[0-9]+$/ ||
+                 fields[12] !~ /^[0-9]+$/ || fields[13] !~ /^[0-9]+$/) {
+                 status = "partial"
+                 continue
+             }
+             device = "/sys/dev/block/" fields[1] ":" fields[2]
+             seq_path = device "/diskseq"
+             if ((getline seq < seq_path) <= 0 || seq !~ /^[0-9]+$/) {
+                 close(seq_path)
+                 seq_path = device "/../diskseq"
+                 if ((getline seq < seq_path) <= 0 || seq !~ /^[0-9]+$/) seq = 0
+             }
+             close(seq_path)
+             printf "block-io\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+                 fields[1], fields[2], fields[3], seq, fields[6], fields[10], fields[13], fields[12]
+         }
+         close(path)
+         if (row > 0 || scan == 0)
+             printf "block-io-end\t%s\t%s\n", uptime, scan < 0 ? "partial" : status
+     }
      FILENAME == "/proc/uptime" { uptime = $1; printf "uptime\t%s\n", uptime }
      FILENAME == "/proc/loadavg" { printf "load\t%s\t%s\t%s\n", $1, $2, $3 }
      FILENAME == "/proc/stat" && $1 ~ /^cpu([0-9]+)?$/ {
@@ -51,6 +80,7 @@ awk 'function network(    path, line, scan, row, separator, name, counters, inde
      }
      END {
          network()
+         block_io()
          split("cpu memory io", pressure_resources, " ")
          for (resource_index = 1; resource_index <= 3; resource_index++) {
              resource = pressure_resources[resource_index]

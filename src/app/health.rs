@@ -2,6 +2,7 @@ use super::*;
 use tokio::sync::oneshot;
 use w11term::ssh::health::{Process, Processes, Snapshot};
 
+mod block_io;
 mod cpu_history;
 mod disk;
 mod inventory;
@@ -27,6 +28,7 @@ enum Resource {
     Disk,
     Pressure,
     Network,
+    BlockIo,
 }
 
 pub enum Action {
@@ -57,6 +59,7 @@ struct Reading {
     cores: VirtualSource,
     mounts: VirtualSource,
     network: Option<network::Rows>,
+    block_io: Option<block_io::Rows>,
     rankings: Option<Rankings>,
     timestamp: String,
 }
@@ -74,7 +77,7 @@ pub(super) struct Panel {
     pub(super) open: bool,
     connection: Option<Connection>,
     endpoint: Option<String>,
-    expanded: [bool; 5],
+    expanded: [bool; 6],
     timer: Option<crate::ui_timer::RetryTimer>,
     pending: Option<Pending>,
     next_sample: Option<Instant>,
@@ -273,6 +276,10 @@ impl Reading {
             .network
             .as_ref()
             .map(|network| network::Rows::new(network, previous));
+        let block_io = snapshot
+            .block_io
+            .as_ref()
+            .map(|sample| block_io::Rows::new(sample, previous));
         let mounts = disk::mount_rows(
             &snapshot.mounts,
             previous.map(|before| &before.mounts),
@@ -328,6 +335,7 @@ impl Reading {
             cores,
             mounts,
             network,
+            block_io,
             rankings,
             timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
         }
@@ -747,7 +755,7 @@ fn health_resources(
     reading: &Reading,
     capture_idle: bool,
     ctx: &ViewContext<TerminalApp>,
-) -> [KeyedView; 7] {
+) -> [KeyedView; 8] {
     let snapshot = &reading.snapshot;
     let expand = |resource: Resource, label: &str, caption: String, content: &dyn Fn() -> View| {
         let index = resource as usize;
@@ -832,6 +840,12 @@ fn health_resources(
                 |disk| disk.view(ctx),
             )
         }),
+        expand(
+            Resource::BlockIo,
+            "Disk I/O",
+            block_io::summary(reading.block_io.as_ref()).into(),
+            &|| block_io::view(reading.block_io.as_ref()),
+        ),
         expand(
             Resource::Pressure,
             "Pressure stalls",
