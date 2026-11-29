@@ -44,6 +44,10 @@ function Click([string]$Name) {
 function Set-Integration([string]$Label) {
     Run-Palette 'Settings'
     Click "Edit local profile $Label"
+    $null = Wait-Until "editing $Label" {
+        $editor = Find-Element 'Profile name' ([System.Windows.Automation.ControlType]::Edit)
+        $editor -and $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $Label
+    }
     $name = 'Enable PowerShell integration'
     $box = Wait-Until 'interactive PowerShell profile checkbox' {
         Find-Element $name ([System.Windows.Automation.ControlType]::CheckBox)
@@ -54,9 +58,22 @@ function Set-Integration([string]$Label) {
     $null = Wait-Until 'checked integration setting' {
         (Find-Element $name).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'On'
     }
-    Click 'Save profile'
-    $null = Wait-Until 'saved PowerShell integration' {
-        (Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json).profiles.$Label.powershell_integration -eq $true
+    $scroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until "visible Save profile button for $Label" {
+        $save = Find-Element 'Save profile' ([System.Windows.Automation.ControlType]::Button)
+        if ($save -and $save.Current.IsOffscreen) { Move-NativeControlIntoView $save $scroll }
+        elseif ($save -and $save.Current.IsEnabled) { $save }
+    })
+    try {
+        $null = Wait-Until "saved PowerShell integration for $Label" {
+            !(Find-Element $name) -and
+                (Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json).profiles.$Label.powershell_integration -eq $true
+        }
+    } catch {
+        $open = $null -ne (Find-Element $name)
+        $saved = (Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json).profiles.$Label.powershell_integration
+        $controls = Get-NativeTextLabels | Select-Object -Last 16
+        throw "$_ Editor still open: $open. Integration on disk: $saved. Visible status: $($controls -join ' | ')"
     }
 }
 

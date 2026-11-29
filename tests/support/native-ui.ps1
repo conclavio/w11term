@@ -520,8 +520,12 @@ function Get-PickerRows {
 }
 function Picker-Query([string]$Query) {
     Open-PickerQuery $Query
-    $null = Wait-Until "a single rendered result matching '$Query'" {
-        $rows = @(Get-PickerRows)
-        $rows.Count -eq 1 -and $rows[0].IndexOf($Query, [StringComparison]::OrdinalIgnoreCase) -ge 0
+    try {
+        $null = Wait-Until "a single rendered result matching '$Query'" {
+            $rows = @(Get-PickerRows)
+            $rows.Count -eq 1 -and $rows[0].IndexOf($Query, [StringComparison]::OrdinalIgnoreCase) -ge 0
+        }
+    } catch {
+        throw "$_ Search results: [$((Get-PickerRows) -join ' | ')]"
     }
 }
