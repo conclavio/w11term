@@ -1,6 +1,6 @@
 use super::*;
 use crate::workspace_window::shortcut;
-use std::{borrow::Cow, fmt::Write as _, path::PathBuf};
+use std::{borrow::Cow, path::PathBuf};
 use w11term::workspace::{WorkspaceFile, WorkspaceIdentity};
 
 #[derive(Default)]
@@ -32,7 +32,7 @@ impl ImportDraft {
     }
 
     fn refresh_summary(&mut self) -> anyhow::Result<()> {
-        self.summary = summarize(self.mapped_layout()?.as_ref());
+        self.summary = review::summarize(self.mapped_layout()?.as_ref());
         Ok(())
     }
 
@@ -253,7 +253,7 @@ impl TerminalApp {
                     Ok(Some(match action {
                         Transfer::Import(profiles_path) => {
                             let WorkspaceFile { name, layout, .. } = WorkspaceFile::open(&path)?;
-                            let summary = summarize(&layout);
+                            let summary = review::summarize(&layout);
                             let profiles =
                                 layout.referenced_ssh_profiles().next().is_some().then(|| {
                                     import_profiles::Draft::load(&layout, &profiles_path)
@@ -287,70 +287,6 @@ impl TerminalApp {
             },
             rejected,
         );
-    }
-}
-
-fn summarize(workspace: &Workspace) -> String {
-    let mut summary = String::new();
-    for (index, tab) in workspace.tabs.iter().enumerate() {
-        if index != 0 {
-            summary.push('\n');
-        }
-        let _ = write!(summary, "Tab {}", index + 1);
-        if let Some(title) = &tab.title {
-            let _ = write!(summary, " · {}", diagnostics::safe_text(title.as_str()));
-        }
-        summary.push('\n');
-        for pane in tab.layout.panes() {
-            if let Some(name) = &pane.pane_name {
-                let _ = write!(summary, "{} · ", diagnostics::safe_text(name.as_str()));
-            }
-            let _ = writeln!(
-                summary,
-                "{}",
-                diagnostics::safe_text(&describe(&pane.source))
-            );
-        }
-    }
-    summary
-}
-
-fn describe(source: &SavedSource) -> String {
-    match source {
-        SavedSource::SavedProfile(name) => format!("SSH profile {name}"),
-        SavedSource::Discovery(name) => format!("Browse SSH sessions on {name}"),
-        SavedSource::HerdrDiscovery(name) => format!("Browse Herdr terminals on {name}"),
-        SavedSource::Local { shell, .. } => {
-            let mut text = format!("Run {}", shell.executable.display());
-            if !shell.args.is_empty() {
-                let _ = write!(text, " with arguments {:?}", shell.args);
-            }
-            if let Some(directory) = &shell.cwd {
-                let _ = write!(text, " in {}", directory.display());
-            }
-            text
-        }
-        SavedSource::Demo => "Terminal lab".into(),
-        SavedSource::Replay(path)
-        | SavedSource::TimedReplay(path)
-        | SavedSource::PausedReplay(path) => {
-            format!("Replay {}", path.display())
-        }
-        SavedSource::ViewRecording(path) => format!("View recording {}", path.display()),
-        SavedSource::Ssh(ssh) => host_groups::ssh_address(&ssh.user, &ssh.host, ssh.port),
-        SavedSource::Startup { connection, launch } => {
-            let mut text = describe(connection);
-            if !launch.directory.is_empty() {
-                let _ = write!(text, " · Directory {}", launch.directory);
-            }
-            if !launch.command.is_empty() {
-                let _ = write!(text, " · Startup command {}", launch.command);
-            }
-            text
-        }
-        SavedSource::Durable { connection, .. } => {
-            format!("Reattach saved session · {}", describe(connection))
-        }
     }
 }
 

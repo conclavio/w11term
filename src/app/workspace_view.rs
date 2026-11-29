@@ -7,6 +7,7 @@ use w11term::workspace::{
 mod duplicate;
 mod import_profiles;
 mod manage;
+mod review;
 mod save;
 pub(super) mod search;
 mod transfer;

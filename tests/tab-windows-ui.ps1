@@ -2125,12 +2125,7 @@ function Test-WorkspaceReplacement {
     $value = [System.Windows.Automation.ValuePattern]::Pattern
     $catalog = Join-Path $env:W11TERM_DATA_DIR 'workspaces.json'
     $separator = " $([char]0x00b7) "
-    $field = Open-ProfileWindowPicker $origin -FromPalette
-    $field.GetCurrentPattern($value).SetValue('Destination PowerShell')
-    $null = Wait-Until 'the second window profile' {
-        Find-Here $origin "Destination PowerShell${separator}Local"
-    }
-    Press-Key 13
+    $null = Control @('open','--profile','Destination PowerShell','--new-window')
     $other = Wait-DetachedWindow $origin
 
     Run-WindowCommand $origin $workspaceCommand
@@ -2153,6 +2148,26 @@ function Test-WorkspaceReplacement {
         (Find-Here $origin "Saved layout${separator}1 tab, 1 pane") -and
             (Find-Here $origin "Replacement layout${separator}2 tabs, 3 panes")
     }
+    $window = $origin
+    $null = Wait-Until 'the replacement identifies changed and added tab positions' {
+        Get-NativeTextLabels | Where-Object {
+            $_.Contains("Tab position 1${separator}changed") -and $_.Contains("Tab position 2${separator}added")
+        }
+    }
+    Set-NativeExpansion 'Saved layout details' $true
+    $null = Wait-Until 'the saved layout exposes its local launch recipe' {
+        Get-NativeTextLabels | Where-Object {
+            $_.Contains("Destination PowerShell${separator}Run ") -and $_.Contains('-NoProfile')
+        }
+    }
+    Set-NativeExpansion 'Saved layout details' $false
+    Set-NativeExpansion 'Replacement layout details' $true
+    $null = Wait-Until 'the replacement exposes the split and saved SSH profile' {
+        Get-NativeTextLabels | Where-Object {
+            $_.Contains("Side by side${separator}37.5% left") -and $_.Contains('SSH profile window-ssh')
+        }
+    }
+    Set-NativeExpansion 'Replacement layout details' $false
     Invoke-WorkspaceButton $origin 'Cancel'
     $null = Wait-Until 'cancel returns to the workspace list' {
         (Find-Here $origin 'Update saved workspace') -and !(Find-Here $origin 'Replace saved workspace')
