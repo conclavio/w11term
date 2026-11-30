@@ -60,14 +60,16 @@ def root(*args):
 def check_dependencies():
     prefix = f"w11term-dependencies-{uuid.uuid4().hex}"
     cache = rf"{prefix}@cache\x2d1.service"
+    # systemd-run unquotes dependency properties before sending them over D-Bus.
+    dependency = cache.replace("\\", "\\\\")
     worker = prefix + ".service"
     probe = PROBE.with_name("health-service-dependencies.sh")
     transient = ("systemd-run", "--quiet", "--collect", "--property=Type=oneshot",
                  "--property=RemainAfterExit=yes", "--property=DefaultDependencies=no")
     root(*transient, f"--unit={cache}", "/bin/true")
     try:
-        root(*transient, f"--unit={worker}", f"--property=Requires={cache}",
-             f"--property=After={cache}", "/bin/true")
+        root(*transient, f"--unit={worker}", f"--property=Requires={dependency}",
+             f"--property=After={dependency}", "/bin/true")
         try:
             downstream = properties(worker, probe)
             upstream = properties(cache, probe)

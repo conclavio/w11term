@@ -176,7 +176,6 @@ impl Picker {
         let button = |name, enabled, page| {
             let visit = self.visit.clone();
             Button::new()
-                .content(name)
                 .is_enabled(enabled)
                 .on_click(ctx.callback(move |_| {
                     message(super::Action::ServiceDependencies(
@@ -184,6 +183,7 @@ impl Picker {
                         Action::Page(page),
                     ))
                 }))
+                .content(name)
         };
         KeyedView::new(
             "pages",
