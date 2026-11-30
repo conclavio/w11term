@@ -6698,7 +6698,7 @@ async fn native_ssh_health_sidebar_width_persists_and_fits_the_window() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "reads bounded historical Docker and systemd log ranges in the Windows time zone"]
+#[ignore = "reads manual and preset historical Docker and systemd log ranges in the Windows time zone"]
 async fn native_ssh_log_history_uses_absolute_ranges_and_bounds_output() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
         unreachable!()
@@ -6742,10 +6742,18 @@ async fn native_ssh_log_history_uses_absolute_ranges_and_bounds_output() {
             command
         })
         .collect();
-    assert_eq!(commands.len(), 3);
+    assert_eq!(commands.len(), 6);
     assert!(commands[0].contains("docker container logs --timestamps --since="));
     assert_eq!(commands[1], commands[0]);
     assert!(commands[2].contains("journalctl --no-pager"));
+    assert!(commands[3..].iter().all(|command| {
+        command.contains("journalctl --no-pager")
+            && command.ends_with("--unit='worker@demo.service'")
+    }));
+    assert_eq!(
+        commands[3], commands[4],
+        "refresh keeps the preset's absolute bounds"
+    );
     assert!(commands.iter().all(|command| !command.contains("--follow")));
     server.abort();
 }

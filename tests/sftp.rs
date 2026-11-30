@@ -564,8 +564,18 @@ impl server::Handler for Peer {
                     "LC_ALL=C docker container logs --timestamps --since=2026-01-01T00:05:00Z --until=2026-01-01T00:09:59.999999999Z -- {id}"
                 )
             });
-            let journal = command
-                == "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service'";
+            let preset_journal = mode == "presets"
+                && command
+                    .strip_prefix("LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@")
+                    .and_then(|options| options.strip_suffix(".999999 --unit='worker@demo.service'"))
+                    .and_then(|options| options.split_once(" --until=@"))
+                    .is_some_and(|(from, through)| {
+                        matches!((from.parse::<i64>(), through.parse::<i64>()),
+                            (Ok(from), Ok(through)) if from >= 0 && from <= through)
+                    });
+            let journal = preset_journal
+                || command
+                    == "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service'";
             let system = system_journal_fixture(
                 &self.root,
                 command,
@@ -631,6 +641,8 @@ impl server::Handler for Peer {
                             )
                             .await;
                     }
+                } else if preset_journal {
+                    let _ = handle.data(c, b"preset journal result\n".to_vec()).await;
                 } else {
                     let _ = handle
                         .data(

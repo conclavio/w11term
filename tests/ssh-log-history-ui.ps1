@@ -49,6 +49,33 @@ function Load-LogRange([string]$Start, [string]$End, [string]$Scope, [switch]$Pa
     }
 }
 
+function Load-LogPreset([string]$Name, [int]$TraceIndex) {
+    Click-History $rangeButton
+    $openedAt = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    Select-NativeComboItem 'Log range preset' $Name
+    $range = Wait-Until "the '$Name' preset loads a bounded systemd range" {
+        $requests = @(Read-LiveLogTrace $trace)
+        if ($requests.Count -le $TraceIndex -or
+            $requests[$TraceIndex] -notmatch " --since=@(\d+) --until=@(\d+)\.999999 --unit='worker@demo.service'\z") {
+            return
+        }
+        $from = [DateTimeOffset]::FromUnixTimeSeconds([long]$Matches[1])
+        $before = [DateTimeOffset]::FromUnixTimeSeconds([long]$Matches[2] + 1)
+        $fromLabel = $from.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+        $beforeLabel = $before.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+        if ((Find-Element "From $fromLabel${dot}Before $beforeLabel") -and
+            (Read-DisplayedHealthLog $window) -like '*preset journal result*') {
+            [pscustomobject]@{ From = $from; Before = $before }
+        }
+    }
+    $finishedAt = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $exclusive = $range.Before.ToUnixTimeSeconds()
+    if ($exclusive -lt ($openedAt + 1) -or $exclusive -gt ($finishedAt + 1)) {
+        throw "The '$Name' preset did not use the current time"
+    }
+    $range
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -144,6 +171,36 @@ try {
     Set-Field 'Find in service journal' 'historical journal record'
     Click-History 'Find'
     $null = Wait-Until 'search finds the older systemd entry' { Find-Element "Match 1 of 1${dot}line 1" }
+
+    [IO.File]::WriteAllText($mode, 'presets')
+    $recent = Load-LogPreset 'Last 15 minutes' 3
+    if (($recent.Before - $recent.From).TotalSeconds -ne 900) {
+        throw 'The fifteen-minute preset returned a different interval'
+    }
+    $null = Wait-Until 'the Windows clock advances beyond the selected interval' {
+        [DateTimeOffset]::UtcNow -gt $recent.Before
+    }
+    Click-History 'Refresh service journal'
+    $null = Wait-Until 'refresh submits the same preset interval' {
+        @(Read-LiveLogTrace $trace).Count -eq 5
+    }
+
+    $today = Load-LogPreset 'Today' 5
+    $localDay = $today.Before.AddSeconds(-1).ToLocalTime().Date
+    if ($today.From.ToLocalTime().Date -ne $localDay) {
+        throw 'Today used a different calendar date than Windows'
+    }
+    $zone = [TimeZoneInfo]::Local
+    if (!$zone.IsInvalidTime($localDay)) {
+        $offset = if ($zone.IsAmbiguousTime($localDay)) {
+            $zone.GetAmbiguousTimeOffsets($localDay) | Sort-Object -Descending | Select-Object -First 1
+        } else {
+            $zone.GetUtcOffset($localDay)
+        }
+        if ($today.From -ne [DateTimeOffset]::new($localDay, $offset)) {
+            throw 'Today did not begin at Windows local midnight'
+        }
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {
