@@ -1,6 +1,77 @@
 use super::{inspection, *};
 use w11term::ssh::health::MainExit;
 
+pub(super) fn drop_in_menu(
+    visit: Arc<()>,
+    choices: Vec<(String, Option<String>)>,
+    sender: LocalSender<Message>,
+) -> View {
+    View::component::<DropInMenu>(DropInMenuInput {
+        visit,
+        choices,
+        sender,
+    })
+}
+
+struct DropInMenu;
+
+#[derive(Clone)]
+struct DropInMenuInput {
+    visit: Arc<()>,
+    choices: Vec<(String, Option<String>)>,
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for DropInMenuInput {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.visit, &other.visit) && self.choices == other.choices
+    }
+}
+
+impl Component for DropInMenu {
+    type Input = DropInMenuInput;
+    type Message = ();
+
+    fn create(_: &Self::Input, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &Self::Input, _: &mut ViewContext<Self>) -> View {
+        let items = input
+            .choices
+            .iter()
+            .enumerate()
+            .map(|(index, (label, path))| {
+                if path.is_some() {
+                    MenuItem::item(index, label)
+                } else {
+                    MenuItem::disabled(index, label)
+                }
+            });
+        let choices = input.choices.clone();
+        let visit = input.visit.clone();
+        Button::new()
+            .style(ButtonStyle::Subtle)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .content("Drop-ins")
+            .menu(Menu::new(
+                items,
+                input.sender.callback(move |label: String| {
+                    choices
+                        .iter()
+                        .find_map(
+                            |(name, path)| {
+                                if name == &label { path.as_ref() } else { None }
+                            },
+                        )
+                        .map_or(Message::ControlIdle, |path| {
+                            message(Action::OpenUnitFile(visit.clone(), path.clone()))
+                        })
+                }),
+            ))
+    }
+}
+
 pub(super) fn fields(details: &ServiceDetails) -> Vec<KeyedView> {
     let mut runtime = Vec::new();
     for (label, value) in [

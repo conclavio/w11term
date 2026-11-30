@@ -146,7 +146,7 @@ impl Inspection {
         enabled: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> KeyedView {
-        let choices: Vec<_> = paths
+        let choices = paths
             .iter()
             .map(|path| {
                 (
@@ -155,36 +155,9 @@ impl Inspection {
                 )
             })
             .collect();
-        let items = choices
-            .iter()
-            .enumerate()
-            .map(|(index, (label, path))| {
-                if path.is_some() {
-                    MenuItem::item(index, label.clone())
-                } else {
-                    MenuItem::disabled(index, label.clone())
-                }
-            })
-            .collect::<Vec<_>>();
-        let visit = self.visit.clone();
-        let menu = Menu::new(
-            items,
-            ctx.callback(move |label: String| {
-                choices
-                    .iter()
-                    .find_map(|(name, path)| (name == &label).then_some(path.as_ref()).flatten())
-                    .map_or(Message::ControlIdle, |path| {
-                        message(Action::OpenUnitFile(visit.clone(), path.clone()))
-                    })
-            }),
-        );
         KeyedView::new(
             "drop-ins",
-            Button::new()
-                .style(ButtonStyle::Subtle)
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .content("Drop-ins")
-                .menu(menu),
+            service_details::drop_in_menu(self.visit.clone(), choices, ctx.sender()),
         )
     }
 

@@ -200,12 +200,17 @@ try {
     $null = Wait-Until 'the unit file stays selected in its containing folder' {
         (Find-Element "worker's unit.service") -and (Find-Element "/etc/systemd/service units")
     }
+    Click-Service 'Close files'
+    $null = Wait-Until 'Files returns to the terminal' { !(Find-Element 'Close files' $button) }
     [IO.File]::WriteAllText($mode, 'ok')
     Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
     Click-Service 'Systemd services'
     Click-Service 'Inspect service worker@demo.service'
     $overridePath = "/etc/systemd/service units/worker overrides.d/90-operator's override.conf"
-    Invoke-Button (Get-NativeMenuAction 'Drop-ins' $overridePath)
+    $override = Get-NativeMenuAction 'Drop-ins' $overridePath
+    # Keep the picker open across a Health polling interval before choosing.
+    Start-Sleep -Milliseconds 1150
+    Invoke-Button $override
     $null = Wait-Until 'opens the selected drop-in among the reported paths' {
         $field = Find-Element 'File contents'
         if (!$field -or $field.Current.AutomationId -ne 'sftp-preview-text') { return }
@@ -214,7 +219,12 @@ try {
     }
     Assert-LiveShell 'shell-after-drop-in-preview/'
 } catch {
-    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+    $labels = (Get-NativeTextLabels) -join ' | '
+    $preview = Find-Element 'File contents'
+    $text = if ($preview) {
+        $preview.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+    }
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Labels: $labels$([char]10)Preview: $text"
 } finally {
     Close-FixtureApp $app
 }
