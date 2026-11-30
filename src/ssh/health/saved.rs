@@ -224,6 +224,8 @@ impl Section {
     }
 }
 
+pub const HISTORY_KIND: &str = "w11term-ssh-health-history";
+
 pub fn artifact_kind(path: &Path) -> Option<Kind> {
     read_bounded(path, ARCHIVE_BYTES, "SSH Health comparison exceeds 17 MiB")
         .ok()
@@ -231,25 +233,27 @@ pub fn artifact_kind(path: &Path) -> Option<Kind> {
         .and_then(|marker| match marker.kind.as_deref() {
             Some(KIND) => Some(Kind::HealthSnapshot),
             Some(archive::KIND) => Some(Kind::HealthComparison),
+            Some(HISTORY_KIND) => Some(Kind::HealthHistory),
             _ => None,
         })
+}
+
+pub fn read_history(path: &Path) -> Result<Vec<u8>> {
+    read_bounded(path, ARCHIVE_BYTES, "SSH Health history exceeds 17 MiB")
 }
 
 fn read_bounded(path: &Path, max: u64, too_large: &str) -> Result<Vec<u8>> {
     let metadata = path
         .metadata()
-        .context("Reading the snapshot file information")?;
-    ensure!(
-        metadata.is_file(),
-        "Choose a local SSH Health snapshot file"
-    );
+        .context("Reading the SSH Health file information")?;
+    ensure!(metadata.is_file(), "Choose a local SSH Health file");
     ensure!(metadata.len() <= max, "{too_large}");
     let mut data = Vec::new();
     File::open(path)
-        .context("Opening SSH Health snapshot")?
+        .context("Opening the SSH Health file")?
         .take(max + 1)
         .read_to_end(&mut data)
-        .context("Reading SSH Health snapshot")?;
+        .context("Reading the SSH Health file")?;
     ensure!(data.len() as u64 <= max, "{too_large}");
     Ok(data)
 }

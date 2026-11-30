@@ -423,7 +423,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.json"),
                             }),
                         ),
-                        Kind::HealthSnapshot | Kind::HealthComparison => (
+                        Kind::HealthSnapshot | Kind::HealthComparison | Kind::HealthHistory => (
                             w!("Choose after SSH Health snapshot"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("SSH Health snapshots"),

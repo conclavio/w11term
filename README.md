@@ -964,6 +964,8 @@ Choose **Save SSH Health snapshot…** in the Health header to export the last s
 
 Choose **Save SSH Health history…** beside **Last sampled** to export the last two minutes of chart data as JSON. The `w11term-ssh-health-history` report includes the verified SSH endpoint, a stale flag, and 24 five-second buckets ordered oldest to newest. Each bucket identifies its age relative to the latest interval. Sampled buckets include the last accepted timestamp with its Windows offset and the chart peaks for CPU, RAM, swap, pressure, network, and block I/O. A bucket with no sample has `null` peaks. The report freezes when the Save dialog opens.
 
+Reopen a history from **Diagnostics overview → Open saved diagnostic…**, from recent diagnostics, or with `w11term --open-health-history PATH`. The offline viewer uses the viewing machine’s Windows time zone for the sample time. Expand a resource to inspect its recorded peaks and gaps. If a device was replaced during the recording, its identities appear on separate rows.
+
 For a script, run `w11term-cli ssh-health-snapshot --pane ID --output-file PATH` to collect a fresh snapshot over an existing SSH connection. [SSH Health snapshot commands](CONTROL.md#collect-an-ssh-health-snapshot)
 
 Reopen the JSON from **Diagnostics overview → Open saved diagnostic…** or find it through **Find saved diagnostic…**. The read-only view displays sample times in the time zone of the Windows machine viewing the file, with the offset in effect at each sample. To launch directly into a snapshot without opening a terminal session, run `w11term --open-health-snapshot PATH`.

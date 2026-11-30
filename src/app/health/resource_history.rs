@@ -6,10 +6,13 @@ use w11term::ssh::health::{
 };
 
 const SLOTS: usize = 24;
+const REPORT_VERSION: u8 = 1;
 const LONG_INTERVAL: Duration = Duration::from_secs(12);
 const HEIGHTS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 mod export;
+mod import;
+pub(in crate::app::health) mod saved_view;
 
 #[derive(Default)]
 pub(super) struct History {

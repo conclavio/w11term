@@ -59,6 +59,11 @@ pub enum Action {
     SavedExpanded(Arc<()>, usize, bool),
     SavedChangesOnly(Arc<()>, bool),
     SavedLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
+    SavedHistoryLoaded(
+        Arc<()>,
+        Result<Option<Box<resource_history::saved_view::Loaded>>, String>,
+    ),
+    SavedHistoryExpanded(Arc<()>, usize, bool),
     Resize(u64, width::Action),
 }
 
@@ -612,6 +617,12 @@ impl TerminalApp {
                 }
             }
             Action::SavedLoaded(ticket, result) => self.health_snapshot_loaded(ticket, result, ctx),
+            Action::SavedHistoryLoaded(ticket, result) => {
+                self.health_history_loaded(ticket, result, ctx)
+            }
+            Action::SavedHistoryExpanded(visit, section, open) => {
+                self.expand_saved_health_history(&visit, section, open)
+            }
             Action::Resize(epoch, action) => self.resize_health(epoch, action),
             Action::Sample(ticket, result)
                 if self

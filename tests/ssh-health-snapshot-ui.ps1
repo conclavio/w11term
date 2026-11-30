@@ -213,7 +213,8 @@ try {
     }
     $historyName = 'selected-health-history.json'
     Save-Json $historyDialog $historyName 'ssh-health-history.json'
-    $history = [IO.File]::ReadAllText((Join-Path $State $historyName)) | ConvertFrom-Json
+    $historyPath = Join-Path $State $historyName
+    $history = [IO.File]::ReadAllText($historyPath) | ConvertFrom-Json
     $lastBucket = $history.buckets[-1]
     $sampledAt = [DateTimeOffset]::Parse($history.sampled_at, [Globalization.CultureInfo]::InvariantCulture)
     if ($history.kind -cne 'w11term-ssh-health-history' -or $history.schema_version -ne 1 -or
@@ -254,6 +255,35 @@ try {
     $null = Wait-Until 'offline launch opens the snapshot' { Find-Element '6.0 MiB available of 8.0 MiB' }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening a saved snapshot started a terminal session' }
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $invalidHistoryPath = Join-Path $State 'malformed-health-history.json'
+    $history.buckets[-1].peaks.memory.ram_used_percent = 101
+    [IO.File]::WriteAllText($invalidHistoryPath, (ConvertTo-Json -InputObject $history -Depth 16))
+    $rejectedHistory = & $Cli --pid $app.Id open-diagnostic --window $windowId --kind health-history --file $invalidHistoryPath | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $rejectedHistory.ok -or $rejectedHistory.error -notmatch 'percentage outside') {
+        throw 'The history viewer accepted a malformed percentage'
+    }
+    $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',$historyPath)
+    if ($opened.kind -cne 'health-history' -or $opened.comparison) { throw 'Control did not identify the saved history' }
+    $savedTime = $sampledAt.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $null = Wait-Until 'saved history shows the capture time offline' {
+        (Find-Element 'Saved SSH Health history') -and (Find-Element "Last sampled $savedTime")
+    }
+    Set-NativeExpansion 'Memory' $true
+    Set-NativeExpansion 'Pressure stalls' $true
+    $null = Wait-Until 'saved history reuses chart labels and recorded peaks' {
+        (Find-Element "RAM used history${dot}Peak 25%") -and
+            (Find-Element "I/O some history${dot}Peak 2.50%")
+    }
+    Click-HealthSnapshot 'Return to diagnostics overview'
+    Click-HealthSnapshot "Reopen $historyName"
+    $null = Wait-Until 'recent diagnostics reopens the history' { Find-Element "Last sampled $savedTime" }
+    Click-HealthSnapshot 'Return to diagnostics overview'
+    Click-HealthSnapshot ('Open saved diagnostic' + [char]0x2026)
+    $open = Wait-OwnedDialog 'Open saved diagnostic'
+    $null = Wait-Until 'select the saved Health history' { [FixtureDialog]::SetFilename($open, $historyPath, '') }
+    $null = Wait-Until 'open the saved Health history' { [FixtureDialog]::ClickButton($open, 1) }
+    $null = Wait-Until 'the generic picker recognizes saved Health history JSON' { Find-Element "Last sampled $savedTime" }
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening a Health history started a terminal session' }
     $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-snapshot','--file',$stalePath)
     if ($opened.kind -cne 'health-snapshot' -or $opened.comparison) { throw 'The control receipt did not identify the saved snapshot' }
     $culture = [Globalization.CultureInfo]::InvariantCulture

@@ -75,7 +75,7 @@ fn picked_artifact(paths: Vec<PathBuf>, stage: DiagnosticStage) -> Result<Option
     let artifact = artifact(paths)?;
     ensure!(
         matches!(stage, DiagnosticStage::Open) || artifact.kind.supports_comparison(),
-        "Open SSH Health comparison files from Open saved diagnostic"
+        "Open this SSH Health file individually from Open saved diagnostic"
     );
     if let DiagnosticStage::Candidate(kind) = stage {
         ensure!(

@@ -7,7 +7,7 @@ use w11term::{
 
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] open-diagnostic --window ID ",
-    "--kind cpu-profile|triage-report|health-snapshot|health-comparison|syscall-trace|packet-capture ",
+    "--kind cpu-profile|triage-report|health-snapshot|health-comparison|health-history|syscall-trace|packet-capture ",
     "--file PATH [--file PATH ...] [--compare-with PATH ...]\n",
     "Syscall capture reports: [--working-report PATH] [--failing-report PATH]\n",
     "CPU or packet capture reports: [--before-report PATH] [--after-report PATH]",
@@ -68,10 +68,11 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
                     "triage-report" => Kind::TriageReport,
                     "health-snapshot" => Kind::HealthSnapshot,
                     "health-comparison" => Kind::HealthComparison,
+                    "health-history" => Kind::HealthHistory,
                     "syscall-trace" => Kind::SyscallTrace,
                     "packet-capture" => Kind::PacketCapture,
                     _ => bail!(
-                        "Choose --kind cpu-profile, triage-report, health-snapshot, health-comparison, syscall-trace or packet-capture"
+                        "Choose --kind cpu-profile, triage-report, health-snapshot, health-comparison, health-history, syscall-trace or packet-capture"
                     ),
                 });
             }

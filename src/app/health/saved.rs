@@ -2,6 +2,7 @@ use super::*;
 use std::{io::BufWriter, path::PathBuf};
 use w11term::diagnostic_history::Kind;
 
+use super::resource_history::saved_view;
 use w11term::ssh::health::saved as document;
 pub(in crate::app) use w11term::ssh::health::saved::artifact_kind;
 
@@ -39,6 +40,7 @@ impl Loaded {
 }
 
 pub(super) enum ViewState {
+    History(saved_view::State),
     Loading {
         ticket: Arc<()>,
         comparison: bool,
@@ -68,6 +70,7 @@ impl ViewState {
 
     pub(super) fn pending(&self) -> Option<Arc<()>> {
         match self {
+            Self::History(state) => state.pending(),
             Self::Loading { ticket, .. } => Some(ticket.clone()),
             _ => None,
         }
@@ -75,6 +78,7 @@ impl ViewState {
 
     pub(super) fn title(&self) -> &'static str {
         let comparison = match self {
+            Self::History(_) => return saved_view::TITLE,
             Self::Loading { comparison, .. } | Self::Failed { comparison, .. } => *comparison,
             Self::Ready { loaded, .. } => loaded.document.after.is_some(),
         };
@@ -82,9 +86,13 @@ impl ViewState {
     }
 
     pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        if let Self::History(state) = self {
+            return state.view(ctx);
+        }
         let mut action = None;
         let mut back = None;
         let body = match self {
+            Self::History(_) => unreachable!(),
             Self::Loading { .. } => caption("Opening saved SSH Health data…").into(),
             Self::Failed { error, .. } => caption(&document::display(error)).into(),
             Self::Ready {

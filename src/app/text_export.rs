@@ -315,6 +315,7 @@ impl TerminalApp {
                 let artifact = match subject {
                     Subject::SshHealthSnapshot => Some(Kind::HealthSnapshot),
                     Subject::SshHealthComparisonArchive => Some(Kind::HealthComparison),
+                    Subject::SshHealthHistory => Some(Kind::HealthHistory),
                     _ => None,
                 };
                 if let (Some(kind), Ok(Some(path))) = (artifact, &result) {

@@ -1,9 +1,10 @@
-use super::{DateTime, FixedOffset, POLL, SLOTS, Slot, Window};
+use super::{DateTime, FixedOffset, POLL, REPORT_VERSION, SLOTS, Slot, Window};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::SecondsFormat;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::io::{self, BufWriter, Write};
+use w11term::ssh::health::saved::HISTORY_KIND;
 
 #[derive(Serialize)]
 struct Document<'a> {
@@ -53,8 +54,8 @@ impl Window {
             })
             .collect();
         let report = Document {
-            kind: "w11term-ssh-health-history",
-            schema_version: 1,
+            kind: HISTORY_KIND,
+            schema_version: REPORT_VERSION,
             endpoint: Endpoint { host, user, port },
             sampled_at: timestamp(sampled_at),
             stale,
@@ -181,7 +182,22 @@ mod tests {
             .window()
             .write_report(("example.test", "operator", 2222), after, true, &mut bytes)
             .unwrap();
-        let report: Value = serde_json::from_slice(&bytes).unwrap();
+        let reopened = super::super::import::Opened::parse(&bytes).unwrap();
+        assert!(reopened.stale);
+        assert_eq!(reopened.sampled_at, after);
+        assert_eq!(
+            &reopened.window.network_series(&link)[21..],
+            &[Some((2048, 0)), None, None]
+        );
+        assert_eq!(
+            &reopened.window.block_series(&device)[21..],
+            &[Some(usage), None, None]
+        );
+        assert_eq!(
+            &reopened.window.cpu_series(Some(0))[21..],
+            &[Some(0), None, None]
+        );
+        let mut report: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(report["kind"], "w11term-ssh-health-history");
         assert_eq!(
             report["endpoint"],
@@ -218,5 +234,15 @@ mod tests {
         assert_eq!(peaks["block_io"]["devices"][0]["device_sequence"], 58);
         assert_eq!(buckets[23]["last_sampled_at"], report["sampled_at"]);
         assert!(buckets[23]["peaks"]["cpu"]["total_percent"].is_null());
+
+        report["buckets"][23]["peaks"]["memory"]["ram_used_percent"] = json!(101);
+        let invalid = super::super::import::Opened::parse(&serde_json::to_vec(&report).unwrap());
+        assert!(
+            invalid
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("percentage outside 0–100%")
+        );
     }
 }
