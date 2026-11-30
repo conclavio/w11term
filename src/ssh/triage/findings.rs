@@ -47,7 +47,63 @@ pub struct Finding {
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Unit {
+pub enum Metric {
+    CpuBusy,
+    RunnableTasks,
+    SwapIn,
+    SwapOut,
+    AvailableMemory,
+    DeviceBusy,
+    DiskQueue,
+    IoLatency,
+    InterfaceTraffic,
+    TcpRetransmits,
+    TcpInputErrors,
+}
+
+impl Metric {
+    fn label(self) -> &'static str {
+        match self {
+            Self::CpuBusy => "Peak CPU busy",
+            Self::RunnableTasks => "Peak runnable tasks",
+            Self::SwapIn => "Peak swap in",
+            Self::SwapOut => "Peak swap out",
+            Self::AvailableMemory => "Available memory",
+            Self::DeviceBusy => "Peak device busy time",
+            Self::DiskQueue => "Peak average disk queue",
+            Self::IoLatency => "Peak average I/O latency",
+            Self::InterfaceTraffic => "Peak interface traffic",
+            Self::TcpRetransmits => "Peak TCP retransmits",
+            Self::TcpInputErrors => "Peak TCP input errors",
+        }
+    }
+
+    pub(crate) fn probe(self) -> &'static str {
+        match self {
+            Self::CpuBusy | Self::RunnableTasks | Self::SwapIn | Self::SwapOut => "vmstat",
+            Self::AvailableMemory => "free",
+            Self::DeviceBusy | Self::DiskQueue | Self::IoLatency => "iostat",
+            Self::InterfaceTraffic => "sar-dev",
+            Self::TcpRetransmits | Self::TcpInputErrors => "sar-tcp",
+        }
+    }
+
+    pub(crate) fn unit(self) -> Unit {
+        match self {
+            Self::CpuBusy | Self::DeviceBusy => Unit::Percent,
+            Self::RunnableTasks => Unit::Tasks,
+            Self::SwapIn | Self::SwapOut | Self::InterfaceTraffic => Unit::KibibytesPerSecond,
+            Self::AvailableMemory => Unit::Mebibytes,
+            Self::DiskQueue => Unit::Queue,
+            Self::IoLatency => Unit::Milliseconds,
+            Self::TcpRetransmits | Self::TcpInputErrors => Unit::EventsPerSecond,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Unit {
     #[serde(rename = "percentage_points")]
     Percent,
     Tasks,
@@ -85,17 +141,17 @@ impl fmt::Display for Delta {
     }
 }
 
-struct Measurement {
-    amount: f64,
-    unit: Unit,
-    subject: Option<String>,
+pub(crate) struct Measurement {
+    pub amount: f64,
+    metric: Metric,
+    pub subject: Option<String>,
 }
 
 impl Measurement {
-    fn new(amount: f64, unit: Unit) -> Self {
+    fn new(amount: f64, metric: Metric) -> Self {
         Self {
             amount,
-            unit,
+            metric,
             subject: None,
         }
     }
@@ -107,6 +163,12 @@ impl Measurement {
 }
 
 impl Finding {
+    pub(crate) fn measurement(&self, metric: Metric) -> Option<&Measurement> {
+        self.measurement
+            .as_ref()
+            .filter(|value| value.metric == metric)
+    }
+
     /// Compare quantities extracted by the same probe and recipe.
     pub fn change_from(&self, before: &Self, same_target: bool) -> Option<String> {
         self.delta_from(before, same_target)
@@ -119,14 +181,14 @@ impl Finding {
         }
         let after = self.measurement.as_ref()?;
         let before = before.measurement.as_ref()?;
-        if after.unit != before.unit
+        if after.metric != before.metric
             || after.subject != before.subject
             || (after.subject.is_some() && !same_target)
         {
             return None;
         }
         let amount = after.amount - before.amount;
-        let unit = after.unit;
+        let unit = after.metric.unit();
         let (_, precision) = unit.delta_format();
         let threshold = 0.5 * 10_f64.powi(-(precision as i32));
         (amount.is_finite() && amount.abs() >= threshold).then_some(Delta { amount, unit })
@@ -207,11 +269,17 @@ fn add_measurement(
     resource: Resource,
     sample: &Sample,
     line: usize,
-    label: &str,
     display: String,
     measurement: Measurement,
 ) {
-    add(summary, resource, sample, Some(line), label, display);
+    add(
+        summary,
+        resource,
+        sample,
+        Some(line),
+        measurement.metric.label(),
+        display,
+    );
     summary.last_mut().expect("just added finding").measurement = Some(measurement);
 }
 
@@ -348,9 +416,8 @@ fn vmstat(sample: &Sample, summary: &mut Vec<Finding>) {
             Resource::Cpu,
             sample,
             row.line,
-            "Peak CPU busy",
             format!("{value:.0}% user + system"),
-            Measurement::new(value, Unit::Percent),
+            Measurement::new(value, Metric::CpuBusy),
         );
     }
     if let Some((row, value)) = peak(live, |row| row.value("r")) {
@@ -359,21 +426,19 @@ fn vmstat(sample: &Sample, summary: &mut Vec<Finding>) {
             Resource::Cpu,
             sample,
             row.line,
-            "Peak runnable tasks",
             format!("{value:.0}"),
-            Measurement::new(value, Unit::Tasks),
+            Measurement::new(value, Metric::RunnableTasks),
         );
     }
-    for (column, title) in [("si", "Peak swap in"), ("so", "Peak swap out")] {
+    for (column, metric) in [("si", Metric::SwapIn), ("so", Metric::SwapOut)] {
         if let Some((row, value)) = peak(live, |row| row.value(column)) {
             add_measurement(
                 summary,
                 Resource::Memory,
                 sample,
                 row.line,
-                title,
                 format!("{value:.0} KiB/s"),
-                Measurement::new(value, Unit::KibibytesPerSecond),
+                Measurement::new(value, metric),
             );
         }
     }
@@ -408,9 +473,8 @@ fn memory(sample: &Sample, summary: &mut Vec<Finding>) {
             Resource::Memory,
             sample,
             line,
-            "Available memory",
             format!("{available} of {total} MiB"),
-            Measurement::new(available as f64, Unit::Mebibytes),
+            Measurement::new(available as f64, Metric::AvailableMemory),
         );
     } else {
         add(
@@ -432,9 +496,8 @@ fn disk(sample: &Sample, summary: &mut Vec<Finding>) {
             Resource::Disk,
             sample,
             row.line,
-            "Peak device busy time",
             format!("{value:.1}% on {}", row.cells[0]),
-            Measurement::new(value, Unit::Percent).on(row.cells[0]),
+            Measurement::new(value, Metric::DeviceBusy).on(row.cells[0]),
         );
     }
     if let Some((row, value)) = peak(&rows, |row| {
@@ -445,9 +508,8 @@ fn disk(sample: &Sample, summary: &mut Vec<Finding>) {
             Resource::Disk,
             sample,
             row.line,
-            "Peak average disk queue",
             format!("{value:.2} on {}", row.cells[0]),
-            Measurement::new(value, Unit::Queue).on(row.cells[0]),
+            Measurement::new(value, Metric::DiskQueue).on(row.cells[0]),
         );
     }
     if let Some((row, value)) = peak(&rows, |row| {
@@ -461,9 +523,8 @@ fn disk(sample: &Sample, summary: &mut Vec<Finding>) {
             Resource::Disk,
             sample,
             row.line,
-            "Peak average I/O latency",
             format!("{value:.2} ms on {}", row.cells[0]),
-            Measurement::new(value, Unit::Milliseconds).on(row.cells[0]),
+            Measurement::new(value, Metric::IoLatency).on(row.cells[0]),
         );
     }
     if rows.is_empty() {
@@ -490,9 +551,8 @@ fn interfaces(sample: &Sample, summary: &mut Vec<Finding>) {
             Resource::Network,
             sample,
             row.line,
-            "Peak interface traffic",
             format!("{value:.1} KiB/s RX + TX on {}", row.cells[0]),
-            Measurement::new(value, Unit::KibibytesPerSecond).on(row.cells[0]),
+            Measurement::new(value, Metric::InterfaceTraffic).on(row.cells[0]),
         );
     } else {
         add(
@@ -508,9 +568,9 @@ fn interfaces(sample: &Sample, summary: &mut Vec<Finding>) {
 
 fn tcp(sample: &Sample, summary: &mut Vec<Finding>) {
     let rows = rows(sample, Table::Tcp);
-    for (column, label) in [
-        ("retrans/s", "Peak TCP retransmits"),
-        ("isegerr/s", "Peak TCP input errors"),
+    for (column, metric) in [
+        ("retrans/s", Metric::TcpRetransmits),
+        ("isegerr/s", Metric::TcpInputErrors),
     ] {
         if let Some((row, value)) = peak(&rows, |row| row.value(column)) {
             add_measurement(
@@ -518,9 +578,8 @@ fn tcp(sample: &Sample, summary: &mut Vec<Finding>) {
                 Resource::Network,
                 sample,
                 row.line,
-                label,
                 format!("{value:.2}/s"),
-                Measurement::new(value, Unit::EventsPerSecond),
+                Measurement::new(value, metric),
             );
         }
     }

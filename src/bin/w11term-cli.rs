@@ -394,6 +394,7 @@ async fn main() -> ExitCode {
         println!("{}", health::CHECK_HELP);
         println!("{}", health::CHECK_HISTORY_HELP);
         println!("{}", triage::COMPARE_HELP);
+        println!("{}", triage::CHECK_HELP);
         println!(
             "\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             cpu_profile::HELP,

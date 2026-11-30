@@ -2265,6 +2265,22 @@ $comparison.changes
 
 With `--output-file`, the command saves a new file and returns its path at `result.path`. Errors return a nonzero exit code and a JSON reply on stderr. The command requires no GUI or SSH connection.
 
+Run `check-linux-triage BEFORE AFTER` to set inclusive limits for a baseline and a new saved report from the same SSH endpoint. Use one or more of the following flags.
+
+- `--max-cpu-busy-increase-pp` measures peak user plus system CPU busy time, in percentage points.
+- `--max-available-memory-drop-mib` measures a drop in available memory, in MiB.
+- `--max-device-busy-increase-pp` measures peak device busy time, in percentage points.
+- `--max-io-latency-increase-ms` measures peak average device I/O latency, in milliseconds.
+- `--max-tcp-retransmits-increase-per-second` measures the peak TCP retransmission rate, in events per second.
+
+```powershell
+& $ctl check-linux-triage '.\before.json' '.\after.json' --max-cpu-busy-increase-pp 10 --max-available-memory-drop-mib 256 --max-tcp-retransmits-increase-per-second 0.25 --output-file '.\triage-check.json'
+```
+
+Limits accept up to two decimal places. The check rounds readings to hundredths before calculating the signed delta. A change in the opposite direction counts as zero against the limit. Each JSON result records the before and after readings and their source lines, the signed delta, the value checked against the limit, and any reason it was inconclusive.
+
+The selected probe must finish successfully on both sides with the same sampling recipe and complete output. A stopped or failed collection, a different endpoint, or an unavailable measurement makes the affected result inconclusive. Disk limits also require both peaks to come from the same device. An unrelated missing or denied probe can coexist with a passing limit. Exit code `2` means at least one qualified limit was exceeded. Otherwise exit code `1` means a limit was inconclusive or an error occurred, and `0` means every limit passed. Use `--output-file` to save the check report to a new file for any outcome.
+
 Review the verified SSH endpoint, fixed sample commands and limits, then pass the reviewed connection generation when collecting. Choose a new Windows file for the report.
 
 ```powershell

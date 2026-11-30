@@ -52,6 +52,9 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
     if verb == health::CHECK_VERB {
         return Some(run_command(args, health::CHECK_HELP, health::check_files));
     }
+    if verb == triage::CHECK_VERB {
+        return Some(run_command(args, triage::CHECK_HELP, triage::check_files));
+    }
     if verb == logs::CHECK_VERB {
         return Some(run_command(args, logs::CHECK_HELP, logs::check_files));
     }
