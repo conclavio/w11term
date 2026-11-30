@@ -20,7 +20,7 @@ const SWAP: &str = "Swap Before and After logs";
 pub enum Action {
     Loaded(Arc<()>, Result<Option<Box<Browser>>, String>),
     Navigate(Arc<()>, Change),
-    PageReady(Arc<()>, Arc<()>, Result<Page, String>),
+    PageReady(Arc<()>, Arc<()>, Result<PageUpdate, String>),
     Export(Arc<()>, report::Export),
     SaveArchive(Arc<()>),
     InspectEntry(Arc<()>, usize, usize),
@@ -34,6 +34,9 @@ pub enum Change {
     EditFilter(String),
     FilterRegex(bool),
     FilterCase(bool),
+    GroupingExpanded(bool),
+    EditGrouping(String),
+    ApplyGrouping,
     ApplyFilter,
     Page(usize),
     Expand(usize, bool),
@@ -151,7 +154,12 @@ impl Selection {
     }
 }
 
-pub struct Page {
+pub struct PageUpdate {
+    model: Arc<Comparison>,
+    page: Page,
+}
+
+struct Page {
     selection: Selection,
     table: Arc<Table>,
     first: usize,
@@ -185,6 +193,8 @@ pub struct Browser {
     model: Arc<Comparison>,
     page: Page,
     draft: Query,
+    grouping_open: bool,
+    grouping_draft: String,
     expanded: Option<usize>,
     pending: Option<Pending>,
     error: Option<String>,
@@ -207,11 +217,14 @@ impl Browser {
             swapped: false,
         };
         let page = Page::load(selection, &model, None, 0, cancel)?;
+        let grouping_draft = model.grouping.clone().unwrap_or_default();
         Ok(Box::new(Self {
             visit,
             model,
             page,
             draft: Query::default(),
+            grouping_open: false,
+            grouping_draft,
             expanded: None,
             pending: None,
             error: None,
@@ -238,6 +251,68 @@ impl Browser {
         } else {
             self.draft.text.trim()
         }
+    }
+
+    fn grouping_text(&self) -> Option<&str> {
+        (!self.grouping_draft.is_empty()).then_some(self.grouping_draft.as_str())
+    }
+
+    fn grouping_controls(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        let edit = self.visit.clone();
+        let expansion = self.visit.clone();
+        let applied = self.model.grouping.as_deref();
+        let changed = self.grouping_text() != applied;
+        let label = if applied.is_some() {
+            "Message grouping · On"
+        } else {
+            "Message grouping"
+        };
+        let content = if self.grouping_open {
+            StackPanel::new().spacing(4.0).children((
+                caption("Regex matches are replaced with * before counting."),
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(5.0)
+                    .children((
+                        TextBox::new()
+                            .automation_name("Grouping regex")
+                            .placeholder_text("Regex to mask")
+                            .is_enabled(idle)
+                            .text(&self.grouping_draft)
+                            .on_text_changed(ctx.callback(move |text| {
+                                message(Action::Navigate(edit.clone(), Change::EditGrouping(text)))
+                            })),
+                        Button::new()
+                            .grid_column(1)
+                            .automation_name("Apply message grouping")
+                            .is_enabled(idle && changed)
+                            .on_click(self.callback(Change::ApplyGrouping, ctx))
+                            .content("Apply"),
+                    )),
+                match applied {
+                    Some(pattern) if changed => {
+                        caption(&format!("Applied regex · {}", safe_text(pattern))).into()
+                    }
+                    _ => View::empty(),
+                },
+            ))
+        } else {
+            View::empty()
+        };
+        Expander::new()
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .automation_name("Message grouping")
+            .is_expanded(self.grouping_open)
+            .on_is_expanded_changed(ctx.callback(move |open| {
+                message(Action::Navigate(
+                    expansion.clone(),
+                    Change::GroupingExpanded(open),
+                ))
+            }))
+            .slots([
+                SlotView::new(ExpanderSlot::Header, caption(label)),
+                SlotView::new(ExpanderSlot::Content, content),
+            ])
     }
 
     fn filter_controls(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
@@ -377,6 +452,7 @@ impl Browser {
                     )),
             ),
             KeyedView::new("filter", self.filter_controls(idle, ctx)),
+            KeyedView::new("grouping", self.grouping_controls(idle, ctx)),
         ];
         if let Some(path) = self.model.archive_path() {
             rows.insert(
@@ -563,6 +639,11 @@ impl Browser {
             Change::EditFilter(text) => self.draft.text = text,
             Change::FilterRegex(value) => self.draft.regex = value,
             Change::FilterCase(value) => self.draft.match_case = value,
+            Change::EditGrouping(text) => self.grouping_draft = text,
+            Change::GroupingExpanded(open) => {
+                self.grouping_open = open;
+                return;
+            }
             Change::Expand(index, true) => {
                 self.expanded = Some(index);
                 return;
@@ -584,6 +665,8 @@ impl Browser {
         }
         let mut selection = self.page.selection.clone();
         let mut first = 0;
+        let regroup = matches!(change, Change::ApplyGrouping);
+        let grouping = self.grouping_text().filter(|_| regroup).map(str::to_owned);
         let reuse = match change {
             Change::Category(index) => {
                 let Some(&group) = Group::CHOICES.get(index) else {
@@ -613,6 +696,7 @@ impl Browser {
                 };
                 false
             }
+            Change::ApplyGrouping if grouping != self.model.grouping => false,
             Change::Page(index) if index < self.page.table.len && index != self.page.first => {
                 first = index;
                 true
@@ -638,8 +722,16 @@ impl Browser {
         ));
         ctx.spawn_background_with_rejection(
             move |_| {
-                let result = Page::load(selection, &model, reused, first, &cancel)
-                    .map_err(|error| format!("{error:#}"));
+                let result = (|| -> anyhow::Result<PageUpdate> {
+                    let model = if regroup {
+                        Arc::new(model.regroup(grouping, &cancel)?)
+                    } else {
+                        model
+                    };
+                    let page = Page::load(selection, &model, reused, first, &cancel)?;
+                    Ok(PageUpdate { model, page })
+                })()
+                .map_err(|error| format!("{error:#}"));
                 message(Action::PageReady(visit, ticket, result))
             },
             rejected,
@@ -796,7 +888,8 @@ impl TerminalApp {
                 {
                     browser.pending = None;
                     match result {
-                        Ok(page) => {
+                        Ok(PageUpdate { model, page }) => {
+                            browser.model = model;
                             browser.page = page;
                             browser.expanded = None;
                         }

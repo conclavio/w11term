@@ -1,5 +1,5 @@
 //! A versioned container for two byte-for-byte SSH log snapshots.
-use super::MAX_BYTES;
+use super::{MAX_BYTES, grouping};
 use crate::sftp::TransferCancel;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,6 @@ use std::{
 use tempfile::TempDir;
 
 const MAGIC: &[u8] = b"w11term SSH log comparison\n";
-const VERSION: u8 = 1;
 const HEADER_LIMIT: u64 = 8192;
 const NAME_LIMIT: usize = 1024;
 const NAMES: [&str; 2] = ["before.txt", "after.txt"];
@@ -21,6 +20,8 @@ const NAMES: [&str; 2] = ["before.txt", "after.txt"];
 struct Manifest {
     version: u8,
     sources: [Source; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grouping: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -33,9 +34,15 @@ struct Source {
 impl Manifest {
     fn validate(&self) -> Result<()> {
         ensure!(
-            self.version == VERSION,
+            matches!(
+                (self.version, self.grouping.as_ref()),
+                (1, None) | (2, Some(_))
+            ),
             "Unsupported SSH log comparison version"
         );
+        if let Some(pattern) = &self.grouping {
+            grouping::compile(pattern)?;
+        }
         for source in &self.sources {
             ensure!(
                 !source.name.is_empty()
@@ -58,6 +65,7 @@ pub struct Contents {
     pub names: [String; 2],
     pub files: [PathBuf; 2],
     pub directory: TempDir,
+    pub grouping: Option<String>,
 }
 
 pub fn has_magic(path: &Path) -> io::Result<bool> {
@@ -70,10 +78,14 @@ pub fn has_magic(path: &Path) -> io::Result<bool> {
 }
 
 /// Writes the manifest and the two original snapshots in Before/After order.
-pub fn write(output: &mut impl Write, inputs: [(String, File); 2]) -> Result<()> {
+pub fn write(
+    output: &mut impl Write,
+    inputs: [(String, File); 2],
+    grouping: Option<&str>,
+) -> Result<()> {
     let [(before, mut a), (after, mut b)] = inputs;
     let manifest = Manifest {
-        version: VERSION,
+        version: if grouping.is_some() { 2 } else { 1 },
         sources: [
             Source {
                 name: before,
@@ -84,6 +96,7 @@ pub fn write(output: &mut impl Write, inputs: [(String, File); 2]) -> Result<()>
                 bytes: b.metadata()?.len(),
             },
         ],
+        grouping: grouping.map(str::to_owned),
     };
     manifest.validate()?;
     let header = serde_json::to_vec(&manifest)?;
@@ -159,6 +172,7 @@ pub fn extract(file: File, cancel: &TransferCancel) -> Result<Contents> {
         names: manifest.sources.map(|source| source.name),
         files,
         directory,
+        grouping: manifest.grouping,
     })
 }
 
@@ -182,10 +196,12 @@ mod tests {
                 ("new.txt".into(), File::open(&inputs[1])?),
                 ("old.txt".into(), File::open(&inputs[0])?),
             ],
+            Some("[0-9]+"),
         )?;
         assert!(has_magic(&path)?);
         let opened = extract(File::open(&path)?, &TransferCancel::default())?;
         assert_eq!(opened.names, ["new.txt", "old.txt"]);
+        assert_eq!(opened.grouping.as_deref(), Some("[0-9]+"));
         assert_eq!(fs::read(&opened.files[0])?, bytes[1]);
         assert_eq!(fs::read(&opened.files[1])?, bytes[0]);
 

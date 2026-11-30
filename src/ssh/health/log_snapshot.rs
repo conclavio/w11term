@@ -10,6 +10,7 @@ use std::{
 };
 
 pub mod archive;
+pub mod grouping;
 
 pub const MAGIC: &str = "w11term SSH log snapshot";
 pub const SYSTEM_JOURNAL_SOURCE: &str = "System journal";

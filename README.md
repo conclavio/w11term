@@ -1052,6 +1052,8 @@ Use **Compare saved diagnostics…** to open two SSH log snapshots as Before and
 
 Choose **Largest change first** under **Sort** to rank the matching messages by the absolute difference between their Before and After counts. Equal changes are ordered by message text. The sort covers every page, including in **All changes**.
 
+Under **Message grouping**, enter a regex that matches variable parts such as request IDs, then choose **Apply**. w11term replaces each nonempty match with `*` after removing the leading timestamp, then compares the resulting messages. **Open Before** and **Open After** still show the original lines. Clear the regex and apply again to compare messages by their original text. Markdown reports record the applied regex, and reopenable comparisons save it alongside the original snapshots.
+
 Use **Export log comparison** to save a Markdown report. **Export all changes** includes every category in message order. **Export current results** includes all pages of the selected category in the chosen sort order and records the applied filter and its options. Both include the source order, capture coverage, and time range in the viewing machine’s Windows time zone. Each bound includes its own date and offset, including across a daylight-saving transition.
 
 Choose **Save reopenable log comparison** from the same menu to save one `.w11log` file with both original snapshots in the displayed Before and After order. The file includes the full log contents. Open it offline with **Open saved diagnostic…**, from recent diagnostics, or with `w11term --open-health-log-comparison PATH`. You can still open a changed message in its source snapshot.

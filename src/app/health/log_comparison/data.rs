@@ -6,6 +6,7 @@ use crate::app::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     cmp::Reverse,
     collections::{BTreeMap, BinaryHeap},
     fs::File,
@@ -16,7 +17,7 @@ use std::{
 use tempfile::{NamedTempFile, TempDir, TempPath};
 use w11term::{
     sftp::TransferCancel,
-    ssh::health::log_snapshot::{Header, archive},
+    ssh::health::log_snapshot::{Header, archive, grouping},
 };
 
 const SORT_BYTES: usize = 8 * 1024 * 1024;
@@ -198,8 +199,9 @@ impl Capture {
 pub(super) struct Comparison {
     pub(super) captures: [Capture; 2],
     pub(super) unchanged: usize,
+    pub(super) grouping: Option<String>,
     tables: [Arc<Table>; 3],
-    bundle: Option<Bundle>,
+    bundle: Option<Arc<Bundle>>,
 }
 
 struct Bundle {
@@ -207,9 +209,30 @@ struct Bundle {
     _directory: TempDir,
 }
 
+struct Input {
+    path: PathBuf,
+    file: File,
+    header: Header,
+}
+
+impl Input {
+    fn open(path: PathBuf) -> Result<Self> {
+        let (file, header) = open_snapshot_file(&path)?;
+        Ok(Self { path, file, header })
+    }
+
+    fn reopen(capture: &Capture) -> Result<Self> {
+        Ok(Self {
+            path: capture.path.clone(),
+            file: reopen_snapshot_source(&capture.file)?,
+            header: capture.header.clone(),
+        })
+    }
+}
+
 impl Comparison {
     pub(super) fn open(paths: [PathBuf; 2], cancel: &TransferCancel) -> Result<Self> {
-        Self::compare(paths, cancel, SORT_GROUPS)
+        Self::compare(paths, None, cancel, SORT_GROUPS)
     }
 
     pub(super) fn open_archive(path: PathBuf, cancel: &TransferCancel) -> Result<Self> {
@@ -218,17 +241,30 @@ impl Comparison {
             names,
             files,
             directory,
+            grouping,
         } = archive::extract(file, cancel)?;
-        let mut model = Self::open(files, cancel)?;
+        let mut model = Self::compare(files, grouping, cancel, SORT_GROUPS)?;
         for (capture, name) in model.captures.iter_mut().zip(names) {
             // The pinned handles refer to the extracted copies. Display the
             // saved source names instead of the temporary filesystem paths.
             capture.path = PathBuf::from(name);
         }
-        model.bundle = Some(Bundle {
+        model.bundle = Some(Arc::new(Bundle {
             path,
             _directory: directory,
-        });
+        }));
+        Ok(model)
+    }
+
+    pub(super) fn regroup(&self, pattern: Option<String>, cancel: &TransferCancel) -> Result<Self> {
+        let [before, after] = &self.captures;
+        let mut model = Self::build(
+            [Input::reopen(before)?, Input::reopen(after)?],
+            pattern,
+            cancel,
+            SORT_GROUPS,
+        )?;
+        model.bundle = self.bundle.clone();
         Ok(model)
     }
 
@@ -244,17 +280,42 @@ impl Comparison {
                 (before.name(), reopen_snapshot_source(&before.file)?),
                 (after.name(), reopen_snapshot_source(&after.file)?),
             ],
+            self.grouping.as_deref(),
         )
     }
 
-    fn compare(paths: [PathBuf; 2], cancel: &TransferCancel, groups: usize) -> Result<Self> {
+    fn compare(
+        paths: [PathBuf; 2],
+        pattern: Option<String>,
+        cancel: &TransferCancel,
+        groups: usize,
+    ) -> Result<Self> {
         let [before, after] = paths;
+        Self::build(
+            [
+                Input::open(before).context("Reading the Before log")?,
+                Input::open(after).context("Reading the After log")?,
+            ],
+            pattern,
+            cancel,
+            groups,
+        )
+    }
+
+    fn build(
+        inputs: [Input; 2],
+        pattern: Option<String>,
+        cancel: &TransferCancel,
+        groups: usize,
+    ) -> Result<Self> {
+        let [before, after] = inputs;
+        let regex = pattern.as_deref().map(grouping::compile).transpose()?;
         let mut sorter = Sorter::default();
         let before = sorter
-            .read(before, 0, groups, cancel)
+            .read(before, 0, groups, regex.as_ref(), cancel)
             .context("Reading the Before log")?;
         let after = sorter
-            .read(after, 1, groups, cancel)
+            .read(after, 1, groups, regex.as_ref(), cancel)
             .context("Reading the After log")?;
         let mut tables = [
             TableWriter::new()?,
@@ -274,6 +335,7 @@ impl Comparison {
         Ok(Self {
             captures: [before, after],
             unchanged,
+            grouping: pattern,
             tables: [
                 Arc::new(new.finish()?),
                 Arc::new(missing.finish()?),
@@ -325,13 +387,18 @@ struct Sorter {
 impl Sorter {
     fn read(
         &mut self,
-        path: PathBuf,
+        source: Input,
         side: usize,
         groups: usize,
+        grouping: Option<&regex::Regex>,
         cancel: &TransferCancel,
     ) -> Result<Capture> {
         check_cancel(cancel)?;
-        let (mut file, header) = open_snapshot_file(&path)?;
+        let Input {
+            path,
+            mut file,
+            header,
+        } = source;
         file.seek(SeekFrom::Start(header.body_offset))?;
         let mut input = BufReader::new(file);
         let mut line = Vec::new();
@@ -349,13 +416,16 @@ impl Sorter {
             compared += 1;
             let decoded = String::from_utf8_lossy(&line);
             let message = without_timestamp(&decoded);
-            if let Some(counts) = self.keys.get_mut(message) {
+            let message = grouping.map_or(Cow::Borrowed(message), |pattern| {
+                grouping::mask(message, pattern)
+            });
+            if let Some(counts) = self.keys.get_mut(message.as_ref()) {
                 counts.record(side, number);
             } else {
                 let mut counts = Counts::default();
                 counts.record(side, number);
                 self.bytes += message.len();
-                self.keys.insert(message.into(), counts);
+                self.keys.insert(message.into_owned(), counts);
                 if self.keys.len() >= groups || self.bytes >= SORT_BYTES {
                     self.spill()?;
                 }
@@ -710,7 +780,7 @@ mod tests {
         drop((first, second));
 
         let cancel = TransferCancel::default();
-        let comparison = Comparison::compare(paths, &cancel, 4)?;
+        let comparison = Comparison::compare(paths, None, &cancel, 4)?;
         assert_eq!(comparison.captures[0].compared, 3);
         assert_eq!(comparison.captures[0].skipped, 1);
         assert_eq!(comparison.captures[0].header.dropped, 2);

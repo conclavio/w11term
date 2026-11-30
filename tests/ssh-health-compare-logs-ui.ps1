@@ -46,6 +46,14 @@ function Set-MessageFilter([string]$Text) {
     $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
 }
 
+function Set-GroupingRegex([string]$Text) {
+    $field = Wait-Until 'enabled grouping regex' {
+        $item = Find-Element 'Grouping regex'
+        if ($item -and $item.Current.IsEnabled) { $item }
+    }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
+}
+
 function Save-Comparison([string]$Choice, [string]$Title, [string]$File, [string]$Suggestion) {
     Invoke-NativeMenuAction 'Export log comparison' ($Choice + [char]0x2026)
     $dialog = Wait-OwnedDialog $Title
@@ -330,6 +338,56 @@ try {
         throw 'The control pipe did not report a reopenable comparison'
     }
     Wait-ReopenedBundle
+    $groupBefore = Join-Path $State 'group-before.txt'
+    $groupAfter = Join-Path $State 'group-after.txt'
+    $groupBundle = Join-Path $State 'grouped-comparison.w11log'
+    $header = "w11term SSH log snapshot`nSSH group@example:22`nSystem journal`nRecent entries`nOriginal log timestamps`n`n"
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    [IO.File]::WriteAllText($groupBefore, $header + "request 100 failed`nrequest 101 failed`nhealthy`n", $utf8)
+    [IO.File]::WriteAllText($groupAfter, $header + "request 201 failed`nrequest 202 failed`nrequest 203 failed`nhealthy`n", $utf8)
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$groupBefore,'--compare-with',$groupAfter)
+    $baseCounts = "3 new${dot}2 missing${dot}0 frequency changes${dot}1 unchanged"
+    $groupedCounts = "0 new${dot}0 missing${dot}1 frequency changes${dot}1 unchanged"
+    $null = Wait-Until 'different request IDs are initially separate' { Find-Element $baseCounts }
+    Select-NativeComboItem 'Log change category' 'All changes' -Close
+    $null = Wait-Until 'all ungrouped changes are visible' { Find-Element "Messages 1${dash}5 of 5" }
+    Set-NativeExpansion 'Message grouping' $true
+    $groupPattern = '[0-9]+'
+    Set-GroupingRegex $groupPattern
+    Click-Comparison 'Apply message grouping'
+    $null = Wait-Until 'different request IDs group into a frequency change' {
+        (Find-Element $groupedCounts) -and (Find-Element 'request * failed') -and
+            (Find-Element "Frequency changed${dot}Before 2${dot}After 3${dot}Change +1")
+    }
+    Set-GroupingRegex '['
+    Click-Comparison 'Apply message grouping'
+    $null = Wait-Until 'an invalid rule keeps the applied grouping' {
+        (Find-Element $groupedCounts) -and (@(Get-NativeTextLabels) -like 'Invalid grouping regex*')
+    }
+    $groupReport = Export-Comparison 'Export current results' 'grouped-comparison.md'
+    if (!$groupReport.Contains("Grouping regex $tick $groupPattern $tick") -or
+        !$groupReport.Contains('request * failed') -or $groupReport.Contains('request 100 failed')) {
+        throw 'Markdown lost the applied grouping or exposed a raw message as a group key'
+    }
+    Save-Comparison 'Save reopenable log comparison' 'Save SSH log comparison' $groupBundle 'ssh-log-comparison.w11log'
+    $reply = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log-comparison','--file',$groupBundle)
+    if (!$reply.comparison) { throw 'The grouped archive did not reopen as a comparison' }
+    $null = Wait-Until 'the saved archive restores the regex and grouped results' {
+        (Find-Element $groupBundle) -and (Find-Element $groupedCounts) -and (Find-Element 'request * failed')
+    }
+    Set-NativeExpansion 'request * failed' $true
+    Click-Comparison 'Open Before log entry'
+    $null = Wait-Until 'a grouped result opens its original source text' {
+        (Find-Element 'Opened at line 1') -and (Read-DisplayedHealthLog $window) -like '*request 100 failed*'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    $null = Wait-Until 'the grouped archive is restored' { Find-Element $groupBundle }
+    Set-NativeExpansion 'Message grouping' $true
+    Set-GroupingRegex ''
+    Click-Comparison 'Apply message grouping'
+    $null = Wait-Until 'clearing the regex restores exact grouping' {
+        (Find-Element $baseCounts) -and !(Find-Element 'request * failed')
+    }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Comparing saved logs started a terminal session' }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

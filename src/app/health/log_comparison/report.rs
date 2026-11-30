@@ -132,6 +132,10 @@ impl Report {
             output,
             "Counts refer to captured entries after removing recognized leading timestamps. Time ranges use the Windows time zone.\n"
         )?;
+        if let Some(pattern) = self.model.grouping.as_deref() {
+            writeln!(output, "- Grouping regex {}", literal(pattern))?;
+            writeln!(output, "- Matching text replaced with `*` before counting")?;
+        }
         match &self.rows {
             ReportRows::All => writeln!(output, "- Export scope · All changed messages")?,
             ReportRows::Current {
