@@ -1,15 +1,15 @@
 use super::*;
 use w11term::ssh::health::{
-    CONTAINER_LOG_LINES, Container, ContainerId, JOURNAL_LINES, Journal, LogFollow, LogRange,
-    Service, ServiceUnit, Target,
+    CONTAINER_LOG_LINES, Container, ContainerId, JOURNAL_LINES, Journal, JournalSeverity,
+    LogFollow, LogRange, Service, ServiceUnit, Target,
 };
 
 mod history;
 mod log;
 pub(super) use log::offline as saved_log;
+pub(super) use w11term::ssh::health::log_snapshot::SYSTEM_JOURNAL_SOURCE as SYSTEM_JOURNAL;
 
 const PAGE: usize = 20;
-pub(super) const SYSTEM_JOURNAL: &str = "System journal";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -118,14 +118,21 @@ impl InventoryTarget {
 
 #[derive(Clone)]
 enum LogSource {
-    SystemJournal,
+    SystemJournal(JournalSeverity),
     Target(InventoryTarget),
 }
 
 impl LogSource {
+    fn severity(&self) -> JournalSeverity {
+        match self {
+            Self::SystemJournal(severity) => *severity,
+            Self::Target(_) => JournalSeverity::All,
+        }
+    }
+
     fn follow(&self, target: Target) -> anyhow::Result<LogFollow> {
         match self {
-            Self::SystemJournal => target.follow_journal(Journal::System),
+            Self::SystemJournal(severity) => target.follow_journal(Journal::System(*severity)),
             Self::Target(InventoryTarget::Service(unit)) => {
                 target.follow_service_journal(unit.clone())
             }
@@ -143,8 +150,8 @@ impl LogSource {
     ) -> anyhow::Result<log::Snapshot> {
         if let Some(range) = range {
             let file = match self {
-                Self::SystemJournal => {
-                    target.journal_range_blocking(Journal::System, range, &mut cancel)
+                Self::SystemJournal(severity) => {
+                    target.journal_range_blocking(Journal::System(severity), range, &mut cancel)
                 }
                 Self::Target(InventoryTarget::Service(unit)) => {
                     target.service_log_range_blocking(unit, range, &mut cancel)
@@ -156,7 +163,9 @@ impl LogSource {
             log::Snapshot::from_file(file, &mut cancel)
         } else {
             let text = match self {
-                Self::SystemJournal => target.journal_blocking(Journal::System, cancel),
+                Self::SystemJournal(severity) => {
+                    target.journal_blocking(Journal::System(severity), cancel)
+                }
                 Self::Target(InventoryTarget::Service(unit)) => {
                     target.service_journal_blocking(unit, cancel)
                 }
@@ -177,6 +186,7 @@ pub enum Action {
     Page(usize),
     Log(Arc<()>, InventoryTarget),
     SystemJournal(Arc<()>),
+    JournalSeverity(Arc<()>, JournalSeverity),
     History(Arc<()>, history::Action),
     Document(Arc<()>, log::Action),
     Finished(Arc<()>, Result<Data, String>),
@@ -249,6 +259,8 @@ pub(super) struct Browser {
     matches: Vec<usize>,
     selected: Option<(LogSource, String)>,
     log: Option<log::Document>,
+    loaded_severity: JournalSeverity,
+    resume_follow_on_load: bool,
     interval: Option<LogRange>,
     direct: bool,
     history: history::History,
@@ -275,6 +287,8 @@ impl Browser {
             matches: Vec::new(),
             selected: None,
             log: None,
+            loaded_severity: JournalSeverity::All,
+            resume_follow_on_load: false,
             interval: None,
             direct: false,
             history: history::History::default(),
@@ -297,7 +311,10 @@ impl Browser {
     pub(super) fn journal_for_interval(interval: LogRange) -> Self {
         let mut browser = Self::for_interval(Kind::Systemd, interval);
         browser.direct = true;
-        browser.select_log(LogSource::SystemJournal, SYSTEM_JOURNAL.into());
+        browser.select_log(
+            LogSource::SystemJournal(JournalSeverity::All),
+            SYSTEM_JOURNAL.into(),
+        );
         browser
     }
 
@@ -307,6 +324,18 @@ impl Browser {
         self.history.requested = self.interval;
         self.started = false;
         self.error = None;
+    }
+
+    fn change_journal_severity(&mut self, severity: JournalSeverity) {
+        let Some((LogSource::SystemJournal(current), _)) = &mut self.selected else {
+            return;
+        };
+        if *current != severity {
+            *current = severity;
+            self.resume_follow_on_load = self.log.as_mut().is_some_and(log::Document::pause_follow);
+            self.started = false;
+            self.error = None;
+        }
     }
 
     pub(super) fn reset(&mut self) {
@@ -363,7 +392,7 @@ impl Browser {
     }
 
     fn system_journal(&self) -> bool {
-        matches!(self.selected, Some((LogSource::SystemJournal, _)))
+        matches!(self.selected, Some((LogSource::SystemJournal(_), _)))
     }
 
     fn log_labels(&self) -> &LogLabels {
@@ -380,11 +409,18 @@ impl Browser {
 
     pub(super) fn follow_button(&self, ctx: &ViewContext<TerminalApp>) -> View {
         self.log.as_ref().map_or_else(View::empty, |log| {
-            log.follow_button(
-                !self.pending() && self.action_review.is_none() && self.history.permits_follow(),
-                ctx,
-            )
+            log.follow_button(self.permits_follow(), ctx)
         })
+    }
+
+    fn permits_follow(&self) -> bool {
+        !self.pending()
+            && self.action_review.is_none()
+            && self.history.permits_follow()
+            && self
+                .selected
+                .as_ref()
+                .is_some_and(|(source, _)| source.severity() == self.loaded_severity)
     }
 
     pub(super) fn pending(&self) -> bool {
@@ -475,7 +511,22 @@ impl Browser {
             };
             let count = format!("{} · {scope}", log_labels.name);
             match source {
-                LogSource::SystemJournal => body.push(KeyedView::new("selected", caption(&count))),
+                LogSource::SystemJournal(severity) => {
+                    body.push(KeyedView::new("selected", caption(&count)));
+                    body.push(KeyedView::new(
+                        "journal-severity",
+                        self.severity_control(*severity, ctx),
+                    ));
+                    if self.log.is_some() && *severity != self.loaded_severity {
+                        body.push(KeyedView::new(
+                            "displayed-severity",
+                            caption(&format!(
+                                "Displayed result · {}",
+                                self.loaded_severity.label()
+                            )),
+                        ));
+                    }
+                }
                 LogSource::Target(target) => {
                     body.push(KeyedView::new("selected", detail(&name, &count)));
                     self.selected_target_view(&mut body, target, change_allowed, ctx);
@@ -499,7 +550,12 @@ impl Browser {
                 ));
             }
             if let Some(log) = &self.log {
-                body.extend(log.view(log_labels.name, log_labels.empty, ctx));
+                let empty = if self.loaded_severity != JournalSeverity::All {
+                    "No system journal entries match this severity"
+                } else {
+                    log_labels.empty
+                };
+                body.extend(log.view(log_labels.name, empty, ctx));
             }
         } else {
             self.listing_view(&mut body, labels, ctx);
@@ -524,6 +580,28 @@ impl Browser {
             ));
         }
         body
+    }
+
+    fn severity_control(&self, severity: JournalSeverity, ctx: &ViewContext<TerminalApp>) -> View {
+        let visit = self.visit.clone();
+        ComboBox::new()
+            .automation_name("Journal severity")
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .is_enabled(self.can_refresh())
+            .items_source(JournalSeverity::OPTIONS.map(JournalSeverity::label))
+            .selected_index(
+                JournalSeverity::OPTIONS
+                    .iter()
+                    .position(|option| *option == severity),
+            )
+            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                index
+                    .and_then(|index| JournalSeverity::OPTIONS.get(index).copied())
+                    .map_or(Message::ControlIdle, |severity| {
+                        message(Action::JournalSeverity(visit.clone(), severity))
+                    })
+            }))
+            .into()
     }
 
     fn selected_target_view(
@@ -704,6 +782,8 @@ impl TerminalApp {
                 browser.selected = None;
                 browser.visit = Arc::new(());
                 browser.log = None;
+                browser.loaded_severity = JournalSeverity::All;
+                browser.resume_follow_on_load = false;
                 browser.history = history::History::default();
                 browser.error = None;
                 browser.started = browser.list_loaded;
@@ -745,7 +825,15 @@ impl TerminalApp {
                     && browser.listing()
                     && browser.kind == Kind::Systemd =>
             {
-                browser.select_log(LogSource::SystemJournal, SYSTEM_JOURNAL.into());
+                browser.select_log(
+                    LogSource::SystemJournal(JournalSeverity::All),
+                    SYSTEM_JOURNAL.into(),
+                );
+            }
+            Action::JournalSeverity(visit, severity)
+                if Arc::ptr_eq(&visit, &browser.visit) && browser.can_refresh() =>
+            {
+                browser.change_journal_severity(severity);
             }
             Action::History(visit, action)
                 if Arc::ptr_eq(&visit, &browser.visit)
@@ -776,6 +864,7 @@ impl TerminalApp {
             {
                 browser.pending = None;
                 browser.error = None;
+                let resume_follow = std::mem::take(&mut browser.resume_follow_on_load);
                 match result {
                     Ok(Data::List(rows)) => {
                         browser.rows = rows;
@@ -784,10 +873,18 @@ impl TerminalApp {
                     }
                     Ok(Data::Log(snapshot, range)) => {
                         browser.history.loaded = range;
+                        browser.loaded_severity = browser
+                            .selected
+                            .as_ref()
+                            .map_or(JournalSeverity::All, |(source, _)| source.severity());
                         if let Some(log) = &mut browser.log {
                             log.replace(snapshot);
                         } else {
                             browser.log = Some(log::Document::new(snapshot));
+                        }
+                        if resume_follow && let Some(log) = &browser.log {
+                            let visit = log.visit();
+                            self.follow_health_log(&visit, ctx);
                         }
                     }
                     Err(error) => browser.error = Some(error),
@@ -803,11 +900,7 @@ impl TerminalApp {
             .inventory
             .as_ref()
             .zip(self.health.connection)
-            .filter(|(browser, _)| {
-                !browser.pending()
-                    && browser.action_review.is_none()
-                    && browser.history.permits_follow()
-            })
+            .filter(|(browser, _)| browser.permits_follow())
         else {
             return;
         };
@@ -871,6 +964,7 @@ impl TerminalApp {
         let target = match target {
             Ok(target) => target,
             Err(error) => {
+                browser.resume_follow_on_load = false;
                 browser.error = Some(error.to_string());
                 return;
             }

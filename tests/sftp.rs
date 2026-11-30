@@ -40,6 +40,19 @@ fn trace_live_log(root: &Path, event: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "ui-smoke")]
+fn system_journal_fixture(root: &Path, command: &str, base: &str) -> Option<&'static str> {
+    if !root.join("system-journal-mode").is_file() {
+        return None;
+    }
+    match command.strip_prefix(base)? {
+        "" => Some(""),
+        " --priority=warning" => Some("-warning"),
+        " --priority=err" => Some("-error"),
+        _ => None,
+    }
+}
+
 const PERF_DATA_FIXTURE: &[u8] = b"PERFILE2\0\xff\r\nraw perf fixture\0";
 static CONTROL_PIPE_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const SYSCALL_FIXTURE: &[u8] =
@@ -404,6 +417,11 @@ impl server::Handler for Peer {
             && command.starts_with("exec env LC_ALL=C ")
         {
             let docker = command.contains("docker container logs ");
+            let system = system_journal_fixture(
+                &self.root,
+                command,
+                "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow --system",
+            );
             let exact = if docker {
                 let selected = fs::read_to_string(self.root.join("docker-id"))?;
                 command
@@ -413,9 +431,7 @@ impl server::Handler for Peer {
             } else {
                 command
                     == "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow --unit='worker@demo.service'"
-                    || (self.root.join("system-journal-mode").is_file()
-                        && command
-                            == "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow --system")
+                    || system.is_some()
             };
             trace_live_log(&self.root, &format!("follow {c} {command}"))?;
             if !exact {
@@ -426,6 +442,7 @@ impl server::Handler for Peer {
             let handle = s.handle();
             let root = self.root.clone();
             tokio::spawn(async move {
+                let output = root.join(format!("live-log{}-output", system.unwrap_or_default()));
                 let _ = tokio::time::timeout(Duration::from_secs(20), async {
                     let mut sent = 0;
                     if docker {
@@ -440,7 +457,7 @@ impl server::Handler for Peer {
                         }) {
                             return Some(());
                         }
-                        if let Ok(bytes) = fs::read(root.join("live-log-output"))
+                        if let Ok(bytes) = fs::read(&output)
                             && bytes.len() > sent
                         {
                             handle.data(c, bytes[sent..].to_vec()).await.ok()?;
@@ -542,10 +559,12 @@ impl server::Handler for Peer {
             });
             let journal = command
                 == "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service'";
-            let system = self.root.join("system-journal-mode").is_file()
-                && command
-                    == "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --system";
-            if !docker && !journal && !system {
+            let system = system_journal_fixture(
+                &self.root,
+                command,
+                "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --system",
+            );
+            if !docker && !journal && system.is_none() {
                 s.channel_failure(c)?;
                 return Ok(());
             }
@@ -589,10 +608,18 @@ impl server::Handler for Peer {
                             )
                             .await;
                     }
-                } else if system {
-                    let _ = handle
-                        .data(c, b"2026-07-01T00:05:01+0000 kernel: historical system event\n2026-07-01T00:05:03+0000 sshd[22]: historical system login\n".to_vec())
-                        .await;
+                } else if let Some(severity) = system {
+                    let error = b"2026-07-01T00:05:01+0000 kernel: historical system event\n";
+                    let _ = handle.data(c, error.to_vec()).await;
+                    if severity.is_empty() {
+                        let _ = handle
+                            .data(
+                                c,
+                                b"2026-07-01T00:05:03+0000 sshd[22]: historical system login\n"
+                                    .to_vec(),
+                            )
+                            .await;
+                    }
                 } else {
                     let _ = handle
                         .data(
@@ -759,20 +786,33 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
-        if command == b"LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --system"
+        if let Ok(command) = std::str::from_utf8(command)
+            && let Some(severity) = system_journal_fixture(
+                &self.root,
+                command,
+                "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --system",
+            )
             && let Ok(mode) = fs::read_to_string(self.root.join("system-journal-mode"))
         {
             writeln!(
-                fs::OpenOptions::new().append(true).open(self.root.join("system-journal-trace"))?,
-                "{c} {}",
-                std::str::from_utf8(command)?
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("system-journal-trace"))?,
+                "{c} {command}"
             )?;
             s.channel_success(c)?;
             if mode == "denied" {
-                s.extended_data(c, 1, b"Failed to open system journals: Permission denied\n".to_vec())?;
+                s.extended_data(
+                    c,
+                    1,
+                    b"Failed to open system journals: Permission denied\n".to_vec(),
+                )?;
                 s.exit_status_request(c, 1)?;
             } else {
-                s.data(c, fs::read(self.root.join("system-journal-output"))?)?;
+                s.data(
+                    c,
+                    fs::read(self.root.join(format!("system-journal{severity}-output")))?,
+                )?;
                 s.exit_status_request(c, 0)?;
             }
             s.eof(c)?;

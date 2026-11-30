@@ -250,6 +250,10 @@ impl Document {
         self.snapshot.len() != 0
     }
 
+    pub(super) fn visit(&self) -> Arc<()> {
+        self.visit.clone()
+    }
+
     pub(super) fn can_follow(&self, visit: &Arc<()>) -> bool {
         Arc::ptr_eq(visit, &self.visit) && self.follow.is_none()
     }
@@ -270,11 +274,13 @@ impl Document {
         });
     }
 
-    pub(super) fn pause_follow(&mut self) {
-        if self.follow.take().is_some() {
-            self.scroll_to_end = false;
-            self.follow_status = Some("Live follow paused".into());
+    pub(super) fn pause_follow(&mut self) -> bool {
+        if self.follow.take().is_none() {
+            return false;
         }
+        self.scroll_to_end = false;
+        self.follow_status = Some("Live follow paused".into());
+        true
     }
 
     pub(super) fn poll_follow(&mut self) {

@@ -1,6 +1,6 @@
 //! Header of an exported SSH Health log snapshot.
 
-use super::LogRange;
+use super::{JournalSeverity, LogRange};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::DateTime;
 use std::{
@@ -11,6 +11,7 @@ use std::{
 
 pub const MAGIC: &str = "w11term SSH log snapshot";
 pub const SYSTEM_JOURNAL_SOURCE: &str = "System journal";
+pub const JOURNAL_SEVERITY_PREFIX: &str = "Journal severity · ";
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 // Display escapes can expand otherwise single-byte control characters sixfold.
 pub const MAX_BYTES: u64 = super::LOG_RANGE_MAX_BYTES as u64 * 6 + MAX_HEADER_BYTES as u64 + 1;
@@ -42,6 +43,7 @@ pub struct Header {
     pub endpoint: String,
     pub source: String,
     pub container_id: Option<String>,
+    pub severity: JournalSeverity,
     pub scope: Scope,
     pub clock: Clock,
     pub dropped: usize,
@@ -100,6 +102,20 @@ impl Header {
         } else {
             None
         };
+        let severity = if let Some(value) = label.strip_prefix(JOURNAL_SEVERITY_PREFIX) {
+            ensure!(
+                source == SYSTEM_JOURNAL_SOURCE,
+                "Unexpected journal severity"
+            );
+            let severity = JournalSeverity::OPTIONS
+                .into_iter()
+                .find(|severity| severity.label() == value)
+                .context("Invalid journal severity")?;
+            label = line()?;
+            severity
+        } else {
+            JournalSeverity::All
+        };
         let scope = match label.as_str() {
             "Retained live output" => Scope::Retained,
             "Recent entries" => Scope::Recent,
@@ -142,6 +158,7 @@ impl Header {
             endpoint,
             source,
             container_id,
+            severity,
             scope,
             clock,
             dropped,
@@ -185,12 +202,29 @@ mod tests {
         let parsed = Header::read(&mut input).unwrap();
         assert_eq!(parsed.endpoint, "test@example:22");
         assert_eq!(parsed.source, "Systemd journal for worker.service");
+        assert_eq!(parsed.severity, JournalSeverity::All);
         assert_eq!(parsed.scope, Scope::Retained);
         assert_eq!(parsed.clock, Clock::Original);
         assert_eq!(parsed.dropped, 15);
         assert!(parsed.shortened);
         assert_eq!(&text.as_bytes()[parsed.body_offset as usize..], input);
         assert!(input.starts_with(b"2026-07-01"));
+    }
+
+    #[test]
+    fn reads_system_journal_severity_and_rejects_invalid_metadata() {
+        let read = |source: &str, severity: &str| {
+            let text = format!(
+                "{MAGIC}\nSSH test@example:22\n{source}\n{JOURNAL_SEVERITY_PREFIX}{severity}\nRecent entries\n{}\n\nbody",
+                Clock::Original.label(),
+            );
+            Header::read(&mut text.as_bytes())
+        };
+        let parsed = read(SYSTEM_JOURNAL_SOURCE, JournalSeverity::Warning.label()).unwrap();
+        assert_eq!(parsed.severity, JournalSeverity::Warning);
+        assert_eq!(parsed.scope, Scope::Recent);
+        assert!(read(SYSTEM_JOURNAL_SOURCE, "invalid").is_err());
+        assert!(read("Docker logs for web", JournalSeverity::Warning.label()).is_err());
     }
 
     #[test]

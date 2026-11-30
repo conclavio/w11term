@@ -1022,6 +1022,8 @@ The list and journal run as read-only requests on sibling channels of the paneâ€
 
 Choose **System journal** above the service list to browse host-wide entries from system services and the kernel. You can search, follow, load a time range, and save a snapshot using the same controls. [journalctl system journal](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html#--system)
 
+The system journal defaults to **All severities**. Choose a threshold such as **Warnings and above** to filter by the journal's recorded priority. The filter applies to recent entries, the selected time range, and live follow. Changing it while following restarts the stream with the new threshold. Saved snapshots include the severity of the captured entries. [journalctl priority filters](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html#--priority=)
+
 Open a specific service and choose **Start**, **Stop**, or **Restart**. Review the exact SSH account, host, port, unit, and action before confirming. w11term uses the SSH accountâ€™s existing systemd permissions and reports access errors from the remote host. The service state refreshes after a submitted command returns. If the server closes the action channel without reporting an exit status, the viewer marks the outcome unconfirmed so you can check the current state before trying again. [systemctl service commands](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html)
 ## Inspect Docker containers
 

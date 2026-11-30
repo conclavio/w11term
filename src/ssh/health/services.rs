@@ -46,8 +46,48 @@ impl ServiceUnit {
 
 #[derive(Clone, Copy)]
 pub enum Journal<'a> {
-    System,
+    System(JournalSeverity),
     Service(&'a ServiceUnit),
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum JournalSeverity {
+    #[default]
+    All,
+    Notice,
+    Warning,
+    Error,
+    Critical,
+}
+
+impl JournalSeverity {
+    pub const OPTIONS: [Self; 5] = [
+        Self::All,
+        Self::Notice,
+        Self::Warning,
+        Self::Error,
+        Self::Critical,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All severities",
+            Self::Notice => "Notices and above",
+            Self::Warning => "Warnings and above",
+            Self::Error => "Errors and above",
+            Self::Critical => "Critical and above",
+        }
+    }
+
+    fn filter(self) -> &'static str {
+        match self {
+            Self::All => "",
+            Self::Notice => " --priority=notice",
+            Self::Warning => " --priority=warning",
+            Self::Error => " --priority=err",
+            Self::Critical => " --priority=crit",
+        }
+    }
 }
 
 impl Journal<'_> {
@@ -62,7 +102,7 @@ impl Journal<'_> {
 
     fn query(self, exec: &str, options: &str) -> Result<String> {
         let restriction = match self {
-            Self::System => "--system".into(),
+            Self::System(severity) => format!("--system{}", severity.filter()),
             Self::Service(unit) => {
                 ensure!(
                     unit.has_journal(),
@@ -78,8 +118,8 @@ impl Journal<'_> {
 
     fn operation(self, history: bool) -> &'static str {
         match (self, history) {
-            (Self::System, false) => "SSH system journal",
-            (Self::System, true) => "SSH system journal history",
+            (Self::System(_), false) => "SSH system journal",
+            (Self::System(_), true) => "SSH system journal history",
             (Self::Service(_), false) => "SSH service journal",
             (Self::Service(_), true) => "SSH service journal history",
         }
@@ -344,7 +384,7 @@ mod tests {
 
     #[test]
     fn system_journal_commands_cover_recent_live_and_absolute_ranges() -> Result<()> {
-        let journal = Journal::System;
+        let journal = Journal::System(JournalSeverity::All);
         assert!(journal.command(false)?.ends_with("--lines=200 --system"));
         let follow = journal.command(true)?;
         assert!(follow.starts_with("exec env "));
@@ -358,6 +398,35 @@ mod tests {
                 .query("", &range.journal_options())?
                 .ends_with("--since=@1767225900 --until=@1767226199.999999 --system")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn applies_the_same_priority_threshold_to_every_system_journal_query() -> Result<()> {
+        for (severity, level) in [
+            (JournalSeverity::Notice, "notice"),
+            (JournalSeverity::Warning, "warning"),
+            (JournalSeverity::Error, "err"),
+            (JournalSeverity::Critical, "crit"),
+        ] {
+            let journal = Journal::System(severity);
+            let tail = format!("--system --priority={level}");
+            assert!(
+                journal
+                    .command(false)?
+                    .ends_with(&format!("--lines=200 {tail}"))
+            );
+            assert!(
+                journal
+                    .command(true)?
+                    .ends_with(&format!("--lines=200 --follow {tail}"))
+            );
+            assert!(
+                journal
+                    .query("", "--since=@10 --until=@29.999999")?
+                    .ends_with(&format!("--since=@10 --until=@29.999999 {tail}"))
+            );
+        }
         Ok(())
     }
 }

@@ -133,6 +133,16 @@ impl Ready {
         if let Some(id) = &self.header.container_id {
             rows.push(KeyedView::new("container", caption(&format!("ID {id}"))));
         }
+        if self.header.severity != JournalSeverity::All {
+            rows.push(KeyedView::new(
+                "journal-severity",
+                caption(&format!(
+                    "{}{}",
+                    w11term::ssh::health::log_snapshot::JOURNAL_SEVERITY_PREFIX,
+                    self.header.severity.label()
+                )),
+            ));
+        }
         rows.extend(
             self.document
                 .view("SSH log snapshot", "No log entries in this snapshot", ctx),

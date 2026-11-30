@@ -1,6 +1,6 @@
 use super::*;
 use std::io::{self, BufWriter, Write};
-use w11term::ssh::health::log_snapshot::{Clock, MAGIC, SYSTEM_JOURNAL_SOURCE};
+use w11term::ssh::health::log_snapshot::{Clock, JOURNAL_SEVERITY_PREFIX, MAGIC};
 
 const SAVE: &str = "Save log snapshot…";
 
@@ -8,6 +8,7 @@ struct Capture {
     endpoint: String,
     source: String,
     container_id: Option<String>,
+    severity: JournalSeverity,
     range: Option<LogRange>,
     timestamps: TimestampFormat,
     snapshot: Snapshot,
@@ -20,6 +21,9 @@ impl Capture {
         writeln!(output, "{}", self.source)?;
         if let Some(id) = &self.container_id {
             writeln!(output, "Container ID {id}")?;
+        }
+        if self.severity != JournalSeverity::All {
+            writeln!(output, "{JOURNAL_SEVERITY_PREFIX}{}", self.severity.label())?;
         }
         if let Some(range) = self.range {
             let format = |time: chrono::DateTime<chrono::Utc>| {
@@ -115,7 +119,7 @@ impl TerminalApp {
         }
         let name = diagnostics::safe_text(name);
         let (source, container_id) = match target {
-            LogSource::SystemJournal => (SYSTEM_JOURNAL_SOURCE.into(), None),
+            LogSource::SystemJournal(_) => (SYSTEM_JOURNAL.into(), None),
             LogSource::Target(InventoryTarget::Service(_)) => {
                 (format!("Systemd journal for {name}"), None)
             }
@@ -128,6 +132,7 @@ impl TerminalApp {
             endpoint: diagnostics::safe_text(endpoint),
             source,
             container_id,
+            severity: browser.loaded_severity,
             range: browser.history.loaded,
             timestamps: document.timestamps,
             snapshot: document.snapshot.clone(),
@@ -152,6 +157,7 @@ mod tests {
             endpoint: "user@server:2222".into(),
             source: "Systemd journal for worker.service".into(),
             container_id: None,
+            severity: JournalSeverity::All,
             range: None,
             timestamps: TimestampFormat::Server,
             snapshot: Snapshot {

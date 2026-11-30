@@ -6430,7 +6430,7 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "browses, follows, and exports the host-wide system journal on a sibling SSH channel"]
+#[ignore = "browses, filters, follows, and exports the system journal on sibling SSH channels"]
 async fn native_ssh_system_journal_reads_and_follows_without_the_service_list() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
         unreachable!()
@@ -6443,6 +6443,14 @@ async fn native_ssh_system_journal_reads_and_follows_without_the_service_list() 
             "system-journal-output",
             "2026-07-01T00:05:01+0000 kernel: recent system event\n2026-07-01T00:05:03+0000 sshd[22]: recent system login\n",
         ),
+        (
+            "system-journal-warning-output",
+            "2026-07-01T00:05:01+0000 kernel: recent system warning\n",
+        ),
+        (
+            "system-journal-error-output",
+            "2026-07-01T00:05:03+0000 sshd[22]: recent system error\n",
+        ),
         ("log-history-mode", "ok"),
         ("log-history-trace", ""),
         ("pty-trace", ""),
@@ -6454,8 +6462,12 @@ async fn native_ssh_system_journal_reads_and_follows_without_the_service_list() 
         ),
         ("live-log-trace", ""),
         (
-            "live-log-output",
-            "2026-07-01T00:05:03+0000 sshd[22]: initial system follow line\n",
+            "live-log-warning-output",
+            "2026-07-01T00:05:03+0000 sshd[22]: initial warning on follow\n",
+        ),
+        (
+            "live-log-error-output",
+            "2026-07-01T00:05:04+0000 kernel: initial error on follow\n",
         ),
     ] {
         fs::write(root.join(name), value).unwrap();
@@ -6468,18 +6480,23 @@ async fn native_ssh_system_journal_reads_and_follows_without_the_service_list() 
     assert_eq!(pty.lines().count(), 1);
     let shell = pty.trim();
     let recent = fs::read_to_string(root.join("system-journal-trace")).unwrap();
-    assert_eq!(recent.lines().count(), 2);
+    let recent_commands = [
+        "--lines=200 --system",
+        "--lines=200 --system --priority=warning",
+        "--lines=200 --system --priority=warning",
+        "--lines=200 --system --priority=err",
+    ];
+    assert_eq!(recent.lines().count(), recent_commands.len());
     let history = fs::read_to_string(root.join("log-history-trace")).unwrap();
-    assert_eq!(history.lines().count(), 1);
+    let historical_commands = [
+        "--since=@1782864300 --until=@1782864599.999999 --system --priority=err",
+        "--since=@1782864300 --until=@1782864599.999999 --system",
+    ];
+    assert_eq!(history.lines().count(), historical_commands.len());
     for (line, expected) in recent
         .lines()
-        .map(|line| (line, "--lines=200 --system"))
-        .chain(history.lines().map(|line| {
-            (
-                line,
-                "--since=@1782864300 --until=@1782864599.999999 --system",
-            )
-        }))
+        .zip(recent_commands)
+        .chain(history.lines().zip(historical_commands))
     {
         let (channel, command) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell);
@@ -6498,7 +6515,7 @@ async fn native_ssh_system_journal_reads_and_follows_without_the_service_list() 
             .count(),
         2
     );
-    assert_follow_channels(root, shell, 1);
+    assert_follow_channels(root, shell, 2);
     server.abort();
 }
 

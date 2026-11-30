@@ -10,7 +10,8 @@ $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $services = Join-Path $fixture 'services-trace'
 $mode = Join-Path $fixture 'system-journal-mode'
 $followTrace = Join-Path $fixture 'live-log-trace'
-$followOutput = Join-Path $fixture 'live-log-output'
+$warningOutput = Join-Path $fixture 'live-log-warning-output'
+$errorOutput = Join-Path $fixture 'live-log-error-output'
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
 $dot = ' ' + [char]0xb7 + ' '
 
@@ -29,10 +30,10 @@ function Set-Field([string]$Name, [string]$Text) {
     $item.GetCurrentPattern($valuePattern).SetValue($Text)
 }
 
-function Wait-Journal([string]$Text) {
+function Wait-Journal([string]$Text, [string]$Without) {
     $null = Wait-Until "system journal shows '$Text'" {
         $shown = Read-DisplayedHealthLog $window
-        $shown -and $shown.Contains($Text)
+        $shown -and $shown.Contains($Text) -and (!$Without -or !$shown.Contains($Without))
     }
 }
 
@@ -57,27 +58,38 @@ try {
     }
 
     [IO.File]::WriteAllText($mode, 'denied')
-    Click-Journal 'Refresh system journal'
+    Select-NativeComboItem 'Journal severity' 'Warnings and above' -Close
     $null = Wait-Until 'permission denial retains the previous journal' {
         (Find-Element "Match 1 of 1${dot}line 2") -and
+            (Find-Element "Displayed result${dot}All severities") -and
             (Get-NativeTextLabels | Where-Object { $_ -like '*Failed to open system journals: Permission denied*' })
     }
     [IO.File]::WriteAllText($mode, 'ok')
+    Click-Journal 'Refresh system journal'
+    Wait-Journal 'recent system warning' 'recent system login'
 
     Click-Journal 'Follow log'
-    $follow = Wait-LiveLogChannel $followTrace 1
-    Wait-Journal 'initial system follow line'
+    $warning = Wait-LiveLogChannel $followTrace 1
+    Wait-Journal 'initial warning on follow'
     Send-Remote $remote '/system-journal-shell-active/'
-    [IO.File]::AppendAllText($followOutput, "system follow new entry`n")
-    Wait-Journal 'system follow new entry'
+    [IO.File]::AppendAllText($warningOutput, "new warning on follow`n")
+    Wait-Journal 'new warning on follow'
+
+    Select-NativeComboItem 'Journal severity' 'Errors and above' -Close
+    Wait-LiveLogClose $followTrace $warning
+    $errorChannel = Wait-LiveLogChannel $followTrace 2
+    Wait-Journal 'initial error on follow' 'new warning on follow'
+    [IO.File]::AppendAllText($errorOutput, "new error on follow`n")
+    Wait-Journal 'new error on follow'
+    Send-Remote $remote '/severity-filter-shell-active/'
     Click-Journal 'Pause follow'
-    Wait-LiveLogClose $followTrace $follow
+    Wait-LiveLogClose $followTrace $errorChannel
 
     Click-Journal ('Time range' + [char]0x2026)
     Set-Field 'Log range from' '2026-07-01T00:05:00Z'
     Set-Field 'Log range before' '2026-07-01T00:10:00Z'
     Click-Journal 'Load range'
-    Wait-Journal 'kernel: historical system event'
+    Wait-Journal 'kernel: historical system event' 'historical system login'
     $null = Wait-Until 'historical capture keeps its scope' {
         Find-Element "System journal${dot}historical range"
     }
@@ -89,12 +101,15 @@ try {
             [FixtureDialog]::SetFilename($dialog, $path, 'ssh-log-snapshot.txt')
     }
     $null = Wait-Until 'save the system journal' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'the saved snapshot names its system scope and captures both entries' {
+    $null = Wait-Until 'the saved snapshot names its system scope and severity' {
         if (![IO.File]::Exists($path)) { return }
         $header = [IO.File]::ReadAllText($path)
-        $header -match '(?m)^System journal$' -and $header.Contains('historical system event') -and
-            $header.Contains('historical system login')
+        $header -match '(?m)^System journal$' -and $header.Contains("Journal severity${dot}Errors and above") -and
+            $header.Contains('historical system event') -and !$header.Contains('historical system login')
     }
+
+    Select-NativeComboItem 'Journal severity' 'All severities' -Close
+    Wait-Journal 'historical system login'
 
     [IO.File]::WriteAllText((Join-Path $fixture 'services-mode'), 'reject')
     Click-Journal 'Back to services'
@@ -105,9 +120,10 @@ try {
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$path)
     $null = Wait-Until 'the saved system snapshot is recognized by the offline viewer' {
-        (Find-Element 'Saved SSH log snapshot') -and (Find-Element 'System journal')
+        (Find-Element 'Saved SSH log snapshot') -and (Find-Element 'System journal') -and
+            (Find-Element "Journal severity${dot}Errors and above")
     }
-    Wait-Journal 'historical system login'
+    Wait-Journal 'historical system event' 'historical system login'
     if ((Control @('wait-ssh-connected','--pane',"$remote",'--timeout','3')).connection_generation -ne $login.connection_generation) {
         throw 'System journal browsing changed the original SSH connection'
     }
