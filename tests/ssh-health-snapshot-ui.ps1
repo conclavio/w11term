@@ -842,7 +842,10 @@ try {
     })
     foreach ($source in @(@{Title='Choose baseline diagnostic'; Path=$winterFile}, @{Title='Choose after SSH Health snapshot'; Path=$summerFile})) {
         $picker = Wait-OwnedDialog $source.Title
-        Select-DialogItem $picker ([IO.Path]::GetFileName($source.Path)) -IncludeOffscreen
+        $null = Wait-Until "enter the $($source.Title) file path" {
+            [FixtureDialog]::SetFilename($picker, $source.Path, '') -or
+                [FixtureDialog]::SetCommonDialogFilename($picker, $source.Path)
+        }
         $null = Wait-Until "accept the $($source.Title) file" { [FixtureDialog]::ClickButton($picker, 1) }
     }
     $null = Wait-Until 'the file pickers reopen both Health snapshots together' {
