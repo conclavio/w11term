@@ -1,0 +1,178 @@
+use super::ProcessHandle;
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::{HashMap, HashSet},
+    net::{IpAddr, SocketAddr},
+    str,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub struct SocketDetails {
+    pub protocol: &'static str,
+    pub local: SocketAddr,
+    pub peer: Option<SocketAddr>,
+    pub state: Option<&'static str>,
+}
+
+#[derive(Clone, Copy)]
+enum ByteOrder {
+    Little,
+    Big,
+}
+
+pub(super) fn attach<'a>(
+    mut fields: impl Iterator<Item = &'a [u8]>,
+    entries: &mut [ProcessHandle],
+) -> Result<bool> {
+    let order = match fields.next() {
+        Some(b"little") => Some(ByteOrder::Little),
+        Some(b"big") => Some(ByteOrder::Big),
+        Some(b"none") => None,
+        _ => anyhow::bail!("Invalid socket address byte order"),
+    };
+    let known: HashSet<_> = entries.iter().filter_map(socket_inode).collect();
+    let mut sockets = HashMap::new();
+    loop {
+        let row = fields.next().context("Missing socket snapshot end")?;
+        if row == b"end" {
+            break;
+        }
+        let order = order.context("Unexpected socket row without byte order")?;
+        let (inode, socket) = parse_row(str::from_utf8(row)?, order)?;
+        ensure!(
+            known.contains(&inode),
+            "Socket inode has no matching descriptor"
+        );
+        ensure!(
+            sockets.insert(inode, socket).is_none(),
+            "Duplicate socket inode"
+        );
+    }
+    let limited = super::scope(fields.next())?;
+    ensure!(
+        fields.next().is_none(),
+        "Unexpected data after socket snapshot"
+    );
+    for entry in entries {
+        entry.socket = socket_inode(entry).and_then(|inode| sockets.get(&inode).copied());
+    }
+    Ok(limited)
+}
+
+fn socket_inode(handle: &ProcessHandle) -> Option<u64> {
+    let target = handle
+        .target
+        .strip_prefix(b"socket:[")?
+        .strip_suffix(b"]")?;
+    let inode = str::from_utf8(target).ok()?.parse().ok()?;
+    (inode != 0 && handle.inode.is_none_or(|observed| observed == inode)).then_some(inode)
+}
+
+fn parse_row(row: &str, order: ByteOrder) -> Result<(u64, SocketDetails)> {
+    let mut parts = row.split('|');
+    let [
+        Some(family),
+        Some(inode),
+        Some(local),
+        Some(peer),
+        Some(state),
+        None,
+    ] = std::array::from_fn(|_| parts.next())
+    else {
+        anyhow::bail!("Invalid socket endpoint row");
+    };
+    let (protocol, ipv6) = match family {
+        "tcp" => ("TCP", false),
+        "tcp6" => ("TCP", true),
+        "udp" => ("UDP", false),
+        "udp6" => ("UDP", true),
+        _ => anyhow::bail!("Invalid socket protocol"),
+    };
+    let local = address(local, ipv6, order)?;
+    let peer = address(peer, ipv6, order)?;
+    let state = u8::from_str_radix(state, 16).context("Invalid socket state")?;
+    Ok((
+        inode.parse().context("Invalid socket inode")?,
+        SocketDetails {
+            protocol,
+            local,
+            peer: (!peer.ip().is_unspecified() || peer.port() != 0).then_some(peer),
+            state: (protocol == "TCP").then(|| tcp_state(state)),
+        },
+    ))
+}
+
+fn address(field: &str, ipv6: bool, order: ByteOrder) -> Result<SocketAddr> {
+    let (host, port) = field.split_once(':').context("Missing socket port")?;
+    let port = u16::from_str_radix(port, 16).context("Invalid socket port")?;
+    let ip = if ipv6 {
+        ensure!(host.len() == 32, "Invalid IPv6 socket address");
+        let mut address = [0; 16];
+        for (target, word) in address
+            .chunks_exact_mut(4)
+            .zip(host.as_bytes().chunks_exact(8))
+        {
+            target.copy_from_slice(&word_bytes(str::from_utf8(word)?, order)?);
+        }
+        IpAddr::from(address)
+    } else {
+        ensure!(host.len() == 8, "Invalid IPv4 socket address");
+        IpAddr::from(word_bytes(host, order)?)
+    };
+    Ok(SocketAddr::new(ip, port))
+}
+
+fn word_bytes(hex: &str, order: ByteOrder) -> Result<[u8; 4]> {
+    let word = u32::from_str_radix(hex, 16).context("Invalid socket address")?;
+    Ok(match order {
+        ByteOrder::Little => word.to_le_bytes(),
+        ByteOrder::Big => word.to_be_bytes(),
+    })
+}
+
+fn tcp_state(state: u8) -> &'static str {
+    match state {
+        1 => "Established",
+        2 => "SYN sent",
+        3 | 12 => "SYN received",
+        4 => "FIN wait 1",
+        5 => "FIN wait 2",
+        6 => "Time wait",
+        7 => "Closed",
+        8 => "Close wait",
+        9 => "Last ACK",
+        10 => "Listening",
+        11 => "Closing",
+        13 => "Bound",
+        _ => "Unknown state",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_ipv4_ipv6_and_wildcard_peers() -> Result<()> {
+        let (_, tcp) = parse_row("tcp|9|0100007F:01BB|010200C0:F01A|01", ByteOrder::Little)?;
+        assert_eq!(tcp.local.to_string(), "127.0.0.1:443");
+        assert_eq!(tcp.peer.unwrap().to_string(), "192.0.2.1:61466");
+        assert_eq!(tcp.state, Some("Established"));
+        let (_, listening) = parse_row(
+            "tcp6|3|00000000000000000000000001000000:0050|00000000000000000000000000000000:0000|0A",
+            ByteOrder::Little,
+        )?;
+        assert_eq!(listening.local.to_string(), "[::1]:80");
+        assert!(listening.peer.is_none());
+        assert_eq!(listening.state, Some("Listening"));
+        let (_, udp) = parse_row(
+            "udp6|4|20010DB8000000000000000000000001:0035|20010DB8000000000000000000000002:2261|01",
+            ByteOrder::Big,
+        )?;
+        assert_eq!(udp.local.to_string(), "[2001:db8::1]:53");
+        assert_eq!(udp.peer.unwrap().to_string(), "[2001:db8::2]:8801");
+        assert!(udp.state.is_none());
+        assert!(parse_row("tcp|1|00:03|00000000:0|01", ByteOrder::Big).is_err());
+        Ok(())
+    }
+}

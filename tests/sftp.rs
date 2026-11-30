@@ -991,7 +991,7 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
-        if command.starts_with(b"/bin/sh -c '# w11term-health-process-handles-v1")
+        if command.starts_with(b"/bin/sh -c '# w11term-health-process-handles-v2")
             && command.ends_with(b" w11term-health-process-handles 42 7 256")
             && let Ok(mode) = fs::read_to_string(self.root.join("process-handles-mode"))
         {

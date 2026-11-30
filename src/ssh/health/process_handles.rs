@@ -3,18 +3,22 @@ use anyhow::{Context, Result, ensure};
 use std::{collections::HashSet, num::NonZeroU32, str, time::Duration};
 use tokio::sync::oneshot;
 
+mod sockets;
+pub use sockets::SocketDetails;
+
 const PROBE: &str = concat!(
-    "# w11term-health-process-handles-v1\n",
+    "# w11term-health-process-handles-v2\n",
     include_str!("../health-process-identity.sh"),
     include_str!("../health-process-handles.sh"),
 );
 const MAX_HANDLES: usize = 256;
 const MAX_TARGET: usize = 4096;
-const MAX_RESPONSE: usize = MAX_HANDLES * (MAX_TARGET + 96) + 128;
+const MAX_RESPONSE: usize = MAX_HANDLES * (MAX_TARGET + 224) + 128;
 
 pub struct ProcessHandles {
     pub entries: Vec<ProcessHandle>,
     pub limited: bool,
+    pub sockets_limited: bool,
 }
 
 pub struct ProcessHandle {
@@ -24,6 +28,7 @@ pub struct ProcessHandle {
     pub flags: Option<u64>,
     pub mount_id: Option<u64>,
     pub inode: Option<u64>,
+    pub socket: Option<SocketDetails>,
 }
 
 impl Target {
@@ -53,7 +58,7 @@ fn parse(output: &[u8]) -> Result<ProcessHandles> {
         .context("Incomplete process handle snapshot")?;
     let mut fields = output.split(|&byte| byte == 0);
     ensure!(
-        fields.next() == Some(b"w11term-health-process-handles-v1"),
+        fields.next() == Some(b"w11term-health-process-handles-v2"),
         "Invalid process handle header"
     );
     let mut entries = Vec::new();
@@ -63,16 +68,7 @@ fn parse(output: &[u8]) -> Result<ProcessHandles> {
             .next()
             .context("Missing process handle snapshot end")?;
         if id == b"end" {
-            let limited = match fields.next() {
-                Some(b"complete") => false,
-                Some(b"limited") => true,
-                _ => anyhow::bail!("Invalid process handle snapshot scope"),
-            };
-            ensure!(
-                fields.next().is_none(),
-                "Unexpected process handle data after snapshot"
-            );
-            break limited;
+            break scope(fields.next())?;
         }
         ensure!(entries.len() < MAX_HANDLES, "Too many process handles");
         let number = str::from_utf8(id)?
@@ -96,10 +92,24 @@ fn parse(output: &[u8]) -> Result<ProcessHandles> {
             flags: optional(flags, |value| u64::from_str_radix(value, 8))?,
             mount_id: optional(mount_id, str::parse::<u64>)?,
             inode: optional(inode, str::parse::<u64>)?,
+            socket: None,
         });
     };
+    let sockets_limited = sockets::attach(fields, &mut entries)?;
     entries.sort_unstable_by_key(|handle| handle.number);
-    Ok(ProcessHandles { entries, limited })
+    Ok(ProcessHandles {
+        entries,
+        limited,
+        sockets_limited,
+    })
+}
+
+fn scope(field: Option<&[u8]>) -> Result<bool> {
+    match field {
+        Some(b"complete") => Ok(false),
+        Some(b"limited") => Ok(true),
+        _ => anyhow::bail!("Invalid process handle snapshot scope"),
+    }
 }
 
 fn optional<T>(
@@ -117,8 +127,14 @@ mod tests {
 
     #[test]
     fn preserves_literal_targets_and_optional_metadata() -> Result<()> {
-        let snapshot = parse(b"w11term-health-process-handles-v1\x0012\x00socket:[90]\x000:02:7:90\x003\x00/tmp/file-\xff\n\x0012:0100000:20:22\x002\x00\x00:::\x00end\x00limited\x00")?;
+        let payload = [
+            b"w11term-health-process-handles-v2\x0012\x00socket:[90]\x000:02:7:90".as_slice(),
+            b"\x003\x00/tmp/file-\xff\n\x0012:0100000:20:22\x002\x00\x00:::",
+            b"\x00end\x00limited\x00little\x00tcp|90|0100007F:0016|00000000:0000|0A\x00end\x00limited\x00",
+        ].concat();
+        let snapshot = parse(&payload)?;
         assert!(snapshot.limited);
+        assert!(snapshot.sockets_limited);
         assert_eq!(
             snapshot
                 .entries
@@ -135,6 +151,11 @@ mod tests {
         assert_eq!(snapshot.entries[1].mount_id, Some(20));
         assert_eq!(snapshot.entries[1].inode, Some(22));
         assert_eq!(snapshot.entries[2].target, b"socket:[90]");
+        assert_eq!(
+            snapshot.entries[2].socket.unwrap().local.to_string(),
+            "127.0.0.1:22"
+        );
+        assert_eq!(snapshot.entries[2].socket.unwrap().state, Some("Listening"));
         Ok(())
     }
 
@@ -143,12 +164,14 @@ mod tests {
         for payload in [
             "2\0/path\0:::",
             "2\0/path\0:::\0",
-            "2\0/path\0:::\x002\0/path\0:::\0end\0complete\0",
-            "2\0/path\0:019::\0end\0complete\0",
+            "2\0/path\0:::\x002\0/path\0:::\0end\0complete\0none\0end\0complete\0",
+            "2\0/path\0:019::\0end\0complete\0none\0end\0complete\0",
             "end\0complete\0extra\0",
+            "end\0complete\0little\0tcp|9|0100007F:0016|00000000:0000|0A\0end\0complete\0",
+            "2\0socket:[9]\0:::10\0end\0complete\0little\0tcp|9|0100007F:0016|00000000:0000|0A\0end\0complete\0",
         ] {
             assert!(
-                parse(format!("w11term-health-process-handles-v1\0{payload}").as_bytes()).is_err()
+                parse(format!("w11term-health-process-handles-v2\0{payload}").as_bytes()).is_err()
             );
         }
     }

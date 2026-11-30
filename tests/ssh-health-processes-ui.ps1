@@ -165,21 +165,24 @@ try {
     }
     Click-ProcessView 'Open files and handles'
     $handles = Wait-Until 'file descriptor paths, kernel objects and metadata' {
-        if ((Find-Element '3 of 3 handles') -and (Find-Element "FD 3${dot}Path") -and
+        if ((Find-Element '4 of 4 handles') -and (Find-Element "FD 3${dot}Path") -and
             (Find-Element '/var/log/worker.log (deleted)') -and (Find-Element 'pipe:[84]') -and
+            (Find-Element "FD 7${dot}TCP${dot}Established") -and
+            (Find-Element "Local 127.0.0.1:8080${dot}Peer 192.0.2.1:49153") -and
+            (Find-Element "FD 8${dot}Socket") -and (Find-Element 'socket:[91]') -and
             (Find-Element "Offset 12${dot}Flags 0100000${dot}Mount ID 20${dot}Inode 22")) {
             Find-Element 'Filter open files and handles' $editType
         }
     }
-    $handles.GetCurrentPattern($value).SetValue('socket')
-    $null = Wait-Until 'filter by handle type' {
-        (Find-Element '1 of 3 handles') -and (Find-Element 'socket:[90]') -and !(Find-Element 'pipe:[84]')
+    $handles.GetCurrentPattern($value).SetValue('192.0.2.1')
+    $null = Wait-Until 'filter by peer socket address' {
+        (Find-Element '1 of 4 handles') -and (Find-Element 'socket:[90]') -and !(Find-Element 'socket:[91]')
     }
     [IO.File]::WriteAllText((Join-Path $fixture 'process-handles-mode'), 'changed')
     Click-ProcessView 'Refresh open files and handles'
     $null = Wait-Until 'refresh refuses a changed PID and identifies the previous result' {
         (Get-NativeTextLabels | Where-Object { $_.Contains("Previous result${dot}") -and $_.Contains('This PID now belongs to a different process.') }) -and
-            (Find-Element '1 of 3 handles') -and (Find-Element 'socket:[90]')
+            (Find-Element '1 of 4 handles') -and (Find-Element 'socket:[90]')
     }
     Click-ProcessView 'Back to process details'
     $null = Wait-Until 'Back restores the selected process details' { Find-Element '/usr/bin/worker' }

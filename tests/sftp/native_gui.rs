@@ -6696,7 +6696,12 @@ fn fixture_process_handles(root: &Path) {
     fs::write(root.join("process-handles-trace"), []).unwrap();
     fs::write(
         root.join("process-handles-output"),
-        b"w11term-health-process-handles-v1\x007\x00socket:[90]\x000:02:7:90\x003\x00/var/log/worker.log (deleted)\x0012:0100000:20:22\x005\x00pipe:[84]\x000:01:16:84\x00end\x00complete\x00",
+        concat!(
+            "w11term-health-process-handles-v2\x007\x00socket:[90]\x000:02:7:90",
+            "\x003\x00/var/log/worker.log (deleted)\x0012:0100000:20:22\x005\x00pipe:[84]\x000:01:16:84",
+            "\x008\x00socket:[91]\x000:02:7:91\x00end\x00complete\x00little",
+            "\x00tcp|90|0100007F:1F90|010200C0:C001|01\x00end\x00complete\x00",
+        ),
     )
     .unwrap();
 }

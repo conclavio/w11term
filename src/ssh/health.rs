@@ -33,7 +33,7 @@ pub mod saved;
 mod services;
 pub use pressure::{PressureStalls, ResourceStalls};
 pub use process_details::{ProcessDetails, ServiceMainProcess};
-pub use process_handles::{ProcessHandle, ProcessHandles};
+pub use process_handles::{ProcessHandle, ProcessHandles, SocketDetails};
 pub use processes::{Process, ProcessSample, Processes};
 pub use record::{
     HISTORY_INTERVAL, HISTORY_SLOTS, RECORD_MAX_SECONDS, Recording, validate_record_duration,

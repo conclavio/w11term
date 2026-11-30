@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 from datetime import datetime, timezone
 import json
 import os
@@ -60,6 +61,13 @@ def root(*args):
     subprocess.run(["sudo", "-n", *args], check=True, timeout=12)
 
 
+def proc_socket_address(address):
+    host, port = address[:2]
+    encoded = socket.inet_pton(socket.AF_INET6 if ":" in host else socket.AF_INET, host)
+    words = (int.from_bytes(encoded[i:i + 4], sys.byteorder) for i in range(0, len(encoded), 4))
+    return ("".join(f"{word:08X}" for word in words) + f":{port:04X}").encode("ascii")
+
+
 def check_process_handles():
     probe = "".join(
         PROBE.with_name(name).read_text()
@@ -70,7 +78,21 @@ def check_process_handles():
     started = stat[19].decode("ascii")
     command = ["sh", "-c", probe, "w11term-health-process-handles", pid]
 
-    with tempfile.TemporaryDirectory() as scratch, socket.socket() as sock:
+    with tempfile.TemporaryDirectory() as scratch, ExitStack() as sockets:
+        listener = sockets.enter_context(socket.socket())
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        client = sockets.enter_context(socket.socket())
+        client.connect(listener.getsockname())
+        sockets.enter_context(listener.accept()[0])
+        udp = sockets.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+        udp.connect(listener.getsockname())
+        listener6 = sockets.enter_context(socket.socket(socket.AF_INET6))
+        listener6.bind(("::1", 0))
+        listener6.listen()
+        udp6 = sockets.enter_context(socket.socket(socket.AF_INET6, socket.SOCK_DGRAM))
+        udp6.bind(("::1", 0))
+        local = sockets.enter_context(socket.socket(socket.AF_UNIX))
         name = os.fsencode(scratch) + b"/file-\xff\n"
         with open(name, "w+b", buffering=0) as file:
             file.write(b"123456")
@@ -79,23 +101,45 @@ def check_process_handles():
             try:
                 raw = subprocess.check_output([*command, started, "256"], timeout=12)
                 fields = raw.split(b"\0")
-                assert fields[0] == b"w11term-health-process-handles-v1", fields[0]
+                assert fields[0] == b"w11term-health-process-handles-v2", fields[0]
+                fd_end = fields.index(b"end")
+                assert fields[fd_end + 1:fd_end + 3] == [b"complete", sys.byteorder.encode()]
                 assert fields[-3:] == [b"end", b"complete", b""], fields[-3:]
                 records = {
                     int(number): (target, metadata.split(b":"))
                     for number, target, metadata in zip(
-                        fields[1:-3:3], fields[2:-3:3], fields[3:-3:3], strict=True
+                        fields[1:fd_end:3], fields[2:fd_end:3], fields[3:fd_end:3], strict=True
                     )
                 }
                 target, metadata = records[file.fileno()]
                 assert target == name, target
                 assert metadata[0] == b"4" and int(metadata[1], 8) & os.O_ACCMODE == os.O_RDWR
                 assert int(metadata[3]) == os.fstat(file.fileno()).st_ino
-                assert records[sock.fileno()][0] == f"socket:[{os.fstat(sock.fileno()).st_ino}]".encode()
                 assert records[write_end][0] == records[read_end][0]
                 assert records[read_end][0].startswith(b"pipe:[")
+                endpoints = {
+                    int(inode): (family, source, peer, state)
+                    for family, inode, source, peer, state in
+                    (row.split(b"|") for row in fields[fd_end + 3:-3])
+                }
+                for sock, family, peer, state in (
+                    (listener, b"tcp", ("0.0.0.0", 0), b"0A"),
+                    (client, b"tcp", listener.getsockname(), b"01"),
+                    (udp, b"udp", listener.getsockname(), b"01"),
+                    (listener6, b"tcp6", ("::", 0), b"0A"),
+                    (udp6, b"udp6", ("::", 0), b"07"),
+                ):
+                    inode = os.fstat(sock.fileno()).st_ino
+                    assert records[sock.fileno()][0] == f"socket:[{inode}]".encode()
+                    assert endpoints[inode] == (
+                        family, proc_socket_address(sock.getsockname()), proc_socket_address(peer), state
+                    ), endpoints[inode]
+                assert os.fstat(local.fileno()).st_ino not in endpoints
+                captured = {target for target, _ in records.values()}
+                assert all(f"socket:[{inode}]".encode() in captured for inode in endpoints)
                 partial = subprocess.check_output([*command, started, "1"], timeout=12)
-                assert partial.split(b"\0")[-3:] == [b"end", b"limited", b""]
+                partial_fields = partial.split(b"\0")
+                assert partial_fields[partial_fields.index(b"end") + 1] == b"limited"
             finally:
                 os.close(read_end)
                 os.close(write_end)

@@ -8,9 +8,10 @@ command -v find >/dev/null || fail 'The host needs find to list open files.'
 links=$(find "$process/fd" -mindepth 1 -maxdepth 1 -name '[0-9]*' -print 2>/dev/null |
     head -n "$((limit + 1))")
 read_target() { readlink -n "$1" 2>/dev/null && printf '.'; }
-printf '%s\0' 'w11term-health-process-handles-v1'
+printf '%s\0' 'w11term-health-process-handles-v2'
 seen=0
 scope=complete
+sockets=
 for link in $links; do
     number=${link##*/}
     case "$number" in ''|*[!0-9]*) continue ;; esac
@@ -30,7 +31,90 @@ for link in $links; do
         observed=$(read_target "$link") || observed=
         if [ "$observed" != "$target" ]; then target=; metadata=:::; fi
     fi
-    printf '%s\0' "$number" "${target%.}" "$metadata"
+    target=${target%.}
+    reported_inode=${metadata##*:}
+    case "$target" in
+        socket:\[*\])
+            inode=${target#socket:[}
+            inode=${inode%]}
+            case "$inode" in
+                ''|*[!0-9]*) ;;
+                *)
+                    if [ -z "$reported_inode" ] || [ "$reported_inode" = "$inode" ]; then
+                        sockets="$sockets $number:$inode"
+                    fi ;;
+            esac ;;
+    esac
+    printf '%s\0' "$number" "$target" "$metadata"
 done
 check_process
 printf '%s\0' end "$scope"
+
+write_socket_endpoints() {
+    [ -n "$sockets" ] || return 1
+    namespace=$(readlink "$process/ns/net" 2>/dev/null) || return 1
+    # The addresses in procfs are printed as native-endian 32-bit words.
+    encoding=$(printf '\001\000\000\000' | od -An -tu4 2>/dev/null) || return 1
+    case "$encoding" in
+        1|*' 1') endian=little ;;
+        16777216|*' 16777216') endian=big ;;
+        *) return 1 ;;
+    esac
+    network=$(awk -v root="$process/net" -v sockets="$sockets" '
+        BEGIN {
+            count = split(sockets, pairs, " ")
+            for (i = 1; i <= count; i++) {
+                split(pairs[i], pair, ":")
+                key = "i" pair[2]
+                if (!(key in wanted)) {
+                    wanted[key] = 1
+                    remaining++
+                }
+            }
+            count = split("tcp tcp6 udp udp6", families, " ")
+            for (i = 1; i <= count && remaining; i++) {
+                path = root "/" families[i]
+                rows = 0
+                while (remaining && (getline < path) > 0) {
+                    # Allow the header and at most 32,768 socket rows per table.
+                    if (++rows > 32769) { limited = 1; break }
+                    key = "i" $10
+                    if (key in wanted) {
+                        print families[i] "|" $10 "|" $2 "|" $3 "|" $4
+                        delete wanted[key]
+                        remaining--
+                    }
+                }
+                close(path)
+            }
+            print ((limited && remaining) ? "limited" : "complete")
+        }
+    ' 2>/dev/null) || return 1
+    [ "$(readlink "$process/ns/net" 2>/dev/null)" = "$namespace" ] || return 1
+    # Match only sockets that still have an observed descriptor after the table reads.
+    live=' '
+    for pair in $sockets; do
+        number=${pair%%:*}
+        inode=${pair#*:}
+        case "$network" in
+            *"|$inode|"*)
+                if [ "$(read_target "$process/fd/$number")" = "socket:[$inode]." ]; then
+                    live="$live$inode "
+                fi ;;
+        esac
+    done
+    printf '%s\0' "$endian"
+    for row in $network; do
+        case "$row" in
+            complete|limited) socket_scope=$row ;;
+            *)
+                inode=${row#*|}
+                inode=${inode%%|*}
+                case "$live" in *" $inode "*) printf '%s\0' "$row" ;; esac ;;
+        esac
+    done
+}
+socket_scope=complete
+write_socket_endpoints || printf '%s\0' none
+check_process
+printf '%s\0' end "$socket_scope"

@@ -141,7 +141,8 @@ try {
     Assert-LiveShell 'shell-during-main-process-inspection/'
     Click-Service 'Open files and handles'
     $null = Wait-Until 'systemd main process opens its captured PID and start time' {
-        (Find-Element '3 of 3 handles') -and (Find-Element 'socket:[90]') -and
+        (Find-Element '4 of 4 handles') -and (Find-Element 'socket:[90]') -and
+            (Find-Element "Local 127.0.0.1:8080${dot}Peer 192.0.2.1:49153") -and
             (Find-Element '/var/log/worker.log (deleted)')
     }
     Assert-LiveShell 'shell-during-main-process-handles/'

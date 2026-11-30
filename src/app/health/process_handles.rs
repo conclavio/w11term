@@ -1,6 +1,6 @@
 use super::*;
 use std::num::NonZeroU32;
-use w11term::ssh::health::{ProcessHandle, ProcessHandles};
+use w11term::ssh::health::{ProcessHandle, ProcessHandles, SocketDetails};
 
 const PAGE: usize = 20;
 pub(super) const TITLE: &str = "Open files and handles";
@@ -59,6 +59,15 @@ impl Browser {
                 query.is_empty()
                     || number == Some(handle.number)
                     || kind(&handle.target).to_lowercase().contains(&query)
+                    || handle.socket.is_some_and(|socket| {
+                        socket.protocol.to_ascii_lowercase().contains(&query)
+                            || socket
+                                .state
+                                .is_some_and(|state| state.to_ascii_lowercase().contains(&query))
+                            || socket_addresses(socket)
+                                .to_ascii_lowercase()
+                                .contains(&query)
+                    })
                     || display_target(&handle.target)
                         .to_lowercase()
                         .contains(&query)
@@ -87,7 +96,7 @@ impl Browser {
                 TextBox::new()
                     .automation_name("Filter open files and handles")
                     .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
-                    .placeholder_text("Filter by path, type, or descriptor")
+                    .placeholder_text("Filter by path, address, or descriptor")
                     .text(&self.query)
                     .on_text_changed(
                         ctx.callback(move |text| dispatch(Action::Filter(filter.clone(), text))),
@@ -127,6 +136,12 @@ impl Browser {
                 caption("Snapshot capped at 256 handles"),
             ));
         }
+        if result.sockets_limited {
+            body.push(KeyedView::new(
+                "socket-limit",
+                caption("Socket lookup reached the scan limit"),
+            ));
+        }
         let pages = matches.len().div_ceil(PAGE);
         if pages > 1 {
             let button = |label, enabled, page| {
@@ -155,7 +170,15 @@ impl Browser {
                 .take(PAGE)
                 .map(|handle| {
                     let target = display_target(&handle.target);
-                    let kind = kind(&handle.target);
+                    let label = match handle.socket {
+                        Some(socket) => match socket.state {
+                            Some(state) => {
+                                format!("FD {} · {} · {state}", handle.number, socket.protocol)
+                            }
+                            None => format!("FD {} · {}", handle.number, socket.protocol),
+                        },
+                        None => format!("FD {} · {}", handle.number, kind(&handle.target)),
+                    };
                     let metadata = [
                         handle.offset.map(|value| format!("Offset {value}")),
                         handle.flags.map(|value| format!("Flags 0{value:o}")),
@@ -169,11 +192,16 @@ impl Browser {
                     KeyedView::new(
                         format!("fd:{}", handle.number),
                         StackPanel::new().spacing(2.0).children((
-                            TextBlock::new().text(format!("FD {} · {kind}", handle.number)),
+                            TextBlock::new().text(label),
                             TextBlock::new()
                                 .text(target)
                                 .is_text_selection_enabled(true)
                                 .text_wrapping(TextWrapping::Wrap),
+                            handle.socket.map_or_else(View::empty, |socket| {
+                                caption(&socket_addresses(socket))
+                                    .is_text_selection_enabled(true)
+                                    .into()
+                            }),
                             if metadata.is_empty() {
                                 View::empty()
                             } else {
@@ -184,6 +212,13 @@ impl Browser {
                 }),
         );
         body
+    }
+}
+
+fn socket_addresses(socket: SocketDetails) -> String {
+    match socket.peer {
+        Some(peer) => format!("Local {} · Peer {peer}", socket.local),
+        None => format!("Local {}", socket.local),
     }
 }
 
