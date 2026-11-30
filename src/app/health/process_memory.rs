@@ -10,7 +10,7 @@ pub enum Action {
     Open(Arc<()>),
     Back(Arc<()>),
     Refresh(Arc<()>),
-    Loaded(Arc<()>, Result<Reading, String>),
+    Loaded(Arc<()>, Result<Box<Reading>, String>),
 }
 
 pub struct Reading {
@@ -29,7 +29,7 @@ pub(super) struct Browser {
     source: Connection,
     identity: (NonZeroU32, u64),
     pending: Option<Pending>,
-    reading: Option<Reading>,
+    reading: Option<Box<Reading>>,
     error: Option<String>,
 }
 
@@ -215,9 +215,11 @@ impl TerminalApp {
             move |_| {
                 let result = target
                     .process_memory_blocking(pid, start_ticks, canceled)
-                    .map(|counters| Reading {
-                        counters,
-                        sampled_at: Local::now().fixed_offset(),
+                    .map(|counters| {
+                        Box::new(Reading {
+                            counters,
+                            sampled_at: Local::now().fixed_offset(),
+                        })
                     })
                     .map_err(|error| format!("{error:#}"));
                 dispatch(Action::Loaded(ticket, result))
