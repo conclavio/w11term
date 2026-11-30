@@ -85,7 +85,7 @@ struct Report {
 enum ReportRows {
     All,
     Current {
-        category: Category,
+        group: Group,
         filter: Query,
         sort: Sort,
         table: Arc<Table>,
@@ -104,7 +104,7 @@ impl Report {
         let rows = match scope {
             Export::All => ReportRows::All,
             Export::Current => ReportRows::Current {
-                category: page.selection.category,
+                group: page.selection.group,
                 filter: page.selection.filter.clone(),
                 sort: page.selection.sort,
                 table: page.table.clone(),
@@ -135,7 +135,7 @@ impl Report {
         match &self.rows {
             ReportRows::All => writeln!(output, "- Export scope · All changed messages")?,
             ReportRows::Current {
-                category,
+                group,
                 filter,
                 sort,
                 ..
@@ -143,7 +143,7 @@ impl Report {
                 writeln!(
                     output,
                     "- Export scope · Current results · {}",
-                    category.label()
+                    group.label()
                 )?;
                 writeln!(output, "- Sort · {}", sort.label())?;
                 if !filter.text.is_empty() {
@@ -179,13 +179,15 @@ impl Report {
         match &self.rows {
             ReportRows::All => {
                 for category in Category::ALL {
-                    self.write_section(&mut output, category, self.table(category))?;
+                    self.write_section(
+                        &mut output,
+                        Group::Category(category),
+                        self.table(category),
+                    )?;
                 }
             }
-            ReportRows::Current {
-                category, table, ..
-            } => {
-                self.write_section(&mut output, *category, table)?;
+            ReportRows::Current { group, table, .. } => {
+                self.write_section(&mut output, *group, table)?;
             }
         }
         output.flush()
@@ -194,10 +196,10 @@ impl Report {
     fn write_section(
         &self,
         output: &mut impl Write,
-        category: Category,
+        group: Group,
         table: &Table,
     ) -> io::Result<()> {
-        writeln!(output, "\n## {}\n", category.label())?;
+        writeln!(output, "\n## {}\n", group.label())?;
         if table.len == 0 {
             return writeln!(output, "No changed messages in scope.");
         }
@@ -214,9 +216,13 @@ impl Report {
                 } else {
                     literal(&row.message)
                 };
+                write!(output, "- {message} · ")?;
+                if group == Group::All && let Some(change) = row.change_label(a == 1) {
+                    write!(output, "{change} · ")?;
+                }
                 writeln!(
                     output,
-                    "- {message} · Before {before} · After {after} · Change {} · First entry · Before line {} · After line {}",
+                    "Before {before} · After {after} · Change {} · First entry · Before line {} · After line {}",
                     signed_delta(before as u64, after as u64, |n| n.to_string()),
                     line(a),
                     line(b),
@@ -333,7 +339,7 @@ mod tests {
         let cancel = TransferCancel::default();
         let mut browser = Browser::open(Arc::new(()), Source::Snapshots(paths), &cancel).unwrap();
         let selection = Selection {
-            category: Category::Missing,
+            group: Group::Category(Category::Missing),
             filter: Query {
                 text: "^warning".into(),
                 regex: true,
@@ -342,8 +348,7 @@ mod tests {
             sort: Sort::Largest,
             swapped: true,
         };
-        let base = selection.table(&browser.model).clone();
-        browser.page = Page::load(selection, base, 0, false, &cancel).unwrap();
+        browser.page = Page::load(selection, &browser.model, None, 0, &cancel).unwrap();
         browser.draft.text = "new message".into();
         let report = Report::freeze(&browser, Export::Current);
         drop(browser);

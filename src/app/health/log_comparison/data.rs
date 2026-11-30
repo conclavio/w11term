@@ -68,6 +68,14 @@ impl Category {
         }
     }
 
+    fn row_label(self) -> &'static str {
+        match self {
+            Self::New => "New message",
+            Self::Missing => "Missing message",
+            Self::Frequency => "Frequency changed",
+        }
+    }
+
     fn index(self) -> usize {
         match self {
             Self::New => 0,
@@ -81,6 +89,35 @@ impl Category {
             Self::New => Self::Missing,
             Self::Missing => Self::New,
             Self::Frequency => Self::Frequency,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Group {
+    All,
+    Category(Category),
+}
+
+impl Group {
+    pub(super) const CHOICES: [Self; 4] = [
+        Self::All,
+        Self::Category(Category::New),
+        Self::Category(Category::Missing),
+        Self::Category(Category::Frequency),
+    ];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::All => "All changes",
+            Self::Category(category) => category.label(),
+        }
+    }
+
+    pub(super) fn swapped(self) -> Self {
+        match self {
+            Self::All => Self::All,
+            Self::Category(category) => Self::Category(category.swapped()),
         }
     }
 }
@@ -124,6 +161,20 @@ impl Counts {
 pub(super) struct Row {
     pub(super) message: String,
     pub(super) occurrences: Counts,
+}
+
+impl Row {
+    pub(super) fn change_label(&self, swapped: bool) -> Option<&'static str> {
+        let category = self.occurrences.category()?;
+        Some(
+            if swapped {
+                category.swapped()
+            } else {
+                category
+            }
+            .row_label(),
+        )
+    }
 }
 
 pub(super) struct Capture {
@@ -234,6 +285,33 @@ impl Comparison {
 
     pub(super) fn table(&self, category: Category) -> &Arc<Table> {
         &self.tables[category.index()]
+    }
+
+    pub(super) fn matching_table(
+        &self,
+        group: Group,
+        sort: Sort,
+        pattern: Option<&regex::Regex>,
+        cancel: &TransferCancel,
+    ) -> Result<Arc<Table>> {
+        match group {
+            Group::Category(category) => {
+                let table = self.table(category);
+                if sort == Sort::Message && pattern.is_none() {
+                    Ok(table.clone())
+                } else {
+                    materialize_rows(sort, pattern, cancel, |emit| table.visit(cancel, emit))
+                        .map(Arc::new)
+                }
+            }
+            Group::All => {
+                let paths: [&Path; 3] = self.tables.each_ref().map(|table| table.path.as_ref());
+                materialize_rows(sort, pattern, cancel, |emit| {
+                    merge(&paths, Sort::Message, cancel, emit)
+                })
+                .map(Arc::new)
+            }
+        }
     }
 }
 
@@ -415,7 +493,7 @@ fn merge_runs(
 }
 
 fn merge(
-    runs: &[TempPath],
+    runs: &[impl AsRef<Path>],
     sort: Sort,
     cancel: &TransferCancel,
     mut emit: impl FnMut(Row) -> Result<()>,
@@ -495,34 +573,6 @@ impl Table {
         Ok(rows)
     }
 
-    pub(super) fn filter(&self, pattern: &regex::Regex, cancel: &TransferCancel) -> Result<Self> {
-        let mut result = TableWriter::new()?;
-        self.visit(cancel, |row| {
-            if pattern.is_match(&row.message) {
-                result.push(&row)?;
-            }
-            Ok(())
-        })?;
-        result.finish()
-    }
-
-    pub(super) fn rank(
-        &self,
-        pattern: Option<&regex::Regex>,
-        cancel: &TransferCancel,
-    ) -> Result<Self> {
-        let mut ranked = RankedRows::default();
-        self.visit(cancel, |row| {
-            if pattern.is_none_or(|pattern| pattern.is_match(&row.message)) {
-                ranked.push(row, SORT_GROUPS)?;
-            }
-            Ok(())
-        })?;
-        let mut result = TableWriter::new()?;
-        ranked.finish(cancel, |row| result.push(&row))?;
-        result.finish()
-    }
-
     pub(super) fn visit(
         &self,
         cancel: &TransferCancel,
@@ -536,6 +586,29 @@ impl Table {
         }
         Ok(())
     }
+}
+
+fn materialize_rows(
+    sort: Sort,
+    pattern: Option<&regex::Regex>,
+    cancel: &TransferCancel,
+    scan: impl FnOnce(&mut dyn FnMut(Row) -> Result<()>) -> Result<()>,
+) -> Result<Table> {
+    let mut output = TableWriter::new()?;
+    let mut ranked = RankedRows::default();
+    scan(&mut |row| {
+        if pattern.is_none_or(|pattern| pattern.is_match(&row.message)) {
+            match sort {
+                Sort::Message => output.push(&row)?,
+                Sort::Largest => ranked.push(row, SORT_GROUPS)?,
+            }
+        }
+        Ok(())
+    })?;
+    if sort == Sort::Largest {
+        ranked.finish(cancel, |row| output.push(&row))?;
+    }
+    output.finish()
 }
 
 struct TableWriter {
@@ -657,16 +730,30 @@ mod tests {
         assert_eq!(repeat[0].occurrences.count, [1, 2]);
         assert_eq!(repeat[0].occurrences.first, [3, 1]);
         let pattern = regex::Regex::new(r"^new message 14[89]$")?;
-        let filtered = new.filter(&pattern, &cancel)?;
+        let group = Group::Category(Category::New);
+        let filtered = comparison.matching_table(group, Sort::Message, Some(&pattern), &cancel)?;
         assert_eq!(filtered.len, 2);
         assert_eq!(filtered.page(1, 1, &cancel)?[0].message, "new message 149");
-        let ranked = new.rank(Some(&pattern), &cancel)?;
+        let ranked = comparison.matching_table(group, Sort::Largest, Some(&pattern), &cancel)?;
         assert_eq!(ranked.len, 2);
         assert_eq!(ranked.page(0, 1, &cancel)?[0].message, "new message 148");
         let literal = regex::Regex::new("(?i)MESSAGE 149")?;
-        let filtered = new.filter(&literal, &cancel)?;
+        let filtered = comparison.matching_table(group, Sort::Message, Some(&literal), &cancel)?;
         assert_eq!(filtered.len, 1);
         assert_eq!(filtered.page(0, 1, &cancel)?[0].message, "new message 149");
+        let all = comparison.matching_table(Group::All, Sort::Message, None, &cancel)?;
+        assert_eq!(all.len, 152);
+        assert_eq!(all.page(0, 1, &cancel)?[0].message, "gone");
+        assert_eq!(all.page(151, 1, &cancel)?[0].message, "repeated");
+        let pattern = regex::Regex::new(r"^(gone|repeated|new message 149)$")?;
+        let filtered =
+            comparison.matching_table(Group::All, Sort::Largest, Some(&pattern), &cancel)?;
+        let rows = filtered.page(0, 10, &cancel)?;
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].change_label(false), Some("Missing message"));
+        assert_eq!(rows[0].change_label(true), Some("New message"));
+        assert_eq!(rows[1].message, "new message 149");
+        assert_eq!(rows[2].change_label(true), Some("Frequency changed"));
         cancel.cancel();
         assert!(new.page(0, 1, &cancel).is_err());
         Ok(())

@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::log_text::Query;
 use anyhow::Context;
-use data::{Capture, Category, Comparison, Row, Sort, Table};
+use data::{Capture, Category, Comparison, Group, Row, Sort, Table};
 use std::path::PathBuf;
 use w11term::{
     diagnostic_history::Kind,
@@ -127,19 +127,23 @@ impl State {
 
 #[derive(Clone)]
 struct Selection {
-    category: Category,
+    group: Group,
     filter: Query,
     sort: Sort,
     swapped: bool,
 }
 
 impl Selection {
-    fn table<'a>(&self, model: &'a Comparison) -> &'a Arc<Table> {
-        model.table(if self.swapped {
-            self.category.swapped()
+    fn table(&self, model: &Comparison, cancel: &TransferCancel) -> anyhow::Result<Arc<Table>> {
+        let group = if self.swapped {
+            self.group.swapped()
         } else {
-            self.category
-        })
+            self.group
+        };
+        let pattern = (!self.filter.text.is_empty())
+            .then(|| self.filter.compile().context("Invalid message filter"))
+            .transpose()?;
+        model.matching_table(group, self.sort, pattern.as_ref(), cancel)
     }
 
     fn sides(&self) -> [usize; 2] {
@@ -157,22 +161,14 @@ pub struct Page {
 impl Page {
     fn load(
         selection: Selection,
-        base: Arc<Table>,
+        model: &Comparison,
+        reused: Option<Arc<Table>>,
         first: usize,
-        reuse: bool,
         cancel: &TransferCancel,
     ) -> anyhow::Result<Self> {
-        let table = if reuse {
-            base
-        } else {
-            let pattern = (!selection.filter.text.is_empty())
-                .then(|| selection.filter.compile().context("Invalid message filter"))
-                .transpose()?;
-            match (selection.sort, pattern.as_ref()) {
-                (Sort::Message, None) => base,
-                (Sort::Message, Some(pattern)) => Arc::new(base.filter(pattern, cancel)?),
-                (Sort::Largest, pattern) => Arc::new(base.rank(pattern, cancel)?),
-            }
+        let table = match reused {
+            Some(table) => table,
+            None => selection.table(model, cancel)?,
         };
         let rows = table.page(first, PAGE_SIZE, cancel)?;
         Ok(Self {
@@ -205,12 +201,12 @@ impl Browser {
             .find(|&category| model.table(category).len != 0)
             .unwrap_or(Category::New);
         let selection = Selection {
-            category,
+            group: Group::Category(category),
             filter: Query::default(),
             sort: Sort::default(),
             swapped: false,
         };
-        let page = Page::load(selection, model.table(category).clone(), 0, true, cancel)?;
+        let page = Page::load(selection, &model, None, 0, cancel)?;
         Ok(Box::new(Self {
             visit,
             model,
@@ -336,11 +332,11 @@ impl Browser {
                     .automation_name("Log change category")
                     .horizontal_alignment(HorizontalAlignment::Stretch)
                     .is_enabled(idle)
-                    .items_source(Category::ALL.map(Category::label))
+                    .items_source(Group::CHOICES.map(Group::label))
                     .selected_index(
-                        Category::ALL
+                        Group::CHOICES
                             .iter()
-                            .position(|&kind| kind == page.selection.category),
+                            .position(|&group| group == page.selection.group),
                     )
                     .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                         index.map_or(Message::ControlIdle, |index| {
@@ -401,10 +397,12 @@ impl Browser {
             ));
         }
         if page.rows.is_empty() {
-            let none = if page.selection.filter.text.is_empty() {
-                "No changes in this category"
-            } else {
+            let none = if !page.selection.filter.text.is_empty() {
                 "No changed messages match the filter"
+            } else if page.selection.group == Group::All {
+                "No changed messages in these snapshots"
+            } else {
+                "No changes in this category"
             };
             rows.push(KeyedView::new("empty", caption(none)));
         } else {
@@ -465,6 +463,13 @@ impl Browser {
             "Before {a} · After {b} · Change {}",
             signed_delta(a as u64, b as u64, |n| n.to_string())
         );
+        let counts = if self.page.selection.group == Group::All
+            && let Some(change) = row.change_label(before == 1)
+        {
+            format!("{change} · {counts}")
+        } else {
+            counts
+        };
         let open = self.expanded == Some(index);
         let visit = self.visit.clone();
         let details = if open {
@@ -581,13 +586,13 @@ impl Browser {
         let mut first = 0;
         let reuse = match change {
             Change::Category(index) => {
-                let Some(&category) = Category::ALL.get(index) else {
+                let Some(&group) = Group::CHOICES.get(index) else {
                     return;
                 };
-                if category == selection.category {
+                if group == selection.group {
                     return;
                 }
-                selection.category = category;
+                selection.group = group;
                 false
             }
             Change::Sort(index) => {
@@ -614,15 +619,12 @@ impl Browser {
             }
             Change::Swap => {
                 selection.swapped = !selection.swapped;
-                selection.category == Category::Frequency
+                selection.group == selection.group.swapped()
             }
             _ => return,
         };
-        let table = if reuse {
-            self.page.table.clone()
-        } else {
-            selection.table(&self.model).clone()
-        };
+        let reused = reuse.then(|| self.page.table.clone());
+        let model = self.model.clone();
         let pending = Pending::new();
         let ticket = pending.ticket.clone();
         let cancel = pending.cancel.clone();
@@ -636,7 +638,7 @@ impl Browser {
         ));
         ctx.spawn_background_with_rejection(
             move |_| {
-                let result = Page::load(selection, table, first, reuse, &cancel)
+                let result = Page::load(selection, &model, reused, first, &cancel)
                     .map_err(|error| format!("{error:#}"));
                 message(Action::PageReady(visit, ticket, result))
             },

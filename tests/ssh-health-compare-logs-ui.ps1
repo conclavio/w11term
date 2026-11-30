@@ -39,7 +39,10 @@ function Wait-Comparison {
 }
 
 function Set-MessageFilter([string]$Text) {
-    $filter = Wait-Until 'message filter' { Find-Element 'Filter log messages' }
+    $filter = Wait-Until 'enabled message filter' {
+        $field = Find-Element 'Filter log messages'
+        if ($field -and $field.Current.IsEnabled) { $field }
+    }
     $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
 }
 
@@ -183,6 +186,43 @@ try {
     Set-MessageFilter ''
     Click-Comparison 'Apply message filter'
     $null = Wait-Until 'clearing the filter restores the new messages' { Find-Element "Messages 1${dash}20 of 25" }
+
+    Select-NativeComboItem 'Log change category' 'All changes' -Close
+    $null = Wait-Until 'the combined category contains all 27 changed messages' {
+        (Find-Element "Messages 1${dash}20 of 27") -and (Find-Element 'missing response')
+    }
+    Set-MessageFilter '^(missing response|new message 23|retry operation)$'
+    Click-Comparison 'Apply message filter'
+    $null = Wait-Until 'one filter matches all three change types' {
+        (Find-Element "Messages 1${dash}3 of 3") -and
+            (Find-Element "New message${dot}Before 0${dot}After 7${dot}Change +7") -and
+            (Find-Element "Missing message${dot}Before 1${dot}After 0${dot}Change ${minus}1") -and
+            (Find-Element "Frequency changed${dot}Before 1${dot}After 2${dot}Change +1")
+    }
+    Select-NativeComboItem 'Log message sort order' 'Largest change first' -Close
+    Click-Comparison 'Swap Before and After logs'
+    $null = Wait-Until 'the combined results are relabeled in swapped order' {
+        (Find-Element "Messages 1${dash}3 of 3") -and
+            (Find-Element "Missing message${dot}Before 7${dot}After 0${dot}Change ${minus}7") -and
+            (Find-Element "New message${dot}Before 0${dot}After 1${dot}Change +1")
+    }
+    $combined = Export-Comparison 'Export current results' 'comparison-combined.md'
+    $top = $combined.IndexOf("$tick new message 23 $tick${dot}Missing message", [StringComparison]::Ordinal)
+    $next = $combined.IndexOf("$tick missing response $tick${dot}New message", [StringComparison]::Ordinal)
+    if (!$combined.Contains("Current results${dot}All changes") -or
+        !$combined.Contains("Sort${dot}Largest change first") -or
+        !$combined.Contains("$tick retry operation $tick${dot}Frequency changed") -or
+        $top -lt 0 -or $next -le $top -or $combined.Contains('special final alert')) {
+        throw 'Combined export lost the filter, ranking, or swapped classifications'
+    }
+    Click-Comparison 'Swap Before and After logs'
+    $null = Wait-Until 'the combined view restores the original role labels' {
+        Find-Element "New message${dot}Before 0${dot}After 7${dot}Change +7"
+    }
+    Select-NativeComboItem 'Log message sort order' 'Message text' -Close
+    Set-MessageFilter ''
+    Click-Comparison 'Apply message filter'
+    $null = Wait-Until 'clearing the filter restores the combined view' { Find-Element "Messages 1${dash}20 of 27" }
 
     Select-NativeComboItem 'Log change category' 'Missing messages' -Close
     $null = Wait-Until 'the missing message is reported' {
