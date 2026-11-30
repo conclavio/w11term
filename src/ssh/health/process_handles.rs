@@ -8,7 +8,9 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+mod compare;
 mod sockets;
+pub use compare::{HandleChange, HandleRow};
 pub use sockets::SocketDetails;
 
 const PROBE: &str = concat!(

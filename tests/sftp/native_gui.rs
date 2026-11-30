@@ -603,6 +603,17 @@ async fn native_ssh_health_processes_filter_rank_and_refresh() {
     fs::write(root.join("profile-start-ticks"), "7").unwrap();
     fs::write(root.join("process-details-mode"), "same-directory").unwrap();
     fixture_process_handles(root);
+    fs::write(
+        root.join("process-handles-updated"),
+        concat!(
+            "w11term-health-process-handles-v3\x007\x00socket:[90]\x000:02:7:90",
+            "\x003\x00/var/log/worker.log (deleted)\x0034:0100000:20:23",
+            "\x0011\x00/var/log/session.log\x000:0100001:20:31",
+            "\x008\x00socket:[91]\x000:02:7:91\x00end\x00complete\x00little\x0042",
+            "\x00tcp|90|0100007F:1F90|010200C0:C001|08\x00end\x00complete\x00",
+        ),
+    )
+    .unwrap();
     fs::create_dir(root.join("work area")).unwrap();
     fs::write(
         root.join("work area/working-note.txt"),
@@ -637,7 +648,7 @@ async fn native_ssh_health_processes_filter_rank_and_refresh() {
         .collect();
     assert_eq!(details.len(), 3, "{trace}");
     assert!(details.into_iter().all(|channel| channel != pty.trim()));
-    assert_handle_channels(root, pty.trim(), 2);
+    assert_handle_channels(root, pty.trim(), 3);
     let services = fs::read_to_string(root.join("services-trace")).unwrap();
     let lookups: Vec<_> = services
         .lines()

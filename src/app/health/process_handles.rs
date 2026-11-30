@@ -1,6 +1,7 @@
 use super::*;
+use chrono::{DateTime, Local};
 use std::num::NonZeroU32;
-use w11term::ssh::health::{ProcessHandle, ProcessHandles, SocketDetails};
+use w11term::ssh::health::{HandleChange, HandleRow, ProcessHandle, ProcessHandles, SocketDetails};
 
 const PAGE: usize = 20;
 pub(super) const TITLE: &str = "Open files and handles";
@@ -12,6 +13,8 @@ pub enum Action {
     Refresh(Arc<()>),
     Filter(Arc<()>, String),
     Page(Arc<()>, usize),
+    Baseline(Arc<()>, bool),
+    ChangesOnly(Arc<()>, bool),
     PrepareCapture(Arc<()>, u32, SocketDetails),
     Loaded(Arc<()>, Result<ProcessHandles, String>),
 }
@@ -22,10 +25,17 @@ pub(super) struct Browser {
     pub source: Connection,
     pub identity: (NonZeroU32, u64),
     pending: Option<Pending>,
-    result: Option<ProcessHandles>,
+    result: Option<Arc<Snapshot>>,
+    baseline: Option<Arc<Snapshot>>,
+    changes_only: bool,
     error: Option<String>,
     query: String,
     page: usize,
+}
+
+struct Snapshot {
+    observed_at: DateTime<Local>,
+    handles: ProcessHandles,
 }
 
 struct Pending {
@@ -50,34 +60,119 @@ impl Browser {
         self.pending.is_some()
     }
 
-    fn matches(&self) -> Vec<&ProcessHandle> {
+    fn rows<'a>(&'a self, result: &'a ProcessHandles) -> Vec<HandleRow<'a>> {
+        if let Some(baseline) = &self.baseline {
+            result.compare_to(&baseline.handles)
+        } else {
+            result
+                .entries
+                .iter()
+                .map(|handle| HandleRow {
+                    before: None,
+                    current: Some(handle),
+                    change: HandleChange::Unchanged,
+                })
+                .collect()
+        }
+    }
+
+    fn matches<'a>(&self, rows: Vec<HandleRow<'a>>) -> Vec<HandleRow<'a>> {
         let query = self.query.trim().to_lowercase();
         let number = query.parse::<u32>().ok();
-        self.result
-            .iter()
-            .flat_map(|result| &result.entries)
-            .filter(|handle| {
-                query.is_empty()
-                    || number == Some(handle.number)
-                    || kind(&handle.target).to_lowercase().contains(&query)
-                    || handle.socket.is_some_and(|socket| {
-                        socket.protocol.to_ascii_lowercase().contains(&query)
-                            || socket
-                                .state
-                                .is_some_and(|state| state.to_ascii_lowercase().contains(&query))
-                            || socket_addresses(socket)
-                                .to_ascii_lowercase()
-                                .contains(&query)
-                    })
-                    || display_target(&handle.target)
-                        .to_lowercase()
-                        .contains(&query)
+        rows.into_iter()
+            .filter(|row| {
+                (!self.changes_only || row.change.observed())
+                    && (query.is_empty()
+                        || number == Some(row.displayed().number)
+                        || matches_target(row.displayed(), &query)
+                        || row
+                            .previous_target()
+                            .is_some_and(|handle| matches_target(handle, &query)))
             })
             .collect()
     }
 
     fn set_page(&mut self, page: usize) {
-        self.page = page.min(self.matches().len().saturating_sub(1) / PAGE);
+        let count = self.result.as_ref().map_or(0, |snapshot| {
+            self.matches(self.rows(&snapshot.handles)).len()
+        });
+        self.page = page.min(count.saturating_sub(1) / PAGE);
+    }
+
+    fn comparison_controls(
+        &self,
+        rows: &[HandleRow<'_>],
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
+        let button = |label, pin| {
+            let visit = self.visit.clone();
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .is_enabled(!self.pending())
+                .on_click(ctx.callback(move |_| dispatch(Action::Baseline(visit.clone(), pin))))
+                .content(label)
+        };
+        let Some(baseline) = &self.baseline else {
+            return vec![KeyedView::new("baseline", button("Set baseline", true))];
+        };
+        let mut added = 0;
+        let mut removed = 0;
+        let mut changed = 0;
+        let mut incomplete = 0;
+        for row in rows {
+            match row.change {
+                HandleChange::Added => added += 1,
+                HandleChange::Removed => removed += 1,
+                HandleChange::TargetChanged => changed += 1,
+                HandleChange::Incomplete => incomplete += 1,
+                HandleChange::Unchanged => {}
+            }
+        }
+        let visit = self.visit.clone();
+        let mut controls = vec![
+            KeyedView::new(
+                "baseline",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(4.0)
+                    .children((
+                        button("Replace baseline", true),
+                        button("Clear baseline", false),
+                    )),
+            ),
+            KeyedView::new(
+                "baseline-time",
+                caption(&format!(
+                    "Baseline · {}",
+                    baseline.observed_at.format("%Y-%m-%d %H:%M:%S %:z")
+                )),
+            ),
+            KeyedView::new(
+                "comparison-summary",
+                caption(&format!(
+                    "{added} added · {removed} removed · {changed} changed target"
+                )),
+            ),
+        ];
+        if incomplete > 0 {
+            controls.push(KeyedView::new(
+                "comparison-incomplete",
+                caption(&format!("Incomplete comparisons · {incomplete}")),
+            ));
+        }
+        controls.push(KeyedView::new(
+            "changes-only",
+            CheckBox::new()
+                .is_checked(self.changes_only)
+                .on_is_checked_changed(
+                    ctx.callback(move |checked| {
+                        dispatch(Action::ChangesOnly(visit.clone(), checked))
+                    }),
+                )
+                .content("Changes only"),
+        ));
+        controls
     }
 
     pub fn view(
@@ -123,17 +218,22 @@ impl Browser {
             };
             body.push(KeyedView::new("error", caption(&label)));
         }
-        let Some(result) = &self.result else {
+        let Some(snapshot) = &self.result else {
             return body;
         };
-        let matches = self.matches();
+        let result = &snapshot.handles;
+        let rows = self.rows(result);
+        body.extend(self.comparison_controls(&rows, ctx));
+        let total = rows.len();
+        let matches = self.matches(rows);
+        let noun = if self.baseline.is_some() {
+            "descriptor numbers"
+        } else {
+            "handles"
+        };
         body.push(KeyedView::new(
             "count",
-            caption(&format!(
-                "{} of {} handles",
-                matches.len(),
-                result.entries.len()
-            )),
+            caption(&format!("{} of {total} {noun}", matches.len())),
         ));
         if result.limited {
             body.push(KeyedView::new(
@@ -173,7 +273,8 @@ impl Browser {
                 .into_iter()
                 .skip(self.page * PAGE)
                 .take(PAGE)
-                .map(|handle| {
+                .map(|row| {
+                    let handle = row.displayed();
                     let target = display_target(&handle.target);
                     let label = match handle.socket {
                         Some(socket) => match socket.state {
@@ -197,7 +298,9 @@ impl Browser {
                     let capture = handle
                         .socket
                         .filter(|socket| {
-                            result.capture_namespace.is_some() && socket.packet_filter().is_some()
+                            row.current.is_some()
+                                && result.capture_namespace.is_some()
+                                && socket.packet_filter().is_some()
                         })
                         .map_or_else(View::empty, |socket| {
                             let number = handle.number;
@@ -212,10 +315,34 @@ impl Browser {
                                 }))
                                 .content("Prepare packet capture")
                         });
+                    let status = match row.change {
+                        HandleChange::Unchanged => "",
+                        HandleChange::Added => "Added",
+                        HandleChange::Removed => "Removed",
+                        HandleChange::TargetChanged => "Changed target",
+                        HandleChange::Incomplete if row.current.is_none() => {
+                            "Missing from limited current snapshot"
+                        }
+                        HandleChange::Incomplete if row.before.is_none() => {
+                            "Missing from limited baseline"
+                        }
+                        HandleChange::Incomplete => "Target or endpoint unavailable in comparison",
+                    };
+                    let status = if status.is_empty() {
+                        View::empty()
+                    } else {
+                        caption(&format!("FD {} · {status}", handle.number)).into()
+                    };
+                    let before = row.previous_target().map_or_else(View::empty, |previous| {
+                        caption(&previous_description(previous))
+                            .is_text_selection_enabled(true)
+                            .into()
+                    });
                     KeyedView::new(
                         format!("fd:{}", handle.number),
                         StackPanel::new().spacing(2.0).children((
                             TextBlock::new().text(label),
+                            status,
                             TextBlock::new()
                                 .text(target)
                                 .is_text_selection_enabled(true)
@@ -230,6 +357,7 @@ impl Browser {
                             } else {
                                 caption(&metadata).into()
                             },
+                            before,
                             capture,
                         )),
                     )
@@ -237,6 +365,36 @@ impl Browser {
         );
         body
     }
+}
+
+fn matches_target(handle: &ProcessHandle, query: &str) -> bool {
+    kind(&handle.target).to_lowercase().contains(query)
+        || handle.socket.is_some_and(|socket| {
+            socket.protocol.to_ascii_lowercase().contains(query)
+                || socket
+                    .state
+                    .is_some_and(|state| state.to_ascii_lowercase().contains(query))
+                || socket_addresses(socket)
+                    .to_ascii_lowercase()
+                    .contains(query)
+        })
+        || display_target(&handle.target)
+            .to_lowercase()
+            .contains(query)
+}
+
+fn previous_description(handle: &ProcessHandle) -> String {
+    let mut text = format!("Before · {}", display_target(&handle.target));
+    if let Some(mount) = handle.mount_id {
+        text.push_str(&format!(" · Mount ID {mount}"));
+    }
+    if let Some(inode) = handle.inode {
+        text.push_str(&format!(" · Inode {inode}"));
+    }
+    if let Some(socket) = handle.socket {
+        text.push_str(&format!(" · {}", socket_addresses(socket)));
+    }
+    text
 }
 
 fn socket_addresses(socket: SocketDetails) -> String {
@@ -299,6 +457,8 @@ impl TerminalApp {
                     identity,
                     pending: None,
                     result: None,
+                    baseline: None,
+                    changes_only: false,
                     error: None,
                     query: String::new(),
                     page: 0,
@@ -312,8 +472,9 @@ impl TerminalApp {
                 && Arc::ptr_eq(&browser.visit, &visit)
                 && !browser.pending()
                 && let Some(result) = &browser.result
-                && let Some(namespace) = result.capture_namespace
+                && let Some(namespace) = result.handles.capture_namespace
                 && result
+                    .handles
                     .entries
                     .iter()
                     .any(|entry| entry.number == number && entry.socket == Some(expected))
@@ -347,6 +508,25 @@ impl TerminalApp {
             Action::Page(visit, page) if Arc::ptr_eq(&browser.visit, &visit) => {
                 browser.set_page(page)
             }
+            Action::Baseline(visit, true)
+                if Arc::ptr_eq(&browser.visit, &visit) && !browser.pending() =>
+            {
+                browser.baseline = browser.result.clone();
+                browser.page = 0;
+            }
+            Action::Baseline(visit, false)
+                if Arc::ptr_eq(&browser.visit, &visit) && !browser.pending() =>
+            {
+                browser.baseline = None;
+                browser.changes_only = false;
+                browser.page = 0;
+            }
+            Action::ChangesOnly(visit, checked)
+                if Arc::ptr_eq(&browser.visit, &visit) && browser.baseline.is_some() =>
+            {
+                browser.changes_only = checked;
+                browser.page = 0;
+            }
             Action::Loaded(ticket, result)
                 if browser
                     .pending
@@ -355,7 +535,10 @@ impl TerminalApp {
             {
                 match result {
                     Ok(result) => {
-                        browser.result = Some(result);
+                        browser.result = Some(Arc::new(Snapshot {
+                            observed_at: Local::now(),
+                            handles: result,
+                        }));
                         browser.error = None;
                         browser.set_page(browser.page);
                     }

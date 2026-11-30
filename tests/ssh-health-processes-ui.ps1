@@ -178,11 +178,38 @@ try {
     $null = Wait-Until 'filter by peer socket address' {
         (Find-Element '1 of 4 handles') -and (Find-Element 'socket:[90]') -and !(Find-Element 'socket:[91]')
     }
+    $handles.GetCurrentPattern($value).SetValue('')
+    Click-ProcessView 'Set baseline'
+    $null = Wait-Until 'the baseline starts with zero observed changes' {
+        Find-Element "0 added${dot}0 removed${dot}0 changed target"
+    }
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    [IO.File]::Copy((Join-Path $fixture 'process-handles-updated'), (Join-Path $fixture 'process-handles-output'), $true)
+    Click-ProcessView 'Refresh open files and handles'
+    $null = Wait-Until 'comparison distinguishes one added, removed, and replaced target' {
+        (Find-Element "1 added${dot}1 removed${dot}1 changed target") -and
+            (Find-Element '3 of 5 descriptor numbers') -and
+            (Find-Element "FD 3${dot}Changed target") -and
+            (Find-Element "Before${dot}/var/log/worker.log (deleted)${dot}Mount ID 20${dot}Inode 22") -and
+            (Find-Element "FD 5${dot}Removed") -and (Find-Element "FD 11${dot}Added") -and
+            !(Find-Element 'socket:[90]')
+    }
+    $handles = Find-Element 'Filter open files and handles' $editType
+    $handles.GetCurrentPattern($value).SetValue('pipe:[84]')
+    $null = Wait-Until 'filter finds a removed handle from the baseline' {
+        (Find-Element '1 of 5 descriptor numbers') -and (Find-Element 'pipe:[84]')
+    }
     [IO.File]::WriteAllText((Join-Path $fixture 'process-handles-mode'), 'changed')
     Click-ProcessView 'Refresh open files and handles'
     $null = Wait-Until 'refresh refuses a changed PID and identifies the previous result' {
         (Get-NativeTextLabels | Where-Object { $_.Contains("Previous result${dot}") -and $_.Contains('This PID now belongs to a different process.') }) -and
-            (Find-Element '1 of 4 handles') -and (Find-Element 'socket:[90]')
+            (Find-Element "1 added${dot}1 removed${dot}1 changed target") -and
+            (Find-Element '1 of 5 descriptor numbers') -and (Find-Element 'pipe:[84]')
+    }
+    Click-ProcessView 'Clear baseline'
+    $null = Wait-Until 'clearing the baseline returns to the current snapshot' {
+        (Find-Element '0 of 4 handles') -and !(Find-Element 'pipe:[84]') -and
+            !(Find-Element 'Changes only')
     }
     Click-ProcessView 'Back to process details'
     $null = Wait-Until 'Back restores the selected process details' { Find-Element '/usr/bin/worker' }
