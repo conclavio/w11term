@@ -66,6 +66,7 @@ pub enum Action {
     SavedHistoryExpanded(Arc<()>, usize, bool),
     SavedHistoryInterval(Arc<()>, usize),
     ToggleSavedHistoryBaseline(Arc<()>),
+    SavedHistoryChangesOnly(Arc<()>, bool),
     Resize(u64, width::Action),
 }
 
@@ -629,6 +630,9 @@ impl TerminalApp {
                 self.select_saved_health_interval(&visit, interval)
             }
             Action::ToggleSavedHistoryBaseline(visit) => self.toggle_saved_health_baseline(&visit),
+            Action::SavedHistoryChangesOnly(visit, enabled) => {
+                self.filter_saved_health_intervals(&visit, enabled)
+            }
             Action::Resize(epoch, action) => self.resize_health(epoch, action),
             Action::Sample(ticket, result)
                 if self

@@ -346,6 +346,16 @@ try {
             (Find-Element "I/O some${dot}Before 9.75%${dot}After 2.50%${dot}Change ${minus}7.25 pp") -and
             (Find-Element "RX Before 4.0 KiB/s${dot}After 8.0 KiB/s${dot}Change +4.0 KiB/s${dot}TX Before 0 B/s${dot}After 0 B/s${dot}Change 0 B/s")
     }
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    $null = Wait-Until 'the filter hides unchanged directions and keeps recorded changes' {
+        (Find-Element "RX Before 4.0 KiB/s${dot}After 8.0 KiB/s${dot}Change +4.0 KiB/s") -and
+            !(Find-Element "RX Before 4.0 KiB/s${dot}After 8.0 KiB/s${dot}Change +4.0 KiB/s${dot}TX Before 0 B/s${dot}After 0 B/s${dot}Change 0 B/s") -and
+            !(Find-Element "Swap used${dot}Before Unavailable${dot}After Unavailable")
+    }
+    Select-NativeComboItem $selector "10 s before latest${dot}$olderLabel" -Close
+    $null = Wait-Until 'comparing an interval with itself shows the empty changes state' {
+        (Find-Element 'No differences in the readings') -and !(Find-Element "RAM used${dot}Before 74%${dot}After 74%${dot}Change 0 pp")
+    }
     Select-NativeComboItem $selector "5 s before latest${dot}No sample" -Close
     $null = Wait-Until 'comparing with a gap shows unavailable readings without a delta' {
         (Find-Element 'No readings were recorded in this interval.') -and
@@ -354,6 +364,7 @@ try {
     Click-HealthSnapshot 'Clear interval baseline'
     $null = Wait-Until 'clearing the baseline restores the gap without comparison rows' {
         (Find-Element 'No readings were recorded in this interval.') -and
+            !(Find-Element 'Changes only') -and
             !(Find-Element "RAM used${dot}Before 74%${dot}After Unavailable")
     }
     Click-HealthSnapshot 'Return to diagnostics overview'

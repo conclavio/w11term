@@ -1,7 +1,7 @@
 use super::*;
 
 mod compare;
-use compare::{Unit, paired};
+use compare::{Unit, paired, visible};
 
 const SELECTOR: &str = "SSH Health history interval";
 
@@ -9,6 +9,7 @@ pub(super) fn view(
     window: &Window,
     selected: usize,
     baseline: Option<usize>,
+    changes_only: bool,
     peaks: &Arc<[peaks::Jump]>,
     visit: &Arc<()>,
     ctx: &ViewContext<TerminalApp>,
@@ -26,12 +27,26 @@ pub(super) fn view(
     };
     let current = slot(selected);
     let baseline = baseline.and_then(slot);
+    let changes_only = baseline.is_some() && changes_only;
     let content = if current.is_some() || baseline.is_some() {
-        measurements([baseline, current])
+        measurements([baseline, current], changes_only)
     } else {
         caption("No readings were recorded in this interval.").into()
     };
     let interval_visit = visit.clone();
+    let filter_visit = visit.clone();
+    let filter = baseline.map_or_else(View::empty, |_| {
+        CheckBox::new()
+            .automation_name("Changes only")
+            .is_checked(changes_only)
+            .on_is_checked_changed(ctx.callback(move |enabled| {
+                Message::Health(Action::SavedHistoryChangesOnly(
+                    filter_visit.clone(),
+                    enabled,
+                ))
+            }))
+            .content("Changes only")
+    });
     let selector = ComboBox::new()
         .automation_name(SELECTOR)
         .horizontal_alignment(HorizontalAlignment::Stretch)
@@ -51,6 +66,7 @@ pub(super) fn view(
                 peaks::button(peaks, visit, ctx),
                 baseline_button(baseline.is_some(), current.is_some(), visit, ctx),
             )),
+        filter,
         content,
     ))
 }
@@ -101,7 +117,7 @@ fn interval_label(age: u64, timestamp: Option<DateTime<FixedOffset>>) -> String 
     format!("{offset} · {time}")
 }
 
-fn measurements([before, after]: [Option<&Slot>; 2]) -> View {
+fn measurements([before, after]: [Option<&Slot>; 2], changes_only: bool) -> View {
     let compare = before.is_some();
     let stamp = |slot: &Slot| {
         slot.last_sampled_at.map(|sample| {
@@ -111,12 +127,8 @@ fn measurements([before, after]: [Option<&Slot>; 2]) -> View {
                 .to_string()
         })
     };
-    let summary_row = |name, measurement: fn(&Slot) -> Option<u8>| {
-        percentage(
-            name,
-            [before.and_then(measurement), after.and_then(measurement)],
-            compare,
-        )
+    let pair = |measurement: fn(&Slot) -> Option<u8>| {
+        [before, after].map(|slot| slot.and_then(measurement))
     };
     let summary = [
         KeyedView::new(
@@ -140,16 +152,23 @@ fn measurements([before, after]: [Option<&Slot>; 2]) -> View {
                 "Peak readings during this interval"
             }),
         ),
-        KeyedView::new("cpu", summary_row("Total CPU", |slot| slot.total)),
-        KeyedView::new("ram", summary_row("RAM used", |slot| slot.memory.ram)),
-        KeyedView::new("swap", summary_row("Swap used", |slot| slot.memory.swap)),
     ];
+    let totals = [
+        ("Total CPU", pair(|slot| slot.total)),
+        ("RAM used", pair(|slot| slot.memory.ram)),
+        ("Swap used", pair(|slot| slot.memory.swap)),
+    ]
+    .into_iter()
+    .filter(|(_, pair)| visible(pair, changes_only))
+    .map(|(name, pair)| KeyedView::new(name, percentage(name, pair, compare)));
     let values =
         |slot: Option<&Slot>| slot.map_or([None; pressure::METRICS.len()], |slot| slot.pressure);
     let pressure = pressure::METRICS
         .into_iter()
         .zip(values(before).into_iter().zip(values(after)))
-        .filter(|(_, (before, after))| before.is_some() || after.is_some())
+        .filter(|(_, (before, after))| {
+            (before.is_some() || after.is_some()) && visible(&[*before, *after], changes_only)
+        })
         .map(|(name, (before, after))| {
             let value = Unit::Pressure.reading([before, after], compare);
             KeyedView::new(name, caption(&format!("{name} · {value}")))
@@ -159,12 +178,23 @@ fn measurements([before, after]: [Option<&Slot>; 2]) -> View {
         paired(
             before.map(|slot| &slot.network),
             after.map(|slot| &slot.network),
+            changes_only,
         ),
         move |(id, pair)| {
             let name = display(&String::from_utf8_lossy(&id.name));
-            let rx = Unit::Throughput.reading(pair.map(|rates| rates.map(|(rx, _)| rx)), compare);
-            let tx = Unit::Throughput.reading(pair.map(|rates| rates.map(|(_, tx)| tx)), compare);
-            detail(&link_title(id, &name), &format!("RX {rx} · TX {tx}"))
+            let rx = field(
+                "RX",
+                pair.map(|rates| rates.map(|(rx, _)| rx)),
+                compare,
+                changes_only,
+            );
+            let tx = field(
+                "TX",
+                pair.map(|rates| rates.map(|(_, tx)| tx)),
+                compare,
+                changes_only,
+            );
+            detail(&link_title(id, &name), &join([rx, tx]))
         },
     );
     let devices = rows(
@@ -172,30 +202,32 @@ fn measurements([before, after]: [Option<&Slot>; 2]) -> View {
         paired(
             before.map(|slot| &slot.block),
             after.map(|slot| &slot.block),
+            changes_only,
         ),
         move |(id, pair)| {
             let name = display(&String::from_utf8_lossy(&id.name));
-            let busy = Unit::Percent.reading(
-                pair.map(|value| value.map(|usage| usage.busy_percent)),
-                compare,
-            );
-            let read = Unit::Throughput.reading(
+            let busy = pair.map(|value| value.map(|usage| usage.busy_percent));
+            let busy = visible(&busy, changes_only).then(|| {
+                let value = Unit::Percent.reading(busy, compare);
+                if compare {
+                    format!("Busy {value}")
+                } else {
+                    format!("{value} busy")
+                }
+            });
+            let read = field(
+                "Read",
                 pair.map(|value| value.map(|usage| usage.read_bytes_per_second)),
                 compare,
+                changes_only,
             );
-            let write = Unit::Throughput.reading(
+            let write = field(
+                "Write",
                 pair.map(|value| value.map(|usage| usage.write_bytes_per_second)),
                 compare,
+                changes_only,
             );
-            let busy = if compare {
-                format!("Busy {busy}")
-            } else {
-                format!("{busy} busy")
-            };
-            detail(
-                &disk_title(id, &name),
-                &format!("{busy} · Read {read} · Write {write}"),
-            )
+            detail(&disk_title(id, &name), &join([busy, read, write]))
         },
     );
     let cores = rows(
@@ -203,15 +235,32 @@ fn measurements([before, after]: [Option<&Slot>; 2]) -> View {
         paired(
             before.map(|slot| &slot.cores),
             after.map(|slot| &slot.cores),
+            changes_only,
         ),
         move |(id, pair)| percentage(&format!("CPU {id}"), *pair, compare).into(),
     );
-    StackPanel::new().spacing(3.0).keyed_children(
-        summary
-            .into_iter()
-            .chain(pressure)
-            .chain([links, devices, cores].into_iter().flatten()),
-    )
+    let mut readings: Vec<_> = totals
+        .chain(pressure)
+        .chain([links, devices, cores].into_iter().flatten())
+        .collect();
+    if changes_only && readings.is_empty() {
+        readings.push(KeyedView::new(
+            "no-changes",
+            caption("No differences in the readings"),
+        ));
+    }
+    StackPanel::new()
+        .spacing(3.0)
+        .keyed_children(summary.into_iter().chain(readings))
+}
+
+fn field(name: &str, pair: [Option<u64>; 2], compare: bool, changes_only: bool) -> Option<String> {
+    visible(&pair, changes_only)
+        .then(|| format!("{name} {}", Unit::Throughput.reading(pair, compare)))
+}
+
+fn join<const N: usize>(fields: [Option<String>; N]) -> String {
+    fields.into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
 fn percentage(name: &str, pair: [Option<u8>; 2], compare: bool) -> TextBlock {

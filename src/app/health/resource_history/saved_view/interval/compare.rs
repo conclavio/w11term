@@ -35,9 +35,14 @@ impl Unit {
     }
 }
 
-pub(super) fn paired<K: Clone + Ord, V: Copy>(
+pub(super) fn visible<T: PartialEq>(pair: &[Option<T>; 2], changes_only: bool) -> bool {
+    !changes_only || pair[0] != pair[1]
+}
+
+pub(super) fn paired<K: Clone + Ord, V: Copy + PartialEq>(
     before: Option<&BTreeMap<K, V>>,
     after: Option<&BTreeMap<K, V>>,
+    changes_only: bool,
 ) -> Arc<[(K, [Option<V>; 2])]> {
     let mut pairs = BTreeMap::<&K, [Option<V>; 2]>::new();
     for (side, readings) in [before, after].into_iter().enumerate() {
@@ -47,6 +52,7 @@ pub(super) fn paired<K: Clone + Ord, V: Copy>(
     }
     pairs
         .into_iter()
+        .filter(|(_, pair)| visible(pair, changes_only))
         .map(|(id, pair)| (id.clone(), pair))
         .collect()
 }
@@ -81,16 +87,27 @@ mod tests {
             name: (&b"eth0"[..]).into(),
             index,
         };
-        let before = BTreeMap::from([(interface(2), (4096, 0)), (interface(3), (10, 1))]);
-        let after = BTreeMap::from([(interface(3), (20, 0)), (interface(4), (2, 1))]);
-        let comparison = paired(Some(&before), Some(&after));
+        let before = BTreeMap::from([
+            (interface(2), (4096, 0)),
+            (interface(3), (10, 1)),
+            (interface(5), (0, 0)),
+        ]);
+        let after = BTreeMap::from([
+            (interface(3), (20, 0)),
+            (interface(4), (0, 0)),
+            (interface(5), (0, 0)),
+        ]);
+        let comparison = paired(Some(&before), Some(&after), true);
         assert_eq!(
             &*comparison,
             &[
                 (interface(2), [Some((4096, 0)), None]),
                 (interface(3), [Some((10, 1)), Some((20, 0))]),
-                (interface(4), [None, Some((2, 1))]),
+                (interface(4), [None, Some((0, 0))]),
             ]
         );
+        assert_eq!(paired(Some(&before), Some(&after), false).len(), 4);
+        assert!(!visible(&[None::<u64>, None], true));
+        assert!(visible(&[Some(4096), Some(4097)], true));
     }
 }

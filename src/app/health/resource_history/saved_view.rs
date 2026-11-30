@@ -48,6 +48,7 @@ impl Loaded {
         expanded: &[bool; SECTIONS.len()],
         selected_interval: usize,
         baseline: Option<usize>,
+        changes_only: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let time = self
@@ -85,6 +86,7 @@ impl Loaded {
                             &self.doc.window,
                             selected_interval,
                             baseline,
+                            changes_only,
                             &self.peaks,
                             visit,
                             ctx,
@@ -189,6 +191,7 @@ pub(in crate::app::health) enum State {
         expanded: [bool; SECTIONS.len()],
         selected_interval: usize,
         baseline: Option<usize>,
+        changes_only: bool,
     },
     Failed(String),
 }
@@ -211,7 +214,15 @@ impl State {
                 expanded,
                 selected_interval,
                 baseline,
-            } => loaded.view(visit, expanded, *selected_interval, *baseline, ctx),
+                changes_only,
+            } => loaded.view(
+                visit,
+                expanded,
+                *selected_interval,
+                *baseline,
+                *changes_only,
+                ctx,
+            ),
             Self::Failed(error) => caption(&display(error)).into(),
         };
         Grid::new()
@@ -286,6 +297,7 @@ impl TerminalApp {
                     expanded: [false; SECTIONS.len()],
                     selected_interval: SLOTS - 1,
                     baseline: None,
+                    changes_only: false,
                 }
             }
             Ok(None) => State::Failed("Opening saved SSH Health history was canceled.".into()),
@@ -335,10 +347,12 @@ impl TerminalApp {
             loaded,
             selected_interval,
             baseline,
+            changes_only,
             ..
         })) = &mut self.health.saved
             && Arc::ptr_eq(current, visit)
         {
+            *changes_only = false;
             *baseline = if baseline.is_none()
                 && loaded
                     .doc
@@ -351,6 +365,23 @@ impl TerminalApp {
             } else {
                 None
             };
+        }
+    }
+
+    pub(in crate::app::health) fn filter_saved_health_intervals(
+        &mut self,
+        visit: &Arc<()>,
+        enabled: bool,
+    ) {
+        if let Some(saved::ViewState::History(State::Ready {
+            visit: current,
+            baseline: Some(_),
+            changes_only,
+            ..
+        })) = &mut self.health.saved
+            && Arc::ptr_eq(current, visit)
+        {
+            *changes_only = enabled;
         }
     }
 }
