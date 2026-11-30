@@ -47,6 +47,7 @@ impl Loaded {
         visit: &Arc<()>,
         expanded: &[bool; SECTIONS.len()],
         selected_interval: usize,
+        baseline: Option<usize>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let time = self
@@ -83,6 +84,7 @@ impl Loaded {
                         (true, 0) => interval::view(
                             &self.doc.window,
                             selected_interval,
+                            baseline,
                             &self.peaks,
                             visit,
                             ctx,
@@ -186,6 +188,7 @@ pub(in crate::app::health) enum State {
         loaded: Box<Loaded>,
         expanded: [bool; SECTIONS.len()],
         selected_interval: usize,
+        baseline: Option<usize>,
     },
     Failed(String),
 }
@@ -207,7 +210,8 @@ impl State {
                 loaded,
                 expanded,
                 selected_interval,
-            } => loaded.view(visit, expanded, *selected_interval, ctx),
+                baseline,
+            } => loaded.view(visit, expanded, *selected_interval, *baseline, ctx),
             Self::Failed(error) => caption(&display(error)).into(),
         };
         Grid::new()
@@ -281,6 +285,7 @@ impl TerminalApp {
                     loaded,
                     expanded: [false; SECTIONS.len()],
                     selected_interval: SLOTS - 1,
+                    baseline: None,
                 }
             }
             Ok(None) => State::Failed("Opening saved SSH Health history was canceled.".into()),
@@ -321,6 +326,31 @@ impl TerminalApp {
             && index < SLOTS
         {
             *selected_interval = index;
+        }
+    }
+
+    pub(in crate::app::health) fn toggle_saved_health_baseline(&mut self, visit: &Arc<()>) {
+        if let Some(saved::ViewState::History(State::Ready {
+            visit: current,
+            loaded,
+            selected_interval,
+            baseline,
+            ..
+        })) = &mut self.health.saved
+            && Arc::ptr_eq(current, visit)
+        {
+            *baseline = if baseline.is_none()
+                && loaded
+                    .doc
+                    .window
+                    .intervals()
+                    .nth(*selected_interval)
+                    .is_some_and(|(_, slot)| slot.is_some())
+            {
+                Some(*selected_interval)
+            } else {
+                None
+            };
         }
     }
 }

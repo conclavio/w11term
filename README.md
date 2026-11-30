@@ -970,6 +970,8 @@ Expand **Inspect interval** and choose one of the five-second buckets to see its
 
 Use **Jump to peak** beside the interval selector to find the highest recorded reading for a metric. The menu includes the busiest logical CPU and the leading interface or disk for each device metric. Equal peaks open the most recent matching interval.
 
+Choose **Use interval as baseline** on a sampled bucket, then choose another bucket to see both readings and the change from the baseline. Percentages use percentage points for the change. Missing readings and replacement devices have no numeric delta. Use **Clear interval baseline** to return to a single interval.
+
 For a script, run `w11term-cli ssh-health-snapshot --pane ID --output-file PATH` to collect a fresh snapshot over an existing SSH connection. [SSH Health snapshot commands](CONTROL.md#collect-an-ssh-health-snapshot)
 
 Reopen the JSON from **Diagnostics overview → Open saved diagnostic…** or find it through **Find saved diagnostic…**. The read-only view displays sample times in the time zone of the Windows machine viewing the file, with the offset in effect at each sample. To launch directly into a snapshot without opening a terminal session, run `w11term --open-health-snapshot PATH`.

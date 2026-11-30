@@ -121,17 +121,10 @@ impl Unit {
     fn compare_covered(self, before: Option<u64>, after: Option<u64>, comparable: bool) -> Reading {
         let mut reading = sides(before, after, |value| self.format(value, false));
         if comparable && let (Some(before), Some(after)) = (before, after) {
-            let sign = if after < before {
-                "−"
-            } else if after > before {
-                "+"
-            } else {
-                ""
-            };
-            reading.text.push_str(&format!(
-                " · Change {sign}{}",
-                self.format(after.abs_diff(before), true)
-            ));
+            let delta = crate::diagnostic_text::signed_delta(before, after, |value| {
+                self.format(value, true)
+            });
+            reading.text.push_str(&format!(" · Change {delta}"));
         }
         reading
     }

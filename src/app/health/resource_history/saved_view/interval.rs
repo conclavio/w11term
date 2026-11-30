@@ -1,10 +1,14 @@
 use super::*;
 
+mod compare;
+use compare::{Unit, paired};
+
 const SELECTOR: &str = "SSH Health history interval";
 
 pub(super) fn view(
     window: &Window,
     selected: usize,
+    baseline: Option<usize>,
     peaks: &Arc<[peaks::Jump]>,
     visit: &Arc<()>,
     ctx: &ViewContext<TerminalApp>,
@@ -14,13 +18,19 @@ pub(super) fn view(
         .iter()
         .map(|&(age, slot)| interval_label(age, slot.and_then(|slot| slot.last_sampled_at)))
         .collect();
-    let content = intervals
-        .get(selected)
-        .and_then(|(_, slot)| *slot)
-        .map_or_else(
-            || caption("No readings were recorded in this interval.").into(),
-            |slot| measurements(slot),
-        );
+    let slot = |index| {
+        intervals
+            .get(index)
+            .and_then(|&(_, slot)| slot)
+            .map(Arc::as_ref)
+    };
+    let current = slot(selected);
+    let baseline = baseline.and_then(slot);
+    let content = if current.is_some() || baseline.is_some() {
+        measurements([baseline, current])
+    } else {
+        caption("No readings were recorded in this interval.").into()
+    };
     let interval_visit = visit.clone();
     let selector = ComboBox::new()
         .automation_name(SELECTOR)
@@ -34,11 +44,44 @@ pub(super) fn view(
         }));
     StackPanel::new().spacing(5.0).children((
         Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .column_spacing(5.0)
-            .children((selector, peaks::button(peaks, visit, ctx))),
+            .children((
+                selector,
+                peaks::button(peaks, visit, ctx),
+                baseline_button(baseline.is_some(), current.is_some(), visit, ctx),
+            )),
         content,
     ))
+}
+
+fn baseline_button(
+    pinned: bool,
+    sampled: bool,
+    visit: &Arc<()>,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let (label, glyph) = if pinned {
+        ("Clear interval baseline", "\u{e77a}")
+    } else {
+        ("Use interval as baseline", "\u{e718}")
+    };
+    let visit = visit.clone();
+    title_tools::button(label)
+        .grid_column(2)
+        .width(32.0)
+        .height(32.0)
+        .is_enabled(pinned || sampled)
+        .on_click(
+            ctx.callback(move |_| {
+                Message::Health(Action::ToggleSavedHistoryBaseline(visit.clone()))
+            }),
+        )
+        .content(
+            FontIcon::new()
+                .glyph(glyph)
+                .tooltip_with(title_tools::below(label)),
+        )
 }
 
 fn interval_label(age: u64, timestamp: Option<DateTime<FixedOffset>>) -> String {
@@ -58,67 +101,110 @@ fn interval_label(age: u64, timestamp: Option<DateTime<FixedOffset>>) -> String 
     format!("{offset} · {time}")
 }
 
-fn measurements(slot: &Slot) -> View {
-    let stamp = slot.last_sampled_at.map_or_else(View::empty, |sample| {
-        let time = sample
-            .with_timezone(&chrono::Local)
-            .format("%Y-%m-%d %H:%M:%S%.3f %:z");
-        caption(&format!("Last sample in interval · {time}")).into()
-    });
+fn measurements([before, after]: [Option<&Slot>; 2]) -> View {
+    let compare = before.is_some();
+    let stamp = |slot: &Slot| {
+        slot.last_sampled_at.map(|sample| {
+            sample
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S%.3f %:z")
+                .to_string()
+        })
+    };
+    let summary_row = |name, measurement: fn(&Slot) -> Option<u8>| {
+        percentage(
+            name,
+            [before.and_then(measurement), after.and_then(measurement)],
+            compare,
+        )
+    };
     let summary = [
-        KeyedView::new("sample", stamp),
-        KeyedView::new("peak-label", caption("Peak readings during this interval")),
-        KeyedView::new("cpu", percentage("Total CPU", slot.total)),
-        KeyedView::new("ram", percentage("RAM used", slot.memory.ram)),
-        KeyedView::new("swap", percentage("Swap used", slot.memory.swap)),
+        KeyedView::new(
+            "baseline",
+            before.and_then(stamp).map_or_else(View::empty, |time| {
+                caption(&format!("Baseline · {time}")).into()
+            }),
+        ),
+        KeyedView::new(
+            "sample",
+            after.and_then(stamp).map_or_else(
+                || caption("No readings were recorded in this interval."),
+                |time| caption(&format!("Last sample in interval · {time}")),
+            ),
+        ),
+        KeyedView::new(
+            "peak-label",
+            caption(if compare {
+                "Interval peak comparison"
+            } else {
+                "Peak readings during this interval"
+            }),
+        ),
+        KeyedView::new("cpu", summary_row("Total CPU", |slot| slot.total)),
+        KeyedView::new("ram", summary_row("RAM used", |slot| slot.memory.ram)),
+        KeyedView::new("swap", summary_row("Swap used", |slot| slot.memory.swap)),
     ];
+    let values =
+        |slot: Option<&Slot>| slot.map_or([None; pressure::METRICS.len()], |slot| slot.pressure);
     let pressure = pressure::METRICS
         .into_iter()
-        .zip(slot.pressure)
-        .filter_map(|(name, value)| {
-            let value = pressure_percent(u64::from(value?));
-            Some(KeyedView::new(name, caption(&format!("{name} · {value}"))))
+        .zip(values(before).into_iter().zip(values(after)))
+        .filter(|(_, (before, after))| before.is_some() || after.is_some())
+        .map(|(name, (before, after))| {
+            let value = Unit::Pressure.reading([before, after], compare);
+            KeyedView::new(name, caption(&format!("{name} · {value}")))
         });
     let links = rows(
         "Network traffic",
-        slot.network
-            .iter()
-            .map(|(id, rates)| (id.clone(), *rates))
-            .collect(),
-        |(id, (receive, transmit))| {
+        paired(
+            before.map(|slot| &slot.network),
+            after.map(|slot| &slot.network),
+        ),
+        move |(id, pair)| {
             let name = display(&String::from_utf8_lossy(&id.name));
-            detail(
-                &link_title(id, &name),
-                &format!("RX {}/s · TX {}/s", bytes(*receive), bytes(*transmit)),
-            )
+            let rx = Unit::Throughput.reading(pair.map(|rates| rates.map(|(rx, _)| rx)), compare);
+            let tx = Unit::Throughput.reading(pair.map(|rates| rates.map(|(_, tx)| tx)), compare);
+            detail(&link_title(id, &name), &format!("RX {rx} · TX {tx}"))
         },
     );
     let devices = rows(
         "Block devices",
-        slot.block
-            .iter()
-            .map(|(id, usage)| (id.clone(), *usage))
-            .collect(),
-        |(id, usage)| {
+        paired(
+            before.map(|slot| &slot.block),
+            after.map(|slot| &slot.block),
+        ),
+        move |(id, pair)| {
             let name = display(&String::from_utf8_lossy(&id.name));
+            let busy = Unit::Percent.reading(
+                pair.map(|value| value.map(|usage| usage.busy_percent)),
+                compare,
+            );
+            let read = Unit::Throughput.reading(
+                pair.map(|value| value.map(|usage| usage.read_bytes_per_second)),
+                compare,
+            );
+            let write = Unit::Throughput.reading(
+                pair.map(|value| value.map(|usage| usage.write_bytes_per_second)),
+                compare,
+            );
+            let busy = if compare {
+                format!("Busy {busy}")
+            } else {
+                format!("{busy} busy")
+            };
             detail(
                 &disk_title(id, &name),
-                &format!(
-                    "{}% busy · Read {}/s · Write {}/s",
-                    usage.busy_percent,
-                    bytes(usage.read_bytes_per_second),
-                    bytes(usage.write_bytes_per_second),
-                ),
+                &format!("{busy} · Read {read} · Write {write}"),
             )
         },
     );
     let cores = rows(
         "Logical CPUs",
-        slot.cores
-            .iter()
-            .map(|(&id, &percent)| (id, percent))
-            .collect(),
-        |(id, percent)| percentage(&format!("CPU {id}"), Some(*percent)).into(),
+        paired(
+            before.map(|slot| &slot.cores),
+            after.map(|slot| &slot.cores),
+        ),
+        move |(id, pair)| percentage(&format!("CPU {id}"), *pair, compare).into(),
     );
     StackPanel::new().spacing(3.0).keyed_children(
         summary
@@ -128,8 +214,8 @@ fn measurements(slot: &Slot) -> View {
     )
 }
 
-fn percentage(name: &str, value: Option<u8>) -> TextBlock {
-    let value = value.map_or_else(|| "Unavailable".into(), |percent| format!("{percent}%"));
+fn percentage(name: &str, pair: [Option<u8>; 2], compare: bool) -> TextBlock {
+    let value = Unit::Percent.reading(pair, compare);
     caption(&format!("{name} · {value}"))
 }
 

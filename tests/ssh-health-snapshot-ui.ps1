@@ -290,6 +290,13 @@ try {
         name = 'nvme0n1'; device_number = '259:0'; device_sequence = 21
         busy_percent = 60; read_bytes_per_second = 2048; write_bytes_per_second = 0
     })
+    $inspection.buckets[-1].peaks.network.interfaces = @([pscustomobject]@{
+        name = 'eth0'; ifindex = 12; receive_bytes_per_second = 8192; transmit_bytes_per_second = 0
+    })
+    $inspection.buckets[-1].peaks.block_io.devices = @([pscustomobject]@{
+        name = 'nvme0n1'; device_number = '259:0'; device_sequence = 22
+        busy_percent = 35; read_bytes_per_second = 4096; write_bytes_per_second = 0
+    })
     $inspection.buckets[-2].last_sampled_at = $null
     $inspection.buckets[-2].peaks = $null
     $inspectionPath = Join-Path $State 'inspect-health-history.json'
@@ -328,6 +335,26 @@ try {
         $chooser = Find-Element $selector ([System.Windows.Automation.ControlType]::ComboBox)
         $selection = $chooser.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
         throw "$_ Selected interval: $($selection | ForEach-Object { $_.Current.Name })"
+    }
+    Click-HealthSnapshot 'Use interval as baseline'
+    $latestLabel = $sampledAt.ToLocalTime().ToString('HH:mm:ss zzz', $invariant)
+    Select-NativeComboItem $selector "Latest${dot}$latestLabel" -Close
+    $minus = [char]0x2212
+    $null = Wait-Until 'an interval baseline shows signed percentage point and throughput changes' {
+        (Find-Element "Baseline${dot}$olderStamp") -and
+            (Find-Element "RAM used${dot}Before 74%${dot}After 25%${dot}Change ${minus}49 pp") -and
+            (Find-Element "I/O some${dot}Before 9.75%${dot}After 2.50%${dot}Change ${minus}7.25 pp") -and
+            (Find-Element "RX Before 4.0 KiB/s${dot}After 8.0 KiB/s${dot}Change +4.0 KiB/s${dot}TX Before 0 B/s${dot}After 0 B/s${dot}Change 0 B/s")
+    }
+    Select-NativeComboItem $selector "5 s before latest${dot}No sample" -Close
+    $null = Wait-Until 'comparing with a gap shows unavailable readings without a delta' {
+        (Find-Element 'No readings were recorded in this interval.') -and
+            (Find-Element "RAM used${dot}Before 74%${dot}After Unavailable")
+    }
+    Click-HealthSnapshot 'Clear interval baseline'
+    $null = Wait-Until 'clearing the baseline restores the gap without comparison rows' {
+        (Find-Element 'No readings were recorded in this interval.') -and
+            !(Find-Element "RAM used${dot}Before 74%${dot}After Unavailable")
     }
     Click-HealthSnapshot 'Return to diagnostics overview'
     Click-HealthSnapshot "Reopen $historyName"

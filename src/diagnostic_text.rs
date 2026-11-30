@@ -35,3 +35,12 @@ pub fn bytes(value: u64) -> String {
     }
     format!("{value} B")
 }
+
+pub fn signed_delta(before: u64, after: u64, magnitude: impl FnOnce(u64) -> String) -> String {
+    let sign = match after.cmp(&before) {
+        std::cmp::Ordering::Less => "−",
+        std::cmp::Ordering::Equal => "",
+        std::cmp::Ordering::Greater => "+",
+    };
+    format!("{sign}{}", magnitude(after.abs_diff(before)))
+}

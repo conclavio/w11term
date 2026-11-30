@@ -386,7 +386,11 @@ impl Window {
 }
 
 fn pressure_percent(basis_points: u64) -> String {
-    format!("{}.{:02}%", basis_points / 100, basis_points % 100)
+    format!("{}%", pressure_decimal(basis_points))
+}
+
+fn pressure_decimal(basis_points: u64) -> String {
+    format!("{}.{:02}", basis_points / 100, basis_points % 100)
 }
 
 fn rate_charts(
