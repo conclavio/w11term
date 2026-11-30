@@ -2110,6 +2110,8 @@ Add `--max-total-increase-ms`, `--max-slowest-increase-ms`, `--max-call-increase
 
 Use `--max-errno-increase ERRNO=N` to check one error code per syscall. Repeat the option for different uppercase error codes. A selected syscall with no occurrences of that code on one side has a count of zero for that side. The report identifies each limit with `metric: "errno"` and its `errno` field. Combine these limits with the aggregate error limit and the same syscall and PID filters.
 
+Set individual limits in the same run with `SYSCALL=N` or `SYSCALL=MS` for count or timing options, and `SYSCALL:ERRNO=N` for errno limits. The name matches the recorded syscall exactly within the active PID and text filters. You can combine a broad limit with limits for specific syscalls. Each scoped JSON entry includes `syscall` and `matched_syscalls`. A limit is inconclusive when its syscall is absent on both sides or excluded by the filters.
+
 The command writes its report for every outcome. A verified partial capture or different recorded capture presets make the check inconclusive with exit code 1. Otherwise, an observed increase over any limit exits with code 2. If no limit is exceeded, missing matched syscalls, unavailable timing for a checked metric, or incomplete records in the selected process scope also make the check inconclusive. Otherwise the check exits with code 0. `budget_check` includes the outcome for each limit and the syscall with the largest increase. Duration limits and increases are decimal nanosecond strings in JSON.
 
 Both `compare-syscall-summaries` and `compare-syscall-traces` accept `--working-report PATH` and `--failing-report PATH` for [saved syscall capture reports](#capture-linux-syscalls). Each supplied report must match the byte count and SHA-256 of the single trace file on that side. The JSON includes the verified `capture_outcome` for each supplied report. A user stop, time limit, or byte budget on either side makes a checked comparison inconclusive with exit code 1, even when all available records parse cleanly. The report still includes the observed changes and increases. A traced command that exits with a nonzero status is a completed capture and can still be compared.
@@ -2119,6 +2121,7 @@ Both `compare-syscall-summaries` and `compare-syscall-traces` accept `--working-
 ```powershell
 & $ctl compare-syscall-summaries --working '.\working.strace' --failing '.\failing.strace' --filter 'read' --max-total-increase-ms 1.25 --max-error-increase 0
 & $ctl compare-syscall-summaries --working '.\working.strace' --failing '.\failing.strace' --filter 'openat' --max-errno-increase EACCES=0 --max-errno-increase EIO=1
+& $ctl compare-syscall-summaries --working '.\working.strace' --failing '.\failing.strace' --max-error-increase openat=0 --max-errno-increase connect:ETIMEDOUT=0 --max-total-increase-ms read=3.5
 & $ctl compare-syscall-summaries --working '.\working.strace' --working-report '.\working.json' --failing '.\failing.strace' --failing-report '.\failing.json' --max-errno-increase EACCES=0
 ```
 

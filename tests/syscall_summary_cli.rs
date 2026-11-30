@@ -210,6 +210,86 @@ fn compares_syscall_totals_counts_and_slowest_evidence_across_different_pids() {
         "exceeded"
     );
 
+    let scoped = check(
+        &[
+            "--max-error-increase",
+            "1",
+            "--max-error-increase",
+            "write=0",
+            "--max-error-increase",
+            "openat=0",
+            "--max-errno-increase",
+            "write:ENOENT=0",
+            "--max-errno-increase",
+            "openat:ENOENT=0",
+            "--max-total-increase-ms",
+            "read=12",
+            "--max-call-increase",
+            "read=1",
+        ],
+        2,
+    );
+    let limits = scoped["budget_check"]["limits"].as_array().unwrap();
+    assert!(limits[0].get("syscall").is_none());
+    assert!(limits[0].get("matched_syscalls").is_none());
+    assert_eq!(
+        limits
+            .iter()
+            .map(|limit| limit["status"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "passed", "passed", "exceeded", "passed", "exceeded", "passed", "passed"
+        ]
+    );
+    assert_eq!(limits[1]["syscall"], "write");
+    assert_eq!(limits[1]["matched_syscalls"], 1);
+    assert!(limits[1]["largest_increase"].is_null());
+    assert_eq!(limits[4]["syscall"], "openat");
+    assert_eq!(limits[4]["errno"], "ENOENT");
+    assert_eq!(
+        limits[4]["largest_increase"],
+        json!({"syscall":"openat","delta":1})
+    );
+    assert_eq!(
+        limits[5]["largest_increase"],
+        json!({"syscall":"read","delta":"12000000"})
+    );
+    assert_eq!(scoped["syscalls"], comparison["syscalls"]);
+
+    let without_match = check(
+        &[
+            "--filter",
+            "read",
+            "--max-error-increase",
+            "openat=0",
+            "--max-call-increase",
+            "pread64=0",
+            "--max-call-increase",
+            "read=1",
+        ],
+        1,
+    );
+    let limits = without_match["budget_check"]["limits"].as_array().unwrap();
+    for limit in &limits[..2] {
+        assert_eq!(limit["matched_syscalls"], 0);
+        assert_eq!(limit["status"], "inconclusive");
+    }
+    assert_eq!(limits[2]["status"], "passed");
+    let prefix_only = check(&["--max-error-increase", "open=0"], 1);
+    assert_eq!(
+        prefix_only["budget_check"]["limits"][0]["matched_syscalls"],
+        0
+    );
+    let no_timing = check(&["--max-total-increase-ms", "write=0"], 1);
+    assert_eq!(
+        no_timing["budget_check"]["limits"][0]["matched_syscalls"],
+        1
+    );
+    assert_eq!(
+        no_timing["budget_check"]["limits"][0]["unavailable_syscalls"],
+        1
+    );
+
     let budget_file = "summary regression.json";
     let receipt = check(
         &[
@@ -288,6 +368,32 @@ fn compares_syscall_totals_counts_and_slowest_evidence_across_different_pids() {
         (
             &["--max-error-increase", "0", "--max-error-increase", "1"],
             "specify --max-error-increase only once",
+        ),
+        (
+            &[
+                "--max-error-increase",
+                "read=0",
+                "--max-error-increase",
+                "read=1",
+            ],
+            "only once per syscall scope",
+        ),
+        (
+            &["--max-call-increase", "open*=0"],
+            "Choose an exact syscall name",
+        ),
+        (
+            &["--max-errno-increase", ":ENOENT=0"],
+            "Choose an exact syscall name",
+        ),
+        (
+            &[
+                "--max-errno-increase",
+                "openat:ENOENT=0",
+                "--max-errno-increase",
+                "openat:ENOENT=1",
+            ],
+            "only once per errno (ENOENT)",
         ),
     ] {
         let rejected = command(flags);
