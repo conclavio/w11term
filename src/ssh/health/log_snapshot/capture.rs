@@ -18,6 +18,7 @@ use std::{
     io::{self, BufReader, Seek, Write},
 };
 use tokio::sync::oneshot;
+use wezterm_term::CommandTiming;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +64,24 @@ impl Bounds {
             from: from.timestamp(),
             before: before.timestamp(),
         })
+    }
+
+    pub(crate) fn cover_command(timing: CommandTiming) -> Result<Self> {
+        let started = timing
+            .started_unix_ms
+            .filter(|&ms| ms != 0)
+            .context("This command has no recorded start time")?;
+        ensure!(
+            timing.finished_unix_ms >= started,
+            "The command's recorded finish precedes its start"
+        );
+        // Keep both boundary seconds, including a command that finishes at an exact second.
+        let bounds = Self {
+            from: i64::try_from(started / 1000)?,
+            before: i64::try_from(timing.finished_unix_ms / 1000)? + 1,
+        };
+        bounds.range()?;
+        Ok(bounds)
     }
 
     fn range(self) -> Result<LogRange> {
@@ -199,5 +218,50 @@ impl Snapshot {
             }
         }
         output.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn includes_both_command_boundary_seconds_across_the_repeated_hour() -> Result<()> {
+        let started = DateTime::parse_from_rfc3339("2026-11-01T01:59:59.875-07:00")?;
+        let finished = DateTime::parse_from_rfc3339("2026-11-01T01:00:00-08:00")?;
+        let bounds = Bounds::cover_command(CommandTiming {
+            started_unix_ms: Some(started.timestamp_millis().try_into()?),
+            finished_unix_ms: finished.timestamp_millis().try_into()?,
+            duration_ms: Some(125),
+        })?;
+        assert_eq!(bounds.from, started.timestamp());
+        assert_eq!(bounds.before, finished.timestamp() + 1);
+        Ok(())
+    }
+
+    #[test]
+    fn permits_instant_commands_and_rejects_unknown_or_reversed_times() -> Result<()> {
+        let timing = CommandTiming {
+            started_unix_ms: Some(2500),
+            finished_unix_ms: 2500,
+            duration_ms: Some(0),
+        };
+        let bounds = Bounds::cover_command(timing)?;
+        assert_eq!((bounds.from, bounds.before), (2, 3));
+        assert!(
+            Bounds::cover_command(CommandTiming {
+                started_unix_ms: None,
+                ..timing
+            })
+            .is_err()
+        );
+        assert!(
+            Bounds::cover_command(CommandTiming {
+                finished_unix_ms: 2499,
+                ..timing
+            })
+            .is_err()
+        );
+        Ok(())
     }
 }

@@ -82,6 +82,8 @@ pub enum Request {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         connection_generation: Option<std::num::NonZeroU64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command_id: Option<std::num::NonZeroU64>,
         options: crate::ssh::health::log_snapshot::capture::Options,
         output_file: PathBuf,
     },
@@ -1602,11 +1604,18 @@ impl Registry {
             Request::SshHealthLog {
                 pane,
                 connection_generation,
+                command_id,
                 options,
                 output_file,
             } => {
-                self.ssh_health_log(pane, connection_generation, options, output_file)
-                    .await
+                self.ssh_health_log(
+                    pane,
+                    connection_generation,
+                    command_id,
+                    options,
+                    output_file,
+                )
+                .await
             }
             Request::SshHealthRecord {
                 pane,

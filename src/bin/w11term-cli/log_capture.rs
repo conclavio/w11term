@@ -13,7 +13,7 @@ pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] ssh-health-log --pane ID --output-file PATH ",
     "[--connection-generation N] [--journal | --service UNIT | --container FULL_ID] ",
     "[--severity all|notice|warning|error|critical] [--boot BOOT_ID] ",
-    "[--from TIME --before TIME] [--original-timestamps]"
+    "[--from TIME --before TIME | --command-id ID] [--original-timestamps]"
 );
 
 pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -> Result<Request> {
@@ -26,6 +26,7 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
     let mut boot = None;
     let mut from = None;
     let mut before = None;
+    let mut command_id = None;
     let mut original_timestamps = false;
     while let Some(flag) = args.next() {
         ensure!(seen.insert(flag.clone()), "Specify {flag} only once");
@@ -66,6 +67,13 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
             "--boot" => boot = Some(value()?),
             "--from" => from = Some(value()?),
             "--before" => before = Some(value()?),
+            "--command-id" => {
+                command_id = Some(
+                    value()?
+                        .parse()
+                        .context("--command-id requires a positive integer")?,
+                );
+            }
             "--original-timestamps" => original_timestamps = true,
             _ => bail!("Unknown option {flag} for {VERB}"),
         }
@@ -88,6 +96,16 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
         (Some(from), Some(before)) => Some(Bounds::parse(&from, &before)?),
         _ => bail!("Specify --from and --before together"),
     };
+    if command_id.is_some() {
+        ensure!(
+            generation.is_some(),
+            "--command-id requires --connection-generation"
+        );
+        ensure!(
+            range.is_none(),
+            "--command-id cannot be combined with --from or --before"
+        );
+    }
     let options = Options {
         source,
         range,
@@ -99,6 +117,7 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
             .filter(|&pane| pane != 0)
             .context("Provide a positive --pane ID")?,
         connection_generation: generation,
+        command_id,
         options,
         output_file: output_file.context("Specify --output-file for the SSH log snapshot")?,
     })
@@ -160,5 +179,41 @@ mod tests {
                 .map(str::to_owned);
             assert!(parse(args, Some(1)).is_err());
         }
+    }
+
+    #[test]
+    fn scopes_timed_command_capture_to_its_listed_generation() -> Result<()> {
+        let base = ["--output-file", "log.txt", "--command-id", "37"];
+        let parse_args = |extra: &[&str]| {
+            parse(
+                base.into_iter()
+                    .chain(extra.iter().copied())
+                    .map(str::to_owned),
+                Some(4),
+            )
+        };
+        assert!(
+            parse_args(&[])
+                .unwrap_err()
+                .to_string()
+                .contains("--connection-generation")
+        );
+        assert!(
+            parse_args(&[
+                "--connection-generation",
+                "5",
+                "--from",
+                "2026-01-01T00:01:00Z",
+                "--before",
+                "2026-01-01T00:02:00Z"
+            ])
+            .is_err()
+        );
+        let value = serde_json::to_value(parse_args(&["--connection-generation", "5"])?)?;
+        assert_eq!(value["pane"], 4);
+        assert_eq!(value["connection_generation"], 5);
+        assert_eq!(value["command_id"], 37);
+        assert!(value["options"].get("range").is_none());
+        Ok(())
     }
 }

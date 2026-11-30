@@ -1797,12 +1797,15 @@ The default source is the system journal. Use `--service UNIT` for a specific sy
 
 The default query asks for the latest 200 entries with a 256 KiB output limit. Supply both `--from` and `--before` for an inclusive start and exclusive end. A range has a 30-second deadline and a 128 MiB output limit. Plain dates and times use the Windows client's time zone. Include an offset for an hour that occurs twice. Recognized log timestamps and both range bounds carry the offset Windows applied at each instant. Use `--original-timestamps` to keep the server's log entry timestamps.
 
+For a completed shell command, use `--command-id ID` with the pane and connection generation returned by `list-commands` or `wait-command`. w11term captures the whole seconds containing the command's recorded start and finish and includes `command_id` in its receipt. It uses the Windows client's observed command times, so its clock and the server's log clock should agree. The command must still be retained and have a recorded start time. Use either a command ID or explicit range bounds.
+
 ```powershell
 w11term-cli ssh-health-log --pane 4 --journal --severity warning --output-file recent.txt
 w11term-cli ssh-health-log --pane 4 --service worker.service --from '2026-11-01 01:30:00 -07:00' --before '2026-11-01 01:30:00 -08:00' --output-file fallback.txt
+w11term-cli ssh-health-log --pane 4 --connection-generation 2 --command-id 37 --service worker.service --output-file deploy-37.txt
 ```
 
-The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connection_generation`, an absolute `output_file`, and `options`. The `options.source` object has a `kind` of `journal`, `service`, or `container`, with optional `severity` and `boot` for the journal, `unit` for a service, or `id` for a container. The optional `options.range` object takes absolute Unix seconds in `from` and `before`. The optional `options.original_timestamps` defaults to false.
+The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connection_generation`, an absolute `output_file`, and `options`. The `options.source` object has a `kind` of `journal`, `service`, or `container`, with optional `severity` and `boot` for the journal, `unit` for a service, or `id` for a container. The optional `options.range` object takes absolute Unix seconds in `from` and `before`. To use a command, pass `command_id` and `connection_generation` on the request and omit `options.range`. The optional `options.original_timestamps` defaults to false.
 
 #### SSH log comparison JSON
 

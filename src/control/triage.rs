@@ -89,11 +89,24 @@ impl Registry {
         &self,
         pane: u64,
         generation: Option<NonZeroU64>,
-        options: health_log::Options,
+        command_id: Option<NonZeroU64>,
+        mut options: health_log::Options,
         output_file: PathBuf,
     ) -> Result<Value> {
         options.validate()?;
         diagnostic_destination(&output_file, "SSH log snapshot")?;
+        if let Some(id) = command_id {
+            ensure!(
+                options.range.is_none(),
+                "Choose either a completed command or an explicit log range"
+            );
+            let generation =
+                generation.context("A command log capture requires --connection-generation")?;
+            let entry = self
+                .retained_command(pane, id.get(), generation.get())
+                .await?;
+            options.range = Some(health_log::Bounds::cover_command(entry.timing)?);
+        }
         let target = self.ssh_health_target(pane, generation).await?;
         let generation = target.connection_generation();
         let (_cancel, cancel) = oneshot::channel();
@@ -102,13 +115,17 @@ impl Registry {
             crate::transcript::save_with(&output_file, false, |file| {
                 snapshot.write(std::io::BufWriter::new(file))
             })?;
-            Ok(json!({
+            let mut reply = json!({
                 "pane": pane,
                 "connection_generation": generation,
                 "endpoint": snapshot.header.endpoint,
                 "source": snapshot.header.source,
                 "snapshot_path": output_file,
-            }))
+            });
+            if let Some(id) = command_id {
+                reply["command_id"] = id.get().into();
+            }
+            Ok(reply)
         })
         .await
         .context("Collecting the SSH log snapshot")?

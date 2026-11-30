@@ -6744,6 +6744,17 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
     };
     let root = remote.path();
     fs::write(root.join("docker-id"), "a".repeat(64)).unwrap();
+    fs::write(
+        root.join("copy-history.vt"),
+        b"\x1b]133;A\x07$ \x1b]133;B\x07fixture deploy\r\n\x1b]133;C\x07fixture-deploy-running\r\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("deferred-output.vt"),
+        b"\x1b]133;D;17\x07\r\nfixture-deploy-finished\r\n",
+    )
+    .unwrap();
+    fs::write(root.join("hold-shell-output"), []).unwrap();
     for (name, value) in [
         ("log-history-mode", "repeated-hour"),
         ("log-history-trace", ""),
@@ -6763,6 +6774,7 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
         fs::write(root.join(name), value).unwrap();
     }
     let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-log-capture-cli.ps1", &ssh, state.path());
 
     let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
@@ -6770,7 +6782,7 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
     let journal = fs::read_to_string(root.join("system-journal-trace")).unwrap();
     let ranges = fs::read_to_string(root.join("log-history-trace")).unwrap();
     assert_eq!(journal.lines().count(), 1);
-    assert_eq!(ranges.lines().count(), 2);
+    assert_eq!(ranges.lines().count(), 3);
     for line in journal.lines().chain(ranges.lines()) {
         let (channel, _) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell.trim());
