@@ -589,6 +589,14 @@ async fn native_ssh_health_processes_filter_rank_and_refresh() {
     fs::write(root.join("health-process-sample"), baseline).unwrap();
     fs::write(root.join("health-process-sample-second"), second).unwrap();
     fs::write(root.join("profile-start-ticks"), "7").unwrap();
+    fs::write(root.join("process-service-current-start"), "7").unwrap();
+    fs::write(root.join("services-mode"), "sample").unwrap();
+    fs::write(root.join("services-trace"), "").unwrap();
+    fs::write(
+        root.join("journal-output"),
+        "Confirmed worker service log\n",
+    )
+    .unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-health-processes-ui.ps1", &ssh, state.path());
@@ -603,6 +611,20 @@ async fn native_ssh_health_processes_filter_rank_and_refresh() {
         .collect();
     assert!(scans.len() >= 2, "{trace}");
     assert!(scans.into_iter().all(|channel| channel != pty.trim()));
+    let services = fs::read_to_string(root.join("services-trace")).unwrap();
+    let lookups: Vec<_> = services
+        .lines()
+        .filter_map(|line| line.strip_prefix("process-service "))
+        .collect();
+    assert_eq!(lookups.len(), 2, "{services}");
+    assert!(lookups.iter().all(|lookup| lookup.ends_with(" 42 7")));
+    let journals: Vec<_> = services
+        .lines()
+        .filter_map(|line| line.strip_prefix("journal "))
+        .collect();
+    assert_eq!(journals.len(), 1, "{services}");
+    assert_ne!(journals[0], pty.trim());
+    assert!(services.contains("--unit='worker@demo.service'"));
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
     server.abort();
 }

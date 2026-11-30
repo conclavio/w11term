@@ -159,11 +159,10 @@ impl Panel {
             )
             || (self.saved.is_none()
                 && self.connection.is_some()
-                && (self.processes.is_some()
-                    || self
-                        .inventory
-                        .as_ref()
-                        .is_some_and(inventory::Browser::has_search_field)))
+                && self.inventory.as_ref().map_or(
+                    self.processes.is_some(),
+                    inventory::Browser::has_search_field,
+                ))
     }
 
     pub(super) fn showing_snapshot(&self) -> bool {
@@ -198,7 +197,13 @@ impl Panel {
 
     fn select(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
         self.connection = connection;
-        if let Some(inventory) = &mut self.inventory {
+        if self
+            .inventory
+            .as_ref()
+            .is_some_and(inventory::Browser::is_process_service)
+        {
+            self.inventory = None;
+        } else if let Some(inventory) = &mut self.inventory {
             inventory.reset();
         }
         if let Some(processes) = &mut self.processes {
@@ -601,7 +606,7 @@ impl TerminalApp {
             }
             Action::Control(action) => self.health_control_action(action, ctx),
             Action::Processes(process_list::Action::Profile(visit, pid, started))
-                if self.health.open =>
+                if self.health.open && self.health.inventory.is_none() =>
             {
                 if self.health.process_browser(&visit).is_some()
                     && let Some(Connection { pane, generation }) = self.health.connection
@@ -614,7 +619,14 @@ impl TerminalApp {
                     );
                 }
             }
-            Action::Processes(action) if self.health.open => self.health.process_action(action),
+            Action::Processes(process_list::Action::Journal(visit, pid, started))
+                if self.health.open && self.health.inventory.is_none() =>
+            {
+                self.open_process_service_journal(&visit, pid, started);
+            }
+            Action::Processes(action) if self.health.open && self.health.inventory.is_none() => {
+                self.health.process_action(action)
+            }
             Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
             Action::ToggleNetworkHistory(source, id) => self.toggle_network_history(source, id),
             Action::ToggleDiskHistory(source, id) => self.toggle_disk_history(source, id),

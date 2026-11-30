@@ -1,4 +1,5 @@
 use super::*;
+use std::num::NonZeroU32;
 use w11term::ssh::health::{
     CONTAINER_LOG_LINES, Container, ContainerId, JOURNAL_LINES, Journal, JournalBoot,
     JournalBootId, JournalFilter, JournalSeverity, LogFollow, LogRange, Service, ServiceUnit,
@@ -200,6 +201,7 @@ pub enum Data {
     List(Vec<Row>),
     Log(log::Snapshot, Option<LogRange>, JournalFilter),
     JournalBoots(Vec<JournalBoot>),
+    ProcessService(ServiceUnit),
 }
 
 pub struct Row {
@@ -220,6 +222,7 @@ enum Request {
     Inventory(Kind),
     Log(LogSource, Option<LogRange>),
     JournalBoots,
+    ProcessService(NonZeroU32, u64),
 }
 
 impl Request {
@@ -239,6 +242,9 @@ impl Request {
             Self::JournalBoots => target
                 .journal_boots_blocking(canceled)
                 .map(Data::JournalBoots),
+            Self::ProcessService(pid, started) => target
+                .process_service_blocking(pid, started, canceled)
+                .map(Data::ProcessService),
         }
     }
 }
@@ -298,6 +304,7 @@ pub(super) struct Browser {
     start_range: Option<LogRange>,
     return_label: &'static str,
     direct: bool,
+    process: Option<(NonZeroU32, u64)>,
     history: history::History,
     pending: Option<Pending>,
     started: bool,
@@ -376,6 +383,7 @@ impl Browser {
             start_range: None,
             return_label: "Back to Health",
             direct: false,
+            process: None,
             history: history::History::default(),
             pending: None,
             started: false,
@@ -384,6 +392,19 @@ impl Browser {
             action_review: None,
             refresh_state: false,
         }
+    }
+
+    pub(super) fn for_process(pid: NonZeroU32, started: u64) -> Self {
+        Self {
+            return_label: "Back to processes",
+            direct: true,
+            process: Some((pid, started)),
+            ..Self::new(Kind::Systemd)
+        }
+    }
+
+    pub(super) fn is_process_service(&self) -> bool {
+        self.process.is_some()
     }
 
     fn select_log(&mut self, source: LogSource, name: String) {
@@ -421,6 +442,8 @@ impl Browser {
                 && let Some((source, _)) = &self.selected
             {
                 Request::Log(source.clone(), self.history.requested)
+            } else if let Some((pid, started)) = self.process {
+                Request::ProcessService(pid, started)
             } else {
                 self.refresh_state = false;
                 Request::Inventory(self.kind)
@@ -469,6 +492,8 @@ impl Browser {
     pub(super) fn title(&self) -> &'static str {
         if self.system_journal() {
             SYSTEM_JOURNAL
+        } else if self.is_process_service() {
+            "Process service"
         } else {
             self.kind.labels().title
         }
@@ -478,13 +503,15 @@ impl Browser {
         let labels = self.kind.labels();
         if self.listing() {
             labels.refresh_list
+        } else if self.is_process_service() && self.selected.is_none() {
+            "Find process service"
         } else {
             self.log_labels().refresh
         }
     }
 
     pub(super) fn listing(&self) -> bool {
-        self.selected.is_none()
+        self.selected.is_none() && !self.is_process_service()
     }
 
     fn system_journal(&self) -> bool {
@@ -597,6 +624,12 @@ impl Browser {
         if !eligible {
             return body;
         }
+        if let Some((pid, _)) = self.process {
+            body.push(KeyedView::new(
+                "process",
+                caption(&format!("From PID {pid}")),
+            ));
+        }
         if let Some((source, name)) = &self.selected {
             let name = diagnostics::safe_text(name);
             let scope = if self.history.loaded.is_some()
@@ -666,7 +699,7 @@ impl Browser {
                 };
                 body.extend(log.view(log_labels.name, empty, can_save, ctx));
             }
-        } else {
+        } else if self.listing() {
             self.listing_view(&mut body, labels, ctx);
         }
         if let Some(pending) = &self.pending {
@@ -674,6 +707,7 @@ impl Browser {
                 Request::Inventory(_) => Some(labels.loading_list),
                 Request::Log(..) => Some(log_labels.loading),
                 Request::JournalBoots => None,
+                Request::ProcessService(..) => Some("Finding the systemd service…"),
             };
             if let Some(status) = status {
                 body.push(KeyedView::new("pending", caption(status)));
@@ -858,7 +892,9 @@ impl TerminalApp {
         self.health.history.interrupt();
         self.health.disk = None;
         self.health.device_mounts = None;
-        self.health.processes = None;
+        if !browser.is_process_service() {
+            self.health.processes = None;
+        }
         self.health.inventory = Some(browser);
     }
 
@@ -1034,6 +1070,10 @@ impl TerminalApp {
                             let visit = log.visit();
                             self.follow_health_log(&visit, ctx);
                         }
+                    }
+                    Ok(Data::ProcessService(unit)) => {
+                        let name = unit.name().to_owned();
+                        browser.select_log(LogSource::Target(InventoryTarget::Service(unit)), name);
                     }
                     Err(error) => browser.error = Some(error),
                     Ok(Data::JournalBoots(_)) => {}

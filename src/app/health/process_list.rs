@@ -1,5 +1,5 @@
 use super::*;
-use std::cmp::Reverse;
+use std::{cmp::Reverse, num::NonZeroU32};
 
 pub(super) const TITLE: &str = "Processes";
 pub(super) const REFRESH: &str = "Refresh processes";
@@ -27,6 +27,7 @@ pub enum Action {
     Order(Arc<()>, Order),
     Page(Arc<()>, usize),
     Profile(Arc<()>, u32, u64),
+    Journal(Arc<()>, u32, u64),
 }
 
 pub(super) struct Row {
@@ -66,22 +67,41 @@ impl Row {
         } else {
             &self.name
         };
-        let visit = visit.clone();
+        let profile_visit = visit.clone();
         let pid = self.pid;
         let started = self.started;
         let label = format!("Profile PID {pid}");
-        let profile = title_tools::button(&label)
-            .width(32.0)
-            .height(32.0)
-            .grid_column(3)
-            .vertical_alignment(VerticalAlignment::Center)
-            .is_enabled(can_profile)
-            .on_click(ctx.callback(move |_| message(Action::Profile(visit.clone(), pid, started))))
-            .content(
-                FontIcon::new()
-                    .glyph("\u{e9d2}")
-                    .tooltip_with(title_tools::below(label)),
-            );
+        let profile =
+            title_tools::button(&label)
+                .width(32.0)
+                .height(32.0)
+                .grid_column(3)
+                .vertical_alignment(VerticalAlignment::Center)
+                .is_enabled(can_profile)
+                .on_click(ctx.callback(move |_| {
+                    message(Action::Profile(profile_visit.clone(), pid, started))
+                }))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e9d2}")
+                        .tooltip_with(title_tools::below(label)),
+                );
+        let journal_visit = visit.clone();
+        let label = format!("Service journal for PID {pid}");
+        let journal =
+            title_tools::button(&label)
+                .width(32.0)
+                .height(32.0)
+                .grid_column(4)
+                .vertical_alignment(VerticalAlignment::Center)
+                .on_click(ctx.callback(move |_| {
+                    message(Action::Journal(journal_visit.clone(), pid, started))
+                }))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e8a5}")
+                        .tooltip_with(title_tools::below(label)),
+                );
         table().children((
             detail(name, &format!("PID {}", self.pid)),
             caption(&cpu)
@@ -95,6 +115,7 @@ impl Row {
                 .vertical_alignment(VerticalAlignment::Center)
                 .horizontal_alignment(HorizontalAlignment::Right),
             profile,
+            journal,
         ))
     }
 }
@@ -112,6 +133,12 @@ pub(super) struct Browser {
 }
 
 impl Browser {
+    fn contains_process(&self, pid: NonZeroU32, started: u64) -> bool {
+        self.rows
+            .iter()
+            .any(|row| row.pid == pid.get() && row.started == started)
+    }
+
     pub(super) fn new(reading: Option<&Reading>) -> Self {
         let mut browser = Self::default();
         browser.replace(reading);
@@ -307,6 +334,25 @@ impl Browser {
     }
 }
 
+impl TerminalApp {
+    pub(super) fn open_process_service_journal(&mut self, visit: &Arc<()>, pid: u32, started: u64) {
+        let Some((pid, source)) = NonZeroU32::new(pid).zip(self.health.connection) else {
+            return;
+        };
+        if self
+            .health
+            .process_browser(visit)
+            .is_some_and(|browser| browser.contains_process(pid, started))
+            && self.triage_session().is_some_and(|session| {
+                session.pane_id == source.pane
+                    && session.health_connection_generation() == Some(source.generation)
+            })
+        {
+            self.open_health_inventory(inventory::Browser::for_process(pid, started));
+        }
+    }
+}
+
 fn message(action: Action) -> Message {
     Message::Health(super::Action::Processes(action))
 }
@@ -317,6 +363,7 @@ fn table() -> Grid {
             GridLength::Star(1.0),
             GridLength::Pixel(48.0),
             GridLength::Pixel(64.0),
+            GridLength::Pixel(32.0),
             GridLength::Pixel(32.0),
         ])
         .column_spacing(6.0)

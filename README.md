@@ -932,6 +932,8 @@ Expand **Memory** to see RAM used and swap used over the same window. RAM used i
 
 Open **Processes** in SSH Health to browse the latest process sample. Filter by name or enter a PID for an exact match. Sort by CPU usage, resident memory, PID, or name. The view keeps your filter and sort order as samples refresh. A dash means a process still needs two comparable CPU readings. A partial reading can omit processes when the scan reaches its time or output bounds. Use a row's **Profile PID** action to open CPU capture settings for that process. Review checks its PID and start time on the selected SSH connection. Recording starts after you approve the review and choose a destination.
 
+Use a row’s journal icon to open its owning systemd system service’s journal. w11term checks the process start time around the systemd lookup so a reused PID cannot open an unrelated journal. The viewer supports the usual search, history, and live follow. **Back to processes** restores the process filter and sort. The remote system manager must be reachable through `busctl`. [systemd unit lookup](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html)
+
 ## Inspect Linux pressure stalls
 
 Open **Pressure stalls** in SSH Health to see how often workloads waited on CPU, memory, or I/O. The table shows the kernel’s 10-second, 1-minute, and 5-minute averages. **Some** measures time when at least one task stalled. **Full** measures time when all non-idle tasks stalled and is shown for memory and I/O. A dash marks a reading the host did not report. These metrics share the existing Health refresh. [Linux pressure stall information](https://docs.kernel.org/accounting/psi.html)

@@ -902,6 +902,32 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("/bin/sh -c '# w11term-health-process-service-v1")
+            && let Some((_, identity)) = command.rsplit_once(" w11term-health-process-service ")
+            && let Ok(started) = fs::read_to_string(self.root.join("process-service-current-start"))
+        {
+            let mut trace = fs::OpenOptions::new()
+                .append(true)
+                .open(self.root.join("services-trace"))?;
+            writeln!(trace, "process-service {c} {identity}")?;
+            s.channel_success(c)?;
+            if identity == format!("42 {}", started.trim()) {
+                s.data(c, b"s \"worker@demo.service\"\n".to_vec())?;
+                s.exit_status_request(c, 0)?;
+            } else {
+                s.extended_data(
+                    c,
+                    1,
+                    b"This PID now belongs to a different process. Select a current process in SSH Health.\n".to_vec(),
+                )?;
+                s.exit_status_request(c, 1)?;
+            }
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("services-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && (command.starts_with("/bin/sh -c '# w11term-systemd-services-v1")

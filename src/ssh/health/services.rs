@@ -1,9 +1,10 @@
 use super::{ChangeOutcome, ControlAction, JournalBootId, LogFollow, LogRange, Target, triage};
 use anyhow::{Context, Result, ensure};
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
 use tokio::sync::oneshot;
 
 const PROBE: &str = include_str!("../health-services.sh");
+const PROCESS_SERVICE_PROBE: &str = include_str!("../health-process-service.sh");
 const HEADER: &str = "w11term-systemd-services-v1";
 const MAX_SERVICES: usize = 4096;
 const QUERY_DEADLINE: Duration = Duration::from_secs(7);
@@ -184,6 +185,26 @@ impl Target {
         self.journal_blocking(Journal::Service(&unit), cancel)
     }
 
+    pub fn process_service_blocking(
+        self,
+        pid: NonZeroU32,
+        start_ticks: u64,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<ServiceUnit> {
+        let command = format!(
+            "/bin/sh -c {} w11term-health-process-service {pid} {start_ticks}",
+            triage::quote(PROCESS_SERVICE_PROBE),
+        );
+        let output = self.read_blocking(
+            "Resolve SSH process service",
+            command,
+            QUERY_DEADLINE,
+            4096,
+            cancel,
+        )?;
+        parse_process_service(&output)
+    }
+
     pub fn journal_blocking(
         self,
         journal: Journal<'_>,
@@ -244,6 +265,25 @@ impl Target {
             Err(error) => ChangeOutcome::NotSent(error.to_string()),
         }
     }
+}
+
+fn parse_process_service(bytes: &[u8]) -> Result<ServiceUnit> {
+    let value = std::str::from_utf8(bytes)?
+        .trim_end_matches(['\r', '\n'])
+        .strip_prefix("s ")
+        .context("Systemd did not return a service name")?;
+    let name: String = serde_json::from_str(value).context("Reading the systemd unit name")?;
+    let user_manager = name
+        .strip_prefix("user@")
+        .and_then(|instance| instance.strip_suffix(".service"))
+        .is_some_and(|uid| uid.parse::<u32>().is_ok());
+    ensure!(
+        name.ends_with(".service") && !user_manager,
+        "This process has no system service journal"
+    );
+    let unit = ServiceUnit::parse(&name)?;
+    ensure!(unit.has_journal(), "Select a specific service instance");
+    Ok(unit)
 }
 
 fn parse(bytes: &[u8]) -> Result<Vec<Service>> {
@@ -326,6 +366,27 @@ fn parse_installed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_lookup_accepts_one_literal_service_instance() -> Result<()> {
+        let unit = parse_process_service(br#"s "worker@host\\x2dgroup.service""#)?;
+        assert_eq!(unit.name(), r"worker@host\x2dgroup.service");
+        for invalid in [
+            r#"s "session-8.scope""#,
+            r#"s "user@1000.service""#,
+            r#"s "worker@.service""#,
+            r#"s "worker*.service""#,
+            r#"s "evil;run.service""#,
+            r#"o "/org/freedesktop/systemd1/unit/a_2eservice""#,
+            "s \"a.service\"\ns \"b.service\"",
+        ] {
+            assert!(
+                parse_process_service(invalid.as_bytes()).is_err(),
+                "{invalid}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn changes_one_literal_service_instance_with_a_fixed_systemctl_verb() -> Result<()> {

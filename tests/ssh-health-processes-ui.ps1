@@ -91,6 +91,40 @@ try {
     $null = Control @('focus-pane','--pane',"$remote")
     Wait-Focus $remote
     Filter-Processes '42'
+    Select-NativeComboItem 'Process order' 'Resident memory' -Close
+    Click-ProcessView 'Service journal for PID 42'
+    $null = Wait-Until 'process lookup opens the exact service journal' {
+        $log = Find-Element 'Service journal'
+        if ($log) {
+            $text = $log.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+            $text.Contains('Confirmed worker service log') -and
+                (Find-Element 'worker@demo.service') -and (Find-Element 'From PID 42')
+        }
+    }
+    $journalMarker = 'shell-live-with-process-service-journal/'
+    $journalPayload = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$crlf$journalMarker$crlf"))
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$journalPayload)
+    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3',$journalMarker)
+    Click-ProcessView 'Back to processes'
+    $null = Wait-Until 'return keeps the exact PID filter' {
+        $field = Find-Element 'Filter processes' $editType
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '42' -and
+            (Find-Element 'PID 42') -and !(Find-Element 'PID 222')
+    }
+    Filter-Processes 'worker'
+    $null = Wait-Until 'return keeps resident memory order' {
+        $small = Find-Element 'PID 42'
+        $large = Find-Element 'PID 222'
+        $small -and $large -and $large.Current.BoundingRectangle.Top -lt $small.Current.BoundingRectangle.Top
+    }
+    Filter-Processes '42'
+    [IO.File]::WriteAllText((Join-Path $fixture 'process-service-current-start'), '60')
+    Click-ProcessView 'Service journal for PID 42'
+    $null = Wait-Until 'a reused PID cannot open the old service journal' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains('This PID now belongs to a different process.') }) -and
+            !(Find-Element 'Service journal')
+    }
+    Click-ProcessView 'Back to processes'
     Click-ProcessView 'Profile PID 42'
     $null = Wait-Until 'the selected PID is pinned in the flame graph form' {
         (Find-Element 'Linux process ID: 42') -and !(Find-Element 'Record CPU profile' $button)
