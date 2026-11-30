@@ -6531,6 +6531,20 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     )
     .unwrap();
     fs::write(
+        root.join("service-runs-output"),
+        format!(
+            "records\n{}\n{}\n",
+            json!({"__REALTIME_TIMESTAMP":"1782864300000000","_SYSTEMD_INVOCATION_ID":"0123456789abcdef0123456789abcdef"}),
+            json!({"__REALTIME_TIMESTAMP":"1767225900000000","_SYSTEMD_INVOCATION_ID":OLDER_INVOCATION}),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("older-invocation-output"),
+        "older service run fixture\n",
+    )
+    .unwrap();
+    fs::write(
         root.join("live-log-invocation-output"),
         "pinned invocation follow\n",
     )
@@ -6573,7 +6587,12 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             .filter_map(|line| line.split_once(' '))
             .filter(|(kind, _)| matches!(
                 *kind,
-                "services" | "journal" | "details" | "main-process" | "invocation-journal"
+                "services"
+                    | "journal"
+                    | "details"
+                    | "main-process"
+                    | "invocation-journal"
+                    | "older-invocation"
             ))
             .all(|(_, channel)| channel != shell)
     );
@@ -6612,6 +6631,13 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         2
     );
     assert_follow_channels(root, shell, 3);
+    assert_eq!(
+        trace
+            .lines()
+            .filter(|line| line.starts_with("older-invocation "))
+            .count(),
+        1
+    );
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
     server.abort();
 }

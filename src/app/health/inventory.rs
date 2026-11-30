@@ -3,7 +3,8 @@ use std::num::NonZeroU32;
 use w11term::ssh::health::{
     CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerId, ContainerUsage, InvocationId,
     JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter, JournalSeverity, LogFollow,
-    LogRange, ProcessDetails, Service, ServiceDetails, ServiceMainProcess, ServiceUnit, Target,
+    LogRange, ProcessDetails, Service, ServiceDetails, ServiceMainProcess, ServiceRunList,
+    ServiceUnit, Target,
 };
 
 mod boots;
@@ -12,6 +13,7 @@ mod history;
 mod inspection;
 mod log;
 mod service_details;
+mod service_runs;
 pub(super) use history::{range_caption, range_label};
 pub(super) use log::offline as saved_log;
 pub(super) use w11term::ssh::health::log_snapshot::SYSTEM_JOURNAL_SOURCE as SYSTEM_JOURNAL;
@@ -213,6 +215,7 @@ pub enum Action {
     Inspect(Arc<()>, InventoryTarget),
     OpenUnitFile(Arc<()>, String),
     OpenInvocation(Arc<()>, InvocationId),
+    OpenServiceRuns(Arc<()>),
     InspectMainProcess(Arc<()>, ServiceMainProcess),
     BrowseMainProcessDirectory(Arc<()>),
     MonitorContainerUsage(Arc<()>, bool),
@@ -231,6 +234,7 @@ pub enum Data {
     ProcessService(ServiceUnit),
     Details(inspection::Details),
     MainProcess(Box<ProcessDetails>),
+    ServiceRuns(ServiceRunList),
     ContainerUsage(Option<Box<ContainerUsage>>),
 }
 
@@ -255,6 +259,7 @@ enum Request {
     ProcessService(NonZeroU32, u64),
     Inspect(InventoryTarget),
     MainProcess(ServiceMainProcess),
+    ServiceRuns(ServiceUnit),
     ContainerUsage(ContainerId),
 }
 
@@ -287,6 +292,9 @@ impl Request {
             Self::MainProcess(process) => target
                 .service_main_process_blocking(process, canceled)
                 .map(|details| Data::MainProcess(Box::new(details))),
+            Self::ServiceRuns(unit) => target
+                .service_runs_blocking(unit, canceled)
+                .map(Data::ServiceRuns),
             Self::ContainerUsage(id) => target
                 .container_usage_blocking(id, canceled)
                 .map(|usage| Data::ContainerUsage(usage.map(Box::new))),
@@ -677,7 +685,7 @@ impl Browser {
             && !self.history.editing()
             && self.action_review.is_none();
         let back = if let Some(inspection) = &self.inspection {
-            if inspection.showing_main_process() {
+            if inspection.showing_main_process() || inspection.showing_service_runs() {
                 "Back to service details".into()
             } else if self.listing() {
                 format!("Back to {}", labels.plural)
@@ -805,7 +813,10 @@ impl Browser {
                 Request::Log(..) => Some(log_labels.loading),
                 Request::JournalBoots => None,
                 Request::ProcessService(..) => Some("Finding the systemd service…"),
-                Request::Inspect(_) | Request::ContainerUsage(_) | Request::MainProcess(_) => None,
+                Request::Inspect(_)
+                | Request::ContainerUsage(_)
+                | Request::MainProcess(_)
+                | Request::ServiceRuns(_) => None,
             };
             if let Some(status) = status {
                 body.push(KeyedView::new("pending", caption(status)));
@@ -1087,7 +1098,7 @@ impl TerminalApp {
                 self.health.inventory = browser.invocation_return.take().map(|browser| *browser);
             }
             Action::Back if let Some(inspection) = &mut browser.inspection => {
-                if !inspection.close_main_process() {
+                if !inspection.back_to_details() {
                     browser.inspection = None;
                 }
                 browser.pending = None;
@@ -1201,6 +1212,13 @@ impl TerminalApp {
             {
                 inspection.open_main_process(process);
             }
+            Action::OpenServiceRuns(visit)
+                if !browser.pending()
+                    && let Some(inspection) = &mut browser.inspection
+                    && Arc::ptr_eq(&inspection.visit, &visit) =>
+            {
+                inspection.open_service_runs();
+            }
             Action::JournalSeverity(visit, severity)
                 if Arc::ptr_eq(&visit, &browser.visit) && browser.can_refresh() =>
             {
@@ -1296,7 +1314,8 @@ impl TerminalApp {
                         Data::JournalBoots(_)
                         | Data::Details(_)
                         | Data::ContainerUsage(_)
-                        | Data::MainProcess(_),
+                        | Data::MainProcess(_)
+                        | Data::ServiceRuns(_),
                     ) => {}
                 }
             }
@@ -1312,8 +1331,8 @@ impl TerminalApp {
             .filter(|browser| !browser.pending() && browser.invocation_return.is_none())
             .and_then(|browser| browser.inspection.as_ref())
             .filter(|inspection| Arc::ptr_eq(&inspection.visit, visit))
-            .and_then(|inspection| inspection.service_invocation())
-            .and_then(|(unit, observed)| (observed == &id).then(|| unit.clone()))
+            .and_then(|inspection| inspection.invocation_unit(&id))
+            .cloned()
         else {
             return;
         };
@@ -1322,13 +1341,22 @@ impl TerminalApp {
             .inventory
             .take()
             .expect("service inspection is open");
+        let return_label = if parent
+            .inspection
+            .as_ref()
+            .is_some_and(inspection::Inspection::showing_service_runs)
+        {
+            "Back to service runs"
+        } else {
+            "Back to service details"
+        };
         if let Some(log) = &mut parent.log {
             log.pause_follow();
         }
         let mut browser = Browser {
             invocation_return: Some(Box::new(parent)),
             direct: true,
-            return_label: "Back to service details",
+            return_label,
             ..Browser::new(Kind::Systemd)
         };
         let name = unit.name().to_owned();

@@ -52,6 +52,9 @@ const INVOCATION_JOURNAL_FILTER: &str = concat!(
 );
 
 #[cfg(feature = "ui-smoke")]
+const OLDER_INVOCATION: &str = "ffffffffffffffffffffffffffffffff";
+
+#[cfg(feature = "ui-smoke")]
 fn system_journal_fixture(root: &Path, command: &str, base: &str) -> Option<&'static str> {
     if !root.join("system-journal-mode").is_file() {
         return None;
@@ -1118,6 +1121,39 @@ impl server::Handler for Peer {
             };
             s.channel_success(c)?;
             s.data(c, response)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(body) = fs::read(self.root.join("service-runs-output"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("/bin/sh -c '# w11term-health-service-runs-v1")
+            && command.ends_with(" w11term-health-service-runs 'worker@canonical.service' 21 2049")
+        {
+            s.channel_success(c)?;
+            s.data(c, body)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(body) = fs::read(self.root.join("older-invocation-output"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.strip_prefix(
+                "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200",
+            ).is_some_and(|suffix| suffix == INVOCATION_JOURNAL_FILTER.replace(
+                "0123456789abcdef0123456789abcdef", OLDER_INVOCATION,
+            ))
+        {
+            writeln!(
+                fs::OpenOptions::new().append(true).open(self.root.join("services-trace"))?,
+                "older-invocation {c}"
+            )?;
+            s.channel_success(c)?;
+            s.data(c, body)?;
             s.exit_status_request(c, 0)?;
             s.eof(c)?;
             s.close(c)?;

@@ -2,6 +2,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -121,9 +122,31 @@ def check_invocation_journal():
     )
     result = [entry["MESSAGE"] for entry in map(json.loads, filtered.splitlines())]
     assert messages[0] in result and messages[1] not in result, result
+    check_service_runs(unit, observed[messages[0]], observed[messages[1]])
+
+
+def check_service_runs(unit, older, newer):
+    probe = PROBE.with_name("health-service-runs.sh")
+    output = subprocess.check_output(
+        ["sudo", "-n", "sh", probe, unit, "21", "2049"], text=True, timeout=12
+    )
+    mode, body = output.split("\n", 1)
+    help_text = subprocess.check_output(["journalctl", "--help"], text=True, timeout=5)
+    if "--list-invocations" in help_text:
+        assert mode == "invocations", output
+        rows = json.loads(body)
+        assert [row["invocation_id"] for row in rows] == [newer, older], rows
+        assert all(0 < row["first_entry"] <= row["last_entry"] for row in rows), rows
+    else:
+        assert mode == "records", output
+        rows = [json.loads(line) for line in body.splitlines()]
+        ids = [row.get("_SYSTEMD_INVOCATION_ID") for row in rows]
+        assert ids.index(newer) < ids.index(older), rows
+        assert all("MESSAGE" not in row for row in rows), rows
 
 
 if __name__ == "__main__":
-    check_live_service()
-    check_drop_ins()
+    if "--runs-only" not in sys.argv[1:]:
+        check_live_service()
+        check_drop_ins()
     check_invocation_journal()

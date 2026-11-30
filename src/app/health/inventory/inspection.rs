@@ -15,6 +15,7 @@ pub(super) struct Inspection {
     error: Option<String>,
     usage: container_details::Usage,
     main_process: Option<MainProcess>,
+    service_runs: Option<service_runs::Picker>,
 }
 
 struct MainProcess {
@@ -35,10 +36,14 @@ impl Inspection {
             error: None,
             usage: container_details::Usage::default(),
             main_process: None,
+            service_runs: None,
         }
     }
 
     pub fn title(&self) -> &'static str {
+        if self.showing_service_runs() {
+            return "Service runs";
+        }
         match (&self.target, self.showing_main_process()) {
             (_, true) => "Main process",
             (InventoryTarget::Service(_), false) => "Service details",
@@ -47,6 +52,9 @@ impl Inspection {
     }
 
     pub fn refresh_label(&self) -> &'static str {
+        if self.showing_service_runs() {
+            return "Refresh service runs";
+        }
         match (&self.target, self.showing_main_process()) {
             (_, true) => "Refresh main process",
             (InventoryTarget::Service(_), false) => "Refresh service details",
@@ -55,7 +63,9 @@ impl Inspection {
     }
 
     pub fn refresh(&mut self) {
-        if let Some(process) = &mut self.main_process {
+        if let Some(runs) = &mut self.service_runs {
+            runs.requested = true;
+        } else if let Some(process) = &mut self.main_process {
             process.requested = true;
             process.result = None;
         } else {
@@ -67,12 +77,25 @@ impl Inspection {
         self.main_process.is_some()
     }
 
-    pub fn close_main_process(&mut self) -> bool {
-        self.main_process.take().is_some()
+    pub fn back_to_details(&mut self) -> bool {
+        self.main_process.take().is_some() || self.service_runs.take().is_some()
+    }
+
+    pub fn showing_service_runs(&self) -> bool {
+        self.service_runs.is_some()
+    }
+
+    pub fn open_service_runs(&mut self) {
+        if let Some(details) = self.current_service() {
+            self.service_runs = Some(service_runs::Picker::new(
+                details.unit.clone(),
+                details.invocation_id.clone(),
+            ));
+        }
     }
 
     pub fn open_main_process(&mut self, target: ServiceMainProcess) {
-        if self.main_process.is_none() && self.service_main_process().as_ref() == Some(&target) {
+        if self.service_main_process().as_ref() == Some(&target) {
             self.main_process = Some(MainProcess {
                 visit: Arc::new(()),
                 target,
@@ -82,24 +105,30 @@ impl Inspection {
         }
     }
 
-    fn service_main_process(&self) -> Option<ServiceMainProcess> {
+    fn current_service(&self) -> Option<&ServiceDetails> {
+        if self.requested
+            || self.error.is_some()
+            || self.showing_main_process()
+            || self.showing_service_runs()
+        {
+            return None;
+        }
         let Details::Service(details) = self.details.as_ref()? else {
             return None;
         };
-        if self.requested || self.error.is_some() {
-            return None;
-        }
-        details.main_process()
+        Some(details)
     }
 
-    pub fn service_invocation(&self) -> Option<(&ServiceUnit, &InvocationId)> {
-        if self.requested || self.error.is_some() || self.showing_main_process() {
-            return None;
+    fn service_main_process(&self) -> Option<ServiceMainProcess> {
+        self.current_service()?.main_process()
+    }
+
+    pub fn invocation_unit(&self, id: &InvocationId) -> Option<&ServiceUnit> {
+        if let Some(runs) = &self.service_runs {
+            return runs.contains(id).then_some(&runs.unit);
         }
-        let Details::Service(details) = self.details.as_ref()? else {
-            return None;
-        };
-        Some((&details.unit, details.invocation_id.as_ref()?))
+        let details = self.current_service()?;
+        (details.invocation_id.as_ref() == Some(id)).then_some(&details.unit)
     }
 
     pub fn main_process_directory(&self, visit: &Arc<()>) -> Option<&str> {
@@ -111,6 +140,10 @@ impl Inspection {
     }
 
     pub fn next_request(&mut self) -> Option<Request> {
+        if let Some(runs) = &mut self.service_runs {
+            return std::mem::take(&mut runs.requested)
+                .then(|| Request::ServiceRuns(runs.unit.clone()));
+        }
         if let Some(process) = &mut self.main_process {
             return std::mem::take(&mut process.requested)
                 .then(|| Request::MainProcess(process.target.clone()));
@@ -131,13 +164,7 @@ impl Inspection {
     }
 
     pub fn configuration_location<'a>(&self, path: &'a str) -> Option<(&'a str, &'a str)> {
-        if self.requested || self.error.is_some() || self.showing_main_process() {
-            return None;
-        }
-        let Details::Service(details) = self.details.as_ref()? else {
-            return None;
-        };
-        details.configuration_location(path)
+        self.current_service()?.configuration_location(path)
     }
 
     pub fn finish(&mut self, request: &Request, result: Result<Data, String>) {
@@ -158,6 +185,13 @@ impl Inspection {
                     _ => {}
                 }
             }
+            (Request::ServiceRuns(_), result) if let Some(runs) = &mut self.service_runs => {
+                match result {
+                    Ok(Data::ServiceRuns(list)) => runs.loaded(list),
+                    Err(error) => runs.error = Some(error),
+                    _ => {}
+                }
+            }
             _ => {}
         }
     }
@@ -169,6 +203,10 @@ impl Inspection {
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let mut fields = vec![KeyedView::new("identity", self.identity())];
+        if let Some(runs) = &self.service_runs {
+            fields.extend(runs.fields(&self.visit, pending.is_some(), ctx));
+            return fields;
+        }
         if let Some(process) = &self.main_process {
             fields.extend(process.fields(files_allowed, ctx));
             return fields;
@@ -209,7 +247,10 @@ impl Inspection {
                             .content("Inspect main process"),
                     ));
                 }
-                if let Some((_, id)) = self.service_invocation() {
+                if let Some(id) = self
+                    .current_service()
+                    .and_then(|details| details.invocation_id.as_ref())
+                {
                     let visit = self.visit.clone();
                     let id = id.clone();
                     fields.push(KeyedView::new(
@@ -222,6 +263,22 @@ impl Inspection {
                                 message(Action::OpenInvocation(visit.clone(), id.clone()))
                             }))
                             .content("Journal for this invocation"),
+                    ));
+                }
+                if self.current_service().is_some() {
+                    let visit = self.visit.clone();
+                    fields.push(KeyedView::new(
+                        "service-runs",
+                        Button::new()
+                            .style(ButtonStyle::Subtle)
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .is_enabled(pending.is_none())
+                            .on_click(
+                                ctx.callback(move |_| {
+                                    message(Action::OpenServiceRuns(visit.clone()))
+                                }),
+                            )
+                            .content("Recent service runs"),
                     ));
                 }
                 if let Some(path) = details.unit_file.as_deref()

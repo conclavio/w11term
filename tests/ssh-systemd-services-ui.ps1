@@ -186,6 +186,24 @@ try {
     Click-Service 'Back to service details'
     Wait-LiveLogClose $followTrace $invocationChannel
     $null = Wait-Until 'Back restores the service inspector' { Get-ServiceDetails 'runtime' }
+    Click-Service 'Recent service runs'
+    $older = 'ffffffffffffffffffffffffffffffff'
+    $null = Wait-Until 'recent runs show the scan scope and Windows-local journal times' {
+        (Find-Element 'Times observed in the latest 2 journal records') -and
+            (Find-Element $started) -and (Find-Element $finished) -and
+            (Find-Element "Journal for invocation $older" $button)
+    }
+    Click-Service "Journal for invocation $older"
+    $null = Wait-Until 'choosing an older run opens only its journal' {
+        (Find-Element "Invocation ID $older") -and
+            (Has-JournalText 'older service run fixture' 'Invocation journal') -and
+            !(Has-JournalText 'pinned invocation ready' 'Invocation journal')
+    }
+    Click-Service 'Back to service runs'
+    $null = Wait-Until 'Back restores the service run picker' {
+        Find-Element "Journal for invocation $older" $button
+    }
+    Click-Service 'Back to service details'
     Click-Service 'Back to service journal'
     $null = Wait-Until 'service journal keeps the selected result after inspection' {
         (Find-Element $firstMatch) -and (Has-JournalText 'Worker [ready] first')

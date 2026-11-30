@@ -4,7 +4,9 @@ use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
 use tokio::sync::oneshot;
 
 mod inspect;
+mod runs;
 pub use inspect::{MainExit, ServiceDetails};
+pub use runs::ServiceRunList;
 
 const PROBE: &str = include_str!("../health-services.sh");
 const PROCESS_SERVICE_PROBE: &str = concat!(
@@ -59,7 +61,7 @@ pub enum Journal<'a> {
     Invocation(&'a ServiceUnit, &'a InvocationId),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct InvocationId(String);
 
 impl InvocationId {

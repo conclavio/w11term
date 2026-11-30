@@ -39,7 +39,7 @@ pub use record::{
 pub use report::{Report, ReportSample};
 pub use services::{
     InvocationId, JOURNAL_LINES, Journal, JournalFilter, JournalSeverity, MainExit, Service,
-    ServiceDetails, ServiceUnit,
+    ServiceDetails, ServiceRunList, ServiceUnit,
 };
 
 const PROBE: &str = include_str!("health-probe.sh");
