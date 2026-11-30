@@ -31,7 +31,7 @@ pub enum Kind {
 
 impl Kind {
     pub fn supports_comparison(self) -> bool {
-        !matches!(self, Self::HealthComparison | Self::HealthHistory)
+        !matches!(self, Self::HealthComparison)
     }
 
     pub(crate) fn max_paths(self) -> usize {

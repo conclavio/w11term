@@ -1,0 +1,611 @@
+use super::*;
+use std::path::{Path, PathBuf};
+use w11term::{
+    diagnostic_history::Kind,
+    diagnostic_text::signed_delta,
+    ssh::health::saved::{
+        display,
+        history::{
+            Comparison, HistoryHeader, Measurement, Metric, Resource as HistoryResource, Side, Unit,
+        },
+    },
+};
+
+pub(super) const TITLE: &str = "SSH Health history comparison";
+const SWAP: &str = "Swap Before and After histories";
+const PAGE_SIZE: usize = 20;
+const GROUPS: [&str; 5] = ["CPU", "Memory", "Pressure stalls", "Network", "Disk I/O"];
+const SIDES: [&str; 2] = ["Before", "After"];
+
+pub enum Action {
+    Loaded(Arc<()>, Result<Option<Box<Browser>>, String>),
+    Change(Arc<()>, Change),
+}
+
+#[derive(Clone)]
+pub enum Change {
+    Group(usize),
+    Filter(String),
+    ChangesOnly(bool),
+    Page(usize),
+    Select { row: usize, revision: u64 },
+    Swap,
+}
+
+pub(super) enum State {
+    Loading(Arc<()>),
+    Ready(Box<Browser>),
+    Failed(String),
+}
+
+impl State {
+    pub(super) fn pending(&self) -> Option<Arc<()>> {
+        match self {
+            Self::Loading(ticket) => Some(ticket.clone()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        let (body, action) = match self {
+            Self::Loading(_) => (caption("Opening SSH Health histories…").into(), None),
+            Self::Failed(error) => (caption(&display(error)).into(), None),
+            Self::Ready(browser) => (
+                browser.view(ctx),
+                Some(
+                    title_tools::button(SWAP)
+                        .width(32.0)
+                        .height(32.0)
+                        .on_click(browser.callback(Change::Swap, ctx))
+                        .content(
+                            FontIcon::new()
+                                .glyph("\u{e8ab}")
+                                .tooltip_with(title_tools::below(SWAP)),
+                        )
+                        .into(),
+                ),
+            ),
+        };
+        Grid::new()
+            .rows([GridLength::Auto, GridLength::STAR])
+            .children((
+                Border::new()
+                    .margin(10.0)
+                    .content(diagnostics::header_with_action(
+                        TITLE,
+                        "Close SSH Health history comparison",
+                        ctx.callback(|_| Message::Health(super::Action::Close)),
+                        action,
+                        None,
+                        ctx,
+                    )),
+                Border::new()
+                    .grid_row(1)
+                    .padding(Thickness::new(10.0, 0.0, 10.0, 10.0))
+                    .content(ScrollViewer::new().content(body)),
+            ))
+    }
+}
+
+struct Row {
+    measurement: Measurement,
+    group: usize,
+    label: String,
+    folded: String,
+}
+
+pub struct Browser {
+    visit: Arc<()>,
+    model: Comparison,
+    paths: [PathBuf; 2],
+    headers: [HistoryHeader; 2],
+    rows: Vec<Row>,
+    visible: Vec<usize>,
+    order: [usize; 2],
+    group: usize,
+    query: String,
+    changes_only: bool,
+    page: usize,
+    selected: Option<usize>,
+    list_revision: u64,
+}
+
+impl Browser {
+    fn open(visit: Arc<()>, paths: [PathBuf; 2]) -> anyhow::Result<Box<Self>> {
+        let model = Comparison::open(&paths[0], &paths[1])?;
+        let headers = model.headers();
+        let rows: Vec<_> = model.measurements().into_iter().map(Row::new).collect();
+        let mut browser = Self {
+            visit,
+            model,
+            paths,
+            headers,
+            group: rows.first().map_or(0, |row| row.group),
+            rows,
+            visible: Vec::new(),
+            order: [0, 1],
+            query: String::new(),
+            changes_only: false,
+            page: 0,
+            selected: None,
+            list_revision: 0,
+        };
+        browser.refilter();
+        Ok(Box::new(browser))
+    }
+
+    fn refilter(&mut self) {
+        let query = self.query.trim().to_lowercase();
+        self.visible = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                row.group == self.group
+                    && (!self.changes_only || row.measurement.changed())
+                    && row.folded.contains(&query)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let position = self
+            .selected
+            .and_then(|id| self.visible.iter().position(|&row| row == id));
+        self.page = position.map_or(0, |index| index / PAGE_SIZE);
+        if position.is_none() {
+            self.selected = self.visible.first().copied();
+        }
+        self.list_revision = self.list_revision.wrapping_add(1);
+    }
+
+    fn pages(&self) -> usize {
+        self.visible.len().div_ceil(PAGE_SIZE).max(1)
+    }
+
+    fn page_rows(&self) -> &[usize] {
+        let start = self.page * PAGE_SIZE;
+        &self.visible[start..self.visible.len().min(start + PAGE_SIZE)]
+    }
+
+    fn apply(&mut self, change: Change) -> bool {
+        match change {
+            Change::Group(group) if group < GROUPS.len() && self.group != group => {
+                self.group = group;
+                self.refilter();
+            }
+            Change::Filter(query) if self.query != query => {
+                self.query = query;
+                self.refilter();
+            }
+            Change::ChangesOnly(changes_only) if self.changes_only != changes_only => {
+                self.changes_only = changes_only;
+                self.refilter();
+            }
+            Change::Page(page) if page < self.pages() && page != self.page => {
+                self.page = page;
+                self.selected = self.page_rows().first().copied();
+                self.list_revision = self.list_revision.wrapping_add(1);
+            }
+            Change::Select { row, revision } if revision == self.list_revision => {
+                if let Some(&id) = self.page_rows().get(row) {
+                    self.selected = Some(id);
+                }
+            }
+            Change::Swap => {
+                self.order.swap(0, 1);
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn callback(&self, change: Change, ctx: &ViewContext<TerminalApp>) -> Callback<()> {
+        let visit = self.visit.clone();
+        ctx.callback(move |_| message(Action::Change(visit.clone(), change.clone())))
+    }
+
+    fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        let group = self.visit.clone();
+        let filter = self.visit.clone();
+        let toggle = self.visit.clone();
+        let content = self.list(ctx);
+        StackPanel::new()
+            .spacing(9.0)
+            .children((
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
+                    .column_spacing(10.0)
+                    .keyed_children(self.order.into_iter().enumerate().map(|(index, source)| {
+                        KeyedView::new(
+                            SIDES[index],
+                            metadata(
+                                SIDES[index],
+                                &self.paths[source],
+                                &self.headers[source],
+                                index,
+                            ),
+                        )
+                    })),
+                if self.model.same_endpoint() {
+                    View::empty()
+                } else {
+                    caption(
+                        "Different SSH endpoints · Device and core readings are shown separately",
+                    )
+                    .into()
+                },
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(6.0)
+                    .children((
+                        ComboBox::new()
+                            .automation_name("History resource group")
+                            .horizontal_alignment(HorizontalAlignment::Stretch)
+                            .items_source(GROUPS)
+                            .selected_index(Some(self.group))
+                            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                                index.map_or(Message::ControlIdle, |index| {
+                                    message(Action::Change(group.clone(), Change::Group(index)))
+                                })
+                            })),
+                        CheckBox::new()
+                            .automation_name("Changes only")
+                            .grid_column(1)
+                            .is_checked(self.changes_only)
+                            .on_is_checked_changed(ctx.callback(move |enabled| {
+                                message(Action::Change(
+                                    toggle.clone(),
+                                    Change::ChangesOnly(enabled),
+                                ))
+                            }))
+                            .content("Changes only"),
+                    )),
+                TextBox::new()
+                    .automation_name("Filter history measurements")
+                    .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
+                    .placeholder_text("Filter measurements")
+                    .text(&self.query)
+                    .on_text_changed(ctx.callback(move |query| {
+                        message(Action::Change(filter.clone(), Change::Filter(query)))
+                    })),
+                content,
+                self.selected
+                    .map_or_else(View::empty, |id| self.selection(&self.rows[id])),
+            ))
+            .into()
+    }
+
+    fn list(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        let rows = self.page_rows();
+        if rows.is_empty() {
+            return caption("No matching measurements").into();
+        }
+        let selected = self
+            .selected
+            .and_then(|id| rows.iter().position(|&row| row == id));
+        let visit = self.visit.clone();
+        let revision = self.list_revision;
+        let list = ListView::new()
+            .automation_name("History peak comparisons")
+            .max_height(245.0)
+            .selected_index(selected)
+            .on_selection_changed(ctx.callback(move |row: Option<usize>| {
+                row.map_or(Message::ControlIdle, |row| {
+                    message(Action::Change(
+                        visit.clone(),
+                        Change::Select { row, revision },
+                    ))
+                })
+            }))
+            .collection_slot(
+                ListViewSlot::Items,
+                rows.iter().map(|&id| {
+                    let row = &self.rows[id];
+                    let name = row.name(self.order);
+                    KeyedView::new(
+                        id.to_string(),
+                        ListViewItem::new().automation_name(&name).content(
+                            StackPanel::new().spacing(2.0).children((
+                                TextBlock::new()
+                                    .text(name)
+                                    .text_wrapping(TextWrapping::Wrap),
+                                caption(&row.summary(self.order)),
+                            )),
+                        ),
+                    )
+                }),
+            );
+        let pages = self.pages();
+        if pages == 1 {
+            return list.into();
+        }
+        StackPanel::new()
+            .spacing(4.0)
+            .children((
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((
+                        Button::new()
+                            .is_enabled(self.page > 0)
+                            .on_click(self.callback(Change::Page(self.page.saturating_sub(1)), ctx))
+                            .content("Previous page"),
+                        caption(&format!("Page {} of {pages}", self.page + 1))
+                            .vertical_alignment(VerticalAlignment::Center),
+                        Button::new()
+                            .is_enabled(self.page + 1 < pages)
+                            .on_click(self.callback(Change::Page(self.page + 1), ctx))
+                            .content("Next page"),
+                    )),
+                list,
+            ))
+            .into()
+    }
+
+    fn selection(&self, row: &Row) -> View {
+        let unit = row.measurement.metric.unit();
+        let points = self.model.series(&row.measurement);
+        let peak = points
+            .iter()
+            .flatten()
+            .flatten()
+            .copied()
+            .max()
+            .unwrap_or(0);
+        let scale = match unit {
+            Unit::Percent => 100,
+            Unit::BasisPoints => peak.max(100),
+            Unit::BytesPerSecond => peak.max(1),
+        };
+        let captions = [
+            KeyedView::new(
+                "name",
+                TextBlock::new()
+                    .text(row.name(self.order))
+                    .font_size(16.0)
+                    .text_wrapping(TextWrapping::Wrap),
+            ),
+            KeyedView::new(
+                "scale",
+                caption(&format!(
+                    "5 s per interval · Shared scale 0–{}",
+                    value(unit, scale, false)
+                )),
+            ),
+        ];
+        let sides = self.order.into_iter().enumerate().map(|(index, source)| {
+            let label = SIDES[index];
+            let evidence = row.measurement.peaks[source].as_ref().map_or_else(
+                || format!("{label} peak unavailable"),
+                |peak| {
+                    format!(
+                        "{label} peak {} · {} intervals measured · {}",
+                        value(unit, peak.value, false),
+                        peak.measured_intervals,
+                        local_time(peak.sampled_at)
+                    )
+                },
+            );
+            let chart = resource_history::chart(label, points[source], scale, 12.0, |reading| {
+                value(unit, reading, false)
+            });
+            KeyedView::new(
+                label,
+                StackPanel::new()
+                    .spacing(2.0)
+                    .children((caption(&evidence), chart.unwrap_or_else(View::empty))),
+            )
+        });
+        Border::new()
+            .padding(8.0)
+            .background(Color::rgb(42, 42, 44))
+            .content(
+                StackPanel::new()
+                    .spacing(6.0)
+                    .keyed_children(captions.into_iter().chain(sides)),
+            )
+            .into()
+    }
+}
+
+impl Row {
+    fn new(measurement: Measurement) -> Self {
+        let (group, metric) = match measurement.metric {
+            Metric::TotalCpu => (0, "Total CPU"),
+            Metric::CpuCore => (0, "CPU"),
+            Metric::RamUsed => (1, "RAM used"),
+            Metric::SwapUsed => (1, "Swap used"),
+            Metric::CpuSomeStall => (2, "CPU some"),
+            Metric::MemorySomeStall => (2, "Memory some"),
+            Metric::MemoryFullStall => (2, "Memory full"),
+            Metric::IoSomeStall => (2, "I/O some"),
+            Metric::IoFullStall => (2, "I/O full"),
+            Metric::NetworkReceive => (3, "RX"),
+            Metric::NetworkTransmit => (3, "TX"),
+            Metric::DiskBusy => (4, "Busy"),
+            Metric::DiskRead => (4, "Read"),
+            Metric::DiskWrite => (4, "Write"),
+        };
+        let label = match &measurement.resource {
+            None => metric.into(),
+            Some(HistoryResource::Core(id)) => format!("{metric} {id}"),
+            Some(HistoryResource::Interface(id)) => {
+                let name = display(&String::from_utf8_lossy(&id.name));
+                format!("{name} · {metric} · Interface {}", id.index)
+            }
+            Some(HistoryResource::Device(id)) => {
+                let (major, minor) = id.number;
+                let name = display(&String::from_utf8_lossy(&id.name));
+                format!(
+                    "{name} · {metric} · Device {major}:{minor} · Seq {}",
+                    id.sequence
+                )
+            }
+        };
+        Self {
+            measurement,
+            group,
+            folded: label.to_lowercase(),
+            label,
+        }
+    }
+
+    fn name(&self, order: [usize; 2]) -> String {
+        if let Some(source) = self.measurement.source {
+            let original = usize::from(source == Side::After);
+            let side = SIDES[usize::from(order[0] != original)];
+            format!("{} · {side} endpoint", self.label)
+        } else {
+            self.label.clone()
+        }
+    }
+
+    fn summary(&self, order: [usize; 2]) -> String {
+        let unit = self.measurement.metric.unit();
+        let [before, after] =
+            order.map(|side| self.measurement.peaks[side].as_ref().map(|peak| peak.value));
+        let format = |reading: Option<u64>| {
+            reading.map_or_else(
+                || "Unavailable".into(),
+                |reading| value(unit, reading, false),
+            )
+        };
+        let mut summary = format!("Before {} · After {}", format(before), format(after));
+        if let Some((before, after)) = before.zip(after) {
+            let delta = signed_delta(before, after, |delta| value(unit, delta, true));
+            summary.push_str(&format!(" · Change {delta}"));
+        }
+        summary
+    }
+}
+
+fn value(unit: Unit, reading: u64, delta: bool) -> String {
+    let suffix = if delta { " pp" } else { "%" };
+    match unit {
+        Unit::Percent => format!("{reading}{suffix}"),
+        Unit::BasisPoints => format!("{}{suffix}", resource_history::pressure_decimal(reading)),
+        Unit::BytesPerSecond => format!("{}/s", bytes(reading)),
+    }
+}
+
+fn local_time(time: chrono::DateTime<chrono::FixedOffset>) -> String {
+    time.with_timezone(&chrono::Local)
+        .format("%Y-%m-%d %H:%M:%S %:z")
+        .to_string()
+}
+
+fn metadata(side: &str, path: &Path, header: &HistoryHeader, index: usize) -> View {
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    let name = display(&name);
+    let stamp = if header.stale {
+        "Stale · Last sampled"
+    } else {
+        "Last sampled"
+    };
+    StackPanel::new()
+        .grid_column(index as i32)
+        .spacing(3.0)
+        .children((
+            TextBlock::new()
+                .text(format!("{side} · {name}"))
+                .text_wrapping(TextWrapping::Wrap)
+                .tooltip_with(title_tools::below(display(&path.to_string_lossy()))),
+            caption(&header.endpoint),
+            caption(&format!("{stamp} {}", local_time(header.sampled_at))),
+            caption(&format!(
+                "{} measured · {} gaps",
+                header.measured_intervals, header.missing_intervals_within_span
+            )),
+        ))
+        .into()
+}
+
+fn message(action: Action) -> Message {
+    Message::Health(super::Action::HistoryComparison(action))
+}
+
+impl TerminalApp {
+    pub(in crate::app) fn compare_saved_health_histories(
+        &mut self,
+        paths: [PathBuf; 2],
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        if self.health.snapshot_ticket().is_some() {
+            return false;
+        }
+        self.close_health();
+        self.command_reference.close();
+        self.set_diagnostics_drawer(None);
+        let ticket = Arc::new(());
+        self.health.open = true;
+        self.health.saved = Some(saved::ViewState::HistoryComparison(State::Loading(
+            ticket.clone(),
+        )));
+        let rejected = message(Action::Loaded(
+            ticket.clone(),
+            Err("SSH Health history comparison worker unavailable".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |scope| {
+                let result = if scope.is_cancelled() {
+                    Ok(None)
+                } else {
+                    Browser::open(ticket.clone(), paths)
+                        .map(Some)
+                        .map_err(|error| format!("{error:#}"))
+                };
+                message(Action::Loaded(ticket, result))
+            },
+            rejected,
+        );
+        true
+    }
+
+    pub(super) fn health_history_comparison_action(
+        &mut self,
+        action: Action,
+        ctx: &ComponentContext<Self>,
+    ) {
+        match action {
+            Action::Loaded(ticket, result) => {
+                self.diagnostic_control.finish(&ticket, &result);
+                if !matches!(&self.health.saved, Some(saved::ViewState::HistoryComparison(State::Loading(pending))) if Arc::ptr_eq(pending, &ticket))
+                {
+                    return;
+                }
+                let state = match result {
+                    Ok(Some(browser)) => {
+                        for path in &browser.paths {
+                            self.remember_diagnostic(Kind::HealthHistory, [path.clone()], ctx);
+                        }
+                        self.remember_diagnostic_comparison(
+                            Kind::HealthHistory,
+                            browser.paths.clone().map(|path| vec![path]),
+                            ctx,
+                        );
+                        State::Ready(browser)
+                    }
+                    Ok(None) => State::Failed(
+                        "Opening the SSH Health history comparison was canceled.".into(),
+                    ),
+                    Err(error) => State::Failed(error),
+                };
+                self.health.saved = Some(saved::ViewState::HistoryComparison(state));
+            }
+            Action::Change(visit, change) => {
+                let Some(saved::ViewState::HistoryComparison(State::Ready(browser))) =
+                    &mut self.health.saved
+                else {
+                    return;
+                };
+                if Arc::ptr_eq(&visit, &browser.visit) && browser.apply(change) {
+                    let sides = browser.order.map(|side| vec![browser.paths[side].clone()]);
+                    self.remember_diagnostic_comparison(Kind::HealthHistory, sides, ctx);
+                }
+            }
+        }
+    }
+}

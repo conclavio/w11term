@@ -448,7 +448,7 @@ fn pressure_percent(basis_points: u64) -> String {
     format!("{}%", pressure_decimal(basis_points))
 }
 
-fn pressure_decimal(basis_points: u64) -> String {
+pub(super) fn pressure_decimal(basis_points: u64) -> String {
     format!("{}.{:02}", basis_points / 100, basis_points % 100)
 }
 
@@ -493,7 +493,7 @@ fn percent_chart(name: &str, points: [Option<u8>; SLOTS], font_size: f64) -> Opt
     )
 }
 
-fn chart(
+pub(super) fn chart(
     name: &str,
     points: [Option<u64>; SLOTS],
     scale: u64,

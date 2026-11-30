@@ -538,6 +538,47 @@ try {
     $null = Wait-Until 'open the saved Health history' { [FixtureDialog]::ClickButton($open, 1) }
     $null = Wait-Until 'the generic picker recognizes saved Health history JSON' { Find-Element "Last sampled $savedTime" }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening a Health history started a terminal session' }
+
+    $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',$recordedPath,'--compare-with',$inspectionPath)
+    if ($opened.kind -cne 'health-history' -or !$opened.comparison) { throw 'The control receipt did not identify the history pair' }
+    $null = Wait-Until 'both saved histories open in a single comparison' {
+        (Find-Element 'SSH Health history comparison') -and
+            (Find-Element "Before${dot}recorded-health.json") -and (Find-Element "After${dot}inspect-health-history.json")
+    }
+    Select-NativeComboItem 'History resource group' 'Memory' -Close
+    $comparisonPeakTime = $olderTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+    $null = Wait-Until 'history comparison shows the memory peaks, shared scale, and timestamp' {
+        (Find-Element "Before 25%${dot}After 74%${dot}Change +49 pp") -and
+            (Find-Element "Before history${dot}Peak 25%") -and (Find-Element "After history${dot}Peak 74%") -and
+            (Find-Element "5 s per interval${dot}Shared scale 0$([char]0x2013)100%") -and
+            (Get-NativeTextLabels | Where-Object { $_.StartsWith("After peak 74%${dot}") -and $_.EndsWith($comparisonPeakTime) })
+    }
+    $comparisonFilter = Wait-Until 'comparison measurement filter' {
+        Find-Element 'Filter history measurements' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $comparisonFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('absent measurement')
+    $null = Wait-Until 'the filter hides peak rows' { Find-Element 'No matching measurements' }
+    $comparisonFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('RAM')
+    $null = Wait-Until 'the filter restores the matching peak row' { Find-Element "After history${dot}Peak 74%" }
+    Click-HealthSnapshot 'Swap Before and After histories'
+    $null = Wait-Until 'swapping keeps the selected metric and reverses the delta' {
+        (Find-Element "Before${dot}inspect-health-history.json") -and
+            (Find-Element "Before 74%${dot}After 25%${dot}Change $([char]0x2212)49 pp") -and
+            (Find-Element "Before history${dot}Peak 74%")
+    }
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Comparing Health histories started a terminal session' }
+    Click-HealthSnapshot 'Return to diagnostics overview'
+    $historyPair = "SSH Health histories${dot}inspect-health-history.json $([char]0x2192) recorded-health.json"
+    Invoke-Button (Wait-Until 'recent diagnostics lists the compared histories in their new order' {
+        Find-Element "Reopen comparison $historyPair" $button
+    })
+    $null = Wait-Until 'the recent comparison reopens both histories in order' {
+        (Find-Element "Before${dot}inspect-health-history.json") -and (Find-Element "After${dot}recorded-health.json")
+    }
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',$recordedPath,'--compare-with',$recordedPath)
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    $null = Wait-Until 'identical histories have no changes to show' { Find-Element 'No matching measurements' }
+
     $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-snapshot','--file',$stalePath)
     if ($opened.kind -cne 'health-snapshot' -or $opened.comparison) { throw 'The control receipt did not identify the saved snapshot' }
     $culture = [Globalization.CultureInfo]::InvariantCulture

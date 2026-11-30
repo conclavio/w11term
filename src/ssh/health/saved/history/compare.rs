@@ -21,7 +21,7 @@ pub struct Comparison {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Metric {
+pub enum Metric {
     TotalCpu,
     CpuCore,
     RamUsed,
@@ -36,6 +36,14 @@ enum Metric {
     DiskBusy,
     DiskRead,
     DiskWrite,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unit {
+    Percent,
+    BasisPoints,
+    BytesPerSecond,
 }
 
 const HOST_METRICS: [Metric; 8] = [
@@ -66,6 +74,14 @@ enum Identity<'a> {
 }
 
 impl Identity<'_> {
+    fn resource(self) -> Resource {
+        match self {
+            Self::Core(id) => Resource::Core(id),
+            Self::Interface(id) => Resource::Interface(id.clone()),
+            Self::Device(id) => Resource::Device(id.clone()),
+        }
+    }
+
     fn document(self) -> Value {
         let raw_name = |name: &[u8]| {
             std::str::from_utf8(name)
@@ -92,9 +108,41 @@ impl Identity<'_> {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Side {
+pub enum Side {
     Before,
     After,
+}
+
+#[derive(Clone)]
+pub enum Resource {
+    Core(u32),
+    Interface(InterfaceId),
+    Device(DeviceId),
+}
+
+pub struct Measurement {
+    pub metric: Metric,
+    pub resource: Option<Resource>,
+    pub source: Option<Side>,
+    pub peaks: [Option<PeakReport<DateTime<FixedOffset>>>; 2],
+}
+
+impl Measurement {
+    pub fn changed(&self) -> bool {
+        let [before, after] = self.peaks.each_ref().map(|peak| {
+            peak.as_ref()
+                .map(|peak| (peak.value, peak.measured_intervals))
+        });
+        before != after
+    }
+}
+
+pub struct HistoryHeader {
+    pub endpoint: String,
+    pub sampled_at: DateTime<FixedOffset>,
+    pub stale: bool,
+    pub measured_intervals: usize,
+    pub missing_intervals_within_span: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -112,17 +160,17 @@ struct Peak {
 }
 
 #[derive(Serialize)]
-struct PeakReport<T> {
-    value: u64,
-    seconds_before_latest_interval: u64,
-    sampled_at: T,
-    measured_intervals: usize,
+pub struct PeakReport<T> {
+    pub value: u64,
+    pub seconds_before_latest_interval: u64,
+    pub sampled_at: T,
+    pub measured_intervals: usize,
 }
 
 #[derive(Serialize)]
 struct Row<'a> {
     metric: Metric,
-    unit: &'static str,
+    unit: Unit,
     #[serde(skip_serializing_if = "Option::is_none")]
     identity: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -161,8 +209,12 @@ impl Comparison {
         })
     }
 
-    pub fn write(&self, output: impl Write, changes_only: bool) -> std::io::Result<()> {
-        let same_endpoint = self.before.endpoint == self.after.endpoint;
+    pub fn same_endpoint(&self) -> bool {
+        self.before.endpoint == self.after.endpoint
+    }
+
+    fn peak_pairs(&self) -> BTreeMap<Key<'_>, [Option<Peak>; 2]> {
+        let same_endpoint = self.same_endpoint();
         let mut peaks = BTreeMap::<Key<'_>, [Option<Peak>; 2]>::new();
         for metric in HOST_METRICS {
             peaks.insert(
@@ -180,9 +232,63 @@ impl Comparison {
         {
             history.collect_peaks(&mut peaks, index, (!same_endpoint).then_some(side));
         }
+        peaks
+    }
+
+    pub fn measurements(&self) -> Vec<Measurement> {
+        let histories = [&self.before, &self.after];
+        let timestamps = histories.map(|history| {
+            let mut slots = [history.sampled_at; HISTORY_SLOTS];
+            for sample in &history.measured {
+                slots[sample.number as usize] = sample.sampled_at;
+            }
+            slots
+        });
+        self.peak_pairs()
+            .into_iter()
+            .filter(|(_, peaks)| peaks.iter().any(Option::is_some))
+            .map(|(key, [before, after])| Measurement {
+                metric: key.metric,
+                resource: key.identity.map(Identity::resource),
+                source: key.source,
+                peaks: [
+                    before.map(|peak| peak.report(timestamps[0][peak.number as usize])),
+                    after.map(|peak| peak.report(timestamps[1][peak.number as usize])),
+                ],
+            })
+            .collect()
+    }
+
+    pub fn headers(&self) -> [HistoryHeader; 2] {
+        [&self.before, &self.after].map(|history| HistoryHeader {
+            endpoint: history.endpoint_label(),
+            sampled_at: history.sampled_at,
+            stale: history.stale,
+            measured_intervals: history.measured.len(),
+            missing_intervals_within_span: history.missing_intervals(),
+        })
+    }
+
+    pub fn series(&self, measurement: &Measurement) -> [[Option<u64>; HISTORY_SLOTS]; 2] {
+        let mut result = [[None; HISTORY_SLOTS]; 2];
+        for ((side, history), output) in [(Side::Before, &self.before), (Side::After, &self.after)]
+            .into_iter()
+            .zip(&mut result)
+        {
+            if measurement.source.is_none_or(|source| source == side) {
+                for sample in &history.measured {
+                    output[sample.number as usize] = measurement.reading(sample);
+                }
+            }
+        }
+        result
+    }
+
+    pub fn write(&self, output: impl Write, changes_only: bool) -> std::io::Result<()> {
         let before_times = self.before.local_sample_times();
         let after_times = self.after.local_sample_times();
-        let measurements = peaks
+        let measurements = self
+            .peak_pairs()
             .into_iter()
             .filter_map(|(key, [before, after])| {
                 let comparable =
@@ -209,7 +315,7 @@ impl Comparison {
             kind: "w11term-ssh-health-history-comparison",
             schema_version: 1,
             interval_seconds: HISTORY_INTERVAL.as_secs(),
-            same_endpoint,
+            same_endpoint: self.same_endpoint(),
             before: self.before.coverage(),
             after: self.after.coverage(),
             measurements,
@@ -222,6 +328,10 @@ impl Comparison {
 }
 
 impl SavedHistory {
+    fn missing_intervals(&self) -> usize {
+        HISTORY_SLOTS - self.measured[0].number as usize - self.measured.len()
+    }
+
     fn local_sample_times(&self) -> [String; HISTORY_SLOTS] {
         let mut times = std::array::from_fn(|_| String::new());
         for sample in &self.measured {
@@ -238,9 +348,7 @@ impl SavedHistory {
             sampled_at: local_timestamp(self.sampled_at),
             stale: self.stale,
             measured_intervals: self.measured.len(),
-            missing_intervals_within_span: HISTORY_SLOTS
-                - first.number as usize
-                - self.measured.len(),
+            missing_intervals_within_span: self.missing_intervals(),
         }
     }
 
@@ -307,19 +415,50 @@ impl Peak {
 }
 
 impl Metric {
-    fn unit(self) -> &'static str {
+    pub fn unit(self) -> Unit {
         match self {
             Self::TotalCpu | Self::CpuCore | Self::RamUsed | Self::SwapUsed | Self::DiskBusy => {
-                "percent"
+                Unit::Percent
             }
             Self::CpuSomeStall
             | Self::MemorySomeStall
             | Self::MemoryFullStall
             | Self::IoSomeStall
-            | Self::IoFullStall => "basis_points",
+            | Self::IoFullStall => Unit::BasisPoints,
             Self::NetworkReceive | Self::NetworkTransmit | Self::DiskRead | Self::DiskWrite => {
-                "bytes_per_second"
+                Unit::BytesPerSecond
             }
+        }
+    }
+}
+
+impl Measurement {
+    fn reading(&self, sample: &Reading) -> Option<u64> {
+        match (self.metric, &self.resource) {
+            (Metric::CpuCore, Some(Resource::Core(id))) => {
+                sample.cores.get(id).copied().map(u64::from)
+            }
+            (Metric::NetworkReceive, Some(Resource::Interface(id))) => {
+                sample.network.get(id).map(|rates| rates.0)
+            }
+            (Metric::NetworkTransmit, Some(Resource::Interface(id))) => {
+                sample.network.get(id).map(|rates| rates.1)
+            }
+            (Metric::DiskBusy, Some(Resource::Device(id))) => sample
+                .block
+                .get(id)
+                .map(|usage| u64::from(usage.busy_percent)),
+            (Metric::DiskRead, Some(Resource::Device(id))) => sample
+                .block
+                .get(id)
+                .map(|usage| usage.read_bytes_per_second),
+            (Metric::DiskWrite, Some(Resource::Device(id))) => sample
+                .block
+                .get(id)
+                .map(|usage| usage.write_bytes_per_second),
+            (metric, None) => host_readings(sample)
+                .find_map(|(reading, value)| (reading == metric).then_some(value)),
+            _ => None,
         }
     }
 }

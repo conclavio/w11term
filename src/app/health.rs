@@ -5,6 +5,7 @@ use w11term::ssh::health::{Process, Processes, Snapshot};
 
 mod block_io;
 mod disk;
+mod history_comparison;
 mod inventory;
 mod inventory_control;
 mod network;
@@ -68,6 +69,7 @@ pub enum Action {
     ToggleSavedHistoryBaseline(Arc<()>),
     SavedHistoryChangesOnly(Arc<()>, bool),
     ExportSavedHistoryIntervals(Arc<()>),
+    HistoryComparison(history_comparison::Action),
     Resize(u64, width::Action),
 }
 
@@ -129,13 +131,18 @@ pub(super) struct Panel {
 
 impl Panel {
     pub(super) fn has_inventory_filter(&self) -> bool {
-        self.saved.is_none()
+        matches!(
+            &self.saved,
+            Some(saved::ViewState::HistoryComparison(
+                history_comparison::State::Ready(_)
+            ))
+        ) || (self.saved.is_none()
             && self.connection.is_some()
             && (self.processes.is_some()
                 || self
                     .inventory
                     .as_ref()
-                    .is_some_and(inventory::Browser::has_search_field))
+                    .is_some_and(inventory::Browser::has_search_field)))
     }
 
     pub(super) fn showing_snapshot(&self) -> bool {
@@ -637,6 +644,7 @@ impl TerminalApp {
             Action::ExportSavedHistoryIntervals(visit) => {
                 self.export_saved_health_intervals(&visit, ctx)
             }
+            Action::HistoryComparison(action) => self.health_history_comparison_action(action, ctx),
             Action::Resize(epoch, action) => self.resize_health(epoch, action),
             Action::Sample(ticket, result)
                 if self

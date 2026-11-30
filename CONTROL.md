@@ -1781,6 +1781,8 @@ For a self-contained file from **Save reopenable SSH Health comparison…**, use
 
 For a two-minute history from **Save SSH Health history…**, use `open-diagnostic --window ID --kind health-history --file PATH` or launch `w11term --open-health-history PATH`. The viewer restores the saved charts offline.
 
+Add `--compare-with AFTER` to either command to open a Before and After comparison of two histories. Select a measurement to see local peak times, sample counts, gaps, and both series on a shared scale. Each series ends at its own latest recorded interval.
+
 Use `w11term-cli compare-ssh-health BEFORE AFTER` to compare saved snapshots from the command line. One self-contained comparison file is also accepted as input. The default output is Markdown. Add `--changes-only` to keep just changed readings and coverage changes, or use `--format json` to create a self-contained file for the viewer. Use `--output-file PATH` to save to a new file.
 
 Run `w11term-cli check-ssh-health BEFORE AFTER` with one or more of `--max-cpu-increase-pp N`, `--max-memory-drop-mib N`, and `--max-io-full-increase-pp N` to enforce regression budgets. A single self-contained comparison file also works. CPU checks aggregate utilization. Memory checks the loss of available memory. I/O checks the increase in the 10-second full-stall average. Percentage-point limits accept up to two decimals. Memory limits use whole MiB.
