@@ -1134,6 +1134,43 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-systemd-timers-v1")
+            && command.ends_with(b" w11term-health-systemd-timers")
+            && let Ok(mode) = fs::read_to_string(self.root.join("systemd-timers-mode"))
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("services-trace"))?,
+                "timers {c}"
+            )?;
+            if mode == "reject" {
+                s.channel_failure(c)?;
+            } else {
+                s.channel_success(c)?;
+                s.data(c, fs::read(self.root.join("systemd-timers-output"))?)?;
+                s.exit_status_request(c, 0)?;
+                s.eof(c)?;
+            }
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if command == b"LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --unit='cache.service'"
+            && let Ok(body) = fs::read(self.root.join("timer-service-journal"))
+        {
+            writeln!(
+                fs::OpenOptions::new().append(true).open(self.root.join("services-trace"))?,
+                "timer-journal {c}"
+            )?;
+            s.channel_success(c)?;
+            s.data(c, body)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(body) = fs::read(self.root.join("service-dependencies-output"))
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("/bin/sh -c '# w11term-health-service-dependencies-v1")

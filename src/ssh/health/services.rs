@@ -6,9 +6,11 @@ use tokio::sync::oneshot;
 mod dependencies;
 mod inspect;
 mod runs;
+mod timers;
 pub use dependencies::ServiceDependency;
 pub use inspect::{MainExit, ServiceDetails};
 pub use runs::ServiceRunList;
+pub use timers::SystemdTimer;
 
 const PROBE: &str = include_str!("../health-services.sh");
 const PROCESS_SERVICE_PROBE: &str = concat!(

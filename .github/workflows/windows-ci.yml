@@ -213,13 +213,13 @@ jobs:
           python3 tests/linux-cpu-launch.py --live
 
   linux-service-runs:
-    name: Systemd service runs on Ubuntu 26.04
+    name: Systemd service runs and timers on Ubuntu 26.04
     runs-on: ubuntu-26.04
     timeout-minutes: 4
     steps:
       - *checkout
-      - name: Verify the native systemd invocation list
-        run: python3 tests/linux-systemd-inspect.py --runs-only
+      - name: Verify native systemd invocation listings and timer schedules
+        run: python3 tests/linux-systemd-inspect.py --journal-and-timers-only
 
   linux-packet-capture:
     name: Linux loopback packet capture

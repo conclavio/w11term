@@ -74,12 +74,42 @@ try {
     }
     $null = Wait-Until 'one filtered service' { Find-Element '1 of 4 services' }
     if (Find-Element 'Journal for sshd.service' $button) { throw 'The service filter retained unrelated units' }
-    Click-Service 'Inspect service worker@demo.service'
     $dot = ' ' + [char]0xb7 + ' '
     $started = [DateTimeOffset]::Parse('2026-01-01T00:05:00Z').ToLocalTime().ToString(
         'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
     $finished = [DateTimeOffset]::Parse('2026-07-01T00:05:00Z').ToLocalTime().ToString(
         'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    Click-Service 'Timers'
+    $timerFilter = Wait-Until 'two timers show next and previous Windows-local trigger times' {
+        if ((Find-Element '2 of 2 timers') -and (Find-Element "Next scheduled${dot}$finished") -and
+            (Find-Element "Last triggered${dot}$started") -and (Find-Element 'No next trigger reported') -and
+            (Find-Element 'Activates maintenance.target')) {
+            Find-Element 'Filter systemd timers'
+        }
+    }
+    $timerFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('cache.service')
+    $null = Wait-Until 'filter by activated service finds its timer' {
+        (Find-Element '1 of 2 timers') -and (Find-Element 'cache-refresh.timer') -and
+            !(Find-Element 'maintenance.timer')
+    }
+    Assert-LiveShell 'shell-during-timer-list/'
+    Click-Service 'Journal for timer service cache.service'
+    $null = Wait-Until 'timer opens its service journal' { Has-JournalText 'timer service fixture' }
+    Click-Service 'Inspect service cache.service'
+    $null = Wait-Until 'the activated service has a normal service inspector' { Find-Element 'Fixture cache service' }
+    Click-Service 'Back to service journal'
+    $null = Wait-Until 'Back restores the timer service journal' { Has-JournalText 'timer service fixture' }
+    Click-Service 'Back to timers'
+    $null = Wait-Until 'Back restores the timer filter' { Find-Element '1 of 2 timers' }
+    [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timers-mode'), 'reject')
+    Click-Service 'Refresh systemd timers'
+    $null = Wait-Until 'timer refresh denial preserves the filtered list' {
+        (Find-Element '1 of 2 timers') -and
+            (Find-Element "Previous result${dot}The server rejected the SSH exec request for SSH systemd timers")
+    }
+    Click-Service 'Back to services'
+    $null = Wait-Until 'Back restores the original service filter' { Find-Element '1 of 4 services' }
+    Click-Service 'Inspect service worker@demo.service'
     $null = Wait-Until 'service alias, failure details, seasonal local times and resources' {
         $runtime = Get-ServiceDetails 'runtime'
         $resources = Get-ServiceDetails 'resources'

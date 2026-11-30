@@ -4,7 +4,7 @@ use w11term::ssh::health::{
     CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerId, ContainerUsage, InvocationId,
     JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter, JournalSeverity, LogFollow,
     LogRange, ProcessDetails, Service, ServiceDependency, ServiceDetails, ServiceMainProcess,
-    ServiceRunList, ServiceUnit, Target,
+    ServiceRunList, ServiceUnit, SystemdTimer, Target,
 };
 
 mod boots;
@@ -15,6 +15,7 @@ mod log;
 mod service_dependencies;
 mod service_details;
 mod service_runs;
+mod timers;
 pub(super) use history::{range_caption, range_label};
 pub(super) use log::offline as saved_log;
 pub(super) use w11term::ssh::health::log_snapshot::SYSTEM_JOURNAL_SOURCE as SYSTEM_JOURNAL;
@@ -224,6 +225,9 @@ pub enum Action {
     BrowseMainProcessDirectory(Arc<()>),
     MonitorContainerUsage(Arc<()>, bool),
     SystemJournal(Arc<()>),
+    OpenTimers(Arc<()>),
+    TimerList(Arc<()>, timers::Action),
+    OpenTimerJournal(Arc<()>, String, ServiceUnit),
     JournalSeverity(Arc<()>, JournalSeverity),
     JournalBoots(Arc<()>, boots::Action),
     History(Arc<()>, history::Action),
@@ -235,6 +239,7 @@ pub enum Data {
     List(Vec<Row>),
     Log(log::Snapshot, Option<LogRange>, JournalFilter),
     JournalBoots(Vec<JournalBoot>),
+    Timers(Vec<SystemdTimer>),
     ProcessService(ServiceUnit),
     Details(inspection::Details),
     MainProcess(Box<ProcessDetails>),
@@ -261,6 +266,7 @@ enum Request {
     Inventory(Kind),
     Log(LogSource, Option<LogRange>),
     JournalBoots,
+    Timers,
     ProcessService(NonZeroU32, u64),
     Inspect(InventoryTarget),
     MainProcess(ServiceMainProcess),
@@ -286,6 +292,7 @@ impl Request {
             Self::JournalBoots => target
                 .journal_boots_blocking(canceled)
                 .map(Data::JournalBoots),
+            Self::Timers => target.systemd_timers_blocking(canceled).map(Data::Timers),
             Self::ProcessService(pid, started) => target
                 .process_service_blocking(pid, started, canceled)
                 .map(Data::ProcessService),
@@ -369,7 +376,8 @@ pub(super) struct Browser {
     process: Option<(NonZeroU32, u64)>,
     inspection: Option<inspection::Inspection>,
     inspection_path: Vec<inspection::Inspection>,
-    invocation_return: Option<Box<Browser>>,
+    timers: Option<timers::Picker>,
+    return_browser: Option<Box<Browser>>,
     history: history::History,
     pending: Option<Pending>,
     started: bool,
@@ -451,7 +459,8 @@ impl Browser {
             process: None,
             inspection: None,
             inspection_path: Vec::new(),
-            invocation_return: None,
+            timers: None,
+            return_browser: None,
             history: history::History::default(),
             pending: None,
             started: false,
@@ -508,6 +517,9 @@ impl Browser {
         if let Some(inspection) = &mut self.inspection {
             return inspection.next_request();
         }
+        if let Some(timers) = &mut self.timers {
+            return std::mem::take(&mut timers.requested).then_some(Request::Timers);
+        }
         if !self.started || self.refresh_state {
             let request = if !self.started
                 && let Some((source, _)) = &self.selected
@@ -561,10 +573,12 @@ impl Browser {
     }
 
     pub(super) fn title(&self) -> &'static str {
-        if self.invocation_return.is_some() {
+        if self.invocation_journal() {
             INVOCATION_LOG_LABELS.name
         } else if let Some(inspection) = &self.inspection {
             inspection.title()
+        } else if self.timers.is_some() {
+            "Systemd timers"
         } else if self.system_journal() {
             SYSTEM_JOURNAL
         } else if self.is_process_service() {
@@ -578,6 +592,8 @@ impl Browser {
         let labels = self.kind.labels();
         if let Some(inspection) = &self.inspection {
             inspection.refresh_label()
+        } else if self.timers.is_some() {
+            "Refresh systemd timers"
         } else if self.listing() {
             labels.refresh_list
         } else if self.is_process_service() && self.selected.is_none() {
@@ -595,8 +611,12 @@ impl Browser {
         matches!(self.selected, Some((LogSource::SystemJournal(_), _)))
     }
 
+    fn invocation_journal(&self) -> bool {
+        matches!(self.selected, Some((LogSource::Invocation(..), _)))
+    }
+
     fn log_labels(&self) -> &LogLabels {
-        if self.invocation_return.is_some() {
+        if self.invocation_journal() {
             &INVOCATION_LOG_LABELS
         } else if self.system_journal() {
             &SYSTEM_LOG_LABELS
@@ -735,6 +755,8 @@ impl Browser {
                     Kind::Docker => "Back to container logs".into(),
                 }
             }
+        } else if self.timers.is_some() {
+            "Back to services".into()
         } else if self.listing() || self.direct {
             self.return_label.into()
         } else {
@@ -758,6 +780,10 @@ impl Browser {
                 self.inspection_path.len() < MAX_DEPENDENCY_DEPTH,
                 ctx,
             ));
+            return body;
+        }
+        if let Some(timers) = &self.timers {
+            body.extend(timers.fields(self.pending(), ctx));
             return body;
         }
         if let Some((pid, _)) = self.process {
@@ -856,7 +882,7 @@ impl Browser {
             let status = match pending.request {
                 Request::Inventory(_) => Some(labels.loading_list),
                 Request::Log(..) => Some(log_labels.loading),
-                Request::JournalBoots => None,
+                Request::JournalBoots | Request::Timers => None,
                 Request::ProcessService(..) => Some("Finding the systemd service…"),
                 Request::Inspect(_)
                 | Request::ContainerUsage(_)
@@ -947,13 +973,27 @@ impl Browser {
         }
         if self.kind == Kind::Systemd {
             let visit = self.visit.clone();
-            body.push(KeyedView::new(
-                "system-journal",
+            let journal = Button::new()
+                .style(ButtonStyle::Subtle)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .on_click(ctx.callback(move |_| message(Action::SystemJournal(visit.clone()))))
+                .content(SYSTEM_JOURNAL);
+            let timers = if self.start_range.is_none() {
+                let visit = self.visit.clone();
                 Button::new()
                     .style(ButtonStyle::Subtle)
-                    .horizontal_alignment(HorizontalAlignment::Left)
-                    .on_click(ctx.callback(move |_| message(Action::SystemJournal(visit.clone()))))
-                    .content(SYSTEM_JOURNAL),
+                    .is_enabled(!self.pending())
+                    .on_click(ctx.callback(move |_| message(Action::OpenTimers(visit.clone()))))
+                    .content("Timers")
+            } else {
+                View::empty()
+            };
+            body.push(KeyedView::new(
+                "system-tools",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((journal, timers)),
             ));
         }
         body.push(KeyedView::new(
@@ -1133,6 +1173,9 @@ impl TerminalApp {
         if let Action::OpenInvocation(visit, id) = action {
             return self.open_invocation_journal(&visit, id);
         }
+        if let Action::OpenTimerJournal(visit, timer, service) = action {
+            return self.open_timer_journal(&visit, &timer, service);
+        }
         if let Action::BrowseMainProcessDirectory(visit) = &action {
             return self.open_main_process_directory(visit, ctx);
         }
@@ -1140,15 +1183,19 @@ impl TerminalApp {
             return;
         };
         match action {
-            Action::Back if browser.invocation_return.is_some() => {
-                self.health.inventory = browser.invocation_return.take().map(|browser| *browser);
-            }
             Action::Back if let Some(inspection) = &mut browser.inspection => {
                 if inspection.showing_details() {
                     browser.inspection = browser.inspection_path.pop();
                 } else {
                     inspection.back_to_details();
                 }
+                browser.pending = None;
+            }
+            Action::Back if browser.return_browser.is_some() => {
+                self.health.inventory = browser.return_browser.take().map(|browser| *browser);
+            }
+            Action::Back if browser.timers.is_some() => {
+                browser.timers = None;
                 browser.pending = None;
             }
             Action::Back if !browser.listing() && !browser.direct => {
@@ -1177,6 +1224,10 @@ impl TerminalApp {
                     inspection.refresh();
                     return;
                 }
+                if let Some(timers) = &mut browser.timers {
+                    timers.requested = true;
+                    return;
+                }
                 if let Some(log) = browser.log.as_mut() {
                     log.pause_follow();
                 }
@@ -1184,18 +1235,26 @@ impl TerminalApp {
                 browser.action_review = None;
             }
             Action::Filter(query)
-                if browser.inspection.is_none() && browser.listing() && browser.query != query =>
+                if browser.inspection.is_none()
+                    && browser.timers.is_none()
+                    && browser.listing()
+                    && browser.query != query =>
             {
                 browser.query = query;
                 browser.page = 0;
                 browser.update_matches();
             }
-            Action::Page(page) if browser.inspection.is_none() && browser.listing() => {
+            Action::Page(page)
+                if browser.inspection.is_none()
+                    && browser.timers.is_none()
+                    && browser.listing() =>
+            {
                 browser.page = page.min(browser.matches.len().saturating_sub(1) / PAGE)
             }
             Action::Log(visit, target)
                 if Arc::ptr_eq(&visit, &browser.visit)
                     && browser.inspection.is_none()
+                    && browser.timers.is_none()
                     && browser.listing()
                     && !browser.pending()
                     && target.available() =>
@@ -1207,6 +1266,7 @@ impl TerminalApp {
             Action::Inspect(visit, target)
                 if Arc::ptr_eq(&visit, &browser.visit)
                     && browser.inspection.is_none()
+                    && browser.timers.is_none()
                     && browser.action_review.is_none()
                     && browser.can_refresh()
                     && target.available() =>
@@ -1246,12 +1306,31 @@ impl TerminalApp {
             Action::SystemJournal(visit)
                 if Arc::ptr_eq(&visit, &browser.visit)
                     && browser.listing()
+                    && browser.inspection.is_none()
+                    && browser.timers.is_none()
                     && browser.kind == Kind::Systemd =>
             {
                 browser.select_log(
                     LogSource::SystemJournal(JournalFilter::default()),
                     SYSTEM_JOURNAL.into(),
                 );
+            }
+            Action::OpenTimers(visit)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.kind == Kind::Systemd
+                    && browser.listing()
+                    && browser.start_range.is_none()
+                    && browser.inspection.is_none()
+                    && browser.timers.is_none()
+                    && !browser.pending() =>
+            {
+                browser.timers = Some(timers::Picker::new());
+            }
+            Action::TimerList(visit, action)
+                if let Some(timers) = &mut browser.timers
+                    && Arc::ptr_eq(&timers.visit, &visit) =>
+            {
+                timers.update(action);
             }
             Action::InspectMainProcess(visit, process)
                 if !browser.pending()
@@ -1334,6 +1413,14 @@ impl TerminalApp {
                     inspection.finish(&pending.request, result);
                     return;
                 }
+                if let Some(timers) = &mut browser.timers {
+                    match result {
+                        Ok(Data::Timers(rows)) => timers.loaded(rows),
+                        Err(error) => timers.error = Some(error),
+                        _ => {}
+                    }
+                    return;
+                }
                 if matches!(pending.request, Request::JournalBoots) {
                     match result {
                         Ok(Data::JournalBoots(boots)) => browser.boots.replace(boots),
@@ -1370,6 +1457,7 @@ impl TerminalApp {
                     Err(error) => browser.error = Some(error),
                     Ok(
                         Data::JournalBoots(_)
+                        | Data::Timers(_)
                         | Data::Details(_)
                         | Data::ContainerUsage(_)
                         | Data::MainProcess(_)
@@ -1387,7 +1475,7 @@ impl TerminalApp {
             .health
             .inventory
             .as_ref()
-            .filter(|browser| !browser.pending() && browser.invocation_return.is_none())
+            .filter(|browser| !browser.pending() && !browser.invocation_journal())
             .and_then(|browser| browser.inspection.as_ref())
             .filter(|inspection| Arc::ptr_eq(&inspection.visit, visit))
             .and_then(|inspection| inspection.invocation_unit(&id))
@@ -1413,7 +1501,7 @@ impl TerminalApp {
             log.pause_follow();
         }
         let mut browser = Browser {
-            invocation_return: Some(Box::new(parent)),
+            return_browser: Some(Box::new(parent)),
             direct: true,
             return_label,
             ..Browser::new(Kind::Systemd)
@@ -1526,6 +1614,8 @@ impl TerminalApp {
             Err(error) => {
                 if let Some(inspection) = &mut browser.inspection {
                     inspection.finish(&request, Err(error.to_string()));
+                } else if let Some(timers) = &mut browser.timers {
+                    timers.error = Some(error.to_string());
                 } else if loading_boots {
                     browser.boots.error = Some(error.to_string());
                 } else {
@@ -1542,7 +1632,9 @@ impl TerminalApp {
             _cancel: cancel,
             request: request.clone(),
         });
-        if loading_boots {
+        if let Some(timers) = &mut browser.timers {
+            timers.error = None;
+        } else if loading_boots {
             browser.boots.error = None;
         } else {
             browser.error = None;

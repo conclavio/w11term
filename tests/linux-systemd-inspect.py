@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import shlex
@@ -173,9 +173,45 @@ def check_service_runs(unit, older, newer):
         assert all("MESSAGE" not in row for row in rows), rows
 
 
+def check_timers():
+    prefix = f"w11term-timers-{uuid.uuid4().hex}"
+    calendar = prefix + "-calendar"
+    elapsed = prefix + "-elapsed"
+    probe = PROBE.with_name("health-systemd-timers.sh")
+    start = ("systemd-run", "--quiet", "--collect", "--timer-property=AccuracySec=1ms")
+    root(*start, f"--unit={calendar}", "--on-calendar=2099-07-01 00:05:00 UTC", "/bin/true")
+    try:
+        before = time.time()
+        root(*start, f"--unit={elapsed}", "--on-active=50ms", "--on-unit-active=1h", "/bin/true")
+        try:
+            for _ in range(30):
+                output = subprocess.check_output(["sh", probe], timeout=12)
+                rows = {row["unit"]: row for row in json.loads(output)}
+                elapsed_row = rows.get(elapsed + ".timer", {})
+                if elapsed_row.get("last") and elapsed_row.get("next"):
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError(f"Elapsed timer did not trigger and rearm: {elapsed_row}")
+            calendar_row = rows[calendar + ".timer"]
+            expected = datetime(2099, 7, 1, 0, 5, tzinfo=timezone.utc).timestamp()
+            assert calendar_row["next"] == int(expected * 1_000_000), calendar_row
+            assert calendar_row["last"] in (None, 0), calendar_row
+            assert before - 1 <= elapsed_row["last"] / 1_000_000 <= time.time() + 1, elapsed_row
+            assert 3595 <= (elapsed_row["next"] - elapsed_row["last"]) / 1_000_000 <= 3605, elapsed_row
+            for (row, name) in ((calendar_row, calendar), (elapsed_row, elapsed)):
+                unit = name + ".service"
+                assert row["activates"] in (unit, [unit]), row
+        finally:
+            root("systemctl", "stop", "--", elapsed + ".timer")
+    finally:
+        root("systemctl", "stop", "--", calendar + ".timer")
+
+
 if __name__ == "__main__":
-    if "--runs-only" not in sys.argv[1:]:
+    if "--journal-and-timers-only" not in sys.argv[1:]:
         check_live_service()
         check_drop_ins()
         check_dependencies()
     check_invocation_journal()
+    check_timers()

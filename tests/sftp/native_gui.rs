@@ -6525,6 +6525,20 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     fs::write(root.join("services-trace"), []).unwrap();
     fs::write(root.join("pty-trace"), []).unwrap();
     fs::write(root.join("live-log-trace"), []).unwrap();
+    fs::write(root.join("systemd-timers-mode"), "ok").unwrap();
+    fs::write(
+        root.join("systemd-timers-output"),
+        json!([
+            {"unit":"cache-refresh.timer","next":1782864300000000_u64,"last":1767225900000000_u64,"activates":"cache.service"},
+            {"unit":"maintenance.timer","next":null,"last":0,"activates":["maintenance.target"]},
+        ]).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("timer-service-journal"),
+        "timer service fixture\n",
+    )
+    .unwrap();
     let extra_targets = (0..21)
         .map(|index| format!("backend-{index:02}.target"))
         .collect::<Vec<_>>()
@@ -6611,6 +6625,8 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
                     | "older-invocation"
                     | "dependencies"
                     | "related-details"
+                    | "timers"
+                    | "timer-journal"
             ))
             .all(|(_, channel)| channel != shell)
     );
@@ -6656,10 +6672,15 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             .count(),
         1
     );
-    for kind in ["dependencies ", "related-details "] {
+    for (kind, expected) in [
+        ("dependencies ", 1),
+        ("related-details ", 2),
+        ("timers ", 2),
+        ("timer-journal ", 1),
+    ] {
         assert_eq!(
             trace.lines().filter(|line| line.starts_with(kind)).count(),
-            1
+            expected
         );
     }
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
