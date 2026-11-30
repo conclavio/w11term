@@ -141,33 +141,69 @@ pub(super) fn button(peaks: &Arc<[Jump]>, visit: &Arc<()>, ctx: &ViewContext<Ter
     if peaks.is_empty() {
         return View::empty();
     }
-    let items: Vec<_> = peaks
-        .iter()
-        .enumerate()
-        .map(|(index, peak)| MenuItem::item(index as u64, &peak.label))
-        .collect();
-    let peaks = peaks.clone();
-    let visit = visit.clone();
-    title_tools::button(LABEL)
-        .width(32.0)
-        .height(32.0)
-        .grid_column(1)
-        .content(
-            FontIcon::new()
-                .glyph("\u{e9d9}")
-                .tooltip_with(title_tools::below(LABEL)),
-        )
-        .menu(Menu::new(
-            items,
-            ctx.callback(move |label: String| {
-                peaks
-                    .iter()
-                    .find(|peak| peak.label == label)
-                    .map_or(Message::ControlIdle, |peak| {
-                        Message::Health(Action::SavedHistoryInterval(visit.clone(), peak.interval))
-                    })
-            }),
-        ))
+    View::component::<PeakMenu>(PeakMenuInput {
+        peaks: peaks.clone(),
+        visit: visit.clone(),
+        sender: ctx.sender(),
+    })
+}
+
+#[derive(Clone)]
+struct PeakMenuInput {
+    peaks: Arc<[Jump]>,
+    visit: Arc<()>,
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for PeakMenuInput {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.peaks, &other.peaks) && Arc::ptr_eq(&self.visit, &other.visit)
+    }
+}
+
+struct PeakMenu;
+
+impl Component for PeakMenu {
+    type Input = PeakMenuInput;
+    type Message = ();
+
+    fn create(_: &Self::Input, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &Self::Input, _: &mut ViewContext<Self>) -> View {
+        let items: Vec<_> = input
+            .peaks
+            .iter()
+            .enumerate()
+            .map(|(index, peak)| MenuItem::item(index as u64, &peak.label))
+            .collect();
+        let peaks = input.peaks.clone();
+        let visit = input.visit.clone();
+        title_tools::button(LABEL)
+            .width(32.0)
+            .height(32.0)
+            .grid_column(1)
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e9d9}")
+                    .tooltip_with(title_tools::below(LABEL)),
+            )
+            .menu(Menu::new(
+                items,
+                input.sender.callback(move |label: String| {
+                    peaks.iter().find(|peak| peak.label == label).map_or(
+                        Message::ControlIdle,
+                        |peak| {
+                            Message::Health(Action::SavedHistoryInterval(
+                                visit.clone(),
+                                peak.interval,
+                            ))
+                        },
+                    )
+                }),
+            ))
+    }
 }
 
 #[cfg(test)]
