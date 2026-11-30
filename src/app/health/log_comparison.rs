@@ -1,4 +1,6 @@
 use super::*;
+use crate::app::log_text::Query;
+use anyhow::Context;
 use data::{Capture, Category, Comparison, Row, Table};
 use std::path::PathBuf;
 use w11term::{
@@ -26,6 +28,8 @@ pub enum Action {
 pub enum Change {
     Category(usize),
     EditFilter(String),
+    FilterRegex(bool),
+    FilterCase(bool),
     ApplyFilter,
     Page(usize),
     Expand(usize, bool),
@@ -115,7 +119,7 @@ impl State {
 #[derive(Clone)]
 struct Selection {
     category: Category,
-    filter: String,
+    filter: Query,
     swapped: bool,
 }
 
@@ -148,10 +152,14 @@ impl Page {
         reuse: bool,
         cancel: &TransferCancel,
     ) -> anyhow::Result<Self> {
-        let table = if reuse || selection.filter.is_empty() {
+        let table = if reuse || selection.filter.text.is_empty() {
             base
         } else {
-            Arc::new(base.filter(&selection.filter, cancel)?)
+            let pattern = selection
+                .filter
+                .compile()
+                .context("Invalid message filter")?;
+            Arc::new(base.filter(&pattern, cancel)?)
         };
         let rows = table.page(first, PAGE_SIZE, cancel)?;
         Ok(Self {
@@ -167,7 +175,7 @@ pub struct Browser {
     visit: Arc<()>,
     model: Arc<Comparison>,
     page: Page,
-    draft: String,
+    draft: Query,
     expanded: Option<usize>,
     pending: Option<Pending>,
     error: Option<String>,
@@ -186,7 +194,7 @@ impl Browser {
             .unwrap_or(Category::New);
         let selection = Selection {
             category,
-            filter: String::new(),
+            filter: Query::default(),
             swapped: false,
         };
         let page = Page::load(selection, model.table(category).clone(), 0, true, cancel)?;
@@ -194,7 +202,7 @@ impl Browser {
             visit,
             model,
             page,
-            draft: String::new(),
+            draft: Query::default(),
             expanded: None,
             pending: None,
             error: None,
@@ -204,6 +212,81 @@ impl Browser {
     fn callback(&self, change: Change, ctx: &ViewContext<TerminalApp>) -> Callback<()> {
         let visit = self.visit.clone();
         ctx.callback(move |_| message(Action::Navigate(visit.clone(), change.clone())))
+    }
+
+    fn filter_changed(&self) -> bool {
+        let applied = &self.page.selection.filter;
+        let text = self.filter_text();
+        text != applied.text
+            || !text.is_empty()
+                && (self.draft.regex != applied.regex
+                    || self.draft.match_case != applied.match_case)
+    }
+
+    fn filter_text(&self) -> &str {
+        if self.draft.regex {
+            &self.draft.text
+        } else {
+            self.draft.text.trim()
+        }
+    }
+
+    fn filter_controls(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        let text_visit = self.visit.clone();
+        let regex_visit = self.visit.clone();
+        let case_visit = self.visit.clone();
+        StackPanel::new().spacing(3.0).children((
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .column_spacing(5.0)
+                .children((
+                    TextBox::new()
+                        .automation_name("Filter log messages")
+                        .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
+                        .placeholder_text("Filter messages")
+                        .is_enabled(idle)
+                        .text(&self.draft.text)
+                        .on_text_changed(ctx.callback(move |text| {
+                            message(Action::Navigate(
+                                text_visit.clone(),
+                                Change::EditFilter(text),
+                            ))
+                        })),
+                    Button::new()
+                        .grid_column(1)
+                        .automation_name("Apply message filter")
+                        .is_enabled(idle && self.filter_changed())
+                        .on_click(self.callback(Change::ApplyFilter, ctx))
+                        .content("Apply"),
+                )),
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children((
+                    CheckBox::new()
+                        .min_width(0.0)
+                        .is_enabled(idle)
+                        .is_checked(self.draft.regex)
+                        .on_is_checked_changed(ctx.callback(move |value| {
+                            message(Action::Navigate(
+                                regex_visit.clone(),
+                                Change::FilterRegex(value),
+                            ))
+                        }))
+                        .content("Regex"),
+                    CheckBox::new()
+                        .min_width(0.0)
+                        .is_enabled(idle)
+                        .is_checked(self.draft.match_case)
+                        .on_is_checked_changed(ctx.callback(move |value| {
+                            message(Action::Navigate(
+                                case_visit.clone(),
+                                Change::FilterCase(value),
+                            ))
+                        }))
+                        .content("Match case"),
+                )),
+        ))
     }
 
     fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
@@ -220,7 +303,6 @@ impl Browser {
         });
         let idle = self.pending.is_none();
         let category_visit = self.visit.clone();
-        let filter_visit = self.visit.clone();
         let mut rows = vec![
             KeyedView::new(
                 "before",
@@ -255,32 +337,7 @@ impl Browser {
                         })
                     })),
             ),
-            KeyedView::new(
-                "filter",
-                Grid::new()
-                    .columns([GridLength::Star(1.0), GridLength::Auto])
-                    .column_spacing(5.0)
-                    .children((
-                        TextBox::new()
-                            .automation_name("Filter log messages")
-                            .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
-                            .placeholder_text("Filter messages")
-                            .is_enabled(idle)
-                            .text(&self.draft)
-                            .on_text_changed(ctx.callback(move |text| {
-                                message(Action::Navigate(
-                                    filter_visit.clone(),
-                                    Change::EditFilter(text),
-                                ))
-                            })),
-                        Button::new()
-                            .grid_column(1)
-                            .automation_name("Apply message filter")
-                            .is_enabled(idle && self.draft.trim() != page.selection.filter)
-                            .on_click(self.callback(Change::ApplyFilter, ctx))
-                            .content("Apply"),
-                    )),
-            ),
+            KeyedView::new("filter", self.filter_controls(idle, ctx)),
         ];
         if !idle {
             rows.push(KeyedView::new("busy", caption("Reading log comparison…")));
@@ -288,8 +345,14 @@ impl Browser {
         if let Some(error) = &self.error {
             rows.push(KeyedView::new("error", caption(&safe_text(error))));
         }
+        if idle && self.filter_changed() && !page.selection.filter.text.is_empty() {
+            rows.push(KeyedView::new(
+                "previous-filter",
+                caption("Showing the previous filter results"),
+            ));
+        }
         if page.rows.is_empty() {
-            let none = if page.selection.filter.is_empty() {
+            let none = if page.selection.filter.text.is_empty() {
                 "No changes in this category"
             } else {
                 "No changed messages match the filter"
@@ -396,10 +459,9 @@ impl Browser {
 
     fn navigate(&mut self, change: Change, ctx: &ComponentContext<TerminalApp>) {
         match change {
-            Change::EditFilter(text) => {
-                self.draft = text;
-                return;
-            }
+            Change::EditFilter(text) => self.draft.text = text,
+            Change::FilterRegex(value) => self.draft.regex = value,
+            Change::FilterCase(value) => self.draft.match_case = value,
             Change::Expand(index, true) => {
                 self.expanded = Some(index);
                 return;
@@ -410,8 +472,12 @@ impl Browser {
                 }
                 return;
             }
-            _ => {}
+            _ => return self.load_page(change, ctx),
         }
+        self.error = None;
+    }
+
+    fn load_page(&mut self, change: Change, ctx: &ComponentContext<TerminalApp>) {
         if self.pending.is_some() {
             return;
         }
@@ -428,12 +494,12 @@ impl Browser {
                 selection.category = category;
                 false
             }
-            Change::ApplyFilter => {
-                let query = self.draft.trim();
-                if query == selection.filter {
-                    return;
-                }
-                selection.filter = query.to_owned();
+            Change::ApplyFilter if self.filter_changed() => {
+                selection.filter = Query {
+                    text: self.filter_text().into(),
+                    regex: self.draft.regex,
+                    match_case: self.draft.match_case,
+                };
                 false
             }
             Change::Page(index) if index < self.page.table.len && index != self.page.first => {

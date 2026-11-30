@@ -166,13 +166,12 @@ impl Search {
         snapshot: &Snapshot,
         timestamps: TimestampFormat,
     ) -> io::Result<()> {
-        let mode = if self.query.regex { "Regex" } else { "Literal" };
-        let case = if self.query.match_case {
-            "Match case"
-        } else {
-            "Ignore case"
-        };
-        writeln!(output, "Search · {mode} · {case}")?;
+        writeln!(
+            output,
+            "Search · {} · {}",
+            self.query.mode_label(),
+            self.query.case_label()
+        )?;
         writeln!(output, "Query {}", diagnostics::safe_text(&self.query.text))?;
         writeln!(output, "{} matching lines", self.hits.len())?;
         if let Some(index) = snapshot.index()

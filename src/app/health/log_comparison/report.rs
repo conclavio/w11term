@@ -82,7 +82,7 @@ enum ReportRows {
     All,
     Current {
         category: Category,
-        filter: String,
+        filter: Query,
         table: Arc<Table>,
     },
 }
@@ -136,8 +136,14 @@ impl Report {
                     "- Export scope · Current results · {}",
                     category.label()
                 )?;
-                if !filter.is_empty() {
-                    writeln!(output, "- Applied filter {}", literal(filter))?;
+                if !filter.text.is_empty() {
+                    writeln!(output, "- Applied filter {}", literal(&filter.text))?;
+                    writeln!(
+                        output,
+                        "- Filter options · {} · {}",
+                        filter.mode_label(),
+                        filter.case_label()
+                    )?;
                 }
             }
         }
@@ -294,12 +300,16 @@ mod tests {
         let mut browser = Browser::open(Arc::new(()), paths, &cancel).unwrap();
         let selection = Selection {
             category: Category::Missing,
-            filter: "warning".into(),
+            filter: Query {
+                text: "^warning".into(),
+                regex: true,
+                match_case: true,
+            },
             swapped: true,
         };
         let base = selection.table(&browser.model).clone();
         browser.page = Page::load(selection, base, 0, false, &cancel).unwrap();
-        browser.draft = "new message".into();
+        browser.draft.text = "new message".into();
         let report = Report::freeze(&browser, Export::Current);
         drop(browser);
         let mut output = Vec::new();
@@ -307,7 +317,8 @@ mod tests {
         let output = String::from_utf8(output).unwrap();
         assert!(output.contains("## Before\n\n- File ` after.txt `"));
         assert!(output.contains("## After\n\n- File ` before.txt `"));
-        assert!(output.contains("Applied filter ` warning `"));
+        assert!(output.contains("Applied filter ` ^warning `"));
+        assert!(output.contains("Filter options · Regex · Match case"));
         assert!(output.contains("## Missing messages"));
         assert!(output.contains(
             "Before 1 · After 0 · Change −1 · First entry · Before line 1 · After line —"

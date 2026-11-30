@@ -336,11 +336,10 @@ impl Table {
         Ok(rows)
     }
 
-    pub(super) fn filter(&self, text: &str, cancel: &TransferCancel) -> Result<Self> {
-        let text = text.to_lowercase();
+    pub(super) fn filter(&self, pattern: &regex::Regex, cancel: &TransferCancel) -> Result<Self> {
         let mut result = TableWriter::new()?;
         self.visit(cancel, |row| {
-            if row.message.to_lowercase().contains(&text) {
+            if pattern.is_match(&row.message) {
                 result.push(&row)?;
             }
             Ok(())
@@ -481,7 +480,12 @@ mod tests {
         assert_eq!(repeat[0].message, "repeated");
         assert_eq!(repeat[0].occurrences.count, [1, 2]);
         assert_eq!(repeat[0].occurrences.first, [3, 1]);
-        let filtered = new.filter("MESSAGE 149", &cancel)?;
+        let pattern = regex::Regex::new(r"^new message 14[89]$")?;
+        let filtered = new.filter(&pattern, &cancel)?;
+        assert_eq!(filtered.len, 2);
+        assert_eq!(filtered.page(1, 1, &cancel)?[0].message, "new message 149");
+        let literal = regex::Regex::new("(?i)MESSAGE 149")?;
+        let filtered = new.filter(&literal, &cancel)?;
         assert_eq!(filtered.len, 1);
         assert_eq!(filtered.page(0, 1, &cancel)?[0].message, "new message 149");
         cancel.cancel();

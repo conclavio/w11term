@@ -36,6 +36,11 @@ function Wait-Comparison {
     }
 }
 
+function Set-MessageFilter([string]$Text) {
+    $filter = Wait-Until 'message filter' { Find-Element 'Filter log messages' }
+    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
+}
+
 function Export-Comparison([string]$Choice, [string]$Name) {
     Invoke-NativeMenuAction 'Export log comparison' ($Choice + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Export SSH log comparison as Markdown'
@@ -65,15 +70,15 @@ try {
     $null = Wait-Until 'all new messages are reachable' {
         (Find-Element "Messages 21${dash}25 of 25") -and (Find-Element 'special final alert')
     }
-    $filter = Wait-Until 'message filter' { Find-Element 'Filter log messages' }
-    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('FINAL ALERT')
+    Set-MessageFilter 'FINAL ALERT'
     Click-Comparison 'Apply message filter'
     $null = Wait-Until 'the filter searches the whole category' {
         (Find-Element "Messages 1${dash}1 of 1") -and (Find-Element 'special final alert') -and
             !(Find-Element 'new message 23')
     }
     $current = Export-Comparison 'Export current results' 'comparison-filtered.md'
-    if (!$current.Contains("Applied filter $tick FINAL ALERT $tick") -or !$current.Contains('special final alert') -or
+    if (!$current.Contains("Applied filter $tick FINAL ALERT $tick") -or
+        !$current.Contains("Filter options${dot}Literal${dot}Ignore case") -or !$current.Contains('special final alert') -or
         $current.Contains('new message 23') -or $current.Contains('missing response')) {
         throw 'The export did not honor the applied comparison filter'
     }
@@ -84,8 +89,52 @@ try {
     }
     if ($all.Contains('Applied filter')) { throw 'The full report inherited the applied comparison filter' }
 
-    $filter = Wait-Until 'message filter after searching' { Find-Element 'Filter log messages' }
-    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+    $off = [System.Windows.Automation.ToggleState]::Off
+    $regex = '^NEW MESSAGE 2[0-3]$'
+    Set-MessageFilter $regex
+    Click-Comparison 'Apply message filter'
+    $null = Wait-Until 'regex metacharacters are literal by default' {
+        Find-Element 'No changed messages match the filter'
+    }
+    (Wait-CheckBox 'Regex' $off).Toggle()
+    Click-Comparison 'Apply message filter'
+    $null = Wait-Until 'regex finds off-page rows by default without case sensitivity' {
+        (Find-Element "Messages 1${dash}4 of 4") -and (Find-Element 'new message 23') -and
+            !(Find-Element 'new message 19')
+    }
+    (Wait-CheckBox 'Match case' $off).Toggle()
+    Click-Comparison 'Apply message filter'
+    $null = Wait-Until 'case-sensitive regex excludes lowercase messages' {
+        Find-Element 'No changed messages match the filter'
+    }
+
+    $regex = $regex.ToLowerInvariant()
+    Set-MessageFilter $regex
+    Click-Comparison 'Apply message filter'
+    $null = Wait-Until 'case-sensitive regex matches lowercase messages' {
+        (Find-Element "Messages 1${dash}4 of 4") -and (Find-Element 'new message 23')
+    }
+    Select-NativeComboItem 'Log change category' 'Missing messages' -Close
+    $null = Wait-Until 'changing category keeps the applied filter' {
+        Find-Element 'No changed messages match the filter'
+    }
+    Select-NativeComboItem 'Log change category' 'New messages' -Close
+    $null = Wait-Until 'returning to the category reapplies its filter' { Find-Element "Messages 1${dash}4 of 4" }
+
+    Set-MessageFilter '['
+    Click-Comparison 'Apply message filter'
+    $null = Wait-Until 'a bad regex leaves the last valid results visible' {
+        (Find-Element "Messages 1${dash}4 of 4") -and (Find-Element 'Showing the previous filter results') -and
+            (@(Get-NativeTextLabels) -like 'Invalid message filter*')
+    }
+    $current = Export-Comparison 'Export current results' 'comparison-regex.md'
+    if (!$current.Contains("Applied filter $tick $regex $tick") -or
+        !$current.Contains("Filter options${dot}Regex${dot}Match case") -or
+        !$current.Contains('new message 23') -or $current.Contains('new message 19')) {
+        throw 'Export did not keep the last applied regex, case option, and matching rows'
+    }
+
+    Set-MessageFilter ''
     Click-Comparison 'Apply message filter'
     $null = Wait-Until 'clearing the filter restores the new messages' { Find-Element "Messages 1${dash}20 of 25" }
 

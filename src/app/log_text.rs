@@ -25,6 +25,18 @@ pub(super) struct Query {
 }
 
 impl Query {
+    pub(super) fn mode_label(&self) -> &'static str {
+        if self.regex { "Regex" } else { "Literal" }
+    }
+
+    pub(super) fn case_label(&self) -> &'static str {
+        if self.match_case {
+            "Match case"
+        } else {
+            "Ignore case"
+        }
+    }
+
     pub(super) fn compile(&self) -> Result<Regex> {
         ensure!(!self.text.is_empty(), "Enter text to find");
         ensure!(self.text.len() <= QUERY_LIMIT, "Search is limited to 4 KiB");
