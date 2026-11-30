@@ -3,8 +3,8 @@ use crate::health::check_exit_code;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use serde_json::json;
-use std::{io::Write, ops::Range, process::ExitCode};
-use w11term::ssh::{PacketCaptureComparison, health::saved::Outcome};
+use std::{io::Write, ops::Range, path, process::ExitCode};
+use w11term::ssh::{CaptureReportVerification, PacketCaptureComparison, health::saved::Outcome};
 
 pub(crate) const CHECK_VERB: &str = "check-packet-captures";
 pub(crate) const CHECK_EXCERPTS_VERB: &str = "check-packet-excerpts";
@@ -21,7 +21,9 @@ macro_rules! budget_help {
     };
 }
 
-pub(crate) const CHECK_HELP: &str = budget_help!("w11term-cli check-packet-captures BEFORE AFTER");
+pub(crate) const CHECK_HELP: &str = budget_help!(
+    "w11term-cli check-packet-captures BEFORE AFTER [--before-report PATH] [--after-report PATH]"
+);
 pub(crate) const CHECK_EXCERPTS_HELP: &str =
     budget_help!("w11term-cli check-packet-excerpts FOLDER|ZIP");
 
@@ -69,11 +71,12 @@ struct Evaluation {
 struct Options<'a> {
     elapsed: Option<Range<i128>>,
     output: Option<&'a str>,
+    reports: [Option<&'a str>; 2],
     budgets: Vec<(Metric, u64)>,
 }
 
 impl<'a> Options<'a> {
-    fn parse(args: &'a [String]) -> Result<Self> {
+    fn parse(args: &'a [String], allow_reports: bool) -> Result<Self> {
         let mut options = Self::default();
         let mut args = args.iter().map(String::as_str);
         while let Some(flag) = args.next() {
@@ -93,6 +96,17 @@ impl<'a> Options<'a> {
                     ensure!(!elapsed.is_empty(), "Choose a nonempty elapsed interval");
                     ensure!(
                         options.elapsed.replace(elapsed).is_none(),
+                        "Specify {flag} only once"
+                    );
+                }
+                "--before-report" | "--after-report" => {
+                    ensure!(
+                        allow_reports,
+                        "Capture reports apply to the original packet files"
+                    );
+                    let side = usize::from(flag == "--after-report");
+                    ensure!(
+                        options.reports[side].replace(value).is_none(),
                         "Specify {flag} only once"
                     );
                 }
@@ -130,9 +144,24 @@ pub(crate) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
             .all(|path| !path.is_empty() && !path.starts_with("--")),
         "Provide the Before and After captures"
     );
-    run(Options::parse(options)?, stdout, |elapsed| {
-        open_comparison(before, after, elapsed)
-    })
+    let options = Options::parse(options, true)?;
+    let (comparison, reports) = if options.reports == [None; 2] {
+        (
+            open_comparison(before, after, options.elapsed.clone())?,
+            [None, None],
+        )
+    } else {
+        let [before_report, after_report] = options
+            .reports
+            .map(|report| report.map(path::absolute).transpose());
+        let report_paths = [before_report?, after_report?];
+        PacketCaptureComparison::compare_with_reports(
+            [path::absolute(before)?, path::absolute(after)?],
+            options.elapsed.clone(),
+            report_paths.each_ref().map(|report| report.as_deref()),
+        )?
+    };
+    run(options, stdout, comparison, reports)
 }
 
 pub(crate) fn check_excerpts(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
@@ -140,26 +169,88 @@ pub(crate) fn check_excerpts(args: &[String], stdout: &mut dyn Write) -> Result<
         .split_first()
         .filter(|(source, _)| !source.is_empty() && !source.starts_with("--"))
         .context("Provide a packet excerpt folder or ZIP")?;
-    run(Options::parse(options)?, stdout, |elapsed| {
-        open_excerpt_comparison(source, elapsed)
-    })
+    let options = Options::parse(options, false)?;
+    let comparison = open_excerpt_comparison(source, options.elapsed.clone())?;
+    run(options, stdout, comparison, [None, None])
+}
+
+#[derive(Serialize)]
+struct ReportIssue {
+    side: Option<&'static str>,
+    reason: &'static str,
+}
+
+fn report_issues(
+    reports: &[Option<CaptureReportVerification>; 2],
+    elapsed: bool,
+) -> Vec<ReportIssue> {
+    let mut issues = Vec::new();
+    let details = reports
+        .each_ref()
+        .map(|report| report.as_ref().and_then(|report| report.details.as_deref()));
+    for (side, details) in ["before", "after"].into_iter().zip(details) {
+        let Some(details) = details else { continue };
+        for (applies, reason) in [
+            (
+                details.dropped_by_kernel.is_some_and(|count| count > 0),
+                "kernel_drops",
+            ),
+            (
+                details
+                    .rotation
+                    .as_ref()
+                    .is_some_and(|rotation| rotation.overwritten_files > 0),
+                "overwritten_files",
+            ),
+            (
+                !elapsed && matches!(details.stop_reason.as_str(), "stopped" | "byte-budget"),
+                "early_stop",
+            ),
+        ] {
+            if applies {
+                issues.push(ReportIssue {
+                    side: Some(side),
+                    reason,
+                });
+            }
+        }
+    }
+    if let [Some(before), Some(after)] = details
+        && before.reviewed.options.filter != after.reviewed.options.filter
+    {
+        issues.push(ReportIssue {
+            side: None,
+            reason: "filter_mismatch",
+        });
+    }
+    issues
 }
 
 fn run(
     options: Options<'_>,
     stdout: &mut dyn Write,
-    compare: impl FnOnce(Option<Range<i128>>) -> Result<PacketCaptureComparison>,
+    comparison: PacketCaptureComparison,
+    reports: [Option<CaptureReportVerification>; 2],
 ) -> Result<ExitCode> {
-    let comparison = compare(options.elapsed)?;
+    let report_issues = report_issues(&reports, comparison.window.is_some());
+    let coverage_issue = if !comparison.before.complete || !comparison.after.complete {
+        Some("partial_scan")
+    } else if comparison.totals_delta.is_none() {
+        Some("incomplete_elapsed_coverage")
+    } else if !report_issues.is_empty() {
+        Some("capture_report_coverage")
+    } else {
+        None
+    };
     let checks: Vec<_> = options
         .budgets
         .into_iter()
         .map(|(metric, maximum)| {
             let observed = metric.observed(&comparison);
-            let outcome = match observed {
-                None => Outcome::Inconclusive,
-                Some(value) if value > maximum => Outcome::Exceeded,
-                Some(_) => Outcome::Passed,
+            let outcome = match (coverage_issue, observed) {
+                (Some(_), _) | (_, None) => Outcome::Inconclusive,
+                (None, Some(value)) if value > maximum => Outcome::Exceeded,
+                (None, Some(_)) => Outcome::Passed,
             };
             Evaluation {
                 metric,
@@ -169,13 +260,6 @@ fn run(
             }
         })
         .collect();
-    let coverage_issue = if comparison.totals_delta.is_some() {
-        None
-    } else if !comparison.before.complete || !comparison.after.complete {
-        Some("partial_scan")
-    } else {
-        Some("incomplete_elapsed_coverage")
-    };
     let outcome = if coverage_issue.is_some() {
         Outcome::Inconclusive
     } else if checks
@@ -186,7 +270,7 @@ fn run(
     } else {
         Outcome::Passed
     };
-    let report = json!({
+    let mut report = json!({
         "kind": "w11term-packet-capture-check",
         "version": 1,
         "outcome": outcome,
@@ -197,6 +281,21 @@ fn run(
         "coverage_issue": coverage_issue,
         "checks": checks,
     });
+    let [before, after] = reports.each_ref().map(|report| report.as_ref().map(|report| {
+        let details = report.details.as_deref();
+        json!({
+            "bytes": report.bytes,
+            "sha256": report.sha256,
+            "filter": details.map(|details| &details.reviewed.options.filter),
+            "stop_reason": details.map(|details| &details.stop_reason),
+            "dropped_by_kernel": details.and_then(|details| details.dropped_by_kernel),
+            "overwritten_files": details.and_then(|details| details.rotation.as_ref()).map(|rotation| rotation.overwritten_files),
+        })
+    }));
+    if before.is_some() || after.is_some() {
+        report["capture_reports"] = json!({"before": before, "after": after});
+        report["capture_issues"] = json!(report_issues);
+    }
     offline::write_report(stdout, options.output, |output| {
         serde_json::to_writer_pretty(&mut *output, &report)?;
         writeln!(output)

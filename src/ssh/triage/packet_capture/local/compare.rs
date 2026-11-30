@@ -1,6 +1,6 @@
 use super::{
-    CaptureExcerptPair, CaptureExcerptPlan, LocalCapture, SourceStamp, excerpt::ExcerptSelection,
-    ip_protocol_label, summary::Traffic,
+    CaptureExcerptPair, CaptureExcerptPlan, CaptureReportVerification, LocalCapture, SourceStamp,
+    excerpt::ExcerptSelection, ip_protocol_label, summary::Traffic,
 };
 use crate::prompts::sanitize_single_line;
 use anyhow::{Context, Result, ensure};
@@ -165,6 +165,36 @@ impl CaptureComparison {
 
     pub fn compare_elapsed(paths: [PathBuf; 2], offsets: Range<i128>) -> Result<Self> {
         Self::scan_elapsed(paths, offsets, [None; 2], [None; 2])
+    }
+
+    /// Verify a supplied digest and read that side through the same file handle.
+    pub fn compare_with_reports(
+        paths: [PathBuf; 2],
+        offsets: Option<Range<i128>>,
+        reports: [Option<&Path>; 2],
+    ) -> Result<(Self, [Option<CaptureReportVerification>; 2])> {
+        ensure!(
+            offsets.as_ref().is_none_or(|range| !range.is_empty()),
+            "Choose a nonempty elapsed interval"
+        );
+        let scan = |path, report| match report {
+            Some(report) => LocalCapture::scan_with_report(path, report, offsets.clone())
+                .map(|(capture, verified)| (capture, Some(verified))),
+            None => {
+                LocalCapture::scan(path, offsets.clone(), None, None).map(|capture| (capture, None))
+            }
+        };
+        let [before_path, after_path] = paths;
+        let [before_report, after_report] = reports;
+        let (before, before_report) =
+            scan(before_path, before_report).context("Opening the Before capture")?;
+        let (after, after_report) =
+            scan(after_path, after_report).context("Opening the After capture")?;
+        let comparison = match offsets {
+            Some(offsets) => Self::from_elapsed_scans([&before, &after], offsets)?,
+            None => Self::new(&before, &after),
+        };
+        Ok((comparison, [before_report, after_report]))
     }
 
     /// Compare a portable pair using the recorded clocks when a manifest is present.

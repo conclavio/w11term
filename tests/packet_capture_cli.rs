@@ -649,6 +649,178 @@ fn packet_checks_validate_limits_before_opening_inputs() {
     }
 }
 
+fn capture_digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn saved_packet_report(bytes: &[u8], filter: &str) -> Value {
+    json!({
+        "schema_version": 1,
+        "bytes": bytes.len(),
+        "sha256": capture_digest(bytes),
+        "file_name": "recorded.pcap",
+        "packets": 3,
+        "stop_reason": "time-limit",
+        "received_by_filter": 3,
+        "dropped_by_kernel": 0,
+        "diagnostics": [],
+        "reviewed": {
+            "host": "fixture.example",
+            "user": "fixture",
+            "port": 22,
+            "host_key_fingerprint": "SHA256:fixture",
+            "options": {
+                "interface": "lo",
+                "filter": filter,
+                "snap_length": 192,
+                "seconds": 10,
+                "max_mib": 16,
+                "packet_limit": null,
+                "scratch_directory": "/tmp",
+                "require_tmpfs": false
+            },
+            "scratch_directory": "/tmp",
+            "scratch_filesystem": "fixture",
+            "effective_packet_limit": null,
+            "tcpdump_arguments": []
+        }
+    })
+}
+
+#[test]
+fn packet_budgets_use_verified_report_metadata_and_fully_covered_intervals() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let bytes = raw_ip_capture([(1, 2); 3]);
+    fs::write(root.join("before.pcap"), &bytes).unwrap();
+    fs::write(root.join("after.pcap"), &bytes).unwrap();
+    let mut after = saved_packet_report(&bytes, "udp");
+    fs::write(
+        root.join("before.json"),
+        saved_packet_report(&bytes, "udp").to_string(),
+    )
+    .unwrap();
+    let run = |record: &Value, extra: &[&str], exit: i32| {
+        fs::write(root.join("after.json"), record.to_string()).unwrap();
+        let args = [
+            "check-packet-captures",
+            "before.pcap",
+            "after.pcap",
+            "--before-report",
+            "before.json",
+            "--after-report",
+            "after.json",
+            "--max-packet-increase",
+            "0",
+        ];
+        let output = packet_cli(root, &[args.as_slice(), extra].concat());
+        assert_eq!(output.status.code(), Some(exit), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let clean = run(&after, &[], 0);
+    assert_eq!(clean["outcome"], "passed");
+    assert_eq!(clean["capture_reports"]["after"]["sha256"], after["sha256"]);
+    assert_eq!(clean["capture_reports"]["before"]["filter"], "udp");
+    assert_eq!(clean["capture_issues"], json!([]));
+
+    after["reviewed"]["options"]["filter"] = json!("tcp");
+    assert_eq!(
+        run(&after, &[], 1)["capture_issues"],
+        json!([{"side":null, "reason":"filter_mismatch"}])
+    );
+    after["reviewed"]["options"]["filter"] = json!("udp");
+    after["stop_reason"] = json!("byte-budget");
+    assert_eq!(
+        run(&after, &[], 1)["capture_issues"],
+        json!([{"side":"after", "reason":"early_stop"}])
+    );
+    let elapsed = ["--elapsed-ns", "0:2000000000"];
+    let checked = run(&after, &elapsed, 0);
+    assert_eq!(
+        checked["capture_reports"]["after"]["stop_reason"],
+        "byte-budget"
+    );
+    assert_eq!(checked["after"]["packets"], 2);
+    assert_eq!(checked["checks"][0]["observed"], 0);
+
+    after["dropped_by_kernel"] = json!(2);
+    after["rotation"] = json!({"retained_files":2,"overwritten_files":1,"captured_packets":5});
+    after["reviewed"]["options"]["filter"] = json!("tcp");
+    let incomplete = run(&after, &elapsed, 1);
+    assert_eq!(incomplete["outcome"], "inconclusive");
+    assert_eq!(incomplete["coverage_issue"], "capture_report_coverage");
+    assert_eq!(incomplete["checks"][0]["observed"], 0);
+    assert_eq!(incomplete["checks"][0]["outcome"], "inconclusive");
+    assert_eq!(
+        incomplete["capture_issues"],
+        json!([
+            {"side":"after", "reason":"kernel_drops"},
+            {"side":"after", "reason":"overwritten_files"},
+            {"side":null, "reason":"filter_mismatch"},
+        ])
+    );
+}
+
+#[test]
+fn packet_budgets_reject_mismatched_digests_and_reports_for_excerpt_inputs() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let bytes = raw_ip_capture([(1, 2); 3]);
+    fs::write(root.join("capture.pcap"), &bytes).unwrap();
+    let mut report = saved_packet_report(&bytes, "udp");
+    report
+        .as_object_mut()
+        .unwrap()
+        .retain(|key, _| ["schema_version", "bytes", "sha256"].contains(&key.as_str()));
+    let args = [
+        "check-packet-captures",
+        "capture.pcap",
+        "capture.pcap",
+        "--before-report",
+        "digest.json",
+        "--max-packet-increase",
+        "0",
+    ];
+    fs::write(root.join("digest.json"), report.to_string()).unwrap();
+    let verified = packet_cli(root, &args);
+    assert_eq!(verified.status.code(), Some(0), "{verified:?}");
+    let checked: Value = serde_json::from_slice(&verified.stdout).unwrap();
+    assert_eq!(
+        checked["capture_reports"]["before"]["sha256"],
+        report["sha256"]
+    );
+    assert!(checked["capture_reports"]["before"]["stop_reason"].is_null());
+    assert!(checked["capture_reports"]["after"].is_null());
+
+    report["sha256"] = json!("0".repeat(64));
+    fs::write(root.join("digest.json"), report.to_string()).unwrap();
+    let different = packet_cli(
+        root,
+        &[args.as_slice(), &["--output-file", "should-not-exist.json"]].concat(),
+    );
+    assert_eq!(different.status.code(), Some(1), "{different:?}");
+    assert!(String::from_utf8_lossy(&different.stderr).contains("SHA-256 differs"));
+    assert!(!root.join("should-not-exist.json").exists());
+    let excerpt = packet_cli(
+        root,
+        &[
+            "check-packet-excerpts",
+            "missing.zip",
+            "--before-report",
+            "digest.json",
+            "--max-packet-increase",
+            "0",
+        ],
+    );
+    assert_eq!(excerpt.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&excerpt.stderr).contains("apply to the original packet files")
+    );
+}
+
 #[test]
 fn paired_excerpt_failure_leaves_no_published_files() {
     use w11term::ssh::{LocalPacketCapture, PacketCaptureComparison, PacketConversationEndpoints};
@@ -983,10 +1155,7 @@ fn verifies_renamed_captures_and_reports_distinct_size_and_checksum_mismatches()
     let report = root.join("capture report.json");
     let original = classic_capture();
     fs::write(&capture, &original).unwrap();
-    let sha256: String = Sha256::digest(&original)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let sha256 = capture_digest(&original);
     let mut recorded = json!({
         "schema_version": 1,
         "file_name": "original capture.pcap",

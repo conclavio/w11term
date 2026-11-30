@@ -143,16 +143,33 @@ impl LocalCapture {
         path: PathBuf,
         report_path: &Path,
     ) -> Result<(Self, CaptureReportVerification)> {
+        Self::scan_with_report(path, report_path, None)
+    }
+
+    fn scan_with_report(
+        path: PathBuf,
+        report_path: &Path,
+        offsets: Option<Range<i128>>,
+    ) -> Result<(Self, CaptureReportVerification)> {
         let report = report::read_report(report_path)?;
-        let capture = Self::open_verified(path, report.bytes, &report.sha256)?;
+        let capture = Self::scan_verified(path, report.bytes, &report.sha256, offsets)?;
         Ok((capture, report))
     }
 
     /// Read the verified capture through the same handle that checked its digest.
     pub fn open_verified(path: PathBuf, bytes: u64, sha256: &str) -> Result<Self> {
+        Self::scan_verified(path, bytes, sha256, None)
+    }
+
+    fn scan_verified(
+        path: PathBuf,
+        bytes: u64,
+        sha256: &str,
+        offsets: Option<Range<i128>>,
+    ) -> Result<Self> {
         ensure!(path.is_absolute(), "Choose an absolute capture file path");
         let file = crate::sftp::open_local_verified(&path, bytes, sha256)?;
-        Self::scan_file(path, file, None, None, None)
+        Self::scan_file(path, file, offsets, None, None)
     }
 
     fn scan(
