@@ -433,20 +433,15 @@ impl MainProcess {
         )];
         match &self.result {
             Some(Ok(details)) => {
-                fields.push(KeyedView::new(
-                    "handles",
-                    process_handles::button(self.visit.clone(), ctx),
-                ));
-                fields.extend(process_inspection::buttons(&self.visit, ctx));
                 let visit = self.visit.clone();
-                let browse = Button::new()
-                    .is_enabled(files_allowed)
-                    .on_click(ctx.callback(move |_| {
-                        message(Action::BrowseMainProcessDirectory(visit.clone()))
-                    }))
-                    .content("Open working directory in Files");
                 fields.extend(super::super::process_list::details::ready_fields(
-                    details, browse,
+                    details,
+                    &self.visit,
+                    files_allowed,
+                    ctx.callback(move |_| {
+                        message(Action::BrowseMainProcessDirectory(visit.clone()))
+                    }),
+                    ctx,
                 ));
             }
             Some(Err(error)) => fields.push(KeyedView::new(

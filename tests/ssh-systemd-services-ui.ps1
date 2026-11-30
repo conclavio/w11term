@@ -138,6 +138,7 @@ try {
             (Find-Element '["service-worker", "--label", "two words"]') -and
             (Find-Element 'Open working directory in Files' $button)
     }
+    $null = Assert-ProcessToolRow
     Assert-LiveShell 'shell-during-main-process-inspection/'
     [IO.File]::WriteAllText((Join-Path $fixture 'process-memory-mode'), 'full')
     Click-Service 'Inspect process memory'

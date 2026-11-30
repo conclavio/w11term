@@ -86,25 +86,22 @@ fn dispatch(action: Action) -> Message {
     Message::Health(super::Action::ProcessInspection(action))
 }
 
-pub(super) fn buttons(owner: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> [KeyedView; 3] {
-    [
-        ("memory", Kind::Memory),
-        ("threads", Kind::Threads),
-        ("io", Kind::Io),
-    ]
-    .map(|(key, kind)| KeyedView::new(key, button(kind, owner.clone(), ctx)))
+pub(super) fn buttons(owner: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> [View; 3] {
+    [Kind::Memory, Kind::Threads, Kind::Io].map(|kind| button(kind, owner.clone(), ctx))
 }
 
 fn button(kind: Kind, owner: Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
-    Button::new()
-        .style(ButtonStyle::Subtle)
-        .horizontal_alignment(HorizontalAlignment::Left)
-        .on_click(ctx.callback(move |_| dispatch(Action::Open(owner.clone(), kind))))
-        .content(match kind {
-            Kind::Memory => "Inspect process memory",
-            Kind::Threads => "Inspect process threads",
-            Kind::Io => "Inspect process I/O",
-        })
+    let (name, glyph) = match kind {
+        Kind::Memory => ("Inspect process memory", "\u{eea0}"),
+        Kind::Threads => ("Inspect process threads", "\u{eea1}"),
+        Kind::Io => ("Inspect process I/O", "\u{eda2}"),
+    };
+    process_tools::button(
+        name,
+        glyph,
+        true,
+        ctx.callback(move |_| dispatch(Action::Open(owner.clone(), kind))),
+    )
 }
 
 impl Browser {

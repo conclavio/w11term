@@ -15,6 +15,7 @@ mod pressure;
 mod process_handles;
 mod process_inspection;
 mod process_list;
+mod process_tools;
 mod recording;
 mod report;
 mod resource_history;

@@ -65,11 +65,12 @@ fn dispatch(action: Action) -> Message {
 }
 
 pub(super) fn button(visit: Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
-    Button::new()
-        .style(ButtonStyle::Subtle)
-        .horizontal_alignment(HorizontalAlignment::Left)
-        .on_click(ctx.callback(move |_| dispatch(Action::Open(visit.clone()))))
-        .content(TITLE)
+    process_tools::button(
+        TITLE,
+        "\u{e8a5}",
+        true,
+        ctx.callback(move |_| dispatch(Action::Open(visit.clone()))),
+    )
 }
 
 impl Browser {

@@ -83,17 +83,12 @@ impl Inspection {
             return body;
         };
         let visit = self.visit.clone();
-        body.push(KeyedView::new(
-            "handles",
-            process_handles::button(self.visit.clone(), ctx),
-        ));
-        body.extend(process_inspection::buttons(&self.visit, ctx));
         body.extend(ready_fields(
             details,
-            Button::new()
-                .is_enabled(can_browse)
-                .on_click(ctx.callback(move |_| dispatch(Action::Browse(visit.clone()))))
-                .content("Open working directory in Files"),
+            &self.visit,
+            can_browse,
+            ctx.callback(move |_| dispatch(Action::Browse(visit.clone()))),
+            ctx,
         ));
         body
     }
@@ -101,9 +96,18 @@ impl Inspection {
 
 pub(in crate::app::health) fn ready_fields(
     details: &ProcessDetails,
-    browse: View,
+    owner: &Arc<()>,
+    can_browse: bool,
+    browse: windows_reactor::Callback<()>,
+    ctx: &ViewContext<TerminalApp>,
 ) -> Vec<KeyedView> {
+    let directory_available = details.files_directory().is_some();
+    let directory = directory_available.then_some((can_browse, browse));
     let mut body = vec![
+        KeyedView::new(
+            "process-tools",
+            process_tools::toolbar(owner, directory, ctx),
+        ),
         field("Parent PID", details.parent_pid.to_string()),
         field(
             "Real UID",
@@ -114,9 +118,7 @@ pub(in crate::app::health) fn ready_fields(
         field("Executable", path_display(&details.executable)),
         field("Working directory", path_display(&details.cwd)),
     ];
-    if details.files_directory().is_some() {
-        body.push(KeyedView::new("browse", browse));
-    } else if !details.cwd.is_empty() {
+    if !directory_available && !details.cwd.is_empty() {
         body.push(KeyedView::new(
             "directory-status",
             caption("This path is unavailable in SSH Files"),

@@ -10,6 +10,32 @@ $keymap = @{ shortcuts = @{
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 $button = [System.Windows.Automation.ControlType]::Button
 
+function Assert-ProcessToolRow {
+    $dpi = [FixtureMessages]::GetDpiForWindow($window)
+    if ($dpi -eq 0) { throw 'Could not read the process toolbar window DPI' }
+    $scale = $dpi / 96.0
+    $tools = @('Open files and handles', 'Inspect process memory', 'Inspect process threads',
+               'Inspect process I/O', 'Open working directory in Files')
+    $null = Wait-Until 'process icons share one row at the window DPI' {
+        $first = $null
+        $previous = $null
+        foreach ($label in $tools) {
+            $item = Find-Element $label $button -Visible
+            if (!$item) { return }
+            $box = $item.Current.BoundingRectangle
+            if ([Math]::Abs($box.Width - 36 * $scale) -gt 2 -or
+                [Math]::Abs($box.Height - 36 * $scale) -gt 2 -or
+                ($previous -and ($box.Left -lt $previous.Right -or [Math]::Abs($box.Top - $first.Top) -gt 2))) {
+                return
+            }
+            if (!$first) { $first = $box }
+            $previous = $box
+        }
+        ($previous.Right - $first.Left) -le 215 * $scale
+    }
+    return $dpi
+}
+
 function Choose-DiagnosticFileAction([string]$Filename, [string]$Action) {
     $triggerName = "File actions for $Filename"
     $menu = [System.Windows.Automation.ControlType]::MenuItem

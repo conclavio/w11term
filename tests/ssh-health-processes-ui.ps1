@@ -5,6 +5,9 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 $env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
+$appearance = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
+$appearance | Add-Member -NotePropertyName ssh_health_width -NotePropertyValue 272
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($appearance | ConvertTo-Json -Depth 8))
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $first = Join-Path $fixture 'health-process-sample'
@@ -253,6 +256,7 @@ try {
             (Find-Element '/usr/bin/worker') -and (Find-Element '/work area') -and
             (Find-Element '["worker", "--label", "two words", ""]')
     }
+    [IO.File]::WriteAllText((Join-Path $State 'process-toolbar-dpi'), [string](Assert-ProcessToolRow))
     $memoryMode = Join-Path $fixture 'process-memory-mode'
     [IO.File]::WriteAllText($memoryMode, 'full')
     Click-ProcessView 'Inspect process memory'
