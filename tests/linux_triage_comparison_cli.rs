@@ -1340,7 +1340,7 @@ fn process_comparison_pairs_command_and_owner_with_each_peaks_pid() {
     after["collection"]["samples"][4]["stdout"]["text"] = json!(concat!(
         "17:00:00 UID PID %CPU CPU Command\n",
         "17:00:01 1000 77 160.50 2 worker alpha\n",
-        "17:00:01 0 78 60.00 3 worker alpha\n",
+        "17:00:01 0 78 20.00 3 worker alpha\n",
         "17:00:02 1000 42 10.00 3 different command\n",
         "17:00:02 1000 100 12.00 1 sleeper\n",
         "17:00:02 1000 0 999.00 2 invalid pid\n",
@@ -1354,6 +1354,7 @@ fn process_comparison_pairs_command_and_owner_with_each_peaks_pid() {
     };
     let report = read();
     assert_eq!(report["scope"], "processes");
+    assert!(report.get("filter").is_none());
     assert_eq!(report["changed_checks"][0]["id"], "pidstat");
     let rows = report["changes"].as_array().unwrap();
     assert_eq!(rows.len(), 5);
@@ -1396,6 +1397,59 @@ fn process_comparison_pairs_command_and_owner_with_each_peaks_pid() {
     assert!(text.contains("Process CPU measurements · 5"));
     assert!(text.contains("After · 160.5% · PID 77 · pidstat stdout line 2"));
 
+    let query = " WORKER pid 77 ";
+    let output = compare(
+        path,
+        &["--scope", "processes", "--changes-only", "--query", query],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let filtered: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        filtered["filter"],
+        json!({"query": query, "changes_only": true})
+    );
+    assert_eq!(filtered["changes"], json!([rows[0]]));
+    assert_eq!(filtered["changed_checks"], report["changed_checks"]);
+
+    let output = compare(path, &["--scope", "processes", "--changes-only"]);
+    assert!(output.status.success(), "{output:?}");
+    let changed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(changed["changes"].as_array().unwrap().len(), 4);
+    assert!(
+        changed["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["process"]["uid"] == 1000)
+    );
+    assert!(
+        changed["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["title"] == "different command · UID 1000 · Peak process CPU")
+    );
+
+    let options = [
+        "--scope",
+        "processes",
+        "--changes-only",
+        "--query",
+        "pid 78",
+    ];
+    let no_match = compare(path, &options);
+    assert!(no_match.status.success(), "{no_match:?}");
+    let no_match: Value = serde_json::from_slice(&no_match.stdout).unwrap();
+    assert_eq!(no_match["changes"], json!([]));
+    assert_eq!(no_match["changed_checks"], json!([]));
+    let text = compare(path, &[options.as_slice(), &["--format", "text"]].concat());
+    assert!(text.status.success(), "{text:?}");
+    assert!(
+        String::from_utf8(text.stdout)
+            .unwrap()
+            .contains("No matching triage comparisons.")
+    );
+
     let mut incomplete = after.clone();
     incomplete["collection"]["samples"][4]["stdout"]["at_byte_limit"] = json!(true);
     incomplete["collection"]["samples"][4]["stdout"]["text"] = json!(format!(
@@ -1418,6 +1472,25 @@ fn process_comparison_pairs_command_and_owner_with_each_peaks_pid() {
         assert_eq!(row["after"]["pid"], 77);
         assert!(row["delta"].is_null());
     }
+}
+
+#[test]
+fn triage_query_matches_summary_probe_and_status_and_limits_exported_checks() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    reports(path, fixture(true));
+    let output = compare(path, &["--query", "DENIED dmesg", "--changes-only"]);
+    assert!(output.status.success(), "{output:?}");
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let titles: Vec<_> = result["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["dmesg check status", "dmesg coverage"]);
+    assert_eq!(result["changed_checks"].as_array().unwrap().len(), 1);
+    assert_eq!(result["changed_checks"][0]["id"], "dmesg");
 }
 
 #[test]

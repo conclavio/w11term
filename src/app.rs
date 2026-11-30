@@ -1929,6 +1929,10 @@ impl TerminalApp {
                     SearchField::Sessions(id, state.listing_revision, browser.query_revision)
                 })
                 .or_else(|| {
+                    (prompt_id.is_none() && self.triage.has_comparison_filter())
+                        .then_some(SearchField::TriageComparison)
+                })
+                .or_else(|| {
                     tab.files
                         .keyboard_search(tab.session.pane_id)
                         .filter(|_| prompt_id.is_none() && !self.health.open)

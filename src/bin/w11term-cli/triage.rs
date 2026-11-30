@@ -8,11 +8,11 @@ use std::{
 };
 use w11term::{
     ssh::TriageReport,
-    triage_comparison::{Budget, Comparison, Scope},
+    triage_comparison::{Budget, Comparison, Filter, Scope},
 };
 
 pub(super) const COMPARE_VERB: &str = "compare-linux-triage";
-pub(super) const COMPARE_HELP: &str = "w11term-cli compare-linux-triage BEFORE AFTER [--scope summary|disks|interfaces|cpus|processes] [--format json|text] [--output-file PATH]";
+pub(super) const COMPARE_HELP: &str = "w11term-cli compare-linux-triage BEFORE AFTER [--scope summary|disks|interfaces|cpus|processes] [--query TEXT] [--changes-only] [--format json|text] [--output-file PATH]";
 pub(super) const CHECK_VERB: &str = "check-linux-triage";
 pub(super) const SAVE_SETTINGS_VERB: &str = "save-linux-triage-budget-settings";
 macro_rules! budget_help {
@@ -47,11 +47,19 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
     let after = args.next().context("provide the AFTER triage report")?;
     let mut format = None;
     let mut scope = None;
+    let mut query = None;
+    let mut changes_only = false;
     let mut output_file = None;
     while let Some(flag) = args.next() {
+        if flag == "--changes-only" {
+            ensure!(!changes_only, "specify {flag} only once");
+            changes_only = true;
+            continue;
+        }
         let target = match flag.as_str() {
             "--format" => &mut format,
             "--scope" => &mut scope,
+            "--query" => &mut query,
             "--output-file" => &mut output_file,
             _ => bail!("unknown option {flag} for {COMPARE_VERB}"),
         };
@@ -79,11 +87,15 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
     if scope != comparison.scope() {
         comparison = comparison.with_scope(scope);
     }
+    let filter = Filter {
+        query: query.unwrap_or_default().to_owned(),
+        changes_only,
+    };
     offline::write_report(stdout, output_file, |dest| {
         if text {
-            comparison.write_report(dest)
+            comparison.write_filtered_report(&filter, dest)
         } else {
-            comparison.write_json(dest)
+            comparison.write_filtered_json(&filter, dest)
         }
     })
 }

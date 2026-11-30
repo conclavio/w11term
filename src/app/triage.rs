@@ -26,7 +26,8 @@ pub enum Action {
     SwapComparison(Arc<TriageComparison>),
     BackFromComparison,
     ExportComparison,
-    ComparisonChange(Arc<TriageComparison>, usize),
+    ComparisonChange(Arc<[usize]>, usize),
+    ComparisonFilter(Arc<()>, compare::EditFilter),
     ComparisonScope(Arc<TriageComparison>, Scope),
     Sample(usize),
     LocalTimestamps(bool),
@@ -102,6 +103,10 @@ fn endpoint(plan: &TriagePlan) -> String {
 }
 
 impl Panel {
+    pub(super) fn has_comparison_filter(&self) -> bool {
+        self.open && self.comparison.is_some()
+    }
+
     fn load_report(
         &mut self,
         report: Arc<TriageReport>,
@@ -758,12 +763,18 @@ impl TerminalApp {
                 }
             }
             Action::ExportComparison if panel.pending.is_none() => {
-                if let Some(comparison) = panel.comparison.as_ref().map(|view| view.model.clone()) {
+                if let Some(view) = panel.comparison.as_ref() {
+                    let comparison = view.model.clone();
+                    let filter = view.filter.clone();
                     self.begin_comparison_export(
                         text_export::Subject::TriageComparison,
                         move |output, format| match format {
-                            file_picker::ComparisonFormat::Text => comparison.write_report(output),
-                            file_picker::ComparisonFormat::Json => comparison.write_json(output),
+                            file_picker::ComparisonFormat::Text => {
+                                comparison.write_filtered_report(&filter, output)
+                            }
+                            file_picker::ComparisonFormat::Json => {
+                                comparison.write_filtered_json(&filter, output)
+                            }
                         },
                         ctx,
                     );
@@ -772,6 +783,11 @@ impl TerminalApp {
             Action::ComparisonChange(marker, index) if panel.pending.is_none() => {
                 if let Some(comparison) = &mut panel.comparison {
                     comparison.select(&marker, index);
+                }
+            }
+            Action::ComparisonFilter(visit, edit) if panel.pending.is_none() => {
+                if let Some(comparison) = &mut panel.comparison {
+                    comparison.edit_filter(&visit, edit);
                 }
             }
             Action::ComparisonScope(marker, scope) if panel.pending.is_none() => {

@@ -1,11 +1,15 @@
 use super::{
-    Comparison, SIDES, Scope, check_status, coverage_summary, display_output, local_window,
+    Comparison, Filter, SIDES, Scope, check_status, coverage_summary, display_output, local_window,
     time::local_observation_time,
 };
 use std::io::{self, BufWriter, Write};
 
 impl Comparison {
     pub fn write_report(&self, output: impl Write) -> io::Result<()> {
+        self.write_filtered_report(&Filter::default(), output)
+    }
+
+    pub fn write_filtered_report(&self, filter: &Filter, output: impl Write) -> io::Result<()> {
         let mut output = BufWriter::new(output);
         writeln!(output, "Linux performance triage comparison")?;
         for (side, label) in SIDES.into_iter().enumerate() {
@@ -30,9 +34,16 @@ impl Comparison {
             "Different recorded SSH endpoints"
         };
         writeln!(output, "{endpoint}")?;
+        if !filter.query.trim().is_empty() {
+            writeln!(output, "Filter · {}", field(filter.query.trim()))?;
+        }
+        if filter.changes_only {
+            writeln!(output, "Changes only")?;
+        }
         let scope = self.scope();
-        if self.changes.is_empty() {
-            writeln!(output, "\n{}", scope.empty_message())?;
+        let visible = self.matching_rows(filter);
+        if visible.is_empty() {
+            writeln!(output, "\n{}", self.empty_result_message())?;
             return output.flush();
         }
 
@@ -41,8 +52,9 @@ impl Comparison {
         } else {
             scope.list_label()
         };
-        writeln!(output, "\n{rows} · {}", self.changes.len())?;
-        for change in &self.changes {
+        writeln!(output, "\n{rows} · {}", visible.len())?;
+        for &index in &visible {
+            let change = &self.changes[index];
             let id = &self.reports[0].target.probes[change.probe].id;
             writeln!(output, "\n{id} · {}", field(&self.title(change)))?;
             for (side, label) in SIDES.into_iter().enumerate() {
@@ -70,7 +82,10 @@ impl Comparison {
         };
         writeln!(output, "\n{source}")?;
         for probe in 0..self.reports[0].target.probes.len() {
-            if !self.changes.iter().any(|change| change.probe == probe) {
+            if !visible
+                .iter()
+                .any(|&index| self.changes[index].probe == probe)
+            {
                 continue;
             }
             for (report, label) in self.reports.iter().zip(SIDES) {

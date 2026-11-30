@@ -350,6 +350,32 @@ try {
         (Find-Element "Before${dot}40.0%${dot}PID 32") -and (Find-Element "After${dot}105.0%${dot}PID 88") -and
         (Find-Element "$beforeTime 1000 32 40.0 render worker") -and (Find-Element "$afterTime 1000 88 105.0 render worker")
     }
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+    $filter = Wait-Until 'triage comparison filter' { Find-Element 'Filter triage comparisons' $edit }
+    $filter.SetFocus()
+    $null = Wait-Until 'triage comparison filter has keyboard focus' { (Find-Element 'Filter triage comparisons' $edit).Current.HasKeyboardFocus }
+    $null = Press-FocusedKey 0x52
+    $null = Wait-Until 'typing reaches the focused triage filter' {
+        (Find-Element 'Filter triage comparisons' $edit).GetCurrentPattern($valuePattern).Current.Value -ieq 'r'
+    }
+    $filter.GetCurrentPattern($valuePattern).SetValue('RENDER PID 88')
+    $null = Wait-Until 'filtering keeps the selected evidence when the row moves' {
+        (Find-Element 'Showing 1 of 2 rows') -and (Find-Element "After${dot}105.0%${dot}PID 88")
+    }
+    $filter.GetCurrentPattern($valuePattern).SetValue('missing process')
+    $null = Wait-Until 'unmatched filter clears the selected evidence' {
+        (Find-Element 'No matching triage comparisons.') -and !(Find-Element "After${dot}105.0%${dot}PID 88")
+    }
+    $filter.GetCurrentPattern($valuePattern).SetValue('')
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    $null = Wait-Until 'unchanged process is hidden and changed evidence is selected' {
+        (Find-Element 'Showing 1 of 2 rows') -and (Find-Element "After${dot}105.0%${dot}PID 88")
+    }
+    $filter.GetCurrentPattern($valuePattern).SetValue('RENDER PID 88')
+    $null = Wait-Until 'search matches the contributing PID across both sides' {
+        (Find-Element 'Showing 1 of 2 rows') -and (Find-Element "After${dot}105.0%${dot}PID 88")
+    }
     Click 'Swap reports'
     $null = Wait-Until 'process identity and evidence survive swapping reports' {
         (Find-Element "render worker${dot}UID 1000${dot}Peak process CPU${dot}-65.0 pp") -and
@@ -357,6 +383,23 @@ try {
     }
     Click 'Swap reports'
     $null = Wait-Until 'original report order restored in process view' { Find-Element "Before${dot}40.0%${dot}PID 32" }
+    $filteredPath = Join-Path $State 'filtered processes.txt'
+    Click ('Export comparison' + [char]0x2026)
+    $save = Wait-Until 'owned filtered process export dialog' { Find-OwnedDialog 'Save Linux triage comparison' }
+    $null = Wait-Until 'set filtered process export filename' {
+        [FixtureDialog]::SetFilename($save, $filteredPath, 'linux-triage-comparison.txt') -or
+            [FixtureDialog]::SetCommonDialogFilename($save, $filteredPath)
+    }
+    $null = Wait-Until 'save filtered process report' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'filtered process report is published' { [IO.File]::Exists($filteredPath) }
+    $offlineFilter = Join-Path $State 'offline filtered processes.txt'
+    $null = & $Cli compare-linux-triage $report $afterReport --scope processes --query 'RENDER PID 88' --changes-only --format text --output-file $offlineFilter
+    if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText($filteredPath) -cne [IO.File]::ReadAllText($offlineFilter)) {
+        throw 'The Windows filtered export differs from the same CLI query'
+    }
+    (Find-Element 'Filter triage comparisons' $edit).GetCurrentPattern($valuePattern).SetValue('')
+    (Wait-CheckBox 'Changes only' On).Toggle()
+    $null = Wait-Until 'clearing the filters restores the unchanged process' { Find-Element "root worker${dot}UID 0${dot}Peak process CPU" }
     Select-TriageView 'Summary changes' 'Triage report changes'
     Select-TriageChange "Peak CPU busy${dot}+32.0 pp"
     Click ('Review comparison with OpenRouter' + [char]0x2026)

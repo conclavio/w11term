@@ -1,4 +1,4 @@
-use super::{Change, Comparison, Kind, Scope, check_complete, complete_checks};
+use super::{Change, Comparison, Filter, Kind, Scope, check_complete, complete_checks};
 use crate::ssh::{TriageDelta, TriageReport, TriageSampleStatus, triage::Metric};
 use serde::Serialize;
 use std::{
@@ -8,10 +8,15 @@ use std::{
 
 impl Comparison {
     pub fn write_json(&self, output: impl Write) -> io::Result<()> {
-        let changes = self
-            .changes
+        self.write_filtered_json(&Filter::default(), output)
+    }
+
+    pub fn write_filtered_json(&self, filter: &Filter, output: impl Write) -> io::Result<()> {
+        let visible = self.matching_rows(filter);
+        let changes = visible
             .iter()
-            .map(|change| {
+            .map(|&index| {
+                let change = &self.changes[index];
                 let [before, after] = [0, 1].map(|side| self.change_side(change, side));
                 let (disk, interface, cpu) = match (&change.kind, self.scope) {
                     (Kind::Named(reading), Scope::Disks) => (
@@ -69,7 +74,11 @@ impl Comparison {
             })
             .collect();
         let changed_checks = (0..self.reports[0].target.probes.len())
-            .filter(|&probe| self.changes.iter().any(|change| change.probe == probe))
+            .filter(|&probe| {
+                visible
+                    .iter()
+                    .any(|&index| self.changes[index].probe == probe)
+            })
             .map(|probe| CheckReport {
                 id: &self.reports[0].target.probes[probe].id,
                 before: check_side(&self.reports[0], probe),
@@ -91,6 +100,7 @@ impl Comparison {
         let report = Report {
             schema_version: 1,
             scope: self.scope,
+            filter: filter.is_active().then_some(filter),
             before,
             after,
             same_endpoint: self.same_endpoint(),
@@ -131,6 +141,8 @@ struct Report<'a> {
     schema_version: u8,
     #[serde(skip_serializing_if = "Scope::is_summary")]
     scope: Scope,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filter: Option<&'a Filter>,
     before: Source<'a>,
     after: Source<'a>,
     same_endpoint: bool,

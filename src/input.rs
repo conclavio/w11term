@@ -290,6 +290,7 @@ pub enum SearchField {
     Sessions(u64, u64, u64), // tab, listing revision, query revision
     Files(u64, u64, u64),    // pane, connection generation, search serial
     HealthInventory,
+    TriageComparison,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -297,6 +298,7 @@ enum SearchFieldOwner {
     Sessions(u64),
     Files(u64),
     HealthInventory,
+    TriageComparison,
 }
 
 impl SearchField {
@@ -305,6 +307,7 @@ impl SearchField {
             Self::Sessions(tab, ..) => SearchFieldOwner::Sessions(tab),
             Self::Files(pane, ..) => SearchFieldOwner::Files(pane),
             Self::HealthInventory => SearchFieldOwner::HealthInventory,
+            Self::TriageComparison => SearchFieldOwner::TriageComparison,
         }
     }
 
@@ -325,6 +328,7 @@ impl SearchField {
 }
 
 pub const HEALTH_INVENTORY_FILTER_TAG: &str = "w11term-health-inventory-filter";
+pub const TRIAGE_COMPARISON_FILTER_TAG: &str = "w11term-triage-comparison-filter";
 
 pub fn file_search_tag(pane: u64) -> String {
     format!("w11term-sftp-query-{pane}")
@@ -714,6 +718,7 @@ impl KeyboardBridge {
                 SearchFieldOwner::Sessions(tab) => self.session_search_tag(tab),
                 SearchFieldOwner::Files(pane) => file_search_tag(pane),
                 SearchFieldOwner::HealthInventory => HEALTH_INVENTORY_FILTER_TAG.into(),
+                SearchFieldOwner::TriageComparison => TRIAGE_COMPARISON_FILTER_TAG.into(),
             };
             match drawer_focus::Watch::new(tag, move |focused| {
                 if let Some(scope) = WindowScope::for_window(HWND(hwnd as *mut _)) {
