@@ -138,7 +138,7 @@ fn interval_label(age: u64, timestamp: Option<DateTime<FixedOffset>>) -> String 
         || "No sample".into(),
         |time| {
             time.with_timezone(&chrono::Local)
-                .format("%H:%M:%S %:z")
+                .format("%Y-%m-%d %H:%M:%S %:z")
                 .to_string()
         },
     );

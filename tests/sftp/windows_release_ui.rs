@@ -9,6 +9,9 @@ use std::{
 };
 use w11term::windows_release::{VERSION, build_commit};
 
+const SUMMER_RELEASE: &str = "2026-07-01T00:05:00Z";
+const WINTER_RELEASE: &str = "2026-11-27T00:05:00Z";
+
 #[test]
 #[ignore = "checks release metadata and saves a verified Windows ZIP through WinUI and loopback HTTP"]
 fn native_windows_release_checks_and_saves_verified_zip() {
@@ -51,7 +54,9 @@ fn native_windows_release_checks_and_saves_verified_zip() {
             "running": running,
             "first": expected,
             "retry": format!("Latest Windows build · build-{}", &other[..12]),
-            "published": format!("Published 2026-11-27 · {:.1} MiB ZIP", archive.len() as f64 / mib),
+            "summer_release": SUMMER_RELEASE,
+            "winter_release": WINTER_RELEASE,
+            "zip_size": format!("{:.1} MiB ZIP", archive.len() as f64 / mib),
             "partial_download": format!(
                 "Downloading and verifying · {:.1} / {:.1} MiB",
                 initial_download as f64 / mib,
@@ -63,7 +68,12 @@ fn native_windows_release_checks_and_saves_verified_zip() {
     .unwrap();
     let checks = root.to_owned();
     let server = std::thread::spawn(move || {
-        for (index, response) in [Some(first), None, Some(other)].into_iter().enumerate() {
+        let releases = [
+            Some((first, SUMMER_RELEASE)),
+            None,
+            Some((other, WINTER_RELEASE)),
+        ];
+        for (index, response) in releases.into_iter().enumerate() {
             let stream = accept(&listener);
             assert!(
                 checks.join(format!("release-check-{index}")).exists(),
@@ -195,7 +205,7 @@ fn response_head(stream: &mut TcpStream, status: &str, size: usize) {
 
 fn respond_metadata(
     stream: TcpStream,
-    commit: Option<&str>,
+    release: Option<(&str, &str)>,
     bytes: usize,
     digest: &str,
     checksum_bytes: usize,
@@ -203,13 +213,13 @@ fn respond_metadata(
     let (mut stream, path, git_api) = request(stream);
     assert_eq!(path, "/repos/conclavio/w11term/releases/latest");
     assert!(git_api);
-    let (status, body) = match commit {
-        Some(commit) => (
+    let (status, body) = match release {
+        Some((commit, published_at)) => (
             "200 OK",
             serde_json::to_string(&json!({
                 "tag_name": format!("build-{}", &commit[..12]),
                 "target_commitish": commit,
-                "published_at": "2026-11-27T22:00:00Z",
+                "published_at": published_at,
                 "draft": false,
                 "prerelease": false,
                 "assets": [

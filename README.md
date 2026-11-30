@@ -10,7 +10,7 @@ Terminal emulation is provided by **[wezterm-term](https://github.com/wezterm/we
 
 The ZIP contains the GUI, `w11term-cli.exe` and the Windows App Runtime. Extract the entire ZIP into one folder and launch `w11term.exe`. The latest release page includes the SHA-256 checksum. [Latest release](https://github.com/conclavio/w11term/releases/latest) · [Previous builds](https://github.com/conclavio/w11term/releases)
 
-In the app, open **Settings → Windows release** to see the running build. **Check latest Windows release** fetches the current public release from GitHub and links to its ZIP and checksum page. Run `w11term-cli --version` to see the build revision of the CLI from the same package.
+In the app, open **Settings → Windows release** to see the running build. **Check latest Windows release** fetches the current public release from GitHub, shows when it was published in the client’s Windows time zone, and links to its ZIP and checksum page. Run `w11term-cli --version` to see the build revision of the CLI from the same package.
 
 Choose **Save verified ZIP** to download that build to a new file. w11term checks the ZIP size and the published SHA-256 before saving it. You can cancel the download from the same panel.
 
@@ -974,7 +974,7 @@ Use `w11term-cli compare-ssh-health-history before.json after.json --changes-onl
 
 Use `w11term-cli check-ssh-health-history before.json after.json --max-cpu-peak-increase-pp 5` to enforce a peak regression budget in a script. Checks can also cover RAM and I/O stalls. [Check saved SSH Health history budgets](CONTROL.md#check-saved-ssh-health-history-budgets)
 
-Reopen a history from **Diagnostics overview → Open saved diagnostic…**, from recent diagnostics, or with `w11term --open-health-history PATH`. The offline viewer uses the viewing machine’s Windows time zone for the sample time. Expand a resource to inspect its recorded peaks and gaps. If a device was replaced during the recording, its identities appear on separate rows.
+Reopen a history from **Diagnostics overview → Open saved diagnostic…**, from recent diagnostics, or with `w11term --open-health-history PATH`. The sample heading and interval selector show the date, time, and offset in the viewing machine’s Windows time zone. Expand a resource to inspect its recorded peaks and gaps. If a device was replaced during the recording, its identities appear on separate rows.
 
 Choose **Compare saved diagnostics…** and select two histories to see their peak changes and sample coverage in one view. Choose a resource group or filter by name, then select a measurement to see both histories on a shared scale. **Changes only** shows peaks or coverage that changed. The comparison remembers the order you choose in recent diagnostics.
 

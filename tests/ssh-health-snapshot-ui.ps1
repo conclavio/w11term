@@ -413,9 +413,13 @@ try {
     }
     $inspection = [IO.File]::ReadAllText($historyPath) | ConvertFrom-Json
     $older = $inspection.buckets[-3]
-    $olderTime = $sampledAt.AddSeconds(-10)
     $invariant = [Globalization.CultureInfo]::InvariantCulture
-    $older.last_sampled_at = $olderTime.ToString('yyyy-MM-ddTHH:mm:ss.fffzzz', $invariant)
+    $afterMidnight = [DateTime]::new(2026, 7, 1, 0, 0, 5)
+    $latestTime = [DateTimeOffset]::new($afterMidnight, [TimeZoneInfo]::Local.GetUtcOffset($afterMidnight))
+    $olderTime = $latestTime.AddSeconds(-10)
+    $inspection.sampled_at = $latestTime.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant)
+    $inspection.buckets[-1].last_sampled_at = $inspection.sampled_at
+    $older.last_sampled_at = $olderTime.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant)
     $older.peaks = $inspection.buckets[-1].peaks | ConvertTo-Json -Depth 16 | ConvertFrom-Json
     $older.peaks.cpu.total_percent = 0
     $older.peaks.memory.ram_used_percent = 74
@@ -444,7 +448,7 @@ try {
         Find-Element "RAM used${dot}25%"
     }
     $selector = 'SSH Health history interval'
-    $olderLabel = $olderTime.ToLocalTime().ToString('HH:mm:ss zzz', $invariant)
+    $olderLabel = $olderTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
     Select-NativeComboItem $selector "10 s before latest${dot}$olderLabel" -Close
     $olderStamp = $olderTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss.fff zzz', $invariant)
     $null = Wait-Until 'the older interval shows its local timestamp, idle CPU, memory and pressure' {
@@ -474,7 +478,7 @@ try {
         throw "$_ Selected interval: $($selection | ForEach-Object { $_.Current.Name })"
     }
     Click-HealthSnapshot 'Use interval as baseline'
-    $latestLabel = $sampledAt.ToLocalTime().ToString('HH:mm:ss zzz', $invariant)
+    $latestLabel = $latestTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
     Select-NativeComboItem $selector "Latest${dot}$latestLabel" -Close
     $minus = [char]0x2212
     $null = Wait-Until 'an interval baseline shows signed percentage point and throughput changes' {
@@ -504,7 +508,7 @@ try {
         [IO.File]::WriteAllBytes($inspectionPath, $originalInspection)
     }
     $intervalText = [IO.File]::ReadAllText($intervalMarkdown)
-    $latestStamp = $sampledAt.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss.fff zzz', $invariant)
+    $latestStamp = $latestTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss.fff zzz', $invariant)
     if (-not $intervalText.StartsWith('# SSH Health interval comparison') -or
         !$intervalText.Contains("Before${dot}10 s before latest interval${dot}$olderStamp") -or
         !$intervalText.Contains("After${dot}Latest interval${dot}$latestStamp") -or
