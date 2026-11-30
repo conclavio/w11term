@@ -3,6 +3,9 @@ use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
 use tokio::sync::oneshot;
 
+mod inspect;
+pub use inspect::{MainExit, ServiceDetails};
+
 const PROBE: &str = include_str!("../health-services.sh");
 const PROCESS_SERVICE_PROBE: &str = concat!(
     "# w11term-health-process-service-v1\n",

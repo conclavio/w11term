@@ -6473,6 +6473,21 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     };
     let root = remote.path();
     fs::write(root.join("services-mode"), "hold").unwrap();
+    fs::write(root.join("service-details-mode"), "ok").unwrap();
+    fs::write(
+        root.join("service-details-output"),
+        concat!(
+            "Id=worker@canonical.service\nNames=worker@canonical.service worker@demo.service\n",
+            "Description=Background worker\nLoadState=loaded\nActiveState=failed\nSubState=failed\n",
+            "Result=exit-code\nMainPID=0\nExecMainCode=1\nExecMainStatus=17\nNRestarts=3\n",
+            "ExecMainStartTimestamp=Thu 2026-01-01 00:05:00 UTC\n",
+            "ExecMainExitTimestamp=Wed 2026-07-01 00:05:00 UTC\n",
+            "Type=notify\nRestart=on-failure\nUnitFileState=enabled\n",
+            "FragmentPath=/etc/systemd/system/worker@.service\nControlGroup=/system.slice/worker.service\n",
+            "MemoryCurrent=33554432\nCPUUsageNSec=1250000000\nTasksCurrent=4\n",
+        ),
+    )
+    .unwrap();
     fs::write(root.join("services-trace"), []).unwrap();
     fs::write(root.join("pty-trace"), []).unwrap();
     fs::write(root.join("live-log-trace"), []).unwrap();
@@ -6512,7 +6527,7 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         trace
             .lines()
             .filter_map(|line| line.split_once(' '))
-            .filter(|(kind, _)| matches!(*kind, "services" | "journal"))
+            .filter(|(kind, _)| matches!(*kind, "services" | "journal" | "details"))
             .all(|(_, channel)| channel != shell)
     );
     assert!(
@@ -6524,6 +6539,13 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         trace
             .lines()
             .filter(|line| line.starts_with("journal "))
+            .count(),
+        3
+    );
+    assert_eq!(
+        trace
+            .lines()
+            .filter(|line| line.starts_with("details "))
             .count(),
         3
     );

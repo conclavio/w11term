@@ -29,6 +29,14 @@ function Has-JournalText([string]$Marker) {
     $result -and $result.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains($Marker)
 }
 
+function Get-ServiceDetails([string]$Section) {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $id = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, "systemd-details-$Section")
+    $element = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
+    if ($element) { $element.Current.Name }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -46,6 +54,7 @@ try {
     $null = Wait-Until 'four combined installed and loaded services' { Find-Element '4 of 4 services' }
     $null = Wait-Until 'installed service that is not loaded' { Find-Element 'Journal for unused.service' $button }
     if (Find-Element 'Journal for worker@.service' $button) { throw 'A service template exposed a journal action' }
+    if (Find-Element 'Inspect service worker@.service' $button) { throw 'A service template exposed inspection' }
     $field = Wait-Until 'service filter' { Find-Element 'Filter systemd services' }
     $field.SetFocus()
     $focused = Wait-Until 'focused service filter HWND' {
@@ -61,6 +70,37 @@ try {
     }
     $null = Wait-Until 'one filtered service' { Find-Element '1 of 4 services' }
     if (Find-Element 'Journal for sshd.service' $button) { throw 'The service filter retained unrelated units' }
+    Click-Service 'Inspect service worker@demo.service'
+    $dot = ' ' + [char]0xb7 + ' '
+    $started = [DateTimeOffset]::Parse('2026-01-01T00:05:00Z').ToLocalTime().ToString(
+        'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $finished = [DateTimeOffset]::Parse('2026-07-01T00:05:00Z').ToLocalTime().ToString(
+        'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $null = Wait-Until 'service alias, failure details, seasonal local times and resources' {
+        $runtime = Get-ServiceDetails 'runtime'
+        $resources = Get-ServiceDetails 'resources'
+        $configuration = Get-ServiceDetails 'configuration'
+        (Find-Element "Canonical unit${dot}worker@canonical.service") -and
+            $runtime -and $runtime.Contains("Last started${dot}$started") -and
+            $runtime.Contains("Last exited${dot}$finished") -and
+            $runtime.Contains("Main process exit code${dot}17") -and
+            $runtime.Contains("Automatic restarts${dot}3") -and
+            $resources -and $resources.Contains("CPU time${dot}1.250 s") -and
+            $resources.Contains("Memory${dot}32.0 MiB") -and $resources.Contains("Tasks${dot}4") -and
+            $configuration -and $configuration.Contains('/etc/systemd/system/worker@.service') -and
+            $configuration.Contains("Restart policy${dot}on-failure")
+    }
+    Assert-LiveShell 'shell-during-service-inspection/'
+    $detailMode = Join-Path $fixture 'service-details-mode'
+    [IO.File]::WriteAllText($detailMode, 'different')
+    Click-Service 'Refresh service details'
+    $null = Wait-Until 'a different service cannot replace the last verified details' {
+        (Find-Element "Previous result${dot}Systemd no longer reports the selected service") -and
+            (Get-ServiceDetails 'runtime').Contains("Main process exit code${dot}17")
+    }
+    [IO.File]::WriteAllText($detailMode, 'ok')
+    Click-Service 'Back to services'
+    $null = Wait-Until 'back from inspection preserves the service filter' { Find-Element '1 of 4 services' }
     Click-Service 'Journal for worker@demo.service'
     $null = Wait-Until 'journal for the exact unit is rendered' {
         Has-JournalText 'exact service marker'
@@ -88,7 +128,6 @@ try {
     $field = Wait-Until 'journal search field' { Find-Element 'Find in service journal' }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('worker [ready]')
     Click-Service 'Find'
-    $dot = ' ' + [char]0xb7 + ' '
     $firstMatch = "Match 1 of 2${dot}line 1"
     $lastMatch = "Match 2 of 2${dot}line 66"
     $null = Wait-Until 'literal search goes to the earlier page' {
@@ -101,6 +140,12 @@ try {
     }
     Click-Service 'Previous match'
     $null = Wait-Until 'previous match restores the earlier line' { Find-Element $firstMatch }
+    Click-Service 'Inspect service worker@demo.service'
+    $null = Wait-Until 'details can also open from the selected service journal' { Get-ServiceDetails 'runtime' }
+    Click-Service 'Back to service journal'
+    $null = Wait-Until 'service journal keeps the selected result after inspection' {
+        (Find-Element $firstMatch) -and (Has-JournalText 'Worker [ready] first')
+    }
     [IO.File]::WriteAllText($mode, 'reject')
     Click-Service 'Refresh service journal'
     $null = Wait-Until 'journal denial is reported without clearing the saved output' {

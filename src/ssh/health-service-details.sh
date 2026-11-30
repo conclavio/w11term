@@ -1,0 +1,6 @@
+# w11term-health-service-details-v1
+exec env TZ=UTC0 LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 \
+    systemctl --system --no-pager --no-ask-password \
+    --property=Id,Names,Description,LoadState,ActiveState,SubState,Result,MainPID,ExecMainCode,ExecMainStatus,NRestarts,ExecMainStartTimestamp,ExecMainExitTimestamp \
+    --property=Type,Restart,UnitFileState,FragmentPath,ControlGroup,MemoryCurrent,CPUUsageNSec,TasksCurrent \
+    show -- "$1"

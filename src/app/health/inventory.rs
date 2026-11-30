@@ -3,13 +3,15 @@ use std::num::NonZeroU32;
 use w11term::ssh::health::{
     CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerId, ContainerUsage, JOURNAL_LINES,
     Journal, JournalBoot, JournalBootId, JournalFilter, JournalSeverity, LogFollow, LogRange,
-    Service, ServiceUnit, Target,
+    Service, ServiceDetails, ServiceUnit, Target,
 };
 
 mod boots;
 mod container_details;
 mod history;
+mod inspection;
 mod log;
+mod service_details;
 pub(super) use history::{range_caption, range_label};
 pub(super) use log::offline as saved_log;
 pub(super) use w11term::ssh::health::log_snapshot::SYSTEM_JOURNAL_SOURCE as SYSTEM_JOURNAL;
@@ -190,7 +192,7 @@ pub enum Action {
     Filter(String),
     Page(usize),
     Log(Arc<()>, InventoryTarget),
-    InspectContainer(Arc<()>, ContainerId),
+    Inspect(Arc<()>, InventoryTarget),
     MonitorContainerUsage(Arc<()>, bool),
     SystemJournal(Arc<()>),
     JournalSeverity(Arc<()>, JournalSeverity),
@@ -205,7 +207,7 @@ pub enum Data {
     Log(log::Snapshot, Option<LogRange>, JournalFilter),
     JournalBoots(Vec<JournalBoot>),
     ProcessService(ServiceUnit),
-    ContainerDetails(Box<ContainerDetails>),
+    Details(inspection::Details),
     ContainerUsage(Option<Box<ContainerUsage>>),
 }
 
@@ -228,7 +230,7 @@ enum Request {
     Log(LogSource, Option<LogRange>),
     JournalBoots,
     ProcessService(NonZeroU32, u64),
-    ContainerDetails(ContainerId),
+    Inspect(InventoryTarget),
     ContainerUsage(ContainerId),
 }
 
@@ -252,9 +254,12 @@ impl Request {
             Self::ProcessService(pid, started) => target
                 .process_service_blocking(pid, started, canceled)
                 .map(Data::ProcessService),
-            Self::ContainerDetails(id) => target
+            Self::Inspect(InventoryTarget::Container(id)) => target
                 .container_details_blocking(id, canceled)
-                .map(|details| Data::ContainerDetails(Box::new(details))),
+                .map(|details| Data::Details(inspection::Details::Container(Box::new(details)))),
+            Self::Inspect(InventoryTarget::Service(unit)) => target
+                .service_details_blocking(unit, canceled)
+                .map(|details| Data::Details(inspection::Details::Service(Box::new(details)))),
             Self::ContainerUsage(id) => target
                 .container_usage_blocking(id, canceled)
                 .map(|usage| Data::ContainerUsage(usage.map(Box::new))),
@@ -318,7 +323,7 @@ pub(super) struct Browser {
     return_label: &'static str,
     direct: bool,
     process: Option<(NonZeroU32, u64)>,
-    inspection: Option<container_details::Inspection>,
+    inspection: Option<inspection::Inspection>,
     history: history::History,
     pending: Option<Pending>,
     started: bool,
@@ -508,8 +513,8 @@ impl Browser {
     }
 
     pub(super) fn title(&self) -> &'static str {
-        if self.inspection.is_some() {
-            "Container details"
+        if let Some(inspection) = &self.inspection {
+            inspection.title()
         } else if self.system_journal() {
             SYSTEM_JOURNAL
         } else if self.is_process_service() {
@@ -522,7 +527,10 @@ impl Browser {
     pub(super) fn refresh_label(&self) -> &'static str {
         let labels = self.kind.labels();
         if self.inspection.is_some() {
-            "Refresh container details"
+            match self.kind {
+                Kind::Systemd => "Refresh service details",
+                Kind::Docker => "Refresh container details",
+            }
         } else if self.listing() {
             labels.refresh_list
         } else if self.is_process_service() && self.selected.is_none() {
@@ -639,9 +647,12 @@ impl Browser {
             && self.action_review.is_none();
         let back = if self.inspection.is_some() {
             if self.listing() {
-                "Back to containers".into()
+                format!("Back to {}", labels.plural)
             } else {
-                "Back to container logs".into()
+                match self.kind {
+                    Kind::Systemd => "Back to service journal".into(),
+                    Kind::Docker => "Back to container logs".into(),
+                }
             }
         } else if self.listing() || self.direct {
             self.return_label.into()
@@ -709,12 +720,10 @@ impl Browser {
                 LogSource::Target(target) => {
                     body.push(KeyedView::new("selected", detail(&name, &count)));
                     self.selected_target_view(&mut body, target, change_allowed, ctx);
-                    if let InventoryTarget::Container(id) = target
-                        && self.action_review.is_none()
-                    {
+                    if target.available() && self.action_review.is_none() {
                         body.push(KeyedView::new(
-                            "inspect-container",
-                            self.inspect_button(id, &name, false, ctx),
+                            "inspect-target",
+                            self.inspect_button(target, &name, false, ctx),
                         ));
                     }
                 }
@@ -755,7 +764,7 @@ impl Browser {
                 Request::Log(..) => Some(log_labels.loading),
                 Request::JournalBoots => None,
                 Request::ProcessService(..) => Some("Finding the systemd service…"),
-                Request::ContainerDetails(_) | Request::ContainerUsage(_) => None,
+                Request::Inspect(_) | Request::ContainerUsage(_) => None,
             };
             if let Some(status) = status {
                 body.push(KeyedView::new("pending", caption(status)));
@@ -928,11 +937,11 @@ impl Browser {
                     } else {
                         content
                     };
-                    let item = if let InventoryTarget::Container(id) = &row.target {
+                    let item = if row.target.available() {
                         Grid::new()
                             .columns([GridLength::Star(1.0), GridLength::Auto])
                             .column_spacing(4.0)
-                            .children((item, self.inspect_button(id, &name, true, ctx)))
+                            .children((item, self.inspect_button(&row.target, &name, true, ctx)))
                     } else {
                         item
                     };
@@ -943,16 +952,16 @@ impl Browser {
 
     fn inspect_button(
         &self,
-        id: &ContainerId,
+        target: &InventoryTarget,
         name: &str,
         icon: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let visit = self.visit.clone();
-        let id = id.clone();
-        let action =
-            ctx.callback(move |_| message(Action::InspectContainer(visit.clone(), id.clone())));
-        let label = format!("Inspect container {name}");
+        let noun = target.noun();
+        let target = target.clone();
+        let action = ctx.callback(move |_| message(Action::Inspect(visit.clone(), target.clone())));
+        let label = format!("Inspect {noun} {name}");
         if icon {
             title_tools::button(&label)
                 .grid_column(1)
@@ -973,7 +982,7 @@ impl Browser {
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .is_enabled(self.can_refresh())
                 .on_click(action)
-                .content("Inspect container")
+                .content(format!("Inspect {noun}"))
         }
     }
 }
@@ -1081,13 +1090,13 @@ impl TerminalApp {
                     browser.select_log(LogSource::Target(target), row.name.clone());
                 }
             }
-            Action::InspectContainer(visit, id)
+            Action::Inspect(visit, target)
                 if Arc::ptr_eq(&visit, &browser.visit)
                     && browser.inspection.is_none()
                     && browser.action_review.is_none()
-                    && browser.can_refresh() =>
+                    && browser.can_refresh()
+                    && target.available() =>
             {
-                let target = InventoryTarget::Container(id.clone());
                 let name = if browser.listing() {
                     browser
                         .rows
@@ -1095,11 +1104,18 @@ impl TerminalApp {
                         .find(|row| row.target == target)
                         .map(|row| row.name.as_str())
                 } else {
-                    browser.selected_row(&target).map(|row| row.name.as_str())
+                    browser
+                        .selected
+                        .as_ref()
+                        .and_then(|(source, name)| match source {
+                            LogSource::Target(selected) if selected == &target => {
+                                Some(name.as_str())
+                            }
+                            _ => None,
+                        })
                 };
                 if let Some(name) = name {
-                    browser.inspection =
-                        Some(container_details::Inspection::new(id, name.to_owned()));
+                    browser.inspection = Some(inspection::Inspection::new(target, name.to_owned()));
                 }
             }
             Action::MonitorContainerUsage(visit, enabled)
@@ -1214,9 +1230,7 @@ impl TerminalApp {
                         browser.select_log(LogSource::Target(InventoryTarget::Service(unit)), name);
                     }
                     Err(error) => browser.error = Some(error),
-                    Ok(
-                        Data::JournalBoots(_) | Data::ContainerDetails(_) | Data::ContainerUsage(_),
-                    ) => {}
+                    Ok(Data::JournalBoots(_) | Data::Details(_) | Data::ContainerUsage(_)) => {}
                 }
             }
             _ => {}

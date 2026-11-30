@@ -37,7 +37,10 @@ pub use record::{
     HISTORY_INTERVAL, HISTORY_SLOTS, RECORD_MAX_SECONDS, Recording, validate_record_duration,
 };
 pub use report::{Report, ReportSample};
-pub use services::{JOURNAL_LINES, Journal, JournalFilter, JournalSeverity, Service, ServiceUnit};
+pub use services::{
+    JOURNAL_LINES, Journal, JournalFilter, JournalSeverity, MainExit, Service, ServiceDetails,
+    ServiceUnit,
+};
 
 const PROBE: &str = include_str!("health-probe.sh");
 const DEADLINE: Duration = Duration::from_secs(4);

@@ -1,0 +1,161 @@
+use super::*;
+use chrono::{DateTime, Local, Utc};
+
+pub enum Details {
+    Container(Box<ContainerDetails>),
+    Service(Box<ServiceDetails>),
+}
+
+pub(super) struct Inspection {
+    target: InventoryTarget,
+    name: String,
+    pub visit: Arc<()>,
+    pub requested: bool,
+    details: Option<Details>,
+    error: Option<String>,
+    usage: container_details::Usage,
+}
+
+impl Inspection {
+    pub fn new(target: InventoryTarget, name: String) -> Self {
+        Self {
+            target,
+            name,
+            visit: Arc::new(()),
+            requested: true,
+            details: None,
+            error: None,
+            usage: container_details::Usage::default(),
+        }
+    }
+
+    pub fn title(&self) -> &'static str {
+        match self.target {
+            InventoryTarget::Service(_) => "Service details",
+            InventoryTarget::Container(_) => "Container details",
+        }
+    }
+
+    pub fn next_request(&mut self) -> Option<Request> {
+        if std::mem::take(&mut self.requested) {
+            return Some(Request::Inspect(self.target.clone()));
+        }
+        if let InventoryTarget::Container(id) = &self.target
+            && self.usage.due()
+        {
+            return Some(Request::ContainerUsage(id.clone()));
+        }
+        None
+    }
+
+    pub fn monitor_usage(&mut self, enabled: bool) {
+        self.usage.monitor(enabled);
+    }
+
+    pub fn finish(&mut self, request: &Request, result: Result<Data, String>) {
+        match (request, result) {
+            (Request::Inspect(_), Ok(Data::Details(details))) => {
+                self.details = Some(details);
+                self.error = None;
+            }
+            (Request::Inspect(_), Err(error)) => self.error = Some(error),
+            (Request::ContainerUsage(_), Ok(Data::ContainerUsage(usage))) => {
+                self.usage.finish(Ok(usage));
+            }
+            (Request::ContainerUsage(_), Err(error)) => self.usage.finish(Err(error)),
+            _ => {}
+        }
+    }
+
+    pub fn fields(
+        &self,
+        pending: Option<&Request>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
+        let mut fields = vec![KeyedView::new("identity", self.identity())];
+        if matches!(pending, Some(Request::Inspect(_))) || self.requested {
+            fields.push(KeyedView::new(
+                "loading",
+                caption(&format!("Reading {} details…", self.target.noun())),
+            ));
+        }
+        if let Some(error) = &self.error {
+            let error = diagnostics::safe_text(error);
+            let text = if self.details.is_some() {
+                format!("Previous result · {error}")
+            } else {
+                error
+            };
+            fields.push(KeyedView::new("error", caption(&text)));
+        }
+        match &self.details {
+            Some(Details::Container(details)) => {
+                self.usage.fields(&mut fields, &self.visit, ctx);
+                fields.extend(container_details::fields(details));
+            }
+            Some(Details::Service(details)) => fields.extend(service_details::fields(details)),
+            None => {}
+        }
+        fields
+    }
+
+    fn identity(&self) -> View {
+        let mut name = self.name.as_str();
+        let subtitle = match (&self.target, &self.details) {
+            (InventoryTarget::Container(id), details) => {
+                if let Some(Details::Container(details)) = details {
+                    name = details.name.trim_start_matches('/');
+                    if name.is_empty() {
+                        name = &self.name;
+                    }
+                }
+                format!("ID {}", id.full())
+            }
+            (InventoryTarget::Service(unit), Some(Details::Service(details)))
+                if *unit != details.unit =>
+            {
+                format!("Canonical unit · {}", details.unit.name())
+            }
+            (_, Some(Details::Service(details))) => {
+                diagnostics::safe_text(details.description.as_deref().unwrap_or_default())
+            }
+            _ => String::new(),
+        };
+        detail(&diagnostics::safe_text(name), &subtitle)
+    }
+}
+
+pub(super) fn local_time(instant: DateTime<Utc>) -> String {
+    instant
+        .with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M:%S %:z")
+        .to_string()
+}
+
+pub(super) fn group(
+    scope: &str,
+    label: &'static str,
+    lines: Vec<String>,
+    empty: &str,
+) -> KeyedView {
+    let value = if lines.is_empty() {
+        empty.into()
+    } else {
+        lines
+            .iter()
+            .map(|line| diagnostics::safe_text(line))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    KeyedView::new(
+        label,
+        StackPanel::new().spacing(2.0).children((
+            TextBlock::new().text(label),
+            TextBlock::new()
+                .automation_id(format!("{scope}-details-{}", label.to_ascii_lowercase()))
+                .text(value)
+                .text_wrapping(TextWrapping::Wrap)
+                .is_text_selection_enabled(true),
+        )),
+    )
+}

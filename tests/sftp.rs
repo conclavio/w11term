@@ -1032,6 +1032,36 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("service-details-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("/bin/sh -c '# w11term-health-service-details-v1")
+        {
+            if !command.ends_with(" w11term-health-service-details 'worker@demo.service'")
+                || !command.contains("TZ=UTC0")
+                || command.contains("Environment")
+            {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("services-trace"))?,
+                "details {c}"
+            )?;
+            let response = if mode == "different" {
+                b"Id=other.service\nNames=other.service\n".to_vec()
+            } else {
+                fs::read(self.root.join("service-details-output"))?
+            };
+            s.channel_success(c)?;
+            s.data(c, response)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("services-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && (command.starts_with("/bin/sh -c '# w11term-systemd-services-v1")

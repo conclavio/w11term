@@ -1,112 +1,42 @@
-use super::*;
+use super::{inspection, *};
 use chrono::{DateTime, Local};
 use w11term::ssh::health::HISTORY_INTERVAL;
 
-pub(super) struct Inspection {
-    id: ContainerId,
-    pub visit: Arc<()>,
-    pub requested: bool,
-    details: Option<Box<ContainerDetails>>,
-    error: Option<String>,
-    name: String,
-    usage: Usage,
-}
-
 #[derive(Default)]
-struct Usage {
+pub(super) struct Usage {
     next: Option<Instant>,
     sample: Option<(DateTime<Local>, Option<Box<ContainerUsage>>)>,
     error: Option<String>,
 }
 
-impl Inspection {
-    pub fn new(id: ContainerId, name: String) -> Self {
-        Self {
-            id,
-            visit: Arc::new(()),
-            requested: true,
-            details: None,
-            error: None,
-            name,
-            usage: Usage::default(),
-        }
+impl Usage {
+    pub fn due(&self) -> bool {
+        self.next.is_some_and(|next| Instant::now() >= next)
     }
 
-    pub fn next_request(&mut self) -> Option<Request> {
-        if std::mem::take(&mut self.requested) {
-            return Some(Request::ContainerDetails(self.id.clone()));
-        }
-        self.usage
-            .next
-            .filter(|&next| Instant::now() >= next)
-            .map(|_| Request::ContainerUsage(self.id.clone()))
+    pub fn monitor(&mut self, enabled: bool) {
+        self.next = enabled.then(Instant::now);
     }
 
-    pub fn monitor_usage(&mut self, enabled: bool) {
-        self.usage.next = enabled.then(Instant::now);
-    }
-
-    pub fn finish(&mut self, request: &Request, result: Result<Data, String>) {
-        match (request, result) {
-            (Request::ContainerDetails(_), Ok(Data::ContainerDetails(details))) => {
-                self.details = Some(details);
+    pub fn finish(&mut self, result: Result<Option<Box<ContainerUsage>>, String>) {
+        match result {
+            Ok(usage) => {
+                self.sample = Some((Local::now(), usage));
                 self.error = None;
             }
-            (Request::ContainerDetails(_), Err(error)) => self.error = Some(error),
-            (Request::ContainerUsage(_), Ok(Data::ContainerUsage(usage))) => {
-                self.usage.sample = Some((Local::now(), usage));
-                self.usage.error = None;
-            }
-            (Request::ContainerUsage(_), Err(error)) => self.usage.error = Some(error),
-            _ => return,
+            Err(error) => self.error = Some(error),
         }
-        if matches!(request, Request::ContainerUsage(_)) && self.usage.next.is_some() {
-            self.usage.next = Some(Instant::now() + HISTORY_INTERVAL);
+        if self.next.is_some() {
+            self.next = Some(Instant::now() + HISTORY_INTERVAL);
         }
     }
 
     pub fn fields(
         &self,
-        pending: Option<&Request>,
+        fields: &mut Vec<KeyedView>,
+        visit: &Arc<()>,
         ctx: &ViewContext<TerminalApp>,
-    ) -> Vec<KeyedView> {
-        let details = self.details.as_deref();
-        let name = details
-            .map(|details| details.name.trim_start_matches('/'))
-            .filter(|name| !name.is_empty())
-            .unwrap_or(&self.name);
-        let mut fields = vec![KeyedView::new(
-            "identity",
-            detail(
-                &diagnostics::safe_text(name),
-                &format!("ID {}", self.id.full()),
-            ),
-        )];
-        if matches!(pending, Some(Request::ContainerDetails(_))) || self.requested {
-            fields.push(KeyedView::new(
-                "loading",
-                caption("Reading container details…"),
-            ));
-        }
-        if let Some(error) = &self.error {
-            let error = diagnostics::safe_text(error);
-            let text = if details.is_some() {
-                format!("Previous result · {error}")
-            } else {
-                error
-            };
-            fields.push(KeyedView::new("error", caption(&text)));
-        }
-        if let Some(details) = details {
-            self.usage.fields(&mut fields, &self.visit, ctx);
-            fields.extend(container_fields(details));
-        }
-        fields
-    }
-}
-
-impl Usage {
-    fn fields(&self, fields: &mut Vec<KeyedView>, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) {
+    ) {
         let enabled = self.next.is_some();
         let visit = visit.clone();
         fields.push(KeyedView::new(
@@ -152,12 +82,12 @@ impl Usage {
             lines.push("Reading container usage…".into());
         }
         if !lines.is_empty() {
-            fields.push(group("Usage", lines, ""));
+            fields.push(inspection::group("docker", "Usage", lines, ""));
         }
     }
 }
 
-fn container_fields(details: &ContainerDetails) -> Vec<KeyedView> {
+pub(super) fn fields(details: &ContainerDetails) -> Vec<KeyedView> {
     let mut runtime = vec![format!("State · {}", details.status)];
     if let Some(health) = reported(details.health.as_deref()) {
         runtime.push(format!("Health · {health}"));
@@ -259,13 +189,16 @@ fn container_fields(details: &ContainerDetails) -> Vec<KeyedView> {
             format!("{} · {target} · {mode}", mount.kind)
         })
         .collect();
-    vec![
-        group("Runtime", runtime, "No runtime information reported"),
-        group("Configuration", configuration, "No configuration reported"),
-        group("Networks", networks, "No networks reported"),
-        group("Ports", ports, "No ports reported"),
-        group("Mounts", mounts, "No mounts reported"),
+    [
+        ("Runtime", runtime, "No runtime information reported"),
+        ("Configuration", configuration, "No configuration reported"),
+        ("Networks", networks, "No networks reported"),
+        ("Ports", ports, "No ports reported"),
+        ("Mounts", mounts, "No mounts reported"),
     ]
+    .into_iter()
+    .map(|(label, lines, empty)| inspection::group("docker", label, lines, empty))
+    .collect()
 }
 
 fn reported(value: Option<&str>) -> Option<&str> {
@@ -274,36 +207,5 @@ fn reported(value: Option<&str>) -> Option<&str> {
 
 fn local_time(value: &str) -> Option<String> {
     let instant = DateTime::parse_from_rfc3339(value).ok()?;
-    if instant.timestamp() < 0 {
-        return None;
-    }
-    Some(
-        instant
-            .with_timezone(&Local)
-            .format("%Y-%m-%d %H:%M:%S %:z")
-            .to_string(),
-    )
-}
-
-fn group(label: &'static str, lines: Vec<String>, empty: &str) -> KeyedView {
-    let value = if lines.is_empty() {
-        empty.into()
-    } else {
-        lines
-            .iter()
-            .map(|line| diagnostics::safe_text(line))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    KeyedView::new(
-        label,
-        StackPanel::new().spacing(2.0).children((
-            TextBlock::new().text(label),
-            TextBlock::new()
-                .automation_id(format!("docker-details-{}", label.to_ascii_lowercase()))
-                .text(value)
-                .text_wrapping(TextWrapping::Wrap)
-                .is_text_selection_enabled(true),
-        )),
-    )
+    (instant.timestamp() >= 0).then(|| inspection::local_time(instant.to_utc()))
 }

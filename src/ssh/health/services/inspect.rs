@@ -1,0 +1,192 @@
+use super::{QUERY_DEADLINE, ServiceUnit, Target, triage};
+use anyhow::{Context, Result, ensure};
+use chrono::{DateTime, NaiveDateTime, Utc};
+use std::{collections::BTreeMap, num::NonZeroU32};
+use tokio::sync::oneshot;
+
+const PROBE: &str = include_str!("../../health-service-details.sh");
+const MAX_OUTPUT: usize = 32 * 1024;
+
+#[derive(Debug)]
+pub struct ServiceDetails {
+    pub unit: ServiceUnit,
+    pub description: Option<String>,
+    pub load: Option<String>,
+    pub active: Option<String>,
+    pub sub: Option<String>,
+    pub result: Option<String>,
+    pub main_pid: Option<NonZeroU32>,
+    pub main_exit: Option<MainExit>,
+    pub restarts: Option<u64>,
+    pub started: Option<DateTime<Utc>>,
+    pub finished: Option<DateTime<Utc>>,
+    pub service_type: Option<String>,
+    pub restart_policy: Option<String>,
+    pub unit_state: Option<String>,
+    pub unit_file: Option<String>,
+    pub control_group: Option<String>,
+    pub memory: Option<u64>,
+    pub cpu_nanos: Option<u64>,
+    pub tasks: Option<u64>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum MainExit {
+    Exited(u32),
+    Killed(u32),
+    Dumped(u32),
+}
+
+impl Target {
+    pub fn service_details_blocking(
+        self,
+        unit: ServiceUnit,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<ServiceDetails> {
+        let output = self.read_blocking(
+            "SSH systemd service details",
+            command(&unit)?,
+            QUERY_DEADLINE,
+            MAX_OUTPUT,
+            cancel,
+        )?;
+        parse(&unit, &output)
+    }
+}
+
+fn command(unit: &ServiceUnit) -> Result<String> {
+    ensure!(unit.has_journal(), "Select a specific service instance");
+    Ok(format!(
+        "/bin/sh -c {} w11term-health-service-details {}",
+        triage::quote(PROBE),
+        triage::quote(unit.name()),
+    ))
+}
+
+fn parse(requested: &ServiceUnit, output: &[u8]) -> Result<ServiceDetails> {
+    let text = std::str::from_utf8(output).context("Systemd service details are not UTF-8")?;
+    let mut properties = BTreeMap::new();
+    for line in text.lines().filter(|line| !line.is_empty()) {
+        let (key, value) = line
+            .split_once('=')
+            .context("Invalid systemd service property")?;
+        ensure!(
+            properties.insert(key, value).is_none(),
+            "Duplicate systemd service property"
+        );
+    }
+    let property = |name| {
+        properties
+            .get(name)
+            .copied()
+            .filter(|value| !value.is_empty())
+    };
+    let name = property("Id").context("Systemd did not return a service ID")?;
+    let unit = ServiceUnit::parse(name)?;
+    ensure!(
+        unit == *requested
+            || property("Names").is_some_and(|names| {
+                names
+                    .split_ascii_whitespace()
+                    .any(|name| name == requested.name())
+            }),
+        "Systemd no longer reports the selected service"
+    );
+    ensure!(
+        property("LoadState") != Some("not-found"),
+        "Systemd no longer reports the selected service"
+    );
+    let string = |name| property(name).map(str::to_owned);
+    let number = |name| {
+        property(name)
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|&value| value != u64::MAX)
+    };
+    let time = |name| {
+        NaiveDateTime::parse_from_str(property(name)?, "%a %Y-%m-%d %H:%M:%S UTC")
+            .ok()
+            .map(|time| time.and_utc())
+    };
+    let main_exit = || {
+        let code = number("ExecMainCode")?;
+        let status = u32::try_from(number("ExecMainStatus")?).ok()?;
+        match code {
+            1 => Some(MainExit::Exited(status)),
+            2 => Some(MainExit::Killed(status)),
+            3 => Some(MainExit::Dumped(status)),
+            _ => None,
+        }
+    };
+    Ok(ServiceDetails {
+        unit,
+        description: string("Description"),
+        load: string("LoadState"),
+        active: string("ActiveState"),
+        sub: string("SubState"),
+        result: string("Result"),
+        main_pid: property("MainPID").and_then(|value| value.parse().ok()),
+        main_exit: main_exit(),
+        restarts: number("NRestarts"),
+        started: time("ExecMainStartTimestamp"),
+        finished: time("ExecMainExitTimestamp"),
+        service_type: string("Type"),
+        restart_policy: string("Restart"),
+        unit_state: string("UnitFileState"),
+        unit_file: string("FragmentPath"),
+        control_group: string("ControlGroup"),
+        memory: number("MemoryCurrent"),
+        cpu_nanos: number("CPUUsageNSec"),
+        tasks: number("TasksCurrent"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queries_one_literal_instance_with_an_explicit_property_list() -> Result<()> {
+        let unit = ServiceUnit::parse(r"worker@host\x2dgroup.service")?;
+        let command = command(&unit)?;
+        assert!(
+            command.ends_with(r" w11term-health-service-details 'worker@host\x2dgroup.service'")
+        );
+        assert!(PROBE.contains("TZ=UTC0"));
+        assert!(PROBE.contains(r#"show -- "$1""#));
+        assert!(!PROBE.contains("Environment"));
+        assert!(!PROBE.contains("ExecStart"));
+        assert!(super::command(&ServiceUnit::parse("worker@.service")?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn recognizes_an_exact_alias_and_preserves_missing_counters_and_exit_kind() -> Result<()> {
+        let unit = ServiceUnit::parse("dbus-alias.service")?;
+        let output = b"Id=dbus.service\nNames=dbus.service dbus-alias.service\nLoadState=loaded\n\
+            MainPID=0\nExecMainCode=2\nExecMainStatus=9\nNRestarts=0\n\
+            ExecMainStartTimestamp=Tue 2026-06-30 00:05:00 UTC\nExecMainExitTimestamp=\n\
+            MemoryCurrent=[not set]\nCPUUsageNSec=18446744073709551615\nTasksCurrent=0\n\
+            FragmentPath=/etc/systemd/system/dbus=foo.service\n";
+        let details = parse(&unit, output)?;
+        assert_eq!(details.unit.name(), "dbus.service");
+        assert_eq!(details.main_pid, None);
+        assert_eq!(details.main_exit, Some(MainExit::Killed(9)));
+        assert_eq!(details.restarts, Some(0));
+        assert_eq!(
+            details.started.unwrap().to_rfc3339(),
+            "2026-06-30T00:05:00+00:00"
+        );
+        assert_eq!(details.finished, None);
+        assert_eq!(details.memory, None);
+        assert_eq!(details.cpu_nanos, None);
+        assert_eq!(details.tasks, Some(0));
+        assert_eq!(
+            details.unit_file.as_deref(),
+            Some("/etc/systemd/system/dbus=foo.service")
+        );
+        assert!(parse(&ServiceUnit::parse("unrelated.service")?, output).is_err());
+        assert!(parse(&unit, b"Id=dbus-alias.service\nLoadState=not-found\n").is_err());
+        assert!(parse(&unit, b"Id=dbus-alias.service\nId=other.service\n").is_err());
+        Ok(())
+    }
+}
