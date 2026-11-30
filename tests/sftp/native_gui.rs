@@ -6737,16 +6737,22 @@ async fn native_ssh_health_sidebar_width_persists_and_fits_the_window() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "captures SSH logs through the control CLI with Windows local timestamps and absolute ranges"]
+#[ignore = "captures SSH logs through the control CLI and opens the same command window in History"]
 async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
         unreachable!()
     };
     let root = remote.path();
-    fs::write(root.join("docker-id"), "a".repeat(64)).unwrap();
+    let container_id = "a".repeat(64);
+    fs::write(root.join("docker-id"), &container_id).unwrap();
+    let container = json!({"ID":container_id,"Names":"web","Image":"nginx","State":"running","Status":"Up","Ports":""});
+    fs::write(root.join("docker-list"), container.to_string()).unwrap();
     fs::write(
         root.join("copy-history.vt"),
-        b"\x1b]133;A\x07$ \x1b]133;B\x07fixture deploy\r\n\x1b]133;C\x07fixture-deploy-running\r\n",
+        concat!(
+            "\x1b]133;A\x07$ \x1b]133;B\x07earlier test\r\n\x1b]133;C\x07\x1b]133;D;0\x07\r\n",
+            "\x1b]133;A\x07$ \x1b]133;B\x07fixture deploy\r\n\x1b]133;C\x07fixture-deploy-running\r\n",
+        ),
     )
     .unwrap();
     fs::write(
@@ -6758,6 +6764,14 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
     for (name, value) in [
         ("log-history-mode", "repeated-hour"),
         ("log-history-trace", ""),
+        ("docker-mode", "ok"),
+        ("docker-trace", ""),
+        ("services-mode", "ok"),
+        ("services-trace", ""),
+        (
+            "services-output",
+            "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded active running Demo worker\ninstalled\nworker@demo.service enabled enabled\nend\n",
+        ),
         ("pty-trace", ""),
         ("system-journal-mode", "ok"),
         ("system-journal-trace", ""),
@@ -6782,7 +6796,7 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
     let journal = fs::read_to_string(root.join("system-journal-trace")).unwrap();
     let ranges = fs::read_to_string(root.join("log-history-trace")).unwrap();
     assert_eq!(journal.lines().count(), 1);
-    assert_eq!(ranges.lines().count(), 3);
+    assert_eq!(ranges.lines().count(), 6);
     for line in journal.lines().chain(ranges.lines()) {
         let (channel, _) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell.trim());

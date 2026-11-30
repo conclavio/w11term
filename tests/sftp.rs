@@ -559,10 +559,22 @@ impl server::Handler for Peer {
                     .open(self.root.join("log-history-trace"))?,
                 "{c} {command}"
             )?;
+            let command_windows = (mode == "command-window")
+                .then(|| fs::read_to_string(self.root.join("log-history-command-windows")).ok())
+                .flatten();
+            let mut windows = command_windows.as_deref().unwrap_or_default().lines();
+            let journal_window = windows.next();
+            let docker_window = windows.next();
             let docker = fs::read_to_string(self.root.join("docker-id")).is_ok_and(|id| {
                 command == format!(
                     "LC_ALL=C docker container logs --timestamps --since=2026-01-01T00:05:00Z --until=2026-01-01T00:09:59.999999999Z -- {id}"
-                )
+                ) || docker_window.is_some_and(|window| {
+                    command == format!("LC_ALL=C docker container logs --timestamps {window} -- {id}")
+                })
+            });
+            let journal_prefix = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso";
+            let command_journal = journal_window.is_some_and(|window| {
+                command == format!("{journal_prefix} {window} --unit='worker@demo.service'")
             });
             let preset_journal = mode == "presets"
                 && command
@@ -577,6 +589,7 @@ impl server::Handler for Peer {
                 && command
                     == "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1793521800 --until=@1793525399.999999 --unit='worker@demo.service'";
             let journal = preset_journal
+                || command_journal
                 || repeated_hour
                 || command
                     == "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service'";
@@ -585,7 +598,9 @@ impl server::Handler for Peer {
                 command,
                 "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --system",
             );
-            if !docker && !journal && system.is_none() {
+            let command_system = journal_window
+                .is_some_and(|window| command == format!("{journal_prefix} {window} --system"));
+            if !docker && !journal && system.is_none() && !command_system {
                 s.channel_failure(c)?;
                 return Ok(());
             }
@@ -599,6 +614,14 @@ impl server::Handler for Peer {
                             return;
                         }
                     }
+                } else if command_system || command_journal {
+                    let _ = handle
+                        .data(c, b"command window journal event\n".to_vec())
+                        .await;
+                } else if docker && mode == "command-window" {
+                    let _ = handle
+                        .extended_data(c, 1, b"command window docker stderr\n".to_vec())
+                        .await;
                 } else if docker {
                     let _ = handle
                         .data(

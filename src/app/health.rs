@@ -4,6 +4,7 @@ use w11term::diagnostic_text::bytes;
 use w11term::ssh::health::{Process, Processes, Snapshot};
 
 mod block_io;
+mod command_logs;
 mod disk;
 mod history_comparison;
 mod inventory;
@@ -17,6 +18,7 @@ mod report;
 mod resource_history;
 mod saved;
 mod width;
+pub(super) use inventory::LogDestination;
 pub(super) use saved::artifact_kind as saved_artifact_kind;
 
 pub(super) const LABEL: &str = "SSH Health";
@@ -116,6 +118,7 @@ pub(super) struct Panel {
     pub(super) open: bool,
     saved: Option<saved::ViewState>,
     log_inspection: Option<resource_history::saved_view::State>,
+    command_logs: Option<command_logs::Context>,
     baseline_picker: Option<Arc<()>>,
     baseline_error: Option<String>,
     connection: Option<Connection>,
@@ -185,6 +188,7 @@ impl Panel {
         self.open = false;
         self.saved = None;
         self.log_inspection = None;
+        self.command_logs = None;
         self.resize.close();
         self.timer = None;
         self.inventory = None;
@@ -560,19 +564,23 @@ impl TerminalApp {
         self.health.close(&mut self.diagnostic_control);
     }
 
+    fn start_live_health(&mut self, ctx: &ComponentContext<Self>) {
+        self.close_health();
+        self.command_reference.close();
+        self.set_diagnostics_drawer(None);
+        self.health.open = true;
+        let sender = ctx.sender();
+        self.health.timer = crate::ui_timer::RetryTimer::with_next_delay(1000, move || {
+            sender.send(Message::Health(Action::Poll));
+            1000
+        })
+        .ok();
+    }
+
     pub(super) fn health_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         match action {
             Action::Open if !self.health.open || self.health.saved.is_some() => {
-                self.close_health();
-                self.command_reference.close();
-                self.set_diagnostics_drawer(None);
-                self.health.open = true;
-                let sender = ctx.sender();
-                self.health.timer = crate::ui_timer::RetryTimer::with_next_delay(1000, move || {
-                    sender.send(Message::Health(Action::Poll));
-                    1000
-                })
-                .ok();
+                self.start_live_health(ctx);
             }
             Action::Close => {
                 let saved = self.health.showing_snapshot();
@@ -699,6 +707,14 @@ impl TerminalApp {
             return;
         }
         if self.health.saved.is_some() {
+            return;
+        }
+        if let Some(logs) = self.health.command_logs {
+            if self.health_log_session().is_some() {
+                self.reconcile_inventory(logs.source, ctx);
+            } else {
+                self.close_health();
+            }
             return;
         }
         let connection = self.triage_session().and_then(|session| {

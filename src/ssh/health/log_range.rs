@@ -36,6 +36,24 @@ impl LogRange {
         (self.from, self.until)
     }
 
+    pub fn cover_command(timing: wezterm_term::CommandTiming) -> Result<Self> {
+        let started = timing
+            .started_unix_ms
+            .filter(|&ms| ms != 0)
+            .context("This command has no recorded start time")?;
+        ensure!(
+            timing.finished_unix_ms >= started,
+            "The command's recorded finish precedes its start"
+        );
+        // Keep both boundary seconds, including a command that finishes at an exact second.
+        let from = DateTime::from_timestamp(i64::try_from(started / 1000)?, 0)
+            .context("Invalid SSH log start time")?;
+        let before =
+            DateTime::from_timestamp(i64::try_from(timing.finished_unix_ms / 1000)? + 1, 0)
+                .context("Invalid SSH log end time")?;
+        Self::new(from, before)
+    }
+
     pub(super) fn journal_options(self) -> String {
         // journalctl includes the upper bound and has microsecond precision.
         format!(

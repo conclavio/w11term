@@ -3,6 +3,27 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+$button = [System.Windows.Automation.ControlType]::Button
+$logsMenu = 'Logs around command' + [char]0x2026
+
+function Click-LogControl([string]$Name) {
+    $scroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until "'$Name' control" {
+        $item = Find-Element $Name $button
+        if (!$item -or !$item.Current.IsEnabled) { return }
+        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll } else { $item }
+    })
+}
+
+function Open-CommandLog([string]$Name) {
+    $scroll = @{ scroll = $null }
+    $trigger = $logsMenu
+    $type = $button
+    $reveal = {
+        Move-NativeControlIntoView (Find-Element $trigger $type) $scroll
+    }.GetNewClosure()
+    Invoke-Button (Get-NativeMenuAction $logsMenu $Name -VisibleItem -Reveal $reveal)
+}
 
 function Capture([string]$Path, [string[]]$Options) {
     $reply = Control (@('ssh-health-log','--pane',"$remote",'--connection-generation',"$generation",
@@ -115,6 +136,59 @@ try {
     if (Find-Element 'Back to Health' -Visible) { throw 'Capturing logs opened the inventory sidebar' }
     $null = Control @('send-text','--pane',"$remote",'--no-paste','cli-log-capture-shell-still-live')
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','4','cli-log-capture-shell-still-live')
+
+    $start = [DateTimeOffset]::FromUnixTimeSeconds($startSecond)
+    $end = [DateTimeOffset]::FromUnixTimeSeconds($endSecond)
+    $dockerStart = $start.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss'Z'", $invariant)
+    $dockerEnd = $end.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss'.999999999Z'", $invariant)
+    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-command-windows'), [string[]]@(
+        "--since=@$startSecond --until=@$endSecond.999999",
+        "--since=$dockerStart --until=$dockerEnd"
+    ))
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-mode'), 'command-window')
+    $localStart = $start.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+    $localEnd = $end.AddSeconds(1).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+    $scope = "From $localStart${dot}Before $localEnd"
+    $selectedDeploy = "Selected, fixture deploy${dot}exit 17"
+    $null = Control @('focus-pane','--pane',"$remote")
+    Run-Palette 'Command history'
+    $null = Wait-Until 'the failed command is selected in history' { Find-Element $selectedDeploy $button }
+
+    Open-CommandLog 'System journal'
+    $null = Wait-Until 'the log sidebar shows the Windows local time range' { Find-Element $scope }
+    $null = Wait-Until 'the command stays visible beside the log sidebar' { Find-Element $selectedDeploy $button -Visible }
+    $null = Wait-Until 'the system journal shows the command window record' {
+        (Read-DisplayedHealthLog $window) -like '*command window journal event*'
+    }
+    Click-LogControl 'Back to command history'
+    $null = Wait-Until 'closing logs keeps the command selected' {
+        (Find-Element $selectedDeploy $button -Visible) -and !(Find-Element 'Close SSH Health' $button)
+    }
+
+    Open-CommandLog 'Service journal'
+    Click-LogControl 'Journal for worker@demo.service'
+    $null = Wait-Until 'service journal uses the selected command range' {
+        (Find-Element $scope) -and (Read-DisplayedHealthLog $window) -like '*command window journal event*'
+    }
+    Click-LogControl "earlier test${dot}exit 0"
+    $null = Wait-Until 'changing the selected command closes the old log view' {
+        (Find-Element "Selected, earlier test${dot}exit 0" $button) -and !(Find-Element 'Close SSH Health' $button)
+    }
+
+    Click-LogControl "fixture deploy${dot}exit 17"
+    Open-CommandLog 'Docker logs'
+    Click-LogControl 'Logs for web'
+    $null = Wait-Until 'Docker logs use the command range and include stderr' {
+        (Find-Element $scope) -and (Read-DisplayedHealthLog $window) -like '*command window docker stderr*'
+    }
+    $null = Control @('focus-pane','--pane',"$local")
+    $null = Wait-Until 'changing tabs closes the command-scoped log view' {
+        !(Find-Element 'Close SSH Health' $button)
+    }
+} catch {
+    $labels = Get-NativeTextLabels | Select-Object -First 35
+    $events = if ($fixture) { @(Read-LiveLogTrace (Join-Path $fixture 'log-history-trace')) -join "`n" }
+    throw "$_`nScope: $scope`nLabels: $($labels -join ' | ')`nSSH trace:`n$events"
 } finally {
     Close-FixtureApp $app
 }

@@ -58,30 +58,19 @@ impl Bounds {
     pub fn parse(from: &str, before: &str) -> Result<Self> {
         let from = parse_log_time(from, &Local).context("Invalid --from")?;
         let before = parse_log_time(before, &Local).context("Invalid --before")?;
-        let range = LogRange::new(from, before)?;
+        Ok(Self::from_range(LogRange::new(from, before)?))
+    }
+
+    fn from_range(range: LogRange) -> Self {
         let (from, before) = range.bounds();
-        Ok(Self {
+        Self {
             from: from.timestamp(),
             before: before.timestamp(),
-        })
+        }
     }
 
     pub(crate) fn cover_command(timing: CommandTiming) -> Result<Self> {
-        let started = timing
-            .started_unix_ms
-            .filter(|&ms| ms != 0)
-            .context("This command has no recorded start time")?;
-        ensure!(
-            timing.finished_unix_ms >= started,
-            "The command's recorded finish precedes its start"
-        );
-        // Keep both boundary seconds, including a command that finishes at an exact second.
-        let bounds = Self {
-            from: i64::try_from(started / 1000)?,
-            before: i64::try_from(timing.finished_unix_ms / 1000)? + 1,
-        };
-        bounds.range()?;
-        Ok(bounds)
+        LogRange::cover_command(timing).map(Self::from_range)
     }
 
     fn range(self) -> Result<LogRange> {

@@ -295,7 +295,8 @@ pub(super) struct Browser {
     loaded_filter: JournalFilter,
     boots: boots::Picker,
     resume_follow_on_load: bool,
-    interval: Option<LogRange>,
+    start_range: Option<LogRange>,
+    return_label: &'static str,
     direct: bool,
     history: history::History,
     pending: Option<Pending>,
@@ -308,6 +309,54 @@ pub(super) struct Browser {
 
 fn message(action: Action) -> Message {
     Message::Health(super::Action::Inventory(action))
+}
+
+#[derive(Clone, Copy)]
+pub enum LogDestination {
+    SystemJournal,
+    Service,
+    Docker,
+}
+
+impl LogDestination {
+    pub(in crate::app) fn menu(
+        sender: LocalSender<Message>,
+        select: impl Fn(Self) -> Message + 'static,
+    ) -> Menu {
+        Menu::new(
+            [
+                MenuItem::item("system", SYSTEM_JOURNAL),
+                MenuItem::item("service", "Service journal"),
+                MenuItem::item("docker", "Docker logs"),
+            ],
+            sender.callback(move |label: String| match label.as_str() {
+                SYSTEM_JOURNAL => select(Self::SystemJournal),
+                "Service journal" => select(Self::Service),
+                "Docker logs" => select(Self::Docker),
+                _ => Message::ControlIdle,
+            }),
+        )
+    }
+
+    pub(super) fn browser(self, range: LogRange, return_label: &'static str) -> Browser {
+        let kind = match self {
+            Self::SystemJournal | Self::Service => Kind::Systemd,
+            Self::Docker => Kind::Docker,
+        };
+        let mut browser = Browser {
+            start_range: Some(range),
+            return_label,
+            ..Browser::new(kind)
+        };
+        if matches!(self, Self::SystemJournal) {
+            browser.direct = true;
+            browser.select_log(
+                LogSource::SystemJournal(JournalFilter::default()),
+                SYSTEM_JOURNAL.into(),
+            );
+        }
+        browser
+    }
 }
 
 impl Browser {
@@ -324,7 +373,8 @@ impl Browser {
             loaded_filter: JournalFilter::default(),
             boots: boots::Picker::default(),
             resume_follow_on_load: false,
-            interval: None,
+            start_range: None,
+            return_label: "Back to Health",
             direct: false,
             history: history::History::default(),
             pending: None,
@@ -336,27 +386,10 @@ impl Browser {
         }
     }
 
-    pub(super) fn for_interval(kind: Kind, interval: LogRange) -> Self {
-        Self {
-            interval: Some(interval),
-            ..Self::new(kind)
-        }
-    }
-
-    pub(super) fn journal_for_interval(interval: LogRange) -> Self {
-        let mut browser = Self::for_interval(Kind::Systemd, interval);
-        browser.direct = true;
-        browser.select_log(
-            LogSource::SystemJournal(JournalFilter::default()),
-            SYSTEM_JOURNAL.into(),
-        );
-        browser
-    }
-
     fn select_log(&mut self, source: LogSource, name: String) {
         self.pending = None;
         self.selected = Some((source, name));
-        self.history.requested = self.interval;
+        self.history.requested = self.start_range;
         self.started = false;
         self.error = None;
     }
@@ -550,11 +583,7 @@ impl Browser {
             && !self.history.editing()
             && self.action_review.is_none();
         let back = if self.listing() || self.direct {
-            if self.interval.is_some() {
-                "Back to interval".into()
-            } else {
-                "Back to Health".into()
-            }
+            self.return_label.into()
         } else {
             format!("Back to {}", labels.plural)
         };
@@ -704,7 +733,7 @@ impl Browser {
                 "inventory-state",
                 caption(&diagnostics::safe_text(&row.status)),
             ));
-            if self.interval.is_none() {
+            if self.start_range.is_none() {
                 let enabled = change_allowed && !self.pending() && !self.history.editing();
                 let actions = self.action_review.as_ref().map_or_else(
                     || inventory_control::buttons(&self.visit, target, enabled, ctx),
@@ -721,8 +750,11 @@ impl Browser {
         labels: &Labels,
         ctx: &ViewContext<TerminalApp>,
     ) {
-        if let Some(range) = self.interval {
-            body.push(KeyedView::new("interval", history::range_caption(range)));
+        if let Some(range) = self.start_range {
+            body.push(KeyedView::new(
+                "starting-range",
+                history::range_caption(range),
+            ));
         }
         if self.kind == Kind::Systemd {
             let visit = self.visit.clone();
@@ -834,6 +866,10 @@ impl TerminalApp {
         if !self.health.open {
             return;
         }
+        if self.health.command_logs.is_some() && self.health_log_session().is_none() {
+            self.close_health();
+            return;
+        }
         if let Action::Document(visit, log::Action::Save(kind)) = &action {
             self.save_health_log(visit, *kind, ctx);
             return;
@@ -845,7 +881,10 @@ impl TerminalApp {
             return;
         }
         if let Action::Open(kind) = action {
-            if self.health.saved.is_none() && self.health.log_inspection.is_none() {
+            if self.health.saved.is_none()
+                && self.health.log_inspection.is_none()
+                && self.health.command_logs.is_none()
+            {
                 self.open_health_inventory(Browser::new(kind));
             }
             return;
@@ -871,7 +910,9 @@ impl TerminalApp {
                 browser.action_review = None;
             }
             Action::Back => {
-                if !self.return_from_health_interval_logs() {
+                if self.health.command_logs.is_some() {
+                    self.close_health();
+                } else if !self.return_from_health_interval_logs() {
                     self.health.inventory = None;
                     self.health.next_sample = None;
                 }
@@ -1019,7 +1060,7 @@ impl TerminalApp {
             return;
         }
         let result = self
-            .triage_session()
+            .health_log_session()
             .filter(|session| session.pane_id == connection.pane)
             .context("The selected SSH pane changed")
             .and_then(|session| session.health_target(connection.generation))
@@ -1049,7 +1090,7 @@ impl TerminalApp {
             return;
         };
         let target = self
-            .triage_session()
+            .health_log_session()
             .context("The SSH pane is closed")
             .and_then(|session| session.health_target(connection.generation));
         let browser = self.health.inventory.as_mut().unwrap();

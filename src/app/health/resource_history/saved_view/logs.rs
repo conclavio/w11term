@@ -1,22 +1,15 @@
 use super::*;
-use crate::app::health::inventory::{Browser, Kind, SYSTEM_JOURNAL};
+use crate::app::health::LogDestination;
 use w11term::ssh::health::LogRange;
 
 const MENU: &str = "Logs around sample…";
-const SERVICE: &str = "Service journal";
-const DOCKER: &str = "Docker logs";
 const HALF_WINDOW_SECONDS: i64 = 150;
 
 pub struct Request {
     visit: Arc<()>,
     source: Connection,
     interval: usize,
-    destination: Destination,
-}
-
-enum Destination {
-    Inventory(Kind),
-    SystemJournal,
+    destination: LogDestination,
 }
 
 pub(super) fn connection(session: &Session, endpoint: &Endpoint) -> Option<Connection> {
@@ -91,27 +84,14 @@ impl Component for LogMenu {
             .horizontal_alignment(HorizontalAlignment::Left)
             .style(ButtonStyle::Subtle)
             .content(MENU)
-            .menu(Menu::new(
-                [
-                    MenuItem::item("system", SYSTEM_JOURNAL),
-                    MenuItem::item("service", SERVICE),
-                    MenuItem::item("docker", DOCKER),
-                ],
-                sender.callback(move |label: String| {
-                    let destination = match label.as_str() {
-                        SYSTEM_JOURNAL => Destination::SystemJournal,
-                        SERVICE => Destination::Inventory(Kind::Systemd),
-                        DOCKER => Destination::Inventory(Kind::Docker),
-                        _ => return Message::ControlIdle,
-                    };
-                    Message::Health(Action::SavedIntervalLogs(Request {
-                        visit: visit.clone(),
-                        source,
-                        interval,
-                        destination,
-                    }))
-                }),
-            ))
+            .menu(LogDestination::menu(sender, move |destination| {
+                Message::Health(Action::SavedIntervalLogs(Request {
+                    visit: visit.clone(),
+                    source,
+                    interval,
+                    destination,
+                }))
+            }))
     }
 }
 
@@ -156,10 +136,7 @@ impl TerminalApp {
             return;
         };
         self.health.log_inspection = Some(state);
-        let browser = match request.destination {
-            Destination::SystemJournal => Browser::journal_for_interval(range),
-            Destination::Inventory(kind) => Browser::for_interval(kind, range),
-        };
+        let browser = request.destination.browser(range, "Back to interval");
         self.open_health_inventory(browser);
     }
 
