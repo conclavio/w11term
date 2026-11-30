@@ -70,6 +70,7 @@ impl Inspection {
             body.push(KeyedView::new("status", caption(&status)));
             return body;
         };
+        let visit = self.visit.clone();
         body.extend(ready_fields(
             details,
             Button::new()
