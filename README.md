@@ -966,6 +966,8 @@ Choose **Save SSH Health history…** beside **Last sampled** to export the last
 
 Reopen a history from **Diagnostics overview → Open saved diagnostic…**, from recent diagnostics, or with `w11term --open-health-history PATH`. The offline viewer uses the viewing machine’s Windows time zone for the sample time. Expand a resource to inspect its recorded peaks and gaps. If a device was replaced during the recording, its identities appear on separate rows.
 
+Expand **Inspect interval** and choose one of the five-second buckets to see its CPU, RAM, swap, pressure, network, and disk readings together. Each value is that metric’s peak within the bucket. The chooser starts on the latest interval and keeps gaps selectable, so a missing sample stays distinct from an idle interval.
+
 For a script, run `w11term-cli ssh-health-snapshot --pane ID --output-file PATH` to collect a fresh snapshot over an existing SSH connection. [SSH Health snapshot commands](CONTROL.md#collect-an-ssh-health-snapshot)
 
 Reopen the JSON from **Diagnostics overview → Open saved diagnostic…** or find it through **Find saved diagnostic…**. The read-only view displays sample times in the time zone of the Windows machine viewing the file, with the offset in effect at each sample. To launch directly into a snapshot without opening a terminal session, run `w11term --open-health-snapshot PATH`.

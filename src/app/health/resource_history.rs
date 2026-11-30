@@ -253,6 +253,18 @@ impl History {
 }
 
 impl Window {
+    fn intervals(&self) -> impl ExactSizeIterator<Item = (u64, Option<&Arc<Slot>>)> {
+        let mut measured = self.measured.iter().peekable();
+        (0..SLOTS).rev().map(move |distance| {
+            let age = distance as u64;
+            let number = self.latest.checked_sub(age);
+            (
+                age * POLL.as_secs(),
+                measured.next_if(|slot| Some(slot.number) == number),
+            )
+        })
+    }
+
     fn series<T: Copy>(&self, reading: impl Fn(&Slot) -> Option<T>) -> [Option<T>; SLOTS] {
         let mut series = [None; SLOTS];
         for slot in &*self.measured {
@@ -306,8 +318,6 @@ impl Window {
         let series: [_; pressure::METRICS.len()] =
             std::array::from_fn(|metric| self.pressure_series(metric));
         let scale = u64::from(series.iter().flatten().copied().flatten().max()?).max(100);
-        let format =
-            |basis_points: u64| format!("{}.{:02}%", basis_points / 100, basis_points % 100);
         let rows = pressure::METRICS
             .into_iter()
             .zip(series)
@@ -317,13 +327,13 @@ impl Window {
                     points.map(|point| point.map(u64::from)),
                     scale,
                     12.0,
-                    format,
+                    pressure_percent,
                 )?;
                 Some(KeyedView::new(name, chart_row(name, plot)))
             });
         let caption = caption(&format!(
             "Last 2 minutes · 10 s averages · Scale 0–{}",
-            format(scale)
+            pressure_percent(scale)
         ));
         Some(
             StackPanel::new()
@@ -373,6 +383,10 @@ impl Window {
             write,
         ))
     }
+}
+
+fn pressure_percent(basis_points: u64) -> String {
+    format!("{}.{:02}%", basis_points / 100, basis_points % 100)
 }
 
 fn rate_charts(

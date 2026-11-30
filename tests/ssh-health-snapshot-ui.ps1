@@ -274,6 +274,50 @@ try {
         (Find-Element "RAM used history${dot}Peak 25%") -and
             (Find-Element "I/O some history${dot}Peak 2.50%")
     }
+    $inspection = [IO.File]::ReadAllText($historyPath) | ConvertFrom-Json
+    $older = $inspection.buckets[-3]
+    $olderTime = $sampledAt.AddSeconds(-10)
+    $invariant = [Globalization.CultureInfo]::InvariantCulture
+    $older.last_sampled_at = $olderTime.ToString('yyyy-MM-ddTHH:mm:ss.fffzzz', $invariant)
+    $older.peaks = $inspection.buckets[-1].peaks | ConvertTo-Json -Depth 16 | ConvertFrom-Json
+    $older.peaks.cpu.total_percent = 0
+    $older.peaks.memory.ram_used_percent = 74
+    $older.peaks.pressure.io_some_percent = 9.75
+    $older.peaks.network.interfaces = @([pscustomobject]@{
+        name = 'eth0'; ifindex = 12; receive_bytes_per_second = 4096; transmit_bytes_per_second = 0
+    })
+    $older.peaks.block_io.devices = @([pscustomobject]@{
+        name = 'nvme0n1'; device_number = '259:0'; device_sequence = 21
+        busy_percent = 60; read_bytes_per_second = 2048; write_bytes_per_second = 0
+    })
+    $inspection.buckets[-2].last_sampled_at = $null
+    $inspection.buckets[-2].peaks = $null
+    $inspectionPath = Join-Path $State 'inspect-health-history.json'
+    [IO.File]::WriteAllText($inspectionPath, (ConvertTo-Json -InputObject $inspection -Depth 16))
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',$inspectionPath)
+    Set-NativeExpansion 'Inspect interval' $true
+    $null = Wait-Until 'interval inspection initially shows the latest readings' {
+        Find-Element "RAM used${dot}25%"
+    }
+    $selector = 'SSH Health history interval'
+    $olderLabel = $olderTime.ToLocalTime().ToString('HH:mm:ss zzz', $invariant)
+    Select-NativeComboItem $selector "10 s before latest${dot}$olderLabel" -Close
+    $olderStamp = $olderTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss.fff zzz', $invariant)
+    $null = Wait-Until 'the older interval shows its local timestamp, idle CPU, memory and pressure' {
+        (Find-Element "Last sample in interval${dot}$olderStamp") -and
+            (Find-Element "Total CPU${dot}0%") -and (Find-Element "RAM used${dot}74%") -and
+            (Find-Element "I/O some${dot}9.75%")
+    }
+    $null = Wait-Until 'the same interval distinguishes device identities and known zero rates' {
+        (Find-Element "eth0${dot}Interface index 12") -and
+            (Find-Element "RX 4.0 KiB/s${dot}TX 0 B/s") -and
+            (Find-Element "nvme0n1${dot}Device 259:0${dot}Sequence 21") -and
+            (Find-Element "60% busy${dot}Read 2.0 KiB/s${dot}Write 0 B/s")
+    }
+    Select-NativeComboItem $selector "5 s before latest${dot}No sample" -Close
+    $null = Wait-Until 'a missing interval clears earlier metrics' {
+        (Find-Element 'No readings were recorded in this interval.') -and !(Find-Element "RAM used${dot}74%")
+    }
     Click-HealthSnapshot 'Return to diagnostics overview'
     Click-HealthSnapshot "Reopen $historyName"
     $null = Wait-Until 'recent diagnostics reopens the history' { Find-Element "Last sampled $savedTime" }

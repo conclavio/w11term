@@ -2,8 +2,17 @@ use super::{import::Opened, *};
 use std::path::PathBuf;
 use w11term::{diagnostic_history::Kind, ssh::health::saved::display};
 
+mod interval;
+
 pub(in crate::app::health) const TITLE: &str = "Saved SSH Health history";
-const SECTIONS: [&str; 5] = ["CPU", "Memory", "Pressure stalls", "Network", "Disk I/O"];
+const SECTIONS: [&str; 6] = [
+    "Inspect interval",
+    "CPU",
+    "Memory",
+    "Pressure stalls",
+    "Network",
+    "Disk I/O",
+];
 
 pub struct Loaded {
     path: PathBuf,
@@ -33,6 +42,7 @@ impl Loaded {
         &self,
         visit: &Arc<()>,
         expanded: &[bool; SECTIONS.len()],
+        selected_interval: usize,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let time = self
@@ -64,6 +74,13 @@ impl Loaded {
                 .zip(expanded)
                 .enumerate()
                 .map(|(index, (name, open))| {
+                    let content = match (*open, index) {
+                        (false, _) => View::empty(),
+                        (true, 0) => {
+                            interval::view(&self.doc.window, selected_interval, visit, ctx)
+                        }
+                        (true, index) => self.section(index - 1),
+                    };
                     let visit = visit.clone();
                     KeyedView::new(
                         name,
@@ -80,14 +97,7 @@ impl Loaded {
                             }))
                             .slots([
                                 SlotView::new(ExpanderSlot::Header, caption(name)),
-                                SlotView::new(
-                                    ExpanderSlot::Content,
-                                    if *open {
-                                        self.section(index)
-                                    } else {
-                                        View::empty()
-                                    },
-                                ),
+                                SlotView::new(ExpanderSlot::Content, content),
                             ]),
                     )
                 });
@@ -116,25 +126,30 @@ impl Loaded {
             3 => chart_rows(self.links.clone(), move |id| {
                 let name = display(&String::from_utf8_lossy(&id.name));
                 StackPanel::new().spacing(3.0).children((
-                    caption(&format!("{name} · Interface index {}", id.index)),
+                    caption(&link_title(id, &name)),
                     window.network_overview(id, &name),
                 ))
             }),
             4 if self.disks.is_empty() => caption("No comparable disk readings were saved.").into(),
             4 => chart_rows(self.disks.clone(), move |id| {
                 let name = display(&String::from_utf8_lossy(&id.name));
-                let (major, minor) = id.number;
                 StackPanel::new().spacing(3.0).children((
-                    caption(&format!(
-                        "{name} · Device {major}:{minor} · Sequence {}",
-                        id.sequence
-                    )),
+                    caption(&disk_title(id, &name)),
                     window.block_overview(id, &name),
                 ))
             }),
             _ => View::empty(),
         }
     }
+}
+
+fn link_title(id: &network::InterfaceId, name: &str) -> String {
+    format!("{name} · Interface index {}", id.index)
+}
+
+fn disk_title(id: &disk::Device, name: &str) -> String {
+    let (major, minor) = id.number;
+    format!("{name} · Device {major}:{minor} · Sequence {}", id.sequence)
 }
 
 fn unique<'a, T: Ord + Clone + 'a>(values: impl Iterator<Item = &'a T>) -> Arc<[T]> {
@@ -148,7 +163,7 @@ fn unique<'a, T: Ord + Clone + 'a>(values: impl Iterator<Item = &'a T>) -> Arc<[
 fn chart_rows<T: 'static>(rows: Arc<[T]>, view: impl Fn(&T) -> View + 'static) -> View {
     ItemsRepeater::new()
         .virtual_source(VirtualSource::new(
-            0,
+            rows.len() as u64,
             rows.len(),
             |index| index as u64,
             move |index| view(&rows[index]),
@@ -162,6 +177,7 @@ pub(in crate::app::health) enum State {
         visit: Arc<()>,
         loaded: Box<Loaded>,
         expanded: [bool; SECTIONS.len()],
+        selected_interval: usize,
     },
     Failed(String),
 }
@@ -182,7 +198,8 @@ impl State {
                 visit,
                 loaded,
                 expanded,
-            } => loaded.view(visit, expanded, ctx),
+                selected_interval,
+            } => loaded.view(visit, expanded, *selected_interval, ctx),
             Self::Failed(error) => caption(&display(error)).into(),
         };
         Grid::new()
@@ -255,6 +272,7 @@ impl TerminalApp {
                     visit: ticket,
                     loaded,
                     expanded: [false; SECTIONS.len()],
+                    selected_interval: SLOTS - 1,
                 }
             }
             Ok(None) => State::Failed("Opening saved SSH Health history was canceled.".into()),
@@ -278,6 +296,23 @@ impl TerminalApp {
             && let Some(flag) = expanded.get_mut(section)
         {
             *flag = open;
+        }
+    }
+
+    pub(in crate::app::health) fn select_saved_health_interval(
+        &mut self,
+        visit: &Arc<()>,
+        index: usize,
+    ) {
+        if let Some(saved::ViewState::History(State::Ready {
+            visit: current,
+            selected_interval,
+            ..
+        })) = &mut self.health.saved
+            && Arc::ptr_eq(current, visit)
+            && index < SLOTS
+        {
+            *selected_interval = index;
         }
     }
 }

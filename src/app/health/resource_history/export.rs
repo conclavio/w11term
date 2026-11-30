@@ -1,4 +1,4 @@
-use super::{DateTime, FixedOffset, POLL, REPORT_VERSION, SLOTS, Slot, Window};
+use super::{DateTime, FixedOffset, POLL, REPORT_VERSION, Slot, Window};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::SecondsFormat;
 use serde::Serialize;
@@ -39,18 +39,13 @@ impl Window {
         stale: bool,
         output: impl Write,
     ) -> io::Result<()> {
-        let mut measured = self.measured.iter().peekable();
         let bucket_seconds = POLL.as_secs();
-        let buckets = (0..SLOTS as u64)
-            .rev()
-            .map(|age| {
-                let number = self.latest.checked_sub(age);
-                let slot = measured.next_if(|slot| Some(slot.number) == number);
-                Bucket {
-                    seconds_before_latest_interval: age * bucket_seconds,
-                    last_sampled_at: slot.and_then(|slot| slot.last_sampled_at).map(timestamp),
-                    peaks: slot.map(|slot| measurements(slot)),
-                }
+        let buckets = self
+            .intervals()
+            .map(|(age, slot)| Bucket {
+                seconds_before_latest_interval: age,
+                last_sampled_at: slot.and_then(|slot| slot.last_sampled_at).map(timestamp),
+                peaks: slot.map(|slot| measurements(slot)),
             })
             .collect();
         let report = Document {

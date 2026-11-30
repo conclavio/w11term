@@ -64,6 +64,7 @@ pub enum Action {
         Result<Option<Box<resource_history::saved_view::Loaded>>, String>,
     ),
     SavedHistoryExpanded(Arc<()>, usize, bool),
+    SavedHistoryInterval(Arc<()>, usize),
     Resize(u64, width::Action),
 }
 
@@ -622,6 +623,9 @@ impl TerminalApp {
             }
             Action::SavedHistoryExpanded(visit, section, open) => {
                 self.expand_saved_health_history(&visit, section, open)
+            }
+            Action::SavedHistoryInterval(visit, interval) => {
+                self.select_saved_health_interval(&visit, interval)
             }
             Action::Resize(epoch, action) => self.resize_health(epoch, action),
             Action::Sample(ticket, result)
