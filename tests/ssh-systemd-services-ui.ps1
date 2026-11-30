@@ -237,6 +237,20 @@ try {
         $text.Contains('# Exact selected drop-in') -and $text.Contains('Nice=9')
     }
     Assert-LiveShell 'shell-after-drop-in-preview/'
+    Click-Service 'Close preview'
+    $null = Wait-Until 'the drop-in preview closes' { !(Find-Element 'Close preview' $button) }
+    Click-Service 'Close files'
+    $null = Wait-Until 'Files returns to the terminal again' { !(Find-Element 'Close files' $button) }
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
+    Click-Service 'Systemd services'
+    Click-Service 'Inspect service worker@demo.service'
+    Click-Service 'Inspect main process'
+    Click-Service 'Open working directory in Files'
+    $null = Wait-Until 'the verified service process opens its literal directory in Files' {
+        (Find-Element '/work area') -and (Find-Element 'service note.txt') -and
+            !(Find-Element 'Back to service details' $button)
+    }
+    Assert-LiveShell 'shell-after-service-process-directory/'
 } catch {
     $labels = (Get-NativeTextLabels) -join ' | '
     $preview = Find-Element 'File contents'

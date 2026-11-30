@@ -6476,6 +6476,12 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     };
     let root = remote.path();
     let units = root.join("etc/systemd/service units");
+    fs::create_dir(root.join("work area")).unwrap();
+    fs::write(
+        root.join("work area/service note.txt"),
+        "main process directory",
+    )
+    .unwrap();
     fs::create_dir_all(&units).unwrap();
     fs::write(
         units.join("worker's unit.service"),
@@ -6578,14 +6584,14 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             .lines()
             .filter(|line| line.starts_with("details "))
             .count(),
-        5
+        6
     );
     assert_eq!(
         trace
             .lines()
             .filter(|line| line.starts_with("main-process "))
             .count(),
-        2
+        3
     );
     assert_eq!(pty.lines().count(), 1);
     assert_follow_channels(root, shell, 2);
