@@ -1313,8 +1313,7 @@ impl TerminalApp {
             .and_then(|browser| browser.inspection.as_ref())
             .filter(|inspection| Arc::ptr_eq(&inspection.visit, visit))
             .and_then(|inspection| inspection.service_invocation())
-            .filter(|(_, observed)| observed == &id)
-            .map(|(unit, _)| unit.clone())
+            .and_then(|(unit, observed)| (observed == &id).then(|| unit.clone()))
         else {
             return;
         };
