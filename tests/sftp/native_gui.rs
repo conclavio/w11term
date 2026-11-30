@@ -6526,6 +6526,16 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     fs::write(root.join("pty-trace"), []).unwrap();
     fs::write(root.join("live-log-trace"), []).unwrap();
     fs::write(
+        root.join("service-dependencies-output"),
+        "Id=worker@canonical.service\nLoadState=loaded\nRequires=cache.service\nAfter=network.target cache.service\nWantedBy=worker.target\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("related-service-details-output"),
+        "Id=cache.service\nLoadState=loaded\nActiveState=active\nDescription=Fixture cache service\n",
+    )
+    .unwrap();
+    fs::write(
         root.join("invocation-journal-output"),
         "2026-11-29T04:14:12-0800 worker[42]: pinned invocation ready\n",
     )
@@ -6593,6 +6603,8 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
                     | "main-process"
                     | "invocation-journal"
                     | "older-invocation"
+                    | "dependencies"
+                    | "related-details"
             ))
             .all(|(_, channel)| channel != shell)
     );
@@ -6638,6 +6650,12 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             .count(),
         1
     );
+    for kind in ["dependencies ", "related-details "] {
+        assert_eq!(
+            trace.lines().filter(|line| line.starts_with(kind)).count(),
+            1
+        );
+    }
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
     server.abort();
 }

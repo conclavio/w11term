@@ -3,8 +3,8 @@ use std::num::NonZeroU32;
 use w11term::ssh::health::{
     CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerId, ContainerUsage, InvocationId,
     JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter, JournalSeverity, LogFollow,
-    LogRange, ProcessDetails, Service, ServiceDetails, ServiceMainProcess, ServiceRunList,
-    ServiceUnit, Target,
+    LogRange, ProcessDetails, Service, ServiceDependency, ServiceDetails, ServiceMainProcess,
+    ServiceRunList, ServiceUnit, Target,
 };
 
 mod boots;
@@ -12,6 +12,7 @@ mod container_details;
 mod history;
 mod inspection;
 mod log;
+mod service_dependencies;
 mod service_details;
 mod service_runs;
 pub(super) use history::{range_caption, range_label};
@@ -19,6 +20,7 @@ pub(super) use log::offline as saved_log;
 pub(super) use w11term::ssh::health::log_snapshot::SYSTEM_JOURNAL_SOURCE as SYSTEM_JOURNAL;
 
 const PAGE: usize = 20;
+const MAX_DEPENDENCY_DEPTH: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -216,6 +218,8 @@ pub enum Action {
     OpenUnitFile(Arc<()>, String),
     OpenInvocation(Arc<()>, InvocationId),
     OpenServiceRuns(Arc<()>),
+    OpenServiceDependencies(Arc<()>),
+    ServiceDependencies(Arc<()>, service_dependencies::Action),
     InspectMainProcess(Arc<()>, ServiceMainProcess),
     BrowseMainProcessDirectory(Arc<()>),
     MonitorContainerUsage(Arc<()>, bool),
@@ -235,6 +239,7 @@ pub enum Data {
     Details(inspection::Details),
     MainProcess(Box<ProcessDetails>),
     ServiceRuns(ServiceRunList),
+    ServiceDependencies(Vec<ServiceDependency>),
     ContainerUsage(Option<Box<ContainerUsage>>),
 }
 
@@ -260,6 +265,7 @@ enum Request {
     Inspect(InventoryTarget),
     MainProcess(ServiceMainProcess),
     ServiceRuns(ServiceUnit),
+    ServiceDependencies(ServiceUnit),
     ContainerUsage(ContainerId),
 }
 
@@ -295,6 +301,9 @@ impl Request {
             Self::ServiceRuns(unit) => target
                 .service_runs_blocking(unit, canceled)
                 .map(Data::ServiceRuns),
+            Self::ServiceDependencies(unit) => target
+                .service_dependencies_blocking(unit, canceled)
+                .map(Data::ServiceDependencies),
             Self::ContainerUsage(id) => target
                 .container_usage_blocking(id, canceled)
                 .map(|usage| Data::ContainerUsage(usage.map(Box::new))),
@@ -359,6 +368,7 @@ pub(super) struct Browser {
     direct: bool,
     process: Option<(NonZeroU32, u64)>,
     inspection: Option<inspection::Inspection>,
+    inspection_path: Vec<inspection::Inspection>,
     invocation_return: Option<Box<Browser>>,
     history: history::History,
     pending: Option<Pending>,
@@ -440,6 +450,7 @@ impl Browser {
             direct: false,
             process: None,
             inspection: None,
+            inspection_path: Vec::new(),
             invocation_return: None,
             history: history::History::default(),
             pending: None,
@@ -595,8 +606,11 @@ impl Browser {
     }
 
     pub(super) fn has_search_field(&self) -> bool {
-        self.inspection.is_none()
-            && (self.listing() || self.log.as_ref().is_some_and(log::Document::can_search))
+        if let Some(inspection) = &self.inspection {
+            inspection.has_search_field()
+        } else {
+            self.listing() || self.log.as_ref().is_some_and(log::Document::can_search)
+        }
     }
 
     pub(super) fn follow_button(&self, ctx: &ViewContext<TerminalApp>) -> View {
@@ -626,6 +640,30 @@ impl Browser {
 
     pub(super) fn can_refresh(&self) -> bool {
         !self.pending() && !self.history.editing()
+    }
+
+    fn service_dependencies(&mut self, visit: &Arc<()>, action: service_dependencies::Action) {
+        use service_dependencies::Action;
+        let can_open = !self.pending() && self.inspection_path.len() < MAX_DEPENDENCY_DEPTH;
+        let Some(picker) = self
+            .inspection
+            .as_mut()
+            .and_then(|inspection| inspection.dependencies(visit))
+        else {
+            return;
+        };
+
+        match action {
+            Action::Filter(text) => picker.set_filter(text),
+            Action::Page(page) => picker.set_page(page),
+            Action::Inspect(unit) if can_open && picker.can_inspect(&unit) => {
+                let name = unit.name().to_owned();
+                let related = inspection::Inspection::new(InventoryTarget::Service(unit), name);
+                self.inspection_path
+                    .extend(self.inspection.replace(related));
+            }
+            Action::Inspect(_) => {}
+        }
     }
 
     fn selected_row(&self, target: &InventoryTarget) -> Option<&Row> {
@@ -685,8 +723,10 @@ impl Browser {
             && !self.history.editing()
             && self.action_review.is_none();
         let back = if let Some(inspection) = &self.inspection {
-            if inspection.showing_main_process() || inspection.showing_service_runs() {
+            if !inspection.showing_details() {
                 "Back to service details".into()
+            } else if !self.inspection_path.is_empty() {
+                "Back to dependencies".into()
             } else if self.listing() {
                 format!("Back to {}", labels.plural)
             } else {
@@ -712,7 +752,12 @@ impl Browser {
         }
         if let Some(inspection) = &self.inspection {
             let pending = self.pending.as_ref().map(|pending| &pending.request);
-            body.extend(inspection.fields(pending, files_allowed, ctx));
+            body.extend(inspection.fields(
+                pending,
+                files_allowed,
+                self.inspection_path.len() < MAX_DEPENDENCY_DEPTH,
+                ctx,
+            ));
             return body;
         }
         if let Some((pid, _)) = self.process {
@@ -816,7 +861,8 @@ impl Browser {
                 Request::Inspect(_)
                 | Request::ContainerUsage(_)
                 | Request::MainProcess(_)
-                | Request::ServiceRuns(_) => None,
+                | Request::ServiceRuns(_)
+                | Request::ServiceDependencies(_) => None,
             };
             if let Some(status) = status {
                 body.push(KeyedView::new("pending", caption(status)));
@@ -1098,8 +1144,10 @@ impl TerminalApp {
                 self.health.inventory = browser.invocation_return.take().map(|browser| *browser);
             }
             Action::Back if let Some(inspection) = &mut browser.inspection => {
-                if !inspection.back_to_details() {
-                    browser.inspection = None;
+                if inspection.showing_details() {
+                    browser.inspection = browser.inspection_path.pop();
+                } else {
+                    inspection.back_to_details();
                 }
                 browser.pending = None;
             }
@@ -1219,6 +1267,16 @@ impl TerminalApp {
             {
                 inspection.open_service_runs();
             }
+            Action::OpenServiceDependencies(visit)
+                if !browser.pending()
+                    && let Some(inspection) = &mut browser.inspection
+                    && Arc::ptr_eq(&inspection.visit, &visit) =>
+            {
+                inspection.open_service_dependencies();
+            }
+            Action::ServiceDependencies(visit, action) => {
+                browser.service_dependencies(&visit, action);
+            }
             Action::JournalSeverity(visit, severity)
                 if Arc::ptr_eq(&visit, &browser.visit) && browser.can_refresh() =>
             {
@@ -1315,7 +1373,8 @@ impl TerminalApp {
                         | Data::Details(_)
                         | Data::ContainerUsage(_)
                         | Data::MainProcess(_)
-                        | Data::ServiceRuns(_),
+                        | Data::ServiceRuns(_)
+                        | Data::ServiceDependencies(_),
                     ) => {}
                 }
             }

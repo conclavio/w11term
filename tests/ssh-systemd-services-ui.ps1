@@ -204,6 +204,26 @@ try {
         Find-Element "Journal for invocation $older" $button
     }
     Click-Service 'Back to service details'
+    Click-Service 'Dependencies'
+    $field = Wait-Until 'direct dependencies, dependents and ordering are shown together' {
+        if ((Find-Element '3 of 3 related units') -and (Find-Element 'network.target') -and
+            (Find-Element 'WantedBy') -and (Find-Element "Requires${dot}After") -and
+            !(Find-Element 'Inspect related service network.target' $button)) {
+            Find-Element 'Filter service dependencies'
+        }
+    }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('requires')
+    $null = Wait-Until 'filtering by Requires hides ordering-only units' {
+        (Find-Element '1 of 3 related units') -and !(Find-Element 'network.target')
+    }
+    Click-Service 'Inspect related service cache.service'
+    $null = Wait-Until 'related service opens by its own exact unit' { Find-Element 'Fixture cache service' }
+    Assert-LiveShell 'shell-during-related-service-inspection/'
+    Click-Service 'Back to dependencies'
+    $null = Wait-Until 'Back restores the dependency filter' {
+        (Find-Element '1 of 3 related units') -and (Find-Element 'Inspect related service cache.service' $button)
+    }
+    Click-Service 'Back to service details'
     Click-Service 'Back to service journal'
     $null = Wait-Until 'service journal keeps the selected result after inspection' {
         (Find-Element $firstMatch) -and (Has-JournalText 'Worker [ready] first')

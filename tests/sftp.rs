@@ -1101,7 +1101,14 @@ impl server::Handler for Peer {
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("/bin/sh -c '# w11term-health-service-details-v1")
         {
-            if !command.ends_with(" w11term-health-service-details 'worker@demo.service'")
+            let (kind, fixture) =
+                if command.ends_with(" w11term-health-service-details 'cache.service'") {
+                    ("related-details", "related-service-details-output")
+                } else {
+                    ("details", "service-details-output")
+                };
+            if (kind == "details"
+                && !command.ends_with(" w11term-health-service-details 'worker@demo.service'"))
                 || !command.contains("TZ=UTC0")
                 || command.contains("Environment")
             {
@@ -1112,15 +1119,34 @@ impl server::Handler for Peer {
                 fs::OpenOptions::new()
                     .append(true)
                     .open(self.root.join("services-trace"))?,
-                "details {c}"
+                "{kind} {c}"
             )?;
             let response = if mode == "different" {
                 b"Id=other.service\nNames=other.service\n".to_vec()
             } else {
-                fs::read(self.root.join("service-details-output"))?
+                fs::read(self.root.join(fixture))?
             };
             s.channel_success(c)?;
             s.data(c, response)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(body) = fs::read(self.root.join("service-dependencies-output"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("/bin/sh -c '# w11term-health-service-dependencies-v1")
+            && command.ends_with(" w11term-health-service-dependencies 'worker@canonical.service'")
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("services-trace"))?,
+                "dependencies {c}"
+            )?;
+            s.channel_success(c)?;
+            s.data(c, body)?;
             s.exit_status_request(c, 0)?;
             s.eof(c)?;
             s.close(c)?;

@@ -1,6 +1,7 @@
 from datetime import datetime
 import json
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -11,9 +12,9 @@ import uuid
 PROBE = Path(__file__).resolve().parents[1] / "src/ssh/health-service-details.sh"
 
 
-def properties(unit):
+def properties(unit, probe=PROBE):
     output = subprocess.run(
-        ["sh", PROBE, unit], capture_output=True, text=True, check=True, timeout=12
+        ["sh", probe, unit], capture_output=True, text=True, check=True, timeout=12
     ).stdout
     return dict(line.split("=", 1) for line in output.splitlines() if line)
 
@@ -54,6 +55,31 @@ def check_main_process(unit, pid, invocation):
 
 def root(*args):
     subprocess.run(["sudo", "-n", *args], check=True, timeout=12)
+
+
+def check_dependencies():
+    prefix = f"w11term-dependencies-{uuid.uuid4().hex}"
+    cache = rf"{prefix}@cache\x2d1.service"
+    worker = prefix + ".service"
+    probe = PROBE.with_name("health-service-dependencies.sh")
+    transient = ("systemd-run", "--quiet", "--collect", "--property=Type=oneshot",
+                 "--property=RemainAfterExit=yes", "--property=DefaultDependencies=no")
+    root(*transient, f"--unit={cache}", "/bin/true")
+    try:
+        root(*transient, f"--unit={worker}", f"--property=Requires={cache}",
+             f"--property=After={cache}", "/bin/true")
+        try:
+            downstream = properties(worker, probe)
+            upstream = properties(cache, probe)
+            assert downstream["Id"] == worker and upstream["Id"] == cache
+            assert cache in shlex.split(downstream["Requires"]), downstream
+            assert cache in shlex.split(downstream["After"]), downstream
+            assert worker in shlex.split(upstream["RequiredBy"]), upstream
+            assert worker in shlex.split(upstream["Before"]), upstream
+        finally:
+            root("systemctl", "stop", "--", worker)
+    finally:
+        root("systemctl", "stop", "--", cache)
 
 
 def check_drop_ins():
@@ -149,4 +175,5 @@ if __name__ == "__main__":
     if "--runs-only" not in sys.argv[1:]:
         check_live_service()
         check_drop_ins()
+        check_dependencies()
     check_invocation_journal()

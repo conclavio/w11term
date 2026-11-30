@@ -3,8 +3,10 @@ use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
 use tokio::sync::oneshot;
 
+mod dependencies;
 mod inspect;
 mod runs;
+pub use dependencies::ServiceDependency;
 pub use inspect::{MainExit, ServiceDetails};
 pub use runs::ServiceRunList;
 
@@ -22,15 +24,20 @@ pub const JOURNAL_LINES: usize = 200;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ServiceUnit(String);
 
+fn unit_name_syntax(name: &str) -> bool {
+    name.len() <= 255
+        && name.rsplit_once('.').is_some_and(|(stem, suffix)| {
+            !stem.is_empty() && !stem.starts_with('@') && !suffix.is_empty()
+        })
+        && name
+            .bytes()
+            .all(|part| part.is_ascii_alphanumeric() || b":-_.@\\".contains(&part))
+}
+
 impl ServiceUnit {
     pub(super) fn parse(name: &str) -> Result<Self> {
         ensure!(
-            name.len() <= 255
-                && name.len() > ".service".len()
-                && name.ends_with(".service")
-                && name
-                    .bytes()
-                    .all(|part| { part.is_ascii_alphanumeric() || b":-_.@\\".contains(&part) }),
+            name.ends_with(".service") && unit_name_syntax(name),
             "Invalid systemd service name"
         );
         Ok(Self(name.into()))

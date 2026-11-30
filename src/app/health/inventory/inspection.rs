@@ -14,8 +14,14 @@ pub(super) struct Inspection {
     details: Option<Details>,
     error: Option<String>,
     usage: container_details::Usage,
-    main_process: Option<MainProcess>,
-    service_runs: Option<service_runs::Picker>,
+    view: Section,
+}
+
+enum Section {
+    Details,
+    Process(MainProcess),
+    Runs(service_runs::Picker),
+    Dependencies(service_dependencies::Picker),
 }
 
 struct MainProcess {
@@ -35,68 +41,84 @@ impl Inspection {
             details: None,
             error: None,
             usage: container_details::Usage::default(),
-            main_process: None,
-            service_runs: None,
+            view: Section::Details,
         }
     }
 
     pub fn title(&self) -> &'static str {
-        if self.showing_service_runs() {
-            return "Service runs";
-        }
-        match (&self.target, self.showing_main_process()) {
-            (_, true) => "Main process",
-            (InventoryTarget::Service(_), false) => "Service details",
-            (InventoryTarget::Container(_), false) => "Container details",
+        match (&self.view, &self.target) {
+            (Section::Process(_), _) => "Main process",
+            (Section::Runs(_), _) => "Service runs",
+            (Section::Dependencies(_), _) => "Service dependencies",
+            (Section::Details, InventoryTarget::Service(_)) => "Service details",
+            (Section::Details, InventoryTarget::Container(_)) => "Container details",
         }
     }
 
     pub fn refresh_label(&self) -> &'static str {
-        if self.showing_service_runs() {
-            return "Refresh service runs";
-        }
-        match (&self.target, self.showing_main_process()) {
-            (_, true) => "Refresh main process",
-            (InventoryTarget::Service(_), false) => "Refresh service details",
-            (InventoryTarget::Container(_), false) => "Refresh container details",
+        match (&self.view, &self.target) {
+            (Section::Process(_), _) => "Refresh main process",
+            (Section::Runs(_), _) => "Refresh service runs",
+            (Section::Dependencies(_), _) => "Refresh service dependencies",
+            (Section::Details, InventoryTarget::Service(_)) => "Refresh service details",
+            (Section::Details, InventoryTarget::Container(_)) => "Refresh container details",
         }
     }
 
     pub fn refresh(&mut self) {
-        if let Some(runs) = &mut self.service_runs {
-            runs.requested = true;
-        } else if let Some(process) = &mut self.main_process {
-            process.requested = true;
-            process.result = None;
-        } else {
-            self.requested = true;
+        match &mut self.view {
+            Section::Details => self.requested = true,
+            Section::Process(process) => {
+                process.requested = true;
+                process.result = None;
+            }
+            Section::Runs(runs) => runs.requested = true,
+            Section::Dependencies(dependencies) => dependencies.requested = true,
         }
     }
 
-    pub fn showing_main_process(&self) -> bool {
-        self.main_process.is_some()
+    pub fn showing_details(&self) -> bool {
+        matches!(self.view, Section::Details)
     }
 
-    pub fn back_to_details(&mut self) -> bool {
-        self.main_process.take().is_some() || self.service_runs.take().is_some()
+    pub fn back_to_details(&mut self) {
+        self.view = Section::Details;
     }
 
     pub fn showing_service_runs(&self) -> bool {
-        self.service_runs.is_some()
+        matches!(self.view, Section::Runs(_))
     }
 
     pub fn open_service_runs(&mut self) {
         if let Some(details) = self.current_service() {
-            self.service_runs = Some(service_runs::Picker::new(
+            self.view = Section::Runs(service_runs::Picker::new(
                 details.unit.clone(),
                 details.invocation_id.clone(),
             ));
         }
     }
 
+    pub fn open_service_dependencies(&mut self) {
+        if let Some(details) = self.current_service() {
+            self.view =
+                Section::Dependencies(service_dependencies::Picker::new(details.unit.clone()));
+        }
+    }
+
+    pub fn dependencies(&mut self, visit: &Arc<()>) -> Option<&mut service_dependencies::Picker> {
+        match &mut self.view {
+            Section::Dependencies(picker) if Arc::ptr_eq(&picker.visit, visit) => Some(picker),
+            _ => None,
+        }
+    }
+
+    pub fn has_search_field(&self) -> bool {
+        matches!(&self.view, Section::Dependencies(picker) if picker.has_filter())
+    }
+
     pub fn open_main_process(&mut self, target: ServiceMainProcess) {
         if self.service_main_process().as_ref() == Some(&target) {
-            self.main_process = Some(MainProcess {
+            self.view = Section::Process(MainProcess {
                 visit: Arc::new(()),
                 target,
                 requested: true,
@@ -106,11 +128,7 @@ impl Inspection {
     }
 
     fn current_service(&self) -> Option<&ServiceDetails> {
-        if self.requested
-            || self.error.is_some()
-            || self.showing_main_process()
-            || self.showing_service_runs()
-        {
+        if self.requested || self.error.is_some() || !self.showing_details() {
             return None;
         }
         let Details::Service(details) = self.details.as_ref()? else {
@@ -124,7 +142,7 @@ impl Inspection {
     }
 
     pub fn invocation_unit(&self, id: &InvocationId) -> Option<&ServiceUnit> {
-        if let Some(runs) = &self.service_runs {
+        if let Section::Runs(runs) = &self.view {
             return runs.contains(id).then_some(&runs.unit);
         }
         let details = self.current_service()?;
@@ -132,7 +150,9 @@ impl Inspection {
     }
 
     pub fn main_process_directory(&self, visit: &Arc<()>) -> Option<&str> {
-        let process = self.main_process.as_ref()?;
+        let Section::Process(process) = &self.view else {
+            return None;
+        };
         if !Arc::ptr_eq(&process.visit, visit) {
             return None;
         }
@@ -140,13 +160,20 @@ impl Inspection {
     }
 
     pub fn next_request(&mut self) -> Option<Request> {
-        if let Some(runs) = &mut self.service_runs {
-            return std::mem::take(&mut runs.requested)
-                .then(|| Request::ServiceRuns(runs.unit.clone()));
-        }
-        if let Some(process) = &mut self.main_process {
-            return std::mem::take(&mut process.requested)
-                .then(|| Request::MainProcess(process.target.clone()));
+        match &mut self.view {
+            Section::Details => {}
+            Section::Runs(runs) => {
+                return std::mem::take(&mut runs.requested)
+                    .then(|| Request::ServiceRuns(runs.unit.clone()));
+            }
+            Section::Process(process) => {
+                return std::mem::take(&mut process.requested)
+                    .then(|| Request::MainProcess(process.target.clone()));
+            }
+            Section::Dependencies(dependencies) => {
+                return std::mem::take(&mut dependencies.requested)
+                    .then(|| Request::ServiceDependencies(dependencies.unit.clone()));
+            }
         }
         if std::mem::take(&mut self.requested) {
             return Some(Request::Inspect(self.target.clone()));
@@ -178,17 +205,26 @@ impl Inspection {
                 self.usage.finish(Ok(usage));
             }
             (Request::ContainerUsage(_), Err(error)) => self.usage.finish(Err(error)),
-            (Request::MainProcess(_), result) if let Some(process) = &mut self.main_process => {
+            (Request::MainProcess(_), result) if let Section::Process(process) = &mut self.view => {
                 match result {
                     Ok(Data::MainProcess(details)) => process.result = Some(Ok(details)),
                     Err(error) => process.result = Some(Err(error)),
                     _ => {}
                 }
             }
-            (Request::ServiceRuns(_), result) if let Some(runs) = &mut self.service_runs => {
+            (Request::ServiceRuns(_), result) if let Section::Runs(runs) = &mut self.view => {
                 match result {
                     Ok(Data::ServiceRuns(list)) => runs.loaded(list),
                     Err(error) => runs.error = Some(error),
+                    _ => {}
+                }
+            }
+            (Request::ServiceDependencies(_), result)
+                if let Section::Dependencies(dependencies) = &mut self.view =>
+            {
+                match result {
+                    Ok(Data::ServiceDependencies(rows)) => dependencies.loaded(rows),
+                    Err(error) => dependencies.error = Some(error),
                     _ => {}
                 }
             }
@@ -200,15 +236,20 @@ impl Inspection {
         &self,
         pending: Option<&Request>,
         files_allowed: bool,
+        can_navigate: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let mut fields = vec![KeyedView::new("identity", self.identity())];
-        if let Some(runs) = &self.service_runs {
-            fields.extend(runs.fields(&self.visit, pending.is_some(), ctx));
-            return fields;
-        }
-        if let Some(process) = &self.main_process {
-            fields.extend(process.fields(files_allowed, ctx));
+        let section = match &self.view {
+            Section::Details => None,
+            Section::Runs(runs) => Some(runs.fields(&self.visit, pending.is_some(), ctx)),
+            Section::Process(process) => Some(process.fields(files_allowed, ctx)),
+            Section::Dependencies(dependencies) => {
+                Some(dependencies.fields(pending.is_some(), can_navigate, ctx))
+            }
+        };
+        if let Some(section) = section {
+            fields.extend(section);
             return fields;
         }
         if matches!(pending, Some(Request::Inspect(_))) || self.requested {
@@ -279,6 +320,18 @@ impl Inspection {
                                 }),
                             )
                             .content("Recent service runs"),
+                    ));
+                    let visit = self.visit.clone();
+                    fields.push(KeyedView::new(
+                        "service-dependencies",
+                        Button::new()
+                            .style(ButtonStyle::Subtle)
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .is_enabled(pending.is_none())
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::OpenServiceDependencies(visit.clone()))
+                            }))
+                            .content("Dependencies"),
                     ));
                 }
                 if let Some(path) = details.unit_file.as_deref()
