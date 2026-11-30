@@ -32,6 +32,122 @@ fn check_history(directory: &Path, args: &[&str]) -> Output {
     run(directory, "check-ssh-health-history", args)
 }
 
+#[test]
+fn checks_saved_descriptor_history_from_separate_reports_and_a_bundle() {
+    const BOOT: &str = "90a364b8-a5d7-405f-8d04-920a94650d99";
+    const TIME: &str = "2026-11-01T01:00:08.000-08:00";
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let snapshot = |count| {
+        let mut buckets = vec![Value::Null; 24];
+        for (index, value) in [(21, 2), (23, count)] {
+            buckets[index] =
+                json!({"sampled_at": TIME, "usage": {"count": value, "complete": true}});
+        }
+        json!({
+            "kind": "w11term-ssh-process-handles", "schema_version": 1,
+            "endpoint": {"user": "dev", "host": "::1", "port": 2222},
+            "process": {"pid": 42, "start_time_ticks": 7},
+            "current": {
+                "sampled_at": TIME, "boot_id": BOOT, "handles": [],
+                "descriptor_limit_reached": false, "socket_scan_limit_reached": false,
+                "descriptor_history": {"boot_id": BOOT, "bucket_seconds": 5, "buckets": buckets},
+            }
+        })
+    };
+    let before = snapshot(10);
+    let mut after = snapshot(14);
+    write(&dir.join("before file.json"), &before);
+    write(&dir.join("after.json"), &after);
+    let check = |args: &[&str], code| {
+        let output = run(dir, "check-ssh-descriptor-history", args);
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    };
+    let from_stdout = |output: Output| serde_json::from_slice::<Value>(&output.stdout).unwrap();
+    let passed = from_stdout(check(
+        &["before file.json", "after.json", "--max-peak-increase", "4"],
+        0,
+    ));
+    assert_eq!(passed["kind"], "w11term-ssh-descriptor-history-check");
+    assert_eq!(passed["process"]["boot_id"], BOOT);
+    assert_eq!(passed["before"]["peak"]["count"], 10);
+    assert_eq!(passed["after"]["peak"]["count"], 14);
+    assert_eq!(passed["after"]["complete_samples"], 2);
+    assert_eq!(passed["after"]["missing_buckets"], 22);
+    assert_eq!(passed["minimum_observed_peak_increase"], 4);
+    assert_eq!(passed["outcome"], "passed");
+    let covered = from_stdout(check(
+        &[
+            "before file.json",
+            "after.json",
+            "--max-peak-increase",
+            "4",
+            "--min-samples",
+            "3",
+        ],
+        1,
+    ));
+    assert_eq!(covered["reason"], "insufficient-complete-samples");
+
+    after["comparison"] = json!({"baseline": before["current"]});
+    let bundle = dir.join("comparison.json");
+    write(&bundle, &after);
+    let exported = check(
+        &[
+            "comparison.json",
+            "--max-peak-increase",
+            "3",
+            "--output-file",
+            "result.json",
+        ],
+        2,
+    );
+    let receipt = from_stdout(exported);
+    assert_eq!(receipt["ok"], true);
+    assert!(
+        receipt["result"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("result.json")
+    );
+    let failed: Value =
+        serde_json::from_slice(&fs::read(dir.join("result.json")).unwrap()).unwrap();
+    assert_eq!(failed["outcome"], "exceeded");
+
+    let partial = json!({"sampled_at": TIME, "usage": {"count": 19, "complete": false}});
+    after["current"]["descriptor_history"]["buckets"][22] = partial.clone();
+    write(&bundle, &after);
+    let proven = from_stdout(check(&["comparison.json", "--max-peak-increase", "8"], 2));
+    assert_eq!(proven["after"]["peak"]["lower_bound"], true);
+    assert_eq!(proven["after"]["peak"]["seconds_before_latest_interval"], 5);
+    assert_eq!(proven["minimum_observed_peak_increase"], 9);
+    let unresolved = from_stdout(check(&["comparison.json", "--max-peak-increase", "9"], 1));
+    assert_eq!(unresolved["reason"], "partial-after");
+
+    after["comparison"]["baseline"]["descriptor_history"]["buckets"][22] = partial;
+    write(&bundle, &after);
+    let uncertain = from_stdout(check(&["comparison.json", "--max-peak-increase", "0"], 1));
+    assert_eq!(uncertain["reason"], "partial-before");
+    assert!(uncertain["minimum_observed_peak_increase"].is_null());
+
+    after["comparison"]["baseline"]["boot_id"] = Value::Null;
+    after["comparison"]["baseline"]["descriptor_history"]["boot_id"] = Value::Null;
+    write(&bundle, &after);
+    let unknown = from_stdout(check(&["comparison.json", "--max-peak-increase", "0"], 1));
+    assert_eq!(unknown["reason"], "unknown-boot");
+
+    after["comparison"]["baseline"]["descriptor_history"] = Value::Null;
+    write(&bundle, &after);
+    let legacy = from_stdout(check(&["comparison.json", "--max-peak-increase", "0"], 1));
+    assert_eq!(legacy["reason"], "missing-history");
+}
+
 fn history(earlier: usize, timestamps: [&str; 2], peaks: [Value; 2]) -> Value {
     let mut buckets: Vec<_> = (0..24)
         .map(|number| {
