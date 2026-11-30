@@ -114,16 +114,16 @@ impl Usage {
             Button::new()
                 .style(ButtonStyle::Subtle)
                 .horizontal_alignment(HorizontalAlignment::Left)
+                .on_click(ctx.callback(move |_| {
+                    message(Action::MonitorContainerUsage(visit.clone(), !enabled))
+                }))
                 .content(if enabled {
                     "Pause live usage"
                 } else if self.sample.is_some() || self.error.is_some() {
                     "Resume live usage"
                 } else {
                     "Start live usage"
-                })
-                .on_click(ctx.callback(move |_| {
-                    message(Action::MonitorContainerUsage(visit.clone(), !enabled))
-                })),
+                }),
         ));
         let mut lines = Vec::new();
         if let Some(error) = &self.error {
