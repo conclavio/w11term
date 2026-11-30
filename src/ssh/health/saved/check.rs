@@ -1,20 +1,22 @@
-use super::{Archive, Snapshot};
+use super::{Archive, Snapshot, StorageDirection, process_storage};
 use anyhow::{Result, ensure};
 use serde::Serialize;
 use std::io::{self, Write};
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Metric {
     CpuIncrease,
     AvailableMemoryDrop,
-    #[serde(rename = "io-full-10s-increase")]
     IoFull10sIncrease,
+    ProcessStorageIncrease {
+        name: String,
+        direction: StorageDirection,
+    },
 }
 
 impl Metric {
-    fn reading(self, sample: &Snapshot) -> Option<u64> {
-        match self {
+    fn reading(&self, sample: &Snapshot) -> Option<MeasuredValue> {
+        let value = match self {
             Self::CpuIncrease => sample
                 .cpu
                 .total_percent
@@ -34,21 +36,49 @@ impl Metric {
                     .contains(&value)
                     .then_some((value * 100.0).round() as u64)
             }
+            Self::ProcessStorageIncrease { name, direction } => {
+                let rate = process_storage::rate_evidence(&sample.processes, name, *direction)?;
+                return Some(MeasuredValue {
+                    value: rate.value,
+                    lower_bound: rate.lower_bound,
+                });
+            }
+        }?;
+        Some(MeasuredValue {
+            value,
+            lower_bound: false,
+        })
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            Self::CpuIncrease => "cpu-increase",
+            Self::AvailableMemoryDrop => "available-memory-drop",
+            Self::IoFull10sIncrease => "io-full-10s-increase",
+            Self::ProcessStorageIncrease {
+                direction: StorageDirection::Read,
+                ..
+            } => "process-read-increase",
+            Self::ProcessStorageIncrease {
+                direction: StorageDirection::Write,
+                ..
+            } => "process-write-increase",
         }
     }
 
-    fn unit(self) -> &'static str {
+    fn unit(&self) -> &'static str {
         match self {
             Self::AvailableMemoryDrop => "bytes",
             Self::CpuIncrease | Self::IoFull10sIncrease => "hundredths-of-a-percentage-point",
+            Self::ProcessStorageIncrease { .. } => "bytes-per-second",
         }
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Budget {
     pub metric: Metric,
-    /// Bytes for memory, or hundredths of a percentage point for utilization and pressure.
+    /// Bytes for memory, bytes per second for storage, or hundredths of a percentage point.
     pub maximum: u64,
 }
 
@@ -89,39 +119,72 @@ impl Reading {
 
 #[derive(Serialize)]
 struct Evaluation {
-    metric: Metric,
+    metric: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    process: Option<String>,
     unit: &'static str,
     maximum: u64,
     before: Option<u64>,
     after: Option<u64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    before_lower_bound: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    after_lower_bound: bool,
     observed: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    minimum_observed: Option<u64>,
     outcome: Outcome,
 }
 
+#[derive(Clone, Copy)]
+struct MeasuredValue {
+    value: u64,
+    lower_bound: bool,
+}
+
 impl Evaluation {
-    fn new(budget: Budget, before: &Snapshot, after: &Snapshot) -> Self {
-        let metric = budget.metric;
+    fn new(budget: &Budget, before: &Snapshot, after: &Snapshot) -> Self {
+        let metric = &budget.metric;
         let before = metric.reading(before);
         let after = metric.reading(after);
-        let observed = before.zip(after).map(|(before, after)| {
-            if metric == Metric::AvailableMemoryDrop {
-                before.saturating_sub(after)
+        let increase = |(before, after): (MeasuredValue, MeasuredValue)| {
+            if matches!(metric, Metric::AvailableMemoryDrop) {
+                before.value.saturating_sub(after.value)
             } else {
-                after.saturating_sub(before)
+                after.value.saturating_sub(before.value)
             }
-        });
-        let outcome = match observed {
-            None => Outcome::Inconclusive,
-            Some(observed) if observed > budget.maximum => Outcome::Exceeded,
-            Some(_) => Outcome::Passed,
+        };
+        let before_exact = before.filter(|value| !value.lower_bound);
+        let observed = before_exact
+            .zip(after.filter(|value| !value.lower_bound))
+            .map(increase);
+        let minimum_observed = before_exact
+            .zip(after.filter(|value| value.lower_bound))
+            .map(increase);
+        let outcome = if observed
+            .or(minimum_observed)
+            .is_some_and(|value| value > budget.maximum)
+        {
+            Outcome::Exceeded
+        } else if observed.is_some() {
+            Outcome::Passed
+        } else {
+            Outcome::Inconclusive
         };
         Self {
-            metric,
+            metric: metric.label(),
+            process: match metric {
+                Metric::ProcessStorageIncrease { name, .. } => Some(name.clone()),
+                _ => None,
+            },
             unit: metric.unit(),
             maximum: budget.maximum,
-            before,
-            after,
+            before: before.map(|value| value.value),
+            after: after.map(|value| value.value),
+            before_lower_bound: before.is_some_and(|value| value.lower_bound),
+            after_lower_bound: after.is_some_and(|value| value.lower_bound),
             observed,
+            minimum_observed,
             outcome,
         }
     }
@@ -157,7 +220,7 @@ impl Archive {
         let [before, after] = self.snapshots()?;
         let checks: Vec<_> = budgets
             .iter()
-            .map(|&budget| Evaluation::new(budget, &before, &after))
+            .map(|budget| Evaluation::new(budget, &before, &after))
             .collect();
         let (outcome, reason) = if before.stale || after.stale {
             (

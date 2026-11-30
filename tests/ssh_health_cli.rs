@@ -686,6 +686,165 @@ fn write(path: &Path, value: &Value) {
 }
 
 #[test]
+fn checks_exact_process_storage_groups_from_snapshots_and_an_archive() {
+    const READ: &str = "--max-process-read-increase-bps";
+    const WRITE: &str = "--max-process-write-increase-bps";
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let entry = |pid, name, read, write| {
+        json!({
+            "pid": pid, "name": name, "resident_bytes": 0,
+            "storage_io": { "read_bytes_per_second": read, "write_bytes_per_second": write },
+        })
+    };
+    let snapshot = |entries: Vec<Value>| {
+        let mut snapshot = sample(4, "2026-11-01T01:00:08.000-08:00");
+        snapshot["processes"] = json!({
+            "state": "complete",
+            "storage_io": {
+                "readable_processes": entries.len(),
+                "interval_seconds": 5.0,
+                "baseline_partial": false,
+            },
+            "entries": entries,
+        });
+        snapshot
+    };
+    let before = snapshot(vec![
+        entry(1, "render=job", 200, 300),
+        entry(2, "render=job", 100, 100),
+        entry(3, "Render=job", 0, 0),
+    ]);
+    let after = snapshot(vec![
+        entry(10, "render=job", 1200, 90),
+        entry(20, "render=job", 200, 0),
+        entry(30, "Render=job", 10_000, 0),
+    ]);
+    let save = |before: &Value, after: &Value| {
+        write(&dir.join("before.json"), before);
+        write(&dir.join("after.json"), after);
+    };
+    let checked = |args: &[&str], expected| {
+        let output = check(dir, args);
+        assert_eq!(
+            output.status.code(),
+            Some(expected),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    save(&before, &after);
+    let passed = checked(
+        &[
+            "before.json",
+            "after.json",
+            READ,
+            "render=job=1100",
+            WRITE,
+            "render=job=0",
+            READ,
+            "Render=job=10000",
+        ],
+        0,
+    );
+    let read = &passed["checks"][0];
+    assert_eq!(read["metric"], "process-read-increase");
+    assert_eq!(read["process"], "render=job");
+    assert_eq!(read["unit"], "bytes-per-second");
+    assert_eq!(read["before"], 300);
+    assert_eq!(read["after"], 1400);
+    assert_eq!(read["observed"], 1100);
+    assert_eq!(passed["checks"][1]["metric"], "process-write-increase");
+    assert_eq!(passed["checks"][1]["observed"], 0);
+    assert_eq!(passed["checks"][2]["observed"], 10_000);
+
+    let bundled = compare(
+        dir,
+        &[
+            "before.json",
+            "after.json",
+            "--format",
+            "json",
+            "--output-file",
+            "pair.json",
+        ],
+    );
+    assert!(
+        bundled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bundled.stderr)
+    );
+    let exceeded = checked(
+        &["pair.json", READ, "render=job=1099", READ, "missing=0"],
+        2,
+    );
+    assert_eq!(exceeded["checks"][0]["outcome"], "exceeded");
+    assert_eq!(exceeded["checks"][1]["outcome"], "inconclusive");
+    assert!(exceeded["checks"][1]["after"].is_null());
+
+    let mut partial_after = after.clone();
+    partial_after["processes"]["entries"][1]["storage_io"] = Value::Null;
+    save(&before, &partial_after);
+    let exceeded = checked(&["before.json", "after.json", READ, "render=job=899"], 2);
+    let rate = &exceeded["checks"][0];
+    assert_eq!(rate["after_lower_bound"], true);
+    assert_eq!(rate["minimum_observed"], 900);
+    assert!(rate["observed"].is_null());
+    let inconclusive = checked(&["before.json", "after.json", READ, "render=job=900"], 1);
+    assert_eq!(inconclusive["reason"], "missing-reading");
+
+    let mut partial_before = before.clone();
+    partial_before["processes"]["storage_io"]["baseline_partial"] = json!(true);
+    save(&partial_before, &after);
+    let inconclusive = checked(&["before.json", "after.json", WRITE, "render=job=0"], 1);
+    let rate = &inconclusive["checks"][0];
+    assert_eq!(rate["before_lower_bound"], true);
+    assert!(rate["observed"].is_null());
+    assert!(rate.get("minimum_observed").is_none());
+
+    partial_after["stale"] = json!(true);
+    save(&before, &partial_after);
+    assert_eq!(
+        checked(&["before.json", "after.json", READ, "render=job=899"], 1)["reason"],
+        "stale-snapshot"
+    );
+    save(&sample(4, "2026-11-01T01:00:00-08:00"), &after);
+    let legacy = checked(&["before.json", "after.json", READ, "render=job=0"], 1);
+    assert!(legacy["checks"][0]["before"].is_null());
+    assert!(legacy["checks"][0]["observed"].is_null());
+}
+
+#[test]
+fn rejects_invalid_named_process_storage_budgets() {
+    const READ: &str = "--max-process-read-increase-bps";
+    let directory = tempfile::tempdir().unwrap();
+    for flags in [
+        &["before.json", "after.json", READ][..],
+        &["before.json", "after.json", READ, "=20"],
+        &["before.json", "after.json", READ, "worker=-1"],
+        &[
+            "before.json",
+            "after.json",
+            READ,
+            "worker=18446744073709551616",
+        ],
+        &[
+            "before.json",
+            "after.json",
+            READ,
+            "worker=1",
+            READ,
+            "worker=2",
+        ],
+    ] {
+        let output = check(directory.path(), flags);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains(READ));
+    }
+}
+
+#[test]
 fn reports_deltas_and_coverage_without_starting_w11term() {
     let directory = tempfile::tempdir().unwrap();
     let timestamp = "2026-01-15T07:30:00+00:00";

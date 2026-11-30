@@ -3,6 +3,83 @@ use std::cmp::Reverse;
 
 pub(super) const TITLE: &str = "Process storage I/O";
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum StorageDirection {
+    Read,
+    Write,
+}
+
+#[derive(Default)]
+pub(super) struct Group {
+    processes: usize,
+    measured: usize,
+    read: u128,
+    write: u128,
+}
+
+impl Group {
+    pub(super) fn add(&mut self, process: &Process) {
+        self.processes += 1;
+        if let Some(rate) = process.storage_io {
+            self.measured += 1;
+            self.read += u128::from(rate.read_bytes_per_second);
+            self.write += u128::from(rate.write_bytes_per_second);
+        }
+    }
+
+    pub(super) fn activity(&self) -> u128 {
+        self.read + self.write
+    }
+
+    pub(super) fn has_rates(&self) -> bool {
+        self.measured != 0
+    }
+
+    pub(super) fn counts(&self) -> Option<(usize, usize)> {
+        (self.processes != 0).then_some((self.measured, self.processes))
+    }
+
+    pub(super) fn fully_measured(&self) -> bool {
+        self.has_rates() && self.measured == self.processes
+    }
+
+    pub(super) fn rate(&self, direction: StorageDirection) -> Option<u64> {
+        if !self.has_rates() {
+            return None;
+        }
+        u64::try_from(match direction {
+            StorageDirection::Read => self.read,
+            StorageDirection::Write => self.write,
+        })
+        .ok()
+    }
+}
+
+pub(super) fn scan_complete(storage: &ProcessStorage, partial: bool) -> bool {
+    !partial && storage.baseline_partial == Some(false)
+}
+
+pub(super) struct RateEvidence {
+    pub(super) value: u64,
+    pub(super) lower_bound: bool,
+}
+
+pub(super) fn rate_evidence(
+    processes: &Processes,
+    name: &str,
+    direction: StorageDirection,
+) -> Option<RateEvidence> {
+    let (rows, storage, partial) = sample(processes)?;
+    let mut group = Group::default();
+    for entry in rows.entries.iter().filter(|entry| entry.name == name) {
+        group.add(entry);
+    }
+    Some(RateEvidence {
+        value: group.rate(direction)?,
+        lower_bound: !scan_complete(storage, partial) || !group.fully_measured(),
+    })
+}
+
 pub(super) fn validate(sample: &ProcessRows) -> Result<()> {
     let measured = sample
         .entries

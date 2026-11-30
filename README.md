@@ -1004,6 +1004,8 @@ Choose **Save SSH Health snapshot…** in the Health header to export the last s
 
 Saving a snapshot while the **Storage I/O** sort is active also captures its process read and write rates, exact sample interval and coverage. The saved viewer ranks measured PIDs. In a before-and-after comparison, it groups measured rates by process name and shows deltas when both process groups and their scans have complete coverage. Use `w11term-cli ssh-health-snapshot --pane ID --process-io` to collect the same counters with the sidebar closed. [SSH Health snapshot commands](CONTROL.md#collect-an-ssh-health-snapshot)
 
+Use `check-ssh-health` with `--max-process-read-increase-bps` or `--max-process-write-increase-bps` to enforce an allowed rate increase for a named process group using two saved snapshots or a comparison archive. [SSH Health checks](CONTROL.md#check-saved-ssh-health-snapshot-budgets)
+
 Choose **Save SSH Health history…** beside **Last sampled** to export the last two minutes of chart data as JSON. The `w11term-ssh-health-history` report includes the verified SSH endpoint, a stale flag, and 24 five-second buckets ordered oldest to newest. Each bucket identifies its age relative to the latest interval. Sampled buckets include the last accepted timestamp with its Windows offset and the chart peaks for CPU, RAM, swap, pressure, network, and block I/O. A bucket with no sample has `null` peaks. The report freezes when the Save dialog opens.
 
 Use `w11term-cli ssh-health-history --pane ID` to collect the same retained report in a script. Add `--output-file PATH` to save it as a new file. [SSH Health control commands](CONTROL.md#save-retained-ssh-health-history)

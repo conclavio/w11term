@@ -551,38 +551,15 @@ fn process_state(sample: &Processes) -> (String, &[Process], bool) {
     }
 }
 
-#[derive(Default)]
-struct StorageGroup {
-    processes: usize,
-    measured: usize,
-    read: u128,
-    write: u128,
-}
-
-impl StorageGroup {
-    fn add(&mut self, process: &Process) {
-        self.processes += 1;
-        if let Some(rate) = process.storage_io {
-            self.measured += 1;
-            self.read += u128::from(rate.read_bytes_per_second);
-            self.write += u128::from(rate.write_bytes_per_second);
-        }
-    }
-
-    fn rate(&self, field: impl FnOnce(&Self) -> u128) -> Option<u64> {
-        if self.measured == 0 {
-            return None;
-        }
-        u64::try_from(field(self)).ok()
-    }
-}
-
 fn compare_process_storage(before: &Processes, after: &Processes) -> Option<Section> {
+    use StorageDirection::{Read, Write};
+    use process_storage::Group;
+
     let before = process_storage::sample(before);
     let after = process_storage::sample(after);
     before.or(after)?;
     let complete = [before, after].into_iter().all(|sample| {
-        sample.is_some_and(|(_, data, partial)| !partial && data.baseline_partial == Some(false))
+        sample.is_some_and(|(_, data, partial)| process_storage::scan_complete(data, partial))
     });
     let status = |sample: Option<(&ProcessRows, &ProcessStorage, bool)>| {
         sample.map_or_else(
@@ -590,7 +567,7 @@ fn compare_process_storage(before: &Processes, after: &Processes) -> Option<Sect
             |(rows, data, partial)| process_storage::coverage(rows, data, partial),
         )
     };
-    let mut groups = BTreeMap::<&str, [StorageGroup; 2]>::new();
+    let mut groups = BTreeMap::<&str, [Group; 2]>::new();
     for (side, sample) in [before, after].into_iter().enumerate() {
         if let Some((rows, _, _)) = sample {
             for process in &rows.entries {
@@ -600,14 +577,9 @@ fn compare_process_storage(before: &Processes, after: &Processes) -> Option<Sect
     }
     let mut measured: Vec<_> = groups
         .into_iter()
-        .filter(|(_, pair)| pair.iter().any(|group| group.measured != 0))
+        .filter(|(_, pair)| pair.iter().any(Group::has_rates))
         .collect();
-    let activity = |pair: &[StorageGroup; 2]| {
-        pair.iter()
-            .map(|group| group.read + group.write)
-            .max()
-            .unwrap_or_default()
-    };
+    let activity = |pair: &[Group; 2]| pair.iter().map(Group::activity).max().unwrap_or_default();
     measured.sort_unstable_by(|(left_name, left), (right_name, right)| {
         activity(right)
             .cmp(&activity(left))
@@ -617,33 +589,19 @@ fn compare_process_storage(before: &Processes, after: &Processes) -> Option<Sect
         process_storage::TITLE,
         sides(Some(status(before)), Some(status(after)), |text| text),
         measured.into_iter().map(|(name, [before, after])| {
-            let comparable = complete
-                && [&before, &after]
-                    .into_iter()
-                    .all(|group| group.measured != 0 && group.measured == group.processes);
-            let counts = |group: &StorageGroup| {
-                (group.processes != 0).then_some((group.measured, group.processes))
-            };
+            let comparable = complete && before.fully_measured() && after.fully_measured();
             (
                 display(name),
                 joined([
-                    sides(counts(&before), counts(&after), |(n, total)| {
+                    sides(before.counts(), after.counts(), |(n, total)| {
                         format!("{n} of {total} measured")
                     })
                     .labeled("Coverage"),
                     Unit::Throughput
-                        .compare_covered(
-                            before.rate(|group| group.read),
-                            after.rate(|group| group.read),
-                            comparable,
-                        )
+                        .compare_covered(before.rate(Read), after.rate(Read), comparable)
                         .labeled("Measured reads"),
                     Unit::Throughput
-                        .compare_covered(
-                            before.rate(|group| group.write),
-                            after.rate(|group| group.write),
-                            comparable,
-                        )
+                        .compare_covered(before.rate(Write), after.rate(Write), comparable)
                         .labeled("Measured writes"),
                 ]),
             )

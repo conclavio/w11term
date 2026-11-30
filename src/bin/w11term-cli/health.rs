@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{io::Write, path::Path, process::ExitCode};
 use w11term::ssh::health::{
     HISTORY_SLOTS,
-    saved::{Archive, Budget, Document, Metric, Outcome, history},
+    saved::{Archive, Budget, Document, Metric, Outcome, StorageDirection, history},
 };
 
 #[path = "health/descriptor.rs"]
@@ -14,7 +14,12 @@ pub(super) const COMPARE_HELP: &str = "w11term-cli compare-ssh-health (BEFORE AF
 pub(super) const COMPARE_HISTORY_VERB: &str = "compare-ssh-health-history";
 pub(super) const COMPARE_HISTORY_HELP: &str = "w11term-cli compare-ssh-health-history (BEFORE AFTER | ARCHIVE) [--format json|markdown] [--changes-only | --archive] [--output-file PATH]";
 pub(super) const CHECK_VERB: &str = "check-ssh-health";
-pub(super) const CHECK_HELP: &str = "w11term-cli check-ssh-health (BEFORE AFTER | COMPARISON) [--max-cpu-increase-pp N] [--max-memory-drop-mib N] [--max-io-full-increase-pp N] [--output-file PATH]\nSpecify at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error.";
+pub(super) const CHECK_HELP: &str = concat!(
+    "w11term-cli check-ssh-health (BEFORE AFTER | COMPARISON) [--max-cpu-increase-pp N] ",
+    "[--max-memory-drop-mib N] [--max-io-full-increase-pp N] ",
+    "[--max-process-read-increase-bps NAME=N] [--max-process-write-increase-bps NAME=N] [--output-file PATH]\n",
+    "Specify at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
+);
 pub(super) const CHECK_HISTORY_VERB: &str = "check-ssh-health-history";
 pub(super) const CHECK_HISTORY_HELP: &str = concat!(
     "w11term-cli check-ssh-health-history (BEFORE AFTER | ARCHIVE) [--max-cpu-peak-increase-pp N] ",
@@ -103,6 +108,33 @@ pub(super) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
     let mut budgets = Vec::<Budget>::new();
     let mut output_file = None;
     while let Some(flag) = flags.next() {
+        let direction = match flag.as_str() {
+            "--max-process-read-increase-bps" => Some(StorageDirection::Read),
+            "--max-process-write-increase-bps" => Some(StorageDirection::Write),
+            _ => None,
+        };
+        if let Some(direction) = direction {
+            let value = flags
+                .next()
+                .with_context(|| format!("{flag} requires NAME=BYTES"))?;
+            let (name, maximum) = value
+                .rsplit_once('=')
+                .filter(|(name, _)| !name.is_empty())
+                .with_context(|| format!("{flag} requires NAME=BYTES"))?;
+            let metric = Metric::ProcessStorageIncrease {
+                name: name.into(),
+                direction,
+            };
+            let maximum = maximum
+                .parse::<u64>()
+                .with_context(|| format!("{flag} requires a nonnegative integer byte rate"))?;
+            ensure!(
+                budgets.iter().all(|budget| budget.metric != metric),
+                "specify {flag} only once for each process"
+            );
+            budgets.push(Budget { metric, maximum });
+            continue;
+        }
         let mut value = || {
             flags
                 .next_if(|arg| !arg.starts_with("--") && !arg.is_empty())
