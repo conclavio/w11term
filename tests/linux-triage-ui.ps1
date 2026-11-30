@@ -151,6 +151,8 @@ try {
     $iostat = $saved.collection.samples | Where-Object id -eq 'iostat'
     $iostat.stdout.text = $iostat.stdout.text.Replace('sda 3 2.00 0.50 20', 'sda 3 3.00 0.60 26')
     $iostat.stdout.text = $iostat.stdout.text.Replace('sdb 2 1.00 0.10 19', 'sdb 2 9.00 0.50 85')
+    $interfaces = $saved.collection.samples | Where-Object id -eq 'sar-dev'
+    $interfaces.stdout.text = $interfaces.stdout.text.Replace('11:11:14 eth0 2.00 20.00', '11:11:14 eth0 2.00 29.00')
     ($saved.target.probes | Where-Object id -eq 'mpstat').sampling = 'Updated interval sampling'
     [IO.File]::WriteAllText($afterReport, ($saved | ConvertTo-Json -Depth 16))
     Click 'Compare reports'
@@ -278,6 +280,33 @@ try {
     }
     Click 'Swap reports'
     $null = Wait-Until 'original report order restored in disk view' { Find-Element "Before${dot}19.0%" }
+    Select-TriageView 'Network interfaces' 'Interface measurements'
+    Select-TriageChange "eth0${dot}Peak transmit rate${dot}+9.00 KiB/s"
+    $null = Wait-Until 'interface comparison shows the exact transmit interval on both sides' {
+        (Find-Element "Before${dot}20.00 KiB/s") -and (Find-Element "After${dot}29.00 KiB/s") -and
+        (Find-Element '11:11:14 eth0 2.00 20.00') -and (Find-Element '11:11:14 eth0 2.00 29.00')
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'interface selection survives a swap' {
+        (Find-Element "eth0${dot}Peak transmit rate${dot}-9.00 KiB/s") -and
+        (Find-Element "Before${dot}29.00 KiB/s") -and (Find-Element "After${dot}20.00 KiB/s")
+    }
+    $savedInterfaces = Join-Path $State 'interface comparison.txt'
+    Click ('Export comparison' + [char]0x2026)
+    $save = Wait-Until 'owned interface comparison export dialog' { Find-OwnedDialog 'Save Linux triage comparison' }
+    $null = Wait-Until 'enter the interface comparison export path' {
+        [FixtureDialog]::SetFilename($save, $savedInterfaces, 'linux-triage-comparison.txt') -or
+            [FixtureDialog]::SetCommonDialogFilename($save, $savedInterfaces)
+    }
+    $null = Wait-Until 'save the interface comparison' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'interface comparison report is published' { [IO.File]::Exists($savedInterfaces) }
+    $cliInterfaces = Join-Path $State 'offline interface comparison.txt'
+    $null = & $Cli compare-linux-triage $afterReport $report --scope interfaces --format text --output-file $cliInterfaces
+    if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText($savedInterfaces) -cne [IO.File]::ReadAllText($cliInterfaces)) {
+        throw 'The Windows interface export differs from the equivalent CLI report'
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'original report order restored in interface view' { Find-Element "Before${dot}20.00 KiB/s" }
     Select-TriageView 'Summary changes' 'Triage report changes'
     Select-TriageChange "Peak CPU busy${dot}+32.0 pp"
     Click ('Review comparison with OpenRouter' + [char]0x2026)

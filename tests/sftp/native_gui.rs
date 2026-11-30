@@ -623,11 +623,23 @@ async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
         "sda 3 2.00 0.50 20\n",
         "sdb 2 1.00 0.10 19\n",
     ));
+    let interfaces = STANDARD.encode(concat!(
+        "11:11:12 IFACE rxkB/s txkB/s\n",
+        "11:11:13 br0 2.00 3.00\n",
+        "11:11:13 eth0 10.00 3.00\n",
+        "11:11:14 eth0 2.00 20.00\n",
+        "Average: eth0 999.00 999.00\n",
+    ));
     let stopped = TRIAGE_RESPONSE
         .replacen("\t124\n", "\t143\tstopped\n", 1)
         .replacen(
             "iostat\t1000\t2000\t0\t\t\n",
             &format!("iostat\t1000\t2000\t0\t{iostat}\t\n"),
+            1,
+        )
+        .replacen(
+            "sar-dev\t1000\t2000\t0\t\t\n",
+            &format!("sar-dev\t1000\t2000\t0\t{interfaces}\t\n"),
             1,
         );
     fs::write(remote.path().join("triage-response"), stopped).unwrap();

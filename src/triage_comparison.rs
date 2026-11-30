@@ -11,9 +11,9 @@ use std::{
 mod budget_settings;
 mod budgets;
 pub use budgets::{Budget, BudgetMetric};
-mod disk;
 mod export;
 mod json;
+mod named;
 
 pub const SIDES: [&str; 2] = ["Before", "After"];
 
@@ -23,13 +23,31 @@ pub enum Scope {
     #[default]
     Summary,
     Disks,
+    Interfaces,
 }
 
 impl Scope {
-    pub const CHOICES: [(&'static str, Self); 2] = [
+    pub const CHOICES: [(&'static str, Self); 3] = [
         ("Summary changes", Self::Summary),
         ("Disk devices", Self::Disks),
+        ("Network interfaces", Self::Interfaces),
     ];
+
+    pub fn list_label(self) -> &'static str {
+        match self {
+            Self::Summary => "Triage report changes",
+            Self::Disks => "Disk measurements",
+            Self::Interfaces => "Interface measurements",
+        }
+    }
+
+    pub fn empty_message(self) -> &'static str {
+        match self {
+            Self::Summary => "No changes in check coverage or reported observations.",
+            Self::Disks => "No iostat device measurements were recognized.",
+            Self::Interfaces => "No sar interface measurements were recognized.",
+        }
+    }
 
     fn is_summary(&self) -> bool {
         *self == Self::Summary
@@ -39,7 +57,7 @@ impl Scope {
 enum Kind {
     Check,
     Finding([Option<usize>; 2]),
-    Disk(disk::DiskChange),
+    Named(named::NamedChange),
 }
 
 pub struct Change {
@@ -55,8 +73,8 @@ impl Change {
             && match (&self.kind, &original.kind) {
                 (Kind::Check, Kind::Check) => true,
                 (Kind::Finding(new), Kind::Finding([before, after])) => new == &[*after, *before],
-                (Kind::Disk(new), Kind::Disk(old)) => {
-                    new.device == old.device && new.metric == old.metric
+                (Kind::Named(new), Kind::Named(old)) => {
+                    new.name == old.name && new.metric == old.metric
                 }
                 _ => false,
             }
@@ -78,8 +96,8 @@ impl Comparison {
     fn build(reports: [Arc<TriageReport>; 2], paths: [Option<PathBuf>; 2], scope: Scope) -> Self {
         let [before, after] = &reports;
         let same_target = same_target(&before.target, &after.target);
-        if scope == Scope::Disks {
-            let changes = disk::changes([before, after], same_target);
+        if !scope.is_summary() {
+            let changes = named::changes([before, after], same_target, scope);
             return Self {
                 reports,
                 paths,
@@ -191,7 +209,7 @@ impl Comparison {
                 || "Observation unavailable".into(),
                 |index| display_output(&report.findings[index].value),
             ),
-            Kind::Disk(disk) => disk
+            Kind::Named(reading) => reading
                 .value(side)
                 .unwrap_or_else(|| "Observation unavailable".into()),
         }
@@ -210,8 +228,12 @@ impl Comparison {
                 .zip(indices)
                 .find_map(|(report, index)| index.map(|index| &report.findings[index]))
                 .map_or_else(|| probe.id.clone(), |finding| finding.label.clone()),
-            Kind::Disk(disk) => {
-                format!("{} · {}", display_output(&disk.device), disk.metric.label())
+            Kind::Named(reading) => {
+                format!(
+                    "{} · {}",
+                    display_output(&reading.name),
+                    reading.metric.label()
+                )
             }
         }
     }
@@ -233,7 +255,7 @@ impl Comparison {
         let line = match &change.kind {
             Kind::Check => return None,
             Kind::Finding(indices) => report.findings[indices[side]?].stdout_line?,
-            Kind::Disk(disk) => disk.line(side)?,
+            Kind::Named(reading) => reading.line(side)?,
         };
         let sample = &report.collection.samples[change.probe];
         let text = sample.stdout.text.lines().nth(line.checked_sub(1)?)?;

@@ -13,20 +13,33 @@ impl Comparison {
             .iter()
             .map(|change| {
                 let [before, after] = [0, 1].map(|side| self.change_side(change, side));
+                let (disk, interface) = match (&change.kind, self.scope) {
+                    (Kind::Named(reading), Scope::Disks) => (
+                        Some(DiskDetails {
+                            device: &reading.name,
+                            metric: reading.metric,
+                            comparable: reading.comparable,
+                        }),
+                        None,
+                    ),
+                    (Kind::Named(reading), Scope::Interfaces) => (
+                        None,
+                        Some(InterfaceDetails {
+                            name: &reading.name,
+                            metric: reading.metric,
+                            comparable: reading.comparable,
+                        }),
+                    ),
+                    _ => (None, None),
+                };
                 ChangeReport {
                     probe_id: &self.reports[0].target.probes[change.probe].id,
                     kind: match &change.kind {
                         Kind::Check => "check",
-                        Kind::Finding(_) | Kind::Disk(_) => "observation",
+                        Kind::Finding(_) | Kind::Named(_) => "observation",
                     },
-                    disk: match &change.kind {
-                        Kind::Disk(disk) => Some(DiskDetails {
-                            device: &disk.device,
-                            metric: disk.metric,
-                            comparable: disk.comparable,
-                        }),
-                        _ => None,
-                    },
+                    disk,
+                    interface,
                     title: self.title(change),
                     before,
                     after,
@@ -74,7 +87,7 @@ impl Comparison {
             Kind::Check => Some(Cow::Owned(self.value(change, side))),
             Kind::Finding(indices) => indices[side]
                 .map(|index| Cow::Borrowed(self.reports[side].findings[index].value.as_str())),
-            Kind::Disk(disk) => disk.value(side).map(Cow::Owned),
+            Kind::Named(reading) => reading.value(side).map(Cow::Owned),
         };
         let evidence = self
             .observation_line(change, side)
@@ -112,6 +125,8 @@ struct ChangeReport<'a> {
     kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     disk: Option<DiskDetails<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interface: Option<InterfaceDetails<'a>>,
     title: String,
     before: ChangeSide<'a>,
     after: ChangeSide<'a>,
@@ -121,6 +136,13 @@ struct ChangeReport<'a> {
 #[derive(Serialize)]
 struct DiskDetails<'a> {
     device: &'a str,
+    metric: Metric,
+    comparable: bool,
+}
+
+#[derive(Serialize)]
+struct InterfaceDetails<'a> {
+    name: &'a str,
     metric: Metric,
     comparable: bool,
 }

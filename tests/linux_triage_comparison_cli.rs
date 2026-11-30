@@ -809,6 +809,82 @@ fn disk_comparison_reports_paired_peaks_unchanged_rows_and_one_sided_devices() {
 }
 
 #[test]
+fn interface_comparison_pairs_interval_peaks_without_combining_separate_times() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][7]["stdout"]["text"] = json!(concat!(
+        "11:11:12 AM IFACE rxkB/s txkB/s %ifutil\n",
+        "11:11:13 AM eth0 100.00 1.00 1\n",
+        "11:11:14 AM eth0 5.00 90.00 1\n",
+        "11:11:14 AM br0 7.00 2.00 1\n",
+        "11:11:14 AM lo 0.50 0.50 0\n",
+        "Average: eth0 999.00 999.00 99\n",
+    ));
+    let mut after = fixture(true);
+    after["collection"]["samples"][7]["stdout"]["text"] = json!(concat!(
+        "21:11:12 IFACE rxkB/s txkB/s %ifutil\n",
+        "21:11:13 eth0 110.00 2.00 1\n",
+        "21:11:14 eth0 7.00 95.00 1\n",
+        "21:11:14 br1 10.00 1.00 1\n",
+        "21:11:14 lo 0.50 0.50 0\n",
+        "Average: eth0 1000.00 1000.00 99\n",
+    ));
+    reports(path, after.clone());
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let output = compare(path, &["--scope", "interfaces"]);
+    assert!(output.status.success(), "{output:?}");
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["scope"], "interfaces");
+    assert_eq!(result["changes"].as_array().unwrap().len(), 12);
+    assert_eq!(result["changed_checks"].as_array().unwrap().len(), 1);
+    assert_eq!(result["changed_checks"][0]["id"], "sar-dev");
+    let rx = change(&result, "eth0 · Peak receive rate");
+    let tx = change(&result, "eth0 · Peak transmit rate");
+    let total = change(&result, "eth0 · Peak interface traffic");
+    assert_eq!(
+        rx["interface"],
+        json!({"name": "eth0", "metric": "interface_receive", "comparable": true})
+    );
+    assert_eq!(rx["delta"]["amount"], 10.0);
+    assert_eq!(tx["delta"]["amount"], 5.0);
+    assert_eq!(
+        tx["after"]["evidence"],
+        json!({"stdout_line": 3, "text": "21:11:14 eth0 7.00 95.00 1"})
+    );
+    assert_eq!(total["before"]["value"], "101.00 KiB/s");
+    assert_eq!(total["after"]["value"], "112.00 KiB/s");
+    assert_eq!(total["delta"]["amount"], 11.0);
+    assert_eq!(total["after"]["evidence"]["stdout_line"], 2);
+    assert!(total.get("disk").is_none());
+    let unchanged = change(&result, "lo · Peak interface traffic");
+    assert_eq!(unchanged["interface"]["comparable"], true);
+    assert!(unchanged["delta"].is_null());
+    let removed = change(&result, "br0 · Peak receive rate");
+    assert_eq!(removed["interface"]["comparable"], false);
+    assert!(removed["after"]["evidence"].is_null());
+    let added = change(&result, "br1 · Peak transmit rate");
+    assert!(added["before"]["value"].is_null());
+
+    let output = compare(path, &["--scope", "interfaces", "--format", "text"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Interface measurements · 12"));
+    assert!(text.contains("After · 95.00 KiB/s · sar-dev stdout line 3"));
+    assert!(text.contains("Delta · +5.00 KiB/s"));
+
+    after["collection"]["samples"][7]["stdout"]["at_byte_limit"] = json!(true);
+    fs::write(path.join("after report.json"), after.to_string()).unwrap();
+    let output = compare(path, &["--scope", "interfaces"]);
+    assert!(output.status.success(), "{output:?}");
+    let partial: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let tx = change(&partial, "eth0 · Peak transmit rate");
+    assert_eq!(tx["interface"]["comparable"], false);
+    assert!(tx["delta"].is_null());
+    assert_eq!(tx["after"]["evidence"]["stdout_line"], 3);
+}
+
+#[test]
 fn withholds_incomparable_deltas_and_never_replaces_a_report() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

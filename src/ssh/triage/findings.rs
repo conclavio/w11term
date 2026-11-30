@@ -45,7 +45,7 @@ pub struct Finding {
     measurement: Option<Measurement>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
     CpuBusy,
@@ -56,6 +56,8 @@ pub enum Metric {
     DeviceBusy,
     DiskQueue,
     IoLatency,
+    InterfaceReceive,
+    InterfaceTransmit,
     InterfaceTraffic,
     TcpRetransmits,
     TcpInputErrors,
@@ -72,6 +74,8 @@ impl Metric {
             Self::DeviceBusy => "Peak device busy time",
             Self::DiskQueue => "Peak average disk queue",
             Self::IoLatency => "Peak average I/O latency",
+            Self::InterfaceReceive => "Peak receive rate",
+            Self::InterfaceTransmit => "Peak transmit rate",
             Self::InterfaceTraffic => "Peak interface traffic",
             Self::TcpRetransmits => "Peak TCP retransmits",
             Self::TcpInputErrors => "Peak TCP input errors",
@@ -83,7 +87,7 @@ impl Metric {
             Self::CpuBusy | Self::RunnableTasks | Self::SwapIn | Self::SwapOut => "vmstat",
             Self::AvailableMemory => "free",
             Self::DeviceBusy | Self::DiskQueue | Self::IoLatency => "iostat",
-            Self::InterfaceTraffic => "sar-dev",
+            Self::InterfaceReceive | Self::InterfaceTransmit | Self::InterfaceTraffic => "sar-dev",
             Self::TcpRetransmits | Self::TcpInputErrors => "sar-tcp",
         }
     }
@@ -92,7 +96,11 @@ impl Metric {
         match self {
             Self::CpuBusy | Self::DeviceBusy => Unit::Percent,
             Self::RunnableTasks => Unit::Tasks,
-            Self::SwapIn | Self::SwapOut | Self::InterfaceTraffic => Unit::KibibytesPerSecond,
+            Self::SwapIn
+            | Self::SwapOut
+            | Self::InterfaceReceive
+            | Self::InterfaceTransmit
+            | Self::InterfaceTraffic => Unit::KibibytesPerSecond,
             Self::AvailableMemory => Unit::Mebibytes,
             Self::DiskQueue => Unit::Queue,
             Self::IoLatency => Unit::Milliseconds,
@@ -496,8 +504,20 @@ fn memory(sample: &Sample, summary: &mut Vec<Finding>) {
 
 pub(crate) struct DiskRows<'a>(Vec<Row<'a>>);
 
-pub(crate) const DISK_METRICS: [Metric; 3] =
-    [Metric::DeviceBusy, Metric::DiskQueue, Metric::IoLatency];
+const DISK_METRICS: [Metric; 3] = [Metric::DeviceBusy, Metric::DiskQueue, Metric::IoLatency];
+const INTERFACE_METRICS: [Metric; 3] = [
+    Metric::InterfaceReceive,
+    Metric::InterfaceTransmit,
+    Metric::InterfaceTraffic,
+];
+
+#[derive(Clone, Copy)]
+pub(crate) struct PeakReading {
+    pub value: f64,
+    pub line: usize,
+}
+
+pub(crate) type NamedPeaks<'a> = BTreeMap<(&'a str, Metric), PeakReading>;
 
 #[derive(Clone, Copy)]
 pub(crate) struct DiskPeak<'a> {
@@ -529,25 +549,35 @@ impl<'a> DiskRows<'a> {
         })
     }
 
-    pub fn peaks_by_device(&self) -> BTreeMap<&'a str, [Option<DiskPeak<'a>>; DISK_METRICS.len()]> {
-        let mut devices: BTreeMap<_, [Option<DiskPeak<'a>>; DISK_METRICS.len()]> = BTreeMap::new();
-        for row in &self.0 {
-            let device = row.cells[0];
-            let peaks = devices.entry(device).or_default();
-            for (metric, peak) in DISK_METRICS.into_iter().zip(peaks) {
-                if let Some(value) = disk_value(row, metric)
-                    && peak.is_none_or(|previous| value >= previous.value)
-                {
-                    *peak = Some(DiskPeak {
-                        line: row.line,
+    pub fn peaks_by_device(&self) -> NamedPeaks<'a> {
+        named_peaks(&self.0, &DISK_METRICS, disk_value)
+    }
+}
+
+fn named_peaks<'a>(
+    rows: &[Row<'a>],
+    metrics: &[Metric],
+    value: impl Fn(&Row<'a>, Metric) -> Option<f64>,
+) -> NamedPeaks<'a> {
+    let mut peaks = NamedPeaks::new();
+    for row in rows {
+        for &metric in metrics {
+            let Some(value) = value(row, metric) else {
+                continue;
+            };
+            let key = (row.cells[0], metric);
+            if peaks.get(&key).is_none_or(|peak| value >= peak.value) {
+                peaks.insert(
+                    key,
+                    PeakReading {
                         value,
-                        device,
-                    });
-                }
+                        line: row.line,
+                    },
+                );
             }
         }
-        devices
     }
+    peaks
 }
 
 fn disk_value(row: &Row<'_>, metric: Metric) -> Option<f64> {
@@ -623,11 +653,7 @@ fn disk(sample: &Sample, summary: &mut Vec<Finding>) {
 
 fn interfaces(sample: &Sample, summary: &mut Vec<Finding>) {
     let rows = rows(sample, Table::Interface);
-    let traffic = |row: &Row<'_>| {
-        let value = row.value("rxkB/s")? + row.value("txkB/s")?;
-        value.is_finite().then_some(value)
-    };
-    if let Some((row, value)) = peak(&rows, traffic) {
+    if let Some((row, value)) = peak(&rows, |row| interface_value(row, Metric::InterfaceTraffic)) {
         add_measurement(
             summary,
             Resource::Network,
@@ -645,6 +671,26 @@ fn interfaces(sample: &Sample, summary: &mut Vec<Finding>) {
             "sar device coverage",
             "No recognized interface rows",
         );
+    }
+}
+
+pub(crate) fn interface_peaks(sample: &Sample) -> NamedPeaks<'_> {
+    named_peaks(
+        &rows(sample, Table::Interface),
+        &INTERFACE_METRICS,
+        interface_value,
+    )
+}
+
+fn interface_value(row: &Row<'_>, metric: Metric) -> Option<f64> {
+    match metric {
+        Metric::InterfaceReceive => row.value("rxkB/s"),
+        Metric::InterfaceTransmit => row.value("txkB/s"),
+        Metric::InterfaceTraffic => {
+            let value = row.value("rxkB/s")? + row.value("txkB/s")?;
+            value.is_finite().then_some(value)
+        }
+        _ => None,
     }
 }
 

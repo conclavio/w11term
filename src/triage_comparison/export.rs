@@ -19,21 +19,16 @@ impl Comparison {
             "Different recorded SSH endpoints"
         };
         writeln!(output, "{endpoint}")?;
-        let disk_scope = self.scope() == Scope::Disks;
+        let scope = self.scope();
         if self.changes.is_empty() {
-            let empty = if disk_scope {
-                "No iostat device measurements were recognized."
-            } else {
-                "No changes in check coverage or reported observations."
-            };
-            writeln!(output, "\n{empty}")?;
+            writeln!(output, "\n{}", scope.empty_message())?;
             return output.flush();
         }
 
-        let rows = if disk_scope {
-            "Disk measurements"
-        } else {
+        let rows = if scope == Scope::Summary {
             "Changes"
+        } else {
+            scope.list_label()
         };
         writeln!(output, "\n{rows} · {}", self.changes.len())?;
         for change in &self.changes {
@@ -51,10 +46,10 @@ impl Comparison {
             }
         }
 
-        let source = if disk_scope {
-            "Source output for disk measurements"
-        } else {
-            "Source output for changed checks"
+        let source = match scope {
+            Scope::Summary => "Source output for changed checks",
+            Scope::Disks => "Source output for disk measurements",
+            Scope::Interfaces => "Source output for interface measurements",
         };
         writeln!(output, "\n{source}")?;
         for probe in 0..self.reports[0].target.probes.len() {

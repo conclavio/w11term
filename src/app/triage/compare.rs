@@ -165,12 +165,15 @@ impl Comparison {
                 }
             }
         }
-        preview.push_str(match self.model.scope() {
-            Scope::Summary => "\nChanges in check coverage and observations\n",
-            Scope::Disks => "\nDisk measurements\n",
-        });
+        let scope = self.model.scope();
+        let section = if scope == Scope::Summary {
+            "Changes in check coverage and observations"
+        } else {
+            scope.list_label()
+        };
+        let _ = writeln!(preview, "\n{section}");
         if self.model.changes().is_empty() {
-            let _ = writeln!(preview, "{}", self.empty_message());
+            let _ = writeln!(preview, "{}", scope.empty_message());
         }
         for change in self.model.changes() {
             let probe = &self.model.reports()[0].target.probes[change.probe];
@@ -188,13 +191,6 @@ impl Comparison {
             );
         }
         preview
-    }
-
-    fn empty_message(&self) -> &'static str {
-        match self.model.scope() {
-            Scope::Summary => "No changes in check coverage or reported observations.",
-            Scope::Disks => "No iostat device measurements were recognized.",
-        }
     }
 
     pub fn fields(
@@ -259,17 +255,14 @@ impl Comparison {
                 })),
         ));
         if self.model.changes().is_empty() {
-            fields.push(detail("compare-empty", self.empty_message()));
+            fields.push(detail("compare-empty", self.model.scope().empty_message()));
             return fields;
         }
         let marker = self.model.clone();
         fields.push(KeyedView::new(
             "compare-changes",
             ListView::new()
-                .automation_name(match self.model.scope() {
-                    Scope::Summary => "Triage report changes",
-                    Scope::Disks => "Disk measurements",
-                })
+                .automation_name(self.model.scope().list_label())
                 .max_height(240.0)
                 .selected_index(self.selected)
                 .on_selection_changed(ctx.callback(move |index: Option<usize>| {
