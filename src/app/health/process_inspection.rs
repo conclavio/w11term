@@ -2,11 +2,15 @@ use super::*;
 use chrono::{DateTime, FixedOffset, Local};
 use std::num::NonZeroU32;
 use w11term::ssh::health::{
-    Target, process_io::IoSnapshot, process_memory::ProcessMemory, process_threads::ThreadSnapshot,
+    Target,
+    process_io::{IoSnapshot, StorageSample},
+    process_memory::ProcessMemory,
+    process_threads::ThreadSnapshot,
 };
 
 mod io;
 mod threads;
+mod watch;
 
 #[derive(Clone, Copy)]
 pub enum Kind {
@@ -50,6 +54,9 @@ pub enum Action {
     Refresh(Arc<()>),
     Filter(Arc<()>, String),
     Page(Arc<()>, usize),
+    WatchStorage(Arc<()>, bool),
+    SaveStorageHistory(Arc<()>),
+    StorageSample(Arc<()>, Result<StorageSample, String>),
     Loaded(Arc<()>, Result<Box<Reading>, String>),
 }
 
@@ -80,6 +87,7 @@ pub(super) struct Browser {
     error: Option<String>,
     query: String,
     page: usize,
+    watch: watch::State,
 }
 
 fn dispatch(action: Action) -> Message {
@@ -126,13 +134,25 @@ impl Browser {
         let refresh = self.labels().1;
         title_tools::button(refresh)
             .grid_column(2)
-            .is_enabled(self.pending.is_none())
+            .is_enabled(self.can_refresh())
             .on_click(ctx.callback(move |_| dispatch(Action::Refresh(visit.clone()))))
             .content(
                 FontIcon::new()
                     .glyph("\u{e72c}")
                     .tooltip_with(title_tools::below(refresh)),
             )
+    }
+
+    fn can_refresh(&self) -> bool {
+        self.pending.is_none() && !self.watch.pending()
+    }
+
+    pub(super) fn watch_buttons(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        if matches!(self.kind, Kind::Io) {
+            self.watch.buttons(&self.visit, export_idle, ctx)
+        } else {
+            View::empty()
+        }
     }
 
     pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
@@ -165,6 +185,9 @@ impl Browser {
                 error
             };
             views.push(KeyedView::new("error", caption(&message)));
+        }
+        if matches!(self.kind, Kind::Io) {
+            views.extend(self.watch.view());
         }
         if let Some(reading) = &self.reading {
             views.push(KeyedView::new(
@@ -241,6 +264,7 @@ impl TerminalApp {
                     error: None,
                     query: String::new(),
                     page: 0,
+                    watch: watch::State::default(),
                 });
                 self.load_process_inspection(ctx);
             }
@@ -254,7 +278,7 @@ impl TerminalApp {
                 self.health.process_inspection = None
             }
             Action::Refresh(visit)
-                if Arc::ptr_eq(&inspection.visit, &visit) && inspection.pending.is_none() =>
+                if Arc::ptr_eq(&inspection.visit, &visit) && inspection.can_refresh() =>
             {
                 self.load_process_inspection(ctx);
             }
@@ -267,6 +291,16 @@ impl TerminalApp {
             Action::Page(visit, page) if Arc::ptr_eq(&inspection.visit, &visit) => {
                 inspection.page = page;
             }
+            Action::WatchStorage(visit, enabled)
+                if matches!(inspection.kind, Kind::Io)
+                    && Arc::ptr_eq(&inspection.visit, &visit) =>
+            {
+                inspection.watch.set_running(enabled);
+            }
+            Action::SaveStorageHistory(visit) if Arc::ptr_eq(&inspection.visit, &visit) => {
+                self.save_process_storage_history(ctx);
+            }
+            Action::StorageSample(ticket, result) => inspection.watch.finish(&ticket, result),
             Action::Loaded(ticket, result)
                 if inspection
                     .pending

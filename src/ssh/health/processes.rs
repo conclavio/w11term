@@ -1,3 +1,4 @@
+use super::{comparable_interval, units_per_second};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     cmp::Reverse,
@@ -8,6 +9,19 @@ use std::{
 
 const PROCESS_LIMIT: usize = 4096;
 const RANKING_LIMIT: usize = 10;
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum ProcessScope {
+    None,
+    Basic,
+    Storage,
+}
+
+impl From<bool> for ProcessScope {
+    fn from(include: bool) -> Self {
+        if include { Self::Basic } else { Self::None }
+    }
+}
 
 #[derive(Debug)]
 pub enum Processes {
@@ -24,6 +38,7 @@ pub struct Process {
     pub resident_bytes: u64,
     started: u64,
     total_ticks: u64,
+    storage: Option<StorageCounters>,
 }
 
 #[derive(Debug)]
@@ -38,6 +53,19 @@ struct Units {
     uptime: Duration,
     clock_hz: NonZeroU64,
     page_size: NonZeroU64,
+    storage: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StorageRates {
+    pub read: u64,
+    pub write: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct StorageCounters {
+    read: u64,
+    write: u64,
 }
 
 impl Process {
@@ -46,15 +74,36 @@ impl Process {
     }
 }
 
-pub struct ProcessReadings<'a> {
+pub struct ProcessReadings<'a, 'b> {
     entries: Vec<(&'a Process, Option<u64>)>,
     comparable: bool,
+    storage_interval: Option<(&'b ProcessSample, Duration)>,
 }
 
-impl<'a> ProcessReadings<'a> {
+impl<'a> ProcessReadings<'a, '_> {
     /// CPU usage in tenths of a percent. A missing value needs a comparable sample.
     pub fn iter(&self) -> impl Iterator<Item = (&'a Process, Option<u64>)> + '_ {
         self.entries.iter().copied()
+    }
+
+    pub fn storage_rates(&self, process: &Process) -> Option<StorageRates> {
+        let (before, elapsed) = self.storage_interval?;
+        let old = before.processes.get(&process.pid)?;
+        if old.started != process.started {
+            return None;
+        }
+        let before = old.storage?;
+        let now = process.storage?;
+        let rate =
+            |now: u64, before| units_per_second(u128::from(now.checked_sub(before)?), elapsed);
+        Some(StorageRates {
+            read: rate(now.read, before.read)?,
+            write: rate(now.write, before.write)?,
+        })
+    }
+
+    pub fn storage_elapsed(&self) -> Option<Duration> {
+        self.storage_interval.map(|(_, elapsed)| elapsed)
     }
 
     pub fn top_cpu(&self) -> Option<Vec<(&'a Process, u64)>> {
@@ -76,7 +125,16 @@ impl<'a> ProcessReadings<'a> {
 }
 
 impl ProcessSample {
-    pub fn readings(&self, previous: Option<&Self>) -> ProcessReadings<'_> {
+    pub fn readable_storage(&self) -> Option<usize> {
+        self.units.storage.then(|| {
+            self.processes
+                .values()
+                .filter(|row| row.storage.is_some())
+                .count()
+        })
+    }
+
+    pub fn readings<'a, 'b>(&'a self, previous: Option<&'b Self>) -> ProcessReadings<'a, 'b> {
         let interval = previous.and_then(|before| {
             if self.units.clock_hz != before.units.clock_hz {
                 return None;
@@ -84,6 +142,16 @@ impl ProcessSample {
             let elapsed = self.units.uptime.checked_sub(before.units.uptime)?;
             cpu_denominator(elapsed, self.units.clock_hz).map(|denominator| (before, denominator))
         });
+        let storage_interval = previous
+            .filter(|before| {
+                self.units.storage
+                    && before.units.storage
+                    && self.units.clock_hz == before.units.clock_hz
+            })
+            .and_then(|before| {
+                comparable_interval(self.units.uptime, before.units.uptime)
+                    .map(|elapsed| (before, elapsed))
+            });
         let entries: Vec<_> = self
             .processes
             .values()
@@ -104,6 +172,7 @@ impl ProcessSample {
         ProcessReadings {
             entries,
             comparable,
+            storage_interval,
         }
     }
 
@@ -155,7 +224,7 @@ impl Decoder {
             "Records follow the Health process status"
         );
         match kind {
-            "process-units" => {
+            "process-units" | "process-io-units" => {
                 ensure!(self.units.is_none(), "Duplicate Health process units");
                 let uptime = next(&mut fields)?.parse()?;
                 self.units = Some(Units {
@@ -167,15 +236,20 @@ impl Decoder {
                     page_size: next(&mut fields)?
                         .parse()
                         .context("Invalid Health process page size")?,
+                    storage: kind == "process-io-units",
                 });
             }
-            "process" | "process-linked" => {
+            "process" | "process-linked" | "process-io-linked" => {
                 let units = self
                     .units
                     .as_ref()
                     .context("Missing Health process units")?;
+                ensure!(
+                    units.storage == (kind == "process-io-linked"),
+                    "Unexpected Health storage I/O row"
+                );
                 let pid = next(&mut fields)?.parse()?;
-                let parent_pid = (kind == "process-linked")
+                let parent_pid = (kind != "process")
                     .then(|| {
                         next(&mut fields)?
                             .parse()
@@ -187,6 +261,21 @@ impl Decoder {
                 let system = next(&mut fields)?.parse()?;
                 let resident_pages: u64 = next(&mut fields)?.parse()?;
                 let name = next(&mut fields)?.to_owned();
+                let storage = if units.storage {
+                    match (next(&mut fields)?, next(&mut fields)?) {
+                        ("-", "-") => None,
+                        (read, write) => Some(StorageCounters {
+                            read: read
+                                .parse()
+                                .context("Invalid Health storage read counter")?,
+                            write: write
+                                .parse()
+                                .context("Invalid Health storage write counter")?,
+                        }),
+                    }
+                } else {
+                    None
+                };
                 ensure!(
                     self.processes.len() < PROCESS_LIMIT && pid != 0,
                     "Health process limit or invalid PID"
@@ -202,6 +291,7 @@ impl Decoder {
                     total_ticks: user
                         .checked_add(system)
                         .context("Invalid Health process CPU time")?,
+                    storage,
                 };
                 ensure!(
                     self.processes.insert(pid, process).is_none(),
@@ -255,6 +345,59 @@ mod tests {
             panic!("expected a complete or partial sample");
         };
         sample
+    }
+
+    #[test]
+    fn storage_rates_need_the_same_process_and_two_readable_monotonic_counters() {
+        let before = sample(concat!(
+            "process-io-units\t100.00\t100\t4096\n",
+            "process-io-linked\t2\t1\t10\t1\t1\t100\tworker\t10\t100\n",
+            "process-io-linked\t3\t1\t20\t1\t1\t100\told\t10\t100\n",
+            "process-io-linked\t4\t1\t30\t1\t1\t100\treset\t10\t100\n",
+            "process-io-linked\t5\t1\t40\t1\t1\t100\thidden\t-\t-\n",
+            "process-io-linked\t6\t1\t50\t1\t1\t100\tidle\t20\t100\n",
+            "process-end\tcomplete"
+        ));
+        let after = sample(concat!(
+            "process-io-units\t105.50\t100\t4096\n",
+            "process-io-linked\t2\t1\t10\t1\t1\t100\tworker\t45\t650\n",
+            "process-io-linked\t3\t1\t21\t1\t1\t100\treused\t45\t650\n",
+            "process-io-linked\t4\t1\t30\t1\t1\t100\treset\t9\t650\n",
+            "process-io-linked\t5\t1\t40\t1\t1\t100\thidden\t-\t-\n",
+            "process-io-linked\t6\t1\t50\t1\t1\t100\tidle\t20\t100\n",
+            "process-io-linked\t7\t1\t60\t1\t1\t100\tnew\t20\t100\n",
+            "process-end\tpartial"
+        ));
+        let interval = after.readings(Some(&before));
+        assert_eq!(after.readable_storage(), Some(5));
+        assert_eq!(
+            interval.storage_elapsed(),
+            Some(Duration::from_millis(5500))
+        );
+        let rates: Vec<_> = interval
+            .iter()
+            .map(|(process, _)| interval.storage_rates(process))
+            .collect();
+        assert_eq!(
+            rates,
+            [
+                Some(StorageRates {
+                    read: 6,
+                    write: 100
+                }),
+                None,
+                None,
+                None,
+                Some(StorageRates { read: 0, write: 0 }),
+                None,
+            ]
+        );
+        let basic = sample("process-units\t100.00\t100\t4096\nprocess-end\tcomplete");
+        let late = sample("process-io-units\t200.00\t100\t4096\nprocess-end\tcomplete");
+        assert_eq!(basic.readable_storage(), None);
+        assert_eq!(after.readings(Some(&basic)).storage_elapsed(), None);
+        assert_eq!(late.readings(Some(&after)).storage_elapsed(), None);
+        assert_eq!(before.readings(Some(&after)).storage_elapsed(), None);
     }
 
     #[test]

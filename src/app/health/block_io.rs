@@ -216,10 +216,32 @@ pub(super) fn view(reading: &Reading, panel: &Panel, sender: LocalSender<Message
     if rows.data.is_empty() {
         return caption("This sample contains no block devices.").into();
     }
+    let connection = flame_graph::Connection { pane, generation };
+    let label = "Rank processes by storage I/O";
+    let rank = title_tools::button(label)
+        .width(32.0)
+        .height(32.0)
+        .grid_column(1)
+        .on_click(sender.callback(move |_| {
+            Message::Health(Action::Processes(process_list::Action::OpenStorage(
+                connection,
+            )))
+        }))
+        .content(
+            FontIcon::new()
+                .glyph("\u{e9d2}")
+                .tooltip_with(title_tools::below(label)),
+        );
     StackPanel::new().spacing(5.0).children((
-        caption("Activity since the previous sample"),
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .children((
+                caption("Activity since the previous sample")
+                    .vertical_alignment(VerticalAlignment::Center),
+                rank,
+            )),
         ItemsRepeater::new().virtual_source(rows.source(
-            flame_graph::Connection { pane, generation },
+            connection,
             panel.disk_history.clone(),
             reading.history.clone(),
             sender,

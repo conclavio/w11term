@@ -29,6 +29,7 @@ pub enum Kind {
     HealthLogComparison,
     HealthHistoryComparison,
     HealthProcessHandles,
+    HealthProcessStorageHistory,
     CpuProfile,
     PacketCapture,
     SyscallTrace,

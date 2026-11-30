@@ -45,6 +45,7 @@ pub(super) enum ViewState {
     HistoryComparison(history_comparison::State),
     Log(inventory::saved_log::State),
     LogComparison(log_comparison::State),
+    ProcessStorageHistory(process_storage_history::State),
     Loading {
         ticket: Arc<()>,
         comparison: bool,
@@ -79,6 +80,7 @@ impl ViewState {
             Self::HistoryComparison(state) => state.pending(),
             Self::Log(state) => state.pending(),
             Self::LogComparison(state) => state.pending(),
+            Self::ProcessStorageHistory(state) => state.pending(),
             Self::Loading { ticket, .. } => Some(ticket.clone()),
             _ => None,
         }
@@ -91,6 +93,7 @@ impl ViewState {
             Self::HistoryComparison(_) => return history_comparison::TITLE,
             Self::Log(_) => return inventory::saved_log::TITLE,
             Self::LogComparison(_) => return log_comparison::TITLE,
+            Self::ProcessStorageHistory(state) => return state.title(),
             Self::Loading { comparison, .. } | Self::Failed { comparison, .. } => *comparison,
             Self::Ready { loaded, .. } => loaded.document.after.is_some(),
         };
@@ -118,6 +121,9 @@ impl ViewState {
         if let Self::LogComparison(state) = self {
             return state.view(export_idle, ctx);
         }
+        if let Self::ProcessStorageHistory(state) = self {
+            return state.view(ctx);
+        }
         let mut action = None;
         let mut back = None;
         let body = match self {
@@ -125,7 +131,8 @@ impl ViewState {
             | Self::History(_)
             | Self::HistoryComparison(_)
             | Self::Log(_)
-            | Self::LogComparison(_) => unreachable!(),
+            | Self::LogComparison(_)
+            | Self::ProcessStorageHistory(_) => unreachable!(),
             Self::Loading { .. } => caption("Opening saved SSH Health data…").into(),
             Self::Failed { error, .. } => caption(&document::display(error)).into(),
             Self::Ready {

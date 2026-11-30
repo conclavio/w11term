@@ -37,7 +37,7 @@ mod services;
 pub use pressure::{PressureStalls, ResourceStalls};
 pub use process_details::{ProcessDetails, ServiceMainProcess};
 pub use process_handles::{HandleChange, HandleRow, ProcessHandle, ProcessHandles, SocketDetails};
-pub use processes::{Process, ProcessSample, Processes};
+pub use processes::{Process, ProcessSample, ProcessScope, Processes, StorageRates};
 pub use record::{
     HISTORY_INTERVAL, HISTORY_SLOTS, RECORD_MAX_SECONDS, Recording, validate_record_duration,
 };
@@ -52,6 +52,7 @@ const DEADLINE: Duration = Duration::from_secs(4);
 const MAX_OUTPUT: usize = 256 * 1024;
 const PROCESS_DEADLINE: Duration = Duration::from_secs(7);
 const PROCESS_MAX_OUTPUT: usize = 768 * 1024;
+const STORAGE_MAX_OUTPUT: usize = 1024 * 1024;
 const MAX_CPUS: usize = 4096;
 const MAX_MOUNTS: usize = 2048;
 
@@ -97,27 +98,32 @@ impl Target {
     /// Cancel if the pane retires this session or the sidebar drops its sender.
     pub fn sample_blocking(
         self,
-        include_processes: bool,
+        processes: impl Into<ProcessScope>,
         mut cancel: oneshot::Receiver<()>,
     ) -> Result<Snapshot> {
+        let processes = processes.into();
         super::NETWORK.block_on(async {
             tokio::select! {
                 biased;
                 _ = &mut cancel => bail!("SSH Health was canceled"),
-                result = self.sample(include_processes) => result,
+                result = self.sample(processes) => result,
             }
         })
     }
 
-    async fn sample(&self, include_processes: bool) -> Result<Snapshot> {
-        let (deadline, limit, args) = if include_processes {
-            (
+    async fn sample(&self, processes: ProcessScope) -> Result<Snapshot> {
+        let (deadline, limit, args) = match processes {
+            ProcessScope::None => (DEADLINE, MAX_OUTPUT, ""),
+            ProcessScope::Basic => (
                 PROCESS_DEADLINE,
                 PROCESS_MAX_OUTPUT,
                 " w11term-health processes",
-            )
-        } else {
-            (DEADLINE, MAX_OUTPUT, "")
+            ),
+            ProcessScope::Storage => (
+                PROCESS_DEADLINE,
+                STORAGE_MAX_OUTPUT,
+                " w11term-health processes-io",
+            ),
         };
         let command = format!("/bin/sh -c {}{args}", triage::quote(PROBE));
         parse(
@@ -466,9 +472,8 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
             "pressure" => pressure.record(fields),
             "network" | "network-end" => network.record(raw_line),
             "block-io" | "block-io-end" => block_io.record(raw_line),
-            kind @ ("process-units" | "process" | "process-linked" | "process-end") => {
-                processes.record(kind, fields)?
-            }
+            kind @ ("process-units" | "process-io-units" | "process" | "process-linked"
+            | "process-io-linked" | "process-end") => processes.record(kind, fields)?,
             _ => bail!("Unknown record in Linux Health reply"),
         }
     }

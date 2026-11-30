@@ -381,6 +381,172 @@ async fn native_ssh_health_samples_without_blocking_the_shell() {
     server.abort();
 }
 
+#[test]
+#[ignore = "opens two saved process I/O histories and verifies their native comparison"]
+fn native_saved_process_storage_histories_compare_on_one_scale() {
+    use std::num::NonZeroU32;
+    use w11term::ssh::health::{
+        HISTORY_SLOTS,
+        process_io::{
+            StorageInterval,
+            history::{Observation, Report, Status},
+        },
+    };
+
+    let state = tempfile::tempdir().unwrap();
+    let path = state.path();
+    fs::write(path.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    let earlier = chrono::DateTime::parse_from_rfc3339("2026-11-01T01:59:55-07:00").unwrap();
+    let later = chrono::DateTime::parse_from_rfc3339("2026-11-01T01:00:10-08:00").unwrap();
+    let observation = |time, read, write| {
+        Some(Observation::new(
+            time,
+            StorageInterval {
+                elapsed: Duration::from_secs(5),
+                read,
+                write,
+            },
+        ))
+    };
+    let mut before = std::array::from_fn(|_| None);
+    before[HISTORY_SLOTS - 3] = observation(earlier, Some(1024), Some(2048));
+    before[HISTORY_SLOTS - 1] = observation(later, Some(0), Some(3072));
+    let mut after = std::array::from_fn(|_| None);
+    after[HISTORY_SLOTS - 3] = observation(earlier, Some(1024), Some(2048));
+    after[HISTORY_SLOTS - 2] = observation(later - chrono::Duration::seconds(5), None, Some(0));
+    after[HISTORY_SLOTS - 1] = observation(later, Some(8192), Some(1024));
+    for (name, host, pid, started, buckets) in [
+        ("before.json", "before.example", 42, 7, before),
+        ("after.json", "after.example", 84, 71, after),
+    ] {
+        Report::new(
+            (host, "fixture", 22),
+            (NonZeroU32::new(pid).unwrap(), started),
+            later,
+            Status::Paused,
+            buckets,
+        )
+        .write(fs::File::create(path.join(name)).unwrap())
+        .unwrap();
+    }
+    drive_gui("ssh-process-storage-comparison-ui.ps1", path);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "watches verified process storage rates over a sibling SSH channel"]
+async fn native_ssh_process_storage_history_pauses_resumes_and_stops_on_reuse() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("pty-trace", ""),
+        ("process-storage-watch-trace", ""),
+        ("process-details-mode", "same-directory"),
+        ("process-io-mode", "ok"),
+        (
+            "health-sample",
+            concat!(
+                "w11term-health-v1\nuptime\t100.00\nload\t0.1\t0.2\t0.3\n",
+                "cpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\nend\n",
+            ),
+        ),
+        (
+            "health-process-sample",
+            "process-units\t100.00\t100\t4096\nprocess-linked\t42\t1\t7\t4\t2\t14\tworker\nprocess-end\tcomplete\n",
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-process-storage-watch-ui.ps1", &ssh, state.path());
+
+    let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(pty.lines().count(), 1);
+    let shell = pty.trim();
+    let trace = fs::read_to_string(root.join("process-storage-watch-trace")).unwrap();
+    assert!(trace.lines().count() >= 5, "{trace}");
+    assert!(trace.lines().all(|channel| channel != shell), "{trace}");
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "drives the native disk and process views with two Linux storage I/O samples"]
+async fn native_ssh_health_ranks_process_storage_io_on_the_active_connection() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("pty-trace", ""),
+        (
+            "health-sample",
+            concat!(
+                "w11term-health-v1\nuptime\t100.00\nload\t0.1\t0.2\t0.3\n",
+                "cpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\n",
+                "block-io\t259\t0\tnvme0n1\t15\t100\t200\t8000\t7\n",
+                "block-io-end\t100.00\tcomplete\nend\n",
+            ),
+        ),
+        (
+            "health-process-sample",
+            "process-units\t105.00\t100\t4096\nprocess-linked\t42\t1\t7\t4\t2\t14\treader\nprocess-end\tcomplete\n",
+        ),
+        (
+            "health-io-sample",
+            concat!(
+                "process-io-units\t100.00\t100\t4096\n",
+                "process-io-linked\t42\t1\t7\t4\t2\t14\treader\t1000\t0\n",
+                "process-io-linked\t60\t1\t8\t4\t2\t14\twriter\t0\t2000\n",
+                "process-io-linked\t99\t1\t5\t4\t2\t14\thidden\t-\t-\n",
+                "process-io-linked\t101\t1\t4\t4\t2\t14\told\t0\t0\n",
+                "process-end\tcomplete\n"
+            ),
+        ),
+        (
+            "health-io-sample-next",
+            concat!(
+                "process-io-units\t105.00\t100\t4096\n",
+                "process-io-linked\t42\t1\t7\t4\t2\t14\treader\t6120\t0\n",
+                "process-io-linked\t60\t1\t8\t4\t2\t14\twriter\t0\t22480\n",
+                "process-io-linked\t99\t1\t5\t4\t2\t14\thidden\t-\t-\n",
+                "process-io-linked\t101\t1\t5\t4\t2\t14\treplacement\t99999\t99999\n",
+                "process-end\tpartial\n"
+            ),
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-process-storage-ui.ps1", &ssh, state.path());
+
+    let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+    let shell_channels: Vec<_> = shell.lines().collect();
+    assert_eq!(shell_channels.len(), 1, "{shell}");
+    let trace = fs::read_to_string(root.join("health-trace")).unwrap();
+    let storage_channels: Vec<_> = trace
+        .lines()
+        .filter_map(|line| line.strip_prefix("process-io-probe "))
+        .collect();
+    assert!(storage_channels.len() >= 2, "{trace}");
+    assert!(!storage_channels.contains(&shell_channels[0]), "{trace}");
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens a bounded capture draft from an SSH Health interface and checks its connection"]
 async fn native_ssh_health_opens_packet_capture_on_the_selected_connection() {

@@ -131,6 +131,7 @@ mod tests {
             folded: String::new(),
             cpu: None,
             resident: 0,
+            storage: None,
         }
     }
 

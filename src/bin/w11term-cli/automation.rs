@@ -46,6 +46,7 @@ pub(super) fn parse(
     let mut overwrite = false;
     let mut output_path = None;
     let mut processes = false;
+    let mut process_io = false;
     let mut recording_seconds = None;
     let mut process_pid = None;
     let mut process_start_ticks = None;
@@ -406,6 +407,10 @@ pub(super) fn parse(
             "--processes" if verb == "ssh-health-snapshot" => {
                 ensure!(!processes, "specify --processes only once");
                 processes = true;
+            }
+            "--process-io" if verb == "ssh-health-snapshot" => {
+                ensure!(!process_io, "specify --process-io only once");
+                process_io = true;
             }
             "--seconds" if matches!(verb, "ssh-health-record" | "ssh-descriptor-record") => {
                 ensure!(recording_seconds.is_none(), "specify --seconds only once");
@@ -908,6 +913,7 @@ pub(super) fn parse(
                 .transpose()
                 .context("--connection-generation requires a positive integer")?,
             processes,
+            process_io,
             output_file: output_file.map(|file| file.path),
         },
         "ssh-health-history" => Request::SshHealthHistory {
@@ -1395,20 +1401,31 @@ mod tests {
                 pane: 7,
                 connection_generation: None,
                 processes: false,
+                process_io: false,
                 output_file: None
             }
         ));
         assert!(
             matches!(invoke(&["--pane", "7", "--connection-generation", "2", "--processes", "--output-file", "health.json"]).unwrap(),
-            Request::SshHealthSnapshot { pane: 7, connection_generation: Some(generation), processes: true, output_file: Some(path) }
+            Request::SshHealthSnapshot { pane: 7, connection_generation: Some(generation), processes: true, process_io: false, output_file: Some(path) }
                 if generation.get() == 2 && path.is_absolute())
         );
+        let storage = invoke(&["--pane", "7", "--process-io"]).unwrap();
+        assert!(matches!(
+            storage,
+            Request::SshHealthSnapshot {
+                process_io: true,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(storage).unwrap()["process_io"], true);
         for args in [
             &[][..],
             &["--pane", "0"],
             &["--pane", "7", "--pane", "9"],
             &["--pane", "7", "--connection-generation", "0"],
             &["--pane", "7", "--processes", "--processes"],
+            &["--pane", "7", "--process-io", "--process-io"],
             &["--pane", "7", "--overwrite"],
         ] {
             assert!(invoke(args).is_err(), "{args:?}");

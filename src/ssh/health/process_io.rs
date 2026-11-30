@@ -3,6 +3,8 @@ use anyhow::{Context, Result, ensure};
 use std::{num::NonZeroU32, time::Duration};
 use tokio::sync::oneshot;
 
+pub mod history;
+
 const PROBE: &str = concat!(
     "# w11term-health-process-io-v1\n",
     include_str!("../health-process-identity.sh"),
@@ -37,6 +39,34 @@ struct Sample {
     uptime: Duration,
     storage: [Option<u64>; STORAGE.len()],
     calls: [Option<u64>; CALLS.len()],
+}
+
+pub struct StorageSample {
+    uptime: Duration,
+    read: Option<u64>,
+    write: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+pub struct StorageInterval {
+    pub elapsed: Duration,
+    pub read: Option<u64>,
+    pub write: Option<u64>,
+}
+
+impl StorageSample {
+    pub fn rates_since(&self, before: &Self) -> Option<StorageInterval> {
+        let elapsed = comparable_interval(self.uptime, before.uptime)?;
+        Some(StorageInterval {
+            elapsed,
+            read: self
+                .read
+                .and_then(|after| rate(before.read, after, 1, elapsed)),
+            write: self
+                .write
+                .and_then(|after| rate(before.write, after, 1, elapsed)),
+        })
+    }
 }
 
 pub struct IoReading {
@@ -74,19 +104,19 @@ fn readings<'a>(
         .zip(after)
         .filter_map(move |(((_, label, unit), before), after)| {
             let total = (*after)?;
-            let rate = before
-                .and_then(|before| total.checked_sub(before))
-                .and_then(|delta| {
-                    let scale = if matches!(unit, Unit::Calls) { 10 } else { 1 };
-                    units_per_second(u128::from(delta) * scale, interval)
-                });
+            let scale = if matches!(unit, Unit::Calls) { 10 } else { 1 };
             Some(IoReading {
                 label,
                 unit: *unit,
                 total,
-                rate,
+                rate: rate(*before, total, scale, interval),
             })
         })
+}
+
+fn rate(before: Option<u64>, after: u64, scale: u128, interval: Duration) -> Option<u64> {
+    let delta = after.checked_sub(before?)?;
+    units_per_second(u128::from(delta) * scale, interval)
 }
 
 impl Target {
@@ -109,21 +139,33 @@ impl Target {
         )?;
         parse(&response)
     }
+
+    pub fn process_storage_sample_blocking(
+        self,
+        pid: NonZeroU32,
+        started: u64,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<StorageSample> {
+        let command = format!(
+            "/bin/sh -c {} w11term-health-process-io {pid} {started} watch",
+            triage::quote(PROBE),
+        );
+        let response = self.read_blocking(
+            "SSH process storage I/O",
+            command,
+            Duration::from_secs(4),
+            1024,
+            cancel,
+        )?;
+        parse_storage(&response)
+    }
 }
 
 fn parse(raw: &[u8]) -> Result<IoSnapshot> {
-    ensure!(raw.ends_with(b"end\n"), "Incomplete process I/O response");
-    let mut lines = std::str::from_utf8(raw)?.lines();
-    ensure!(
-        lines.next() == Some("w11term-health-process-io-v1"),
-        "Invalid process I/O response"
-    );
+    let mut lines = reply(raw)?;
     let before = sample(&mut lines, "sample\tbefore\t")?;
     let after = sample(&mut lines, "sample\tafter\t")?;
-    ensure!(
-        lines.next() == Some("end") && lines.next().is_none(),
-        "Incomplete process I/O response"
-    );
+    finish_reply(&mut lines)?;
     let interval = comparable_interval(after.uptime, before.uptime)
         .context("No comparable interval between I/O samples")?;
     Ok(IoSnapshot {
@@ -131,6 +173,42 @@ fn parse(raw: &[u8]) -> Result<IoSnapshot> {
         before,
         after,
     })
+}
+
+fn parse_storage(raw: &[u8]) -> Result<StorageSample> {
+    let mut lines = reply(raw)?;
+    let reading = sample(&mut lines, "sample\twatch\t")?;
+    finish_reply(&mut lines)?;
+    let [read, write, canceled] = reading.storage;
+    ensure!(
+        (read.is_some() || write.is_some())
+            && canceled.is_none()
+            && reading.calls.iter().all(Option::is_none),
+        "Invalid process storage I/O counters"
+    );
+    Ok(StorageSample {
+        uptime: reading.uptime,
+        read,
+        write,
+    })
+}
+
+fn reply(raw: &[u8]) -> Result<std::str::Lines<'_>> {
+    ensure!(raw.ends_with(b"end\n"), "Incomplete process I/O response");
+    let mut lines = std::str::from_utf8(raw)?.lines();
+    ensure!(
+        lines.next() == Some("w11term-health-process-io-v1"),
+        "Invalid process I/O response"
+    );
+    Ok(lines)
+}
+
+fn finish_reply(lines: &mut std::str::Lines<'_>) -> Result<()> {
+    ensure!(
+        lines.next() == Some("end") && lines.next().is_none(),
+        "Incomplete process I/O response"
+    );
+    Ok(())
 }
 
 fn sample(lines: &mut std::str::Lines<'_>, prefix: &str) -> Result<Sample> {
@@ -184,6 +262,35 @@ fn sample(lines: &mut std::str::Lines<'_>, prefix: &str) -> Result<Sample> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watcher_uses_elapsed_linux_time_and_keeps_directions_independent() -> Result<()> {
+        let probe = |uptime, counters: &str| {
+            parse_storage(
+                format!("w11term-health-process-io-v1\nsample\twatch\t{uptime}\n{counters}\nsample-end\nend\n").as_bytes()
+            )
+        };
+        let before = probe("100", "read_bytes\t2000\nwrite_bytes\t8000")?;
+        let after = probe("105", "read_bytes\t2000\nwrite_bytes\t18240")?;
+        let rates = after.rates_since(&before).unwrap();
+        assert_eq!(rates.elapsed, Duration::from_secs(5));
+        assert_eq!(rates.read, Some(0));
+        assert_eq!(rates.write, Some(2048));
+        let unavailable = probe("110", "read_bytes\t100")?;
+        let rates = unavailable.rates_since(&after).unwrap();
+        assert_eq!(rates.read, None);
+        assert_eq!(rates.write, None);
+        let write_only = probe("110", "write_bytes\t28480")?;
+        assert_eq!(write_only.rates_since(&after).unwrap().write, Some(2048));
+        assert!(before.rates_since(&after).is_none());
+        assert!(
+            probe("140", "write_bytes\t28480")?
+                .rates_since(&after)
+                .is_none()
+        );
+        assert!(probe("140", "syscr\t4").is_err());
+        Ok(())
+    }
 
     #[test]
     fn preserves_zero_and_unavailable_rates_without_subtracting_cancelled_writes() -> Result<()> {

@@ -1019,6 +1019,29 @@ impl server::Handler for Peer {
         }
         #[cfg(feature = "ui-smoke")]
         if command.starts_with(b"/bin/sh -c '# w11term-health-process-io-v1")
+            && command.ends_with(b" w11term-health-process-io 42 7 watch")
+            && let Ok(response) = fs::read(self.root.join("process-storage-watch"))
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("process-storage-watch-trace"))?,
+                "{c}"
+            )?;
+            s.channel_success(c)?;
+            if response == b"changed" {
+                s.extended_data(c, 1, b"This PID now belongs to a different process. Select a current process in SSH Health.\n".to_vec())?;
+                s.exit_status_request(c, 1)?;
+            } else {
+                s.data(c, response)?;
+                s.exit_status_request(c, 0)?;
+            }
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-process-io-v1")
             && command.ends_with(b" w11term-health-process-io 42 7")
             && let Ok(mode) = fs::read_to_string(self.root.join("process-io-mode"))
         {
@@ -1432,11 +1455,15 @@ impl server::Handler for Peer {
         if command.starts_with(b"/bin/sh -c '# w11term-health-v1")
             && let Ok(mode) = fs::read_to_string(self.root.join("health-mode"))
         {
-            let include_processes = command.ends_with(b" w11term-health processes");
+            let include_storage = command.ends_with(b" w11term-health processes-io");
+            let include_processes =
+                include_storage || command.ends_with(b" w11term-health processes");
             let mut trace = fs::OpenOptions::new()
                 .append(true)
                 .open(self.root.join("health-trace"))?;
-            if include_processes {
+            if include_storage {
+                writeln!(trace, "process-io-probe {c}")?;
+            } else if include_processes {
                 writeln!(trace, "process-probe {c}")?;
             }
             writeln!(trace, "probe {c}")?;
@@ -1447,13 +1474,25 @@ impl server::Handler for Peer {
             s.channel_success(c)?;
             let handle = s.handle();
             let response = if mode == "oversize" {
-                vec![b'x'; (if include_processes { 768 } else { 256 }) * 1024 + 1]
+                let kib = if include_storage {
+                    1024
+                } else if include_processes {
+                    768
+                } else {
+                    256
+                };
+                vec![b'x'; kib * 1024 + 1]
             } else {
                 let mut response = fs::read(self.root.join("health-sample"))?;
                 if include_processes {
                     anyhow::ensure!(response.ends_with(b"end\n"));
                     response.truncate(response.len() - b"end\n".len());
-                    response.extend(fs::read(self.root.join("health-process-sample"))?);
+                    let file = if include_storage {
+                        "health-io-sample"
+                    } else {
+                        "health-process-sample"
+                    };
+                    response.extend(fs::read(self.root.join(file))?);
                     response.extend_from_slice(b"end\n");
                 }
                 response

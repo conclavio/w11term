@@ -1787,6 +1787,10 @@ To open a self-contained comparison, use `open-diagnostic --window ID --kind hea
 
 Use `open-diagnostic --window ID --kind health-process-handles --file REPORT` or launch `w11term --open-health-handles REPORT` to inspect a saved open-handle snapshot or a report with an embedded baseline.
 
+Use `open-diagnostic --window ID --kind health-process-storage-history --file REPORT` or launch `w11term --open-health-process-storage-history REPORT` to reopen a **Save storage history…** report. It contains the verified SSH endpoint, PID and Linux start time, and 24 five-second buckets. Each observed bucket records the Windows-local sample timestamp, actual elapsed Linux seconds, and separate read and write rates in bytes per second. JSON `null` preserves gaps and unavailable rates. The viewer restores both charts and displays the sample times using the viewing machine’s Windows time zone.
+
+Add `--compare-with AFTER` to either command to show Before and After on a common chart scale. The comparison keeps each report’s process identity, displays the number of measured buckets for each direction, and shows the change between the observed peaks when both exist. Interval rows align by age within each report and keep their individual sample times.
+
 Add `--compare-with AFTER` to either command to compare two independently saved snapshots offline, with `REPORT` as Before. The recorded SSH endpoint, user, PID, and process start ticks must match. When both samples record a `boot_id`, it must match too. Missing boot IDs are accepted and flagged in the comparison view.
 
 For a text report from **Save log snapshot**, use `open-diagnostic --window ID --kind health-log --file PATH` or launch `w11term --open-health-log PATH`. The read-only viewer restores the saved scope, pages through the captured log offline, and supports literal or regex search.
@@ -1859,9 +1863,15 @@ Add `--compare-with AFTER` to either command to compare two saved SSH logs offli
 
 Use `w11term-cli compare-ssh-health BEFORE AFTER` to compare saved snapshots from the command line. One self-contained comparison file is also accepted as input. The default output is Markdown. Add `--changes-only` to keep just changed readings and coverage changes, or use `--format json` to create a self-contained file for the viewer. Use `--output-file PATH` to save to a new file.
 
+#### Check saved SSH Health snapshot budgets
+
 Run `w11term-cli check-ssh-health BEFORE AFTER` with one or more of `--max-cpu-increase-pp N`, `--max-memory-drop-mib N`, and `--max-io-full-increase-pp N` to enforce regression budgets. A single self-contained comparison file also works. CPU checks aggregate utilization. Memory checks the loss of available memory. I/O checks the increase in the 10-second full-stall average. Percentage-point limits accept up to two decimals. Memory limits use whole MiB.
 
-Exit code 0 means all requested readings were available and within their limits. Exit code 2 means at least one measured change exceeded its limit. A stale snapshot gives exit code 1. Missing data gives exit code 1 when no available reading exceeds a limit. The JSON report includes the before and after readings, observed increase or loss, and each check outcome. Values use bytes for memory and hundredths of a percentage point for CPU and I/O. Add `--output-file PATH` to save the report on any of these outcomes.
+For process storage I/O, collect both snapshots with `ssh-health-snapshot --process-io` or save them while the **Storage I/O** sort is active. Use `--max-process-read-increase-bps 'worker name=1048576'` or `--max-process-write-increase-bps 'worker name=524288'`. Each limit uses whole bytes per second and sums all processes whose name exactly matches, including case. Repeat a flag for another process. A lower After rate counts as zero increase.
+
+For a process budget to pass, both reports need complete scans of the processes visible to the SSH account and a measured rate for every matching process. An absent group, missing interval, or partial Before reading leaves the budget inconclusive. A partial After rate can prove an exceedance when its measured increase already exceeds the limit. Process checks include the exact name in `process`. When applicable, `before_lower_bound` or `after_lower_bound` marks a reported group sum as a lower bound and `minimum_observed` gives the increase established by a complete Before reading and a partial After reading.
+
+Exit code 0 means all requested readings were available and within their limits. Exit code 2 means at least one measured change exceeded its limit. A stale snapshot gives exit code 1. Missing data gives exit code 1 when no available reading proves an exceedance. The JSON report includes the before and after readings, observed increase or loss, and each check outcome. Values use bytes for memory, bytes per second for process storage, and hundredths of a percentage point for CPU and I/O pressure. Add `--output-file PATH` to save the report on any of these outcomes.
 
 With `--kind syscall-trace`, use `--working-report PATH` to attach the capture report for a single `--file` trace. Use `--failing-report PATH` for a single `--compare-with` trace. The viewer checks each report against the bytes it loads and includes the capture outcome and preset from the first view. Direct `open-diagnostic` requests use `working_report` and `failing_report` with absolute paths. The same flags work with `w11term --open-syscall-trace` when launching a diagnostic window directly.
 
@@ -2201,11 +2211,11 @@ $comparisonExit = $LASTEXITCODE
 
 ### Collect an SSH Health snapshot
 
-Run `w11term-cli ssh-health-snapshot --pane ID [--connection-generation N] [--processes] [--output-file PATH]` against a connected Linux SSH pane. The command takes two bounded readings on sibling SSH channels and waits one second between them. The interactive pane remains available and the command leaves focus and the sidebar alone. Add `--processes` to include process CPU and resident memory.
+Run `w11term-cli ssh-health-snapshot --pane ID [--connection-generation N] [--processes] [--process-io] [--output-file PATH]` against a connected Linux SSH pane. The command takes two bounded readings on sibling SSH channels and waits one second between them. The interactive pane remains available and the command leaves focus and the sidebar alone. Add `--processes` to include process CPU and resident memory, or use `--process-io` to include those readings and process storage I/O.
 
 The reply includes `pane` and `connection_generation`. It includes the versioned `snapshot` object by default. With `--output-file`, it writes the snapshot to a new JSON file and returns `snapshot_path`. The file opens in the SSH Health viewer and uses Windows-local offsets for both sample timestamps. A requested generation must match the pane's current authenticated connection. Closing or replacing that connection interrupts collection.
 
-The direct request uses `verb: "ssh-health-snapshot"` with `pane`, optional `connection_generation`, optional `processes` (default false), and optional absolute `output_file`.
+The direct request uses `verb: "ssh-health-snapshot"` with `pane`, optional `connection_generation`, optional booleans `processes` and `process_io` (both default false), and optional absolute `output_file`. When collected, `snapshot.processes.storage_io` includes `readable_processes`, `interval_seconds`, and `baseline_partial`. Each process entry then has a `storage_io` object with `read_bytes_per_second` and `write_bytes_per_second`, or `null` if its rate is unavailable. The interval and baseline coverage are `null` when the samples cannot be compared.
 
 ### Save retained SSH Health history
 

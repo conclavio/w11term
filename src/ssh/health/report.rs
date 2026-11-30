@@ -1,4 +1,4 @@
-use super::{CpuUsage, PacketProblemReading, Processes, Snapshot, Target};
+use super::{CpuUsage, PacketProblemReading, ProcessScope, Processes, Snapshot, Target};
 use anyhow::{Context, Result, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
@@ -199,6 +199,7 @@ impl Report {
                 _ => None,
             });
         let readings = sample.readings(previous);
+        let storage = sample.readable_storage();
         let entries: Vec<_> = readings
             .iter()
             .map(|(process, cpu)| {
@@ -212,19 +213,39 @@ impl Report {
                 if let Some(parent) = process.parent_pid {
                     entry["parent_pid"] = json!(parent);
                 }
+                if storage.is_some() {
+                    entry["storage_io"] =
+                        readings
+                            .storage_rates(process)
+                            .map_or(Value::Null, |rates| {
+                                json!({
+                                    "read_bytes_per_second": rates.read,
+                                    "write_bytes_per_second": rates.write,
+                                })
+                            });
+                }
                 entry
             })
             .collect();
-        json!({
+        let mut report = json!({
             "state": if sample.partial { "partial" } else { "complete" },
             "cpu_baseline_partial": previous.map(|sample| sample.partial),
             "entries": entries
-        })
+        });
+        if let Some(readable) = storage {
+            let elapsed = readings.storage_elapsed();
+            report["storage_io"] = json!({
+                "readable_processes": readable,
+                "interval_seconds": elapsed.map(|interval| interval.as_secs_f64()),
+                "baseline_partial": elapsed.and(previous).map(|sample| sample.partial),
+            });
+        }
+        report
     }
 }
 
 impl Target {
-    pub(crate) async fn collect_report(&self, processes: bool) -> Result<Report> {
+    pub(crate) async fn collect_report(&self, processes: ProcessScope) -> Result<Report> {
         let first = self
             .sample(processes)
             .await

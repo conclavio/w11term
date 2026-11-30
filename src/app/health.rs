@@ -1,7 +1,7 @@
 use super::*;
 use tokio::sync::oneshot;
 use w11term::diagnostic_text::bytes;
-use w11term::ssh::health::{Process, Processes, Snapshot};
+use w11term::ssh::health::{Process, ProcessScope, Processes, Snapshot};
 
 mod block_io;
 mod command_logs;
@@ -15,6 +15,7 @@ mod pressure;
 mod process_handles;
 mod process_inspection;
 mod process_list;
+mod process_storage_history;
 mod process_tools;
 mod recording;
 mod report;
@@ -56,6 +57,10 @@ pub enum Action {
     Processes(process_list::Action),
     ProcessHandles(process_handles::Action),
     ProcessInspection(process_inspection::Action),
+    SavedProcessStorageLoaded(
+        Arc<()>,
+        Result<Option<Box<process_storage_history::Loaded>>, String>,
+    ),
     CaptureInterface(flame_graph::Connection, String),
     ToggleNetworkHistory(flame_graph::Connection, network::InterfaceId),
     ToggleDiskHistory(flame_graph::Connection, disk::Device),
@@ -92,7 +97,7 @@ pub enum Action {
 struct Pending {
     ticket: Arc<()>,
     _cancel: oneshot::Sender<()>,
-    include_processes: bool,
+    processes: ProcessScope,
 }
 
 struct Reading {
@@ -116,6 +121,7 @@ struct Rankings {
     cpu_partial: bool,
     memory_partial: bool,
     process_rows: Arc<[process_list::Row]>,
+    storage: Option<process_list::StorageCoverage>,
 }
 
 #[derive(Default)]
@@ -260,10 +266,21 @@ impl Panel {
                 })
     }
 
-    fn wants_processes(&self) -> bool {
-        self.processes.is_some()
+    fn process_scope(&self) -> ProcessScope {
+        if self
+            .processes
+            .as_ref()
+            .is_some_and(process_list::Browser::wants_storage)
+        {
+            ProcessScope::Storage
+        } else if self.processes.is_some()
             || self.expanded[Resource::Cpu as usize]
             || self.expanded[Resource::Memory as usize]
+        {
+            ProcessScope::Basic
+        } else {
+            ProcessScope::None
+        }
     }
 
     fn next_process_sample(&self, now: Instant) -> Instant {
@@ -272,7 +289,7 @@ impl Panel {
     }
 
     fn set_expanded(&mut self, index: usize, open: bool) {
-        let was_sampling_processes = self.wants_processes();
+        let was_sampling_processes = self.process_scope();
         self.expanded[index] = open;
         if index == Resource::Disk as usize && !open && self.device_mounts.is_none() {
             self.disk = None;
@@ -280,34 +297,48 @@ impl Panel {
         self.adjust_process_sampling(was_sampling_processes);
     }
 
-    fn adjust_process_sampling(&mut self, was_sampling_processes: bool) {
-        match (was_sampling_processes, self.wants_processes()) {
-            (false, true) => self.next_sample = Some(self.next_process_sample(Instant::now())),
-            (true, false)
-                if self
-                    .pending
-                    .as_ref()
-                    .is_some_and(|pending| pending.include_processes) =>
-            {
-                self.pending = None;
-                self.next_sample = Some(Instant::now() + POLL);
-            }
-            _ => {}
+    fn adjust_process_sampling(&mut self, previous: ProcessScope) {
+        let next = self.process_scope();
+        if next == previous {
+            return;
+        }
+        let now = Instant::now();
+        let canceled = self.pending.as_ref().is_some_and(|pending| {
+            pending.processes != next
+                && pending.processes != ProcessScope::None
+                && (next == ProcessScope::None || pending.processes == ProcessScope::Storage)
+        });
+        if canceled {
+            self.pending = None;
+        }
+        if next != ProcessScope::None {
+            self.next_sample = Some(self.next_process_sample(now));
+        } else if canceled {
+            self.next_sample = Some(now + POLL);
+        }
+    }
+
+    fn open_processes(&mut self, order: process_list::Order) {
+        if self.connection.is_some()
+            && self.saved.is_none()
+            && self.inventory.is_none()
+            && self.device_mounts.is_none()
+            && self.processes.is_none()
+        {
+            self.disk = None;
+            let mut browser = process_list::Browser::new(self.reading.as_ref());
+            browser.order(order);
+            self.processes = Some(browser);
         }
     }
 
     fn process_action(&mut self, action: process_list::Action) {
         use process_list::Action;
-        let was = self.wants_processes();
+        let was = self.process_scope();
         match action {
-            Action::Open
-                if self.connection.is_some()
-                    && self.inventory.is_none()
-                    && self.device_mounts.is_none()
-                    && self.processes.is_none() =>
-            {
-                self.disk = None;
-                self.processes = Some(process_list::Browser::new(self.reading.as_ref()));
+            Action::Open => self.open_processes(process_list::Order::Cpu),
+            Action::OpenStorage(source) if self.resource_is_open(Resource::BlockIo, source) => {
+                self.open_processes(process_list::Order::Storage);
             }
             Action::Back(visit)
                 if self.processes.as_ref().is_some_and(|browser| {
@@ -355,7 +386,7 @@ impl Panel {
     fn finish(
         &mut self,
         result: Result<Box<Snapshot>, String>,
-        included_processes: bool,
+        processes: ProcessScope,
         ctx: &ComponentContext<TerminalApp>,
     ) {
         let Some(connection) = self.connection else {
@@ -404,11 +435,14 @@ impl Panel {
                     browser.replace(self.reading.as_ref());
                 }
                 self.error = None;
-                self.next_sample = Some(if !included_processes && self.wants_processes() {
-                    self.next_process_sample(now)
-                } else {
-                    now + POLL
-                });
+                let requested = self.process_scope();
+                self.next_sample = Some(
+                    if processes != requested && requested != ProcessScope::None {
+                        self.next_process_sample(now)
+                    } else {
+                        now + POLL
+                    },
+                );
             }
             Err(error) => {
                 self.history.interrupt();
@@ -491,8 +525,20 @@ impl Reading {
                     memory_partial: sample.partial,
                     process_rows: measurements
                         .iter()
-                        .map(|(process, cpu)| process_list::Row::from_reading(process, cpu))
+                        .map(|(process, cpu)| {
+                            process_list::Row::from_reading(
+                                process,
+                                cpu,
+                                measurements.storage_rates(process),
+                            )
+                        })
                         .collect(),
+                    storage: sample.readable_storage().map(|readable| {
+                        process_list::StorageCoverage {
+                            readable,
+                            elapsed: measurements.storage_elapsed(),
+                        }
+                    }),
                 })
             }
             _ => None,
@@ -681,6 +727,9 @@ impl TerminalApp {
             {
                 self.process_inspection_action(action, ctx);
             }
+            Action::SavedProcessStorageLoaded(ticket, result) => {
+                self.saved_process_storage_history_loaded(ticket, result, ctx);
+            }
             Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
             Action::ToggleNetworkHistory(source, id) => self.toggle_network_history(source, id),
             Action::ToggleDiskHistory(source, id) => self.toggle_disk_history(source, id),
@@ -752,8 +801,8 @@ impl TerminalApp {
                     .as_ref()
                     .is_some_and(|pending| Arc::ptr_eq(&pending.ticket, &ticket)) =>
             {
-                let included_processes = self.health.pending.take().unwrap().include_processes;
-                self.health.finish(result, included_processes, ctx);
+                let processes = self.health.pending.take().unwrap().processes;
+                self.health.finish(result, processes, ctx);
             }
             _ => {}
         }
@@ -794,6 +843,7 @@ impl TerminalApp {
         if let Some(logs) = self.health.command_logs {
             if self.health_log_session().is_some() {
                 self.poll_descriptor_watch(ctx);
+                self.poll_process_storage_watch(ctx);
                 self.reconcile_inventory(logs.source, ctx);
             } else {
                 self.close_health();
@@ -823,6 +873,7 @@ impl TerminalApp {
         }
         let Some(connection) = connection else { return };
         self.poll_descriptor_watch(ctx);
+        self.poll_process_storage_watch(ctx);
         if self.health.inventory.is_some() {
             self.reconcile_inventory(connection, ctx);
             return;
@@ -855,20 +906,21 @@ impl TerminalApp {
         let target = match session.health_target(connection.generation) {
             Ok(target) => target,
             Err(error) => {
-                self.health.finish(Err(error.to_string()), false, ctx);
+                self.health
+                    .finish(Err(error.to_string()), ProcessScope::None, ctx);
                 return;
             }
         };
         let (cancel, canceled) = oneshot::channel();
         let ticket = Arc::new(());
-        let include_processes = self.health.wants_processes();
-        if include_processes {
+        let processes = self.health.process_scope();
+        if processes != ProcessScope::None {
             self.health.last_process_start = Some(Instant::now());
         }
         self.health.pending = Some(Pending {
             ticket: ticket.clone(),
             _cancel: cancel,
-            include_processes,
+            processes,
         });
         let rejected = Message::Health(Action::Sample(
             ticket.clone(),
@@ -877,7 +929,7 @@ impl TerminalApp {
         ctx.spawn_background_with_rejection(
             move |_| {
                 let result = target
-                    .sample_blocking(include_processes, canceled)
+                    .sample_blocking(processes, canceled)
                     .map(Box::new)
                     .map_err(|error| format!("{error:#}"));
                 Message::Health(Action::Sample(ticket, result))
@@ -1037,8 +1089,8 @@ impl TerminalApp {
                         )),
                         if let Some(handles) = handles {
                             handles.export_menu(can_export, ctx)
-                        } else if process_tool.is_some() {
-                            View::empty()
+                        } else if let Some(tool) = process_tool {
+                            tool.watch_buttons(can_export, ctx)
                         } else {
                             inventory.map_or_else(
                                 || {
