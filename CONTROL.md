@@ -1789,6 +1789,12 @@ For a text report from **Save log snapshot**, use `open-diagnostic --window ID -
 
 For a reopenable SSH log comparison saved as one `.w11log` file, use `open-diagnostic --window ID --kind health-log-comparison --file PATH` or launch `w11term --open-health-log-comparison PATH`. The control reply reports `comparison: true`. The file includes both original snapshots in the saved Before and After order.
 
+#### SSH log comparison JSON
+
+Select **JSON report** when exporting all changes or current results from the log comparison. The report has `kind` equal to `w11term-ssh-log-comparison` and an integer `version` of `1`. Its `metadata` contains the Before and After source names and capture coverage, totals for the comparison, the applied grouping regex if present, and the export scope, sort order, and filter.
+
+Each entry in `rows` contains `category`, `message`, numeric `before_count` and `after_count`, and a signed numeric `delta` equal to After minus Before. `before_line` and `after_line` are the first original line numbers, or `null` where the message is absent. Category values are `new`, `missing`, and `frequency`. Time range endpoints use ISO 8601 timestamps with the viewing machine’s Windows offsets. **Export current results** includes every matching page in the displayed order.
+
 Add `--compare-with AFTER` to either command to compare two saved SSH logs offline. The comparison shows new and missing messages and frequency changes after removing valid leading timestamps.
 
 Use `w11term-cli compare-ssh-health BEFORE AFTER` to compare saved snapshots from the command line. One self-contained comparison file is also accepted as input. The default output is Markdown. Add `--changes-only` to keep just changed readings and coverage changes, or use `--format json` to create a self-contained file for the viewer. Use `--output-file PATH` to save to a new file.

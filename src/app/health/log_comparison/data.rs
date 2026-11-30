@@ -165,16 +165,17 @@ pub(super) struct Row {
 }
 
 impl Row {
-    pub(super) fn change_label(&self, swapped: bool) -> Option<&'static str> {
+    pub(super) fn category(&self, swapped: bool) -> Option<Category> {
         let category = self.occurrences.category()?;
-        Some(
-            if swapped {
-                category.swapped()
-            } else {
-                category
-            }
-            .row_label(),
-        )
+        Some(if swapped {
+            category.swapped()
+        } else {
+            category
+        })
+    }
+
+    pub(super) fn change_label(&self, swapped: bool) -> Option<&'static str> {
+        self.category(swapped).map(Category::row_label)
     }
 }
 

@@ -68,7 +68,7 @@ pub(super) enum Purpose {
     SshLoginReport(String),
     SshLogSnapshot,
     SshLogMatches,
-    SshLogComparisonMarkdown,
+    SshLogComparison,
     SshLogComparisonArchive,
     SshHealthSnapshot,
     SshHealthHistory,
@@ -368,10 +368,12 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
         );
         let setting_sftp_folder = matches!(purpose, Purpose::SftpStartFolder(_));
-        let comparison_formats = matches!(
-            purpose,
-            Purpose::SyscallComparison | Purpose::TriageComparison | Purpose::PacketComparison
-        );
+        let log_comparison = matches!(purpose, Purpose::SshLogComparison);
+        let comparison_formats = log_comparison
+            || matches!(
+                purpose,
+                Purpose::SyscallComparison | Purpose::TriageComparison | Purpose::PacketComparison
+            );
         #[cfg(feature = "ui-smoke")]
         let health_fixture_picker = matches!(
             &purpose,
@@ -1103,7 +1105,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLoginReport(_)
             | Purpose::SshLogSnapshot
             | Purpose::SshLogMatches
-            | Purpose::SshLogComparisonMarkdown
+            | Purpose::SshLogComparison
             | Purpose::SshLogComparisonArchive
             | Purpose::SshHealthSnapshot
             | Purpose::SshHealthHistory
@@ -1167,8 +1169,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshLogMatches => {
                         (w!("Save SSH log matches"), "ssh-log-matches.txt", w!("txt"))
                     }
-                    Purpose::SshLogComparisonMarkdown => (
-                        w!("Export SSH log comparison as Markdown"),
+                    Purpose::SshLogComparison => (
+                        w!("Export SSH log comparison"),
                         "ssh-log-comparison.md",
                         w!("md"),
                     ),
@@ -1282,7 +1284,6 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         | Purpose::SshHealthComparison
                         | Purpose::SshHealthIntervalComparison
                         | Purpose::SshHealthHistoryComparisonMarkdown
-                        | Purpose::SshLogComparisonMarkdown
                 ) {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                     dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
@@ -1299,11 +1300,19 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 if comparison_formats {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-                    dialog.SetFileTypes(&[
+                    let text = if log_comparison {
+                        COMDLG_FILTERSPEC {
+                            pszName: w!("Markdown report (*.md)"),
+                            pszSpec: w!("*.md"),
+                        }
+                    } else {
                         COMDLG_FILTERSPEC {
                             pszName: w!("Text report (*.txt)"),
                             pszSpec: w!("*.txt"),
-                        },
+                        }
+                    };
+                    dialog.SetFileTypes(&[
+                        text,
                         COMDLG_FILTERSPEC {
                             pszName: w!("JSON report (*.json)"),
                             pszSpec: w!("*.json"),
@@ -1316,7 +1325,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 dialog.SetDefaultExtension(extension)?;
                 // The atomic writer creates its own sibling file and reports any write errors.
                 options |= FOS_NOTESTFILECREATE;
-                if comparison_formats
+                if (comparison_formats && !log_comparison)
                     || matches!(
                         purpose,
                         Purpose::CpuComparison | Purpose::SyscallSummaryComparison

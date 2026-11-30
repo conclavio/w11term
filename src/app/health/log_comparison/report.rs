@@ -2,6 +2,8 @@ use super::*;
 use std::io::{self, BufWriter, Write};
 use w11term::{diagnostic_text::markdown_literal, ssh::health::JournalSeverity};
 
+mod json;
+
 const MENU: &str = "Export log comparison";
 const ALL: &str = "Export all changes…";
 const CURRENT: &str = "Export current results…";
@@ -126,6 +128,22 @@ impl Report {
         })
     }
 
+    fn counts(&self) -> [usize; 3] {
+        Category::ALL.map(|category| self.table(category).len)
+    }
+
+    fn sections(&self, mut visit: impl FnMut(Group, &Table) -> io::Result<()>) -> io::Result<()> {
+        match &self.rows {
+            ReportRows::All => {
+                for category in Category::ALL {
+                    visit(Group::Category(category), self.table(category))?;
+                }
+                Ok(())
+            }
+            ReportRows::Current { group, table, .. } => visit(*group, table),
+        }
+    }
+
     fn write(&self, mut output: impl Write) -> io::Result<()> {
         writeln!(output, "# SSH log comparison\n")?;
         writeln!(
@@ -161,7 +179,7 @@ impl Report {
                 }
             }
         }
-        let [new, missing, frequency] = Category::ALL.map(|category| self.table(category).len);
+        let [new, missing, frequency] = self.counts();
         writeln!(
             output,
             "- Captured changes · {new} new · {missing} missing · {frequency} frequency changes · {} unchanged",
@@ -180,20 +198,7 @@ impl Report {
             &self.model.captures[after],
             &self.ranges[1],
         )?;
-        match &self.rows {
-            ReportRows::All => {
-                for category in Category::ALL {
-                    self.write_section(
-                        &mut output,
-                        Group::Category(category),
-                        self.table(category),
-                    )?;
-                }
-            }
-            ReportRows::Current { group, table, .. } => {
-                self.write_section(&mut output, *group, table)?;
-            }
-        }
+        self.sections(|group, table| self.write_section(&mut output, group, table))?;
         output.flush()
     }
 
@@ -298,9 +303,12 @@ impl TerminalApp {
             return;
         };
         let report = Report::freeze(browser, scope);
-        self.begin_text_export(
-            text_export::Subject::SshLogComparisonMarkdown,
-            move |file| report.write(BufWriter::new(file)),
+        self.begin_comparison_export(
+            text_export::Subject::SshLogComparison,
+            move |file, format| match format {
+                file_picker::ComparisonFormat::Text => report.write(BufWriter::new(file)),
+                file_picker::ComparisonFormat::Json => report.write_json(BufWriter::new(file)),
+            },
             ctx,
         );
     }
@@ -339,7 +347,11 @@ mod tests {
         let header = "w11term SSH log snapshot\nSSH dev@example:22\nSystem journal\nRecent entries\nOriginal log timestamps\n\n";
         std::fs::write(&paths[0], format!("{header}extra message\n")).unwrap();
         let warning = "warning ` |` ![unexpected](url) <b>\u{202e}";
-        std::fs::write(&paths[1], format!("{header}{warning}\nnew message\n")).unwrap();
+        let range_header = header.replace(
+            "Recent entries",
+            "From 2026-11-01T00:05:00Z · Before 2026-11-01T09:30:00Z",
+        );
+        std::fs::write(&paths[1], format!("{range_header}{warning}\nnew message\n")).unwrap();
         let cancel = TransferCancel::default();
         let mut browser = Browser::open(Arc::new(()), Source::Snapshots(paths), &cancel).unwrap();
         let selection = Selection {
@@ -375,5 +387,28 @@ mod tests {
             Parser::new(&output)
                 .any(|event| matches!(event, Event::Code(code) if code.as_ref() == expected))
         );
+        let mut json = Vec::new();
+        report.write_json(&mut json).unwrap();
+        let document: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(document["metadata"]["view"]["filter"]["text"], "^warning");
+        let scope = &document["metadata"]["before"]["scope"];
+        assert_eq!(scope["kind"], "time_range");
+        for (bound, instant) in [
+            ("from", "2026-11-01T00:05:00Z"),
+            ("before", "2026-11-01T09:30:00Z"),
+        ] {
+            let expected = chrono::DateTime::parse_from_rfc3339(instant)
+                .unwrap()
+                .with_timezone(&chrono::Local)
+                .to_rfc3339();
+            assert_eq!(scope[bound], expected);
+        }
+        let rows = document["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["message"], warning);
+        assert_eq!(rows[0]["category"], "missing");
+        assert_eq!(rows[0]["delta"], -1);
+        assert_eq!(rows[0]["before_line"], 1);
+        assert!(rows[0]["after_line"].is_null());
     }
 }

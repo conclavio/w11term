@@ -54,12 +54,19 @@ function Set-GroupingRegex([string]$Text) {
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
 }
 
-function Save-Comparison([string]$Choice, [string]$Title, [string]$File, [string]$Suggestion) {
+function Save-Comparison([string]$Choice, [string]$Title, [string]$File, [string]$Suggestion, [switch]$Json) {
     Invoke-NativeMenuAction 'Export log comparison' ($Choice + [char]0x2026)
     $dialog = Wait-OwnedDialog $Title
+    $entered = $File
+    if ($Json) {
+        $null = Wait-Until 'select JSON for the log comparison' {
+            [FixtureDialog]::SelectFileType($dialog, 'JSON report (*.json)')
+        }
+        $entered = Join-Path ([IO.Path]::GetDirectoryName($File)) ([IO.Path]::GetFileNameWithoutExtension($File))
+    }
     $null = Wait-Until 'enter the comparison export path' {
-        [FixtureDialog]::SetCommonDialogFilename($dialog, $file) -or
-            [FixtureDialog]::SetFilename($dialog, $file, $Suggestion)
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $entered) -or
+            [FixtureDialog]::SetFilename($dialog, $entered, $Suggestion)
     }
     $null = Wait-Until 'save the comparison report' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the comparison file is written' { [IO.File]::Exists($file) }
@@ -67,8 +74,14 @@ function Save-Comparison([string]$Choice, [string]$Title, [string]$File, [string
 
 function Export-Comparison([string]$Choice, [string]$Name) {
     $file = Join-Path $State $Name
-    Save-Comparison $Choice 'Export SSH log comparison as Markdown' $file 'ssh-log-comparison.md'
+    Save-Comparison $Choice 'Export SSH log comparison' $file 'ssh-log-comparison.md'
     [IO.File]::ReadAllText($file)
+}
+
+function Export-ComparisonJson([string]$Choice, [string]$Name) {
+    $file = Join-Path $State $Name
+    Save-Comparison $Choice 'Export SSH log comparison' $file 'ssh-log-comparison.json' -Json
+    [IO.File]::ReadAllText($file) | ConvertFrom-Json
 }
 
 function Wait-ReopenedBundle {
@@ -145,6 +158,13 @@ try {
         if (!$all.Contains($expected)) { throw "The full report omitted '$expected'" }
     }
     if ($all.Contains('Applied filter')) { throw 'The full report inherited the applied comparison filter' }
+    $jsonAll = Export-ComparisonJson 'Export all changes' 'comparison-all.json'
+    if ($jsonAll.kind -cne 'w11term-ssh-log-comparison' -or $jsonAll.version -ne 1 -or
+        $jsonAll.metadata.view.scope -cne 'all' -or $null -ne $jsonAll.metadata.view.filter -or
+        $jsonAll.rows.Count -ne 27 -or $jsonAll.metadata.before.dropped_lines -ne 2 -or
+        $jsonAll.metadata.after.scope.kind -cne 'time_range' -or $jsonAll.metadata.counts.unchanged -ne 1) {
+        throw 'The full JSON report lost unfiltered rows or source coverage'
+    }
 
     $off = [System.Windows.Automation.ToggleState]::Off
     $regex = '^NEW MESSAGE 2[0-3]$'
@@ -222,6 +242,15 @@ try {
         !$combined.Contains("$tick retry operation $tick${dot}Frequency changed") -or
         $top -lt 0 -or $next -le $top -or $combined.Contains('special final alert')) {
         throw 'Combined export lost the filter, ranking, or swapped classifications'
+    }
+    $json = Export-ComparisonJson 'Export current results' 'comparison-combined.json'
+    if ($json.metadata.view.category -cne 'all_changes' -or $json.metadata.view.order -cne 'largest_change' -or
+        !$json.metadata.view.filter.regex -or !$json.metadata.view.filter.match_case -or $json.rows.Count -ne 3 -or
+        $json.metadata.before.file_name -cne 'after-log.txt' -or $json.rows[0].message -cne 'new message 23' -or
+        $json.rows[0].category -cne 'missing' -or $json.rows[0].delta -ne -7 -or
+        $json.rows[0].before_count -ne 7 -or $json.rows[0].after_count -ne 0 -or
+        $json.rows[0].before_line -ne 27 -or $null -ne $json.rows[0].after_line) {
+        throw 'The filtered JSON report lost the ranked rows, signs, or source line numbers'
     }
     Click-Comparison 'Swap Before and After logs'
     $null = Wait-Until 'the combined view restores the original role labels' {
@@ -368,6 +397,11 @@ try {
     if (!$groupReport.Contains("Grouping regex $tick $groupPattern $tick") -or
         !$groupReport.Contains('request * failed') -or $groupReport.Contains('request 100 failed')) {
         throw 'Markdown lost the applied grouping or exposed a raw message as a group key'
+    }
+    $groupJson = Export-ComparisonJson 'Export current results' 'grouped-comparison.json'
+    if ($groupJson.metadata.grouping_regex -cne $groupPattern -or $groupJson.rows.Count -ne 1 -or
+        $groupJson.rows[0].message -cne 'request * failed' -or $groupJson.rows[0].delta -ne 1) {
+        throw 'The JSON report lost the applied grouping or the grouped count change'
     }
     Save-Comparison 'Save reopenable log comparison' 'Save SSH log comparison' $groupBundle 'ssh-log-comparison.w11log'
     $reply = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log-comparison','--file',$groupBundle)
