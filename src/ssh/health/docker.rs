@@ -4,6 +4,9 @@ use serde::Deserialize;
 use std::{collections::HashSet, time::Duration};
 use tokio::sync::oneshot;
 
+mod inspect;
+pub use inspect::ContainerDetails;
+
 const DEADLINE: Duration = Duration::from_secs(7);
 const MAX_CONTAINERS: usize = 4096;
 pub const CONTAINER_LOG_LINES: usize = 200;

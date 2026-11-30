@@ -39,6 +39,14 @@ function Get-ContainerLog {
     (Get-ContainerLogDocument).Text
 }
 
+function Get-DockerDetails([string]$Section) {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $id = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, "docker-details-$Section")
+    $element = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
+    if ($element) { $element.Current.Name }
+}
+
 function Has-BothStreams {
     $text = Get-ContainerLog
     if (!$text) { return $false }
@@ -68,6 +76,43 @@ try {
     $field = Wait-Until 'Docker filter' { Find-Element 'Filter Docker containers' }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('nginx restarting')
     $null = Wait-Until 'container filter combines image and state' { Find-Element '1 of 2 containers' }
+    Click-Docker 'Inspect container web'
+    $dot = ' ' + [char]0xb7 + ' '
+    $created = [DateTimeOffset]::Parse('2026-01-01T00:05:00Z').ToLocalTime().ToString(
+        'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $started = [DateTimeOffset]::Parse('2026-07-01T00:05:00Z').ToLocalTime().ToString(
+        'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $null = Wait-Until 'inspector shows limits, mounts, addresses and both seasonal Windows offsets' {
+        $runtime = Get-DockerDetails 'runtime'
+        $configuration = Get-DockerDetails 'configuration'
+        $ports = Get-DockerDetails 'ports'
+        $mounts = Get-DockerDetails 'mounts'
+        $networks = Get-DockerDetails 'networks'
+        $runtime -and $runtime.Contains("Created${dot}$created") -and
+            $runtime.Contains("Last started${dot}$started") -and
+            $runtime.Contains("Restarts${dot}3") -and $runtime.Contains("Exit code${dot}137") -and
+            !$runtime.Contains('Last finished') -and
+            $configuration -and $configuration.Contains("CPU limit${dot}1.5 cores") -and
+            $configuration.Contains("Memory limit${dot}256.0 MiB") -and
+            $mounts -and $mounts.Contains('/srv/site files') -and $mounts.Contains('Read-only') -and
+            $ports -and $ports.Contains('[::1]:8080') -and $ports.Contains("443/tcp${dot}Exposed only") -and
+            $networks -and $networks.Contains("bridge${dot}172.17.0.2")
+    }
+    Assert-LiveShell 'shell-during-docker-inspection/'
+    $inspectMode = Join-Path $fixture 'docker-inspect-mode'
+    [IO.File]::WriteAllText($inspectMode, 'replaced')
+    Click-Docker 'Refresh container details'
+    $null = Wait-Until 'a different returned Docker ID keeps the last successful inspection' {
+        $runtime = Get-DockerDetails 'runtime'
+        $runtime -and $runtime.Contains("Restarts${dot}3") -and !$runtime.Contains('999') -and
+            (Get-NativeTextLabels | Where-Object { $_.Contains('Docker no longer reports the selected container ID') })
+    }
+    [IO.File]::WriteAllText($inspectMode, 'ok')
+    Click-Docker 'Back to containers'
+    $null = Wait-Until 'return from inspection keeps the container filter' {
+        $filter = Find-Element 'Filter Docker containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'nginx restarting'
+    }
     Click-Docker 'Logs for web'
     $null = Wait-Until 'stdout and stderr appear in SSH arrival order' { Has-BothStreams }
     $winter = Local-LogTimestamp '2026-01-01T00:05:00Z' '.001020300'
@@ -83,7 +128,6 @@ try {
     $toggle = [System.Windows.Automation.TogglePattern]::Pattern
     $clockName = 'Windows local timestamps'
     $checkBoxType = [System.Windows.Automation.ControlType]::CheckBox
-    $dot = ' ' + [char]0xb7 + ' '
     $query.GetCurrentPattern($value).SetValue($winter)
     Click-Docker 'Find'
     $timeMatch = "Match 1 of 1${dot}line 1"
@@ -104,6 +148,12 @@ try {
     Click-Docker 'Next match'
     $stderrMatch = "Match 2 of 3${dot}line 2"
     $null = Wait-Until 'next match reaches the stderr line' { Find-Element $stderrMatch }
+    Click-Docker 'Inspect container web'
+    $null = Wait-Until 'the same container can be inspected from its logs' { Get-DockerDetails 'runtime' }
+    Click-Docker 'Back to container logs'
+    $null = Wait-Until 'the log search and selection return after inspection' {
+        (Find-Element $stderrMatch) -and (Has-BothStreams)
+    }
     [IO.File]::WriteAllText($mode, 'daemon-denied')
     Click-Docker 'Refresh container logs'
     $null = Wait-Until 'daemon error is visible and prior logs are retained' {

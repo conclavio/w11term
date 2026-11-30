@@ -6673,6 +6673,22 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     )
     .unwrap();
     fs::write(root.join("docker-mode"), "hold").unwrap();
+    fs::write(root.join("docker-inspect-mode"), "ok").unwrap();
+    fs::write(
+        root.join("docker-inspect"),
+        json!({
+            "id": selected, "name": "/web", "status": "restarting", "image": "nginx:latest",
+            "image_id": "sha256:fixture-image", "health": "unhealthy", "restarts": 3,
+            "exit_code": 137, "oom_killed": true, "restart_policy": "on-failure",
+            "created": "2026-01-01T00:05:00Z", "started": "2026-07-01T00:05:00Z",
+            "finished": "0001-01-01T00:00:00Z",
+            "memory": 268435456, "nanocpus": 1500000000, "logging_driver": "json-file",
+            "network_mode": "bridge", "networks": [{"name": "bridge", "ipv4": "172.17.0.2"}],
+            "ports": {"80/tcp": [{"HostIp": "::1", "HostPort": "8080"}], "443/tcp": null},
+            "mounts": [{"kind": "bind", "source": "/srv/site files", "destination": "/usr/share/nginx/html", "read_write": false}]
+        }).to_string(),
+    )
+    .unwrap();
     fs::write(root.join("docker-trace"), []).unwrap();
     fs::write(root.join("pty-trace"), []).unwrap();
     fs::write(root.join("live-log-trace"), []).unwrap();
@@ -6696,6 +6712,13 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     let logs = format!("--tail=200 -- {selected}");
     assert_eq!(
         trace.lines().filter(|line| line.ends_with(&logs)).count(),
+        3
+    );
+    assert_eq!(
+        trace
+            .lines()
+            .filter(|line| line.contains("docker container inspect --format"))
+            .count(),
         3
     );
     assert!(!trace.contains(&sibling));

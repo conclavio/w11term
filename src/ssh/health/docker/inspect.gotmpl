@@ -1,0 +1,41 @@
+{
+  "id":{{json .Id}},
+  "name":{{json .Name}},
+  "image":{{json .Config.Image}},
+  "image_id":{{json .Image}},
+  "status":{{json .State.Status}},
+  "exit_code":{{json .State.ExitCode}},
+  "oom_killed":{{json .State.OOMKilled}},
+  "health":{{with .State.Health}}{{json .Status}}{{else}}null{{end}},
+  "restarts":{{json .RestartCount}},
+  "created":{{json .Created}},
+  "started":{{json .State.StartedAt}},
+  "finished":{{json .State.FinishedAt}},
+  "memory":{{json .HostConfig.Memory}},
+  "nanocpus":{{json .HostConfig.NanoCpus}},
+  "cpu_quota":{{json .HostConfig.CpuQuota}},
+  "cpu_period":{{json .HostConfig.CpuPeriod}},
+  "cpuset":{{json .HostConfig.CpusetCpus}},
+  "restart_policy":{{with .HostConfig.RestartPolicy}}{{json .Name}}{{else}}null{{end}},
+  "logging_driver":{{with .HostConfig.LogConfig}}{{json .Type}}{{else}}null{{end}},
+  "network_mode":{{json .HostConfig.NetworkMode}},
+  "ports":{{json .NetworkSettings.Ports}},
+  "mounts":[{{range $i, $mount := .Mounts}}{{if $i}},{{end}}
+    {
+      "kind":{{json $mount.Type}},
+      "source":{{json $mount.Source}},
+      "destination":{{json $mount.Destination}},
+      "read_write":{{json $mount.RW}}
+    }
+  {{end}}],
+  "networks":[{{$first := true}}
+    {{range $name, $network := .NetworkSettings.Networks}}{{if $network}}
+      {{if $first}}{{$first = false}}{{else}},{{end}}
+      {
+        "name":{{json $name}},
+        "ipv4":{{json $network.IPAddress}},
+        "ipv6":{{json $network.GlobalIPv6Address}}
+      }
+    {{end}}{{end}}
+  ]
+}

@@ -1,12 +1,13 @@
 use super::*;
 use std::num::NonZeroU32;
 use w11term::ssh::health::{
-    CONTAINER_LOG_LINES, Container, ContainerId, JOURNAL_LINES, Journal, JournalBoot,
-    JournalBootId, JournalFilter, JournalSeverity, LogFollow, LogRange, Service, ServiceUnit,
-    Target,
+    CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerId, JOURNAL_LINES, Journal,
+    JournalBoot, JournalBootId, JournalFilter, JournalSeverity, LogFollow, LogRange, Service,
+    ServiceUnit, Target,
 };
 
 mod boots;
+mod container_details;
 mod history;
 mod log;
 pub(super) use history::{range_caption, range_label};
@@ -189,6 +190,7 @@ pub enum Action {
     Filter(String),
     Page(usize),
     Log(Arc<()>, InventoryTarget),
+    InspectContainer(Arc<()>, ContainerId),
     SystemJournal(Arc<()>),
     JournalSeverity(Arc<()>, JournalSeverity),
     JournalBoots(Arc<()>, boots::Action),
@@ -202,6 +204,7 @@ pub enum Data {
     Log(log::Snapshot, Option<LogRange>, JournalFilter),
     JournalBoots(Vec<JournalBoot>),
     ProcessService(ServiceUnit),
+    ContainerDetails(Box<ContainerDetails>),
 }
 
 pub struct Row {
@@ -223,6 +226,7 @@ enum Request {
     Log(LogSource, Option<LogRange>),
     JournalBoots,
     ProcessService(NonZeroU32, u64),
+    ContainerDetails(ContainerId),
 }
 
 impl Request {
@@ -245,6 +249,9 @@ impl Request {
             Self::ProcessService(pid, started) => target
                 .process_service_blocking(pid, started, canceled)
                 .map(Data::ProcessService),
+            Self::ContainerDetails(id) => target
+                .container_details_blocking(id, canceled)
+                .map(|details| Data::ContainerDetails(Box::new(details))),
         }
     }
 }
@@ -305,6 +312,7 @@ pub(super) struct Browser {
     return_label: &'static str,
     direct: bool,
     process: Option<(NonZeroU32, u64)>,
+    inspection: Option<container_details::Inspection>,
     history: history::History,
     pending: Option<Pending>,
     started: bool,
@@ -384,6 +392,7 @@ impl Browser {
             return_label: "Back to Health",
             direct: false,
             process: None,
+            inspection: None,
             history: history::History::default(),
             pending: None,
             started: false,
@@ -436,6 +445,10 @@ impl Browser {
     fn next_request(&mut self) -> Option<Request> {
         if self.pending() {
             return None;
+        }
+        if let Some(inspection) = &mut self.inspection {
+            return std::mem::take(&mut inspection.requested)
+                .then(|| Request::ContainerDetails(inspection.id.clone()));
         }
         if !self.started || self.refresh_state {
             let request = if !self.started
@@ -490,7 +503,9 @@ impl Browser {
     }
 
     pub(super) fn title(&self) -> &'static str {
-        if self.system_journal() {
+        if self.inspection.is_some() {
+            "Container details"
+        } else if self.system_journal() {
             SYSTEM_JOURNAL
         } else if self.is_process_service() {
             "Process service"
@@ -501,7 +516,9 @@ impl Browser {
 
     pub(super) fn refresh_label(&self) -> &'static str {
         let labels = self.kind.labels();
-        if self.listing() {
+        if self.inspection.is_some() {
+            "Refresh container details"
+        } else if self.listing() {
             labels.refresh_list
         } else if self.is_process_service() && self.selected.is_none() {
             "Find process service"
@@ -527,17 +544,22 @@ impl Browser {
     }
 
     pub(super) fn has_search_field(&self) -> bool {
-        self.listing() || self.log.as_ref().is_some_and(log::Document::can_search)
+        self.inspection.is_none()
+            && (self.listing() || self.log.as_ref().is_some_and(log::Document::can_search))
     }
 
     pub(super) fn follow_button(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        if self.inspection.is_some() {
+            return View::empty();
+        }
         self.log.as_ref().map_or_else(View::empty, |log| {
             log.follow_button(self.permits_follow(), ctx)
         })
     }
 
     fn permits_follow(&self) -> bool {
-        !self.pending()
+        self.inspection.is_none()
+            && !self.pending()
             && self.action_review.is_none()
             && self.history.permits_follow()
             && self.selected.as_ref().is_some_and(|(source, _)| {
@@ -568,6 +590,7 @@ impl Browser {
     pub(super) fn review_name(&self, visit: &Arc<()>, target: &InventoryTarget) -> Option<&str> {
         if !Arc::ptr_eq(visit, &self.visit)
             || self.pending()
+            || self.inspection.is_some()
             || self.action_review.is_some()
             || self.history.editing()
         {
@@ -609,7 +632,13 @@ impl Browser {
             && !self.pending()
             && !self.history.editing()
             && self.action_review.is_none();
-        let back = if self.listing() || self.direct {
+        let back = if self.inspection.is_some() {
+            if self.listing() {
+                "Back to containers".into()
+            } else {
+                "Back to container logs".into()
+            }
+        } else if self.listing() || self.direct {
             self.return_label.into()
         } else {
             format!("Back to {}", labels.plural)
@@ -622,6 +651,10 @@ impl Browser {
                 .content(back),
         )];
         if !eligible {
+            return body;
+        }
+        if let Some(inspection) = &self.inspection {
+            body.extend(inspection.fields(self.pending()));
             return body;
         }
         if let Some((pid, _)) = self.process {
@@ -670,6 +703,14 @@ impl Browser {
                 LogSource::Target(target) => {
                     body.push(KeyedView::new("selected", detail(&name, &count)));
                     self.selected_target_view(&mut body, target, change_allowed, ctx);
+                    if let InventoryTarget::Container(id) = target
+                        && self.action_review.is_none()
+                    {
+                        body.push(KeyedView::new(
+                            "inspect-container",
+                            self.inspect_button(id, &name, false, ctx),
+                        ));
+                    }
                 }
             }
             if self.action_review.is_none() {
@@ -708,6 +749,7 @@ impl Browser {
                 Request::Log(..) => Some(log_labels.loading),
                 Request::JournalBoots => None,
                 Request::ProcessService(..) => Some("Finding the systemd service…"),
+                Request::ContainerDetails(_) => None,
             };
             if let Some(status) = status {
                 body.push(KeyedView::new("pending", caption(status)));
@@ -880,9 +922,53 @@ impl Browser {
                     } else {
                         content
                     };
+                    let item = if let InventoryTarget::Container(id) = &row.target {
+                        Grid::new()
+                            .columns([GridLength::Star(1.0), GridLength::Auto])
+                            .column_spacing(4.0)
+                            .children((item, self.inspect_button(id, &name, true, ctx)))
+                    } else {
+                        item
+                    };
                     KeyedView::new(row.target.id(), item)
                 }),
         );
+    }
+
+    fn inspect_button(
+        &self,
+        id: &ContainerId,
+        name: &str,
+        icon: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let visit = self.visit.clone();
+        let id = id.clone();
+        let action =
+            ctx.callback(move |_| message(Action::InspectContainer(visit.clone(), id.clone())));
+        let label = format!("Inspect container {name}");
+        if icon {
+            title_tools::button(&label)
+                .grid_column(1)
+                .width(32.0)
+                .height(32.0)
+                .vertical_alignment(VerticalAlignment::Center)
+                .is_enabled(self.can_refresh())
+                .on_click(action)
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e946}")
+                        .tooltip_with(title_tools::below(label)),
+                )
+        } else {
+            Button::new()
+                .automation_name(&label)
+                .style(ButtonStyle::Subtle)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .is_enabled(self.can_refresh())
+                .on_click(action)
+                .content("Inspect container")
+        }
     }
 }
 
@@ -932,6 +1018,10 @@ impl TerminalApp {
             return;
         };
         match action {
+            Action::Back if browser.inspection.is_some() => {
+                browser.inspection = None;
+                browser.pending = None;
+            }
             Action::Back if !browser.listing() && !browser.direct => {
                 browser.pending = None;
                 browser.selected = None;
@@ -954,28 +1044,56 @@ impl TerminalApp {
                 }
             }
             Action::Refresh if browser.can_refresh() => {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.requested = true;
+                    return;
+                }
                 if let Some(log) = browser.log.as_mut() {
                     log.pause_follow();
                 }
                 browser.started = false;
                 browser.action_review = None;
             }
-            Action::Filter(query) if browser.listing() && browser.query != query => {
+            Action::Filter(query)
+                if browser.inspection.is_none() && browser.listing() && browser.query != query =>
+            {
                 browser.query = query;
                 browser.page = 0;
                 browser.update_matches();
             }
-            Action::Page(page) if browser.listing() => {
+            Action::Page(page) if browser.inspection.is_none() && browser.listing() => {
                 browser.page = page.min(browser.matches.len().saturating_sub(1) / PAGE)
             }
             Action::Log(visit, target)
                 if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.inspection.is_none()
                     && browser.listing()
                     && !browser.pending()
                     && target.available() =>
             {
                 if let Some(row) = browser.rows.iter().find(|row| row.target == target) {
                     browser.select_log(LogSource::Target(target), row.name.clone());
+                }
+            }
+            Action::InspectContainer(visit, id)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.inspection.is_none()
+                    && browser.action_review.is_none()
+                    && browser.can_refresh() =>
+            {
+                let target = InventoryTarget::Container(id.clone());
+                let name = if browser.listing() {
+                    browser
+                        .rows
+                        .iter()
+                        .find(|row| row.target == target)
+                        .map(|row| row.name.as_str())
+                } else {
+                    browser.selected_row(&target).map(|row| row.name.as_str())
+                };
+                if let Some(name) = name {
+                    browser.inspection =
+                        Some(container_details::Inspection::new(id, name.to_owned()));
                 }
             }
             Action::SystemJournal(visit)
@@ -1042,6 +1160,17 @@ impl TerminalApp {
             {
                 let loading_boots = browser.requesting_boots();
                 browser.pending = None;
+                if let Some(inspection) = &mut browser.inspection {
+                    match result {
+                        Ok(Data::ContainerDetails(details)) => {
+                            inspection.details = Some(details);
+                            inspection.error = None;
+                        }
+                        Err(error) => inspection.error = Some(error),
+                        _ => {}
+                    }
+                    return;
+                }
                 if loading_boots {
                     match result {
                         Ok(Data::JournalBoots(boots)) => browser.boots.replace(boots),
@@ -1076,7 +1205,7 @@ impl TerminalApp {
                         browser.select_log(LogSource::Target(InventoryTarget::Service(unit)), name);
                     }
                     Err(error) => browser.error = Some(error),
-                    Ok(Data::JournalBoots(_)) => {}
+                    Ok(Data::JournalBoots(_) | Data::ContainerDetails(_)) => {}
                 }
             }
             _ => {}
@@ -1138,7 +1267,9 @@ impl TerminalApp {
         let target = match target {
             Ok(target) => target,
             Err(error) => {
-                if loading_boots {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.error = Some(error.to_string());
+                } else if loading_boots {
                     browser.boots.error = Some(error.to_string());
                 } else {
                     browser.resume_follow_on_load = false;
