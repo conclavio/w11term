@@ -4,6 +4,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
+$env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $mode = Join-Path $fixture 'health-mode'
@@ -346,7 +347,7 @@ try {
     Run-Palette 'Diagnostics overview'
     Click-HealthSnapshot ('Open saved diagnostic' + [char]0x2026)
     $open = Wait-OwnedDialog 'Open saved diagnostic'
-    $null = Wait-Until 'enter the exported Health snapshot' { [FixtureDialog]::SetFilename($open, $selectedPath, '') }
+    Select-DialogItem $open ([IO.Path]::GetFileName($selectedPath))
     $null = Wait-Until 'accept the Health snapshot' { [FixtureDialog]::ClickButton($open, 1) }
     $null = Wait-Until 'the generic file picker reopens Health data' {
         (Find-Element 'Saved SSH Health snapshot') -and (Find-Element '6.0 MiB available of 8.0 MiB')
@@ -524,7 +525,7 @@ try {
     Click-HealthSnapshot 'Return to diagnostics overview'
     Click-HealthSnapshot ('Open saved diagnostic' + [char]0x2026)
     $open = Wait-OwnedDialog 'Open saved diagnostic'
-    $null = Wait-Until 'select the saved Health history' { [FixtureDialog]::SetFilename($open, $historyPath, '') }
+    Select-DialogItem $open ([IO.Path]::GetFileName($historyPath))
     $null = Wait-Until 'open the saved Health history' { [FixtureDialog]::ClickButton($open, 1) }
     $null = Wait-Until 'the generic picker recognizes saved Health history JSON' { Find-Element "Last sampled $savedTime" }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening a Health history started a terminal session' }
@@ -660,7 +661,7 @@ try {
         Click-HealthSnapshot 'Return to diagnostics overview'
         Click-HealthSnapshot ('Open saved diagnostic' + [char]0x2026)
         $open = Wait-OwnedDialog 'Open saved diagnostic'
-        $null = Wait-Until 'enter the comparison JSON' { [FixtureDialog]::SetFilename($open, $archivePath, '') }
+        Select-DialogItem $open ([IO.Path]::GetFileName($archivePath))
         $null = Wait-Until 'open the comparison JSON' { [FixtureDialog]::ClickButton($open, 1) }
         $null = Wait-Until 'the generic picker recognizes the self-contained comparison' {
             (Find-Element 'SSH Health snapshot comparison') -and (Find-Element 'selected-health.json')

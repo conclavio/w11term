@@ -453,6 +453,16 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 if let Some(folder) = path.parent() {
                     local_folder(&dialog, folder);
                 }
+                #[cfg(feature = "ui-smoke")]
+                if matches!(
+                    &purpose,
+                    Purpose::OpenDiagnostic {
+                        stage: DiagnosticStage::Open,
+                        ..
+                    }
+                ) {
+                    fixture_picker_folder(&dialog, "W11TERM_HEALTH_PICKER_SMOKE_DIR")?;
+                }
                 None
             }
             Purpose::OpenHealthBaseline => {
