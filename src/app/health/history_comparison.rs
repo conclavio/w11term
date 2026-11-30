@@ -13,6 +13,7 @@ use w11term::{
 
 pub(super) const TITLE: &str = "SSH Health history comparison";
 const SWAP: &str = "Swap Before and After histories";
+const SAVE: &str = "Save reopenable SSH Health history comparison…";
 const PAGE_SIZE: usize = 20;
 const GROUPS: [&str; 5] = ["CPU", "Memory", "Pressure stalls", "Network", "Disk I/O"];
 const SIDES: [&str; 2] = ["Before", "After"];
@@ -20,6 +21,7 @@ const SIDES: [&str; 2] = ["Before", "After"];
 pub enum Action {
     Loaded(Arc<()>, Result<Option<Box<Browser>>, String>),
     Change(Arc<()>, Change),
+    Save(Arc<()>),
 }
 
 #[derive(Clone)]
@@ -46,24 +48,30 @@ impl State {
         }
     }
 
-    pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let (body, action) = match self {
             Self::Loading(_) => (caption("Opening SSH Health histories…").into(), None),
             Self::Failed(error) => (caption(&display(error)).into(), None),
-            Self::Ready(browser) => (
-                browser.view(ctx),
-                Some(
-                    title_tools::button(SWAP)
-                        .width(32.0)
-                        .height(32.0)
-                        .on_click(browser.callback(Change::Swap, ctx))
-                        .content(
-                            FontIcon::new()
-                                .glyph("\u{e8ab}")
-                                .tooltip_with(title_tools::below(SWAP)),
+            Self::Ready(browser) => {
+                let visit = browser.visit.clone();
+                let actions = StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .children((
+                        saved::comparison_button(
+                            SWAP,
+                            "\u{e8ab}",
+                            true,
+                            browser.callback(Change::Swap, ctx),
                         ),
-                ),
-            ),
+                        saved::comparison_button(
+                            SAVE,
+                            "\u{e74e}",
+                            export_idle,
+                            ctx.callback(move |_| message(Action::Save(visit.clone()))),
+                        ),
+                    ));
+                (browser.view(ctx), Some(actions))
+            }
         };
         Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
@@ -93,10 +101,15 @@ struct Row {
     folded: String,
 }
 
+enum Source {
+    Histories([PathBuf; 2]),
+    Archive(PathBuf),
+}
+
 pub struct Browser {
     visit: Arc<()>,
     model: Comparison,
-    paths: [PathBuf; 2],
+    source: Source,
     headers: [HistoryHeader; 2],
     rows: Vec<Row>,
     visible: Vec<usize>,
@@ -110,14 +123,17 @@ pub struct Browser {
 }
 
 impl Browser {
-    fn open(visit: Arc<()>, paths: [PathBuf; 2]) -> anyhow::Result<Box<Self>> {
-        let model = Comparison::open(&paths[0], &paths[1])?;
+    fn open(visit: Arc<()>, source: Source) -> anyhow::Result<Box<Self>> {
+        let model = match &source {
+            Source::Histories([before, after]) => Comparison::open(before, after)?,
+            Source::Archive(path) => Comparison::open_archive(path)?,
+        };
         let headers = model.headers();
         let rows: Vec<_> = model.measurements().into_iter().map(Row::new).collect();
         let mut browser = Self {
             visit,
             model,
-            paths,
+            source,
             headers,
             group: rows.first().map_or(0, |row| row.group),
             rows,
@@ -208,7 +224,19 @@ impl Browser {
         let filter = self.visit.clone();
         let toggle = self.visit.clone();
         let content = self.list(ctx);
+        let names = self.model.archive().names();
+        let (archive, paths) = match &self.source {
+            Source::Histories([before, after]) => (
+                View::empty(),
+                [Some(before.as_path()), Some(after.as_path())],
+            ),
+            Source::Archive(path) => (
+                caption(&display(&path.to_string_lossy())).into(),
+                [None, None],
+            ),
+        };
         StackPanel::new().spacing(9.0).children((
+            archive,
             Grid::new()
                 .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
                 .column_spacing(10.0)
@@ -217,7 +245,8 @@ impl Browser {
                         SIDES[index],
                         metadata(
                             SIDES[index],
-                            &self.paths[source],
+                            names[source],
+                            paths[source],
                             &self.headers[source],
                             index,
                         ),
@@ -481,12 +510,14 @@ fn local_time(time: chrono::DateTime<chrono::FixedOffset>) -> String {
         .to_string()
 }
 
-fn metadata(side: &str, path: &Path, header: &HistoryHeader, index: usize) -> View {
-    let name = path
-        .file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy();
-    let name = display(&name);
+fn metadata(
+    side: &str,
+    name: &str,
+    path: Option<&Path>,
+    header: &HistoryHeader,
+    index: usize,
+) -> View {
+    let tooltip = path.map_or_else(|| name.to_owned(), |path| display(&path.to_string_lossy()));
     let stamp = if header.stale {
         "Stale · Last sampled"
     } else {
@@ -499,7 +530,7 @@ fn metadata(side: &str, path: &Path, header: &HistoryHeader, index: usize) -> Vi
             TextBlock::new()
                 .text(format!("{side} · {name}"))
                 .text_wrapping(TextWrapping::Wrap)
-                .tooltip_with(title_tools::below(display(&path.to_string_lossy()))),
+                .tooltip_with(title_tools::below(tooltip)),
             caption(&header.endpoint),
             caption(&format!("{stamp} {}", local_time(header.sampled_at))),
             caption(&format!(
@@ -522,6 +553,19 @@ impl TerminalApp {
         if self.health.snapshot_ticket().is_some() {
             return false;
         }
+        self.begin_health_history_comparison(Source::Histories(paths), ctx);
+        true
+    }
+
+    pub(in crate::app) fn open_archived_health_history_comparison(
+        &mut self,
+        path: PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_health_history_comparison(Source::Archive(path), ctx);
+    }
+
+    fn begin_health_history_comparison(&mut self, source: Source, ctx: &ComponentContext<Self>) {
         self.close_health();
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
@@ -539,7 +583,7 @@ impl TerminalApp {
                 let result = if scope.is_cancelled() {
                     Ok(None)
                 } else {
-                    Browser::open(ticket.clone(), paths)
+                    Browser::open(ticket.clone(), source)
                         .map(Some)
                         .map_err(|error| format!("{error:#}"))
                 };
@@ -547,7 +591,6 @@ impl TerminalApp {
             },
             rejected,
         );
-        true
     }
 
     pub(super) fn health_history_comparison_action(
@@ -564,14 +607,27 @@ impl TerminalApp {
                 }
                 let state = match result {
                     Ok(Some(browser)) => {
-                        for path in &browser.paths {
-                            self.remember_diagnostic(Kind::HealthHistory, [path.clone()], ctx);
+                        match &browser.source {
+                            Source::Archive(path) => self.remember_diagnostic(
+                                Kind::HealthHistoryComparison,
+                                [path.clone()],
+                                ctx,
+                            ),
+                            Source::Histories(paths) => {
+                                for path in paths {
+                                    self.remember_diagnostic(
+                                        Kind::HealthHistory,
+                                        [path.clone()],
+                                        ctx,
+                                    );
+                                }
+                                self.remember_diagnostic_comparison(
+                                    Kind::HealthHistory,
+                                    paths.clone().map(|path| vec![path]),
+                                    ctx,
+                                );
+                            }
                         }
-                        self.remember_diagnostic_comparison(
-                            Kind::HealthHistory,
-                            browser.paths.clone().map(|path| vec![path]),
-                            ctx,
-                        );
                         State::Ready(browser)
                     }
                     Ok(None) => State::Failed(
@@ -587,10 +643,30 @@ impl TerminalApp {
                 else {
                     return;
                 };
-                if Arc::ptr_eq(&visit, &browser.visit) && browser.apply(change) {
-                    let sides = browser.order.map(|side| vec![browser.paths[side].clone()]);
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.apply(change)
+                    && let Source::Histories(paths) = &browser.source
+                {
+                    let sides = browser.order.map(|side| vec![paths[side].clone()]);
                     self.remember_diagnostic_comparison(Kind::HealthHistory, sides, ctx);
                 }
+            }
+            Action::Save(visit) => {
+                let Some(saved::ViewState::HistoryComparison(State::Ready(browser))) =
+                    &self.health.saved
+                else {
+                    return;
+                };
+                if !Arc::ptr_eq(&visit, &browser.visit) {
+                    return;
+                }
+                let archive = browser.model.archive().clone();
+                let swapped = browser.order[0] == 1;
+                self.begin_text_export(
+                    text_export::Subject::SshHealthHistoryComparisonArchive,
+                    move |file| archive.write(file, swapped),
+                    ctx,
+                );
             }
         }
     }

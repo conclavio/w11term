@@ -1,6 +1,6 @@
-use super::{DeviceId, Endpoint, InterfaceId, Reading, SavedHistory};
+use super::{ComparisonArchive, DeviceId, Endpoint, InterfaceId, Reading, SavedHistory};
 use crate::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
 use serde::Serialize;
@@ -9,6 +9,7 @@ use std::{
     collections::BTreeMap,
     io::{BufWriter, Write},
     path::Path,
+    sync::Arc,
 };
 
 mod check;
@@ -17,6 +18,7 @@ pub use check::{CheckReport, DEFAULT_MIN_SAMPLES, PeakBudget, PeakMetric};
 pub struct Comparison {
     before: SavedHistory,
     after: SavedHistory,
+    archive: Arc<ComparisonArchive>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -203,10 +205,24 @@ struct Document<'a> {
 
 impl Comparison {
     pub fn open(before: &Path, after: &Path) -> Result<Self> {
+        Self::from_archive(ComparisonArchive::from_files(before, after)?)
+    }
+
+    pub fn open_archive(path: &Path) -> Result<Self> {
+        Self::from_archive(ComparisonArchive::open(path)?)
+    }
+
+    fn from_archive(archive: ComparisonArchive) -> Result<Self> {
+        let [before, after] = archive.histories()?;
         Ok(Self {
-            before: SavedHistory::open(before).context("Reading the before history")?,
-            after: SavedHistory::open(after).context("Reading the after history")?,
+            before,
+            after,
+            archive: Arc::new(archive),
         })
+    }
+
+    pub fn archive(&self) -> &Arc<ComparisonArchive> {
+        &self.archive
     }
 
     pub fn same_endpoint(&self) -> bool {

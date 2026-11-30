@@ -17,6 +17,7 @@ mod markdown;
 const KIND: &str = "w11term-ssh-health";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const ARCHIVE_BYTES: u64 = 17 * 1024 * 1024;
+const HISTORY_BYTES: u64 = 17 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct Marker {
@@ -228,19 +229,25 @@ impl Section {
 pub const HISTORY_KIND: &str = "w11term-ssh-health-history";
 
 pub fn artifact_kind(path: &Path) -> Option<Kind> {
-    read_bounded(path, ARCHIVE_BYTES, "SSH Health comparison exceeds 17 MiB")
-        .ok()
-        .and_then(|data| serde_json::from_slice::<Marker>(&data).ok())
-        .and_then(|marker| match marker.kind.as_deref() {
-            Some(KIND) => Some(Kind::HealthSnapshot),
-            Some(archive::KIND) => Some(Kind::HealthComparison),
-            Some(HISTORY_KIND) => Some(Kind::HealthHistory),
-            _ => None,
-        })
+    let data = read_bounded(
+        path,
+        history::ARCHIVE_FILE_LIMIT,
+        "SSH Health history comparison exceeds 35 MiB",
+    )
+    .ok()?;
+    let size = data.len() as u64;
+    let marker = serde_json::from_slice::<Marker>(&data).ok()?;
+    match marker.kind.as_deref() {
+        Some(KIND) if size <= ARCHIVE_BYTES => Some(Kind::HealthSnapshot),
+        Some(archive::KIND) if size <= ARCHIVE_BYTES => Some(Kind::HealthComparison),
+        Some(HISTORY_KIND) if size <= HISTORY_BYTES => Some(Kind::HealthHistory),
+        Some(history::ARCHIVE_KIND) => Some(Kind::HealthHistoryComparison),
+        _ => None,
+    }
 }
 
 pub fn read_history(path: &Path) -> Result<Vec<u8>> {
-    read_bounded(path, ARCHIVE_BYTES, "SSH Health history exceeds 17 MiB")
+    read_bounded(path, HISTORY_BYTES, "SSH Health history exceeds 17 MiB")
 }
 
 fn read_bounded(path: &Path, max: u64, too_large: &str) -> Result<Vec<u8>> {

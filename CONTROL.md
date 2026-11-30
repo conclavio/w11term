@@ -1783,6 +1783,8 @@ For a two-minute history from **Save SSH Health history…**, use `open-diagnost
 
 Add `--compare-with AFTER` to either command to open a Before and After comparison of two histories. Select a measurement to see local peak times, sample counts, gaps, and both series on a shared scale. Each series ends at its own latest recorded interval.
 
+To open a self-contained comparison, use `open-diagnostic --window ID --kind health-history-comparison --file ARCHIVE` or launch `w11term --open-health-history-comparison ARCHIVE`.
+
 Use `w11term-cli compare-ssh-health BEFORE AFTER` to compare saved snapshots from the command line. One self-contained comparison file is also accepted as input. The default output is Markdown. Add `--changes-only` to keep just changed readings and coverage changes, or use `--format json` to create a self-contained file for the viewer. Use `--output-file PATH` to save to a new file.
 
 Run `w11term-cli check-ssh-health BEFORE AFTER` with one or more of `--max-cpu-increase-pp N`, `--max-memory-drop-mib N`, and `--max-io-full-increase-pp N` to enforce regression budgets. A single self-contained comparison file also works. CPU checks aggregate utilization. Memory checks the loss of available memory. I/O checks the increase in the 10-second full-stall average. Percentage-point limits accept up to two decimals. Memory limits use whole MiB.
@@ -2135,9 +2137,13 @@ The versioned `w11term-ssh-health-history-comparison` JSON gives each input's en
 
 Host-wide peaks can be compared across endpoints. Per-core, interface, and device readings pair only when the SSH user, host, and port match and the resource identity matches. On different endpoints those rows carry a `source` of `before` or `after`. Interfaces use their raw name and index, and block devices use their raw name, number, and device sequence.
 
+Use `w11term-cli compare-ssh-health-history BEFORE AFTER --archive --output-file PATH` to save both validated recordings together. The versioned `w11term-ssh-health-history-comparison-archive` format carries each original filename and history under `before` and `after`. The Windows viewer saves the histories it loaded in the displayed order. Give `compare-ssh-health-history ARCHIVE` a single archive to generate the peak comparison again, or open it in Diagnostics.
+
 ### Check saved SSH Health history budgets
 
 Run `w11term-cli check-ssh-health-history BEFORE AFTER` with one or more of `--max-cpu-peak-increase-pp N`, `--max-ram-peak-increase-pp N`, and `--max-io-full-peak-increase-pp N`. These limits apply to the increase in peak aggregate CPU utilization, RAM used as a percentage of capacity, and the ten-second full I/O stall average. Each limit accepts 0 through 100 percentage points with up to two decimal places. A lower After peak counts as zero increase.
+
+`w11term-cli check-ssh-health-history ARCHIVE` accepts the same limits and checks the histories embedded in the archive.
 
 Each checked metric needs at least two measured intervals in both histories. Use `--min-samples N` to choose a minimum from 1 to 24. A stale history, a missing peak, or insufficient measurements makes that check inconclusive. The first CPU sample of a timed recording establishes a baseline, so record for at least ten seconds to get two CPU measurements under normal conditions.
 

@@ -24,6 +24,7 @@ pub enum Kind {
     HealthSnapshot,
     HealthComparison,
     HealthHistory,
+    HealthHistoryComparison,
     CpuProfile,
     PacketCapture,
     SyscallTrace,
@@ -31,7 +32,7 @@ pub enum Kind {
 
 impl Kind {
     pub fn supports_comparison(self) -> bool {
-        !matches!(self, Self::HealthComparison)
+        !matches!(self, Self::HealthComparison | Self::HealthHistoryComparison)
     }
 
     pub(crate) fn max_paths(self) -> usize {

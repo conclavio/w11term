@@ -72,6 +72,7 @@ pub(super) enum Purpose {
     SshHealthComparison,
     SshHealthIntervalComparison,
     SshHealthComparisonArchive,
+    SshHealthHistoryComparisonArchive,
     OpenHealthBaseline,
     GroupJsonReport(String),
     GroupRunComparison(String),
@@ -431,7 +432,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.json"),
                             }),
                         ),
-                        Kind::HealthHistory => (
+                        Kind::HealthHistory | Kind::HealthHistoryComparison => (
                             w!("Choose after SSH Health history"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("SSH Health histories"),
@@ -1091,6 +1092,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshHealthComparison
             | Purpose::SshHealthIntervalComparison
             | Purpose::SshHealthComparisonArchive
+            | Purpose::SshHealthHistoryComparisonArchive
             | Purpose::GroupJsonReport(_)
             | Purpose::GroupRunComparison(_)
             | Purpose::FolderComparison
@@ -1166,6 +1168,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshHealthComparisonArchive => (
                         w!("Save SSH Health comparison"),
                         "ssh-health-comparison.json",
+                        w!("json"),
+                    ),
+                    Purpose::SshHealthHistoryComparisonArchive => (
+                        w!("Save SSH Health history comparison"),
+                        "ssh-health-history-comparison.json",
                         w!("json"),
                     ),
                     Purpose::GroupJsonReport(suggestion) => (

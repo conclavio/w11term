@@ -381,6 +381,115 @@ fn rejects_invalid_history_budget_arguments() {
     );
 }
 
+#[test]
+fn saves_reopenable_history_comparisons_and_checks_them_without_the_sources() {
+    use w11term::{diagnostic_history::Kind, ssh::health::saved::artifact_kind};
+
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let times = ["2026-01-01T07:59:55Z", "2026-01-01T08:00:00Z"];
+    let before = history(
+        22,
+        times,
+        [history_peaks(25, 0, 7), history_peaks(30, 0, 7)],
+    );
+    let after = history(
+        22,
+        times,
+        [history_peaks(45, 0, 7), history_peaks(35, 0, 7)],
+    );
+    write(&dir.join("before file.json"), &before);
+    write(&dir.join("after.json"), &after);
+    let args = [
+        "before file.json",
+        "after.json",
+        "--archive",
+        "--output-file",
+        "pair.json",
+    ];
+    let created = compare_history(dir, &args);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let path = dir.join("pair.json");
+    assert_eq!(artifact_kind(&path), Some(Kind::HealthHistoryComparison));
+    let bytes = fs::read(&path).unwrap();
+    let archived: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        archived["kind"],
+        "w11term-ssh-health-history-comparison-archive"
+    );
+    assert_eq!(
+        archived["before"],
+        json!({"name": "before file.json", "history": before})
+    );
+    assert_eq!(
+        archived["after"],
+        json!({"name": "after.json", "history": after})
+    );
+    assert_eq!(archived["schema_version"], 1);
+    assert!(!compare_history(dir, &args).status.success());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+
+    fs::remove_file(dir.join("before file.json")).unwrap();
+    fs::remove_file(dir.join("after.json")).unwrap();
+    let compared = compare_history(dir, &["pair.json", "--changes-only"]);
+    assert!(
+        compared.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compared.stderr)
+    );
+    let report: Value = serde_json::from_slice(&compared.stdout).unwrap();
+    assert_eq!(report["measurements"][0]["metric"], "total_cpu");
+    assert_eq!(report["measurements"][0]["delta"], "15");
+    let checked = check_history(dir, &["pair.json", "--max-cpu-peak-increase-pp", "14.99"]);
+    assert_eq!(checked.status.code(), Some(2));
+    let report: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(report["checks"][0]["observed_increase_basis_points"], 1500);
+}
+
+#[test]
+fn validates_archived_histories_before_copying_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let times = ["2026-01-01T07:59:55Z", "2026-01-01T08:00:00Z"];
+    let history = history(
+        22,
+        times,
+        [history_peaks(25, 0, 7), history_peaks(30, 0, 7)],
+    );
+    let mut artifact = json!({
+        "kind": "w11term-ssh-health-history-comparison-archive",
+        "schema_version": 1,
+        "before": {"name": "C:\\private\\before.json", "history": history},
+        "after": {"name": "after.json", "history": history},
+    });
+    let path = dir.join("pair.json");
+    write(&path, &artifact);
+    let copied = compare_history(dir, &["pair.json", "--archive"]);
+    assert!(copied.status.success());
+    let normalized: Value = serde_json::from_slice(&copied.stdout).unwrap();
+    assert_eq!(normalized["before"]["name"], "before.json");
+
+    artifact["after"]["history"]["buckets"][23]["peaks"]["memory"]["ram_used_percent"] = json!(101);
+    write(&path, &artifact);
+    let bad = compare_history(
+        dir,
+        &["pair.json", "--archive", "--output-file", "rejected.json"],
+    );
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("percentage outside"));
+    assert!(!dir.join("rejected.json").exists());
+    let incompatible = compare_history(dir, &["pair.json", "--archive", "--changes-only"]);
+    assert!(!incompatible.status.success());
+    assert!(
+        String::from_utf8_lossy(&incompatible.stderr)
+            .contains("Choose --archive or --changes-only")
+    );
+}
+
 fn sample(available_mib: u64, sampled_at: &str) -> Value {
     json!({
         "kind": "w11term-ssh-health",

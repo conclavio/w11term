@@ -9,13 +9,12 @@ use w11term::ssh::health::{
 pub(super) const COMPARE_VERB: &str = "compare-ssh-health";
 pub(super) const COMPARE_HELP: &str = "w11term-cli compare-ssh-health (BEFORE AFTER | COMPARISON) [--format markdown|json] [--changes-only] [--output-file PATH]";
 pub(super) const COMPARE_HISTORY_VERB: &str = "compare-ssh-health-history";
-pub(super) const COMPARE_HISTORY_HELP: &str =
-    "w11term-cli compare-ssh-health-history BEFORE AFTER [--changes-only] [--output-file PATH]";
+pub(super) const COMPARE_HISTORY_HELP: &str = "w11term-cli compare-ssh-health-history (BEFORE AFTER | ARCHIVE) [--changes-only | --archive] [--output-file PATH]";
 pub(super) const CHECK_VERB: &str = "check-ssh-health";
 pub(super) const CHECK_HELP: &str = "w11term-cli check-ssh-health (BEFORE AFTER | COMPARISON) [--max-cpu-increase-pp N] [--max-memory-drop-mib N] [--max-io-full-increase-pp N] [--output-file PATH]\nSpecify at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error.";
 pub(super) const CHECK_HISTORY_VERB: &str = "check-ssh-health-history";
 pub(super) const CHECK_HISTORY_HELP: &str = concat!(
-    "w11term-cli check-ssh-health-history BEFORE AFTER [--max-cpu-peak-increase-pp N] ",
+    "w11term-cli check-ssh-health-history (BEFORE AFTER | ARCHIVE) [--max-cpu-peak-increase-pp N] ",
     "[--max-ram-peak-increase-pp N] [--max-io-full-peak-increase-pp N] ",
     "[--min-samples N] [--output-file PATH]\n",
     "Specify at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
@@ -156,29 +155,49 @@ fn check_exit_code(outcome: Outcome) -> ExitCode {
     }
 }
 
-fn history_inputs(args: &[String]) -> Result<(&Path, &Path, &[String])> {
-    let [before, after, flags @ ..] = args else {
-        bail!("Provide Before and After SSH Health history files");
+fn history_inputs(args: &[String]) -> Result<(Inputs<'_>, &[String])> {
+    let (before, rest) = args
+        .split_first()
+        .filter(|(first, _)| !first.is_empty() && !first.starts_with("--"))
+        .context("Provide Before and After SSH Health histories or a comparison archive")?;
+    let (after, flags) = match rest {
+        [after, flags @ ..] if !after.starts_with("--") => {
+            ensure!(!after.is_empty(), "Provide an After SSH Health history");
+            (Some(Path::new(after)), flags)
+        }
+        _ => (None, rest),
     };
-    ensure!(
-        [before, after]
-            .into_iter()
-            .all(|path| !path.is_empty() && !path.starts_with("--")),
-        "Provide Before and After SSH Health history files"
-    );
-    Ok((Path::new(before), Path::new(after), flags))
+    Ok((
+        Inputs {
+            before: Path::new(before),
+            after,
+        },
+        flags,
+    ))
+}
+
+fn open_history_comparison(input: Inputs<'_>) -> Result<history::Comparison> {
+    match input.after {
+        Some(after) => history::Comparison::open(input.before, after),
+        None => history::Comparison::open_archive(input.before),
+    }
 }
 
 pub(super) fn compare_histories(args: &[String], stdout: &mut dyn Write) -> Result<()> {
-    let (before, after, flags) = history_inputs(args)?;
+    let (inputs, flags) = history_inputs(args)?;
     let mut flags = flags.iter().peekable();
     let mut changes_only = false;
+    let mut archive = false;
     let mut output_file = None;
     while let Some(flag) = flags.next() {
         match flag.as_str() {
             "--changes-only" => {
                 ensure!(!changes_only, "specify --changes-only only once");
                 changes_only = true;
+            }
+            "--archive" => {
+                ensure!(!archive, "specify --archive only once");
+                archive = true;
             }
             "--output-file" => {
                 ensure!(output_file.is_none(), "specify --output-file only once");
@@ -192,16 +211,24 @@ pub(super) fn compare_histories(args: &[String], stdout: &mut dyn Write) -> Resu
             _ => bail!("unknown option {flag} for {COMPARE_HISTORY_VERB}"),
         }
     }
-    let comparison = history::Comparison::open(before, after)?;
+    ensure!(
+        !archive || !changes_only,
+        "Choose --archive or --changes-only"
+    );
+    let comparison = open_history_comparison(inputs)?;
     offline::write_report(stdout, output_file, |output| {
-        comparison.write(output, changes_only)
+        if archive {
+            comparison.archive().write(output, false)
+        } else {
+            comparison.write(output, changes_only)
+        }
     })
 }
 
 pub(super) fn check_histories(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
     use history::{PeakBudget, PeakMetric};
 
-    let (before, after, flags) = history_inputs(args)?;
+    let (inputs, flags) = history_inputs(args)?;
     let mut flags = flags.iter().peekable();
     let mut budgets = Vec::<PeakBudget>::new();
     let mut min_samples = None;
@@ -249,7 +276,7 @@ pub(super) fn check_histories(args: &[String], stdout: &mut dyn Write) -> Result
         !budgets.is_empty(),
         "Specify at least one SSH Health history budget"
     );
-    let comparison = history::Comparison::open(before, after)?;
+    let comparison = open_history_comparison(inputs)?;
     let report = comparison.check(
         &budgets,
         min_samples.unwrap_or(history::DEFAULT_MIN_SAMPLES),

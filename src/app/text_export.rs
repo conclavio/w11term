@@ -74,6 +74,7 @@ pub enum Subject {
     SshHealthComparison,
     SshHealthIntervalComparison,
     SshHealthComparisonArchive,
+    SshHealthHistoryComparisonArchive,
 }
 
 impl Subject {
@@ -114,6 +115,7 @@ impl Subject {
             Self::SshHealthComparison => "SSH Health comparison".into(),
             Self::SshHealthIntervalComparison => "SSH Health interval comparison".into(),
             Self::SshHealthComparisonArchive => "SSH Health comparison file".into(),
+            Self::SshHealthHistoryComparisonArchive => "SSH Health history comparison".into(),
         }
     }
 
@@ -190,6 +192,9 @@ impl Subject {
             Self::SshHealthComparison => file_picker::Purpose::SshHealthComparison,
             Self::SshHealthIntervalComparison => file_picker::Purpose::SshHealthIntervalComparison,
             Self::SshHealthComparisonArchive => file_picker::Purpose::SshHealthComparisonArchive,
+            Self::SshHealthHistoryComparisonArchive => {
+                file_picker::Purpose::SshHealthHistoryComparisonArchive
+            }
         })
     }
 }
@@ -318,6 +323,9 @@ impl TerminalApp {
                 let artifact = match subject {
                     Subject::SshHealthSnapshot => Some(Kind::HealthSnapshot),
                     Subject::SshHealthComparisonArchive => Some(Kind::HealthComparison),
+                    Subject::SshHealthHistoryComparisonArchive => {
+                        Some(Kind::HealthHistoryComparison)
+                    }
                     Subject::SshHealthHistory => Some(Kind::HealthHistory),
                     _ => None,
                 };

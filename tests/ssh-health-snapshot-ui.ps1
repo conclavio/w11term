@@ -566,6 +566,48 @@ try {
             (Find-Element "Before 74%${dot}After 25%${dot}Change $([char]0x2212)49 pp") -and
             (Find-Element "Before history${dot}Peak 74%")
     }
+    $historyArchiveName = 'saved-history-comparison.json'
+    $historyArchive = Join-Path $State $historyArchiveName
+    $sources = @($inspectionPath, $recordedPath)
+    try {
+        foreach ($source in $sources) { [IO.File]::Move($source, "$source.moved") }
+        Click-HealthSnapshot ('Save reopenable SSH Health history comparison' + [char]0x2026)
+        Save-Json (Wait-OwnedDialog 'Save SSH Health history comparison') $historyArchiveName 'ssh-health-history-comparison.json'
+        $archiveText = [IO.File]::ReadAllText($historyArchive)
+        $savedHistoryPair = $archiveText | ConvertFrom-Json
+        if ($archiveText.Contains($State) -or
+            $savedHistoryPair.kind -cne 'w11term-ssh-health-history-comparison-archive' -or
+            $savedHistoryPair.before.name -cne 'inspect-health-history.json' -or
+            $savedHistoryPair.after.name -cne 'recorded-health.json' -or
+            $savedHistoryPair.before.history.buckets[-3].peaks.memory.ram_used_percent -ne 74) {
+            throw 'The history archive did not preserve the compared recordings and their displayed order'
+        }
+        $openedArchive = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history-comparison','--file',$historyArchive)
+        if ($openedArchive.kind -cne 'health-history-comparison' -or !$openedArchive.comparison) {
+            throw 'The control receipt did not identify the history archive'
+        }
+        $null = Wait-Until 'the history archive reopens with both original files moved' {
+            (Find-Element "Before${dot}inspect-health-history.json") -and (Find-Element "After${dot}recorded-health.json")
+        }
+        Select-NativeComboItem 'History resource group' 'Memory' -Close
+        $null = Wait-Until 'the archive retains the reversed memory delta and both charts' {
+            (Find-Element "Before 74%${dot}After 25%${dot}Change $([char]0x2212)49 pp") -and
+                (Find-Element "Before history${dot}Peak 74%") -and (Find-Element "After history${dot}Peak 25%")
+        }
+        Click-HealthSnapshot 'Return to diagnostics overview'
+        Click-HealthSnapshot ('Open saved diagnostic' + [char]0x2026)
+        $open = Wait-OwnedDialog 'Open saved diagnostic'
+        Select-DialogItem $open $historyArchiveName
+        $null = Wait-Until 'open the shared history archive' { [FixtureDialog]::ClickButton($open, 1) }
+        $null = Wait-Until 'the generic picker recognizes the history archive' {
+            (Find-Element 'SSH Health history comparison') -and (Find-Element "Before${dot}inspect-health-history.json") -and
+                (Find-Element "After${dot}recorded-health.json")
+        }
+    } finally {
+        foreach ($source in $sources) {
+            if ([IO.File]::Exists("$source.moved")) { [IO.File]::Move("$source.moved", $source) }
+        }
+    }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Comparing Health histories started a terminal session' }
     Click-HealthSnapshot 'Return to diagnostics overview'
     $historyPair = "SSH Health histories${dot}inspect-health-history.json $([char]0x2192) recorded-health.json"

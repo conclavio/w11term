@@ -93,7 +93,7 @@ impl ViewState {
             return state.view(export_idle, ctx);
         }
         if let Self::HistoryComparison(state) = self {
-            return state.view(ctx);
+            return state.view(export_idle, ctx);
         }
         let mut action = None;
         let mut back = None;
@@ -294,7 +294,12 @@ fn section_rows(section: &document::Section, changes_only: bool) -> View {
         .into()
 }
 
-fn comparison_button(name: &str, glyph: &str, enabled: bool, callback: Callback<()>) -> View {
+pub(super) fn comparison_button(
+    name: &str,
+    glyph: &str,
+    enabled: bool,
+    callback: Callback<()>,
+) -> View {
     title_tools::button(name)
         .width(32.0)
         .height(32.0)
