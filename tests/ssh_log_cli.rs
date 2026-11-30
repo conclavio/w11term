@@ -358,6 +358,7 @@ fn checks_inclusive_budgets_for_new_messages_and_count_increases() {
     assert_eq!(pass["largest_increase"]["message"], "request * failed");
     assert_eq!(pass["largest_increase"]["before_line"], 1);
     assert_eq!(pass["largest_increase"]["after_line"], 2);
+    assert!(pass.get("largest_decrease").is_none());
 
     let fail = check(path, &args("0", "2"), 2);
     assert_eq!(fail["outcome"], "exceeded");
@@ -382,6 +383,131 @@ fn checks_inclusive_budgets_for_new_messages_and_count_increases() {
         0,
     );
     assert_eq!(no_matches["matched_changes"], 0);
+}
+
+#[test]
+fn checks_missing_messages_and_decreases_in_grouped_saved_logs() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path();
+    write_snapshot(
+        &path.join("before.txt"),
+        "",
+        "unchanged\naudit 100 started\naudit 101 started\naudit 102 started\nheartbeat\nheartbeat\nheartbeat\nheartbeat\ncleanup completed\n",
+    );
+    write_snapshot(
+        &path.join("after.txt"),
+        "",
+        "unchanged\nheartbeat\nrecovered\n",
+    );
+    report(run(
+        path,
+        &[
+            "before.txt",
+            "after.txt",
+            "--archive",
+            "--output-file",
+            "deploy.w11log",
+            "--group-regex",
+            "[0-9]+",
+        ],
+    ));
+    let limits = |missing, decrease| {
+        [
+            "deploy.w11log",
+            "--filter",
+            "^(audit|heartbeat|cleanup)",
+            "--regex",
+            "--max-missing",
+            missing,
+            "--max-decrease",
+            decrease,
+        ]
+    };
+    let pass = check(path, &limits("2", "3"), 0);
+    assert_eq!(pass["matched_changes"], 3);
+    assert_eq!(
+        pass["checks"],
+        serde_json::json!([
+            {"metric": "missing_messages", "maximum": 2, "observed": 2, "outcome": "passed"},
+            {"metric": "largest_count_decrease", "maximum": 3, "observed": 3, "outcome": "passed"},
+        ])
+    );
+    assert_eq!(
+        pass["largest_decrease"],
+        serde_json::json!({
+            "message": "audit * started", "before_count": 3, "after_count": 0,
+            "before_line": 2, "after_line": null, "decrease": 3,
+        })
+    );
+    let fail = check(path, &limits("1", "2"), 2);
+    assert_eq!(fail["checks"][0]["outcome"], "exceeded");
+    assert_eq!(fail["checks"][1]["outcome"], "exceeded");
+
+    let decreased = check(
+        path,
+        &[
+            "deploy.w11log",
+            "--max-decrease",
+            "2",
+            "--filter",
+            "heartbeat",
+        ],
+        2,
+    );
+    assert_eq!(decreased["checks"][0]["observed"], 3);
+    assert_eq!(decreased["largest_decrease"]["before_line"], 5);
+    assert_eq!(decreased["largest_decrease"]["after_line"], 2);
+    let reversed = check(
+        path,
+        &[
+            "deploy.w11log",
+            "--swap",
+            "--max-missing",
+            "0",
+            "--max-decrease",
+            "0",
+            "--filter",
+            "^(audit|heartbeat|cleanup)",
+            "--regex",
+        ],
+        0,
+    );
+    assert_eq!(reversed["checks"][0]["observed"], 0);
+    assert_eq!(reversed["checks"][1]["observed"], 0);
+    assert!(reversed.get("largest_decrease").is_none());
+    assert_eq!(reversed["largest_increase"]["increase"], 3);
+}
+
+#[test]
+fn makes_disappearance_checks_inconclusive_with_incomplete_logs() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path();
+    write_snapshot(&path.join("before.txt"), "", "started\nstarted\n");
+    write_snapshot(
+        &path.join("after.txt"),
+        "1 earlier live lines dropped\n",
+        "finished\n",
+    );
+    let args = [
+        "before.txt",
+        "after.txt",
+        "--max-missing",
+        "0",
+        "--max-decrease",
+        "1",
+    ];
+    let incomplete = check(path, &args, 1);
+    assert_eq!(incomplete["outcome"], "inconclusive");
+    assert_eq!(
+        incomplete["incomplete_sources"],
+        serde_json::json!(["after"])
+    );
+    assert_eq!(incomplete["checks"][0]["outcome"], "inconclusive");
+    assert_eq!(incomplete["checks"][1]["outcome"], "inconclusive");
+    assert_eq!(incomplete["largest_decrease"]["decrease"], 2);
+    let captured = check(path, &[args.as_slice(), &["--allow-partial"]].concat(), 2);
+    assert_eq!(captured["checks"][0]["outcome"], "exceeded");
+    assert_eq!(captured["checks"][1]["outcome"], "exceeded");
 }
 
 #[test]
