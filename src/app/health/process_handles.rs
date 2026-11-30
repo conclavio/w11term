@@ -73,6 +73,17 @@ pub(super) fn button(visit: Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
 }
 
 impl Browser {
+    fn snapshot_with_history(&self) -> Option<Arc<Snapshot>> {
+        let snapshot = self.result.as_ref()?;
+        let Some(history) = self.watch.history() else {
+            return Some(snapshot.clone());
+        };
+        Some(Arc::new(Snapshot {
+            descriptor_history: Some(history),
+            ..(**snapshot).clone()
+        }))
+    }
+
     pub(super) fn matches_live(&self, panel: &Panel) -> bool {
         self.live.as_ref().is_some_and(|live| {
             panel.handles_source() == Some(live.source)
@@ -144,7 +155,7 @@ impl Browser {
 
     fn comparison_controls(
         &self,
-        current: &ProcessHandles,
+        current: &Snapshot,
         rows: &[HandleRow<'_>],
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
@@ -213,7 +224,7 @@ impl Browser {
                 caption(&format!("Incomplete comparisons · {incomplete}")),
             ));
         }
-        if baseline.handles.boot_id.is_none() || current.boot_id.is_none() {
+        if baseline.boot_id().is_none() || current.boot_id().is_none() {
             controls.push(KeyedView::new(
                 "boot-identity-unavailable",
                 caption("Linux boot identity unavailable for one or both samples"),
@@ -306,8 +317,10 @@ impl Browser {
         body.extend(usage::rows(result, self.baseline.as_deref()));
         if self.live.is_some() {
             body.extend(self.watch.view(&self.visit, ctx));
+        } else {
+            body.extend(watch::saved_rows(self.baseline.as_deref(), snapshot));
         }
-        body.extend(self.comparison_controls(result, &rows, ctx));
+        body.extend(self.comparison_controls(snapshot, &rows, ctx));
         let total = rows.len();
         let matches = self.matches(rows);
         let noun = if self.baseline.is_some() {
@@ -638,7 +651,7 @@ impl TerminalApp {
             Action::Baseline(visit, true)
                 if Arc::ptr_eq(&browser.visit, &visit) && !browser.pending() =>
             {
-                browser.baseline = browser.result.clone();
+                browser.baseline = browser.snapshot_with_history();
                 browser.page = 0;
             }
             Action::Baseline(visit, false)
@@ -656,11 +669,12 @@ impl TerminalApp {
             {
                 match result {
                     Ok(result)
-                        if browser
-                            .result
-                            .iter()
-                            .chain(&browser.baseline)
-                            .any(|snapshot| snapshot.handles.different_boot(&result)) =>
+                        if browser.watch.different_boot(result.boot_id.as_deref())
+                            || browser
+                                .result
+                                .iter()
+                                .chain(&browser.baseline)
+                                .any(|snapshot| snapshot.handles.different_boot(&result)) =>
                     {
                         browser.error = Some(
                             "The host boot changed. Select a current process in SSH Health.".into(),
@@ -669,7 +683,8 @@ impl TerminalApp {
                     Ok(result) => {
                         browser.result = Some(Arc::new(Snapshot {
                             observed_at: Local::now().fixed_offset(),
-                            handles: result,
+                            handles: Arc::new(result),
+                            descriptor_history: None,
                         }));
                         browser.error = None;
                         browser.reveal = reveal::State::default();

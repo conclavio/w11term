@@ -1,5 +1,9 @@
 use super::*;
-use w11term::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS, process_handles::DescriptorUsage};
+use chrono::SecondsFormat;
+use w11term::ssh::health::{
+    HISTORY_INTERVAL, HISTORY_SLOTS,
+    process_handles::{DescriptorHistory, DescriptorObservation},
+};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -8,8 +12,7 @@ pub(super) struct State {
     pending: Option<(Pending, u64)>,
     boot_id: Option<String>,
     last_slot: u64,
-    samples: [Option<u32>; HISTORY_SLOTS],
-    latest: Option<DescriptorUsage>,
+    history: Option<Arc<DescriptorHistory>>,
     error: Option<String>,
 }
 
@@ -34,19 +37,34 @@ impl State {
         self.error = Some(error);
     }
 
+    pub(super) fn different_boot(&self, boot_id: Option<&str>) -> bool {
+        self.boot_id
+            .as_deref()
+            .zip(boot_id)
+            .is_some_and(|(expected, observed)| expected != observed)
+    }
+
+    pub(super) fn history(&self) -> Option<Arc<DescriptorHistory>> {
+        self.history.clone()
+    }
+
     fn record(&mut self, slot: u64, sample: DescriptorSample) {
         if self.boot_id.is_some() && self.boot_id != sample.boot_id {
             self.fail("The Linux boot identity changed or is unavailable. Select a current process in SSH Health.".into());
             return;
         }
-        self.boot_id = sample.boot_id;
+        self.boot_id = sample.boot_id.clone();
         let skipped = slot
             .saturating_sub(self.last_slot)
             .min(HISTORY_SLOTS as u64) as usize;
-        self.samples.copy_within(skipped.., 0);
-        self.samples[HISTORY_SLOTS - skipped..].fill(None);
-        self.samples[HISTORY_SLOTS - 1] = sample.usage.complete.then_some(sample.usage.count);
-        self.latest = Some(sample.usage);
+        let history = Arc::make_mut(self.history.get_or_insert_with(Arc::default));
+        history.boot_id = sample.boot_id;
+        history.buckets.rotate_left(skipped);
+        history.buckets[HISTORY_SLOTS - skipped..].fill(None);
+        history.buckets[HISTORY_SLOTS - 1] = Some(DescriptorObservation {
+            sampled_at: Local::now().to_rfc3339_opts(SecondsFormat::Millis, false),
+            usage: sample.usage,
+        });
         self.last_slot = slot;
     }
 
@@ -60,10 +78,6 @@ impl State {
                 Err(error) => self.fail(error),
             }
         }
-    }
-
-    fn points(&self) -> [Option<u64>; HISTORY_SLOTS] {
-        self.samples.map(|sample| sample.map(u64::from))
     }
 
     pub(super) fn view(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
@@ -86,18 +100,24 @@ impl State {
                 )
                 .content(button),
         )];
-        if let Some(latest) = self.latest {
+        if let Some(history) = &self.history
+            && let Some(latest) = history.latest()
+        {
             views.push(KeyedView::new(
                 "watched-count",
-                caption(&format!("Latest watched count · {}", usage::count(latest))),
+                caption(&format!(
+                    "Latest watched count · {}",
+                    usage::count(latest.usage)
+                )),
             ));
-            let points = self.points();
-            let scale = points.iter().copied().flatten().max().unwrap_or(1).max(1);
-            if let Some(plot) =
-                resource_history::chart("Descriptor count", points, scale, 12.0, |count| {
-                    count.to_string()
-                })
-            {
+            let scale = history
+                .complete_counts()
+                .into_iter()
+                .flatten()
+                .max()
+                .unwrap_or(1)
+                .max(1);
+            if let Some(plot) = plot(history, "Descriptor count", scale) {
                 views.push(KeyedView::new(
                     "watch-period",
                     caption("Descriptor history · 5-second samples"),
@@ -121,6 +141,56 @@ impl State {
         }
         views
     }
+}
+
+fn plot(history: &DescriptorHistory, label: &str, scale: u64) -> Option<View> {
+    resource_history::chart(label, history.complete_counts(), scale, 12.0, |count| {
+        count.to_string()
+    })
+}
+
+pub(super) fn saved_rows(baseline: Option<&Snapshot>, current: &Snapshot) -> Vec<KeyedView> {
+    let before = baseline.and_then(|baseline| baseline.descriptor_history.as_deref());
+    let after = current.descriptor_history.as_deref();
+    let scale = before
+        .into_iter()
+        .chain(after)
+        .flat_map(|history| history.complete_counts().into_iter().flatten())
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let after_title = if baseline.is_some() {
+        "After descriptor count"
+    } else {
+        "Descriptor count"
+    };
+    [
+        (
+            "baseline-descriptor-history",
+            before,
+            "Before descriptor count",
+        ),
+        ("descriptor-history", after, after_title),
+    ]
+    .into_iter()
+    .filter_map(|(key, history, title)| {
+        Some(KeyedView::new(key, saved_view(history?, title, scale)?))
+    })
+    .collect()
+}
+
+fn saved_view(history: &DescriptorHistory, title: &str, scale: u64) -> Option<View> {
+    let latest = history.latest()?;
+    let time = latest.sample_time().ok()?.with_timezone(&Local);
+    Some(StackPanel::new().spacing(3.0).children((
+        caption(&format!("{title} · 5-second samples")),
+        caption(&format!(
+            "Latest watched count · {} · {}",
+            usage::count(latest.usage),
+            time.format("%Y-%m-%d %H:%M:%S %:z")
+        )),
+        plot(history, title, scale).unwrap_or_else(View::empty),
+    )))
 }
 
 impl TerminalApp {
@@ -185,6 +255,7 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use w11term::ssh::health::process_handles::DescriptorUsage;
 
     fn sample(count: u32, complete: bool, boot: &str) -> DescriptorSample {
         DescriptorSample {
@@ -204,15 +275,30 @@ mod tests {
         watch.record(0, sample(0, true, "boot"));
         watch.record(2, sample(65_537, false, "boot"));
         watch.record(3, sample(20, true, "boot"));
+        let captured = watch.history().unwrap();
         assert_eq!(
-            &watch.points()[HISTORY_SLOTS - 4..],
+            &captured.complete_counts()[HISTORY_SLOTS - 4..],
             &[Some(0), None, None, Some(20)]
+        );
+        assert!(
+            !captured.buckets[HISTORY_SLOTS - 2]
+                .as_ref()
+                .unwrap()
+                .usage
+                .complete
         );
         watch.record(28, sample(21, true, "boot"));
         assert_eq!(
-            watch.points().into_iter().flatten().collect::<Vec<_>>(),
+            watch
+                .history()
+                .unwrap()
+                .complete_counts()
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>(),
             [21]
         );
+        assert_eq!(captured.latest().unwrap().usage.count, 20);
     }
 
     #[test]
@@ -223,7 +309,7 @@ mod tests {
         watch.record(1, sample(99, true, "after"));
         assert!(watch.next.is_none());
         assert!(watch.error.is_some());
-        assert_eq!(watch.points()[HISTORY_SLOTS - 1], Some(13));
+        assert_eq!(watch.history().unwrap().latest().unwrap().usage.count, 13);
 
         watch.start(None);
         let (_cancel, _canceled) = oneshot::channel();
@@ -237,6 +323,6 @@ mod tests {
         ));
         watch.pause();
         watch.finish(&ticket, Ok(sample(14, true, "before")));
-        assert_eq!(watch.points()[HISTORY_SLOTS - 1], Some(13));
+        assert_eq!(watch.history().unwrap().latest().unwrap().usage.count, 13);
     }
 }

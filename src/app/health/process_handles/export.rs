@@ -96,7 +96,7 @@ impl TerminalApp {
         else {
             return;
         };
-        let Some(current) = browser.result.clone() else {
+        let Some(current) = browser.snapshot_with_history() else {
             return;
         };
         let baseline = browser.baseline.clone().filter(|_| comparison);
@@ -224,6 +224,7 @@ fn sample(snapshot: &Snapshot) -> Value {
         "sampled_at": snapshot.observed_at.to_rfc3339_opts(SecondsFormat::Millis, false),
         "boot_id": handles.boot_id,
         "descriptor_usage": handles.usage,
+        "descriptor_history": snapshot.descriptor_history.as_deref(),
         "descriptor_limit_reached": handles.limited,
         "socket_scan_limit_reached": handles.sockets_limited,
         "handles": entries,
@@ -234,11 +235,16 @@ fn sample(snapshot: &Snapshot) -> Value {
 mod tests {
     use super::*;
     use chrono::DateTime;
+    use w11term::ssh::health::{
+        HISTORY_SLOTS,
+        process_handles::{DescriptorHistory, DescriptorObservation, DescriptorUsage},
+    };
 
     fn snapshot(at: &str, entries: &[(u32, &[u8])], limited: bool) -> Snapshot {
         Snapshot {
             observed_at: DateTime::parse_from_rfc3339(at).unwrap(),
-            handles: ProcessHandles {
+            descriptor_history: None,
+            handles: Arc::new(ProcessHandles {
                 entries: entries
                     .iter()
                     .map(|&(number, target)| ProcessHandle {
@@ -256,8 +262,80 @@ mod tests {
                 usage: None,
                 sockets_limited: false,
                 capture_namespace: None,
-            },
+            }),
         }
+    }
+
+    #[test]
+    fn report_keeps_watch_times_gaps_and_partial_counts_and_checks_history_identity() {
+        let first = "2026-11-01T01:59:53.000-07:00";
+        let last = "2026-11-01T01:00:08.000-08:00";
+        let boot = "90a364b8-a5d7-405f-8d04-920a94650d99";
+        let mut current = snapshot(first, &[], false);
+        let mut history = DescriptorHistory::default();
+        history.boot_id = Some(boot.into());
+        for (index, sampled_at, count, complete) in [
+            (HISTORY_SLOTS - 4, first, 0, true),
+            (
+                HISTORY_SLOTS - 2,
+                "2026-11-01T01:00:03.000-08:00",
+                65_537,
+                false,
+            ),
+            (HISTORY_SLOTS - 1, last, 12, true),
+        ] {
+            history.buckets[index] = Some(DescriptorObservation {
+                sampled_at: sampled_at.into(),
+                usage: DescriptorUsage {
+                    count,
+                    complete,
+                    soft_limit: None,
+                    hard_limit: None,
+                },
+            });
+        }
+        current.descriptor_history = Some(Arc::new(history));
+        let report = document(
+            ("example.test", "user", 2200),
+            (NonZeroU32::new(42).unwrap(), 7),
+            &current,
+            None,
+        );
+        let reopen = |value: &Value| Report::parse(&serde_json::to_vec(value).unwrap());
+        let opened = reopen(&report).unwrap();
+        assert_eq!(opened.current.boot_id(), Some(boot));
+        assert_eq!(opened.current.observed_at, current.observed_at);
+        let history = opened.current.descriptor_history.unwrap();
+        let tail = &history.buckets[HISTORY_SLOTS - 4..];
+        assert_eq!(tail[0].as_ref().unwrap().sampled_at, first);
+        assert!(tail[1].is_none());
+        assert_eq!(tail[2].as_ref().unwrap().usage.count, 65_537);
+        assert_eq!(tail[3].as_ref().unwrap().sampled_at, last);
+        assert_eq!(
+            &history.complete_counts()[HISTORY_SLOTS - 4..],
+            &[Some(0), None, None, Some(12)]
+        );
+
+        let mut bad_boot = report.clone();
+        bad_boot["current"]["boot_id"] = "b742b517-2a66-4036-8456-55dbe60a2bed".into();
+        assert!(
+            reopen(&bad_boot)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("different Linux boot")
+        );
+
+        let mut bad_sample = report.clone();
+        bad_sample["current"]["descriptor_history"]["buckets"][HISTORY_SLOTS - 1]["usage"]["count"] =
+            65_537.into();
+        assert!(reopen(&bad_sample).is_err());
+        let mut invalid_interval = report.clone();
+        invalid_interval["current"]["descriptor_history"]["bucket_seconds"] = 1.into();
+        assert!(reopen(&invalid_interval).is_err());
+        let mut no_latest = report;
+        no_latest["current"]["descriptor_history"]["buckets"][HISTORY_SLOTS - 1] = Value::Null;
+        assert!(reopen(&no_latest).is_err());
     }
 
     #[test]
@@ -269,8 +347,8 @@ mod tests {
         let mut after = snapshot("2026-11-01T01:05:00-08:00", &[(5, b"/tmp/new")], false);
         let boot = "90a364b8-a5d7-405f-8d04-920a94650d99";
         let next_boot = "b742b517-2a66-4036-8456-55dbe60a2bed";
-        before.handles.boot_id = Some(boot.into());
-        after.handles.boot_id = Some(boot.into());
+        Arc::get_mut(&mut before.handles).unwrap().boot_id = Some(boot.into());
+        Arc::get_mut(&mut after.handles).unwrap().boot_id = Some(boot.into());
         let endpoint = ("example.test", "player", 2200);
         let pid = NonZeroU32::new(42).unwrap();
         let first = document(endpoint, (pid, 7), &before, None);

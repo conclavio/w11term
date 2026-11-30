@@ -57,6 +57,15 @@ function Assert-WindowsSampleTime([string]$Timestamp) {
     }
 }
 
+function Assert-DescriptorHistory($History, [int]$Count) {
+    if ($History.bucket_seconds -ne 5 -or $History.boot_id -cne $bootId -or
+        $History.buckets.Count -ne 24 -or $History.buckets[-1].usage.count -ne $Count -or
+        !$History.buckets[-1].usage.complete) {
+        throw "Expected a two-minute descriptor history ending at $Count"
+    }
+    Assert-WindowsSampleTime $History.buckets[-1].sampled_at
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -227,6 +236,7 @@ try {
     }
     $snapshot = Save-HandleReport 'snapshot'
     Assert-WindowsSampleTime $snapshot.current.sampled_at
+    Assert-DescriptorHistory $snapshot.current.descriptor_history 7
     if ($snapshot.kind -cne 'w11term-ssh-process-handles' -or $snapshot.schema_version -ne 1 -or
         $snapshot.process.pid -ne 42 -or $snapshot.process.start_time_ticks -ne 7 -or
         $snapshot.current.descriptor_limit_reached -or $snapshot.current.socket_scan_limit_reached -or
@@ -245,6 +255,10 @@ try {
     $null = Wait-Until 'the baseline starts with zero observed changes' {
         Find-Element "0 added${dot}0 removed${dot}0 changed target"
     }
+    [IO.File]::WriteAllText($watchFixture, '9')
+    Click-ProcessView 'Resume descriptor history'
+    $null = Wait-Until 'the live watch moves past the pinned baseline' { Find-Element "Latest watched count${dot}9" }
+    Click-ProcessView 'Pause descriptor history'
     (Wait-CheckBox 'Changes only' Off).Toggle()
     [IO.File]::Copy((Join-Path $fixture 'process-handles-updated'), (Join-Path $fixture 'process-handles-output'), $true)
     Click-ProcessView 'Refresh open files and handles'
@@ -259,6 +273,7 @@ try {
             !(Find-Element 'socket:[90]')
     }
     $afterSnapshot = Save-HandleReport 'snapshot' 'after-handles.json'
+    Assert-DescriptorHistory $afterSnapshot.current.descriptor_history 9
     if ($afterSnapshot.current.handles[0].inode -ne 23 -or $null -ne $afterSnapshot.comparison) {
         throw 'The second standalone snapshot did not capture the refreshed descriptors'
     }
@@ -276,6 +291,8 @@ try {
     }
     $comparison = Save-HandleReport 'comparison'
     Assert-WindowsSampleTime $comparison.current.sampled_at
+    Assert-DescriptorHistory $comparison.current.descriptor_history 9
+    Assert-DescriptorHistory $comparison.comparison.baseline.descriptor_history 7
     $changes = @($comparison.comparison.descriptors | ForEach-Object { "$($_.number)=$($_.change)" }) -join ','
     if ($comparison.comparison.baseline.sampled_at -cne $snapshot.current.sampled_at -or
         [DateTimeOffset]::Parse($comparison.current.sampled_at) -le [DateTimeOffset]::Parse($snapshot.current.sampled_at) -or
@@ -381,8 +398,12 @@ try {
     $null = Wait-Until 'open the saved process handle comparison' { [FixtureDialog]::ClickButton($openReport, 1) }
     $beforeTime = [DateTimeOffset]::Parse($comparison.comparison.baseline.sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
     $afterTime = [DateTimeOffset]::Parse($comparison.current.sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
-    $null = Wait-Until 'the offline comparison shows both local times and retained socket observations' {
+    $watchTime = [DateTimeOffset]::Parse($comparison.current.descriptor_history.buckets[-1].sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
+    $null = Wait-Until 'the offline comparison shows both histories, times, and retained socket observations' {
         (Find-Element 'Saved SSH process handle comparison') -and (Find-Element '5 of 5 descriptor numbers') -and
+            (Find-Element "Before descriptor count history${dot}Peak 7") -and
+            (Find-Element "After descriptor count history${dot}Peak 9") -and
+            (Find-Element "Latest watched count${dot}9${dot}$watchTime") -and
             (Find-Element "Open descriptors${dot}Before 4${dot}After 4${dot}Change +0") -and
             (Find-Element "Open-file limits${dot}Soft 128${dot}Hard Unlimited") -and
             (Find-Element "Baseline${dot}$beforeTime") -and (Find-Element "Sampled${dot}$afterTime") -and
@@ -407,6 +428,7 @@ try {
     }
     $null = Wait-Until 'the control request reopens the saved snapshot in the same window' {
         (Find-Element 'Saved SSH process handles') -and (Find-Element '4 of 4 handles') -and
+            (Find-Element "Descriptor count history${dot}Peak 7") -and !(Find-Element 'Watch descriptor count' $button) -and
             (Find-Element 'pipe:[84]') -and !(Find-Element 'Changes only')
     }
     Click-ProcessView 'Return to diagnostics overview'
@@ -423,9 +445,13 @@ try {
     }
     Click-ProcessView 'Swap Before and After handle snapshots'
     $null = Wait-Until 'swapping the files reverses added and removed descriptors' {
-        (Find-Element "FD 5${dot}Added") -and (Find-Element "FD 11${dot}Removed")
+        (Find-Element "FD 5${dot}Added") -and (Find-Element "FD 11${dot}Removed") -and
+            (Find-Element "Before descriptor count history${dot}Peak 9") -and
+            (Find-Element "After descriptor count history${dot}Peak 7")
     }
     $paired = Save-HandleReport 'comparison' 'paired-handles.json' -FromPair
+    Assert-DescriptorHistory $paired.comparison.baseline.descriptor_history 9
+    Assert-DescriptorHistory $paired.current.descriptor_history 7
     if ($paired.comparison.baseline.sampled_at -cne $afterSnapshot.current.sampled_at -or
         $paired.current.sampled_at -cne $snapshot.current.sampled_at) {
         throw 'The bundled comparison did not preserve the swapped order'
@@ -437,6 +463,7 @@ try {
     }
     $otherBoot = Join-Path $State 'after-different-boot.json'
     $afterSnapshot.current.boot_id = $rebootedId
+    $afterSnapshot.current.descriptor_history.boot_id = $rebootedId
     [IO.File]::WriteAllText($otherBoot, (ConvertTo-Json -InputObject $afterSnapshot -Depth 16))
     $differentBoot = & $Cli --pid $app.Id open-diagnostic --window $windowId --kind health-process-handles --file (Join-Path $State 'snapshot.json') --compare-with $otherBoot | ConvertFrom-Json
     if ($LASTEXITCODE -eq 0 -or $differentBoot.ok -or $differentBoot.error -notmatch 'different Linux boots') {
@@ -444,6 +471,7 @@ try {
     }
     $legacyFile = Join-Path $State 'after-legacy.json'
     $afterSnapshot.current.PSObject.Properties.Remove('boot_id')
+    $afterSnapshot.current.PSObject.Properties.Remove('descriptor_history')
     [IO.File]::WriteAllText($legacyFile, (ConvertTo-Json -InputObject $afterSnapshot -Depth 16))
     $null = Control ($openHandles + @((Join-Path $State 'snapshot.json'),'--compare-with',$legacyFile))
     $null = Wait-Until 'older snapshots still compare with boot coverage visible' {
@@ -456,7 +484,9 @@ try {
     $null = Control ($openHandles + (Join-Path $State 'paired-handles.json'))
     $null = Wait-Until 'the bundled comparison reopens after both original snapshots move' {
         (Find-Element 'Saved SSH process handle comparison') -and (Find-Element "FD 5${dot}Added") -and
-            (Find-Element "FD 11${dot}Removed")
+            (Find-Element "FD 11${dot}Removed") -and
+            (Find-Element "Before descriptor count history${dot}Peak 9") -and
+            (Find-Element "After descriptor count history${dot}Peak 7")
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

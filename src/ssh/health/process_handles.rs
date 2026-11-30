@@ -10,10 +10,12 @@ use std::{
 use tokio::sync::oneshot;
 
 mod compare;
+mod history;
 mod reveal;
 pub mod saved;
 mod sockets;
 pub use compare::{HandleChange, HandleRow};
+pub use history::{DescriptorHistory, DescriptorObservation};
 pub use reveal::HandleLocation;
 pub use sockets::SocketDetails;
 
@@ -57,10 +59,16 @@ pub enum OpenFileLimit {
 }
 
 impl DescriptorUsage {
-    fn validate(self, entries: usize, limited: bool) -> Result<()> {
+    fn validate_count(self) -> Result<()> {
         let maximum = MAX_DESCRIPTOR_SCAN + u32::from(!self.complete);
+        ensure!(self.count <= maximum, "Invalid open descriptor count");
+        Ok(())
+    }
+
+    fn validate(self, entries: usize, limited: bool) -> Result<()> {
+        self.validate_count()?;
         ensure!(
-            self.count <= maximum && self.count as usize >= entries,
+            self.count as usize >= entries,
             "Invalid open descriptor count"
         );
         ensure!(
