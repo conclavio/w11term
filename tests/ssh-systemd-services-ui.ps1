@@ -50,7 +50,7 @@ try {
     Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
     Click-Service 'Systemd services'
     $null = Wait-Until 'service inventory request reaches the peer' {
-        Get-Content -LiteralPath $trace | Where-Object { $_ -like 'services *' } | Select-Object -First 1
+        Read-LiveLogTrace $trace | Where-Object { $_ -like 'services *' } | Select-Object -First 1
     }
     Assert-LiveShell 'shell-before-service-list/'
     [IO.File]::WriteAllText($mode, 'ok')
@@ -146,7 +146,7 @@ try {
         $refresh -and $refresh.Current.IsEnabled -and $clock -and
             $clock.GetCurrentPattern($toggle).Current.ToggleState -eq 'Off' -and
             (Has-JournalText $rawLine) -and
-            @([IO.File]::ReadAllLines($trace) | Where-Object { $_ -like 'journal *' }).Count -eq 2
+            @(Read-LiveLogTrace $trace | Where-Object { $_ -like 'journal *' }).Count -eq 2
     }
     (Find-Element $clockName $checkBoxType).GetCurrentPattern($toggle).Toggle()
     $field = Wait-Until 'journal search field' { Find-Element 'Find in service journal' }
@@ -174,7 +174,7 @@ try {
     }
     Click-Service 'Refresh invocation journal'
     $null = Wait-Until 'refresh uses the identical invocation filter' {
-        @([IO.File]::ReadAllLines($trace) | Where-Object { $_ -like 'invocation-journal *' }).Count -eq 2 -and
+        @(Read-LiveLogTrace $trace | Where-Object { $_ -like 'invocation-journal *' }).Count -eq 2 -and
             (Has-JournalText 'pinned invocation ready' 'Invocation journal')
     }
     Click-Service 'Follow log'
@@ -212,7 +212,7 @@ try {
     Click-Service 'Refresh service journal'
     $null = Wait-Until 'journal denial is reported without clearing the saved output' {
         $result = Find-Element 'Service journal'
-        $result -and (Find-Element $firstMatch) -and (([IO.File]::ReadAllLines($trace) | Where-Object { $_ -like 'journal *' }).Count -ge 3) -and
+        $result -and (Find-Element $firstMatch) -and (@(Read-LiveLogTrace $trace | Where-Object { $_ -like 'journal *' }).Count -ge 3) -and
             (Find-Element 'Refresh service journal' $button).Current.IsEnabled -and
             (Find-Element ('Previous result ' + [char]0xb7 + ' The server rejected the SSH exec request for SSH service journal'))
     }
