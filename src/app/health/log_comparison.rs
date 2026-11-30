@@ -9,6 +9,7 @@ use w11term::{
 };
 
 mod data;
+mod report;
 
 pub(super) const TITLE: &str = "SSH log comparison";
 const PAGE_SIZE: usize = 20;
@@ -18,6 +19,7 @@ pub enum Action {
     Loaded(Arc<()>, Result<Option<Box<Browser>>, String>),
     Navigate(Arc<()>, Change),
     PageReady(Arc<()>, Arc<()>, Result<Page, String>),
+    Export(Arc<()>, report::Export),
 }
 
 #[derive(Clone)]
@@ -64,18 +66,29 @@ impl State {
         }
     }
 
-    pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let (body, action) = match self {
             Self::Loading(_) => (caption("Comparing SSH log snapshots…").into(), None),
             Self::Failed(error) => (caption(&safe_text(error)).into(), None),
             Self::Ready(browser) => (
                 browser.view(ctx),
-                Some(saved::comparison_button(
-                    SWAP,
-                    "\u{e8ab}",
-                    browser.pending.is_none(),
-                    browser.callback(Change::Swap, ctx),
-                )),
+                Some(
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .children((
+                            saved::comparison_button(
+                                SWAP,
+                                "\u{e8ab}",
+                                browser.pending.is_none(),
+                                browser.callback(Change::Swap, ctx),
+                            ),
+                            report::button(
+                                &browser.visit,
+                                export_idle && browser.pending.is_none(),
+                                ctx,
+                            ),
+                        )),
+                ),
             ),
         };
         Grid::new()
@@ -152,7 +165,7 @@ impl Page {
 
 pub struct Browser {
     visit: Arc<()>,
-    model: Comparison,
+    model: Arc<Comparison>,
     page: Page,
     draft: String,
     expanded: Option<usize>,
@@ -166,7 +179,7 @@ impl Browser {
         paths: [PathBuf; 2],
         cancel: &TransferCancel,
     ) -> anyhow::Result<Box<Self>> {
-        let model = Comparison::open(paths, cancel)?;
+        let model = Arc::new(Comparison::open(paths, cancel)?);
         let category = Category::ALL
             .into_iter()
             .find(|&category| model.table(category).len != 0)
@@ -227,7 +240,7 @@ impl Browser {
                     .automation_name("Log change category")
                     .horizontal_alignment(HorizontalAlignment::Stretch)
                     .is_enabled(idle)
-                    .items_source(["New messages", "Missing messages", "Frequency changes"])
+                    .items_source(Category::ALL.map(Category::label))
                     .selected_index(
                         Category::ALL
                             .iter()
@@ -594,6 +607,7 @@ impl TerminalApp {
                     }
                 }
             }
+            Action::Export(visit, scope) => self.export_log_comparison(&visit, scope, ctx),
         }
     }
 }

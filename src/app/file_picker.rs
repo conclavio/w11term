@@ -68,6 +68,7 @@ pub(super) enum Purpose {
     SshLoginReport(String),
     SshLogSnapshot,
     SshLogMatches,
+    SshLogComparisonMarkdown,
     SshHealthSnapshot,
     SshHealthHistory,
     SshHealthComparison,
@@ -1099,6 +1100,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLoginReport(_)
             | Purpose::SshLogSnapshot
             | Purpose::SshLogMatches
+            | Purpose::SshLogComparisonMarkdown
             | Purpose::SshHealthSnapshot
             | Purpose::SshHealthHistory
             | Purpose::SshHealthComparison
@@ -1161,6 +1163,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshLogMatches => {
                         (w!("Save SSH log matches"), "ssh-log-matches.txt", w!("txt"))
                     }
+                    Purpose::SshLogComparisonMarkdown => (
+                        w!("Export SSH log comparison as Markdown"),
+                        "ssh-log-comparison.md",
+                        w!("md"),
+                    ),
                     Purpose::SshHealthSnapshot => (
                         w!("Save SSH Health snapshot"),
                         "ssh-health.json",
@@ -1266,6 +1273,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         | Purpose::SshHealthComparison
                         | Purpose::SshHealthIntervalComparison
                         | Purpose::SshHealthHistoryComparisonMarkdown
+                        | Purpose::SshLogComparisonMarkdown
                 ) {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                     dialog.SetFileTypes(&[COMDLG_FILTERSPEC {

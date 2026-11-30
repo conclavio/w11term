@@ -248,12 +248,16 @@ impl History {
 }
 
 pub(in crate::app::health) fn range_caption(range: LogRange) -> TextBlock {
+    caption(&range_label(range))
+}
+
+pub(in crate::app::health) fn range_label(range: LogRange) -> String {
     let (from, before) = range.bounds();
-    caption(&format!(
+    format!(
         "From {} · Before {}",
         local_label(from),
         local_label(before),
-    ))
+    )
 }
 
 fn send(visit: &Arc<()>, action: Action) -> Message {

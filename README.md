@@ -1050,6 +1050,8 @@ Reopen the report from **Diagnostics overview → Open saved diagnostic…**, **
 
 Use **Compare saved diagnostics…** to open two SSH log snapshots as Before and After. The comparison groups identical messages after removing valid leading timestamps and shows new messages, missing messages, and changes in frequency. Use the category picker and **Filter messages** to narrow the list. Expand a message to see where it first appeared on each side. The capture summaries show the source, time range, and any dropped, shortened, or oversized lines. Diagnostics keeps the pair in recent comparisons. You can also launch `w11term --open-health-log BEFORE --compare-with AFTER`.
 
+Use **Export log comparison** to save a Markdown report. **Export all changes** includes every category, and **Export current results** includes all pages of the selected category and applied filter. Both include the source order, capture coverage, and time range in the viewing machine’s Windows time zone. Each bound includes its own date and offset, including across a daylight-saving transition.
+
 ## Forward a local port
 
 If a development server on the SSH host listens on `127.0.0.1:8000`, open the command palette in its SSH pane and choose **Forward a local port…**. Enter `8000` as the remote port. Leave the Windows port empty to have Windows assign one, or enter a specific port. Review the Windows and remote endpoints shown above **Start forwarding**. Once the forward starts, choose **Copy address** to use the Windows endpoint in your browser or TCP client. You can close the manager while the forward is running. For example, if Windows assigns port `54210`, visit `http://127.0.0.1:54210/` for an HTTP service.

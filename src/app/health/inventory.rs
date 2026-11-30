@@ -8,7 +8,7 @@ use w11term::ssh::health::{
 mod boots;
 mod history;
 mod log;
-pub(super) use history::range_caption;
+pub(super) use history::{range_caption, range_label};
 pub(super) use log::offline as saved_log;
 pub(super) use w11term::ssh::health::log_snapshot::SYSTEM_JOURNAL_SOURCE as SYSTEM_JOURNAL;
 

@@ -4,13 +4,20 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 $before = Join-Path $State 'before-log.txt'
 $after = Join-Path $State 'after-log.txt'
 $dot = ' ' + [char]0xb7 + ' '
 $dash = [char]0x2013
 $minus = [char]0x2212
 $arrow = [char]0x2192
+$tick = [char]0x60
 $summary = "25 new${dot}1 missing${dot}1 frequency changes${dot}1 unchanged"
+$invariant = [Globalization.CultureInfo]::InvariantCulture
+$timeFormat = 'yyyy-MM-dd HH:mm:ss zzz'
+$start = [DateTimeOffset]::Parse('2026-11-01T00:05:00Z', $invariant).ToLocalTime().ToString($timeFormat, $invariant)
+$end = [DateTimeOffset]::Parse('2026-11-01T09:30:00Z', $invariant).ToLocalTime().ToString($timeFormat, $invariant)
+$range = "From $start${dot}Before $end"
 
 function Click-Comparison([string]$Name) {
     $scroll = @{ scroll = $null }
@@ -29,6 +36,20 @@ function Wait-Comparison {
     }
 }
 
+function Export-Comparison([string]$Choice, [string]$Name) {
+    Invoke-NativeMenuAction 'Export log comparison' ($Choice + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Export SSH log comparison as Markdown'
+    $file = Join-Path $State $Name
+    $null = Wait-Until 'enter the report path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $file) -or
+            [FixtureDialog]::SetFilename($dialog, $file, 'ssh-log-comparison.md')
+    }
+    $null = Wait-Until 'save the comparison report' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-Until 'the comparison report is written' {
+        if ([IO.File]::Exists($file)) { [IO.File]::ReadAllText($file) }
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log',('"' + $before + '"'),
       '--compare-with',('"' + $after + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -36,7 +57,7 @@ try {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     Wait-Comparison
     $null = Wait-Until 'the comparison retains the source and capture coverage' {
-        (Find-Element 'SSH before@example:22') -and (Find-Element 'SSH after@example:2222') -and
+        (Find-Element 'SSH before@example:22') -and (Find-Element 'SSH after@example:2222') -and (Find-Element $range) -and
             (Find-Element "3 lines compared${dot}2 earlier lines dropped") -and
             (Find-Element "Messages 1${dash}20 of 25")
     }
@@ -51,6 +72,18 @@ try {
         (Find-Element "Messages 1${dash}1 of 1") -and (Find-Element 'special final alert') -and
             !(Find-Element 'new message 23')
     }
+    $current = Export-Comparison 'Export current results' 'comparison-filtered.md'
+    if (!$current.Contains("Applied filter $tick FINAL ALERT $tick") -or !$current.Contains('special final alert') -or
+        $current.Contains('new message 23') -or $current.Contains('missing response')) {
+        throw 'The export did not honor the applied comparison filter'
+    }
+    $all = Export-Comparison 'Export all changes' 'comparison-all.md'
+    foreach ($expected in 'new message 23', 'retry operation', 'missing response', '2 earlier lines dropped',
+                          'SSH log comparison', "Scope${dot}$range") {
+        if (!$all.Contains($expected)) { throw "The full report omitted '$expected'" }
+    }
+    if ($all.Contains('Applied filter')) { throw 'The full report inherited the applied comparison filter' }
+
     $filter = Wait-Until 'message filter after searching' { Find-Element 'Filter log messages' }
     $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
     Click-Comparison 'Apply message filter'
@@ -72,6 +105,12 @@ try {
     $null = Wait-Until 'swap reverses sources and frequency deltas' {
         (Find-Element "Before${dot}after-log.txt") -and (Find-Element "After${dot}before-log.txt") -and
             (Find-Element "Before 2${dot}After 1${dot}Change ${minus}1")
+    }
+    $swapped = Export-Comparison 'Export current results' 'comparison-swapped.md'
+    if (!$swapped.Contains("## Before`n`n- File $tick after-log.txt $tick") -or
+        !$swapped.Contains("## After`n`n- File $tick before-log.txt $tick") -or
+        !$swapped.Contains("Before 2${dot}After 1${dot}Change ${minus}1${dot}First entry${dot}Before line 2${dot}After line 5")) {
+        throw 'The exported report lost the swapped source order, counts, or line numbers'
     }
 
     Click-Comparison 'Return to diagnostics overview'

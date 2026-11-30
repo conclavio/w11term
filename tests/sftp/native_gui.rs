@@ -6683,7 +6683,7 @@ fn native_saved_ssh_log_snapshot_opens_and_searches_offline() {
 }
 
 #[test]
-#[ignore = "compares two SSH log snapshots from startup, Diagnostics, and the control pipe"]
+#[ignore = "compares and exports two saved SSH log snapshots in the native Diagnostics viewer"]
 fn native_saved_ssh_logs_compare_offline() {
     let state = tempfile::tempdir().unwrap();
     let before = state.path().join("before-log.txt");
@@ -6703,10 +6703,10 @@ fn native_saved_ssh_logs_compare_offline() {
     write!(
         file,
         "w11term SSH log snapshot\nSSH after@example:2222\nSystem journal\n\
-         From 2026-07-01T00:05:00Z · Before 2026-07-01T00:10:00Z\nLog timestamps in Windows local time\n\n\
-         2026-06-30T17:05:01-07:00 unchanged event\n\
-         2026-06-30T17:05:06-07:00 retry operation\n\
-         [2026-06-30 17:05:09-0700] retry operation\n"
+         From 2026-11-01T00:05:00Z · Before 2026-11-01T09:30:00Z\nLog timestamps in Windows local time\n\n\
+         2026-10-31T17:05:01-07:00 unchanged event\n\
+         2026-11-01T01:20:00-07:00 retry operation\n\
+         [2026-11-01 01:20:00-0800] retry operation\n"
     )
     .unwrap();
     for number in 0..24 {

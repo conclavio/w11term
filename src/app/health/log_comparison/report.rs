@@ -1,0 +1,323 @@
+use super::*;
+use std::io::{self, BufWriter, Write};
+use w11term::{diagnostic_text::markdown_literal, ssh::health::JournalSeverity};
+
+const MENU: &str = "Export log comparison";
+const ALL: &str = "Export all changes…";
+const CURRENT: &str = "Export current results…";
+
+#[derive(Clone, Copy)]
+pub enum Export {
+    All,
+    Current,
+}
+
+pub(super) fn button(visit: &Arc<()>, enabled: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    View::component::<ExportMenu>(MenuInput {
+        visit: visit.clone(),
+        enabled,
+        sender: ctx.sender(),
+    })
+}
+
+#[derive(Clone)]
+struct MenuInput {
+    visit: Arc<()>,
+    enabled: bool,
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for MenuInput {
+    fn eq(&self, other: &Self) -> bool {
+        self.enabled == other.enabled && Arc::ptr_eq(&self.visit, &other.visit)
+    }
+}
+
+struct ExportMenu;
+
+impl Component for ExportMenu {
+    type Input = MenuInput;
+    type Message = ();
+
+    fn create(_: &MenuInput, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &MenuInput, _: &mut ViewContext<Self>) -> View {
+        let visit = input.visit.clone();
+        title_tools::button(MENU)
+            .width(32.0)
+            .height(32.0)
+            .is_enabled(input.enabled)
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e72d}")
+                    .tooltip_with(title_tools::below(MENU)),
+            )
+            .menu(Menu::new(
+                [
+                    MenuItem::item("all", ALL),
+                    MenuItem::item("current", CURRENT),
+                ],
+                input.sender.callback(move |label: String| {
+                    let scope = match label.as_str() {
+                        ALL => Export::All,
+                        CURRENT => Export::Current,
+                        _ => return Message::ControlIdle,
+                    };
+                    message(Action::Export(visit.clone(), scope))
+                }),
+            ))
+    }
+}
+
+struct Report {
+    model: Arc<Comparison>,
+    sides: [usize; 2],
+    ranges: [String; 2],
+    rows: ReportRows,
+}
+
+enum ReportRows {
+    All,
+    Current {
+        category: Category,
+        filter: String,
+        table: Arc<Table>,
+    },
+}
+
+impl Report {
+    fn freeze(browser: &Browser, scope: Export) -> Self {
+        let page = &browser.page;
+        let sides = page.selection.sides();
+        let ranges = sides.map(|side| match browser.model.captures[side].header.scope {
+            Scope::Recent => "Recent entries".into(),
+            Scope::Retained => "Retained live output".into(),
+            Scope::Range(range) => inventory::range_label(range),
+        });
+        let rows = match scope {
+            Export::All => ReportRows::All,
+            Export::Current => ReportRows::Current {
+                category: page.selection.category,
+                filter: page.selection.filter.clone(),
+                table: page.table.clone(),
+            },
+        };
+        Self {
+            model: browser.model.clone(),
+            sides,
+            ranges,
+            rows,
+        }
+    }
+
+    fn table(&self, category: Category) -> &Table {
+        self.model.table(if self.sides[0] == 1 {
+            category.swapped()
+        } else {
+            category
+        })
+    }
+
+    fn write(&self, mut output: impl Write) -> io::Result<()> {
+        writeln!(output, "# SSH log comparison\n")?;
+        writeln!(
+            output,
+            "Counts refer to captured entries after removing recognized leading timestamps. Time ranges use the Windows time zone.\n"
+        )?;
+        match &self.rows {
+            ReportRows::All => writeln!(output, "- Export scope · All changed messages")?,
+            ReportRows::Current {
+                category, filter, ..
+            } => {
+                writeln!(
+                    output,
+                    "- Export scope · Current results · {}",
+                    category.label()
+                )?;
+                if !filter.is_empty() {
+                    writeln!(output, "- Applied filter {}", literal(filter))?;
+                }
+            }
+        }
+        let [new, missing, frequency] = Category::ALL.map(|category| self.table(category).len);
+        writeln!(
+            output,
+            "- Captured changes · {new} new · {missing} missing · {frequency} frequency changes · {} unchanged",
+            self.model.unchanged
+        )?;
+        let [before, after] = self.sides;
+        write_capture(
+            &mut output,
+            "Before",
+            &self.model.captures[before],
+            &self.ranges[0],
+        )?;
+        write_capture(
+            &mut output,
+            "After",
+            &self.model.captures[after],
+            &self.ranges[1],
+        )?;
+        match &self.rows {
+            ReportRows::All => {
+                for category in Category::ALL {
+                    self.write_section(&mut output, category, self.table(category))?;
+                }
+            }
+            ReportRows::Current {
+                category, table, ..
+            } => {
+                self.write_section(&mut output, *category, table)?;
+            }
+        }
+        output.flush()
+    }
+
+    fn write_section(
+        &self,
+        output: &mut impl Write,
+        category: Category,
+        table: &Table,
+    ) -> io::Result<()> {
+        writeln!(output, "\n## {}\n", category.label())?;
+        if table.len == 0 {
+            return writeln!(output, "No changed messages in scope.");
+        }
+        table
+            .visit(&TransferCancel::default(), |row| {
+                let [a, b] = self.sides;
+                let [before, after] = [row.occurrences.count[a], row.occurrences.count[b]];
+                let line = |side: usize| match row.occurrences.first[side] {
+                    0 => "—".into(),
+                    n => n.to_string(),
+                };
+                let message = if row.message.is_empty() {
+                    "(Empty message)".into()
+                } else {
+                    literal(&row.message)
+                };
+                writeln!(
+                    output,
+                    "- {message} · Before {before} · After {after} · Change {} · First entry · Before line {} · After line {}",
+                    signed_delta(before as u64, after as u64, |n| n.to_string()),
+                    line(a),
+                    line(b),
+                )?;
+                Ok(())
+            })
+            .map_err(io::Error::other)
+    }
+}
+
+fn write_capture(
+    output: &mut impl Write,
+    side: &str,
+    capture: &Capture,
+    range: &str,
+) -> io::Result<()> {
+    let header = &capture.header;
+    let name = capture.path.file_name().unwrap_or(capture.path.as_os_str());
+    writeln!(output, "\n## {side}\n")?;
+    writeln!(output, "- File {}", literal(&name.to_string_lossy()))?;
+    writeln!(output, "- SSH endpoint {}", literal(&header.endpoint))?;
+    writeln!(output, "- Source {}", literal(&header.source))?;
+    writeln!(output, "- Scope · {range}")?;
+    writeln!(output, "- {}", header.clock.label())?;
+    if let Some(id) = &header.container_id {
+        writeln!(output, "- Container ID {}", literal(id))?;
+    }
+    if let Some(boot) = &header.boot {
+        writeln!(output, "- Journal boot {}", literal(boot.as_str()))?;
+    }
+    if header.severity != JournalSeverity::All {
+        writeln!(output, "- Journal severity · {}", header.severity.label())?;
+    }
+    writeln!(output, "- {} lines compared", capture.compared)?;
+    if header.dropped > 0 {
+        writeln!(output, "- {} earlier lines dropped", header.dropped)?;
+    }
+    if capture.skipped > 0 {
+        writeln!(output, "- {} lines over 64 KiB skipped", capture.skipped)?;
+    }
+    if header.shortened {
+        writeln!(output, "- Some live lines were shortened")?;
+    }
+    Ok(())
+}
+
+fn literal(text: &str) -> String {
+    markdown_literal(&safe_text(text))
+}
+
+impl TerminalApp {
+    pub(super) fn export_log_comparison(
+        &mut self,
+        visit: &Arc<()>,
+        scope: Export,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(saved::ViewState::LogComparison(State::Ready(browser))) = &self.health.saved
+        else {
+            return;
+        };
+        if !Arc::ptr_eq(visit, &browser.visit)
+            || browser.pending.is_some()
+            || self.export.pending.is_some()
+        {
+            return;
+        }
+        let report = Report::freeze(browser, scope);
+        self.begin_text_export(
+            text_export::Subject::SshLogComparisonMarkdown,
+            move |file| report.write(BufWriter::new(file)),
+            ctx,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pulldown_cmark::{Event, Parser};
+
+    #[test]
+    fn current_export_keeps_the_applied_view_and_encodes_messages_as_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["before.txt", "after.txt"].map(|name| dir.path().join(name));
+        let header = "w11term SSH log snapshot\nSSH dev@example:22\nSystem journal\nRecent entries\nOriginal log timestamps\n\n";
+        std::fs::write(&paths[0], format!("{header}extra message\n")).unwrap();
+        let warning = "warning ` |` ![unexpected](url) <b>\u{202e}";
+        std::fs::write(&paths[1], format!("{header}{warning}\nnew message\n")).unwrap();
+        let cancel = TransferCancel::default();
+        let mut browser = Browser::open(Arc::new(()), paths, &cancel).unwrap();
+        let selection = Selection {
+            category: Category::Missing,
+            filter: "warning".into(),
+            swapped: true,
+        };
+        let base = selection.table(&browser.model).clone();
+        browser.page = Page::load(selection, base, 0, false, &cancel).unwrap();
+        browser.draft = "new message".into();
+        let report = Report::freeze(&browser, Export::Current);
+        drop(browser);
+        let mut output = Vec::new();
+        report.write(&mut output).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("## Before\n\n- File ` after.txt `"));
+        assert!(output.contains("## After\n\n- File ` before.txt `"));
+        assert!(output.contains("Applied filter ` warning `"));
+        assert!(output.contains("## Missing messages"));
+        assert!(output.contains(
+            "Before 1 · After 0 · Change −1 · First entry · Before line 1 · After line —"
+        ));
+        assert!(!output.contains("new message"));
+        assert!(!output.contains("extra message"));
+        let expected = safe_text(warning);
+        assert!(
+            Parser::new(&output)
+                .any(|event| matches!(event, Event::Code(code) if code.as_ref() == expected))
+        );
+    }
+}

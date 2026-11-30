@@ -31,6 +31,14 @@ pub(super) enum Category {
 impl Category {
     pub(super) const ALL: [Self; 3] = [Self::New, Self::Missing, Self::Frequency];
 
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::New => "New messages",
+            Self::Missing => "Missing messages",
+            Self::Frequency => "Frequency changes",
+        }
+    }
+
     fn index(self) -> usize {
         match self {
             Self::New => 0,
@@ -329,17 +337,29 @@ impl Table {
     }
 
     pub(super) fn filter(&self, text: &str, cancel: &TransferCancel) -> Result<Self> {
-        let mut input = BufReader::new(File::open(&self.path)?);
-        let mut buffer = String::new();
         let text = text.to_lowercase();
         let mut result = TableWriter::new()?;
-        while let Some(row) = read_row(&mut input, &mut buffer)? {
-            check_cancel(cancel)?;
+        self.visit(cancel, |row| {
             if row.message.to_lowercase().contains(&text) {
                 result.push(&row)?;
             }
-        }
+            Ok(())
+        })?;
         result.finish()
+    }
+
+    pub(super) fn visit(
+        &self,
+        cancel: &TransferCancel,
+        mut visit: impl FnMut(Row) -> Result<()>,
+    ) -> Result<()> {
+        let mut input = BufReader::new(File::open(&self.path)?);
+        let mut buffer = String::new();
+        for _ in 0..self.len {
+            check_cancel(cancel)?;
+            visit(read_row(&mut input, &mut buffer)?.context("A comparison row is missing")?)?;
+        }
+        Ok(())
     }
 }
 
