@@ -2281,6 +2281,8 @@ Limits accept up to two decimal places. The check rounds readings to hundredths 
 
 The selected probe must finish successfully on both sides with the same sampling recipe and complete output. A stopped or failed collection, a different endpoint, or an unavailable measurement makes the affected result inconclusive. Disk limits also require both peaks to come from the same device. An unrelated missing or denied probe can coexist with a passing limit. Exit code `2` means at least one qualified limit was exceeded. Otherwise exit code `1` means a limit was inconclusive or an error occurred, and `0` means every limit passed. Use `--output-file` to save the check report to a new file for any outcome.
 
+For the two disk limits, use `DEVICE=N` to compare the peaks for one exact `iostat` device name. For example, `--max-device-busy-increase-pp sda=10 --max-io-latency-increase-ms nvme0n1=2.5` checks two separate disks. You can repeat a limit for different devices and include an overall peak limit in the same run. If `iostat` omits the selected device on either side, the result is inconclusive and reports `device_not_observed`. Each named result includes the requested device and its source rows.
+
 Use `save-linux-triage-budget-settings` to save the same limit flags as JSON for review and reuse. Pass the file with `--settings-file` in place of the inline limit flags. Supply the Before and After report paths on each run. Saving settings without `--output-file` prints the JSON.
 
 ```powershell
@@ -2288,7 +2290,7 @@ Use `save-linux-triage-budget-settings` to save the same limit flags as JSON for
 & $ctl check-linux-triage '.\before.json' '.\after.json' --settings-file '.\triage-budgets.json' --output-file '.\triage-check.json'
 ```
 
-The settings file uses `schema_version: 1` and an `options.limits` array. Each entry has a `metric` and a decimal `maximum` string in the units of its limit flag. The supported metrics are `cpu_busy`, `available_memory`, `device_busy`, `io_latency`, and `tcp_retransmits`. Each metric may appear once. Loading the file preserves the order, limits, JSON results, and exit codes of the equivalent flags.
+The settings file uses `schema_version: 1` and an `options.limits` array. Each entry has a `metric` and a decimal `maximum` string in the units of its limit flag. The supported metrics are `cpu_busy`, `available_memory`, `device_busy`, `io_latency`, and `tcp_retransmits`. The `device_busy` and `io_latency` entries can include a `device` string. Set each metric once per target. Loading the file preserves the order, limits, JSON results, and exit codes of the equivalent flags.
 
 Review the verified SSH endpoint, fixed sample commands and limits, then pass the reviewed connection generation when collecting. Choose a new Windows file for the report.
 

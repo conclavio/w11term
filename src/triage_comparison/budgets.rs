@@ -1,5 +1,9 @@
 use super::{Comparison, check_complete, same_recipe};
-use crate::ssh::{TriageReport, health::saved::Outcome, triage::Unit};
+use crate::ssh::{
+    TriageReport,
+    health::saved::Outcome,
+    triage::{DiskRows, Unit},
+};
 use serde::Serialize;
 use std::{
     borrow::Cow,
@@ -11,6 +15,7 @@ pub use crate::ssh::triage::Metric as BudgetMetric;
 pub struct Budget {
     pub metric: BudgetMetric,
     pub maximum_hundredths: u64,
+    pub device: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -27,6 +32,8 @@ pub struct BudgetReport<'a> {
 #[derive(Serialize)]
 struct Limit<'a> {
     metric: BudgetMetric,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device: Option<&'a str>,
     probe: &'static str,
     unit: Unit,
     direction: Direction,
@@ -53,6 +60,7 @@ enum CoverageIssue {
     IncompleteCollection,
     ChangedRecipe,
     IncompleteProbe,
+    DeviceNotObserved,
     MeasurementUnavailable,
     DifferentSubject,
 }
@@ -68,12 +76,25 @@ struct Reading<'a> {
 }
 
 impl Comparison {
-    pub fn check(&self, budgets: &[Budget]) -> BudgetReport<'_> {
+    pub fn check<'a>(&'a self, budgets: &'a [Budget]) -> BudgetReport<'a> {
         let same_endpoint = self.same_endpoint();
         let reports = self.reports.each_ref().map(|report| report.as_ref());
+        let disks = if budgets.iter().any(|budget| budget.device.is_some()) {
+            reports.map(|report| {
+                report
+                    .collection
+                    .samples
+                    .iter()
+                    .find(|sample| sample.id == "iostat")
+                    .map(DiskRows::new)
+            })
+        } else {
+            [None, None]
+        };
+        let disks = disks.each_ref().map(Option::as_ref);
         let limits: Vec<_> = budgets
             .iter()
-            .map(|budget| Limit::evaluate(reports, same_endpoint, budget))
+            .map(|budget| Limit::evaluate(reports, disks, same_endpoint, budget))
             .collect();
         let outcome = if limits
             .iter()
@@ -108,7 +129,12 @@ impl BudgetReport<'_> {
 }
 
 impl<'a> Limit<'a> {
-    fn evaluate(reports: [&'a TriageReport; 2], same_endpoint: bool, budget: &Budget) -> Self {
+    fn evaluate(
+        reports: [&'a TriageReport; 2],
+        disks: [Option<&DiskRows<'a>>; 2],
+        same_endpoint: bool,
+        budget: &'a Budget,
+    ) -> Self {
         let metric = budget.metric;
         let probe = reports[0]
             .target
@@ -116,7 +142,26 @@ impl<'a> Limit<'a> {
             .iter()
             .position(|probe| probe.id == metric.probe())
             .expect("validated triage report contains the probe");
-        let [before, after] = reports.map(|report| reading(report, probe, metric));
+        let device = budget.device.as_deref();
+        let [before, after] = if let Some(device) = device {
+            std::array::from_fn(|side| {
+                let peak = disks[side]?.peak(metric, Some(device))?;
+                reading_at(
+                    reports[side],
+                    probe,
+                    peak.line,
+                    peak.value,
+                    Some(peak.device),
+                )
+            })
+        } else {
+            reports.map(|report| reading(report, probe, metric))
+        };
+        let device_observed = device.is_none_or(|device| {
+            disks
+                .into_iter()
+                .all(|rows| rows.is_some_and(|rows| rows.has_device(device)))
+        });
         let direction = match metric {
             BudgetMetric::AvailableMemory => Direction::Drop,
             _ => Direction::Increase,
@@ -125,6 +170,7 @@ impl<'a> Limit<'a> {
             reports,
             probe,
             same_endpoint,
+            device_observed,
             [before.as_ref(), after.as_ref()],
         );
         let (delta, observed, outcome, reason) = match qualified {
@@ -151,6 +197,7 @@ impl<'a> Limit<'a> {
         };
         Self {
             metric,
+            device,
             probe: metric.probe(),
             unit: metric.unit(),
             direction,
@@ -169,6 +216,7 @@ fn qualify(
     reports: [&TriageReport; 2],
     probe: usize,
     same_endpoint: bool,
+    device_observed: bool,
     [before, after]: [Option<&Reading<'_>>; 2],
 ) -> Result<[u64; 2], CoverageIssue> {
     if !same_endpoint {
@@ -188,6 +236,9 @@ fn qualify(
     }) {
         return Err(CoverageIssue::IncompleteProbe);
     }
+    if !device_observed {
+        return Err(CoverageIssue::DeviceNotObserved);
+    }
     let (before, after) = before
         .zip(after)
         .ok_or(CoverageIssue::MeasurementUnavailable)?;
@@ -202,21 +253,36 @@ fn reading(report: &TriageReport, probe: usize, metric: BudgetMetric) -> Option<
         (finding.sample_id == metric.probe()).then_some(())?;
         Some((finding, finding.measurement(metric)?))
     })?;
-    let stdout_line = finding.stdout_line?;
+    reading_at(
+        report,
+        probe,
+        finding.stdout_line?,
+        measurement.amount,
+        measurement.subject.as_deref(),
+    )
+}
+
+fn reading_at<'a>(
+    report: &'a TriageReport,
+    probe: usize,
+    stdout_line: usize,
+    amount: f64,
+    subject: Option<&'a str>,
+) -> Option<Reading<'a>> {
     let text = report.collection.samples[probe]
         .stdout
         .text
         .lines()
         .nth(stdout_line.checked_sub(1)?)?;
     // Compare decimal hundredths so an inclusive limit does not depend on binary subtraction.
-    let scaled = (measurement.amount * 100.0).round();
+    let scaled = (amount * 100.0).round();
     if !(0.0..(1_u64 << 53) as f64).contains(&scaled) {
         return None;
     }
     let hundredths = scaled as u64;
     Some(Reading {
         value: decimal(hundredths),
-        subject: measurement.subject.as_deref(),
+        subject,
         stdout_line,
         text: text.trim(),
         hundredths,

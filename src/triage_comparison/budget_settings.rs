@@ -2,7 +2,7 @@ use super::{Budget, BudgetMetric};
 use crate::ssh::triage::capture_settings;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 const LIMITS: [(&str, BudgetMetric, bool); 5] = [
     ("--max-cpu-busy-increase-pp", BudgetMetric::CpuBusy, true),
@@ -28,6 +28,7 @@ const LIMITS: [(&str, BudgetMetric, bool); 5] = [
     ),
 ];
 const MAX_HUNDREDTHS: u64 = (1_u64 << 53) - 1;
+const SETTINGS_MAX_KIB: u64 = 16;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -39,6 +40,8 @@ struct Options {
 #[serde(deny_unknown_fields)]
 struct SavedLimit {
     metric: BudgetMetric,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device: Option<String>,
     maximum: String,
 }
 
@@ -48,17 +51,23 @@ impl Budget {
             .into_iter()
             .find(|(name, _, _)| *name == flag)
             .with_context(|| format!("Unknown Linux triage budget option {flag}"))?;
-        parse(metric, flag, percentage, value)
+        let (device, value) = value
+            .split_once('=')
+            .map_or((None, value), |(name, limit)| {
+                (Some(name.to_owned()), limit)
+            });
+        parse(metric, flag, percentage, device, value)
     }
 
     pub fn load_settings(path: &Path) -> Result<Vec<Self>> {
-        let options: Options = capture_settings::load(path, "Linux triage budget", 16)?;
+        let options: Options =
+            capture_settings::load(path, "Linux triage budget", SETTINGS_MAX_KIB)?;
         let budgets = options
             .limits
             .into_iter()
             .map(|limit| {
                 let (flag, percentage) = limit_spec(limit.metric)?;
-                parse(limit.metric, flag, percentage, &limit.maximum)
+                parse(limit.metric, flag, percentage, limit.device, &limit.maximum)
             })
             .collect::<Result<Vec<_>>>()?;
         Self::validate_limits(&budgets)?;
@@ -67,11 +76,12 @@ impl Budget {
 
     pub fn settings_json(budgets: &[Self]) -> Result<String> {
         Self::validate_limits(budgets)?;
-        capture_settings::json(Options {
+        let json = capture_settings::json(Options {
             limits: budgets
                 .iter()
                 .map(|budget| SavedLimit {
                     metric: budget.metric,
+                    device: budget.device.clone(),
                     maximum: format!(
                         "{}.{:02}",
                         budget.maximum_hundredths / 100,
@@ -79,7 +89,12 @@ impl Budget {
                     ),
                 })
                 .collect(),
-        })
+        })?;
+        ensure!(
+            json.len() as u64 <= SETTINGS_MAX_KIB * 1024,
+            "The Linux triage budget settings exceed {SETTINGS_MAX_KIB} KiB"
+        );
+        Ok(json)
     }
 
     pub fn validate_limits(budgets: &[Self]) -> Result<()> {
@@ -87,13 +102,28 @@ impl Budget {
             !budgets.is_empty(),
             "Specify at least one triage comparison limit"
         );
-        for (index, budget) in budgets.iter().enumerate() {
+        let mut seen = HashSet::new();
+        for budget in budgets {
             let (flag, percentage) = limit_spec(budget.metric)?;
+            if let Some(device) = budget.device.as_deref() {
+                ensure!(
+                    matches!(
+                        budget.metric,
+                        BudgetMetric::DeviceBusy | BudgetMetric::IoLatency
+                    ),
+                    "Only device busy time and I/O latency limits support a device"
+                );
+                ensure!(
+                    !device.is_empty()
+                        && !device.chars().any(|char| {
+                            char.is_whitespace() || char.is_control() || char == '='
+                        }),
+                    "Use an iostat device name without whitespace, control characters, or '='"
+                );
+            }
             ensure!(
-                budgets[..index]
-                    .iter()
-                    .all(|prior| prior.metric != budget.metric),
-                "Specify {flag} only once"
+                seen.insert((budget.metric, budget.device.as_deref())),
+                "Specify {flag} only once for the same target"
             );
             ensure!(
                 budget.maximum_hundredths <= max_for(percentage),
@@ -128,13 +158,20 @@ fn invalid_limit(flag: &str, percentage: bool) -> String {
     }
 }
 
-fn parse(metric: BudgetMetric, flag: &str, percentage: bool, value: &str) -> Result<Budget> {
+fn parse(
+    metric: BudgetMetric,
+    flag: &str,
+    percentage: bool,
+    device: Option<String>,
+    value: &str,
+) -> Result<Budget> {
     let maximum_hundredths = parse_hundredths(value)
         .filter(|&value| value <= max_for(percentage))
         .with_context(|| invalid_limit(flag, percentage))?;
     Ok(Budget {
         metric,
         maximum_hundredths,
+        device,
     })
 }
 

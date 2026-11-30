@@ -22,7 +22,7 @@ macro_rules! budget_help {
             $usage,
             "\n",
             "[--max-cpu-busy-increase-pp N] [--max-available-memory-drop-mib N]\n",
-            "[--max-device-busy-increase-pp N] [--max-io-latency-increase-ms N]\n",
+            "[--max-device-busy-increase-pp [DEVICE=]N] [--max-io-latency-increase-ms [DEVICE=]N]\n",
             "[--max-tcp-retransmits-increase-per-second N]\n",
             $details,
         )

@@ -45,7 +45,7 @@ pub struct Finding {
     measurement: Option<Measurement>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
     CpuBusy,
@@ -488,46 +488,94 @@ fn memory(sample: &Sample, summary: &mut Vec<Finding>) {
     }
 }
 
+pub(crate) struct DiskRows<'a>(Vec<Row<'a>>);
+
+pub(crate) struct DiskPeak<'a> {
+    pub line: usize,
+    pub value: f64,
+    pub device: &'a str,
+}
+
+impl<'a> DiskRows<'a> {
+    pub fn new(sample: &'a Sample) -> Self {
+        Self(rows(sample, Table::Device))
+    }
+
+    pub fn has_device(&self, device: &str) -> bool {
+        self.0.iter().any(|row| row.cells[0] == device)
+    }
+
+    pub fn peak(&self, metric: Metric, device: Option<&str>) -> Option<DiskPeak<'a>> {
+        let (row, value) = peak(&self.0, |row| {
+            if device.is_some_and(|device| device != row.cells[0]) {
+                return None;
+            }
+            match metric {
+                Metric::DeviceBusy => row.value("%util"),
+                Metric::DiskQueue => row.value("aqu-sz").or_else(|| row.value("avgqu-sz")),
+                Metric::IoLatency => ["await", "r_await", "w_await"]
+                    .into_iter()
+                    .filter_map(|name| row.value(name))
+                    .reduce(f64::max),
+                _ => None,
+            }
+        })?;
+        Some(DiskPeak {
+            line: row.line,
+            value,
+            device: row.cells[0],
+        })
+    }
+}
+
 fn disk(sample: &Sample, summary: &mut Vec<Finding>) {
-    let rows = rows(sample, Table::Device);
-    if let Some((row, value)) = peak(&rows, |row| row.value("%util")) {
+    let rows = DiskRows::new(sample);
+    if let Some(DiskPeak {
+        line,
+        value,
+        device,
+    }) = rows.peak(Metric::DeviceBusy, None)
+    {
         add_measurement(
             summary,
             Resource::Disk,
             sample,
-            row.line,
-            format!("{value:.1}% on {}", row.cells[0]),
-            Measurement::new(value, Metric::DeviceBusy).on(row.cells[0]),
+            line,
+            format!("{value:.1}% on {device}"),
+            Measurement::new(value, Metric::DeviceBusy).on(device),
         );
     }
-    if let Some((row, value)) = peak(&rows, |row| {
-        row.value("aqu-sz").or_else(|| row.value("avgqu-sz"))
-    }) {
+    if let Some(DiskPeak {
+        line,
+        value,
+        device,
+    }) = rows.peak(Metric::DiskQueue, None)
+    {
         add_measurement(
             summary,
             Resource::Disk,
             sample,
-            row.line,
-            format!("{value:.2} on {}", row.cells[0]),
-            Measurement::new(value, Metric::DiskQueue).on(row.cells[0]),
+            line,
+            format!("{value:.2} on {device}"),
+            Measurement::new(value, Metric::DiskQueue).on(device),
         );
     }
-    if let Some((row, value)) = peak(&rows, |row| {
-        ["await", "r_await", "w_await"]
-            .into_iter()
-            .filter_map(|name| row.value(name))
-            .reduce(f64::max)
-    }) {
+    if let Some(DiskPeak {
+        line,
+        value,
+        device,
+    }) = rows.peak(Metric::IoLatency, None)
+    {
         add_measurement(
             summary,
             Resource::Disk,
             sample,
-            row.line,
-            format!("{value:.2} ms on {}", row.cells[0]),
-            Measurement::new(value, Metric::IoLatency).on(row.cells[0]),
+            line,
+            format!("{value:.2} ms on {device}"),
+            Measurement::new(value, Metric::IoLatency).on(device),
         );
     }
-    if rows.is_empty() {
+    if rows.0.is_empty() {
         add(
             summary,
             Resource::Disk,

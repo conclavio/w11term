@@ -102,6 +102,10 @@ fn saved_triage_budget_settings_apply_the_exact_same_limits_as_flags() {
         "31.99",
         "--max-device-busy-increase-pp",
         "55",
+        "--max-device-busy-increase-pp",
+        "sda=55",
+        "--max-io-latency-increase-ms",
+        "sda=0.15",
     ];
     let printed = save_budget_settings(path, &flags);
     assert!(printed.status.success(), "{printed:?}");
@@ -115,7 +119,9 @@ fn saved_triage_budget_settings_apply_the_exact_same_limits_as_flags() {
                 {"metric": "available_memory", "maximum": "214.00"},
                 {"metric": "io_latency", "maximum": "0.15"},
                 {"metric": "cpu_busy", "maximum": "31.99"},
-                {"metric": "device_busy", "maximum": "55.00"}
+                {"metric": "device_busy", "maximum": "55.00"},
+                {"metric": "device_busy", "device": "sda", "maximum": "55.00"},
+                {"metric": "io_latency", "device": "sda", "maximum": "0.15"}
             ]}
         })
     );
@@ -252,6 +258,176 @@ fn checked(directory: &Path, options: &[&str], exit: i32) -> Value {
     assert_eq!(output.status.code(), Some(exit), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn named_disk_budgets_keep_their_peaks_when_the_busiest_disk_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][5]["stdout"]["text"] = json!(concat!(
+        "Device r/s r_await w_await %util\n",
+        "sda 3 9.84 2.50 20\n",
+        "sdb 2 1.00 0.50 19\n",
+    ));
+    let mut after = fixture(true);
+    after["collection"]["samples"][5]["stdout"]["text"] = json!(concat!(
+        "Device r/s r_await w_await %util\n",
+        "sda 3 8.90 9.40 22\n",
+        "sdb 2 11.99 9.00 90\n",
+        "sda1 9 20.00 13.00 99\n",
+        "\nDevice: r/s r_await w_await %util\n",
+        "sda 2 9.00 10.00 26\n",
+    ));
+    reports(path, after);
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let report = checked(
+        path,
+        &[
+            "--max-device-busy-increase-pp",
+            "100",
+            "--max-device-busy-increase-pp",
+            "sda=6",
+            "--max-device-busy-increase-pp",
+            "sdb=70",
+            "--max-io-latency-increase-ms",
+            "sda=0.16",
+        ],
+        2,
+    );
+    let limits = report["limits"].as_array().unwrap();
+    assert!(limits[0].get("device").is_none());
+    assert_eq!(limits[0]["reason"], "different_subject");
+    assert_eq!(limits[0]["after"]["subject"], "sda1");
+    assert_eq!(limits[1]["device"], "sda");
+    assert_eq!(limits[1]["observed"], 6.0);
+    assert_eq!(limits[1]["outcome"], "passed");
+    assert_eq!(limits[1]["after"]["stdout_line"], 7);
+    assert_eq!(limits[1]["after"]["text"], "sda 2 9.00 10.00 26");
+    assert_eq!(limits[2]["device"], "sdb");
+    assert_eq!(limits[2]["observed"], 71.0);
+    assert_eq!(limits[2]["outcome"], "exceeded");
+    assert_eq!(limits[3]["observed"], 0.16);
+    assert_eq!(limits[3]["outcome"], "passed");
+}
+
+#[test]
+fn named_disk_budgets_distinguish_missing_devices_and_unavailable_measurements() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let flags = ["--max-io-latency-increase-ms", "sda=0"];
+    for (data, truncated, reason) in [
+        (
+            "Device r/s await %util\nsda1 3 9.99 75\n",
+            false,
+            "device_not_observed",
+        ),
+        (
+            "Device r/s %util\nsda 3 75\n",
+            false,
+            "measurement_unavailable",
+        ),
+        (
+            "Device r/s await %util\nsda 3 9.99 75\n",
+            true,
+            "incomplete_probe",
+        ),
+    ] {
+        let mut after = fixture(true);
+        after["collection"]["samples"][5]["stdout"] =
+            json!({"text": data, "at_byte_limit": truncated});
+        reports(path, after);
+        let report = checked(path, &flags, 1);
+        let limit = &report["limits"][0];
+        assert_eq!(limit["device"], "sda");
+        assert_eq!(limit["before"]["value"], 9.84);
+        assert_eq!(limit["reason"], reason);
+        assert!(limit["observed"].is_null());
+    }
+}
+
+#[test]
+fn rejects_invalid_disk_budget_targets_and_bounds_the_saved_settings() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    for (options, message) in [
+        (
+            &["--max-cpu-busy-increase-pp", "sda=1"][..],
+            "support a device",
+        ),
+        (
+            &["--max-device-busy-increase-pp", "=1"][..],
+            "iostat device name",
+        ),
+        (
+            &["--max-io-latency-increase-ms", "bad name=1"][..],
+            "iostat device name",
+        ),
+        (
+            &[
+                "--max-io-latency-increase-ms",
+                "sda=1",
+                "--max-io-latency-increase-ms",
+                "sda=2",
+            ][..],
+            "only once for the same target",
+        ),
+    ] {
+        let output = triage_cli(path, "check-linux-triage", options);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+        let saved = save_budget_settings(path, options);
+        assert_eq!(saved.status.code(), Some(1), "{saved:?}");
+        let reply: Value = serde_json::from_slice(&saved.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+    }
+    let settings_path = path.join("bad budget.json");
+    fs::write(
+        &settings_path,
+        json!({
+            "schema_version": 1,
+            "options": {"limits": [{"metric":"cpu_busy", "device":"sda", "maximum":"1.00"}]},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let output = triage_cli(
+        path,
+        "check-linux-triage",
+        &["--settings-file", "bad budget.json"],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("support a device"),
+        "{reply}"
+    );
+
+    let targets: Vec<_> = (0..200).map(|index| format!("disk{index}=1")).collect();
+    let mut options = vec!["--output-file", "too large.json"];
+    options.extend(
+        targets
+            .iter()
+            .flat_map(|target| ["--max-device-busy-increase-pp", target.as_str()]),
+    );
+    let oversized = save_budget_settings(path, &options);
+    assert_eq!(oversized.status.code(), Some(1), "{oversized:?}");
+    let reply: Value = serde_json::from_slice(&oversized.stderr).unwrap();
+    assert!(
+        reply["error"].as_str().unwrap().contains("exceed 16 KiB"),
+        "{reply}"
+    );
+    assert!(!path.join("too large.json").exists());
 }
 
 #[test]
