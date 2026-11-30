@@ -2201,11 +2201,11 @@ $comparisonExit = $LASTEXITCODE
 
 ### Collect an SSH Health snapshot
 
-Run `w11term-cli ssh-health-snapshot --pane ID [--connection-generation N] [--processes] [--output-file PATH]` against a connected Linux SSH pane. The command takes two bounded readings on sibling SSH channels and waits one second between them. The interactive pane remains available and the command leaves focus and the sidebar alone. Add `--processes` to include process CPU and resident memory.
+Run `w11term-cli ssh-health-snapshot --pane ID [--connection-generation N] [--processes] [--process-io] [--output-file PATH]` against a connected Linux SSH pane. The command takes two bounded readings on sibling SSH channels and waits one second between them. The interactive pane remains available and the command leaves focus and the sidebar alone. Add `--processes` to include process CPU and resident memory, or use `--process-io` to include those readings and process storage I/O.
 
 The reply includes `pane` and `connection_generation`. It includes the versioned `snapshot` object by default. With `--output-file`, it writes the snapshot to a new JSON file and returns `snapshot_path`. The file opens in the SSH Health viewer and uses Windows-local offsets for both sample timestamps. A requested generation must match the pane's current authenticated connection. Closing or replacing that connection interrupts collection.
 
-The direct request uses `verb: "ssh-health-snapshot"` with `pane`, optional `connection_generation`, optional `processes` (default false), and optional absolute `output_file`.
+The direct request uses `verb: "ssh-health-snapshot"` with `pane`, optional `connection_generation`, optional booleans `processes` and `process_io` (both default false), and optional absolute `output_file`. When collected, `snapshot.processes.storage_io` includes `readable_processes`, `interval_seconds`, and `baseline_partial`. Each process entry then has a `storage_io` object with `read_bytes_per_second` and `write_bytes_per_second`, or `null` if its rate is unavailable. The interval and baseline coverage are `null` when the samples cannot be compared.
 
 ### Save retained SSH Health history
 

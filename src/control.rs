@@ -68,6 +68,8 @@ pub enum Request {
         connection_generation: Option<std::num::NonZeroU64>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         processes: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        process_io: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_file: Option<PathBuf>,
     },
@@ -1597,9 +1599,16 @@ impl Registry {
                 pane,
                 connection_generation,
                 processes,
+                process_io,
                 output_file,
             } => {
-                self.ssh_health_snapshot(pane, connection_generation, processes, output_file)
+                use crate::ssh::health::ProcessScope;
+                let scope = if process_io {
+                    ProcessScope::Storage
+                } else {
+                    processes.into()
+                };
+                self.ssh_health_snapshot(pane, connection_generation, scope, output_file)
                     .await
             }
             Request::SshHealthHistory {

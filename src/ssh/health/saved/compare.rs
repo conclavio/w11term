@@ -67,6 +67,17 @@ fn section(
 }
 
 pub(super) fn build(before: &Snapshot, after: &Snapshot) -> Result<Document> {
+    let mut sections = vec![
+        load(before, after),
+        cpu(&before.cpu, &after.cpu),
+        memory(&before.memory, &after.memory),
+        pressure(&before.pressure, &after.pressure),
+        mounts(&before.mounts, &after.mounts),
+        disks(before.block_io.as_ref(), after.block_io.as_ref()),
+        network(before.network.as_ref(), after.network.as_ref()),
+        processes(&before.processes, &after.processes),
+    ];
+    sections.extend(compare_process_storage(&before.processes, &after.processes));
     Ok(Document {
         archive: None,
         header: before.header()?,
@@ -74,16 +85,7 @@ pub(super) fn build(before: &Snapshot, after: &Snapshot) -> Result<Document> {
             header: after.header()?,
             same_endpoint: before.endpoint == after.endpoint,
         }),
-        sections: vec![
-            load(before, after),
-            cpu(&before.cpu, &after.cpu),
-            memory(&before.memory, &after.memory),
-            pressure(&before.pressure, &after.pressure),
-            mounts(&before.mounts, &after.mounts),
-            disks(before.block_io.as_ref(), after.block_io.as_ref()),
-            network(before.network.as_ref(), after.network.as_ref()),
-            processes(&before.processes, &after.processes),
-        ],
+        sections,
     })
 }
 
@@ -536,17 +538,117 @@ fn process_state(sample: &Processes) -> (String, &[Process], bool) {
     match sample {
         Processes::NotRequested => ("Not collected".into(), &[], false),
         Processes::Unavailable => (MISSING.into(), &[], false),
-        Processes::Complete { entries } => (
-            coverage(entries.len(), "process", "processes", false),
-            entries,
+        Processes::Complete(sample) => (
+            coverage(sample.entries.len(), "process", "processes", false),
+            &sample.entries,
             true,
         ),
-        Processes::Partial { entries } => (
-            coverage(entries.len(), "process", "processes", true),
-            entries,
+        Processes::Partial(sample) => (
+            coverage(sample.entries.len(), "process", "processes", true),
+            &sample.entries,
             false,
         ),
     }
+}
+
+#[derive(Default)]
+struct StorageGroup {
+    processes: usize,
+    measured: usize,
+    read: u128,
+    write: u128,
+}
+
+impl StorageGroup {
+    fn add(&mut self, process: &Process) {
+        self.processes += 1;
+        if let Some(rate) = process.storage_io {
+            self.measured += 1;
+            self.read += u128::from(rate.read_bytes_per_second);
+            self.write += u128::from(rate.write_bytes_per_second);
+        }
+    }
+
+    fn rate(&self, field: impl FnOnce(&Self) -> u128) -> Option<u64> {
+        if self.measured == 0 {
+            return None;
+        }
+        u64::try_from(field(self)).ok()
+    }
+}
+
+fn compare_process_storage(before: &Processes, after: &Processes) -> Option<Section> {
+    let before = process_storage::sample(before);
+    let after = process_storage::sample(after);
+    before.or(after)?;
+    let complete = [before, after].into_iter().all(|sample| {
+        sample.is_some_and(|(_, data, partial)| !partial && data.baseline_partial == Some(false))
+    });
+    let status = |sample: Option<(&ProcessRows, &ProcessStorage, bool)>| {
+        sample.map_or_else(
+            || "Not collected".into(),
+            |(rows, data, partial)| process_storage::coverage(rows, data, partial),
+        )
+    };
+    let mut groups = BTreeMap::<&str, [StorageGroup; 2]>::new();
+    for (side, sample) in [before, after].into_iter().enumerate() {
+        if let Some((rows, _, _)) = sample {
+            for process in &rows.entries {
+                groups.entry(&process.name).or_default()[side].add(process);
+            }
+        }
+    }
+    let mut measured: Vec<_> = groups
+        .into_iter()
+        .filter(|(_, pair)| pair.iter().any(|group| group.measured != 0))
+        .collect();
+    let activity = |pair: &[StorageGroup; 2]| {
+        pair.iter()
+            .map(|group| group.read + group.write)
+            .max()
+            .unwrap_or_default()
+    };
+    measured.sort_unstable_by(|(left_name, left), (right_name, right)| {
+        activity(right)
+            .cmp(&activity(left))
+            .then_with(|| left_name.cmp(right_name))
+    });
+    Some(section(
+        process_storage::TITLE,
+        sides(Some(status(before)), Some(status(after)), |text| text),
+        measured.into_iter().map(|(name, [before, after])| {
+            let comparable = complete
+                && [&before, &after]
+                    .into_iter()
+                    .all(|group| group.measured != 0 && group.measured == group.processes);
+            let counts = |group: &StorageGroup| {
+                (group.processes != 0).then_some((group.measured, group.processes))
+            };
+            (
+                display(name),
+                joined([
+                    sides(counts(&before), counts(&after), |(n, total)| {
+                        format!("{n} of {total} measured")
+                    })
+                    .labeled("Coverage"),
+                    Unit::Throughput
+                        .compare_covered(
+                            before.rate(|group| group.read),
+                            after.rate(|group| group.read),
+                            comparable,
+                        )
+                        .labeled("Measured reads"),
+                    Unit::Throughput
+                        .compare_covered(
+                            before.rate(|group| group.write),
+                            after.rate(|group| group.write),
+                            comparable,
+                        )
+                        .labeled("Measured writes"),
+                ]),
+            )
+        }),
+    ))
 }
 
 #[cfg(test)]
@@ -576,16 +678,19 @@ mod tests {
             name: name.into(),
             resident_bytes: 2048,
             cpu_tenths_percent: cpu,
+            storage_io: None,
         };
-        let before = Processes::Complete {
+        let before = Processes::Complete(ProcessRows {
             entries: vec![
                 entry("worker", 42, Some(250)),
                 entry("worker", 75, Some(750)),
             ],
-        };
-        let after = Processes::Partial {
+            storage_io: None,
+        });
+        let after = Processes::Partial(ProcessRows {
             entries: vec![entry("worker", 30, Some(500)), entry("new", 42, None)],
-        };
+            storage_io: None,
+        });
         let result = processes(&before, &after);
         let worker = result
             .rows
@@ -652,8 +757,92 @@ mod tests {
         assert!(changes.any());
         assert!(changes.rows.is_empty());
 
-        let before = Processes::Complete { entries: vec![] };
-        let after = Processes::Partial { entries: vec![] };
+        let empty = || ProcessRows {
+            entries: vec![],
+            storage_io: None,
+        };
+        let before = Processes::Complete(empty());
+        let after = Processes::Partial(empty());
         assert!(processes(&before, &after).changes.unwrap().summary);
+    }
+
+    #[test]
+    fn compares_process_storage_by_name_and_requires_full_group_coverage_for_deltas() {
+        let entry = |pid, name: &str, storage_io| Process {
+            pid,
+            name: name.into(),
+            resident_bytes: 0,
+            cpu_tenths_percent: None,
+            storage_io,
+        };
+        let rate = |read, write| {
+            Some(ProcessStorageRates {
+                read_bytes_per_second: read,
+                write_bytes_per_second: write,
+            })
+        };
+        let report = |entries, baseline_partial| {
+            Processes::Complete(ProcessRows {
+                entries,
+                storage_io: Some(ProcessStorage {
+                    readable_processes: 4,
+                    interval_seconds: Some(5.0),
+                    baseline_partial: Some(baseline_partial),
+                }),
+            })
+        };
+        let before = report(
+            vec![
+                entry(2, "writer", rate(0, 1024)),
+                entry(3, "writer", rate(0, 1024)),
+                entry(4, "reader", rate(1024, 0)),
+                entry(5, "idle", rate(0, 0)),
+            ],
+            false,
+        );
+        let after = |partial| {
+            report(
+                vec![
+                    entry(14, "writer", rate(0, 4096)),
+                    entry(15, "reader", rate(512, 0)),
+                    entry(16, "reader", None),
+                    entry(17, "idle", rate(0, 0)),
+                ],
+                partial,
+            )
+        };
+        let comparison = compare_process_storage(&before, &after(false)).unwrap();
+        assert_eq!(comparison.rows[0].0, "writer");
+        assert!(
+            comparison.rows[0]
+                .1
+                .contains("Before 2.0 KiB/s · After 4.0 KiB/s · Change +2.0 KiB/s")
+        );
+        assert!(
+            comparison.rows[1]
+                .1
+                .contains("Before 1 of 1 measured · After 1 of 2 measured")
+        );
+        assert!(
+            comparison.rows[1]
+                .1
+                .contains("Before 1.0 KiB/s · After 512 B/s")
+        );
+        assert!(!comparison.rows[1].1.contains("Change"));
+        assert_eq!(&*comparison.changes.unwrap().rows, [0, 1]);
+
+        let partial = compare_process_storage(&before, &after(true)).unwrap();
+        assert!(partial.summary.contains("Partial baseline"));
+        assert!(!partial.rows[0].1.contains("Change"));
+        let legacy = compare_process_storage(&Processes::NotRequested, &after(false)).unwrap();
+        assert!(legacy.summary.starts_with("Before Not collected"));
+        assert!(
+            legacy.rows[0]
+                .1
+                .contains("Before Unavailable · After 4.0 KiB/s")
+        );
+        assert!(
+            compare_process_storage(&Processes::NotRequested, &Processes::Unavailable).is_none()
+        );
     }
 }

@@ -13,6 +13,7 @@ pub use check::{Budget, Metric, Outcome, Report as CheckReport};
 mod compare;
 pub mod history;
 mod markdown;
+mod process_storage;
 
 const KIND: &str = "w11term-ssh-health";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
@@ -161,8 +162,37 @@ enum Packets {
 enum Processes {
     NotRequested,
     Unavailable,
-    Complete { entries: Vec<Process> },
-    Partial { entries: Vec<Process> },
+    Complete(ProcessRows),
+    Partial(ProcessRows),
+}
+
+#[derive(Deserialize)]
+struct ProcessRows {
+    entries: Vec<Process>,
+    storage_io: Option<ProcessStorage>,
+}
+
+#[derive(Deserialize)]
+struct ProcessStorage {
+    readable_processes: usize,
+    interval_seconds: Option<f64>,
+    baseline_partial: Option<bool>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+struct ProcessStorageRates {
+    read_bytes_per_second: u64,
+    write_bytes_per_second: u64,
+}
+
+impl Processes {
+    fn sample(&self) -> Option<(&ProcessRows, bool)> {
+        match self {
+            Self::Complete(sample) => Some((sample, false)),
+            Self::Partial(sample) => Some((sample, true)),
+            Self::NotRequested | Self::Unavailable => None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -171,6 +201,7 @@ struct Process {
     name: String,
     resident_bytes: u64,
     cpu_tenths_percent: Option<u64>,
+    storage_io: Option<ProcessStorageRates>,
 }
 
 pub struct Document {
@@ -320,32 +351,36 @@ impl Snapshot {
                     .network
                     .as_ref()
                     .is_none_or(|network| network.interfaces.len() <= 512)
-                && match &snapshot.processes {
-                    Processes::Complete { entries } | Processes::Partial { entries } =>
-                        entries.len() <= 4096,
-                    _ => true,
-                },
+                && snapshot
+                    .processes
+                    .sample()
+                    .is_none_or(|(sample, _)| sample.entries.len() <= 4096),
             "SSH Health snapshot contains too many readings"
         );
+        if let Some((sample, _)) = snapshot.processes.sample() {
+            process_storage::validate(sample)?;
+        }
         Ok(snapshot)
     }
 }
 
 impl Snapshot {
     fn document(&self) -> Result<Document> {
+        let mut sections = vec![
+            self.cpu(),
+            self.memory(),
+            self.pressure(),
+            self.mounts(),
+            self.disks(),
+            self.network(),
+            self.processes(),
+        ];
+        sections.extend(process_storage::section(&self.processes));
         Ok(Document {
             header: self.header()?,
             after: None,
             archive: None,
-            sections: vec![
-                self.cpu(),
-                self.memory(),
-                self.pressure(),
-                self.mounts(),
-                self.disks(),
-                self.network(),
-                self.processes(),
-            ],
+            sections,
         })
     }
 
@@ -527,8 +562,8 @@ impl Snapshot {
         let (entries, partial) = match &self.processes {
             Processes::NotRequested => return Section::new("Processes", "Not collected", []),
             Processes::Unavailable => return Section::new("Processes", "Unavailable", []),
-            Processes::Complete { entries } => (entries, false),
-            Processes::Partial { entries } => (entries, true),
+            Processes::Complete(sample) => (&sample.entries, false),
+            Processes::Partial(sample) => (&sample.entries, true),
         };
         Section::new(
             "Processes",

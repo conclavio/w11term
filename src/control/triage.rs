@@ -2,7 +2,8 @@ use super::*;
 use crate::ssh::{
     CaptureStop, TriageReport, TriageTarget,
     health::{
-        Target as HealthTarget, log_snapshot::capture as health_log, validate_record_duration,
+        ProcessScope, Target as HealthTarget, log_snapshot::capture as health_log,
+        validate_record_duration,
     },
     triage::{cpu_profile::Recording, diagnostic_destination},
 };
@@ -165,7 +166,7 @@ impl Registry {
         &self,
         pane: u64,
         generation: Option<NonZeroU64>,
-        processes: bool,
+        processes: ProcessScope,
         output_file: Option<PathBuf>,
     ) -> Result<Value> {
         if let Some(path) = &output_file {
