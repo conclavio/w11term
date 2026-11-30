@@ -1,4 +1,4 @@
-use super::{ChangeOutcome, ControlAction, LogFollow, LogRange, Target, triage};
+use super::{ChangeOutcome, ControlAction, JournalBootId, LogFollow, LogRange, Target, triage};
 use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::sync::oneshot;
@@ -46,8 +46,14 @@ impl ServiceUnit {
 
 #[derive(Clone, Copy)]
 pub enum Journal<'a> {
-    System(JournalSeverity),
+    System(&'a JournalFilter),
     Service(&'a ServiceUnit),
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct JournalFilter {
+    pub severity: JournalSeverity,
+    pub boot: Option<JournalBootId>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -102,7 +108,14 @@ impl Journal<'_> {
 
     fn query(self, exec: &str, options: &str) -> Result<String> {
         let restriction = match self {
-            Self::System(severity) => format!("--system{}", severity.filter()),
+            Self::System(filter) => {
+                let mut restriction = format!("--system{}", filter.severity.filter());
+                if let Some(boot) = &filter.boot {
+                    restriction.push_str(" --boot=");
+                    restriction.push_str(boot.as_str());
+                }
+                restriction
+            }
             Self::Service(unit) => {
                 ensure!(
                     unit.has_journal(),
@@ -213,6 +226,10 @@ impl Target {
     }
 
     pub fn follow_journal(self, journal: Journal<'_>) -> Result<LogFollow> {
+        ensure!(
+            !matches!(journal, Journal::System(filter) if filter.boot.is_some()),
+            "Select All boots to follow the system journal"
+        );
         Ok(self.follow_log(journal.operation(false), journal.command(true)?, false))
     }
 
@@ -384,7 +401,8 @@ mod tests {
 
     #[test]
     fn system_journal_commands_cover_recent_live_and_absolute_ranges() -> Result<()> {
-        let journal = Journal::System(JournalSeverity::All);
+        let filter = JournalFilter::default();
+        let journal = Journal::System(&filter);
         assert!(journal.command(false)?.ends_with("--lines=200 --system"));
         let follow = journal.command(true)?;
         assert!(follow.starts_with("exec env "));
@@ -409,7 +427,11 @@ mod tests {
             (JournalSeverity::Error, "err"),
             (JournalSeverity::Critical, "crit"),
         ] {
-            let journal = Journal::System(severity);
+            let filter = JournalFilter {
+                severity,
+                ..JournalFilter::default()
+            };
+            let journal = Journal::System(&filter);
             let tail = format!("--system --priority={level}");
             assert!(
                 journal
@@ -427,6 +449,20 @@ mod tests {
                     .ends_with(&format!("--since=@10 --until=@29.999999 {tail}"))
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn combines_a_stable_boot_id_with_priority_and_the_absolute_time_range() -> Result<()> {
+        let boot = "9bad41f738254cc5b7e928eba53a1615";
+        let filter = JournalFilter {
+            severity: JournalSeverity::Warning,
+            boot: Some(JournalBootId::parse(boot)?),
+        };
+        let query = Journal::System(&filter).query("", "--since=@10 --until=@29.999999")?;
+        assert!(query.ends_with(&format!(
+            "--since=@10 --until=@29.999999 --system --priority=warning --boot={boot}"
+        )));
         Ok(())
     }
 }

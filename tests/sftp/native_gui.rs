@@ -6430,7 +6430,7 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "browses, filters, follows, and exports the system journal on sibling SSH channels"]
+#[ignore = "browses, filters by boot and severity, follows, and exports the system journal"]
 async fn native_ssh_system_journal_reads_and_follows_without_the_service_list() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
         unreachable!()
@@ -6451,6 +6451,12 @@ async fn native_ssh_system_journal_reads_and_follows_without_the_service_list() 
             "system-journal-error-output",
             "2026-07-01T00:05:03+0000 sshd[22]: recent system error\n",
         ),
+        (
+            "system-journal-previous-error-output",
+            "2026-07-01T00:05:01+0000 kernel: recent previous boot error\n",
+        ),
+        ("journal-boots-mode", "denied"),
+        ("journal-boots-trace", ""),
         ("log-history-mode", "ok"),
         ("log-history-trace", ""),
         ("pty-trace", ""),
@@ -6472,6 +6478,20 @@ async fn native_ssh_system_journal_reads_and_follows_without_the_service_list() 
     ] {
         fs::write(root.join(name), value).unwrap();
     }
+    fs::write(
+        root.join("journal-boots-output"),
+        format!(
+            " -1 {PREVIOUS_JOURNAL_BOOT} Wed 2026-07-01 00:05:00 UTC—Wed 2026-07-01 00:10:00 UTC\n  0 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa Thu 2026-07-02 00:05:00 UTC Thu 2026-07-02 00:10:00 UTC\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("journal-boots-rotated"),
+        format!(
+            " -2 {PREVIOUS_JOURNAL_BOOT} Wed 2026-07-01 00:05:00 UTC Wed 2026-07-01 00:11:00 UTC\n -1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa Thu 2026-07-02 00:05:00 UTC Thu 2026-07-02 00:10:00 UTC\n  0 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb Fri 2026-07-03 00:05:00 UTC Fri 2026-07-03 00:10:00 UTC\n"
+        ),
+    )
+    .unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-system-journal-ui.ps1", &ssh, state.path());
@@ -6481,16 +6501,20 @@ async fn native_ssh_system_journal_reads_and_follows_without_the_service_list() 
     let shell = pty.trim();
     let recent = fs::read_to_string(root.join("system-journal-trace")).unwrap();
     let recent_commands = [
-        "--lines=200 --system",
-        "--lines=200 --system --priority=warning",
-        "--lines=200 --system --priority=warning",
-        "--lines=200 --system --priority=err",
+        "--lines=200 --system".into(),
+        "--lines=200 --system --priority=warning".into(),
+        "--lines=200 --system --priority=warning".into(),
+        "--lines=200 --system --priority=err".into(),
+        format!("--lines=200 --system --priority=err --boot={PREVIOUS_JOURNAL_BOOT}"),
     ];
     assert_eq!(recent.lines().count(), recent_commands.len());
     let history = fs::read_to_string(root.join("log-history-trace")).unwrap();
     let historical_commands = [
-        "--since=@1782864300 --until=@1782864599.999999 --system --priority=err",
-        "--since=@1782864300 --until=@1782864599.999999 --system",
+        format!(
+            "--since=@1782864300 --until=@1782864599.999999 --system --priority=err --boot={PREVIOUS_JOURNAL_BOOT}"
+        ),
+        "--since=@1782864300 --until=@1782864599.999999 --system --priority=err".into(),
+        "--since=@1782864300 --until=@1782864599.999999 --system".into(),
     ];
     assert_eq!(history.lines().count(), historical_commands.len());
     for (line, expected) in recent
@@ -6516,6 +6540,13 @@ async fn native_ssh_system_journal_reads_and_follows_without_the_service_list() 
         2
     );
     assert_follow_channels(root, shell, 2);
+    let boot_reads = fs::read_to_string(root.join("journal-boots-trace")).unwrap();
+    assert_eq!(boot_reads.lines().count(), 3);
+    for (line, expected) in boot_reads.lines().zip(["denied", "ok", "rotated"]) {
+        let (channel, mode) = line.split_once(' ').unwrap();
+        assert_ne!(channel, shell);
+        assert_eq!(mode, expected);
+    }
     server.abort();
 }
 

@@ -41,14 +41,21 @@ fn trace_live_log(root: &Path, event: &str) -> anyhow::Result<()> {
 }
 
 #[cfg(feature = "ui-smoke")]
+const PREVIOUS_JOURNAL_BOOT: &str = "9bad41f738254cc5b7e928eba53a1615";
+
+#[cfg(feature = "ui-smoke")]
 fn system_journal_fixture(root: &Path, command: &str, base: &str) -> Option<&'static str> {
     if !root.join("system-journal-mode").is_file() {
         return None;
     }
-    match command.strip_prefix(base)? {
+    let suffix = command.strip_prefix(base)?;
+    match suffix {
         "" => Some(""),
         " --priority=warning" => Some("-warning"),
         " --priority=err" => Some("-error"),
+        suffix if suffix.strip_prefix(" --priority=err --boot=") == Some(PREVIOUS_JOURNAL_BOOT) => {
+            Some("-previous-error")
+        }
         _ => None,
     }
 }
@@ -609,8 +616,12 @@ impl server::Handler for Peer {
                             .await;
                     }
                 } else if let Some(severity) = system {
-                    let error = b"2026-07-01T00:05:01+0000 kernel: historical system event\n";
-                    let _ = handle.data(c, error.to_vec()).await;
+                    let error = if severity == "-previous-error" {
+                        "2026-07-01T00:05:01+0000 kernel: historical previous boot error\n"
+                    } else {
+                        "2026-07-01T00:05:01+0000 kernel: historical system event\n"
+                    };
+                    let _ = handle.data(c, error.as_bytes().to_vec()).await;
                     if severity.is_empty() {
                         let _ = handle
                             .data(
@@ -783,6 +794,31 @@ impl server::Handler for Peer {
                 let _ = handle.eof(c).await;
                 let _ = handle.close(c).await;
             });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if command == b"LC_ALL=C TZ=UTC0 SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --system --list-boots --no-pager --quiet --full --lines=64"
+            && let Ok(mode) = fs::read_to_string(self.root.join("journal-boots-mode"))
+        {
+            writeln!(
+                fs::OpenOptions::new().append(true).open(self.root.join("journal-boots-trace"))?,
+                "{c} {mode}"
+            )?;
+            s.channel_success(c)?;
+            if mode == "denied" {
+                s.extended_data(c, 1, b"Permission denied reading the boot list\n".to_vec())?;
+                s.exit_status_request(c, 1)?;
+            } else {
+                let output = if mode == "rotated" {
+                    "journal-boots-rotated"
+                } else {
+                    "journal-boots-output"
+                };
+                s.data(c, fs::read(self.root.join(output))?)?;
+                s.exit_status_request(c, 0)?;
+            }
+            s.eof(c)?;
+            s.close(c)?;
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]

@@ -9,6 +9,7 @@ mod change;
 mod disk;
 mod docker;
 mod follow;
+mod journal_boots;
 mod log_range;
 pub mod log_snapshot;
 mod network;
@@ -19,6 +20,7 @@ pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
 pub use disk::{RemotePath, Usage as DiskUsage};
 pub use docker::{CONTAINER_LOG_LINES, Container, ContainerId};
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
+pub use journal_boots::{JournalBoot, JournalBootId};
 pub use log_range::{LOG_RANGE_MAX_BYTES, LogRange};
 pub use network::{MAX_INTERFACES, NetworkSample, PacketProblemReading, PacketProblems};
 mod pressure;
@@ -33,7 +35,7 @@ pub use record::{
     HISTORY_INTERVAL, HISTORY_SLOTS, RECORD_MAX_SECONDS, Recording, validate_record_duration,
 };
 pub use report::{Report, ReportSample};
-pub use services::{JOURNAL_LINES, Journal, JournalSeverity, Service, ServiceUnit};
+pub use services::{JOURNAL_LINES, Journal, JournalFilter, JournalSeverity, Service, ServiceUnit};
 
 const PROBE: &str = include_str!("health-probe.sh");
 const DEADLINE: Duration = Duration::from_secs(4);

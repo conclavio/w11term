@@ -2,7 +2,9 @@ use super::*;
 use std::{fs::OpenOptions, io::BufReader, os::windows::fs::OpenOptionsExt, path::PathBuf};
 use w11term::{
     diagnostic_history::Kind as DiagnosticKind,
-    ssh::health::log_snapshot::{Clock, Header, MAX_BYTES, Scope},
+    ssh::health::log_snapshot::{
+        Clock, Header, JOURNAL_BOOT_PREFIX, JOURNAL_SEVERITY_PREFIX, MAX_BYTES, Scope,
+    },
 };
 use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
 
@@ -137,10 +139,15 @@ impl Ready {
             rows.push(KeyedView::new(
                 "journal-severity",
                 caption(&format!(
-                    "{}{}",
-                    w11term::ssh::health::log_snapshot::JOURNAL_SEVERITY_PREFIX,
+                    "{JOURNAL_SEVERITY_PREFIX}{}",
                     self.header.severity.label()
                 )),
+            ));
+        }
+        if let Some(boot) = &self.header.boot {
+            rows.push(KeyedView::new(
+                "journal-boot",
+                caption(&format!("{JOURNAL_BOOT_PREFIX}{}", boot.as_str())),
             ));
         }
         rows.extend(

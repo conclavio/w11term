@@ -1,6 +1,8 @@
 use super::*;
 use std::io::{self, BufWriter, Write};
-use w11term::ssh::health::log_snapshot::{Clock, JOURNAL_SEVERITY_PREFIX, MAGIC};
+use w11term::ssh::health::log_snapshot::{
+    Clock, JOURNAL_BOOT_PREFIX, JOURNAL_SEVERITY_PREFIX, MAGIC,
+};
 
 const SAVE: &str = "Save log snapshot…";
 
@@ -8,7 +10,7 @@ struct Capture {
     endpoint: String,
     source: String,
     container_id: Option<String>,
-    severity: JournalSeverity,
+    filter: JournalFilter,
     range: Option<LogRange>,
     timestamps: TimestampFormat,
     snapshot: Snapshot,
@@ -22,8 +24,15 @@ impl Capture {
         if let Some(id) = &self.container_id {
             writeln!(output, "Container ID {id}")?;
         }
-        if self.severity != JournalSeverity::All {
-            writeln!(output, "{JOURNAL_SEVERITY_PREFIX}{}", self.severity.label())?;
+        if self.filter.severity != JournalSeverity::All {
+            writeln!(
+                output,
+                "{JOURNAL_SEVERITY_PREFIX}{}",
+                self.filter.severity.label()
+            )?;
+        }
+        if let Some(boot) = &self.filter.boot {
+            writeln!(output, "{JOURNAL_BOOT_PREFIX}{}", boot.as_str())?;
         }
         if let Some(range) = self.range {
             let format = |time: chrono::DateTime<chrono::Utc>| {
@@ -132,7 +141,7 @@ impl TerminalApp {
             endpoint: diagnostics::safe_text(endpoint),
             source,
             container_id,
-            severity: browser.loaded_severity,
+            filter: browser.loaded_filter.clone(),
             range: browser.history.loaded,
             timestamps: document.timestamps,
             snapshot: document.snapshot.clone(),
@@ -157,7 +166,7 @@ mod tests {
             endpoint: "user@server:2222".into(),
             source: "Systemd journal for worker.service".into(),
             container_id: None,
-            severity: JournalSeverity::All,
+            filter: JournalFilter::default(),
             range: None,
             timestamps: TimestampFormat::Server,
             snapshot: Snapshot {

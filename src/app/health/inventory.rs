@@ -1,9 +1,11 @@
 use super::*;
 use w11term::ssh::health::{
-    CONTAINER_LOG_LINES, Container, ContainerId, JOURNAL_LINES, Journal, JournalSeverity,
-    LogFollow, LogRange, Service, ServiceUnit, Target,
+    CONTAINER_LOG_LINES, Container, ContainerId, JOURNAL_LINES, Journal, JournalBoot,
+    JournalBootId, JournalFilter, JournalSeverity, LogFollow, LogRange, Service, ServiceUnit,
+    Target,
 };
 
+mod boots;
 mod history;
 mod log;
 pub(super) use log::offline as saved_log;
@@ -118,21 +120,21 @@ impl InventoryTarget {
 
 #[derive(Clone)]
 enum LogSource {
-    SystemJournal(JournalSeverity),
+    SystemJournal(JournalFilter),
     Target(InventoryTarget),
 }
 
 impl LogSource {
-    fn severity(&self) -> JournalSeverity {
+    fn journal_filter(&self) -> Option<&JournalFilter> {
         match self {
-            Self::SystemJournal(severity) => *severity,
-            Self::Target(_) => JournalSeverity::All,
+            Self::SystemJournal(filter) => Some(filter),
+            Self::Target(_) => None,
         }
     }
 
     fn follow(&self, target: Target) -> anyhow::Result<LogFollow> {
         match self {
-            Self::SystemJournal(severity) => target.follow_journal(Journal::System(*severity)),
+            Self::SystemJournal(filter) => target.follow_journal(Journal::System(filter)),
             Self::Target(InventoryTarget::Service(unit)) => {
                 target.follow_service_journal(unit.clone())
             }
@@ -150,8 +152,8 @@ impl LogSource {
     ) -> anyhow::Result<log::Snapshot> {
         if let Some(range) = range {
             let file = match self {
-                Self::SystemJournal(severity) => {
-                    target.journal_range_blocking(Journal::System(severity), range, &mut cancel)
+                Self::SystemJournal(filter) => {
+                    target.journal_range_blocking(Journal::System(&filter), range, &mut cancel)
                 }
                 Self::Target(InventoryTarget::Service(unit)) => {
                     target.service_log_range_blocking(unit, range, &mut cancel)
@@ -163,8 +165,8 @@ impl LogSource {
             log::Snapshot::from_file(file, &mut cancel)
         } else {
             let text = match self {
-                Self::SystemJournal(severity) => {
-                    target.journal_blocking(Journal::System(severity), cancel)
+                Self::SystemJournal(filter) => {
+                    target.journal_blocking(Journal::System(&filter), cancel)
                 }
                 Self::Target(InventoryTarget::Service(unit)) => {
                     target.service_journal_blocking(unit, cancel)
@@ -187,6 +189,7 @@ pub enum Action {
     Log(Arc<()>, InventoryTarget),
     SystemJournal(Arc<()>),
     JournalSeverity(Arc<()>, JournalSeverity),
+    JournalBoots(Arc<()>, boots::Action),
     History(Arc<()>, history::Action),
     Document(Arc<()>, log::Action),
     Finished(Arc<()>, Result<Data, String>),
@@ -194,7 +197,8 @@ pub enum Action {
 
 pub enum Data {
     List(Vec<Row>),
-    Log(log::Snapshot, Option<LogRange>),
+    Log(log::Snapshot, Option<LogRange>, JournalFilter),
+    JournalBoots(Vec<JournalBoot>),
 }
 
 pub struct Row {
@@ -207,7 +211,35 @@ pub struct Row {
 struct Pending {
     ticket: Arc<()>,
     _cancel: oneshot::Sender<()>,
-    listing: bool,
+    request: Request,
+}
+
+#[derive(Clone)]
+enum Request {
+    Inventory(Kind),
+    Log(LogSource, Option<LogRange>),
+    JournalBoots,
+}
+
+impl Request {
+    fn run(self, target: Target, canceled: oneshot::Receiver<()>) -> anyhow::Result<Data> {
+        match self {
+            Self::Log(source, range) => {
+                let filter = source.journal_filter().cloned().unwrap_or_default();
+                let snapshot = source.log_snapshot(target, range, canceled)?;
+                Ok(Data::Log(snapshot, range, filter))
+            }
+            Self::Inventory(Kind::Systemd) => target
+                .services_blocking(canceled)
+                .map(|rows| Data::List(rows.into_iter().map(Row::from).collect())),
+            Self::Inventory(Kind::Docker) => target
+                .containers_blocking(canceled)
+                .map(|rows| Data::List(rows.into_iter().map(Row::from).collect())),
+            Self::JournalBoots => target
+                .journal_boots_blocking(canceled)
+                .map(Data::JournalBoots),
+        }
+    }
 }
 
 impl From<Service> for Row {
@@ -259,7 +291,8 @@ pub(super) struct Browser {
     matches: Vec<usize>,
     selected: Option<(LogSource, String)>,
     log: Option<log::Document>,
-    loaded_severity: JournalSeverity,
+    loaded_filter: JournalFilter,
+    boots: boots::Picker,
     resume_follow_on_load: bool,
     interval: Option<LogRange>,
     direct: bool,
@@ -287,7 +320,8 @@ impl Browser {
             matches: Vec::new(),
             selected: None,
             log: None,
-            loaded_severity: JournalSeverity::All,
+            loaded_filter: JournalFilter::default(),
+            boots: boots::Picker::default(),
             resume_follow_on_load: false,
             interval: None,
             direct: false,
@@ -312,7 +346,7 @@ impl Browser {
         let mut browser = Self::for_interval(Kind::Systemd, interval);
         browser.direct = true;
         browser.select_log(
-            LogSource::SystemJournal(JournalSeverity::All),
+            LogSource::SystemJournal(JournalFilter::default()),
             SYSTEM_JOURNAL.into(),
         );
         browser
@@ -326,15 +360,43 @@ impl Browser {
         self.error = None;
     }
 
-    fn change_journal_severity(&mut self, severity: JournalSeverity) {
+    fn change_journal_filter(&mut self, change: impl FnOnce(&mut JournalFilter)) {
         let Some((LogSource::SystemJournal(current), _)) = &mut self.selected else {
             return;
         };
-        if *current != severity {
-            *current = severity;
-            self.resume_follow_on_load = self.log.as_mut().is_some_and(log::Document::pause_follow);
+        let previous = current.clone();
+        change(current);
+        if *current != previous {
+            let was_following = self.log.as_mut().is_some_and(log::Document::pause_follow);
+            self.resume_follow_on_load = was_following && current.boot.is_none();
             self.started = false;
             self.error = None;
+        }
+    }
+
+    fn requesting_boots(&self) -> bool {
+        matches!(&self.pending, Some(pending) if matches!(pending.request, Request::JournalBoots))
+    }
+
+    fn next_request(&mut self) -> Option<Request> {
+        if self.pending() {
+            return None;
+        }
+        if !self.started || self.refresh_state {
+            let request = if !self.started
+                && let Some((source, _)) = &self.selected
+            {
+                Request::Log(source.clone(), self.history.requested)
+            } else {
+                self.refresh_state = false;
+                Request::Inventory(self.kind)
+            };
+            self.started = true;
+            Some(request)
+        } else if std::mem::take(&mut self.boots.requested) {
+            Some(Request::JournalBoots)
+        } else {
+            None
         }
     }
 
@@ -417,10 +479,11 @@ impl Browser {
         !self.pending()
             && self.action_review.is_none()
             && self.history.permits_follow()
-            && self
-                .selected
-                .as_ref()
-                .is_some_and(|(source, _)| source.severity() == self.loaded_severity)
+            && self.selected.as_ref().is_some_and(|(source, _)| {
+                source
+                    .journal_filter()
+                    .is_none_or(|filter| filter.boot.is_none() && filter == &self.loaded_filter)
+            })
     }
 
     pub(super) fn pending(&self) -> bool {
@@ -511,20 +574,30 @@ impl Browser {
             };
             let count = format!("{} · {scope}", log_labels.name);
             match source {
-                LogSource::SystemJournal(severity) => {
+                LogSource::SystemJournal(filter) => {
                     body.push(KeyedView::new("selected", caption(&count)));
                     body.push(KeyedView::new(
                         "journal-severity",
-                        self.severity_control(*severity, ctx),
+                        self.severity_control(filter.severity, ctx),
                     ));
-                    if self.log.is_some() && *severity != self.loaded_severity {
-                        body.push(KeyedView::new(
-                            "displayed-severity",
-                            caption(&format!(
-                                "Displayed result · {}",
-                                self.loaded_severity.label()
-                            )),
-                        ));
+                    body.push(KeyedView::new(
+                        "journal-boots",
+                        self.boots.view(
+                            filter.boot.as_ref(),
+                            &self.visit,
+                            self.requesting_boots(),
+                            self.can_refresh(),
+                            ctx,
+                        ),
+                    ));
+                    if self.log.is_some() && filter != &self.loaded_filter {
+                        let mut label =
+                            format!("Displayed result · {}", self.loaded_filter.severity.label());
+                        if filter.boot != self.loaded_filter.boot {
+                            label.push_str(" · ");
+                            label.push_str(&self.boots.label(self.loaded_filter.boot.as_ref()));
+                        }
+                        body.push(KeyedView::new("displayed-filters", caption(&label)));
                     }
                 }
                 LogSource::Target(target) => {
@@ -550,7 +623,9 @@ impl Browser {
                 ));
             }
             if let Some(log) = &self.log {
-                let empty = if self.loaded_severity != JournalSeverity::All {
+                let empty = if self.loaded_filter.boot.is_some() {
+                    "No system journal entries match the selected boot and filters"
+                } else if self.loaded_filter.severity != JournalSeverity::All {
                     "No system journal entries match this severity"
                 } else {
                     log_labels.empty
@@ -561,12 +636,14 @@ impl Browser {
             self.listing_view(&mut body, labels, ctx);
         }
         if let Some(pending) = &self.pending {
-            let status = if pending.listing {
-                labels.loading_list
-            } else {
-                log_labels.loading
+            let status = match pending.request {
+                Request::Inventory(_) => Some(labels.loading_list),
+                Request::Log(..) => Some(log_labels.loading),
+                Request::JournalBoots => None,
             };
-            body.push(KeyedView::new("pending", caption(status)));
+            if let Some(status) = status {
+                body.push(KeyedView::new("pending", caption(status)));
+            }
         }
         if let Some(error) = &self.error {
             let prefix = if self.log.is_some() || (!self.rows.is_empty() && self.listing()) {
@@ -782,7 +859,8 @@ impl TerminalApp {
                 browser.selected = None;
                 browser.visit = Arc::new(());
                 browser.log = None;
-                browser.loaded_severity = JournalSeverity::All;
+                browser.loaded_filter = JournalFilter::default();
+                browser.boots = boots::Picker::default();
                 browser.resume_follow_on_load = false;
                 browser.history = history::History::default();
                 browser.error = None;
@@ -826,14 +904,34 @@ impl TerminalApp {
                     && browser.kind == Kind::Systemd =>
             {
                 browser.select_log(
-                    LogSource::SystemJournal(JournalSeverity::All),
+                    LogSource::SystemJournal(JournalFilter::default()),
                     SYSTEM_JOURNAL.into(),
                 );
             }
             Action::JournalSeverity(visit, severity)
                 if Arc::ptr_eq(&visit, &browser.visit) && browser.can_refresh() =>
             {
-                browser.change_journal_severity(severity);
+                browser.change_journal_filter(|filter| filter.severity = severity);
+            }
+            Action::JournalBoots(visit, action)
+                if Arc::ptr_eq(&visit, &browser.visit) && browser.system_journal() =>
+            {
+                match action {
+                    boots::Action::Expand(open) => {
+                        let waiting = browser.requesting_boots();
+                        browser.boots.expand(open, waiting);
+                    }
+                    boots::Action::Refresh if browser.can_refresh() => {
+                        browser.boots.requested = true
+                    }
+                    boots::Action::Select(id)
+                        if browser.can_refresh()
+                            && id.as_ref().is_none_or(|id| browser.boots.contains(id)) =>
+                    {
+                        browser.change_journal_filter(|filter| filter.boot = id);
+                    }
+                    _ => {}
+                }
             }
             Action::History(visit, action)
                 if Arc::ptr_eq(&visit, &browser.visit)
@@ -862,7 +960,16 @@ impl TerminalApp {
                     .as_ref()
                     .is_some_and(|current| Arc::ptr_eq(&current.ticket, &ticket)) =>
             {
+                let loading_boots = browser.requesting_boots();
                 browser.pending = None;
+                if loading_boots {
+                    match result {
+                        Ok(Data::JournalBoots(boots)) => browser.boots.replace(boots),
+                        Err(error) => browser.boots.error = Some(error),
+                        _ => {}
+                    }
+                    return;
+                }
                 browser.error = None;
                 let resume_follow = std::mem::take(&mut browser.resume_follow_on_load);
                 match result {
@@ -871,12 +978,9 @@ impl TerminalApp {
                         browser.list_loaded = true;
                         browser.update_matches();
                     }
-                    Ok(Data::Log(snapshot, range)) => {
+                    Ok(Data::Log(snapshot, range, filter)) => {
                         browser.history.loaded = range;
-                        browser.loaded_severity = browser
-                            .selected
-                            .as_ref()
-                            .map_or(JournalSeverity::All, |(source, _)| source.severity());
+                        browser.loaded_filter = filter;
                         if let Some(log) = &mut browser.log {
                             log.replace(snapshot);
                         } else {
@@ -888,6 +992,7 @@ impl TerminalApp {
                         }
                     }
                     Err(error) => browser.error = Some(error),
+                    Ok(Data::JournalBoots(_)) => {}
                 }
             }
             _ => {}
@@ -931,71 +1036,52 @@ impl TerminalApp {
         connection: Connection,
         ctx: &ComponentContext<Self>,
     ) {
-        if let Some(log) = self
-            .health
-            .inventory
-            .as_mut()
-            .and_then(|browser| browser.log.as_mut())
-        {
+        let Some(browser) = &mut self.health.inventory else {
+            return;
+        };
+        if let Some(log) = &mut browser.log {
             log.poll_follow();
         }
-        if self
-            .health
-            .inventory
-            .as_ref()
-            .is_none_or(|browser| browser.pending() || (browser.started && !browser.refresh_state))
-        {
+        let Some(request) = browser.next_request() else {
             return;
-        }
+        };
         let target = self
             .triage_session()
             .context("The SSH pane is closed")
             .and_then(|session| session.health_target(connection.generation));
         let browser = self.health.inventory.as_mut().unwrap();
-        let selection = if browser.started {
-            None
-        } else {
-            browser.selected.as_ref().map(|(target, _)| target.clone())
-        };
-        if selection.is_none() {
-            browser.refresh_state = false;
-        }
-        browser.started = true;
+        let loading_boots = matches!(request, Request::JournalBoots);
         let target = match target {
             Ok(target) => target,
             Err(error) => {
-                browser.resume_follow_on_load = false;
-                browser.error = Some(error.to_string());
+                if loading_boots {
+                    browser.boots.error = Some(error.to_string());
+                } else {
+                    browser.resume_follow_on_load = false;
+                    browser.error = Some(error.to_string());
+                }
                 return;
             }
         };
-        let kind = browser.kind;
-        let range = browser.history.requested;
         let (cancel, canceled) = oneshot::channel();
         let ticket = Arc::new(());
         browser.pending = Some(Pending {
             ticket: ticket.clone(),
             _cancel: cancel,
-            listing: selection.is_none(),
+            request: request.clone(),
         });
-        browser.error = None;
+        if loading_boots {
+            browser.boots.error = None;
+        } else {
+            browser.error = None;
+        }
         let rejected = message(Action::Finished(
             ticket.clone(),
             Err("SSH inventory worker is unavailable".into()),
         ));
         ctx.spawn_background_with_rejection(
             move |_| {
-                let response = match (selection, kind) {
-                    (Some(selected), _) => selected
-                        .log_snapshot(target, range, canceled)
-                        .map(|snapshot| Data::Log(snapshot, range)),
-                    (None, Kind::Systemd) => target
-                        .services_blocking(canceled)
-                        .map(|rows| Data::List(rows.into_iter().map(Row::from).collect())),
-                    (None, Kind::Docker) => target
-                        .containers_blocking(canceled)
-                        .map(|rows| Data::List(rows.into_iter().map(Row::from).collect())),
-                };
+                let response = request.run(target, canceled);
                 message(Action::Finished(
                     ticket,
                     response.map_err(|error| format!("{error:#}")),

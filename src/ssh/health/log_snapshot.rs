@@ -1,6 +1,6 @@
 //! Header of an exported SSH Health log snapshot.
 
-use super::{JournalSeverity, LogRange};
+use super::{JournalBootId, JournalSeverity, LogRange};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::DateTime;
 use std::{
@@ -12,6 +12,7 @@ use std::{
 pub const MAGIC: &str = "w11term SSH log snapshot";
 pub const SYSTEM_JOURNAL_SOURCE: &str = "System journal";
 pub const JOURNAL_SEVERITY_PREFIX: &str = "Journal severity · ";
+pub const JOURNAL_BOOT_PREFIX: &str = "Journal boot · ";
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 // Display escapes can expand otherwise single-byte control characters sixfold.
 pub const MAX_BYTES: u64 = super::LOG_RANGE_MAX_BYTES as u64 * 6 + MAX_HEADER_BYTES as u64 + 1;
@@ -44,6 +45,7 @@ pub struct Header {
     pub source: String,
     pub container_id: Option<String>,
     pub severity: JournalSeverity,
+    pub boot: Option<JournalBootId>,
     pub scope: Scope,
     pub clock: Clock,
     pub dropped: usize,
@@ -116,6 +118,14 @@ impl Header {
         } else {
             JournalSeverity::All
         };
+        let boot = if let Some(value) = label.strip_prefix(JOURNAL_BOOT_PREFIX) {
+            ensure!(source == SYSTEM_JOURNAL_SOURCE, "Unexpected journal boot");
+            let id = JournalBootId::parse(value)?;
+            label = line()?;
+            Some(id)
+        } else {
+            None
+        };
         let scope = match label.as_str() {
             "Retained live output" => Scope::Retained,
             "Recent entries" => Scope::Recent,
@@ -159,6 +169,7 @@ impl Header {
             source,
             container_id,
             severity,
+            boot,
             scope,
             clock,
             dropped,
@@ -203,6 +214,7 @@ mod tests {
         assert_eq!(parsed.endpoint, "test@example:22");
         assert_eq!(parsed.source, "Systemd journal for worker.service");
         assert_eq!(parsed.severity, JournalSeverity::All);
+        assert!(parsed.boot.is_none());
         assert_eq!(parsed.scope, Scope::Retained);
         assert_eq!(parsed.clock, Clock::Original);
         assert_eq!(parsed.dropped, 15);
@@ -225,6 +237,22 @@ mod tests {
         assert_eq!(parsed.scope, Scope::Recent);
         assert!(read(SYSTEM_JOURNAL_SOURCE, "invalid").is_err());
         assert!(read("Docker logs for web", JournalSeverity::Warning.label()).is_err());
+    }
+
+    #[test]
+    fn reads_the_stable_boot_id_from_filtered_snapshots() {
+        let id = "9bad41f738254cc5b7e928eba53a1615";
+        let read = |source: &str, boot: &str| {
+            let text = format!(
+                "{MAGIC}\nSSH test@example:22\n{source}\n{JOURNAL_SEVERITY_PREFIX}Warnings and above\n{JOURNAL_BOOT_PREFIX}{boot}\nRecent entries\n{}\n\nbody",
+                Clock::Original.label()
+            );
+            Header::read(&mut text.as_bytes())
+        };
+        let header = read(SYSTEM_JOURNAL_SOURCE, id).unwrap();
+        assert_eq!(header.boot.as_ref().map(JournalBootId::as_str), Some(id));
+        assert_eq!(header.severity, JournalSeverity::Warning);
+        assert!(read(SYSTEM_JOURNAL_SOURCE, "previous").is_err());
     }
 
     #[test]

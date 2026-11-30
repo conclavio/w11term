@@ -9,6 +9,8 @@ $env:W11TERM_EXPORT_SMOKE_DIR = $State
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $services = Join-Path $fixture 'services-trace'
 $mode = Join-Path $fixture 'system-journal-mode'
+$bootMode = Join-Path $fixture 'journal-boots-mode'
+$previousBootId = '9bad41f738254cc5b7e928eba53a1615'
 $followTrace = Join-Path $fixture 'live-log-trace'
 $warningOutput = Join-Path $fixture 'live-log-warning-output'
 $errorOutput = Join-Path $fixture 'live-log-error-output'
@@ -35,6 +37,17 @@ function Wait-Journal([string]$Text, [string]$Without) {
         $shown = Read-DisplayedHealthLog $window
         $shown -and $shown.Contains($Text) -and (!$Without -or !$shown.Contains($Without))
     }
+}
+
+function Local-BootTime([string]$Timestamp) {
+    $invariant = [Globalization.CultureInfo]::InvariantCulture
+    [DateTimeOffset]::Parse($Timestamp, $invariant).ToLocalTime().ToString('yyyy-MM-dd HH:mm zzz', $invariant)
+}
+
+function Confirm-Shell([int]$Pane, [string]$Marker) {
+    $bytes = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("`r`n$Marker"))
+    $null = Control @('send-text','--pane',"$Pane",'--no-paste','--base64',$bytes)
+    Wait-Text $Pane $Marker
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -71,7 +84,7 @@ try {
     Click-Journal 'Follow log'
     $warning = Wait-LiveLogChannel $followTrace 1
     Wait-Journal 'initial warning on follow'
-    Send-Remote $remote '/system-journal-shell-active/'
+    Confirm-Shell $remote '/system-journal-shell-active/'
     [IO.File]::AppendAllText($warningOutput, "new warning on follow`n")
     Wait-Journal 'new warning on follow'
 
@@ -81,15 +94,37 @@ try {
     Wait-Journal 'initial error on follow' 'new warning on follow'
     [IO.File]::AppendAllText($errorOutput, "new error on follow`n")
     Wait-Journal 'new error on follow'
-    Send-Remote $remote '/severity-filter-shell-active/'
-    Click-Journal 'Pause follow'
+    Confirm-Shell $remote '/severity-filter-shell-active/'
+
+    Set-NativeExpansion 'Journal boots' $true
+    $null = Wait-Until 'boot-list denial leaves live follow running' {
+        (Get-NativeTextLabels | Where-Object { $_ -like '*Permission denied reading the boot list*' }) -and
+            (Find-Element 'Pause follow' $button)
+    }
+    [IO.File]::AppendAllText($errorOutput, "continued error on follow`n")
+    Wait-Journal 'continued error on follow'
+    [IO.File]::WriteAllText($bootMode, 'ok')
+    Click-Journal 'Refresh journal boots'
+    $bootTime = Local-BootTime '2026-07-01T00:05:00Z'
+    Select-NativeComboItem 'Journal boot' "Boot -1${dot}$bootTime" -Close
     Wait-LiveLogClose $followTrace $errorChannel
+    Wait-Journal 'recent previous boot error' 'continued error on follow'
+    $followButton = Find-Element 'Follow log' $button
+    if (!$followButton -or $followButton.Current.IsEnabled) { throw 'A selected boot can still be followed' }
+
+    [IO.File]::WriteAllText($bootMode, 'rotated')
+    Click-Journal 'Refresh journal boots'
+    $last = Local-BootTime '2026-07-01T00:11:00Z'
+    $null = Wait-Until 'the chosen ID survives a change in its boot index' {
+        Find-Element "Last entry${dot}$last"
+    }
+    Confirm-Shell $remote '/boot-filter-shell-active/'
 
     Click-Journal ('Time range' + [char]0x2026)
     Set-Field 'Log range from' '2026-07-01T00:05:00Z'
     Set-Field 'Log range before' '2026-07-01T00:10:00Z'
     Click-Journal 'Load range'
-    Wait-Journal 'kernel: historical system event' 'historical system login'
+    Wait-Journal 'historical previous boot error' 'historical system login'
     $null = Wait-Until 'historical capture keeps its scope' {
         Find-Element "System journal${dot}historical range"
     }
@@ -101,13 +136,16 @@ try {
             [FixtureDialog]::SetFilename($dialog, $path, 'ssh-log-snapshot.txt')
     }
     $null = Wait-Until 'save the system journal' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'the saved snapshot names its system scope and severity' {
+    $null = Wait-Until 'the saved snapshot names its boot and severity' {
         if (![IO.File]::Exists($path)) { return }
         $header = [IO.File]::ReadAllText($path)
         $header -match '(?m)^System journal$' -and $header.Contains("Journal severity${dot}Errors and above") -and
-            $header.Contains('historical system event') -and !$header.Contains('historical system login')
+            $header.Contains("Journal boot${dot}$previousBootId") -and
+            $header.Contains('historical previous boot error') -and !$header.Contains('historical system login')
     }
 
+    Select-NativeComboItem 'Journal boot' 'All boots' -Close
+    Wait-Journal 'historical system event' 'historical previous boot error'
     Select-NativeComboItem 'Journal severity' 'All severities' -Close
     Wait-Journal 'historical system login'
 
@@ -121,9 +159,10 @@ try {
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$path)
     $null = Wait-Until 'the saved system snapshot is recognized by the offline viewer' {
         (Find-Element 'Saved SSH log snapshot') -and (Find-Element 'System journal') -and
-            (Find-Element "Journal severity${dot}Errors and above")
+            (Find-Element "Journal severity${dot}Errors and above") -and
+            (Find-Element "Journal boot${dot}$previousBootId")
     }
-    Wait-Journal 'historical system event' 'historical system login'
+    Wait-Journal 'historical previous boot error' 'historical system login'
     if ((Control @('wait-ssh-connected','--pane',"$remote",'--timeout','3')).connection_generation -ne $login.connection_generation) {
         throw 'System journal browsing changed the original SSH connection'
     }
