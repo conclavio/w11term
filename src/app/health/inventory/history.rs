@@ -1,8 +1,5 @@
 use super::*;
-use chrono::{
-    DateTime, Local, LocalResult, NaiveDateTime, NaiveTime, SecondsFormat, TimeDelta, TimeZone,
-    Timelike, Utc,
-};
+use chrono::{DateTime, Local, LocalResult, SecondsFormat, TimeDelta, TimeZone, Utc};
 use std::{cell::RefCell, rc::Rc};
 use w11term::ssh::health::parse_log_time as parse_time;
 
@@ -34,50 +31,13 @@ impl Preset {
     ];
 
     fn range(self, now: DateTime<Utc>, zone: &impl TimeZone) -> anyhow::Result<LogRange> {
-        // LogRange has whole-second precision and its upper bound is exclusive.
-        let before = DateTime::from_timestamp(now.timestamp() + 1, 0)
-            .context("The current Windows time is outside the supported log range")?;
-        let from = match self {
-            Self::Last15Minutes => before.checked_sub_signed(TimeDelta::minutes(15)),
-            Self::LastHour => before.checked_sub_signed(TimeDelta::hours(1)),
-            Self::Last24Hours => before.checked_sub_signed(TimeDelta::hours(24)),
-            Self::Today => {
-                let local = now.with_timezone(zone).naive_local();
-                first_local_second(local, |time| {
-                    zone.from_local_datetime(&time).map(|time| time.to_utc())
-                })
-            }
-        }
-        .context("The selected log range is outside the supported calendar")?;
-        LogRange::new(from, before)
-    }
-}
-
-fn first_local_second(
-    local_now: NaiveDateTime,
-    resolve: impl Fn(NaiveDateTime) -> LocalResult<DateTime<Utc>>,
-) -> Option<DateTime<Utc>> {
-    let midnight = local_now.date().and_time(NaiveTime::MIN);
-    if let Some(start) = resolve(midnight).earliest() {
-        return Some(start);
-    }
-
-    // A forward transition at midnight can skip the start of the local day.
-    // The current local second exists, so find the end of that gap.
-    let mut missing = 0;
-    let mut valid = local_now.time().num_seconds_from_midnight();
-    while valid - missing > 1 {
-        let middle = missing + (valid - missing) / 2;
-        if resolve(midnight + TimeDelta::seconds(i64::from(middle)))
-            .earliest()
-            .is_some()
-        {
-            valid = middle;
-        } else {
-            missing = middle;
+        match self {
+            Self::Last15Minutes => LogRange::last(now, TimeDelta::minutes(15)),
+            Self::LastHour => LogRange::last(now, TimeDelta::hours(1)),
+            Self::Last24Hours => LogRange::last(now, TimeDelta::hours(24)),
+            Self::Today => LogRange::today(now, zone),
         }
     }
-    resolve(midnight + TimeDelta::seconds(i64::from(valid))).earliest()
 }
 
 struct Draft {
@@ -348,34 +308,6 @@ mod tests {
                 (instant(start), instant(before)),
             );
         }
-    }
-
-    #[test]
-    fn starts_at_the_earlier_midnight_or_the_first_second_after_a_midnight_gap() {
-        let early = instant("2026-11-01T07:00:00Z");
-        let late = instant("2026-11-01T08:00:00Z");
-        let local = instant("2026-11-01T00:45:00Z").naive_utc();
-        let midnight = local.date().and_time(NaiveTime::MIN);
-        assert_eq!(
-            first_local_second(local, |time| {
-                assert_eq!(time, midnight);
-                LocalResult::Ambiguous(early, late)
-            }),
-            Some(early),
-        );
-
-        let first = midnight + TimeDelta::seconds(37);
-        let new_offset = FixedOffset::east_opt(3600).unwrap();
-        let resolve = |time| {
-            if time < first {
-                LocalResult::None
-            } else {
-                new_offset
-                    .from_local_datetime(&time)
-                    .map(|time| time.to_utc())
-            }
-        };
-        assert_eq!(first_local_second(local, resolve), resolve(first).single());
     }
 
     #[test]

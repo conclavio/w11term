@@ -58,19 +58,11 @@ impl Bounds {
     pub fn parse(from: &str, before: &str) -> Result<Self> {
         let from = parse_log_time(from, &Local).context("Invalid --from")?;
         let before = parse_log_time(before, &Local).context("Invalid --before")?;
-        Ok(Self::from_range(LogRange::new(from, before)?))
-    }
-
-    fn from_range(range: LogRange) -> Self {
-        let (from, before) = range.bounds();
-        Self {
-            from: from.timestamp(),
-            before: before.timestamp(),
-        }
+        LogRange::new(from, before).map(Self::from)
     }
 
     pub(crate) fn cover_command(timing: CommandTiming) -> Result<Self> {
-        LogRange::cover_command(timing).map(Self::from_range)
+        LogRange::cover_command(timing).map(Self::from)
     }
 
     fn range(self) -> Result<LogRange> {
@@ -78,6 +70,16 @@ impl Bounds {
             DateTime::from_timestamp(self.from, 0).context("Invalid SSH log start time")?,
             DateTime::from_timestamp(self.before, 0).context("Invalid SSH log end time")?,
         )
+    }
+}
+
+impl From<LogRange> for Bounds {
+    fn from(range: LogRange) -> Self {
+        let (from, before) = range.bounds();
+        Self {
+            from: from.timestamp(),
+            before: before.timestamp(),
+        }
     }
 }
 

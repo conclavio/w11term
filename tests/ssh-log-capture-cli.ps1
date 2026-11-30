@@ -133,6 +133,47 @@ try {
     Expect-CaptureFailure $missing ($generation + 1) 'connection generation changed' ($source + @('--command-id',"$($command.id)"))
     if (Test-Path -LiteralPath $missing) { throw 'A missing or stale command produced a capture' }
 
+    foreach ($preset in @(
+        @{ Options = @('--last','15m'); Label = 'elapsed' },
+        @{ Options = @('--today'); Label = 'today' }
+    )) {
+        $startedAt = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        $relativePath = Join-Path $State "$($preset.Label) snapshot.txt"
+        $null = Capture $relativePath ($source + $preset.Options)
+        $finishedAt = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        $trace = @(Read-LiveLogTrace (Join-Path $fixture 'log-history-trace'))
+        if ($trace[-1] -notmatch " --since=@(\d+) --until=@(\d+)\.999999 --unit='worker@demo.service'$") {
+            throw "The relative capture did not use absolute bounds: $($trace[-1])"
+        }
+        $fromTime = [DateTimeOffset]::FromUnixTimeSeconds([long]$Matches[1])
+        $current = [DateTimeOffset]::FromUnixTimeSeconds([long]$Matches[2])
+        if ($current.ToUnixTimeSeconds() -lt $startedAt -or $current.ToUnixTimeSeconds() -gt $finishedAt) {
+            throw 'The relative capture did not include the current Windows second'
+        }
+        if ($preset.Label -eq 'elapsed') {
+            if (($current.AddSeconds(1) - $fromTime).TotalSeconds -ne 900) {
+                throw 'The elapsed capture did not span exactly 15 minutes'
+            }
+        } else {
+            $midnight = $current.ToLocalTime().Date
+            $zone = [TimeZoneInfo]::Local
+            if ($fromTime.ToLocalTime().Date -ne $midnight) {
+                throw 'Today did not start on the Windows local date'
+            }
+            if (!$zone.IsInvalidTime($midnight) -and !$zone.IsAmbiguousTime($midnight) -and
+                $fromTime.ToLocalTime().TimeOfDay -ne [TimeSpan]::Zero) {
+                throw 'Today did not start at local midnight'
+            }
+        }
+        $fromLabel = $fromTime.ToLocalTime().ToString('yyyy-MM-ddTHH:mm:sszzz', $invariant)
+        $beforeLabel = $current.AddSeconds(1).ToLocalTime().ToString('yyyy-MM-ddTHH:mm:sszzz', $invariant)
+        $relative = [IO.File]::ReadAllLines($relativePath)
+        if ($relative -cnotcontains "From $fromLabel${dot}Before $beforeLabel" -or
+            $relative -cnotcontains 'preset journal result') {
+            throw 'The relative capture did not save its resolved Windows range and log data'
+        }
+    }
+
     if (Find-Element 'Back to Health' -Visible) { throw 'Capturing logs opened the inventory sidebar' }
     $null = Control @('send-text','--pane',"$remote",'--no-paste','cli-log-capture-shell-still-live')
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','4','cli-log-capture-shell-still-live')

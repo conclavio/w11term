@@ -1,7 +1,8 @@
 use super::Target;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{
-    DateTime, Datelike, Duration, LocalResult, NaiveDateTime, SecondsFormat, TimeZone, Utc,
+    DateTime, Datelike, Duration, LocalResult, NaiveDateTime, NaiveTime, SecondsFormat, TimeZone,
+    Timelike, Utc,
 };
 use std::fs::File;
 use tokio::{
@@ -34,6 +35,23 @@ impl LogRange {
 
     pub fn bounds(self) -> (DateTime<Utc>, DateTime<Utc>) {
         (self.from, self.until)
+    }
+
+    pub fn last(now: DateTime<Utc>, duration: Duration) -> Result<Self> {
+        let before = end_of_current_second(now)?;
+        let from = before
+            .checked_sub_signed(duration)
+            .context("The selected log range is outside the supported calendar")?;
+        Self::new(from, before)
+    }
+
+    pub fn today(now: DateTime<Utc>, zone: &impl TimeZone) -> Result<Self> {
+        let local = now.with_timezone(zone).naive_local();
+        let from = first_local_second(local, |time| {
+            zone.from_local_datetime(&time).map(|time| time.to_utc())
+        })
+        .context("The selected log range is outside the supported calendar")?;
+        Self::new(from, end_of_current_second(now)?)
     }
 
     pub fn cover_command(timing: wezterm_term::CommandTiming) -> Result<Self> {
@@ -71,6 +89,38 @@ impl LogRange {
             (self.until - Duration::nanoseconds(1)).to_rfc3339_opts(SecondsFormat::Nanos, true),
         )
     }
+}
+
+fn end_of_current_second(now: DateTime<Utc>) -> Result<DateTime<Utc>> {
+    // Include the whole current second, since the upper bound is exclusive.
+    DateTime::from_timestamp(now.timestamp() + 1, 0)
+        .context("The current Windows time is outside the supported log range")
+}
+
+fn first_local_second(
+    local_now: NaiveDateTime,
+    resolve: impl Fn(NaiveDateTime) -> LocalResult<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    let midnight = local_now.date().and_time(NaiveTime::MIN);
+    if let Some(start) = resolve(midnight).earliest() {
+        return Some(start);
+    }
+    // A forward transition at midnight can skip the start of the local day.
+    // The current local second exists, so find the end of that gap.
+    let mut missing = 0;
+    let mut valid = local_now.time().num_seconds_from_midnight();
+    while valid - missing > 1 {
+        let middle = missing + (valid - missing) / 2;
+        if resolve(midnight + Duration::seconds(i64::from(middle)))
+            .earliest()
+            .is_some()
+        {
+            valid = middle;
+        } else {
+            missing = middle;
+        }
+    }
+    resolve(midnight + Duration::seconds(i64::from(valid))).earliest()
 }
 
 impl Target {
@@ -139,6 +189,35 @@ pub fn parse_time(zone_time: &str, zone: &impl TimeZone) -> anyhow::Result<DateT
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::FixedOffset;
+
+    #[test]
+    fn starts_at_the_earlier_midnight_or_the_first_second_after_a_midnight_gap() {
+        let instant = |value| DateTime::parse_from_rfc3339(value).unwrap().to_utc();
+        let early = instant("2026-11-01T07:00:00Z");
+        let late = instant("2026-11-01T08:00:00Z");
+        let local = instant("2026-11-01T00:45:00Z").naive_utc();
+        let midnight = local.date().and_time(NaiveTime::MIN);
+        assert_eq!(
+            first_local_second(local, |time| {
+                assert_eq!(time, midnight);
+                LocalResult::Ambiguous(early, late)
+            }),
+            Some(early),
+        );
+        let first = midnight + Duration::seconds(37);
+        let new_offset = FixedOffset::east_opt(3600).unwrap();
+        let resolve = |time| {
+            if time < first {
+                LocalResult::None
+            } else {
+                new_offset
+                    .from_local_datetime(&time)
+                    .map(|time| time.to_utc())
+            }
+        };
+        assert_eq!(first_local_second(local, resolve), resolve(first).single());
+    }
 
     #[test]
     fn queries_absolute_half_open_windows_without_a_tail() {

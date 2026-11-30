@@ -1,9 +1,10 @@
 use anyhow::{Context, Result, bail, ensure};
+use chrono::{Local, TimeDelta, Utc};
 use std::{collections::HashSet, path};
 use w11term::{
     control::Request,
     ssh::health::{
-        JournalSeverity,
+        JournalSeverity, LogRange,
         log_snapshot::capture::{Bounds, Options, Source},
     },
 };
@@ -13,7 +14,9 @@ pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] ssh-health-log --pane ID --output-file PATH ",
     "[--connection-generation N] [--journal | --service UNIT | --container FULL_ID] ",
     "[--severity all|notice|warning|error|critical] [--boot BOOT_ID] ",
-    "[--from TIME --before TIME | --command-id ID] [--original-timestamps]"
+    "[--from TIME --before TIME | --last DURATION | --today | --command-id ID] ",
+    "[--original-timestamps]\n",
+    "Use an elapsed duration such as 15m, 2h, or 1d."
 );
 
 pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -> Result<Request> {
@@ -26,6 +29,8 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
     let mut boot = None;
     let mut from = None;
     let mut before = None;
+    let mut last = None;
+    let mut today = false;
     let mut command_id = None;
     let mut original_timestamps = false;
     while let Some(flag) = args.next() {
@@ -67,6 +72,8 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
             "--boot" => boot = Some(value()?),
             "--from" => from = Some(value()?),
             "--before" => before = Some(value()?),
+            "--last" => last = Some(duration(&value()?)?),
+            "--today" => today = true,
             "--command-id" => {
                 command_id = Some(
                     value()?
@@ -91,10 +98,13 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
             source
         }
     };
-    let range = match (from, before) {
-        (None, None) => None,
-        (Some(from), Some(before)) => Some(Bounds::parse(&from, &before)?),
-        _ => bail!("Specify --from and --before together"),
+    let range = match (from, before, last, today) {
+        (None, None, None, false) => None,
+        (None, None, Some(duration), false) => Some(LogRange::last(Utc::now(), duration)?.into()),
+        (None, None, None, true) => Some(LogRange::today(Utc::now(), &Local)?.into()),
+        (Some(from), Some(before), None, false) => Some(Bounds::parse(&from, &before)?),
+        (_, _, None, false) => bail!("Specify --from and --before together"),
+        _ => bail!("Choose one of --last, --today, or --from with --before"),
     };
     if command_id.is_some() {
         ensure!(
@@ -103,7 +113,7 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
         );
         ensure!(
             range.is_none(),
-            "--command-id cannot be combined with --from or --before"
+            "--command-id cannot be combined with a time range"
         );
     }
     let options = Options {
@@ -123,9 +133,79 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
     })
 }
 
+fn duration(value: &str) -> Result<TimeDelta> {
+    let error = "--last requires a positive whole number followed by s, m, h, or d";
+    let (digits, unit) = value
+        .split_at_checked(value.len().saturating_sub(1))
+        .context(error)?;
+    let multiplier = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        _ => bail!("{error}"),
+    };
+    ensure!(digits.bytes().all(|byte| byte.is_ascii_digit()), "{error}");
+    digits
+        .parse::<i64>()
+        .ok()
+        .filter(|&amount| amount > 0)
+        .and_then(|amount| amount.checked_mul(multiplier))
+        .and_then(TimeDelta::try_seconds)
+        .context(error)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_only_positive_whole_durations_with_supported_units() {
+        for (input, seconds) in [("1s", 1), ("15m", 900), ("2h", 7200), ("1d", 86_400)] {
+            assert_eq!(duration(input).unwrap().num_seconds(), seconds);
+        }
+        for input in [
+            "",
+            "0m",
+            "-1h",
+            "+1s",
+            "30",
+            "1.5h",
+            "2h10m",
+            "99999999999999d",
+            "é",
+        ] {
+            assert!(duration(input).is_err(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn serializes_relative_windows_without_changing_the_pipe_request() -> Result<()> {
+        let base = ["--output-file", "log.txt"];
+        for (option, expected_seconds) in
+            [(vec!["--last", "15m"], Some(900)), (vec!["--today"], None)]
+        {
+            let earliest = Utc::now().timestamp() + 1;
+            let request = parse(base.into_iter().chain(option).map(str::to_owned), Some(7))?;
+            let value = serde_json::to_value(request)?;
+            let range = &value["options"]["range"];
+            let before = range["before"].as_i64().unwrap();
+            let from = range["from"].as_i64().unwrap();
+            assert!((earliest..=Utc::now().timestamp() + 1).contains(&before));
+            if let Some(expected_seconds) = expected_seconds {
+                assert_eq!(before - from, expected_seconds);
+            } else {
+                let local_date = |second| {
+                    chrono::DateTime::from_timestamp(second, 0)
+                        .unwrap()
+                        .with_timezone(&Local)
+                        .date_naive()
+                };
+                assert_eq!(local_date(from), local_date(before - 1));
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn serializes_validated_source_and_absolute_bounds() -> Result<()> {
@@ -172,6 +252,16 @@ mod tests {
             vec!["--journal", "--container", "aabbcc"],
             vec!["--service", "worker.service", "--severity", "warning"],
             vec!["--from", "2026-11-01T08:30:00Z"],
+            vec!["--today", "--last", "15m"],
+            vec!["--today", "--from", "2026-11-01T08:30:00Z"],
+            vec!["--last", "15m", "--before", "2026-11-01T08:30:00Z"],
+            vec![
+                "--command-id",
+                "1",
+                "--connection-generation",
+                "2",
+                "--today",
+            ],
         ] {
             let args = ["--output-file", "log.txt"]
                 .into_iter()
