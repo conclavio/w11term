@@ -51,19 +51,7 @@ impl Loaded {
             .checked_sub(entry.header.dropped)
             .and_then(|line| line.checked_sub(1))
             .context("The saved log entry is out of range")?;
-        // Open the captured object with its own cursor so indexing can't
-        // interfere with a previous inspection that is being canceled.
-        let handle = unsafe {
-            ReOpenFile(
-                HANDLE(entry.source.as_raw_handle()),
-                (FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE).0,
-                FILE_SHARE_READ | FILE_SHARE_DELETE,
-                FILE_FLAG_SEQUENTIAL_SCAN,
-            )
-        }
-        .context("Opening the original SSH log snapshot")?;
-        // ReOpenFile transfers ownership of a new file handle.
-        let file = unsafe { File::from_raw_handle(handle.0) };
+        let file = reopen_snapshot_source(&entry.source)?;
         Self::index(entry.path, file, entry.header, Some(line), cancel)
     }
 
@@ -95,12 +83,7 @@ impl Loaded {
 }
 
 pub(in crate::app::health) fn open_snapshot_file(path: &Path) -> anyhow::Result<(File, Header)> {
-    // Allow renames while preventing changes to the file being read.
-    let file = OpenOptions::new()
-        .read(true)
-        .share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0)
-        .open(path)
-        .context("Opening the SSH log snapshot")?;
+    let file = open_read_only(path).context("Opening the SSH log snapshot")?;
     let metadata = file.metadata()?;
     anyhow::ensure!(metadata.is_file(), "Choose a regular SSH log snapshot file");
     anyhow::ensure!(
@@ -109,6 +92,29 @@ pub(in crate::app::health) fn open_snapshot_file(path: &Path) -> anyhow::Result<
     );
     let header = Header::read(&mut BufReader::new(&file))?;
     Ok((file, header))
+}
+
+pub(in crate::app::health) fn open_read_only(path: &Path) -> std::io::Result<File> {
+    // Allow renames while preventing changes to the file being read.
+    OpenOptions::new()
+        .read(true)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0)
+        .open(path)
+}
+
+pub(in crate::app::health) fn reopen_snapshot_source(file: &File) -> anyhow::Result<File> {
+    // Readers of the captured object each need an independent cursor.
+    let handle = unsafe {
+        ReOpenFile(
+            HANDLE(file.as_raw_handle()),
+            (FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE).0,
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
+            FILE_FLAG_SEQUENTIAL_SCAN,
+        )
+    }
+    .context("Opening the original SSH log snapshot")?;
+    // ReOpenFile transfers ownership of a new file handle.
+    Ok(unsafe { File::from_raw_handle(handle.0) })
 }
 
 pub(in crate::app::health) struct State {

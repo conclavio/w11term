@@ -69,6 +69,7 @@ pub(super) enum Purpose {
     SshLogSnapshot,
     SshLogMatches,
     SshLogComparisonMarkdown,
+    SshLogComparisonArchive,
     SshHealthSnapshot,
     SshHealthHistory,
     SshHealthComparison,
@@ -449,7 +450,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.json"),
                             }),
                         ),
-                        Kind::HealthLog => (w!("Choose after SSH log snapshot"), None),
+                        Kind::HealthLog | Kind::HealthLogComparison => {
+                            (w!("Choose after SSH log snapshot"), None)
+                        }
                         Kind::SyscallTrace => (w!("Choose failing syscall trace"), None),
                         Kind::PacketCapture => (
                             w!("Choose after packet capture"),
@@ -1101,6 +1104,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLogSnapshot
             | Purpose::SshLogMatches
             | Purpose::SshLogComparisonMarkdown
+            | Purpose::SshLogComparisonArchive
             | Purpose::SshHealthSnapshot
             | Purpose::SshHealthHistory
             | Purpose::SshHealthComparison
@@ -1167,6 +1171,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Export SSH log comparison as Markdown"),
                         "ssh-log-comparison.md",
                         w!("md"),
+                    ),
+                    Purpose::SshLogComparisonArchive => (
+                        w!("Save SSH log comparison"),
+                        "ssh-log-comparison.w11log",
+                        w!("w11log"),
                     ),
                     Purpose::SshHealthSnapshot => (
                         w!("Save SSH Health snapshot"),
@@ -1279,6 +1288,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
                         pszName: w!("Markdown (*.md)"),
                         pszSpec: w!("*.md"),
+                    }])?;
+                }
+                if matches!(purpose, Purpose::SshLogComparisonArchive) {
+                    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                    dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                        pszName: w!("SSH log comparison (*.w11log)"),
+                        pszSpec: w!("*.w11log"),
                     }])?;
                 }
                 if comparison_formats {

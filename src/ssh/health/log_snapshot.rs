@@ -9,6 +9,8 @@ use std::{
     path::Path,
 };
 
+pub mod archive;
+
 pub const MAGIC: &str = "w11term SSH log snapshot";
 pub const SYSTEM_JOURNAL_SOURCE: &str = "System journal";
 pub const JOURNAL_SEVERITY_PREFIX: &str = "Journal severity · ";

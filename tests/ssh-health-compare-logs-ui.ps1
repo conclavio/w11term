@@ -8,6 +8,7 @@ $env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 $before = Join-Path $State 'before-log.txt'
 $after = Join-Path $State 'after-log.txt'
+$bundle = Join-Path $State 'offline-comparison.w11log'
 $dot = ' ' + [char]0xb7 + ' '
 $dash = [char]0x2013
 $minus = [char]0x2212
@@ -42,17 +43,27 @@ function Set-MessageFilter([string]$Text) {
     $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
 }
 
-function Export-Comparison([string]$Choice, [string]$Name) {
+function Save-Comparison([string]$Choice, [string]$Title, [string]$File, [string]$Suggestion) {
     Invoke-NativeMenuAction 'Export log comparison' ($Choice + [char]0x2026)
-    $dialog = Wait-OwnedDialog 'Export SSH log comparison as Markdown'
-    $file = Join-Path $State $Name
-    $null = Wait-Until 'enter the report path' {
+    $dialog = Wait-OwnedDialog $Title
+    $null = Wait-Until 'enter the comparison export path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $file) -or
-            [FixtureDialog]::SetFilename($dialog, $file, 'ssh-log-comparison.md')
+            [FixtureDialog]::SetFilename($dialog, $file, $Suggestion)
     }
     $null = Wait-Until 'save the comparison report' { [FixtureDialog]::ClickButton($dialog, 1) }
-    Wait-Until 'the comparison report is written' {
-        if ([IO.File]::Exists($file)) { [IO.File]::ReadAllText($file) }
+    $null = Wait-Until 'the comparison file is written' { [IO.File]::Exists($file) }
+}
+
+function Export-Comparison([string]$Choice, [string]$Name) {
+    $file = Join-Path $State $Name
+    Save-Comparison $Choice 'Export SSH log comparison as Markdown' $file 'ssh-log-comparison.md'
+    [IO.File]::ReadAllText($file)
+}
+
+function Wait-ReopenedBundle {
+    $null = Wait-Until 'the bundle restores the swapped comparison and original source labels' {
+        (Find-Element $bundle) -and (Find-Element "1 new${dot}25 missing${dot}1 frequency changes${dot}1 unchanged") -and
+            (Find-Element "Before${dot}after-log.txt") -and (Find-Element "After${dot}before-log.txt")
     }
 }
 
@@ -206,6 +217,7 @@ try {
         !$swapped.Contains("Before 2${dot}After 1${dot}Change ${minus}1${dot}First entry${dot}Before line 2${dot}After line 5")) {
         throw 'The exported report lost the swapped source order, counts, or line numbers'
     }
+    Save-Comparison 'Save reopenable log comparison' 'Save SSH log comparison' $bundle 'ssh-log-comparison.w11log'
 
     Click-Comparison 'Return to diagnostics overview'
     Click-Comparison "Reopen comparison SSH log snapshots${dot}before-log.txt $arrow after-log.txt"
@@ -228,6 +240,34 @@ try {
     $reply = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$before,'--compare-with',$after)
     if ($reply.kind -cne 'health-log' -or !$reply.comparison) { throw 'The control pipe did not report the log comparison' }
     Wait-Comparison
+
+    Click-Comparison 'Return to diagnostics overview'
+    Rename-Item -LiteralPath $before -NewName 'moved-before.txt'
+    Rename-Item -LiteralPath $after -NewName 'moved-after.txt'
+    Click-Comparison ('Open saved diagnostic' + [char]0x2026)
+    $picker = Wait-OwnedDialog 'Open saved diagnostic'
+    $null = Wait-Until 'enter the saved comparison bundle path' {
+        [FixtureDialog]::SetFilename($picker, $bundle, '') -or
+            [FixtureDialog]::SetCommonDialogFilename($picker, $bundle)
+    }
+    $null = Wait-Until 'open the comparison bundle file' { [FixtureDialog]::ClickButton($picker, 1) }
+    Wait-ReopenedBundle
+    Set-NativeExpansion 'missing response' $true
+    Click-Comparison 'Open After log entry'
+    $null = Wait-Until 'the archived source still contains its original entries' {
+        (Find-Element 'Opened at line 4') -and (Find-Element 'SSH before@example:22') -and
+            (Read-DisplayedHealthLog $window) -like '*missing response*'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    Wait-ReopenedBundle
+    Click-Comparison 'Return to diagnostics overview'
+    Click-Comparison 'Reopen offline-comparison.w11log'
+    Wait-ReopenedBundle
+    $reply = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log-comparison','--file',$bundle)
+    if ($reply.kind -cne 'health-log-comparison' -or !$reply.comparison) {
+        throw 'The control pipe did not report a reopenable comparison'
+    }
+    Wait-ReopenedBundle
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Comparing saved logs started a terminal session' }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

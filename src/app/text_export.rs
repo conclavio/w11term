@@ -71,6 +71,7 @@ pub enum Subject {
     SshLogSnapshot,
     SshLogMatches,
     SshLogComparisonMarkdown,
+    SshLogComparisonArchive,
     SshHealthSnapshot,
     SshHealthHistory,
     SshHealthComparison,
@@ -115,6 +116,7 @@ impl Subject {
             Self::SshLogSnapshot => "SSH log snapshot".into(),
             Self::SshLogMatches => "SSH log matches".into(),
             Self::SshLogComparisonMarkdown => "SSH log comparison Markdown".into(),
+            Self::SshLogComparisonArchive => "SSH log comparison file".into(),
             Self::SshHealthSnapshot => "SSH Health snapshot".into(),
             Self::SshHealthHistory => "SSH Health history".into(),
             Self::SshHealthComparison => "SSH Health comparison".into(),
@@ -197,6 +199,7 @@ impl Subject {
             Self::SshLogSnapshot => file_picker::Purpose::SshLogSnapshot,
             Self::SshLogMatches => file_picker::Purpose::SshLogMatches,
             Self::SshLogComparisonMarkdown => file_picker::Purpose::SshLogComparisonMarkdown,
+            Self::SshLogComparisonArchive => file_picker::Purpose::SshLogComparisonArchive,
             Self::SshHealthSnapshot => file_picker::Purpose::SshHealthSnapshot,
             Self::SshHealthHistory => file_picker::Purpose::SshHealthHistory,
             Self::SshHealthComparison => file_picker::Purpose::SshHealthComparison,
@@ -341,6 +344,7 @@ impl TerminalApp {
                     }
                     Subject::SshHealthHistory => Some(Kind::HealthHistory),
                     Subject::SshLogSnapshot => Some(Kind::HealthLog),
+                    Subject::SshLogComparisonArchive => Some(Kind::HealthLogComparison),
                     _ => None,
                 };
                 if let (Some(kind), Ok(Some(path))) = (artifact, &result) {

@@ -52,6 +52,12 @@ fn artifact(paths: Vec<PathBuf>) -> Result<Artifact> {
                 Some("json") => health::saved_artifact_kind(path).unwrap_or(Kind::TriageReport),
                 Some("pcap" | "pcapng" | "cap") => Kind::PacketCapture,
                 Some("strace") => Kind::SyscallTrace,
+                Some("w11log") => Kind::HealthLogComparison,
+                _ if w11term::ssh::health::log_snapshot::archive::has_magic(path)
+                    .unwrap_or(false) =>
+                {
+                    Kind::HealthLogComparison
+                }
                 _ if w11term::ssh::health::log_snapshot::has_magic(path).unwrap_or(false) => {
                     Kind::HealthLog
                 }

@@ -1,5 +1,5 @@
 use crate::app::{
-    health::inventory::saved_log::open_snapshot_file,
+    health::inventory::saved_log::{open_read_only, open_snapshot_file, reopen_snapshot_source},
     log_index::{LINE_LIMIT, read_line},
     log_text::without_timestamp,
 };
@@ -10,11 +10,14 @@ use std::{
     collections::{BTreeMap, BinaryHeap},
     fs::File,
     io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
-use tempfile::{NamedTempFile, TempPath};
-use w11term::{sftp::TransferCancel, ssh::health::log_snapshot::Header};
+use tempfile::{NamedTempFile, TempDir, TempPath};
+use w11term::{
+    sftp::TransferCancel,
+    ssh::health::log_snapshot::{Header, archive},
+};
 
 const SORT_BYTES: usize = 8 * 1024 * 1024;
 const SORT_GROUPS: usize = 32_768;
@@ -105,15 +108,66 @@ pub(super) struct Capture {
     pub(super) skipped: usize,
 }
 
+impl Capture {
+    pub(super) fn name(&self) -> String {
+        self.path
+            .file_name()
+            .unwrap_or(self.path.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
 pub(super) struct Comparison {
     pub(super) captures: [Capture; 2],
     pub(super) unchanged: usize,
     tables: [Arc<Table>; 3],
+    bundle: Option<Bundle>,
+}
+
+struct Bundle {
+    path: PathBuf,
+    _directory: TempDir,
 }
 
 impl Comparison {
     pub(super) fn open(paths: [PathBuf; 2], cancel: &TransferCancel) -> Result<Self> {
         Self::compare(paths, cancel, SORT_GROUPS)
+    }
+
+    pub(super) fn open_archive(path: PathBuf, cancel: &TransferCancel) -> Result<Self> {
+        let file = open_read_only(&path).context("Opening the SSH log comparison file")?;
+        let archive::Contents {
+            names,
+            files,
+            directory,
+        } = archive::extract(file, cancel)?;
+        let mut model = Self::open(files, cancel)?;
+        for (capture, name) in model.captures.iter_mut().zip(names) {
+            // The pinned handles refer to the extracted copies. Display the
+            // saved source names instead of the temporary filesystem paths.
+            capture.path = PathBuf::from(name);
+        }
+        model.bundle = Some(Bundle {
+            path,
+            _directory: directory,
+        });
+        Ok(model)
+    }
+
+    pub(super) fn archive_path(&self) -> Option<&Path> {
+        self.bundle.as_ref().map(|bundle| bundle.path.as_path())
+    }
+
+    pub(super) fn write_archive(&self, output: &mut impl Write, order: [usize; 2]) -> Result<()> {
+        let [before, after] = order.map(|side| &self.captures[side]);
+        archive::write(
+            output,
+            [
+                (before.name(), reopen_snapshot_source(&before.file)?),
+                (after.name(), reopen_snapshot_source(&after.file)?),
+            ],
+        )
     }
 
     fn compare(paths: [PathBuf; 2], cancel: &TransferCancel, groups: usize) -> Result<Self> {
@@ -148,6 +202,7 @@ impl Comparison {
                 Arc::new(missing.finish()?),
                 Arc::new(frequency.finish()?),
             ],
+            bundle: None,
         })
     }
 

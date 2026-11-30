@@ -1,0 +1,222 @@
+//! A versioned container for two byte-for-byte SSH log snapshots.
+use super::MAX_BYTES;
+use crate::sftp::TransferCancel;
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::File,
+    io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write},
+    path::{Path, PathBuf},
+};
+use tempfile::TempDir;
+
+const MAGIC: &[u8] = b"w11term SSH log comparison\n";
+const VERSION: u8 = 1;
+const HEADER_LIMIT: u64 = 8192;
+const NAME_LIMIT: usize = 1024;
+const NAMES: [&str; 2] = ["before.txt", "after.txt"];
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    version: u8,
+    sources: [Source; 2],
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Source {
+    name: String,
+    bytes: u64,
+}
+
+impl Manifest {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.version == VERSION,
+            "Unsupported SSH log comparison version"
+        );
+        for source in &self.sources {
+            ensure!(
+                !source.name.is_empty()
+                    && source.name.len() <= NAME_LIMIT
+                    && !matches!(source.name.as_str(), "." | "..")
+                    && !source.name.contains(['/', '\\', ':'])
+                    && !source.name.chars().any(char::is_control),
+                "Invalid SSH log comparison source name"
+            );
+            ensure!(
+                (1..=MAX_BYTES).contains(&source.bytes),
+                "An archived SSH log snapshot exceeds its size limit or is empty"
+            );
+        }
+        Ok(())
+    }
+}
+
+pub struct Contents {
+    pub names: [String; 2],
+    pub files: [PathBuf; 2],
+    pub directory: TempDir,
+}
+
+pub fn has_magic(path: &Path) -> io::Result<bool> {
+    let mut prefix = [0; MAGIC.len()];
+    match File::open(path)?.read_exact(&mut prefix) {
+        Ok(()) => Ok(prefix == MAGIC),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Writes the manifest and the two original snapshots in Before/After order.
+pub fn write(output: &mut impl Write, inputs: [(String, File); 2]) -> Result<()> {
+    let [(before, mut a), (after, mut b)] = inputs;
+    let manifest = Manifest {
+        version: VERSION,
+        sources: [
+            Source {
+                name: before,
+                bytes: a.metadata()?.len(),
+            },
+            Source {
+                name: after,
+                bytes: b.metadata()?.len(),
+            },
+        ],
+    };
+    manifest.validate()?;
+    let header = serde_json::to_vec(&manifest)?;
+    ensure!(
+        (header.len() as u64) < HEADER_LIMIT,
+        "SSH log comparison header exceeds its size limit"
+    );
+    output.write_all(MAGIC)?;
+    output.write_all(&header)?;
+    output.write_all(b"\n")?;
+    for (file, source) in [&mut a, &mut b].into_iter().zip(manifest.sources) {
+        file.rewind()?;
+        ensure!(
+            io::copy(&mut file.take(source.bytes), output)? == source.bytes,
+            "An SSH log snapshot ended while writing the comparison"
+        );
+    }
+    output.flush()?;
+    Ok(())
+}
+
+/// Extracts into private temporary files and bounds disk use to two snapshots.
+pub fn extract(file: File, cancel: &TransferCancel) -> Result<Contents> {
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_file(),
+        "Choose a regular SSH log comparison file"
+    );
+    let mut input = BufReader::new(file);
+    let mut prefix = [0; MAGIC.len()];
+    input
+        .read_exact(&mut prefix)
+        .context("Reading the SSH log comparison header")?;
+    ensure!(prefix == MAGIC, "Choose a saved SSH log comparison");
+    let mut header = Vec::new();
+    (&mut input)
+        .take(HEADER_LIMIT)
+        .read_until(b'\n', &mut header)?;
+    ensure!(
+        header.last() == Some(&b'\n'),
+        "Invalid SSH log comparison header"
+    );
+    let manifest: Manifest =
+        serde_json::from_slice(&header).context("Reading the SSH log comparison manifest")?;
+    manifest.validate()?;
+    let total = manifest.sources[0].bytes + manifest.sources[1].bytes;
+    ensure!(
+        metadata.len() == MAGIC.len() as u64 + header.len() as u64 + total,
+        "SSH log comparison length does not match its manifest"
+    );
+
+    let directory = tempfile::Builder::new()
+        .prefix("w11term-log-comparison-")
+        .tempdir()?;
+    let files = NAMES.map(|name| directory.path().join(name));
+    for (path, source) in files.iter().zip(&manifest.sources) {
+        let mut output = BufWriter::new(File::create_new(path)?);
+        let mut remaining = source.bytes;
+        let mut buffer = [0; 64 * 1024];
+        while remaining > 0 {
+            ensure!(
+                !cancel.is_cancelled(),
+                "Opening the SSH log comparison was canceled"
+            );
+            let size = remaining.min(buffer.len() as u64) as usize;
+            input.read_exact(&mut buffer[..size])?;
+            output.write_all(&buffer[..size])?;
+            remaining -= size as u64;
+        }
+        output.flush()?;
+    }
+    Ok(Contents {
+        names: manifest.sources.map(|source| source.name),
+        files,
+        directory,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn preserves_order_labels_and_original_bytes() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let inputs = ["old.txt", "new.txt"].map(|name| fixture.path().join(name));
+        let bytes: [&[u8]; 2] = [b"old\n", b"new\r\n\xff\n"];
+        for (p, bytes) in inputs.iter().zip(bytes) {
+            fs::write(p, bytes)?;
+        }
+        let path = fixture.path().join("compare.w11log");
+        write(
+            &mut File::create(&path)?,
+            [
+                ("new.txt".into(), File::open(&inputs[1])?),
+                ("old.txt".into(), File::open(&inputs[0])?),
+            ],
+        )?;
+        assert!(has_magic(&path)?);
+        let opened = extract(File::open(&path)?, &TransferCancel::default())?;
+        assert_eq!(opened.names, ["new.txt", "old.txt"]);
+        assert_eq!(fs::read(&opened.files[0])?, bytes[1]);
+        assert_eq!(fs::read(&opened.files[1])?, bytes[0]);
+
+        let cancel = TransferCancel::default();
+        cancel.cancel();
+        assert!(extract(File::open(&path)?, &cancel).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_unsupported_versions_unsafe_names_and_inexact_lengths() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("invalid.w11log");
+        let source = |name: &str, bytes| serde_json::json!({"name": name, "bytes": bytes});
+        for (version, first, data) in [
+            (2, source("old.txt", 1), "ab"),
+            (1, source("../old.txt", 1), "ab"),
+            (1, source("old.txt", MAX_BYTES + 1), "ab"),
+            (1, source("old.txt", 1), "a"),
+            (1, source("old.txt", 1), "abc"),
+        ] {
+            let manifest = serde_json::json!({
+                "version": version, "sources": [first, source("new.txt", 1)]
+            });
+            let mut file = File::create(&path)?;
+            file.write_all(MAGIC)?;
+            writeln!(file, "{manifest}")?;
+            file.write_all(data.as_bytes())?;
+            drop(file);
+            assert!(extract(File::open(&path)?, &TransferCancel::default()).is_err());
+        }
+        Ok(())
+    }
+}

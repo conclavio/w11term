@@ -22,6 +22,7 @@ pub enum Action {
     Navigate(Arc<()>, Change),
     PageReady(Arc<()>, Arc<()>, Result<Page, String>),
     Export(Arc<()>, report::Export),
+    SaveArchive(Arc<()>),
     InspectEntry(Arc<()>, usize, usize),
     ReturnFromEntry(Arc<()>),
 }
@@ -42,6 +43,11 @@ pub(super) enum State {
     Loading(Pending),
     Ready(Box<Browser>),
     Failed(String),
+}
+
+enum Source {
+    Snapshots([PathBuf; 2]),
+    Archive(PathBuf),
 }
 
 pub(super) struct Pending {
@@ -184,12 +190,11 @@ pub struct Browser {
 }
 
 impl Browser {
-    fn open(
-        visit: Arc<()>,
-        paths: [PathBuf; 2],
-        cancel: &TransferCancel,
-    ) -> anyhow::Result<Box<Self>> {
-        let model = Arc::new(Comparison::open(paths, cancel)?);
+    fn open(visit: Arc<()>, source: Source, cancel: &TransferCancel) -> anyhow::Result<Box<Self>> {
+        let model = Arc::new(match source {
+            Source::Snapshots(paths) => Comparison::open(paths, cancel)?,
+            Source::Archive(path) => Comparison::open_archive(path, cancel)?,
+        });
         let category = Category::ALL
             .into_iter()
             .find(|&category| model.table(category).len != 0)
@@ -341,6 +346,12 @@ impl Browser {
             ),
             KeyedView::new("filter", self.filter_controls(idle, ctx)),
         ];
+        if let Some(path) = self.model.archive_path() {
+            rows.insert(
+                0,
+                KeyedView::new("archive", caption(&safe_text(&path.to_string_lossy()))),
+            );
+        }
         if !idle {
             rows.push(KeyedView::new("busy", caption("Reading log comparison…")));
         }
@@ -590,7 +601,6 @@ impl Browser {
 
 fn capture_card(side: &str, capture: &Capture) -> View {
     let header = &capture.header;
-    let name = capture.path.file_name().unwrap_or(capture.path.as_os_str());
     let scope = match header.scope {
         Scope::Recent => caption("Recent entries"),
         Scope::Retained => caption("Retained live output"),
@@ -607,7 +617,7 @@ fn capture_card(side: &str, capture: &Capture) -> View {
         coverage.push_str(" · Some live lines were shortened");
     }
     StackPanel::new().spacing(3.0).children((
-        caption(&format!("{side} · {}", safe_text(&name.to_string_lossy()))),
+        caption(&format!("{side} · {}", safe_text(&capture.name()))),
         caption(&format!("SSH {}", safe_text(&header.endpoint))),
         caption(&safe_text(&header.source)),
         scope,
@@ -627,6 +637,22 @@ impl TerminalApp {
     pub(in crate::app) fn compare_saved_health_logs(
         &mut self,
         paths: [PathBuf; 2],
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        self.load_saved_health_log_comparison(Source::Snapshots(paths), ctx)
+    }
+
+    pub(in crate::app) fn open_archived_health_log_comparison(
+        &mut self,
+        path: PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        self.load_saved_health_log_comparison(Source::Archive(path), ctx)
+    }
+
+    fn load_saved_health_log_comparison(
+        &mut self,
+        source: Source,
         ctx: &ComponentContext<Self>,
     ) -> bool {
         if self.health.snapshot_ticket().is_some() {
@@ -649,7 +675,7 @@ impl TerminalApp {
                 let result = if scope.is_cancelled() {
                     Ok(None)
                 } else {
-                    Browser::open(ticket.clone(), paths, &cancel)
+                    Browser::open(ticket.clone(), source, &cancel)
                         .map(Some)
                         .map_err(|error| format!("{error:#}"))
                 };
@@ -675,19 +701,27 @@ impl TerminalApp {
                 }
                 let state = match result {
                     Ok(Some(browser)) => {
-                        let paths = browser
-                            .model
-                            .captures
-                            .each_ref()
-                            .map(|side| side.path.clone());
-                        for path in &paths {
-                            self.remember_diagnostic(Kind::HealthLog, [path.clone()], ctx);
+                        if let Some(path) = browser.model.archive_path() {
+                            self.remember_diagnostic(
+                                Kind::HealthLogComparison,
+                                [path.to_owned()],
+                                ctx,
+                            );
+                        } else {
+                            let paths = browser
+                                .model
+                                .captures
+                                .each_ref()
+                                .map(|side| side.path.clone());
+                            for path in &paths {
+                                self.remember_diagnostic(Kind::HealthLog, [path.clone()], ctx);
+                            }
+                            self.remember_diagnostic_comparison(
+                                Kind::HealthLog,
+                                paths.map(|path| vec![path]),
+                                ctx,
+                            );
                         }
-                        self.remember_diagnostic_comparison(
-                            Kind::HealthLog,
-                            paths.map(|path| vec![path]),
-                            ctx,
-                        );
                         State::Ready(browser)
                     }
                     Ok(None) => State::Failed("Opening the SSH log comparison was canceled".into()),
@@ -723,6 +757,7 @@ impl TerminalApp {
                 }
             }
             Action::Export(visit, scope) => self.export_log_comparison(&visit, scope, ctx),
+            Action::SaveArchive(visit) => self.save_log_comparison_archive(&visit, ctx),
             Action::InspectEntry(visit, row, side) => {
                 let Some(saved::ViewState::LogComparison(State::Ready(browser))) =
                     &self.health.saved

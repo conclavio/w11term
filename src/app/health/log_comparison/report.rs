@@ -5,6 +5,7 @@ use w11term::{diagnostic_text::markdown_literal, ssh::health::JournalSeverity};
 const MENU: &str = "Export log comparison";
 const ALL: &str = "Export all changes…";
 const CURRENT: &str = "Export current results…";
+const ARCHIVE: &str = "Save reopenable log comparison…";
 
 #[derive(Clone, Copy)]
 pub enum Export {
@@ -58,11 +59,14 @@ impl Component for ExportMenu {
                 [
                     MenuItem::item("all", ALL),
                     MenuItem::item("current", CURRENT),
+                    MenuItem::separator("reopenable"),
+                    MenuItem::item("archive", ARCHIVE),
                 ],
                 input.sender.callback(move |label: String| {
                     let scope = match label.as_str() {
                         ALL => Export::All,
                         CURRENT => Export::Current,
+                        ARCHIVE => return message(Action::SaveArchive(visit.clone())),
                         _ => return Message::ControlIdle,
                     };
                     message(Action::Export(visit.clone(), scope))
@@ -224,9 +228,8 @@ fn write_capture(
     range: &str,
 ) -> io::Result<()> {
     let header = &capture.header;
-    let name = capture.path.file_name().unwrap_or(capture.path.as_os_str());
     writeln!(output, "\n## {side}\n")?;
-    writeln!(output, "- File {}", literal(&name.to_string_lossy()))?;
+    writeln!(output, "- File {}", literal(&capture.name()))?;
     writeln!(output, "- SSH endpoint {}", literal(&header.endpoint))?;
     writeln!(output, "- Source {}", literal(&header.source))?;
     writeln!(output, "- Scope · {range}")?;
@@ -258,26 +261,51 @@ fn literal(text: &str) -> String {
 }
 
 impl TerminalApp {
+    fn log_comparison_for_export(&self, visit: &Arc<()>) -> Option<&Browser> {
+        let Some(saved::ViewState::LogComparison(State::Ready(browser))) = &self.health.saved
+        else {
+            return None;
+        };
+        (Arc::ptr_eq(visit, &browser.visit)
+            && browser.pending.is_none()
+            && self.export.pending.is_none())
+        .then_some(browser.as_ref())
+    }
+
     pub(super) fn export_log_comparison(
         &mut self,
         visit: &Arc<()>,
         scope: Export,
         ctx: &ComponentContext<Self>,
     ) {
-        let Some(saved::ViewState::LogComparison(State::Ready(browser))) = &self.health.saved
-        else {
+        let Some(browser) = self.log_comparison_for_export(visit) else {
             return;
         };
-        if !Arc::ptr_eq(visit, &browser.visit)
-            || browser.pending.is_some()
-            || self.export.pending.is_some()
-        {
-            return;
-        }
         let report = Report::freeze(browser, scope);
         self.begin_text_export(
             text_export::Subject::SshLogComparisonMarkdown,
             move |file| report.write(BufWriter::new(file)),
+            ctx,
+        );
+    }
+
+    pub(super) fn save_log_comparison_archive(
+        &mut self,
+        visit: &Arc<()>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(browser) = self.log_comparison_for_export(visit) else {
+            return;
+        };
+        let model = browser.model.clone();
+        let order = browser.page.selection.sides();
+        self.begin_text_export(
+            text_export::Subject::SshLogComparisonArchive,
+            move |file| {
+                model
+                    .write_archive(&mut BufWriter::new(file), order)
+                    .map_err(io::Error::other)
+            },
             ctx,
         );
     }
@@ -297,7 +325,7 @@ mod tests {
         let warning = "warning ` |` ![unexpected](url) <b>\u{202e}";
         std::fs::write(&paths[1], format!("{header}{warning}\nnew message\n")).unwrap();
         let cancel = TransferCancel::default();
-        let mut browser = Browser::open(Arc::new(()), paths, &cancel).unwrap();
+        let mut browser = Browser::open(Arc::new(()), Source::Snapshots(paths), &cancel).unwrap();
         let selection = Selection {
             category: Category::Missing,
             filter: Query {
