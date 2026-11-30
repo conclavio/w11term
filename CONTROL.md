@@ -1832,6 +1832,8 @@ w11term --open-health-log-comparison comparison.w11log
 
 Use `--group-regex` to save a message grouping rule and `--swap` to reverse the inputs. You can also use an existing bundle as input. Its grouping is preserved by default, and `--clear-grouping` removes it from the new bundle. Apply category, filter, and sort options when reading the bundle with `compare-ssh-logs`. The bundle also works with `check-ssh-logs`.
 
+Run `w11term-cli unpack-ssh-logs comparison.w11log --output-dir recovered` to recover the two original files byte for byte. Choose a new directory inside an existing parent. w11term validates the bundle and both snapshot headers before publishing `before.txt` and `after.txt` together. The JSON result contains the directory `path`, `before` and `after` objects with each snapshot's original `name` and extracted `path`, and `grouping_regex` when present or `null` otherwise.
+
 #### Check SSH log limits
 
 Use `w11term-cli check-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle. Use `--max-new N` for the number of distinct matching messages that first appear in After and `--max-missing N` for those that disappear from After. Use `--max-increase N` or `--max-decrease N` for the largest change in occurrences of any one matching message in that direction. A message that disappears counts toward both the missing-message total and the largest decrease. Specify at least one limit. Each is inclusive and follows the same filter, grouping, swap, and output-file options as `compare-ssh-logs`.

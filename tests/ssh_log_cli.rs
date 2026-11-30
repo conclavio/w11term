@@ -254,6 +254,129 @@ fn packs_original_snapshots_and_repacks_with_stable_names_and_order() {
 }
 
 #[test]
+fn unpacks_both_original_files_and_reports_their_labels_and_grouping() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path();
+    let header = "w11term SSH log snapshot\r\nSSH test@example:22\r\nSystem journal\r\nRecent entries\r\nOriginal log timestamps\r\n\r\n";
+    let before = [header.as_bytes(), b"request 100 failed\r\nraw \xff\r\n"].concat();
+    let after = [header.as_bytes(), b"request 201 failed\r\nnew alert"].concat();
+    for (dir, bytes) in [("old", &before), ("new", &after)] {
+        fs::create_dir(path.join(dir)).unwrap();
+        fs::write(path.join(dir).join("worker.txt"), bytes).unwrap();
+    }
+    report(run(
+        path,
+        &[
+            "old/worker.txt",
+            "new/worker.txt",
+            "--archive",
+            "--swap",
+            "--group-regex",
+            "[0-9]+",
+            "--output-file",
+            "pair.w11log",
+        ],
+    ));
+
+    let args = ["pair.w11log", "--output-dir", "extracted pair"];
+    let receipt = report(run_verb(path, "unpack-ssh-logs", &args));
+    let directory = path.join("extracted pair");
+    let before_file = directory.join("before.txt");
+    let after_file = directory.join("after.txt");
+    assert_eq!(receipt["ok"], true);
+    assert_eq!(
+        receipt["result"],
+        serde_json::json!({
+            "path": directory,
+            "before": {"name": "worker.txt", "path": before_file},
+            "after": {"name": "worker.txt", "path": after_file},
+            "grouping_regex": "[0-9]+",
+        })
+    );
+    assert_eq!(fs::read(&before_file).unwrap(), after);
+    assert_eq!(fs::read(&after_file).unwrap(), before);
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+    let original = report(run(path, &["pair.w11log"]));
+    let recovered = report(run(
+        path,
+        &[
+            "extracted pair/before.txt",
+            "extracted pair/after.txt",
+            "--group-regex",
+            "[0-9]+",
+        ],
+    ));
+    assert_eq!(recovered["rows"], original["rows"]);
+    assert_eq!(
+        recovered["metadata"]["counts"],
+        original["metadata"]["counts"]
+    );
+
+    fs::write(&before_file, b"operator edits").unwrap();
+    let refused = run_verb(path, "unpack-ssh-logs", &args);
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(fs::read(&before_file).unwrap(), b"operator edits");
+    assert_eq!(fs::read(&after_file).unwrap(), before);
+}
+
+#[test]
+fn unpack_validates_both_snapshots_before_publishing_and_cleans_failed_staging() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path();
+    write_snapshot(&path.join("valid.txt"), "", "healthy\n");
+    fs::write(path.join("bad.txt"), "not a snapshot").unwrap();
+    let bundle = path.join("bad.w11log");
+    archive::write(
+        &mut File::create(&bundle).unwrap(),
+        [
+            (
+                "valid.txt".into(),
+                File::open(path.join("valid.txt")).unwrap(),
+            ),
+            ("bad.txt".into(), File::open(path.join("bad.txt")).unwrap()),
+        ],
+        None,
+    )
+    .unwrap();
+    let bytes = fs::read(&bundle).unwrap();
+    fs::write(path.join("truncated.w11log"), &bytes[..bytes.len() - 1]).unwrap();
+    for (args, message) in [
+        (
+            vec!["bad.w11log", "--output-dir", "failed"],
+            "Validating the After log",
+        ),
+        (
+            vec!["truncated.w11log", "--output-dir", "failed"],
+            "length does not match",
+        ),
+        (
+            vec!["bad.w11log", "--output-dir", "absent/failed"],
+            "parent directory does not exist",
+        ),
+        (
+            vec!["bad.w11log", "--output-dir", "valid.txt"],
+            "destination already exists",
+        ),
+        (
+            vec!["bad.w11log", "--output-dir", "failed", "--swap"],
+            "NEW_DIRECTORY",
+        ),
+    ] {
+        let failed = run_verb(path, "unpack-ssh-logs", &args);
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(failed.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&failed.stderr).unwrap();
+        assert_eq!(error["ok"], false);
+        assert!(
+            error["error"].as_str().unwrap().contains(message),
+            "{error}"
+        );
+    }
+    assert_eq!(fs::read_dir(path).unwrap().count(), 4);
+    assert!(!path.join("failed").exists());
+}
+
+#[test]
 fn rejects_archive_row_options_and_invalid_snapshots_before_publishing() {
     let fixture = tempfile::tempdir().unwrap();
     let path = fixture.path();

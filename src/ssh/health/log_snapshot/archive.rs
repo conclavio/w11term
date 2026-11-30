@@ -18,6 +18,7 @@ const MAGIC: &[u8] = b"w11term SSH log comparison\n";
 const HEADER_LIMIT: u64 = 8192;
 const NAME_LIMIT: usize = 1024;
 const NAMES: [&str; 2] = ["before.txt", "after.txt"];
+const STAGING_PREFIX: &str = ".w11term-log-comparison-";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -70,6 +71,74 @@ pub struct Contents {
     pub files: [PathBuf; 2],
     pub directory: TempDir,
     pub grouping: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct UnpackedBundle {
+    path: PathBuf,
+    before: UnpackedSnapshot,
+    after: UnpackedSnapshot,
+    grouping_regex: Option<String>,
+}
+
+#[derive(Serialize)]
+struct UnpackedSnapshot {
+    name: String,
+    path: PathBuf,
+}
+
+/// Publishes both validated snapshots in a new directory on the destination volume.
+pub fn unpack(
+    bundle: &Path,
+    destination: &Path,
+    cancel: &TransferCancel,
+) -> Result<UnpackedBundle> {
+    ensure!(
+        destination.is_absolute() && destination.file_name().is_some(),
+        "Choose an absolute path for a new SSH log snapshot folder"
+    );
+    let parent = destination
+        .parent()
+        .context("The export folder has no parent directory")?;
+    ensure!(
+        parent.is_dir(),
+        "The export folder's parent directory does not exist"
+    );
+    ensure!(
+        !destination.try_exists()?,
+        "The export destination already exists"
+    );
+    let archive = open_read_only(bundle).context("Opening the SSH log comparison file")?;
+    let stage = tempfile::Builder::new()
+        .prefix(STAGING_PREFIX)
+        .tempdir_in(parent)?;
+    let Contents {
+        names,
+        files,
+        directory,
+        grouping,
+    } = extract_into(archive, cancel, stage)?;
+    for (path, side) in files.iter().zip(["Before", "After"]) {
+        open_snapshot_file(path).with_context(|| format!("Validating the {side} log"))?;
+    }
+    ensure!(
+        !cancel.is_cancelled(),
+        "Unpacking the SSH log comparison was canceled"
+    );
+    crate::local_files::publish_new_directory(directory.path(), destination)
+        .with_context(|| format!("Publishing SSH log snapshots in {}", destination.display()))?;
+    // The old staging name is free after the move.
+    let _ = directory.keep();
+    let [before, after] = std::array::from_fn(|side| UnpackedSnapshot {
+        path: destination.join(NAMES[side]),
+        name: names[side].clone(),
+    });
+    Ok(UnpackedBundle {
+        path: destination.to_owned(),
+        before,
+        after,
+        grouping_regex: grouping,
+    })
 }
 
 pub enum PackInput<'a> {
@@ -182,6 +251,11 @@ pub fn write(
 
 /// Extracts into private temporary files and bounds disk use to two snapshots.
 pub fn extract(file: File, cancel: &TransferCancel) -> Result<Contents> {
+    let directory = tempfile::Builder::new().prefix(STAGING_PREFIX).tempdir()?;
+    extract_into(file, cancel, directory)
+}
+
+fn extract_into(file: File, cancel: &TransferCancel, directory: TempDir) -> Result<Contents> {
     let metadata = file.metadata()?;
     ensure!(
         metadata.is_file(),
@@ -210,9 +284,6 @@ pub fn extract(file: File, cancel: &TransferCancel) -> Result<Contents> {
         "SSH log comparison length does not match its manifest"
     );
 
-    let directory = tempfile::Builder::new()
-        .prefix("w11term-log-comparison-")
-        .tempdir()?;
     let files = NAMES.map(|name| directory.path().join(name));
     for (path, source) in files.iter().zip(&manifest.sources) {
         let mut output = BufWriter::new(File::create_new(path)?);

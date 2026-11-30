@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashSet,
     io::{self, BufWriter, Write},
-    path::{Path, PathBuf},
+    path::{self, Path, PathBuf},
     process::ExitCode,
 };
 use w11term::{
@@ -33,6 +33,26 @@ pub(super) const CHECK_HELP: &str = concat!(
     "[--group-regex PATTERN | --clear-grouping] [--swap] [--allow-partial] [--output-file PATH]\n",
     "Specify at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
 );
+pub(super) const UNPACK_VERB: &str = "unpack-ssh-logs";
+pub(super) const UNPACK_HELP: &str =
+    "w11term-cli unpack-ssh-logs ARCHIVE --output-dir NEW_DIRECTORY";
+
+pub(super) fn unpack(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let [bundle, option, folder] = args else {
+        bail!("Provide an SSH log comparison and --output-dir NEW_DIRECTORY");
+    };
+    ensure!(
+        !bundle.is_empty()
+            && !bundle.starts_with("--")
+            && option == "--output-dir"
+            && !folder.is_empty()
+            && !folder.starts_with("--"),
+        "Provide an SSH log comparison and --output-dir NEW_DIRECTORY"
+    );
+    let destination = path::absolute(folder)?;
+    let unpacked = archive::unpack(Path::new(bundle), &destination, &TransferCancel::default())?;
+    offline::write_reply(stdout, unpacked)
+}
 
 struct Inputs<'a> {
     first: &'a str,

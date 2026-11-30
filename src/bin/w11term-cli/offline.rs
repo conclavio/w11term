@@ -101,6 +101,7 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         health::COMPARE_VERB => (health::COMPARE_HELP, health::compare_files),
         health::COMPARE_HISTORY_VERB => (health::COMPARE_HISTORY_HELP, health::compare_histories),
         logs::VERB => (logs::HELP, logs::compare_files),
+        logs::UNPACK_VERB => (logs::UNPACK_HELP, logs::unpack),
         packet_capture::INSPECT_VERB => {
             (packet_capture::INSPECT_HELP, packet_capture::inspect_file)
         }
@@ -301,12 +302,17 @@ pub(super) fn write_report(
     if let Some(path) = output_file {
         let output_file = path::absolute(path)?;
         transcript::save_with(&output_file, false, |file| write(file))?;
-        let reply = Reply::from_result(Ok(serde_json::json!({"path": output_file})));
-        serde_json::to_writer(&mut *stdout, &reply)?;
-        stdout.write_all(b"\n")?;
-        stdout.flush()?;
+        write_reply(stdout, serde_json::json!({"path": output_file}))?;
     } else {
         write(stdout).context("Writing the offline report")?;
     }
+    Ok(())
+}
+
+pub(super) fn write_reply(stdout: &mut dyn Write, result: impl serde::Serialize) -> Result<()> {
+    let reply = Reply::from_result(Ok(serde_json::to_value(result)?));
+    serde_json::to_writer(&mut *stdout, &reply)?;
+    writeln!(stdout)?;
+    stdout.flush()?;
     Ok(())
 }
