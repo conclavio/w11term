@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::json;
 use std::{io::Write, ops::Range, path, process::ExitCode};
 use w11term::ssh::{
-    CaptureReportVerification, PacketCaptureComparison, PacketConversationEndpoints,
+    CaptureReportVerification, PacketBudgetTarget, PacketCaptureComparison, PacketServiceEndpoint,
     health::saved::Outcome,
 };
 
@@ -17,7 +17,9 @@ macro_rules! budget_help {
         concat!(
             $invocation,
             " [--elapsed-ns START:END] [--output-file PATH]\n",
-            "[--ip-pair A,B | --tcp-pair A:PORT,B:PORT | --udp-pair A:PORT,B:PORT]\n",
+            "Use at most one traffic scope flag.\n",
+            "  --ip-pair A,B | --tcp-pair A:PORT,B:PORT | --udp-pair A:PORT,B:PORT\n",
+            "  --tcp-service PORT|IP:PORT | --udp-service PORT|IP:PORT\n",
             "Set at least one limit: --max-packet-increase N, --max-packet-decrease N, ",
             "--max-original-byte-increase N, or --max-original-byte-decrease N.\n",
             "Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
@@ -55,8 +57,9 @@ impl Metric {
         let delta = comparison
             .conversation
             .as_ref()
-            .map_or(comparison.totals_delta.as_ref(), |conversation| {
-                conversation.totals_delta.as_ref()
+            .or(comparison.service.as_ref())
+            .map_or(comparison.totals_delta.as_ref(), |selected| {
+                selected.totals_delta.as_ref()
             })?;
         let directed = match self {
             Self::PacketIncrease => delta.packets,
@@ -79,7 +82,7 @@ struct Evaluation {
 #[derive(Default)]
 struct Options<'a> {
     elapsed: Option<Range<i128>>,
-    conversation: Option<PacketConversationEndpoints>,
+    target: Option<PacketBudgetTarget>,
     output: Option<&'a str>,
     reports: [Option<&'a str>; 2],
     budgets: Vec<(Metric, u64)>,
@@ -109,12 +112,20 @@ impl<'a> Options<'a> {
                         "Specify {flag} only once"
                     );
                 }
-                "--ip-pair" | "--tcp-pair" | "--udp-pair" => {
+                "--ip-pair" | "--tcp-pair" | "--udp-pair" | "--tcp-service" | "--udp-service" => {
                     ensure!(
-                        options.conversation.is_none(),
-                        "Specify only one conversation pair"
+                        options.target.is_none(),
+                        "Specify only one conversation pair or service"
                     );
-                    options.conversation = Some(parse_pair(flag, value)?);
+                    options.target = Some(match flag {
+                        "--tcp-service" | "--udp-service" => PacketBudgetTarget::Service {
+                            protocol: if flag == "--tcp-service" { 6 } else { 17 },
+                            endpoint: parse_service(value)?,
+                        },
+                        _ => PacketBudgetTarget::Conversation {
+                            endpoints: parse_pair(flag, value)?,
+                        },
+                    });
                 }
                 "--before-report" | "--after-report" => {
                     ensure!(
@@ -151,6 +162,15 @@ impl<'a> Options<'a> {
     }
 }
 
+fn parse_service(text: &str) -> Result<PacketServiceEndpoint> {
+    if let Ok(port) = text.parse() {
+        return Ok(PacketServiceEndpoint::Port(port));
+    }
+    Ok(PacketServiceEndpoint::Socket(text.parse().context(
+        "Choose a service port or IP:PORT, with brackets around IPv6 addresses",
+    )?))
+}
+
 pub(crate) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
     let [before, after, options @ ..] = args else {
         bail!("Provide the Before and After captures");
@@ -162,7 +182,7 @@ pub(crate) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
         "Provide the Before and After captures"
     );
     let options = Options::parse(options, true)?;
-    let (comparison, reports) = if options.reports == [None; 2] && options.conversation.is_none() {
+    let (comparison, reports) = if options.reports == [None; 2] && options.target.is_none() {
         (
             open_comparison(before, after, options.elapsed.clone())?,
             [None, None],
@@ -174,11 +194,11 @@ pub(crate) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
         let report_paths = [before_report?, after_report?];
         let reports = report_paths.each_ref().map(|report| report.as_deref());
         let paths = [path::absolute(before)?, path::absolute(after)?];
-        match options.conversation {
-            Some(endpoints) => PacketCaptureComparison::compare_conversation(
+        match options.target {
+            Some(target) => PacketCaptureComparison::compare_selected(
                 paths,
                 options.elapsed.clone(),
-                endpoints,
+                target,
                 reports,
             )?,
             None => PacketCaptureComparison::compare_with_reports(
@@ -197,8 +217,7 @@ pub(crate) fn check_excerpts(args: &[String], stdout: &mut dyn Write) -> Result<
         .filter(|(source, _)| !source.is_empty() && !source.starts_with("--"))
         .context("Provide a packet excerpt folder or ZIP")?;
     let options = Options::parse(options, false)?;
-    let comparison =
-        open_excerpt_comparison(source, options.elapsed.clone(), options.conversation)?;
+    let comparison = open_excerpt_comparison(source, options.elapsed.clone(), options.target)?;
     run(options, stdout, comparison, [None, None])
 }
 
@@ -271,6 +290,12 @@ fn run(
         .is_some_and(|pair| pair.totals_delta.is_none())
     {
         Some("incomplete_conversation_coverage")
+    } else if comparison
+        .service
+        .as_ref()
+        .is_some_and(|service| service.totals_delta.is_none())
+    {
+        Some("incomplete_service_coverage")
     } else if !report_issues.is_empty() {
         Some("capture_report_coverage")
     } else {
@@ -317,6 +342,9 @@ fn run(
     });
     if let Some(conversation) = &comparison.conversation {
         report["conversation"] = json!(conversation);
+    }
+    if let Some(service) = &comparison.service {
+        report["service"] = json!(service);
     }
     let [before, after] = reports.each_ref().map(|report| report.as_ref().map(|report| {
         let details = report.details.as_deref();

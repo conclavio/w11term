@@ -8,7 +8,7 @@ use std::{
 };
 use w11term::control::{PacketCaptureOptions, Reply, Request};
 use w11term::ssh::{
-    LocalPacketCapture, PacketCaptureComparison, PacketCaptureExcerptPair,
+    LocalPacketCapture, PacketBudgetTarget, PacketCaptureComparison, PacketCaptureExcerptPair,
     PacketCaptureExcerptPairPlan, PacketCaptureExcerptPlan, PacketConversationEndpoints,
     PacketConversationQuery, open_capture_in_wireshark, verify_packet_capture_report,
 };
@@ -188,15 +188,11 @@ fn open_comparison(
 fn open_excerpt_comparison(
     source: &str,
     elapsed: Option<Range<i128>>,
-    conversation: Option<PacketConversationEndpoints>,
+    target: Option<PacketBudgetTarget>,
 ) -> Result<PacketCaptureComparison> {
-    PacketCaptureExcerptPair::with_source_folder(&path::absolute(source)?, |folder| {
-        match conversation {
-            Some(endpoints) => {
-                PacketCaptureComparison::compare_excerpt_conversation(folder, elapsed, endpoints)
-            }
-            None => PacketCaptureComparison::compare_excerpt_folder(folder, elapsed),
-        }
+    PacketCaptureExcerptPair::with_source_folder(&path::absolute(source)?, |folder| match target {
+        Some(target) => PacketCaptureComparison::compare_excerpt_selected(folder, elapsed, target),
+        None => PacketCaptureComparison::compare_excerpt_folder(folder, elapsed),
     })
     .with_context(|| format!("Comparing packet excerpts in {source}"))
 }

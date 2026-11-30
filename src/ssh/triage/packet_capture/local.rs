@@ -16,7 +16,9 @@ mod compare;
 mod excerpt;
 mod search;
 mod summary;
-pub use compare::{CaptureComparison, ConversationChange, ConversationEndpoints};
+pub use compare::{
+    BudgetTarget, CaptureComparison, ConversationChange, ConversationEndpoints, ServiceEndpoint,
+};
 pub use excerpt::{CaptureExcerpt, CaptureExcerptPair, CaptureExcerptPairPlan, CaptureExcerptPlan};
 pub use search::ConversationQuery;
 pub use summary::ip_protocol_label;
@@ -38,7 +40,7 @@ pub struct LocalCapture {
 #[derive(Clone, Default)]
 struct ScanScope {
     elapsed: Option<Range<i128>>,
-    conversation: Option<ConversationEndpoints>,
+    target: Option<BudgetTarget>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -201,7 +203,7 @@ impl LocalCapture {
         let bytes = metadata.len();
         let mut file = BufReader::with_capacity(64 * 1024, file);
         let format = read_format(&mut file, bytes)?;
-        let scoped = scope.elapsed.is_some() || scope.conversation.is_some();
+        let scoped = scope.elapsed.is_some() || scope.target.is_some();
         let summary = Summary::scan(&mut file, bytes, &format, scope, comparison_origin);
         if scoped {
             let metadata = file

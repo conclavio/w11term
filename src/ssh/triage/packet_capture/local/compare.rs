@@ -35,7 +35,9 @@ pub struct CaptureComparison {
     pub after: CaptureSide,
     pub totals_delta: Option<CountsDelta>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub conversation: Option<SelectedConversation>,
+    pub conversation: Option<SelectedTraffic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service: Option<SelectedTraffic>,
     pub average_rates: AverageRateComparison,
     pub timeline: Option<TimelineComparison>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -101,22 +103,23 @@ impl CountsDelta {
 }
 
 #[derive(Serialize)]
-pub struct SelectedConversation {
-    pub endpoints: ConversationEndpoints,
-    pub before: ConversationSide,
-    pub after: ConversationSide,
+pub struct SelectedTraffic {
+    #[serde(flatten)]
+    pub target: BudgetTarget,
+    pub before: SelectedSide,
+    pub after: SelectedSide,
     pub totals_delta: Option<CountsDelta>,
 }
 
-impl SelectedConversation {
+impl SelectedTraffic {
     fn from_scans(sources: [&LocalCapture; 2], complete: bool) -> Option<Self> {
-        let [before, after] = sources.map(|source| source.summary.selected_conversation.as_ref());
+        let [before, after] = sources.map(|source| source.summary.selected_traffic.as_ref());
         let (before, after) = before.zip(after)?;
         let resolved = before.unresolved_packets == 0 && after.unresolved_packets == 0;
         Some(Self {
-            endpoints: before.endpoints,
-            before: ConversationSide::new(&before.stats, before.unresolved_packets),
-            after: ConversationSide::new(&after.stats, after.unresolved_packets),
+            target: before.target,
+            before: SelectedSide::new(&before.stats, before.unresolved_packets),
+            after: SelectedSide::new(&after.stats, after.unresolved_packets),
             totals_delta: (complete && resolved)
                 .then(|| CountsDelta::between(&before.stats, &after.stats)),
         })
@@ -124,7 +127,7 @@ impl SelectedConversation {
 }
 
 #[derive(Serialize)]
-pub struct ConversationSide {
+pub struct SelectedSide {
     pub packets: u32,
     pub captured_bytes: u64,
     pub original_bytes: u64,
@@ -132,7 +135,7 @@ pub struct ConversationSide {
     pub unresolved_packets: u32,
 }
 
-impl ConversationSide {
+impl SelectedSide {
     fn new(stats: &PacketStats, unresolved_packets: u32) -> Self {
         Self {
             packets: stats.packets,
@@ -142,6 +145,41 @@ impl ConversationSide {
             unresolved_packets,
         }
     }
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(untagged)]
+pub enum BudgetTarget {
+    Conversation {
+        endpoints: ConversationEndpoints,
+    },
+    Service {
+        protocol: u8,
+        endpoint: ServiceEndpoint,
+    },
+}
+
+impl BudgetTarget {
+    fn validate(self) -> Result<()> {
+        match self {
+            Self::Conversation { endpoints } => validate_endpoints(endpoints),
+            Self::Service { protocol, endpoint } => {
+                ensure!(matches!(protocol, 6 | 17), "Choose a TCP or UDP service");
+                ensure!(
+                    !matches!(endpoint, ServiceEndpoint::Socket(SocketAddr::V6(v6)) if v6.scope_id() != 0),
+                    "Use IPv6 addresses without interface scope identifiers"
+                );
+                Ok(())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(untagged)]
+pub enum ServiceEndpoint {
+    Port(u16),
+    Socket(SocketAddr),
 }
 
 #[derive(Serialize)]
@@ -238,25 +276,25 @@ impl CaptureComparison {
             paths,
             ScanScope {
                 elapsed: offsets,
-                conversation: None,
+                target: None,
             },
             reports,
         )
     }
 
-    /// Scan both directions of one pair, independently of the summary's tracking limits.
-    pub fn compare_conversation(
+    /// Scan both directions of one pair or service, independently of summary tracking limits.
+    pub fn compare_selected(
         paths: [PathBuf; 2],
         offsets: Option<Range<i128>>,
-        endpoints: ConversationEndpoints,
+        target: BudgetTarget,
         reports: [Option<&Path>; 2],
     ) -> Result<(Self, [Option<CaptureReportVerification>; 2])> {
-        validate_endpoints(endpoints)?;
+        target.validate()?;
         Self::compare_scoped(
             paths,
             ScanScope {
                 elapsed: offsets,
-                conversation: Some(endpoints),
+                target: Some(target),
             },
             reports,
         )
@@ -297,22 +335,22 @@ impl CaptureComparison {
             folder,
             ScanScope {
                 elapsed: offsets,
-                conversation: None,
+                target: None,
             },
         )
     }
 
-    pub fn compare_excerpt_conversation(
+    pub fn compare_excerpt_selected(
         folder: &Path,
         offsets: Option<Range<i128>>,
-        endpoints: ConversationEndpoints,
+        target: BudgetTarget,
     ) -> Result<Self> {
-        validate_endpoints(endpoints)?;
+        target.validate()?;
         Self::compare_excerpt_scope(
             folder,
             ScanScope {
                 elapsed: offsets,
-                conversation: Some(endpoints),
+                target: Some(target),
             },
         )
     }
@@ -404,7 +442,7 @@ impl CaptureComparison {
         let [before_path, after_path] = paths;
         let scope = ScanScope {
             elapsed: Some(offsets.clone()),
-            conversation: None,
+            target: None,
         };
         let before = LocalCapture::scan(before_path, scope.clone(), stamps[0], origins[0])
             .context("Scanning the before capture")?;
@@ -445,7 +483,12 @@ impl CaptureComparison {
         );
         let totals_delta = complete
             .then(|| CountsDelta::between(&sources[0].summary.stats, &sources[1].summary.stats));
-        let conversation = SelectedConversation::from_scans(sources, complete);
+        let (conversation, service) = match SelectedTraffic::from_scans(sources, complete) {
+            Some(selected) if matches!(selected.target, BudgetTarget::Service { .. }) => {
+                (None, Some(selected))
+            }
+            conversation => (conversation, None),
+        };
         let rate_spans = window.as_ref().map_or_else(
             || sides.map(CaptureSide::average_rate_span),
             |window| {
@@ -516,6 +559,7 @@ impl CaptureComparison {
             after,
             totals_delta,
             conversation,
+            service,
             average_rates,
             timeline,
             window,

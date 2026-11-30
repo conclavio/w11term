@@ -75,7 +75,7 @@ fn write_packet_zip<'a>(path: &Path, entries: impl IntoIterator<Item = (&'a str,
 fn an_offline_zip_round_trip_keeps_the_complete_packet_pair() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
-    let before = raw_ip_capture([(0xc0000201, 0xc0000202)]);
+    let before = raw_capture([raw_transport_packet(6, 50000, false)]);
     fs::write(root.join("before source.pcap"), &before).unwrap();
     let outside = raw_ip_capture([(0xc0000203, 0xc0000204)]);
     fs::write(root.join("after source.pcap"), outside).unwrap();
@@ -135,28 +135,33 @@ fn an_offline_zip_round_trip_keeps_the_complete_packet_pair() {
         assert!(expanded.status.success(), "{expanded:?}");
         assert_eq!(archived.stdout, expanded.stdout);
     }
-    let budgets = [
-        "--ip-pair",
-        "192.0.2.1,192.0.2.2",
-        "--max-packet-decrease",
-        "0",
-        "--max-original-byte-decrease",
-        "19",
-    ];
-    let archived =
-        run_from_zip(&[&["check-packet-excerpts", "share pair.zip"][..], &budgets].concat());
-    let expanded = packet_cli(
-        root,
-        &[&["check-packet-excerpts", folder][..], &budgets].concat(),
-    );
-    assert_eq!(archived.status.code(), Some(2), "{archived:?}");
-    assert_eq!(expanded.status.code(), Some(2), "{expanded:?}");
-    assert_eq!(archived.stdout, expanded.stdout);
-    let checked: Value = serde_json::from_slice(&archived.stdout).unwrap();
-    assert_eq!(checked["conversation"]["before"]["packets"], 1);
-    assert_eq!(checked["conversation"]["after"]["packets"], 0);
-    assert_eq!(checked["checks"][0]["observed"], 1);
-    assert_eq!(checked["checks"][1]["observed"], 20);
+    for (field, flag, value) in [
+        ("conversation", "--ip-pair", "192.0.2.1,192.0.2.2"),
+        ("service", "--tcp-service", "192.0.2.2:443"),
+    ] {
+        let budgets = [
+            flag,
+            value,
+            "--max-packet-decrease",
+            "0",
+            "--max-original-byte-decrease",
+            "39",
+        ];
+        let archived =
+            run_from_zip(&[&["check-packet-excerpts", "share pair.zip"][..], &budgets].concat());
+        let expanded = packet_cli(
+            root,
+            &[&["check-packet-excerpts", folder][..], &budgets].concat(),
+        );
+        assert_eq!(archived.status.code(), Some(2), "{archived:?}");
+        assert_eq!(expanded.status.code(), Some(2), "{expanded:?}");
+        assert_eq!(archived.stdout, expanded.stdout);
+        let checked: Value = serde_json::from_slice(&archived.stdout).unwrap();
+        assert_eq!(checked[field]["before"]["packets"], 1);
+        assert_eq!(checked[field]["after"]["packets"], 0);
+        assert_eq!(checked["checks"][0]["observed"], 1);
+        assert_eq!(checked["checks"][1]["observed"], 40);
+    }
 
     let unpacked = packet_cli(
         root,
@@ -670,6 +675,120 @@ fn transport_budgets_exclude_other_services_and_qualify_uncertain_headers() {
 }
 
 #[test]
+fn budgets_follow_tcp_services_across_client_addresses_and_ports() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let udp = raw_transport_packet(17, 50000, false);
+    let before = raw_capture([raw_transport_packet(6, 50000, false), udp.clone()]);
+    fs::write(root.join("before.pcap"), &before).unwrap();
+    fs::write(
+        root.join("before.json"),
+        saved_packet_report(&before, "port 443").to_string(),
+    )
+    .unwrap();
+
+    let mut request = raw_transport_packet(6, 61000, false);
+    request[15] = 4;
+    let mut response = raw_transport_packet(6, 62000, true);
+    response[19] = 5;
+    let mut both_ends = raw_transport_packet(6, 443, false);
+    both_ends[15] = 2; // Both ends match the same socket. Count the frame once.
+    let mut other_address = raw_transport_packet(6, 63000, false);
+    other_address[19] = 9;
+    let mut other_port = raw_transport_packet(6, 64000, false);
+    other_port[22..24].copy_from_slice(&8443_u16.to_be_bytes());
+    let mut after = raw_capture([request, response, both_ends, other_address, other_port, udp]);
+    after[36..40].copy_from_slice(&160_u32.to_le_bytes());
+    fs::write(root.join("after.pcap"), after).unwrap();
+
+    let run = |endpoint, max_packets, max_bytes, exit| {
+        let output = packet_cli(
+            root,
+            &[
+                "check-packet-captures",
+                "before.pcap",
+                "after.pcap",
+                "--before-report",
+                "before.json",
+                "--tcp-service",
+                endpoint,
+                "--max-packet-increase",
+                max_packets,
+                "--max-original-byte-increase",
+                max_bytes,
+            ],
+        );
+        assert_eq!(output.status.code(), Some(exit), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let socket = run("192.0.2.2:443", "2", "199", 2);
+    let service = &socket["service"];
+    assert!(socket.get("conversation").is_none());
+    assert_eq!(service["endpoint"], "192.0.2.2:443");
+    assert_eq!(service["protocol"], 6);
+    assert_eq!(service["before"]["packets"], 1);
+    assert_eq!(service["after"]["packets"], 3);
+    assert_eq!(service["after"]["truncated_packets"], 1);
+    assert_eq!(socket["checks"][0]["observed"], 2);
+    assert_eq!(socket["checks"][0]["outcome"], "passed");
+    assert_eq!(socket["checks"][1]["observed"], 200);
+    assert_eq!(socket["checks"][1]["outcome"], "exceeded");
+    assert_eq!(
+        socket["capture_reports"]["before"]["sha256"],
+        capture_digest(&before)
+    );
+
+    let all_addresses = run("443", "3", "240", 0);
+    assert_eq!(all_addresses["service"]["endpoint"], 443);
+    assert_eq!(all_addresses["service"]["after"]["packets"], 4);
+    assert_eq!(
+        all_addresses["service"]["totals_delta"]["original_bytes"],
+        240
+    );
+}
+
+#[test]
+fn service_budgets_qualify_unreadable_transport_by_address_and_protocol() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let udp = raw_transport_packet(17, 50000, false);
+    fs::write(root.join("before.pcap"), raw_capture([&udp])).unwrap();
+    let mut unrelated_udp = udp[..20].to_vec();
+    unrelated_udp[19] = 9;
+    let tcp = raw_transport_packet(6, 50000, false);
+    let mut frames = vec![udp.as_slice(), unrelated_udp.as_slice(), &tcp[..20]];
+    fs::write(root.join("after.pcap"), raw_capture(&frames)).unwrap();
+    let run = |endpoint, exit| {
+        let output = packet_cli(
+            root,
+            &[
+                "check-packet-captures",
+                "before.pcap",
+                "after.pcap",
+                "--udp-service",
+                endpoint,
+                "--max-packet-increase",
+                "0",
+            ],
+        );
+        assert_eq!(output.status.code(), Some(exit), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(
+        run("192.0.2.2:443", 0)["service"]["after"]["unresolved_packets"],
+        0
+    );
+    assert_eq!(run("443", 1)["service"]["after"]["unresolved_packets"], 1);
+    frames.push(&udp[..20]);
+    fs::write(root.join("after.pcap"), raw_capture(&frames)).unwrap();
+    let report = run("192.0.2.2:443", 1);
+    assert_eq!(report["coverage_issue"], "incomplete_service_coverage");
+    assert_eq!(report["service"]["after"]["unresolved_packets"], 1);
+    assert!(report["service"]["totals_delta"].is_null());
+    assert!(report["checks"][0]["observed"].is_null());
+}
+
+#[test]
 fn conversation_budgets_distinguish_known_non_ip_from_unreadable_link_headers() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();
@@ -805,6 +924,29 @@ fn udp_budget_uses_ipv6_pcapng_packets_inside_the_requested_elapsed_interval() {
     assert_eq!(report["conversation"]["after"]["packets"], 1);
     assert_eq!(report["conversation"]["after"]["original_bytes"], 96);
     assert_eq!(report["checks"][1]["observed"], 96);
+
+    let service = packet_cli(
+        root,
+        &[
+            "check-packet-captures",
+            "before.pcapng",
+            "after.pcapng",
+            "--udp-service",
+            "[2001:db8::2]:443",
+            "--elapsed-ns",
+            "1000000000:3000000000",
+            "--max-packet-increase",
+            "0",
+            "--max-original-byte-increase",
+            "48",
+        ],
+    );
+    assert_eq!(service.status.code(), Some(0), "{service:?}");
+    let report: Value = serde_json::from_slice(&service.stdout).unwrap();
+    assert_eq!(report["service"]["endpoint"], "[2001:db8::2]:443");
+    assert_eq!(report["service"]["before"]["packets"], 1);
+    assert_eq!(report["service"]["after"]["packets"], 1);
+    assert_eq!(report["checks"][1]["observed"], 48);
 }
 
 #[test]
@@ -884,6 +1026,21 @@ fn packet_checks_validate_limits_before_opening_inputs() {
                 "0",
             ][..],
             "only one conversation pair",
+        ),
+        (
+            &["--udp-service", "65536", "--max-packet-increase", "0"][..],
+            "Choose a service port or IP:PORT",
+        ),
+        (
+            &[
+                "--tcp-service",
+                "443",
+                "--ip-pair",
+                "192.0.2.1,192.0.2.2",
+                "--max-packet-increase",
+                "0",
+            ][..],
+            "only one conversation pair or service",
         ),
     ] {
         let output = packet_cli(

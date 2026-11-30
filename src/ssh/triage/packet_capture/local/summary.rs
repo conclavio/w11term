@@ -7,14 +7,14 @@ use std::{
     ops::Range,
 };
 
-mod conversation_scope;
+mod budget_scope;
 mod conversations;
 pub(super) mod ip;
 pub(super) mod pcapng;
 mod protocols;
 mod timeline;
 mod transport;
-use conversation_scope::ConversationScan;
+use budget_scope::BudgetScan;
 pub use conversations::{Conversation, Conversations, Traffic};
 pub use protocols::{IpProtocols, TcpFlags, ip_protocol_label};
 pub use timeline::{Bucket, Timeline};
@@ -36,7 +36,7 @@ pub struct Summary {
     pub ip_protocols: IpProtocols,
     pub transport_conversations: TransportConversations,
     pub(super) window: Option<WindowScan>,
-    pub(super) selected_conversation: Option<ConversationScan>,
+    pub(super) selected_traffic: Option<BudgetScan>,
 }
 
 pub(super) struct WindowScan {
@@ -118,7 +118,7 @@ impl Summary {
     ) -> Self {
         let ScanScope {
             elapsed: offsets,
-            conversation,
+            target,
         } = scope;
         let mut summary = Self {
             relative_timeline: if offsets.is_none() {
@@ -131,7 +131,7 @@ impl Summary {
                 stats: PacketStats::default(),
                 origin: comparison_origin,
             }),
-            selected_conversation: conversation.map(ConversationScan::new),
+            selected_traffic: target.map(BudgetScan::new),
             ..Self::default()
         };
         let mut conversations = ConversationScans::default();
@@ -206,7 +206,7 @@ impl Summary {
         {
             return;
         }
-        if let Some(selected) = &mut self.selected_conversation {
+        if let Some(selected) = &mut self.selected_traffic {
             selected.record(&decoded, captured, original, timestamp);
         }
         let decoded = decoded.into_packet();

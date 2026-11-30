@@ -1,17 +1,19 @@
-use super::{PacketStats, ip};
-use crate::ssh::triage::packet_capture::local::ConversationEndpoints;
+use super::{
+    super::{BudgetTarget, ConversationEndpoints, ServiceEndpoint},
+    PacketStats, ip,
+};
 use std::net::SocketAddr;
 
-pub(in crate::ssh::triage::packet_capture::local) struct ConversationScan {
-    pub endpoints: ConversationEndpoints,
+pub(in crate::ssh::triage::packet_capture::local) struct BudgetScan {
+    pub target: BudgetTarget,
     pub stats: PacketStats,
     pub unresolved_packets: u32,
 }
 
-impl ConversationScan {
-    pub(super) fn new(endpoints: ConversationEndpoints) -> Self {
+impl BudgetScan {
+    pub(super) fn new(target: BudgetTarget) -> Self {
         Self {
-            endpoints,
+            target,
             stats: PacketStats::default(),
             unresolved_packets: 0,
         }
@@ -27,7 +29,12 @@ impl ConversationScan {
         let matches = match frame {
             ip::Decoded::NonIp => Some(false),
             ip::Decoded::Unknown => None,
-            ip::Decoded::Ip(packet) => self.endpoints.matches_packet(packet),
+            ip::Decoded::Ip(packet) => match self.target {
+                BudgetTarget::Conversation { endpoints } => endpoints.matches_packet(packet),
+                BudgetTarget::Service { protocol, endpoint } => {
+                    service_matches(protocol, endpoint, packet)
+                }
+            },
         };
         match matches {
             Some(true) => self.stats.record(captured, original, timestamp),
@@ -35,6 +42,26 @@ impl ConversationScan {
             None => self.unresolved_packets += 1,
         }
     }
+}
+
+fn service_matches(protocol: u8, endpoint: ServiceEndpoint, packet: &ip::Packet) -> Option<bool> {
+    let (source, destination) = packet.addresses;
+    if let ServiceEndpoint::Socket(socket) = endpoint
+        && ![source, destination].contains(&socket.ip())
+    {
+        return Some(false);
+    }
+    if packet.protocol? != protocol {
+        return Some(false);
+    }
+    let (source_port, destination_port) = packet.ports?;
+    Some(match endpoint {
+        ServiceEndpoint::Port(port) => [source_port, destination_port].contains(&port),
+        ServiceEndpoint::Socket(socket) => {
+            SocketAddr::new(source, source_port) == socket
+                || SocketAddr::new(destination, destination_port) == socket
+        }
+    })
 }
 
 impl ConversationEndpoints {
