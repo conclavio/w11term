@@ -146,6 +146,12 @@ try {
             (Find-Element 'Proportional resident (PSS)') -and (Find-Element '1.5 MiB')
     }
     Click-Service 'Back to process details'
+    [IO.File]::WriteAllText((Join-Path $fixture 'process-threads-mode'), 'sample')
+    Click-Service 'Inspect process threads'
+    $null = Wait-Until 'systemd main process opens the same thread ranking' {
+        (Find-Element "hot worker${dot}TID 43") -and (Find-Element "CPU 60.0%${dot}Running${dot}Last CPU 2")
+    }
+    Click-Service 'Back to process details'
     Click-Service 'Open files and handles'
     $null = Wait-Until 'systemd main process opens its captured PID and start time' {
         (Find-Element '4 of 4 handles') -and (Find-Element 'socket:[90]') -and

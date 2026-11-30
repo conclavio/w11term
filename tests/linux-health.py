@@ -147,6 +147,55 @@ class HealthProbe(unittest.TestCase):
         self.assertEqual(missing[-1], b"end")
         self.assertFalse(any(line.startswith(b"block-io") for line in missing))
 
+    def test_process_threads_samples_live_cpu_and_marks_a_limited_scan(self):
+        ssh = ROOT / "src/ssh"
+        probe = (ssh / "health-process-identity.sh").read_bytes() + (ssh / "health-process-threads.sh").read_bytes()
+        workers = r"""
+import ctypes, sys, threading
+ids = {}
+ready = threading.Barrier(3)
+def worker(key, name):
+    ctypes.CDLL(None).prctl(15, ctypes.c_char_p(name), 0, 0, 0)
+    ids[key] = threading.get_native_id()
+    ready.wait()
+    if key == "busy":
+        while True: pass
+    else:
+        threading.Event().wait()
+threading.Thread(target=worker, args=("busy", b"busy)\nworker"), daemon=True).start()
+threading.Thread(target=worker, args=("idle", b"idle-worker"), daemon=True).start()
+ready.wait()
+print(ids["busy"], ids["idle"], flush=True)
+sys.stdin.buffer.read()
+"""
+        with subprocess.Popen(
+            [sys.executable, "-c", workers], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        ) as child:
+            busy, idle = child.stdout.readline().split()
+            started = int(Path(f"/proc/{child.pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()[19])
+            args = ["/bin/sh", "-s", "--", str(child.pid)]
+            response = subprocess.run([*args, str(started), "256"], input=probe, capture_output=True, check=True, timeout=9)
+            self.assertTrue(response.stdout.startswith(b"w11term-health-process-threads-v1\t"))
+            self.assertTrue(response.stdout.endswith(b"end\n"))
+            self.assertEqual(response.stdout.count(b"coverage\tcomplete\n"), 2)
+            samples = {}
+            for line in response.stdout.splitlines():
+                fields = line.split(b"\t")
+                if fields[0] == b"sample":
+                    sample = samples[fields[1]] = {}
+                elif fields[0] == b"thread":
+                    _, tid, _, user, system, _, _, name = fields
+                    sample[tid] = int(user) + int(system), name
+            before, after = samples[b"before"], samples[b"after"]
+            self.assertEqual(after[busy][1], b"busy)?worker")
+            self.assertGreater(after[busy][0] - before[busy][0], after[idle][0] - before[idle][0])
+            limited = subprocess.run([*args, str(started), "1"], input=probe, capture_output=True, check=True, timeout=9)
+            self.assertEqual(limited.stdout.count(b"coverage\tpartial\n"), 2)
+            self.assertEqual(limited.stdout.count(b"thread\t"), 2)
+            changed = subprocess.run([*args, str(started + 1), "256"], input=probe, capture_output=True, timeout=9)
+            self.assertNotEqual(changed.returncode, 0)
+            self.assertIn(b"different process", changed.stderr)
+
     def test_process_memory_reads_resident_and_available_proportional_counters(self):
         ssh = ROOT / "src/ssh"
         probe = (ssh / "health-process-identity.sh").read_bytes() + (ssh / "health-process-memory.sh").read_bytes()

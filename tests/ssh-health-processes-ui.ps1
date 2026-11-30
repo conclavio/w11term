@@ -275,6 +275,30 @@ try {
             (Get-NativeTextLabels | Where-Object { $_.StartsWith("Previous reading${dot}") -and $_.Contains('belongs to a different process') })
     }
     Click-ProcessView 'Back to process details'
+    [IO.File]::WriteAllText((Join-Path $fixture 'process-threads-mode'), 'sample')
+    Click-ProcessView 'Inspect process threads'
+    $threadFilter = Wait-Until 'thread view ranks comparable CPU and leaves a reused TID unmeasured' {
+        $hot = Find-Element "hot worker${dot}TID 43"
+        $leader = Find-Element "worker${dot}TID 42"
+        if ($hot -and $leader -and $hot.Current.BoundingRectangle.Top -lt $leader.Current.BoundingRectangle.Top -and
+            (Find-Element "CPU 60.0%${dot}Running${dot}Last CPU 2") -and
+            (Find-Element "CPU 0.0%${dot}Sleeping${dot}Last CPU 3") -and
+            (Find-Element "CPU unavailable${dot}Sleeping${dot}Last CPU 1") -and
+            (Find-Element "Thread scan was partial${dot}At most 256 threads sampled")) {
+            Find-Element 'Filter process threads' $editType
+        }
+    }
+    $threadFilter.GetCurrentPattern($value).SetValue('44')
+    $null = Wait-Until 'thread filtering by TID excludes the other rows' {
+        (Find-Element '1 of 3 threads') -and (Find-Element "reused after${dot}TID 44") -and
+            !(Find-Element "hot worker${dot}TID 43")
+    }
+    Click-ProcessView 'Refresh process threads'
+    $null = Wait-Until 'refresh preserves the TID filter' {
+        (Find-Element '1 of 3 threads') -and (Find-Element "reused after${dot}TID 44") -and
+            !(Find-Element ('Measuring thread CPU usage' + [char]0x2026))
+    }
+    Click-ProcessView 'Back to process details'
     Click-ProcessView 'Open files and handles'
     $handles = Wait-Until 'file descriptor paths, kernel objects and metadata' {
         if ((Find-Element '4 of 4 handles') -and (Find-Element "Open descriptors${dot}4") -and

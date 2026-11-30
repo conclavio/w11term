@@ -1018,6 +1018,25 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-process-threads-v1")
+            && command.ends_with(b" w11term-health-process-threads 42 7 256")
+            && fs::read_to_string(self.root.join("process-threads-mode")).is_ok()
+        {
+            s.channel_success(c)?;
+            s.data(c, concat!(
+                "w11term-health-process-threads-v1\t100\nsample\tbefore\t17.50\n",
+                "thread\t42\t7\t50\t4\tS\t3\tworker\nthread\t43\t8\t8\t12\tR\t2\thot worker\n",
+                "thread\t44\t8\t4\t8\tS\t1\treused before\ncoverage\tcomplete\n",
+                "sample\tafter\t18.50\nthread\t42\t7\t50\t4\tS\t3\tworker\n",
+                "thread\t43\t8\t62\t18\tR\t2\thot worker\nthread\t44\t18\t10\t1\tS\t1\treused after\n",
+                "coverage\tpartial\nend\n"
+            ).as_bytes().to_vec())?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if command.starts_with(b"/bin/sh -c '# w11term-health-process-memory-v1")
             && command.ends_with(b" w11term-health-process-memory 42 7")
             && let Ok(mode) = fs::read_to_string(self.root.join("process-memory-mode"))

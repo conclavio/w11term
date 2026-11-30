@@ -27,6 +27,7 @@ mod pressure;
 mod process_details;
 pub mod process_handles;
 pub mod process_memory;
+pub mod process_threads;
 mod processes;
 mod record;
 mod report;

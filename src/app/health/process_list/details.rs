@@ -89,7 +89,11 @@ impl Inspection {
         ));
         body.push(KeyedView::new(
             "memory",
-            process_memory::button(self.visit.clone(), ctx),
+            process_inspection::button(process_inspection::Kind::Memory, self.visit.clone(), ctx),
+        ));
+        body.push(KeyedView::new(
+            "threads",
+            process_inspection::button(process_inspection::Kind::Threads, self.visit.clone(), ctx),
         ));
         body.extend(ready_fields(
             details,

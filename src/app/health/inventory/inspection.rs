@@ -439,7 +439,19 @@ impl MainProcess {
                 ));
                 fields.push(KeyedView::new(
                     "memory",
-                    process_memory::button(self.visit.clone(), ctx),
+                    process_inspection::button(
+                        process_inspection::Kind::Memory,
+                        self.visit.clone(),
+                        ctx,
+                    ),
+                ));
+                fields.push(KeyedView::new(
+                    "threads",
+                    process_inspection::button(
+                        process_inspection::Kind::Threads,
+                        self.visit.clone(),
+                        ctx,
+                    ),
                 ));
                 let visit = self.visit.clone();
                 let browse = Button::new()

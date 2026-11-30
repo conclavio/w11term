@@ -572,7 +572,7 @@ impl TerminalApp {
         }
         if let Action::Open(owner) = action {
             if self.health.handles.is_none()
-                && self.health.process_memory.is_none()
+                && self.health.process_inspection.is_none()
                 && let Some(identity) = self.health.process_inspection_identity(&owner)
                 && let Some(source) = self.health.process_inspection_source()
             {

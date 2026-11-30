@@ -1,21 +1,60 @@
 use super::*;
 use chrono::{DateTime, FixedOffset, Local};
 use std::num::NonZeroU32;
-use w11term::ssh::health::process_memory::ProcessMemory;
+use w11term::ssh::health::{
+    Target, process_memory::ProcessMemory, process_threads::ThreadSnapshot,
+};
 
-pub(super) const TITLE: &str = "Process memory";
-pub(super) const REFRESH: &str = "Refresh process memory";
+mod threads;
+
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Memory,
+    Threads,
+}
+
+impl Kind {
+    fn labels(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Memory => ("Process memory", "Refresh process memory"),
+            Self::Threads => ("Process threads", "Refresh process threads"),
+        }
+    }
+
+    fn load(
+        self,
+        target: Target,
+        (pid, started): (NonZeroU32, u64),
+        canceled: oneshot::Receiver<()>,
+    ) -> anyhow::Result<Details> {
+        match self {
+            Self::Memory => target
+                .process_memory_blocking(pid, started, canceled)
+                .map(Details::Memory),
+            Self::Threads => target
+                .process_threads_blocking(pid, started, canceled)
+                .map(Details::Threads),
+        }
+    }
+}
 
 pub enum Action {
-    Open(Arc<()>),
+    Open(Arc<()>, Kind),
     Back(Arc<()>),
     Refresh(Arc<()>),
+    Filter(Arc<()>, String),
+    Page(Arc<()>, usize),
     Loaded(Arc<()>, Result<Box<Reading>, String>),
 }
 
 pub struct Reading {
-    counters: ProcessMemory,
+    details: Details,
     sampled_at: DateTime<FixedOffset>,
+}
+
+enum Details {
+    Memory(ProcessMemory),
+    Threads(ThreadSnapshot),
 }
 
 struct Pending {
@@ -28,24 +67,41 @@ pub(super) struct Browser {
     owner: Arc<()>,
     source: Connection,
     identity: (NonZeroU32, u64),
+    kind: Kind,
     pending: Option<Pending>,
     reading: Option<Box<Reading>>,
     error: Option<String>,
+    query: String,
+    page: usize,
 }
 
 fn dispatch(action: Action) -> Message {
-    Message::Health(super::Action::ProcessMemory(action))
+    Message::Health(super::Action::ProcessInspection(action))
 }
 
-pub(super) fn button(owner: Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+pub(super) fn button(kind: Kind, owner: Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
     Button::new()
         .style(ButtonStyle::Subtle)
         .horizontal_alignment(HorizontalAlignment::Left)
-        .on_click(ctx.callback(move |_| dispatch(Action::Open(owner.clone()))))
-        .content("Inspect process memory")
+        .on_click(ctx.callback(move |_| dispatch(Action::Open(owner.clone(), kind))))
+        .content(match kind {
+            Kind::Memory => "Inspect process memory",
+            Kind::Threads => "Inspect process threads",
+        })
 }
 
 impl Browser {
+    pub(super) fn labels(&self) -> (&'static str, &'static str) {
+        self.kind.labels()
+    }
+
+    pub(super) fn has_filter(&self) -> bool {
+        matches!(
+            self.reading.as_deref().map(|reading| &reading.details),
+            Some(Details::Threads(_))
+        )
+    }
+
     pub(super) fn matches_live(&self, panel: &Panel) -> bool {
         panel.process_inspection_source() == Some(self.source)
             && panel.process_inspection_identity(&self.owner) == Some(self.identity)
@@ -53,14 +109,15 @@ impl Browser {
 
     pub(super) fn refresh_button(&self, ctx: &ViewContext<TerminalApp>) -> View {
         let visit = self.visit.clone();
-        title_tools::button(REFRESH)
+        let refresh = self.labels().1;
+        title_tools::button(refresh)
             .grid_column(2)
             .is_enabled(self.pending.is_none())
             .on_click(ctx.callback(move |_| dispatch(Action::Refresh(visit.clone()))))
             .content(
                 FontIcon::new()
                     .glyph("\u{e72c}")
-                    .tooltip_with(title_tools::below(REFRESH)),
+                    .tooltip_with(title_tools::below(refresh)),
             )
     }
 
@@ -79,7 +136,10 @@ impl Browser {
         if self.pending.is_some() {
             views.push(KeyedView::new(
                 "loading",
-                caption("Reading process memory…"),
+                caption(match self.kind {
+                    Kind::Memory => "Reading process memory…",
+                    Kind::Threads => "Measuring thread CPU usage…",
+                }),
             ));
         }
         if let Some(error) = &self.error {
@@ -102,16 +162,21 @@ impl Browser {
                         .format("%Y-%m-%d %H:%M:%S %:z")
                 )),
             ));
-            views.extend(section(
-                "Resident memory",
-                reading.counters.resident(),
-                "Resident memory counters unavailable",
-            ));
-            views.extend(section(
-                "Proportional and private memory",
-                reading.counters.rollup(),
-                "Proportional memory unavailable",
-            ));
+            match &reading.details {
+                Details::Memory(counters) => {
+                    views.extend(section(
+                        "Resident memory",
+                        counters.resident(),
+                        "Resident memory counters unavailable",
+                    ));
+                    views.extend(section(
+                        "Proportional and private memory",
+                        counters.rollup(),
+                        "Proportional memory unavailable",
+                    ));
+                }
+                Details::Threads(threads) => views.extend(self.thread_rows(threads, ctx)),
+            }
         }
         views
     }
@@ -134,90 +199,107 @@ fn section(
 }
 
 impl TerminalApp {
-    pub(super) fn process_memory_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
-        if let Action::Open(owner) = action {
-            if self.health.process_memory.is_none()
+    pub(super) fn process_inspection_action(
+        &mut self,
+        action: Action,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if let Action::Open(owner, kind) = action {
+            if self.health.process_inspection.is_none()
                 && self.health.handles.is_none()
                 && let Some(identity) = self.health.process_inspection_identity(&owner)
                 && let Some(source) = self.health.process_inspection_source()
             {
-                self.health.process_memory = Some(Browser {
+                self.health.process_inspection = Some(Browser {
                     visit: Arc::new(()),
                     owner,
                     source,
                     identity,
+                    kind,
                     pending: None,
                     reading: None,
                     error: None,
+                    query: String::new(),
+                    page: 0,
                 });
-                self.load_process_memory(ctx);
+                self.load_process_inspection(ctx);
             }
             return;
         }
-        let Some(memory) = &mut self.health.process_memory else {
+        let Some(inspection) = &mut self.health.process_inspection else {
             return;
         };
         match action {
-            Action::Back(visit) if Arc::ptr_eq(&memory.visit, &visit) => {
-                self.health.process_memory = None
+            Action::Back(visit) if Arc::ptr_eq(&inspection.visit, &visit) => {
+                self.health.process_inspection = None
             }
             Action::Refresh(visit)
-                if Arc::ptr_eq(&memory.visit, &visit) && memory.pending.is_none() =>
+                if Arc::ptr_eq(&inspection.visit, &visit) && inspection.pending.is_none() =>
             {
-                self.load_process_memory(ctx);
+                self.load_process_inspection(ctx);
+            }
+            Action::Filter(visit, query)
+                if Arc::ptr_eq(&inspection.visit, &visit) && inspection.query != query =>
+            {
+                inspection.query = query;
+                inspection.page = 0;
+            }
+            Action::Page(visit, page) if Arc::ptr_eq(&inspection.visit, &visit) => {
+                inspection.page = page;
             }
             Action::Loaded(ticket, result)
-                if memory
+                if inspection
                     .pending
                     .take_if(|pending| Arc::ptr_eq(&pending.ticket, &ticket))
                     .is_some() =>
             {
                 match result {
-                    Ok(reading) => memory.reading = Some(reading),
-                    Err(error) => memory.error = Some(error),
+                    Ok(reading) => inspection.reading = Some(reading),
+                    Err(error) => inspection.error = Some(error),
                 }
             }
             _ => {}
         }
     }
 
-    fn load_process_memory(&mut self, ctx: &ComponentContext<Self>) {
-        let Some(memory) = &self.health.process_memory else {
+    fn load_process_inspection(&mut self, ctx: &ComponentContext<Self>) {
+        let Some(inspection) = &self.health.process_inspection else {
             return;
         };
-        let Connection { pane, generation } = memory.source;
-        let (pid, start_ticks) = memory.identity;
+        let Connection { pane, generation } = inspection.source;
+        let identity = inspection.identity;
+        let kind = inspection.kind;
         let target = self
             .health_log_session()
             .filter(|session| session.pane_id == pane)
             .context("The selected SSH pane changed")
             .and_then(|session| session.health_target(generation));
-        let memory = self.health.process_memory.as_mut().unwrap();
-        memory.error = None;
+        let inspection = self.health.process_inspection.as_mut().unwrap();
+        inspection.error = None;
         let target = match target {
             Ok(target) => target,
             Err(error) => {
-                memory.error = Some(error.to_string());
+                inspection.error = Some(error.to_string());
                 return;
             }
         };
         let (cancel, canceled) = oneshot::channel();
         let ticket = Arc::new(());
-        memory.pending = Some(Pending {
+        inspection.pending = Some(Pending {
             ticket: ticket.clone(),
             _cancel: cancel,
         });
         let rejected = dispatch(Action::Loaded(
             ticket.clone(),
-            Err("Process memory worker unavailable".into()),
+            Err("Process inspection worker unavailable".into()),
         ));
         ctx.spawn_background_with_rejection(
             move |_| {
-                let result = target
-                    .process_memory_blocking(pid, start_ticks, canceled)
-                    .map(|counters| {
+                let result = kind
+                    .load(target, identity, canceled)
+                    .map(|details| {
                         Box::new(Reading {
-                            counters,
+                            details,
                             sampled_at: Local::now().fixed_offset(),
                         })
                     })

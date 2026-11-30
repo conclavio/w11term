@@ -82,10 +82,7 @@ impl ProcessSample {
                 return None;
             }
             let elapsed = self.units.uptime.checked_sub(before.units.uptime)?;
-            let denominator = elapsed
-                .as_nanos()
-                .checked_mul(u128::from(self.units.clock_hz.get()))?;
-            NonZeroU128::new(denominator).map(|denominator| (before, denominator))
+            cpu_denominator(elapsed, self.units.clock_hz).map(|denominator| (before, denominator))
         });
         let entries: Vec<_> = self
             .processes
@@ -97,11 +94,7 @@ impl ProcessSample {
                         return None;
                     }
                     let ticks = process.total_ticks.checked_sub(old.total_ticks)?;
-                    let scaled = u128::from(ticks) * 1_000_000_000_000;
-                    let denominator = denominator.get();
-                    let quotient = scaled / denominator;
-                    let round_up = u128::from(scaled % denominator >= denominator.div_ceil(2));
-                    u64::try_from(quotient + round_up).ok()
+                    cpu_tenths(ticks, denominator)
                 });
                 (process, usage)
             })
@@ -129,6 +122,18 @@ impl ProcessSample {
         ranked.truncate(RANKING_LIMIT);
         ranked
     }
+}
+
+pub(super) fn cpu_denominator(elapsed: Duration, clock_hz: NonZeroU64) -> Option<NonZeroU128> {
+    NonZeroU128::new(elapsed.as_nanos().checked_mul(u128::from(clock_hz.get()))?)
+}
+
+pub(super) fn cpu_tenths(ticks: u64, denominator: NonZeroU128) -> Option<u64> {
+    let scaled = u128::from(ticks) * 1_000_000_000_000;
+    let denominator = denominator.get();
+    let quotient = scaled / denominator;
+    let round_up = u128::from(scaled % denominator >= denominator.div_ceil(2));
+    u64::try_from(quotient + round_up).ok()
 }
 
 #[derive(Default)]
