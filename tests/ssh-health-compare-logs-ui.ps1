@@ -85,8 +85,10 @@ function Export-ComparisonJson([string]$Choice, [string]$Name) {
 }
 
 function Wait-ReopenedBundle {
+    $archiveSuffix = '[\\/]' + [regex]::Escape([IO.Path]::GetFileName($bundle)) + '$'
     $null = Wait-Until 'the bundle restores the swapped comparison and original source labels' {
-        (Find-Element $bundle) -and (Find-Element "1 new${dot}25 missing${dot}1 frequency changes${dot}1 unchanged") -and
+        (Get-NativeTextLabels | Where-Object { $_ -match $archiveSuffix }) -and
+            (Find-Element "1 new${dot}25 missing${dot}1 frequency changes${dot}1 unchanged") -and
             (Find-Element "Before${dot}after-log.txt") -and (Find-Element "After${dot}before-log.txt")
     }
 }
@@ -327,10 +329,7 @@ try {
     foreach ($source in @(@{ Title = 'Choose baseline diagnostic'; Path = $before },
                           @{ Title = 'Choose after SSH log snapshot'; Path = $after })) {
         $picker = Wait-OwnedDialog $source.Title
-        $null = Wait-Until "enter the $($source.Title) path" {
-            [FixtureDialog]::SetFilename($picker, $source.Path, '') -or
-                [FixtureDialog]::SetCommonDialogFilename($picker, $source.Path)
-        }
+        Enter-OpenDialogPath $picker $source.Path
         $null = Wait-Until "select the $($source.Title) file" { [FixtureDialog]::ClickButton($picker, 1) }
     }
     Wait-Comparison
@@ -345,10 +344,7 @@ try {
     Rename-Item -LiteralPath $after -NewName 'moved-after.txt'
     Click-Comparison ('Open saved diagnostic' + [char]0x2026)
     $picker = Wait-OwnedDialog 'Open saved diagnostic'
-    $null = Wait-Until 'enter the saved comparison bundle path' {
-        [FixtureDialog]::SetFilename($picker, $bundle, '') -or
-            [FixtureDialog]::SetCommonDialogFilename($picker, $bundle)
-    }
+    Enter-OpenDialogPath $picker $bundle
     $null = Wait-Until 'open the comparison bundle file' { [FixtureDialog]::ClickButton($picker, 1) }
     Wait-ReopenedBundle
     Set-NativeExpansion 'missing response' $true

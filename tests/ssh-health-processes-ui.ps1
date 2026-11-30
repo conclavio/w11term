@@ -335,7 +335,7 @@ try {
     Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Diagnostics overview' -Submenu 'Diagnostics')
     Click-ProcessView ('Open saved diagnostic' + [char]0x2026)
     $openReport = Wait-OwnedDialog 'Open saved diagnostic'
-    Select-DialogItem $openReport 'comparison.json' -IncludeOffscreen
+    Enter-OpenDialogPath $openReport (Join-Path $State 'comparison.json')
     $null = Wait-Until 'open the saved process handle comparison' { [FixtureDialog]::ClickButton($openReport, 1) }
     $beforeTime = [DateTimeOffset]::Parse($comparison.comparison.baseline.sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
     $afterTime = [DateTimeOffset]::Parse($comparison.current.sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
@@ -369,7 +369,7 @@ try {
     foreach ($source in @(@{Title='Choose baseline diagnostic'; Name='snapshot.json'},
                           @{Title='Choose after SSH process handles'; Name='after-handles.json'})) {
         $picker = Wait-OwnedDialog $source.Title
-        Select-DialogItem $picker $source.Name -IncludeOffscreen
+        Enter-OpenDialogPath $picker (Join-Path $State $source.Name)
         $null = Wait-Until "submit $($source.Name)" { [FixtureDialog]::ClickButton($picker, 1) }
     }
     $null = Wait-Until 'two standalone reports compare offline in the requested order' {

@@ -150,6 +150,12 @@ function Wait-OwnedDialog([string]$Title) {
         throw "$_ Expected owner $window. Visible windows: $visible"
     }
 }
+function Enter-OpenDialogPath([IntPtr]$Dialog, [ValidateNotNullOrEmpty()][string]$Path) {
+    $null = Wait-Until "enter '$([IO.Path]::GetFileName($Path))' in the open dialog" {
+        [FixtureDialog]::SetCommonDialogFilename($Dialog, $Path) -or
+            [FixtureDialog]::SetFilename($Dialog, $Path, '')
+    }
+}
 function Select-DialogItem([IntPtr]$Dialog, [string]$Name, [switch]$Add, [switch]$IncludeOffscreen) {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($Dialog)
     $byName = [System.Windows.Automation.PropertyCondition]::new(
