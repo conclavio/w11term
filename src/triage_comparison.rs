@@ -1,6 +1,6 @@
 //! Shared offline comparison of saved Linux triage reports.
 
-use crate::ssh::{TriageDelta, TriageFinding, TriagePlan, TriageReport, TriageSampleStatus};
+use crate::ssh::{TriageDelta, TriageFinding, TriageReport, TriageSampleStatus};
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
@@ -115,7 +115,7 @@ impl Comparison {
 
     fn build(reports: [Arc<TriageReport>; 2], paths: [Option<PathBuf>; 2], scope: Scope) -> Self {
         let [before, after] = &reports;
-        let same_target = same_target(&before.target, &after.target);
+        let same_target = before.target.same_endpoint(&after.target);
         if !scope.is_summary() {
             let changes = if scope == Scope::Processes {
                 processes::changes([before, after], same_target)
@@ -220,7 +220,9 @@ impl Comparison {
     }
 
     pub fn same_endpoint(&self) -> bool {
-        same_target(&self.reports[0].target, &self.reports[1].target)
+        self.reports[0]
+            .target
+            .same_endpoint(&self.reports[1].target)
     }
 
     pub fn after_path(&self) -> Option<&Path> {
@@ -327,13 +329,6 @@ fn same_finding(left: &TriageFinding, right: &TriageFinding) -> bool {
     left.resource == right.resource
         && left.sample_id == right.sample_id
         && left.label == right.label
-}
-
-fn same_target(before: &TriagePlan, after: &TriagePlan) -> bool {
-    before.host.eq_ignore_ascii_case(&after.host)
-        && before.user == after.user
-        && before.port == after.port
-        && before.host_key_fingerprint == after.host_key_fingerprint
 }
 
 fn same_recipe(reports: [&TriageReport; 2], probe: usize) -> bool {

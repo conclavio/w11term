@@ -251,7 +251,16 @@ pub struct Plan {
     pub probes: [Probe; PROBES.len()],
 }
 
-#[derive(Serialize, Deserialize)]
+impl Plan {
+    pub fn same_endpoint(&self, other: &Self) -> bool {
+        self.host.eq_ignore_ascii_case(&other.host)
+            && self.user == other.user
+            && self.port == other.port
+            && self.host_key_fingerprint == other.host_key_fingerprint
+    }
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
 pub struct Probe {
     pub id: String,
     pub command: String,

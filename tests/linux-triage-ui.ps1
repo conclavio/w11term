@@ -538,6 +538,64 @@ try {
             (Find-Element "Before${dot}after triage.json") -and (Find-Element "After${dot}captured.json")
     }
     $null = Wait-CheckBox 'Changes only' On
+
+    Click 'Return to diagnostics overview'
+    Click 'Reopen captured.json'
+    $null = Wait-Until 'a standalone baseline requires a live SSH pane to repeat' {
+        $repeat = Find-Element 'Repeat and compare' $button
+        $repeat -and !$repeat.Current.IsEnabled -and (Find-Element '7 of 10 checks complete')
+    }
+    $remote = (Control @('open','--profile','palette-ssh','--activate')).pane
+    Wait-Focus $remote
+    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    $fixtureRoot = Split-Path -Parent $command
+    [IO.File]::Copy((Join-Path $State 'triage-repeat-response'), (Join-Path $fixtureRoot 'triage-response'), $true)
+    [IO.File]::Delete((Join-Path $fixtureRoot 'triage-wait-for-stop'))
+    [IO.File]::WriteAllText($command, 'waiting for repeat approval')
+    $wrongIdentity = [IO.File]::ReadAllText($report) | ConvertFrom-Json
+    $wrongIdentity.target.host_key_fingerprint = 'SHA256:other-fixture-host-key'
+    $wrongPath = Join-Path $State 'other host key.json'
+    [IO.File]::WriteAllText($wrongPath, ($wrongIdentity | ConvertTo-Json -Depth 20))
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-report','--file',$wrongPath)
+    Click 'Repeat and compare'
+    $null = Wait-Until 'a different saved host key blocks repeat before any collection' {
+        (Get-NativeTextLabels | Where-Object { $_.StartsWith('Select a connected SSH pane matching the baseline.') }) -and
+        !(Find-Element 'Run and compare' $button)
+    }
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-report','--file',$report)
+    Click 'Repeat and compare'
+    $null = Wait-Until 'repeat review names the baseline and the new collection limits' {
+        $run = Find-Element 'Run and compare' $button
+        (Find-Element "Before${dot}captured.json") -and
+        (Find-Element "60-second deadline${dot}16 KiB per output stream") -and
+        $run -and $run.Current.IsEnabled
+    }
+    Click 'Cancel repeat'
+    $null = Wait-Until 'cancel preserves the original saved report' {
+        (Find-Element '7 of 10 checks complete') -and (Find-Element 'Stopped by request') -and
+        !(Find-Element 'Run and compare' $button)
+    }
+    Click 'Repeat and compare'
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $null = Wait-Until 'repeat is disabled on a different pane' {
+        $run = Find-Element 'Run and compare' $button
+        $run -and !$run.Current.IsEnabled
+    }
+    if ([IO.File]::ReadAllText($command) -cne 'waiting for repeat approval') { throw 'Repeat started during review' }
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    Click 'Run and compare'
+    $null = Wait-Until 'run opens a comparison with the saved baseline and live observation' {
+        (Find-Element "Before${dot}captured.json") -and
+        (Find-Element "After${dot}Current collection") -and
+        (Find-Element "Peak CPU busy${dot}+32.0 pp")
+    }
+    Select-TriageChange "Peak CPU busy${dot}+32.0 pp"
+    $null = Wait-Until 'new collection and baseline show their exact measured rows' {
+        (Find-Element '3 0 0 8 40 12 46 1 1') -and (Find-Element '3 0 0 8 70 14 14 1 1')
+    }
 } finally {
     Close-FixtureApp $app
 }

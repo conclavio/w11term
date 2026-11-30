@@ -671,11 +671,18 @@ async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
         .replace("\t1000\t", "\t1793523598000\t")
         .replace("\t1010\t", "\t1793523598010\t")
         .replace("\t2000\t", "\t1793523604000\t");
+    let repeated_vmstat =
+        STANDARD.encode("r b si so us sy id wa st\n23 1 0 0 95 4 1 0 0\n3 0 0 8 70 14 14 1 1\n");
+    let repeated = stopped.replacen("\t143\tstopped\n", "\t0\n", 1).replace(
+        "ciBiIHNpIHNvIHVzIHN5IGlkIHdhIHN0CjIzIDEgMCAwIDk1IDQgMSAwIDAKMyAwIDAgOCA0MCAxMiA0NiAxIDEK",
+        &repeated_vmstat,
+    );
     fs::write(remote.path().join("triage-response"), stopped).unwrap();
     fs::write(remote.path().join("triage-wait-for-stop"), []).unwrap();
     let wire = remote.path().join("keyboard-input.bin");
     fs::write(&wire, []).unwrap();
     let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("triage-repeat-response"), repeated).unwrap();
     let command = remote.path().join("triage-command");
     fs::write(
         state.path().join("triage-command-path"),
@@ -684,8 +691,8 @@ async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
     .unwrap();
     drive_mixed_gui("linux-triage-ui.ps1", &ssh, state.path());
     assert!(command.exists());
-    assert_eq!(transports.load(Ordering::Relaxed), 1);
-    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    assert_eq!(transports.load(Ordering::Relaxed), 2);
+    assert_eq!(channels.load(Ordering::Relaxed), 4);
     assert!(fs::read(wire).unwrap().is_empty());
     server.abort();
 }
