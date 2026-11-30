@@ -200,7 +200,6 @@ impl Picker {
             .spacing(3.0)
             .margin(Thickness::xy(0.0, 4.0))
             .keyed_children(times.into_iter().chain(targets))
-            .into()
     }
 }
 
