@@ -946,6 +946,8 @@ Choose **Show history** beside an interface to compare its last two minutes of r
 
 Choose **Capture packets on** beside an interface to open a fresh capture draft for it. **Review packet capture** checks the draft against the SSH connection that supplied the interface. To use another connection, choose an interface there and review again. **Capture and save…** starts the reviewed capture after you choose a destination.
 
+Run `w11term-cli check-packet-captures` or `check-packet-excerpts` to enforce CI limits on packet counts and original bytes across saved captures. [Packet comparison limits](CONTROL.md#check-packet-comparison-limits)
+
 ## Inspect Linux disk activity
 
 Expand **Disk I/O** in SSH Health to see per-device read and write rates, time spent busy during the sample interval, and requests currently in flight. The list puts the busiest devices first. Device and partition rows can show activity from the same storage stack. A new or reset device needs two comparable readings for rates. The regular **Disk** section shows mount capacity and directory sizes. [Linux block I/O statistics](https://docs.kernel.org/admin-guide/iostats.html)

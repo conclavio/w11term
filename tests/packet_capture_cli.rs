@@ -135,6 +135,24 @@ fn an_offline_zip_round_trip_keeps_the_complete_packet_pair() {
         assert!(expanded.status.success(), "{expanded:?}");
         assert_eq!(archived.stdout, expanded.stdout);
     }
+    let budgets = [
+        "--max-packet-decrease",
+        "0",
+        "--max-original-byte-decrease",
+        "19",
+    ];
+    let archived =
+        run_from_zip(&[&["check-packet-excerpts", "share pair.zip"][..], &budgets].concat());
+    let expanded = packet_cli(
+        root,
+        &[&["check-packet-excerpts", folder][..], &budgets].concat(),
+    );
+    assert_eq!(archived.status.code(), Some(2), "{archived:?}");
+    assert_eq!(expanded.status.code(), Some(2), "{expanded:?}");
+    assert_eq!(archived.stdout, expanded.stdout);
+    let checked: Value = serde_json::from_slice(&archived.stdout).unwrap();
+    assert_eq!(checked["checks"][0]["observed"], 1);
+    assert_eq!(checked["checks"][1]["observed"], 20);
 
     let unpacked = packet_cli(
         root,
@@ -470,6 +488,165 @@ fn raw_ip_capture(pairs: impl IntoIterator<Item = (u32, u32)>) -> Vec<u8> {
         packet[16..20].copy_from_slice(&b.to_be_bytes());
         packet
     }))
+}
+
+#[test]
+fn checks_packet_and_original_byte_changes_in_both_directions() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    fs::write(root.join("before.pcap"), raw_ip_capture([(1, 2); 2])).unwrap();
+    let mut after = raw_ip_capture([(1, 2); 3]);
+    // A packet retained only 20 bytes, but its file header records 100 original bytes.
+    after[36..40].copy_from_slice(&100_u32.to_le_bytes());
+    fs::write(root.join("after.pcap"), after).unwrap();
+    let output = packet_cli(
+        root,
+        &[
+            "check-packet-captures",
+            "before.pcap",
+            "after.pcap",
+            "--max-packet-increase",
+            "1",
+            "--max-original-byte-increase",
+            "100",
+            "--max-packet-decrease",
+            "0",
+            "--max-original-byte-decrease",
+            "0",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["kind"], "w11term-packet-capture-check");
+    assert_eq!(report["version"], 1);
+    assert_eq!(report["outcome"], "passed");
+    assert_eq!(report["totals_delta"]["captured_bytes"], 20);
+    assert_eq!(report["totals_delta"]["original_bytes"], 100);
+    assert_eq!(
+        report["checks"],
+        json!([
+            {"metric": "packet_increase", "maximum": 1, "observed": 1, "outcome": "passed"},
+            {"metric": "original_byte_increase", "maximum": 100, "observed": 100, "outcome": "passed"},
+            {"metric": "packet_decrease", "maximum": 0, "observed": 0, "outcome": "passed"},
+            {"metric": "original_byte_decrease", "maximum": 0, "observed": 0, "outcome": "passed"},
+        ])
+    );
+
+    let args = [
+        "check-packet-captures",
+        "after.pcap",
+        "before.pcap",
+        "--max-packet-decrease",
+        "0",
+        "--max-original-byte-decrease",
+        "99",
+        "--output-file",
+        "gate.json",
+    ];
+    let exceeded = packet_cli(root, &args);
+    assert_eq!(exceeded.status.code(), Some(2), "{exceeded:?}");
+    let receipt: Value = serde_json::from_slice(&exceeded.stdout).unwrap();
+    assert_eq!(
+        receipt["result"]["path"],
+        root.join("gate.json").to_str().unwrap()
+    );
+    let written = fs::read(root.join("gate.json")).unwrap();
+    let report: Value = serde_json::from_slice(&written).unwrap();
+    assert_eq!(report["outcome"], "exceeded");
+    assert_eq!(report["checks"][0]["observed"], 1);
+    assert_eq!(report["checks"][1]["observed"], 100);
+    assert_eq!(packet_cli(root, &args).status.code(), Some(1));
+    assert_eq!(fs::read(root.join("gate.json")).unwrap(), written);
+}
+
+#[test]
+fn packet_budgets_report_inconclusive_when_scans_or_elapsed_coverage_are_incomplete() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let mut capture = raw_ip_capture([(1, 2); 3]);
+    fs::write(root.join("full.pcap"), &capture).unwrap();
+    capture.pop();
+    fs::write(root.join("partial.pcap"), capture).unwrap();
+    for (after, extra, exit, reason) in [
+        ("partial.pcap", &[][..], 1, Some("partial_scan")),
+        (
+            "full.pcap",
+            &["--elapsed-ns", "0:3000000000"][..],
+            1,
+            Some("incomplete_elapsed_coverage"),
+        ),
+        ("full.pcap", &["--elapsed-ns", "0:2000000000"][..], 0, None),
+    ] {
+        let output = packet_cli(
+            root,
+            &[
+                &[
+                    "check-packet-captures",
+                    "full.pcap",
+                    after,
+                    "--max-packet-increase",
+                    "0",
+                ][..],
+                extra,
+            ]
+            .concat(),
+        );
+        assert_eq!(output.status.code(), Some(exit), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["coverage_issue"], json!(reason));
+        if reason.is_some() {
+            assert_eq!(report["outcome"], "inconclusive");
+            assert!(report["checks"][0]["observed"].is_null());
+            assert!(report["totals_delta"].is_null());
+        } else {
+            assert_eq!(report["outcome"], "passed");
+            assert_eq!(report["checks"][0]["observed"], 0);
+            assert_eq!(report["window"]["end_offset_ns"], "2000000000");
+        }
+    }
+}
+
+#[test]
+fn packet_checks_validate_limits_before_opening_inputs() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    for (options, message) in [
+        (&[][..], "at least one packet comparison limit"),
+        (&["--max-packet-decrease", "-1"][..], "nonnegative integer"),
+        (
+            &["--elapsed-ns", "10:5", "--max-packet-increase", "1"][..],
+            "nonempty elapsed interval",
+        ),
+        (
+            &[
+                "--max-original-byte-increase",
+                "1",
+                "--max-original-byte-increase",
+                "2",
+            ][..],
+            "only once",
+        ),
+    ] {
+        let output = packet_cli(
+            root,
+            &[
+                &[
+                    "check-packet-captures",
+                    "missing-before.pcap",
+                    "missing-after.pcap",
+                ][..],
+                options,
+            ]
+            .concat(),
+        );
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            error["error"].as_str().unwrap().contains(message),
+            "{error}"
+        );
+    }
 }
 
 #[test]

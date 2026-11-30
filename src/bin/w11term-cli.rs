@@ -419,6 +419,11 @@ async fn main() -> ExitCode {
             packet_capture::VERIFY_REPORT_HELP
         );
         println!(
+            "{}\n{}",
+            packet_capture::CHECK_HELP,
+            packet_capture::CHECK_EXCERPTS_HELP
+        );
+        println!(
             "\n{}\n{}\n{}\n{}\n{}\n{}",
             syscall_capture::HELP,
             syscall_capture::INSPECT_HELP,

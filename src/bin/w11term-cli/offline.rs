@@ -55,6 +55,20 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
     if verb == logs::CHECK_VERB {
         return Some(run_command(args, logs::CHECK_HELP, logs::check_files));
     }
+    if verb == packet_capture::CHECK_VERB {
+        return Some(run_command(
+            args,
+            packet_capture::CHECK_HELP,
+            packet_capture::check_files,
+        ));
+    }
+    if verb == packet_capture::CHECK_EXCERPTS_VERB {
+        return Some(run_command(
+            args,
+            packet_capture::CHECK_EXCERPTS_HELP,
+            packet_capture::check_excerpts,
+        ));
+    }
     if verb == health::CHECK_HISTORY_VERB {
         return Some(run_command(
             args,

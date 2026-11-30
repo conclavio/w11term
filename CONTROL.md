@@ -2015,6 +2015,17 @@ Windows verifies the hashes, headers, and packet records of the retained files, 
 
 SFTP transfers the completed file over the existing SSH connection. w11term checks its size, SHA-256, and packet records before publishing a new local file and reports the packet count, stop reason, and available drop statistics. The private scratch files expire after the transfer lease or are cleaned up after verified receipt. `--wireshark` is optional and launches Wireshark on Windows after saving. If it cannot launch, the reply includes the saved path and the launch error. [Wireshark command-line options](https://www.wireshark.org/docs/wsug_html_chunked/ChCustCommandLine.html)
 
+#### Check packet comparison limits
+
+Use `check-packet-captures BEFORE AFTER` or `check-packet-excerpts FOLDER|ZIP` in CI. Set one or more inclusive limits with `--max-packet-increase N`, `--max-packet-decrease N`, `--max-original-byte-increase N`, or `--max-original-byte-decrease N`. Original byte totals use the packet lengths recorded before snap-length truncation. Add `--elapsed-ns START:END` to check the same elapsed interval on both sides.
+
+```powershell
+w11term-cli check-packet-captures baseline.pcap current.pcap --max-packet-increase 10 --max-original-byte-increase 65536
+w11term-cli check-packet-excerpts pair.zip --elapsed-ns '0:5000000000' --max-packet-decrease 0 --output-file packet-check.json
+```
+
+The JSON report includes both capture summaries, signed deltas when available, and the outcome of each limit. Exit code `0` means all limits passed, `2` means a limit was exceeded, and `1` means the check was inconclusive or an error occurred. Partial scans and elapsed intervals without full timestamp coverage yield an inconclusive report with unavailable observations. `--output-file` publishes the report to a new file and returns its path in a JSON receipt.
+
 ### Capture Linux syscalls
 
 In the Windows app, open **More → Diagnostics → Syscall trace viewer → Capture over SSH…**. Select a connected SSH pane, enter a Linux executable and its arguments as a JSON array of strings, and choose a working directory, preset and limits. **Review syscall capture** verifies the endpoint and shows the resolved executable and exact strace arguments. **Trace and save…** asks for a new Windows file before starting. **Stop syscall capture** ends the launched command and saves the records collected so far. The viewer opens the verified trace automatically and shows the stop reason.

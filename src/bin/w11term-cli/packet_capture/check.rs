@@ -1,0 +1,205 @@
+use super::{offline, open_comparison, open_excerpt_comparison, parse_elapsed};
+use crate::health::check_exit_code;
+use anyhow::{Context, Result, bail, ensure};
+use serde::Serialize;
+use serde_json::json;
+use std::{io::Write, ops::Range, process::ExitCode};
+use w11term::ssh::{PacketCaptureComparison, health::saved::Outcome};
+
+pub(crate) const CHECK_VERB: &str = "check-packet-captures";
+pub(crate) const CHECK_EXCERPTS_VERB: &str = "check-packet-excerpts";
+
+macro_rules! budget_help {
+    ($invocation:literal) => {
+        concat!(
+            $invocation,
+            " [--elapsed-ns START:END] [--output-file PATH]\n",
+            "Set at least one limit: --max-packet-increase N, --max-packet-decrease N, ",
+            "--max-original-byte-increase N, or --max-original-byte-decrease N.\n",
+            "Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
+        )
+    };
+}
+
+pub(crate) const CHECK_HELP: &str = budget_help!("w11term-cli check-packet-captures BEFORE AFTER");
+pub(crate) const CHECK_EXCERPTS_HELP: &str =
+    budget_help!("w11term-cli check-packet-excerpts FOLDER|ZIP");
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Metric {
+    PacketIncrease,
+    PacketDecrease,
+    OriginalByteIncrease,
+    OriginalByteDecrease,
+}
+
+impl Metric {
+    fn for_flag(flag: &str) -> Result<Self> {
+        Ok(match flag {
+            "--max-packet-increase" => Self::PacketIncrease,
+            "--max-packet-decrease" => Self::PacketDecrease,
+            "--max-original-byte-increase" => Self::OriginalByteIncrease,
+            "--max-original-byte-decrease" => Self::OriginalByteDecrease,
+            _ => bail!("Unknown packet check option {flag}"),
+        })
+    }
+
+    fn observed(self, comparison: &PacketCaptureComparison) -> Option<u64> {
+        let delta = comparison.totals_delta.as_ref()?;
+        let directed = match self {
+            Self::PacketIncrease => delta.packets,
+            Self::PacketDecrease => -delta.packets,
+            Self::OriginalByteIncrease => delta.original_bytes,
+            Self::OriginalByteDecrease => -delta.original_bytes,
+        };
+        Some(directed.max(0) as u64)
+    }
+}
+
+#[derive(Serialize)]
+struct Evaluation {
+    metric: Metric,
+    maximum: u64,
+    observed: Option<u64>,
+    outcome: Outcome,
+}
+
+#[derive(Default)]
+struct Options<'a> {
+    elapsed: Option<Range<i128>>,
+    output: Option<&'a str>,
+    budgets: Vec<(Metric, u64)>,
+}
+
+impl<'a> Options<'a> {
+    fn parse(args: &'a [String]) -> Result<Self> {
+        let mut options = Self::default();
+        let mut args = args.iter().map(String::as_str);
+        while let Some(flag) = args.next() {
+            let value = args
+                .next()
+                .filter(|value| !value.is_empty() && !value.starts_with("--"))
+                .with_context(|| format!("{flag} requires a value"))?;
+            match flag {
+                "--output-file" => {
+                    ensure!(
+                        options.output.replace(value).is_none(),
+                        "Specify {flag} only once"
+                    );
+                }
+                "--elapsed-ns" => {
+                    let elapsed = parse_elapsed(value)?;
+                    ensure!(!elapsed.is_empty(), "Choose a nonempty elapsed interval");
+                    ensure!(
+                        options.elapsed.replace(elapsed).is_none(),
+                        "Specify {flag} only once"
+                    );
+                }
+                _ => {
+                    let metric = Metric::for_flag(flag)?;
+                    ensure!(
+                        options
+                            .budgets
+                            .iter()
+                            .all(|&(current, _)| current != metric),
+                        "Specify {flag} only once"
+                    );
+                    let maximum = value
+                        .parse::<u64>()
+                        .with_context(|| format!("{flag} requires a nonnegative integer"))?;
+                    options.budgets.push((metric, maximum));
+                }
+            }
+        }
+        ensure!(
+            !options.budgets.is_empty(),
+            "Specify at least one packet comparison limit"
+        );
+        Ok(options)
+    }
+}
+
+pub(crate) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
+    let [before, after, options @ ..] = args else {
+        bail!("Provide the Before and After captures");
+    };
+    ensure!(
+        [before, after]
+            .into_iter()
+            .all(|path| !path.is_empty() && !path.starts_with("--")),
+        "Provide the Before and After captures"
+    );
+    run(Options::parse(options)?, stdout, |elapsed| {
+        open_comparison(before, after, elapsed)
+    })
+}
+
+pub(crate) fn check_excerpts(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
+    let (source, options) = args
+        .split_first()
+        .filter(|(source, _)| !source.is_empty() && !source.starts_with("--"))
+        .context("Provide a packet excerpt folder or ZIP")?;
+    run(Options::parse(options)?, stdout, |elapsed| {
+        open_excerpt_comparison(source, elapsed)
+    })
+}
+
+fn run(
+    options: Options<'_>,
+    stdout: &mut dyn Write,
+    compare: impl FnOnce(Option<Range<i128>>) -> Result<PacketCaptureComparison>,
+) -> Result<ExitCode> {
+    let comparison = compare(options.elapsed)?;
+    let checks: Vec<_> = options
+        .budgets
+        .into_iter()
+        .map(|(metric, maximum)| {
+            let observed = metric.observed(&comparison);
+            let outcome = match observed {
+                None => Outcome::Inconclusive,
+                Some(value) if value > maximum => Outcome::Exceeded,
+                Some(_) => Outcome::Passed,
+            };
+            Evaluation {
+                metric,
+                maximum,
+                observed,
+                outcome,
+            }
+        })
+        .collect();
+    let coverage_issue = if comparison.totals_delta.is_some() {
+        None
+    } else if !comparison.before.complete || !comparison.after.complete {
+        Some("partial_scan")
+    } else {
+        Some("incomplete_elapsed_coverage")
+    };
+    let outcome = if coverage_issue.is_some() {
+        Outcome::Inconclusive
+    } else if checks
+        .iter()
+        .any(|check| check.outcome == Outcome::Exceeded)
+    {
+        Outcome::Exceeded
+    } else {
+        Outcome::Passed
+    };
+    let report = json!({
+        "kind": "w11term-packet-capture-check",
+        "version": 1,
+        "outcome": outcome,
+        "before": comparison.before,
+        "after": comparison.after,
+        "window": comparison.window,
+        "totals_delta": comparison.totals_delta,
+        "coverage_issue": coverage_issue,
+        "checks": checks,
+    });
+    offline::write_report(stdout, options.output, |output| {
+        serde_json::to_writer_pretty(&mut *output, &report)?;
+        writeln!(output)
+    })?;
+    Ok(check_exit_code(outcome))
+}
