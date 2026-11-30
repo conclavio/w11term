@@ -52,17 +52,14 @@ impl Inspection {
         self.usage.monitor(enabled);
     }
 
-    pub fn unit_file(&self) -> Option<(&str, (&str, &str))> {
+    pub fn configuration_location<'a>(&self, path: &'a str) -> Option<(&'a str, &'a str)> {
         if self.requested || self.error.is_some() {
             return None;
         }
         let Details::Service(details) = self.details.as_ref()? else {
             return None;
         };
-        Some((
-            details.unit_file.as_deref()?,
-            details.files_unit_location()?,
-        ))
+        details.configuration_location(path)
     }
 
     pub fn finish(&mut self, request: &Request, result: Result<Data, String>) {
@@ -108,7 +105,10 @@ impl Inspection {
                 fields.extend(container_details::fields(details));
             }
             Some(Details::Service(details)) => {
-                if let Some((path, _)) = self.unit_file() {
+                let can_open_files = files_allowed && pending.is_none();
+                if let Some(path) = details.unit_file.as_deref()
+                    && self.configuration_location(path).is_some()
+                {
                     let visit = self.visit.clone();
                     let path = path.to_owned();
                     fields.push(KeyedView::new(
@@ -116,18 +116,76 @@ impl Inspection {
                         Button::new()
                             .style(ButtonStyle::Subtle)
                             .horizontal_alignment(HorizontalAlignment::Left)
-                            .is_enabled(files_allowed && pending.is_none())
+                            .is_enabled(can_open_files)
                             .on_click(ctx.callback(move |_| {
                                 message(Action::OpenUnitFile(visit.clone(), path.clone()))
                             }))
                             .content("Open unit file in Files"),
                     ));
                 }
+                match &details.drop_in_paths {
+                    Some(paths) if !paths.is_empty() => {
+                        fields.push(self.drop_in_menu(paths, can_open_files, ctx))
+                    }
+                    None => fields.push(KeyedView::new(
+                        "drop-ins",
+                        caption("Could not read systemd drop-in paths"),
+                    )),
+                    _ => {}
+                }
                 fields.extend(service_details::fields(details));
             }
             None => {}
         }
         fields
+    }
+
+    fn drop_in_menu(
+        &self,
+        paths: &[String],
+        enabled: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> KeyedView {
+        let choices: Vec<_> = paths
+            .iter()
+            .map(|path| {
+                (
+                    diagnostics::safe_text(path),
+                    (enabled && self.configuration_location(path).is_some()).then(|| path.clone()),
+                )
+            })
+            .collect();
+        let items = choices
+            .iter()
+            .enumerate()
+            .map(|(index, (label, path))| {
+                if path.is_some() {
+                    MenuItem::item(index, label.clone())
+                } else {
+                    MenuItem::disabled(index, label.clone())
+                }
+            })
+            .collect::<Vec<_>>();
+        let visit = self.visit.clone();
+        let menu = Menu::new(
+            items,
+            ctx.callback(move |label: String| {
+                choices
+                    .iter()
+                    .find_map(|(name, path)| (name == &label).then_some(path.as_ref()).flatten())
+                    .map_or(Message::ControlIdle, |path| {
+                        message(Action::OpenUnitFile(visit.clone(), path.clone()))
+                    })
+            }),
+        );
+        KeyedView::new(
+            "drop-ins",
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .content("Drop-ins")
+                .menu(menu),
+        )
     }
 
     fn identity(&self) -> View {

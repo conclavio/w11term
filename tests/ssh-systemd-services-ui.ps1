@@ -200,6 +200,19 @@ try {
     $null = Wait-Until 'the unit file stays selected in its containing folder' {
         (Find-Element "worker's unit.service") -and (Find-Element "/etc/systemd/service units")
     }
+    [IO.File]::WriteAllText($mode, 'ok')
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
+    Click-Service 'Systemd services'
+    Click-Service 'Inspect service worker@demo.service'
+    $overridePath = "/etc/systemd/service units/worker overrides.d/90-operator's override.conf"
+    Invoke-Button (Get-NativeMenuAction 'Drop-ins' $overridePath)
+    $null = Wait-Until 'opens the selected drop-in among the reported paths' {
+        $field = Find-Element 'File contents'
+        if (!$field -or $field.Current.AutomationId -ne 'sftp-preview-text') { return }
+        $text = $field.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+        $text.Contains('# Exact selected drop-in') -and $text.Contains('Nice=9')
+    }
+    Assert-LiveShell 'shell-after-drop-in-preview/'
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

@@ -1257,8 +1257,7 @@ impl TerminalApp {
             .filter(|browser| !browser.pending())
             .and_then(|browser| browser.inspection.as_ref())
             .filter(|inspection| Arc::ptr_eq(&inspection.visit, visit))
-            .and_then(|inspection| inspection.unit_file())
-            .and_then(|(current, location)| (current == path).then_some(location));
+            .and_then(|inspection| inspection.configuration_location(path));
         if let Some((directory, name)) = location {
             let action = FileAction::RevealText(
                 source.pane,

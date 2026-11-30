@@ -6483,6 +6483,18 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     )
     .unwrap();
     fs::write(units.join("workers unit.service"), "unrelated service file").unwrap();
+    let drop_ins = units.join("worker overrides.d");
+    fs::create_dir(&drop_ins).unwrap();
+    fs::write(
+        drop_ins.join("10-default settings.conf"),
+        "[Service]\nNice=5\n",
+    )
+    .unwrap();
+    fs::write(
+        drop_ins.join("90-operator's override.conf"),
+        "[Service]\nNice=9\n# Exact selected drop-in\n",
+    )
+    .unwrap();
     fs::write(root.join("services-mode"), "hold").unwrap();
     fs::write(root.join("service-details-mode"), "ok").unwrap();
     fs::write(
@@ -6495,6 +6507,8 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             "ExecMainExitTimestamp=Wed 2026-07-01 00:05:00 UTC\n",
             "Type=notify\nRestart=on-failure\nUnitFileState=enabled\n",
             "FragmentPath=/etc/systemd/service units/worker's unit.service\n",
+            "DropInPaths=\"/etc/systemd/service units/worker overrides.d/10-default settings.conf\" ",
+            "\"/etc/systemd/service units/worker overrides.d/90-operator's override.conf\"\n",
             "ControlGroup=/system.slice/worker.service\n",
             "MemoryCurrent=33554432\nCPUUsageNSec=1250000000\nTasksCurrent=4\n",
         ),
@@ -6559,7 +6573,7 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             .lines()
             .filter(|line| line.starts_with("details "))
             .count(),
-        4
+        5
     );
     assert_eq!(pty.lines().count(), 1);
     assert_follow_channels(root, shell, 2);

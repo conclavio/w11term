@@ -1,7 +1,10 @@
 use super::{QUERY_DEADLINE, ServiceUnit, Target, triage};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, NaiveDateTime, Utc};
-use std::{collections::BTreeMap, num::NonZeroU32};
+use std::{
+    collections::{BTreeMap, HashSet},
+    num::NonZeroU32,
+};
 use tokio::sync::oneshot;
 
 const PROBE: &str = include_str!("../../health-service-details.sh");
@@ -24,6 +27,7 @@ pub struct ServiceDetails {
     pub restart_policy: Option<String>,
     pub unit_state: Option<String>,
     pub unit_file: Option<String>,
+    pub drop_in_paths: Option<Vec<String>>,
     pub control_group: Option<String>,
     pub memory: Option<u64>,
     pub cpu_nanos: Option<u64>,
@@ -31,12 +35,16 @@ pub struct ServiceDetails {
 }
 
 impl ServiceDetails {
-    pub fn files_unit_location(&self) -> Option<(&str, &str)> {
-        let path = self.unit_file.as_deref()?;
+    pub fn configuration_location<'a>(&self, path: &'a str) -> Option<(&'a str, &'a str)> {
         if self.load.as_deref() == Some("masked")
             || path == "/dev/null"
             || path.contains('\\')
             || crate::profiles::bookmark_directory(path)? != path
+            || !(self.unit_file.as_deref() == Some(path)
+                || self
+                    .drop_in_paths
+                    .as_ref()
+                    .is_some_and(|paths| paths.iter().any(|file| file == path)))
         {
             return None;
         }
@@ -101,11 +109,9 @@ fn parse(requested: &ServiceUnit, output: &[u8]) -> Result<ServiceDetails> {
     let unit = ServiceUnit::parse(name)?;
     ensure!(
         unit == *requested
-            || property("Names").is_some_and(|names| {
-                names
-                    .split_ascii_whitespace()
-                    .any(|name| name == requested.name())
-            }),
+            || property("Names")
+                .and_then(shlex::split)
+                .is_some_and(|names| { names.iter().any(|name| name == requested.name()) }),
         "Systemd no longer reports the selected service"
     );
     ensure!(
@@ -149,11 +155,22 @@ fn parse(requested: &ServiceUnit, output: &[u8]) -> Result<ServiceDetails> {
         restart_policy: string("Restart"),
         unit_state: string("UnitFileState"),
         unit_file: string("FragmentPath"),
+        drop_in_paths: parse_drop_ins(property("DropInPaths").unwrap_or_default()),
         control_group: string("ControlGroup"),
         memory: number("MemoryCurrent"),
         cpu_nanos: number("CPUUsageNSec"),
         tasks: number("TasksCurrent"),
     })
+}
+
+fn parse_drop_ins(value: &str) -> Option<Vec<String>> {
+    // systemctl shell-quotes string arrays. Decode the reported words as text.
+    let paths = shlex::split(value)?;
+    let mut seen = HashSet::new();
+    paths
+        .iter()
+        .all(|path| path.starts_with('/') && path.ends_with(".conf") && seen.insert(path))
+        .then_some(paths)
 }
 
 #[cfg(test)]
@@ -215,11 +232,14 @@ mod tests {
                 .as_bytes(),
         )?;
         assert_eq!(
-            details.files_unit_location(),
+            details.configuration_location("/run/service units/worker's café.service"),
             Some(("/run/service units", "worker's café.service"))
         );
         details.unit_file = Some("/worker.service".into());
-        assert_eq!(details.files_unit_location(), Some(("/", "worker.service")));
+        assert_eq!(
+            details.configuration_location("/worker.service"),
+            Some(("/", "worker.service"))
+        );
         for path in [
             "/",
             "/dev/null",
@@ -233,11 +253,41 @@ mod tests {
             "[unprintable]",
         ] {
             details.unit_file = Some(path.into());
-            assert!(details.files_unit_location().is_none(), "{path:?}");
+            assert!(details.configuration_location(path).is_none(), "{path:?}");
         }
         details.unit_file = Some("/worker.service".into());
         details.load = Some("masked".into());
-        assert!(details.files_unit_location().is_none());
+        assert!(details.configuration_location("/worker.service").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn decodes_literal_drop_ins_in_systemd_order_and_checks_exact_membership() -> Result<()> {
+        let unit = ServiceUnit::parse(r"worker@host\x2dgroup.service")?;
+        let output = r#"Id=worker@group.service
+Names=worker@group.service "worker@host\\x2dgroup.service"
+FragmentPath=/lib/systemd/system/worker@.service
+DropInPaths="/run/worker overrides/10-initial.conf" "/etc/worker@.service.d/90-admin's café \$1.conf"
+"#;
+        let details = parse(&unit, output.as_bytes())?;
+        let first = "/run/worker overrides/10-initial.conf";
+        let second = "/etc/worker@.service.d/90-admin's café $1.conf";
+        let paths = details.drop_in_paths.as_ref().unwrap();
+        assert_eq!(paths, &[first, second]);
+        assert_eq!(
+            details.configuration_location(second),
+            Some(("/etc/worker@.service.d", "90-admin's café $1.conf"))
+        );
+        assert_eq!(details.configuration_location("/etc/other.conf"), None);
+        assert_eq!(parse_drop_ins(""), Some(Vec::new()));
+        for malformed in [
+            "/run/invalid name.conf",
+            "\"/run/unfinished.conf",
+            "/run/duplicate.conf /run/duplicate.conf",
+            "/run/not-a-drop-in.service",
+        ] {
+            assert!(parse_drop_ins(malformed).is_none(), "{malformed:?}");
+        }
         Ok(())
     }
 }
