@@ -92,6 +92,16 @@ impl Inspection {
         details.main_process()
     }
 
+    pub fn service_invocation(&self) -> Option<(&ServiceUnit, &InvocationId)> {
+        if self.requested || self.error.is_some() || self.showing_main_process() {
+            return None;
+        }
+        let Details::Service(details) = self.details.as_ref()? else {
+            return None;
+        };
+        Some((&details.unit, details.invocation_id.as_ref()?))
+    }
+
     pub fn main_process_directory(&self, visit: &Arc<()>) -> Option<&str> {
         let process = self.main_process.as_ref()?;
         if !Arc::ptr_eq(&process.visit, visit) {
@@ -197,6 +207,21 @@ impl Inspection {
                                 message(Action::InspectMainProcess(visit.clone(), process.clone()))
                             }))
                             .content("Inspect main process"),
+                    ));
+                }
+                if let Some((_, id)) = self.service_invocation() {
+                    let visit = self.visit.clone();
+                    let id = id.clone();
+                    fields.push(KeyedView::new(
+                        "invocation-journal",
+                        Button::new()
+                            .style(ButtonStyle::Subtle)
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .is_enabled(pending.is_none())
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::OpenInvocation(visit.clone(), id.clone()))
+                            }))
+                            .content("Journal for this invocation"),
                     ));
                 }
                 if let Some(path) = details.unit_file.as_deref()

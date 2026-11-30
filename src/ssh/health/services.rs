@@ -56,6 +56,23 @@ impl ServiceUnit {
 pub enum Journal<'a> {
     System(&'a JournalFilter),
     Service(&'a ServiceUnit),
+    Invocation(&'a ServiceUnit, &'a InvocationId),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvocationId(String);
+
+impl InvocationId {
+    pub(super) fn parse(value: &str) -> Option<Self> {
+        (value.len() == 32
+            && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && value.bytes().any(|byte| byte != b'0'))
+        .then(|| Self(value.to_ascii_lowercase()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -125,12 +142,22 @@ impl Journal<'_> {
                 }
                 restriction
             }
-            Self::Service(unit) => {
+            Self::Service(unit) | Self::Invocation(unit, _) => {
                 ensure!(
                     unit.has_journal(),
                     "Select a running or installed service instance"
                 );
-                format!("--unit={}", triage::quote(unit.name()))
+                let unit = triage::quote(unit.name());
+                if let Self::Invocation(_, invocation) = self {
+                    // Explicit field matches support the same scope on releases
+                    // before journalctl added --invocation in systemd 257.
+                    let id = invocation.as_str();
+                    format!(
+                        "--system --unit={unit} -- _SYSTEMD_INVOCATION_ID={id} + OBJECT_SYSTEMD_INVOCATION_ID={id} + INVOCATION_ID={id} + USER_INVOCATION_ID={id}"
+                    )
+                } else {
+                    format!("--unit={unit}")
+                }
             }
         };
         Ok(format!(
@@ -144,6 +171,8 @@ impl Journal<'_> {
             (Self::System(_), true) => "SSH system journal history",
             (Self::Service(_), false) => "SSH service journal",
             (Self::Service(_), true) => "SSH service journal history",
+            (Self::Invocation(..), false) => "SSH service invocation journal",
+            (Self::Invocation(..), true) => "SSH service invocation journal history",
         }
     }
 }
@@ -464,6 +493,39 @@ mod tests {
             Journal::Service(&unit)
                 .command(false)?
                 .ends_with(r"--unit='worker@mount\x2dapp.service'")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn invocation_journal_pins_all_modes_to_one_id_and_unit() -> Result<()> {
+        let unit = ServiceUnit::parse("api.service")?;
+        let invocation = InvocationId::parse("ABCDEF0123456789ABCDEF0123456789").unwrap();
+        let journal = Journal::Invocation(&unit, &invocation);
+        let matches = concat!(
+            "--system --unit='api.service' -- _SYSTEMD_INVOCATION_ID=abcdef0123456789abcdef0123456789",
+            " + OBJECT_SYSTEMD_INVOCATION_ID=abcdef0123456789abcdef0123456789",
+            " + INVOCATION_ID=abcdef0123456789abcdef0123456789",
+            " + USER_INVOCATION_ID=abcdef0123456789abcdef0123456789",
+        );
+        assert!(
+            journal
+                .command(false)?
+                .ends_with(&format!("--lines=200 {matches}"))
+        );
+        let follow = journal.command(true)?;
+        assert!(follow.starts_with("exec env "));
+        assert!(follow.ends_with(&format!("--lines=200 --follow {matches}")));
+        let range = LogRange::new(
+            chrono::DateTime::from_timestamp(1_767_225_900, 0).unwrap(),
+            chrono::DateTime::from_timestamp(1_767_226_200, 0).unwrap(),
+        )?;
+        assert!(
+            journal
+                .query("", &range.journal_options())?
+                .ends_with(&format!(
+                    "--since=@1767225900 --until=@1767226199.999999 {matches}"
+                ))
         );
         Ok(())
     }

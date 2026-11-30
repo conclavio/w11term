@@ -1,9 +1,9 @@
 use super::*;
 use std::num::NonZeroU32;
 use w11term::ssh::health::{
-    CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerId, ContainerUsage, JOURNAL_LINES,
-    Journal, JournalBoot, JournalBootId, JournalFilter, JournalSeverity, LogFollow, LogRange,
-    ProcessDetails, Service, ServiceDetails, ServiceMainProcess, ServiceUnit, Target,
+    CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerId, ContainerUsage, InvocationId,
+    JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter, JournalSeverity, LogFollow,
+    LogRange, ProcessDetails, Service, ServiceDetails, ServiceMainProcess, ServiceUnit, Target,
 };
 
 mod boots;
@@ -47,6 +47,14 @@ const SYSTEM_LOG_LABELS: LogLabels = LogLabels {
     refresh: "Refresh system journal",
     loading: "Reading system journal…",
     empty: "No system journal entries available to this SSH account",
+    lines: JOURNAL_LINES,
+};
+
+const INVOCATION_LOG_LABELS: LogLabels = LogLabels {
+    name: "Invocation journal",
+    refresh: "Refresh invocation journal",
+    loading: "Reading invocation journal…",
+    empty: "No journal entries for this service invocation",
     lines: JOURNAL_LINES,
 };
 
@@ -127,19 +135,21 @@ impl InventoryTarget {
 enum LogSource {
     SystemJournal(JournalFilter),
     Target(InventoryTarget),
+    Invocation(ServiceUnit, InvocationId),
 }
 
 impl LogSource {
     fn journal_filter(&self) -> Option<&JournalFilter> {
         match self {
             Self::SystemJournal(filter) => Some(filter),
-            Self::Target(_) => None,
+            Self::Target(_) | Self::Invocation(..) => None,
         }
     }
 
     fn follow(&self, target: Target) -> anyhow::Result<LogFollow> {
         match self {
             Self::SystemJournal(filter) => target.follow_journal(Journal::System(filter)),
+            Self::Invocation(unit, id) => target.follow_journal(Journal::Invocation(unit, id)),
             Self::Target(InventoryTarget::Service(unit)) => {
                 target.follow_service_journal(unit.clone())
             }
@@ -160,6 +170,11 @@ impl LogSource {
                 Self::SystemJournal(filter) => {
                     target.journal_range_blocking(Journal::System(&filter), range, &mut cancel)
                 }
+                Self::Invocation(unit, id) => target.journal_range_blocking(
+                    Journal::Invocation(&unit, &id),
+                    range,
+                    &mut cancel,
+                ),
                 Self::Target(InventoryTarget::Service(unit)) => {
                     target.service_log_range_blocking(unit, range, &mut cancel)
                 }
@@ -172,6 +187,9 @@ impl LogSource {
             let text = match self {
                 Self::SystemJournal(filter) => {
                     target.journal_blocking(Journal::System(&filter), cancel)
+                }
+                Self::Invocation(unit, id) => {
+                    target.journal_blocking(Journal::Invocation(&unit, &id), cancel)
                 }
                 Self::Target(InventoryTarget::Service(unit)) => {
                     target.service_journal_blocking(unit, cancel)
@@ -194,6 +212,7 @@ pub enum Action {
     Log(Arc<()>, InventoryTarget),
     Inspect(Arc<()>, InventoryTarget),
     OpenUnitFile(Arc<()>, String),
+    OpenInvocation(Arc<()>, InvocationId),
     InspectMainProcess(Arc<()>, ServiceMainProcess),
     BrowseMainProcessDirectory(Arc<()>),
     MonitorContainerUsage(Arc<()>, bool),
@@ -332,6 +351,7 @@ pub(super) struct Browser {
     direct: bool,
     process: Option<(NonZeroU32, u64)>,
     inspection: Option<inspection::Inspection>,
+    invocation_return: Option<Box<Browser>>,
     history: history::History,
     pending: Option<Pending>,
     started: bool,
@@ -412,6 +432,7 @@ impl Browser {
             direct: false,
             process: None,
             inspection: None,
+            invocation_return: None,
             history: history::History::default(),
             pending: None,
             started: false,
@@ -521,7 +542,9 @@ impl Browser {
     }
 
     pub(super) fn title(&self) -> &'static str {
-        if let Some(inspection) = &self.inspection {
+        if self.invocation_return.is_some() {
+            INVOCATION_LOG_LABELS.name
+        } else if let Some(inspection) = &self.inspection {
             inspection.title()
         } else if self.system_journal() {
             SYSTEM_JOURNAL
@@ -554,7 +577,9 @@ impl Browser {
     }
 
     fn log_labels(&self) -> &LogLabels {
-        if self.system_journal() {
+        if self.invocation_return.is_some() {
+            &INVOCATION_LOG_LABELS
+        } else if self.system_journal() {
             &SYSTEM_LOG_LABELS
         } else {
             &self.kind.labels().log
@@ -734,6 +759,14 @@ impl Browser {
                             self.inspect_button(target, &name, false, ctx),
                         ));
                     }
+                }
+                LogSource::Invocation(_, id) => {
+                    body.push(KeyedView::new("selected", detail(&name, &count)));
+                    body.push(KeyedView::new(
+                        "invocation-id",
+                        caption(&format!("Invocation ID {}", id.as_str()))
+                            .is_text_selection_enabled(true),
+                    ));
                 }
             }
             if self.action_review.is_none() {
@@ -1040,6 +1073,9 @@ impl TerminalApp {
         if let Action::OpenUnitFile(visit, path) = &action {
             return self.open_health_unit_file(visit, path, ctx);
         }
+        if let Action::OpenInvocation(visit, id) = action {
+            return self.open_invocation_journal(&visit, id);
+        }
         if let Action::BrowseMainProcessDirectory(visit) = &action {
             return self.open_main_process_directory(visit, ctx);
         }
@@ -1047,6 +1083,9 @@ impl TerminalApp {
             return;
         };
         match action {
+            Action::Back if browser.invocation_return.is_some() => {
+                self.health.inventory = browser.invocation_return.take().map(|browser| *browser);
+            }
             Action::Back if let Some(inspection) = &mut browser.inspection => {
                 if !inspection.close_main_process() {
                     browser.inspection = None;
@@ -1263,6 +1302,39 @@ impl TerminalApp {
             }
             _ => {}
         }
+    }
+
+    fn open_invocation_journal(&mut self, visit: &Arc<()>, id: InvocationId) {
+        let Some(unit) = self
+            .health
+            .inventory
+            .as_ref()
+            .filter(|browser| !browser.pending() && browser.invocation_return.is_none())
+            .and_then(|browser| browser.inspection.as_ref())
+            .filter(|inspection| Arc::ptr_eq(&inspection.visit, visit))
+            .and_then(|inspection| inspection.service_invocation())
+            .filter(|(_, observed)| observed == &id)
+            .map(|(unit, _)| unit.clone())
+        else {
+            return;
+        };
+        let mut parent = self
+            .health
+            .inventory
+            .take()
+            .expect("service inspection is open");
+        if let Some(log) = &mut parent.log {
+            log.pause_follow();
+        }
+        let mut browser = Browser {
+            invocation_return: Some(Box::new(parent)),
+            direct: true,
+            return_label: "Back to service details",
+            ..Browser::new(Kind::Systemd)
+        };
+        let name = unit.name().to_owned();
+        browser.select_log(LogSource::Invocation(unit, id), name);
+        self.health.inventory = Some(browser);
     }
 
     fn open_health_unit_file(&mut self, visit: &Arc<()>, path: &str, ctx: &ComponentContext<Self>) {

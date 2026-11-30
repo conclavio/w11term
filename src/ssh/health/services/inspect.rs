@@ -1,4 +1,4 @@
-use super::{QUERY_DEADLINE, ServiceUnit, Target, triage};
+use super::{InvocationId, QUERY_DEADLINE, ServiceUnit, Target, triage};
 use crate::ssh::health::ServiceMainProcess;
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -20,7 +20,7 @@ pub struct ServiceDetails {
     pub sub: Option<String>,
     pub result: Option<String>,
     pub main_pid: Option<NonZeroU32>,
-    invocation_id: Option<String>,
+    pub invocation_id: Option<InvocationId>,
     pub main_exit: Option<MainExit>,
     pub restarts: Option<u64>,
     pub started: Option<DateTime<Utc>>,
@@ -38,7 +38,11 @@ pub struct ServiceDetails {
 
 impl ServiceDetails {
     pub fn main_process(&self) -> Option<ServiceMainProcess> {
-        ServiceMainProcess::new(&self.unit, self.main_pid?, self.invocation_id.as_deref()?)
+        Some(ServiceMainProcess::new(
+            &self.unit,
+            self.main_pid?,
+            self.invocation_id.clone()?,
+        ))
     }
 
     pub fn configuration_location<'a>(&self, path: &'a str) -> Option<(&'a str, &'a str)> {
@@ -153,7 +157,7 @@ fn parse(requested: &ServiceUnit, output: &[u8]) -> Result<ServiceDetails> {
         sub: string("SubState"),
         result: string("Result"),
         main_pid: property("MainPID").and_then(|value| value.parse().ok()),
-        invocation_id: string("InvocationID"),
+        invocation_id: property("InvocationID").and_then(InvocationId::parse),
         main_exit: main_exit(),
         restarts: number("NRestarts"),
         started: time("ExecMainStartTimestamp"),

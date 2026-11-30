@@ -6526,6 +6526,16 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     fs::write(root.join("pty-trace"), []).unwrap();
     fs::write(root.join("live-log-trace"), []).unwrap();
     fs::write(
+        root.join("invocation-journal-output"),
+        "2026-11-29T04:14:12-0800 worker[42]: pinned invocation ready\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("live-log-invocation-output"),
+        "pinned invocation follow\n",
+    )
+    .unwrap();
+    fs::write(
         root.join("live-log-output"),
         "initial journal follow line\n",
     )
@@ -6563,7 +6573,7 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             .filter_map(|line| line.split_once(' '))
             .filter(|(kind, _)| matches!(
                 *kind,
-                "services" | "journal" | "details" | "main-process"
+                "services" | "journal" | "details" | "main-process" | "invocation-journal"
             ))
             .all(|(_, channel)| channel != shell)
     );
@@ -6594,7 +6604,14 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         3
     );
     assert_eq!(pty.lines().count(), 1);
-    assert_follow_channels(root, shell, 2);
+    assert_eq!(
+        trace
+            .lines()
+            .filter(|line| line.starts_with("invocation-journal "))
+            .count(),
+        2
+    );
+    assert_follow_channels(root, shell, 3);
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
     server.abort();
 }

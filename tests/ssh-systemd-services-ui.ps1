@@ -24,9 +24,13 @@ function Assert-LiveShell([string]$Marker) {
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3',$Marker)
 }
 
-function Has-JournalText([string]$Marker) {
-    $result = Find-Element 'Service journal'
-    $result -and $result.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains($Marker)
+function Has-JournalText([string]$Marker, [string]$Scope = 'Service journal') {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $condition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'ssh-inventory-log')
+    $result = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    $result -and $result.Current.Name -ceq $Scope -and
+        $result.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains($Marker)
 }
 
 function Get-ServiceDetails([string]$Section) {
@@ -162,6 +166,26 @@ try {
     $null = Wait-Until 'previous match restores the earlier line' { Find-Element $firstMatch }
     Click-Service 'Inspect service worker@demo.service'
     $null = Wait-Until 'details can also open from the selected service journal' { Get-ServiceDetails 'runtime' }
+    Click-Service 'Journal for this invocation'
+    $null = Wait-Until 'the pinned ID and only its journal entries are displayed' {
+        (Find-Element 'Invocation ID 0123456789abcdef0123456789abcdef') -and
+            (Has-JournalText 'pinned invocation ready' 'Invocation journal') -and
+            !(Has-JournalText 'exact service marker' 'Invocation journal')
+    }
+    Click-Service 'Refresh invocation journal'
+    $null = Wait-Until 'refresh uses the identical invocation filter' {
+        @([IO.File]::ReadAllLines($trace) | Where-Object { $_ -like 'invocation-journal *' }).Count -eq 2 -and
+            (Has-JournalText 'pinned invocation ready' 'Invocation journal')
+    }
+    Click-Service 'Follow log'
+    $invocationChannel = Wait-LiveLogChannel $followTrace 1
+    $null = Wait-Until 'the invocation follow stream is visible' {
+        Has-JournalText 'pinned invocation follow' 'Invocation journal'
+    }
+    Assert-LiveShell 'shell-during-invocation-follow/'
+    Click-Service 'Back to service details'
+    Wait-LiveLogClose $followTrace $invocationChannel
+    $null = Wait-Until 'Back restores the service inspector' { Get-ServiceDetails 'runtime' }
     Click-Service 'Back to service journal'
     $null = Wait-Until 'service journal keeps the selected result after inspection' {
         (Find-Element $firstMatch) -and (Has-JournalText 'Worker [ready] first')
@@ -176,7 +200,7 @@ try {
     }
     Assert-LiveShell 'shell-after-journal-denial/'
     Click-Service 'Follow log'
-    $firstChannel = Wait-LiveLogChannel $followTrace 1
+    $firstChannel = Wait-LiveLogChannel $followTrace 2
     $null = Wait-Until 'follow starts with the current tail' {
         (Find-Element 'Following live output') -and (Has-JournalText 'initial journal follow line')
     }
@@ -193,7 +217,7 @@ try {
     Click-Service 'Find'
     $null = Wait-Until 'retained journal lines are searchable' { Find-Element "Match 1 of 1${dot}line 2" }
     Click-Service 'Follow log'
-    $secondChannel = Wait-LiveLogChannel $followTrace 2
+    $secondChannel = Wait-LiveLogChannel $followTrace 3
     $null = Wait-Until 'resume shows output received during pause without duplicates' {
         $log = Find-Element 'Service journal'
         if ($log) {

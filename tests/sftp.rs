@@ -44,6 +44,14 @@ fn trace_live_log(root: &Path, event: &str) -> anyhow::Result<()> {
 const PREVIOUS_JOURNAL_BOOT: &str = "9bad41f738254cc5b7e928eba53a1615";
 
 #[cfg(feature = "ui-smoke")]
+const INVOCATION_JOURNAL_FILTER: &str = concat!(
+    " --system --unit='worker@canonical.service' -- _SYSTEMD_INVOCATION_ID=0123456789abcdef0123456789abcdef",
+    " + OBJECT_SYSTEMD_INVOCATION_ID=0123456789abcdef0123456789abcdef",
+    " + INVOCATION_ID=0123456789abcdef0123456789abcdef",
+    " + USER_INVOCATION_ID=0123456789abcdef0123456789abcdef",
+);
+
+#[cfg(feature = "ui-smoke")]
 fn system_journal_fixture(root: &Path, command: &str, base: &str) -> Option<&'static str> {
     if !root.join("system-journal-mode").is_file() {
         return None;
@@ -424,6 +432,10 @@ impl server::Handler for Peer {
             && command.starts_with("exec env LC_ALL=C ")
         {
             let docker = command.contains("docker container logs ");
+            let invocation = self.root.join("invocation-journal-output").is_file()
+                && command.strip_prefix(
+                    "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow",
+                ) == Some(INVOCATION_JOURNAL_FILTER);
             let system = system_journal_fixture(
                 &self.root,
                 command,
@@ -439,6 +451,7 @@ impl server::Handler for Peer {
                 command
                     == "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow --unit='worker@demo.service'"
                     || system.is_some()
+                    || invocation
             };
             trace_live_log(&self.root, &format!("follow {c} {command}"))?;
             if !exact {
@@ -449,7 +462,12 @@ impl server::Handler for Peer {
             let handle = s.handle();
             let root = self.root.clone();
             tokio::spawn(async move {
-                let output = root.join(format!("live-log{}-output", system.unwrap_or_default()));
+                let suffix = if invocation {
+                    "-invocation"
+                } else {
+                    system.unwrap_or_default()
+                };
+                let output = root.join(format!("live-log{suffix}-output"));
                 let _ = tokio::time::timeout(Duration::from_secs(20), async {
                     let mut sent = 0;
                     if docker {
@@ -1100,6 +1118,26 @@ impl server::Handler for Peer {
             };
             s.channel_success(c)?;
             s.data(c, response)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(body) = fs::read(self.root.join("invocation-journal-output"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.strip_prefix(
+                "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200",
+            ) == Some(INVOCATION_JOURNAL_FILTER)
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("services-trace"))?,
+                "invocation-journal {c}"
+            )?;
+            s.channel_success(c)?;
+            s.data(c, body)?;
             s.exit_status_request(c, 0)?;
             s.eof(c)?;
             s.close(c)?;

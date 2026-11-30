@@ -1,7 +1,9 @@
 from datetime import datetime
+import json
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import uuid
 
 
@@ -81,6 +83,47 @@ def check_drop_ins():
         root("rmdir", "--", directory)
 
 
+def check_invocation_journal():
+    unit = f"w11term-journal-{uuid.uuid4().hex}.service"
+    messages = ("w11term first service run", "w11term second service run")
+    for message in messages:
+        root("systemd-run", "--quiet", "--wait", "--collect", f"--unit={unit}",
+             "--property=StandardOutput=journal", "/bin/echo", message)
+        # The next transient run can reuse the unit once the manager collects it.
+        for _ in range(25):
+            status = subprocess.run(
+                ["systemctl", "show", "--property=LoadState", "--value", "--", unit],
+                capture_output=True, text=True, timeout=3,
+            )
+            if status.stdout.strip() == "not-found":
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError(f"Transient unit was not collected: {unit}")
+    root("journalctl", "--sync")
+    journal = ["sudo", "-n", "journalctl", "--no-pager", "--quiet", "--output=json",
+               "--system", f"--unit={unit}"]
+    output = subprocess.check_output(journal, text=True, timeout=12)
+    observed = {
+        entry["MESSAGE"]: entry["_SYSTEMD_INVOCATION_ID"]
+        for entry in map(json.loads, output.splitlines())
+        if entry.get("MESSAGE") in messages
+    }
+    assert observed.keys() == set(messages), observed
+    assert observed[messages[0]] != observed[messages[1]], observed
+    id = observed[messages[0]]
+    filtered = subprocess.check_output(
+        [*journal, "--", f"_SYSTEMD_INVOCATION_ID={id}", "+",
+         f"OBJECT_SYSTEMD_INVOCATION_ID={id}", "+", f"INVOCATION_ID={id}", "+",
+         f"USER_INVOCATION_ID={id}"],
+        text=True,
+        timeout=12,
+    )
+    result = [entry["MESSAGE"] for entry in map(json.loads, filtered.splitlines())]
+    assert messages[0] in result and messages[1] not in result, result
+
+
 if __name__ == "__main__":
     check_live_service()
     check_drop_ins()
+    check_invocation_journal()

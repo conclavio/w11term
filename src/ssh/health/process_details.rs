@@ -1,4 +1,4 @@
-use super::{ServiceUnit, Target, triage};
+use super::{InvocationId, ServiceUnit, Target, triage};
 use anyhow::{Context, Result, ensure};
 use std::{num::NonZeroU32, str, time::Duration};
 use tokio::sync::oneshot;
@@ -34,19 +34,16 @@ pub struct ProcessDetails {
 pub struct ServiceMainProcess {
     pub pid: NonZeroU32,
     unit: ServiceUnit,
-    invocation: String,
+    invocation: InvocationId,
 }
 
 impl ServiceMainProcess {
-    pub(super) fn new(unit: &ServiceUnit, pid: NonZeroU32, invocation: &str) -> Option<Self> {
-        (invocation.len() == 32
-            && invocation.bytes().all(|byte| byte.is_ascii_hexdigit())
-            && invocation.bytes().any(|byte| byte != b'0'))
-        .then(|| Self {
+    pub(super) fn new(unit: &ServiceUnit, pid: NonZeroU32, invocation: InvocationId) -> Self {
+        Self {
             pid,
             unit: unit.clone(),
-            invocation: invocation.into(),
-        })
+            invocation,
+        }
     }
 
     fn command(&self) -> String {
@@ -56,7 +53,7 @@ impl ServiceMainProcess {
             self.pid,
             triage::quote(self.unit.name()),
             COMMAND_LIMIT + 1,
-            self.invocation,
+            self.invocation.as_str(),
         )
     }
 }
@@ -200,13 +197,14 @@ mod tests {
         let unit = ServiceUnit::parse(r"worker@host\x2dgroup.service")?;
         let pid = NonZeroU32::new(42).unwrap();
         let invocation = "a".repeat(32);
-        let process = ServiceMainProcess::new(&unit, pid, &invocation).unwrap();
+        let process =
+            ServiceMainProcess::new(&unit, pid, InvocationId::parse(&invocation).unwrap());
         assert!(process.command().ends_with(&format!(
             r" w11term-health-service-main-process 42 'worker@host\x2dgroup.service' 16385 {invocation}"
         )));
-        assert!(ServiceMainProcess::new(&unit, pid, &"0".repeat(32)).is_none());
-        assert!(ServiceMainProcess::new(&unit, pid, &";".repeat(32)).is_none());
-        assert!(ServiceMainProcess::new(&unit, pid, "bad").is_none());
+        assert!(InvocationId::parse(&"0".repeat(32)).is_none());
+        assert!(InvocationId::parse(&";".repeat(32)).is_none());
+        assert!(InvocationId::parse("bad").is_none());
         assert!(SERVICE_PROBE.ends_with("check_service_main\n"));
         Ok(())
     }

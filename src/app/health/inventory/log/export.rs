@@ -103,6 +103,10 @@ impl Capture {
             LogSource::Target(InventoryTarget::Service(_)) => {
                 (format!("Systemd journal for {name}"), None)
             }
+            LogSource::Invocation(_, id) => (
+                format!("Systemd journal for {name} · Invocation {}", id.as_str()),
+                None,
+            ),
             LogSource::Target(InventoryTarget::Container(id)) => (
                 format!("Docker logs for {name}"),
                 Some(id.full().to_owned()),
