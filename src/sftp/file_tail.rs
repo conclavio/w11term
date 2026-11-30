@@ -9,6 +9,8 @@ pub struct FileTail {
     pub text: String,
     pub file_size: u64,
     pub omitted_prefix: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial_first_line: bool,
 }
 
 impl Engine {
@@ -46,11 +48,12 @@ impl Engine {
                 offset += reply.data.len() as u64;
                 bytes.extend_from_slice(&reply.data);
             }
-            let (text, omitted_prefix) = tail_text(&bytes, clipped)?;
+            let (text, omitted_prefix, partial_first_line) = tail_text(&bytes, clipped)?;
             Ok(FileTail {
                 text: text.to_owned(),
                 file_size: size,
                 omitted_prefix,
+                partial_first_line,
             })
         }
         .await;
@@ -60,7 +63,8 @@ impl Engine {
     }
 }
 
-fn tail_text(mut bytes: &[u8], clipped: bool) -> Result<(&str, bool)> {
+fn tail_text(mut bytes: &[u8], clipped: bool) -> Result<(&str, bool, bool)> {
+    let mut partial_first_line = false;
     if clipped {
         let (&previous, rest) = bytes.split_first().context("Missing file tail boundary")?;
         bytes = rest;
@@ -71,6 +75,7 @@ fn tail_text(mut bytes: &[u8], clipped: bool) -> Result<(&str, bool)> {
                 bytes = &rest[line_break + 1..];
             } else {
                 // A single long line can occupy the whole read. Keep its readable suffix.
+                partial_first_line = true;
                 let continuation = rest
                     .iter()
                     .take(3)
@@ -94,7 +99,11 @@ fn tail_text(mut bytes: &[u8], clipped: bool) -> Result<(&str, bool)> {
         .rmatch_indices('\n')
         .nth(TAIL_LINES - 1)
         .map_or(0, |(index, _)| index + 1);
-    Ok((&text[leading..], clipped || leading != 0))
+    Ok((
+        &text[leading..],
+        clipped || leading != 0,
+        partial_first_line && leading == 0,
+    ))
 }
 
 #[cfg(test)]
@@ -103,20 +112,23 @@ mod tests {
 
     #[test]
     fn tail_keeps_complete_lines_and_utf8_at_the_file_boundaries() -> Result<()> {
-        assert_eq!(tail_text(b"", false)?, ("", false));
+        assert_eq!(tail_text(b"", false)?, ("", false, false));
         assert_eq!(
             tail_text("partial\r\nlatest 雪\r\nlast".as_bytes(), true)?,
-            ("latest 雪\r\nlast", true)
+            ("latest 雪\r\nlast", true, false)
         );
         assert_eq!(
             tail_text("\nlatest 雪\r\n".as_bytes(), true)?,
-            ("latest 雪\r\n", true)
+            ("latest 雪\r\n", true, false)
         );
         assert_eq!(
             tail_text(&[0xe9, 0x9b, 0xaa, b'x', b'y', b'\n'], true)?,
-            ("xy\n", true)
+            ("xy\n", true, true)
         );
-        assert_eq!(tail_text(b"last\n\xe9\x9b", false)?, ("last\n", false));
+        assert_eq!(
+            tail_text(b"last\n\xe9\x9b", false)?,
+            ("last\n", false, false)
+        );
         assert!(tail_text(b"corrupt\xff\nlast", false).is_err());
         assert!(tail_text(b"binary\0data", false).is_err());
         Ok(())
@@ -128,8 +140,9 @@ mod tests {
             .map(|line| format!("{line}\r\n"))
             .collect::<String>();
         for input in [text.as_str(), text.trim_end_matches("\r\n")] {
-            let (tail, omitted) = tail_text(input.as_bytes(), false)?;
+            let (tail, omitted, partial) = tail_text(input.as_bytes(), false)?;
             assert!(omitted);
+            assert!(!partial);
             assert_eq!(tail.lines().count(), 200);
             assert!(tail.starts_with("1\r\n"));
             assert_eq!(tail.lines().last(), Some("200"));

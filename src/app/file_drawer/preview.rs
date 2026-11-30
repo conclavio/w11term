@@ -1,6 +1,10 @@
 use super::*;
-use crate::app::text_diff::{Difference, Edit};
+use crate::app::{
+    log_text::TimestampFormat,
+    text_diff::{Difference, Edit},
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::fmt::Write as _;
 use w11term::sftp::{FileTail, FileTextMatch, PermissionReview};
@@ -83,6 +87,7 @@ struct TailView {
     read: Option<TailRead>,
     end: ElementRef<Grid>,
     scroll_pending: bool,
+    timestamps: TimestampFormat,
 }
 
 impl TailView {
@@ -95,6 +100,26 @@ impl TailView {
             self.scroll_pending = false;
         }
     }
+}
+
+fn display_tail(tail: &FileTail, timestamps: TimestampFormat) -> Cow<'_, str> {
+    if timestamps == TimestampFormat::Server {
+        return Cow::Borrowed(&tail.text);
+    }
+    let mut display = String::with_capacity(tail.text.len());
+    for (index, line) in tail.text.split_inclusive('\n').enumerate() {
+        if index == 0 && tail.partial_first_line {
+            display.push_str(line);
+        } else {
+            let contents = line
+                .strip_suffix("\r\n")
+                .or_else(|| line.strip_suffix('\n'))
+                .unwrap_or(line);
+            display.push_str(&timestamps.for_line(contents));
+            display.push_str(&line[contents.len()..]);
+        }
+    }
+    Cow::Owned(display)
 }
 
 struct ImagePreview {
@@ -468,6 +493,10 @@ impl EntryPreview {
                     }
                     Contents::Image(image) => image.view(self.target.name()),
                     Contents::Tail(tail) => {
+                        let timestamps = self
+                            .tail
+                            .as_ref()
+                            .map_or_else(TimestampFormat::default, |view| view.timestamps);
                         let size = format!("File size  {} bytes", tail.file_size);
                         let summary = if tail.omitted_prefix {
                             format!("{size} · Earlier text omitted")
@@ -476,7 +505,7 @@ impl EntryPreview {
                         };
                         StackPanel::new().spacing(6.0).children((
                             TextBlock::new().text(summary),
-                            self.full_text_view(&tail.text),
+                            self.full_text_view(&display_tail(tail, timestamps)),
                         ))
                     }
                 };
@@ -563,6 +592,18 @@ impl EntryPreview {
                     let following = tail.following();
                     let manual = tail.read == Some(TailRead::Manual);
                     let ready = !matches!(self.content, Contents::Loading);
+                    fields.push(KeyedView::new(
+                        "tail-timestamps",
+                        CheckBox::new()
+                            .is_enabled(matches!(self.content, Contents::Tail(_)))
+                            .is_checked(tail.timestamps == TimestampFormat::Windows)
+                            .on_is_checked_changed(context.callback(move |enabled| {
+                                Message::Files(FileAction::SetTailLocalTimestamps(
+                                    pane, generation, serial, enabled,
+                                ))
+                            }))
+                            .content("Windows local timestamps"),
+                    ));
                     fields.push(KeyedView::new(
                         "tail-actions",
                         StackPanel::new()
@@ -1247,6 +1288,23 @@ impl FileDrawer {
             preview.view.take();
         }
         Some(Operation::PreviewTail { path })
+    }
+
+    pub(super) fn set_tail_local_timestamps(&mut self, serial: u64, enabled: bool) {
+        if let Some(preview) = self
+            .preview
+            .as_mut()
+            .filter(|preview| preview.serial == serial)
+            && let Some(tail) = preview.tail.as_mut()
+            && enabled != (tail.timestamps == TimestampFormat::Windows)
+        {
+            tail.timestamps = if enabled {
+                TimestampFormat::Windows
+            } else {
+                TimestampFormat::Server
+            };
+            preview.view.take();
+        }
     }
 
     pub(super) fn set_tail_follow(

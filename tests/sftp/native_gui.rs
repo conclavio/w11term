@@ -3976,7 +3976,14 @@ async fn native_sftp_tail_opens_from_the_listing_and_search_and_picks_up_rotatio
     let parent = root.join("shell directory");
     fs::create_dir_all(&parent).unwrap();
     let log = parent.join("server 雪.log");
-    fs::write(&log, format!("{}\ninitial line\n", "x".repeat(512 * 1024))).unwrap();
+    fs::write(
+        &log,
+        format!(
+            "{}\n2026-01-01T00:05:00.125Z winter\r\n2026-07-01T00:05:00.125Z summer\ninitial line\n",
+            "x".repeat(512 * 1024)
+        ),
+    )
+    .unwrap();
     let trace = root.join("transfer-trace");
     fs::write(&trace, []).unwrap();
     let state = tempfile::tempdir().unwrap();

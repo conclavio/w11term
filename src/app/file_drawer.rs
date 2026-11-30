@@ -153,6 +153,7 @@ pub enum FileAction {
     Preview(u64, u64, FileTarget, PreviewKind),
     RefreshTail(u64, u64, u64),
     SetTailFollow(u64, u64, u64, bool),
+    SetTailLocalTimestamps(u64, u64, u64, bool),
     PollTail(u64, u64, u64),
     Log(u64, u64, u64, log_document::Action),
     Markdown(u64, u64, u64, markdown::Action),
@@ -3546,6 +3547,7 @@ impl TerminalApp {
             | Preview(id, ..)
             | RefreshTail(id, ..)
             | SetTailFollow(id, ..)
+            | SetTailLocalTimestamps(id, ..)
             | PollTail(id, ..)
             | Log(id, ..)
             | Markdown(id, ..)
@@ -3736,6 +3738,7 @@ impl TerminalApp {
                     | Sort(..)
                     | OptionsExpanded(..)
                     | Log(..)
+                    | SetTailLocalTimestamps(..)
                     | Markdown(..)
                     | ShowTransfer(..)
             );
@@ -4491,6 +4494,11 @@ impl TerminalApp {
                 SetTailFollow(_, generation, serial, enabled) => {
                     if may_open_dialog && generation == files.generation {
                         files.set_tail_follow(pane, serial, enabled, context);
+                    }
+                }
+                SetTailLocalTimestamps(_, generation, serial, enabled) => {
+                    if may_open_dialog && generation == files.generation {
+                        files.set_tail_local_timestamps(serial, enabled);
                     }
                 }
                 action @ (RefreshTail(_, generation, serial) | PollTail(_, generation, serial)) => {
