@@ -73,6 +73,7 @@ pub(super) enum Purpose {
     SshHealthIntervalComparison,
     SshHealthComparisonArchive,
     SshHealthHistoryComparisonArchive,
+    SshHealthHistoryComparisonMarkdown,
     OpenHealthBaseline,
     GroupJsonReport(String),
     GroupRunComparison(String),
@@ -1093,6 +1094,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshHealthIntervalComparison
             | Purpose::SshHealthComparisonArchive
             | Purpose::SshHealthHistoryComparisonArchive
+            | Purpose::SshHealthHistoryComparisonMarkdown
             | Purpose::GroupJsonReport(_)
             | Purpose::GroupRunComparison(_)
             | Purpose::FolderComparison
@@ -1175,6 +1177,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         "ssh-health-history-comparison.json",
                         w!("json"),
                     ),
+                    Purpose::SshHealthHistoryComparisonMarkdown => (
+                        w!("Export SSH Health history comparison as Markdown"),
+                        "ssh-health-history-comparison.md",
+                        w!("md"),
+                    ),
                     Purpose::GroupJsonReport(suggestion) => (
                         w!("Save SSH group results as JSON"),
                         suggestion.as_str(),
@@ -1244,6 +1251,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SavePrivatePageMarkdown(_)
                         | Purpose::SshHealthComparison
                         | Purpose::SshHealthIntervalComparison
+                        | Purpose::SshHealthHistoryComparisonMarkdown
                 ) {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                     dialog.SetFileTypes(&[COMDLG_FILTERSPEC {

@@ -1,4 +1,5 @@
 use super::{ComparisonArchive, DeviceId, Endpoint, InterfaceId, Reading, SavedHistory};
+use crate::diagnostic_text::bytes;
 use crate::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS};
 use anyhow::Result;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -13,7 +14,10 @@ use std::{
 };
 
 mod check;
+mod markdown;
 pub use check::{CheckReport, DEFAULT_MIN_SAMPLES, PeakBudget, PeakMetric};
+
+pub const RESOURCE_GROUPS: [&str; 5] = ["CPU", "Memory", "Pressure stalls", "Network", "Disk I/O"];
 
 pub struct Comparison {
     before: SavedHistory,
@@ -136,6 +140,38 @@ impl Measurement {
                 .map(|peak| (peak.value, peak.measured_intervals))
         });
         before != after
+    }
+
+    pub fn label(&self) -> String {
+        let (_, metric) = self.metric.group_and_label();
+        match &self.resource {
+            None => metric.into(),
+            Some(Resource::Core(id)) => format!("{metric} {id}"),
+            Some(Resource::Interface(id)) => {
+                let name = super::display(&String::from_utf8_lossy(&id.name));
+                format!("{name} · {metric} · Interface {}", id.index)
+            }
+            Some(Resource::Device(id)) => {
+                let (major, minor) = id.number;
+                let name = super::display(&String::from_utf8_lossy(&id.name));
+                format!(
+                    "{name} · {metric} · Device {major}:{minor} · Seq {}",
+                    id.sequence
+                )
+            }
+        }
+    }
+
+    pub fn name(&self, swapped: bool) -> String {
+        let mut label = self.label();
+        if let Some(source) = self.source {
+            label.push_str(if (source == Side::After) != swapped {
+                " · After endpoint"
+            } else {
+                " · Before endpoint"
+            });
+        }
+        label
     }
 }
 
@@ -431,6 +467,25 @@ impl Peak {
 }
 
 impl Metric {
+    pub fn group_and_label(self) -> (usize, &'static str) {
+        match self {
+            Self::TotalCpu => (0, "Total CPU"),
+            Self::CpuCore => (0, "CPU"),
+            Self::RamUsed => (1, "RAM used"),
+            Self::SwapUsed => (1, "Swap used"),
+            Self::CpuSomeStall => (2, "CPU some"),
+            Self::MemorySomeStall => (2, "Memory some"),
+            Self::MemoryFullStall => (2, "Memory full"),
+            Self::IoSomeStall => (2, "I/O some"),
+            Self::IoFullStall => (2, "I/O full"),
+            Self::NetworkReceive => (3, "RX"),
+            Self::NetworkTransmit => (3, "TX"),
+            Self::DiskBusy => (4, "Busy"),
+            Self::DiskRead => (4, "Read"),
+            Self::DiskWrite => (4, "Write"),
+        }
+    }
+
     pub fn unit(self) -> Unit {
         match self {
             Self::TotalCpu | Self::CpuCore | Self::RamUsed | Self::SwapUsed | Self::DiskBusy => {
@@ -444,6 +499,17 @@ impl Metric {
             Self::NetworkReceive | Self::NetworkTransmit | Self::DiskRead | Self::DiskWrite => {
                 Unit::BytesPerSecond
             }
+        }
+    }
+}
+
+impl Unit {
+    pub fn format_value(self, value: u64, delta: bool) -> String {
+        let suffix = if delta { " pp" } else { "%" };
+        match self {
+            Self::Percent => format!("{value}{suffix}"),
+            Self::BasisPoints => format!("{}.{:02}{suffix}", value / 100, value % 100),
+            Self::BytesPerSecond => format!("{}/s", bytes(value)),
         }
     }
 }
@@ -482,4 +548,10 @@ impl Measurement {
 fn local_timestamp(time: DateTime<FixedOffset>) -> String {
     time.with_timezone(&Local)
         .to_rfc3339_opts(SecondsFormat::AutoSi, false)
+}
+
+pub fn format_sample_time(time: DateTime<FixedOffset>) -> String {
+    time.with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M:%S %:z")
+        .to_string()
 }

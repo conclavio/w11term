@@ -9,7 +9,7 @@ use w11term::ssh::health::{
 pub(super) const COMPARE_VERB: &str = "compare-ssh-health";
 pub(super) const COMPARE_HELP: &str = "w11term-cli compare-ssh-health (BEFORE AFTER | COMPARISON) [--format markdown|json] [--changes-only] [--output-file PATH]";
 pub(super) const COMPARE_HISTORY_VERB: &str = "compare-ssh-health-history";
-pub(super) const COMPARE_HISTORY_HELP: &str = "w11term-cli compare-ssh-health-history (BEFORE AFTER | ARCHIVE) [--changes-only | --archive] [--output-file PATH]";
+pub(super) const COMPARE_HISTORY_HELP: &str = "w11term-cli compare-ssh-health-history (BEFORE AFTER | ARCHIVE) [--format json|markdown] [--changes-only | --archive] [--output-file PATH]";
 pub(super) const CHECK_VERB: &str = "check-ssh-health";
 pub(super) const CHECK_HELP: &str = "w11term-cli check-ssh-health (BEFORE AFTER | COMPARISON) [--max-cpu-increase-pp N] [--max-memory-drop-mib N] [--max-io-full-increase-pp N] [--output-file PATH]\nSpecify at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error.";
 pub(super) const CHECK_HISTORY_VERB: &str = "check-ssh-health-history";
@@ -188,6 +188,7 @@ pub(super) fn compare_histories(args: &[String], stdout: &mut dyn Write) -> Resu
     let mut flags = flags.iter().peekable();
     let mut changes_only = false;
     let mut archive = false;
+    let mut format = None;
     let mut output_file = None;
     while let Some(flag) = flags.next() {
         match flag.as_str() {
@@ -198,6 +199,15 @@ pub(super) fn compare_histories(args: &[String], stdout: &mut dyn Write) -> Resu
             "--archive" => {
                 ensure!(!archive, "specify --archive only once");
                 archive = true;
+            }
+            "--format" => {
+                ensure!(format.is_none(), "specify --format only once");
+                format = Some(
+                    flags
+                        .next_if(|arg| !arg.starts_with("--") && !arg.is_empty())
+                        .context("--format requires a value")?
+                        .as_str(),
+                );
             }
             "--output-file" => {
                 ensure!(output_file.is_none(), "specify --output-file only once");
@@ -215,10 +225,18 @@ pub(super) fn compare_histories(args: &[String], stdout: &mut dyn Write) -> Resu
         !archive || !changes_only,
         "Choose --archive or --changes-only"
     );
+    let markdown = match format {
+        None | Some("json") => false,
+        Some("markdown") => true,
+        Some(_) => bail!("--format requires json or markdown"),
+    };
+    ensure!(!archive || !markdown, "--archive requires JSON output");
     let comparison = open_history_comparison(inputs)?;
     offline::write_report(stdout, output_file, |output| {
         if archive {
             comparison.archive().write(output, false)
+        } else if markdown {
+            comparison.write_markdown(output, false, changes_only)
         } else {
             comparison.write(output, changes_only)
         }

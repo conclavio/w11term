@@ -611,6 +611,27 @@ try {
     $sources = @($inspectionPath, $recordedPath)
     try {
         foreach ($source in $sources) { [IO.File]::Move($source, "$source.moved") }
+        (Wait-CheckBox 'Changes only' Off).Toggle()
+        Click-HealthSnapshot ('Export history comparison as Markdown' + [char]0x2026)
+        $markdownDialog = Wait-OwnedDialog 'Export SSH Health history comparison as Markdown'
+        $historyMarkdownPath = Join-Path $State 'history-peak-review.md'
+        $null = Wait-Until 'choose the history Markdown path' {
+            [FixtureDialog]::SetFilename($markdownDialog, $historyMarkdownPath, 'ssh-health-history-comparison.md')
+        }
+        $null = Wait-Until 'save the history Markdown' { [FixtureDialog]::ClickButton($markdownDialog, 1) }
+        $null = Wait-Until 'history Markdown is saved' { [IO.File]::Exists($historyMarkdownPath) }
+        $historyMarkdown = [IO.File]::ReadAllText($historyMarkdownPath)
+        if (!$historyMarkdown.StartsWith('# SSH Health history comparison') -or
+            !$historyMarkdown.Contains('Before' + $dot + [char]96 + ' inspect-health-history.json ') -or
+            !$historyMarkdown.Contains('After' + $dot + [char]96 + ' recorded-health.json ') -or
+            !$historyMarkdown.Contains('Scope' + $dot + 'Changes only') -or
+            !$historyMarkdown.Contains('Before 74%' + $dot + '2 intervals measured' + $dot + $comparisonPeakTime) -or
+            !$historyMarkdown.Contains("Change $([char]0x2212)49 pp") -or
+            !$historyMarkdown.Contains('## Pressure stalls') -or
+            $historyMarkdown.Contains($State)) {
+            throw 'The history Markdown did not preserve the displayed order, coverage, and changes across resources'
+        }
+
         Click-HealthSnapshot ('Save reopenable SSH Health history comparison' + [char]0x2026)
         Save-Json (Wait-OwnedDialog 'Save SSH Health history comparison') $historyArchiveName 'ssh-health-history-comparison.json'
         $archiveText = [IO.File]::ReadAllText($historyArchive)

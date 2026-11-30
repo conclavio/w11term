@@ -148,6 +148,36 @@ fn compares_recorded_peaks_coverage_and_exact_device_identities_offline() {
     assert_eq!(disks[0]["identity"]["device_sequence"], 7);
     assert_eq!(disks[1]["identity"]["device_sequence"], 8);
     assert!(disks.iter().all(|row| row["delta"].is_null()));
+
+    let markdown = compare_history(
+        dir,
+        &[
+            "before file.json",
+            "after.json",
+            "--format",
+            "markdown",
+            "--changes-only",
+        ],
+    );
+    assert!(markdown.status.success(), "{:?}", markdown);
+    let markdown = String::from_utf8(markdown.stdout).unwrap();
+    assert!(markdown.starts_with("# SSH Health history comparison"));
+    assert!(markdown.contains(" before file.json "));
+    assert!(markdown.contains("Measured intervals 2 · Gaps 1"));
+    assert!(markdown.contains("Stale · Last sampled"));
+    let peak_stamp = DateTime::parse_from_rfc3339(after_times[0])
+        .unwrap()
+        .with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M:%S %:z")
+        .to_string();
+    assert!(markdown.contains(&format!("After 60% · 2 intervals measured · {peak_stamp}")));
+    assert!(markdown.contains("Change +20 pp"));
+    assert!(markdown.contains("Change +0.25 pp"));
+    assert!(markdown.contains("Swap used"));
+    assert!(markdown.contains("Before unavailable\n  - After 0%"));
+    assert!(markdown.contains("Device 8:0 · Seq 7"));
+    assert!(markdown.contains("Device 8:0 · Seq 8"));
+    assert!(!markdown.contains("RAM used"));
 }
 
 #[test]
@@ -444,6 +474,24 @@ fn saves_reopenable_history_comparisons_and_checks_them_without_the_sources() {
     let report: Value = serde_json::from_slice(&compared.stdout).unwrap();
     assert_eq!(report["measurements"][0]["metric"], "total_cpu");
     assert_eq!(report["measurements"][0]["delta"], "15");
+    let markdown = compare_history(
+        dir,
+        &[
+            "pair.json",
+            "--format",
+            "markdown",
+            "--output-file",
+            "pair.md",
+        ],
+    );
+    assert!(markdown.status.success(), "{:?}", markdown);
+    let markdown = fs::read_to_string(dir.join("pair.md")).unwrap();
+    assert!(markdown.contains("RAM used"));
+    assert!(markdown.contains("Change +15 pp"));
+    assert!(!markdown.contains(dir.to_str().unwrap()));
+    let incompatible = compare_history(dir, &["pair.json", "--archive", "--format", "markdown"]);
+    assert!(!incompatible.status.success());
+    assert!(String::from_utf8_lossy(&incompatible.stderr).contains("--archive requires JSON"));
     let checked = check_history(dir, &["pair.json", "--max-cpu-peak-increase-pp", "14.99"]);
     assert_eq!(checked.status.code(), Some(2));
     let report: Value = serde_json::from_slice(&checked.stdout).unwrap();

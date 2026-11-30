@@ -6,7 +6,8 @@ use w11term::{
     ssh::health::saved::{
         display,
         history::{
-            Comparison, HistoryHeader, Measurement, Metric, Resource as HistoryResource, Side, Unit,
+            Comparison, HistoryHeader, Measurement, RESOURCE_GROUPS as GROUPS, Unit,
+            format_sample_time as local_time,
         },
     },
 };
@@ -14,14 +15,19 @@ use w11term::{
 pub(super) const TITLE: &str = "SSH Health history comparison";
 const SWAP: &str = "Swap Before and After histories";
 const SAVE: &str = "Save reopenable SSH Health history comparison…";
+const MARKDOWN: &str = "Export history comparison as Markdown…";
 const PAGE_SIZE: usize = 20;
-const GROUPS: [&str; 5] = ["CPU", "Memory", "Pressure stalls", "Network", "Disk I/O"];
 const SIDES: [&str; 2] = ["Before", "After"];
 
 pub enum Action {
     Loaded(Arc<()>, Result<Option<Box<Browser>>, String>),
     Change(Arc<()>, Change),
-    Save(Arc<()>),
+    Save(Arc<()>, Export),
+}
+
+pub enum Export {
+    Archive,
+    Markdown,
 }
 
 #[derive(Clone)]
@@ -54,6 +60,7 @@ impl State {
             Self::Failed(error) => (caption(&display(error)).into(), None),
             Self::Ready(browser) => {
                 let visit = browser.visit.clone();
+                let archive = visit.clone();
                 let actions = StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .children((
@@ -64,10 +71,20 @@ impl State {
                             browser.callback(Change::Swap, ctx),
                         ),
                         saved::comparison_button(
+                            MARKDOWN,
+                            "\u{e72d}",
+                            export_idle,
+                            ctx.callback(move |_| {
+                                message(Action::Save(visit.clone(), Export::Markdown))
+                            }),
+                        ),
+                        saved::comparison_button(
                             SAVE,
                             "\u{e74e}",
                             export_idle,
-                            ctx.callback(move |_| message(Action::Save(visit.clone()))),
+                            ctx.callback(move |_| {
+                                message(Action::Save(archive.clone(), Export::Archive))
+                            }),
                         ),
                     ));
                 (browser.view(ctx), Some(actions))
@@ -97,7 +114,6 @@ impl State {
 struct Row {
     measurement: Measurement,
     group: usize,
-    label: String,
     folded: String,
 }
 
@@ -108,7 +124,7 @@ enum Source {
 
 pub struct Browser {
     visit: Arc<()>,
-    model: Comparison,
+    model: Arc<Comparison>,
     source: Source,
     headers: [HistoryHeader; 2],
     rows: Vec<Row>,
@@ -132,7 +148,7 @@ impl Browser {
         let rows: Vec<_> = model.measurements().into_iter().map(Row::new).collect();
         let mut browser = Self {
             visit,
-            model,
+            model: Arc::new(model),
             source,
             headers,
             group: rows.first().map_or(0, |row| row.group),
@@ -386,7 +402,7 @@ impl Browser {
                 "scale",
                 caption(&format!(
                     "5 s per interval · Shared scale 0–{}",
-                    value(unit, scale, false)
+                    unit.format_value(scale, false)
                 )),
             ),
         ];
@@ -397,14 +413,14 @@ impl Browser {
                 |peak| {
                     format!(
                         "{label} peak {} · {} intervals measured · {}",
-                        value(unit, peak.value, false),
+                        unit.format_value(peak.value, false),
                         peak.measured_intervals,
                         local_time(peak.sampled_at)
                     )
                 },
             );
             let chart = resource_history::chart(label, points[source], scale, 12.0, |reading| {
-                value(unit, reading, false)
+                unit.format_value(reading, false)
             });
             KeyedView::new(
                 label,
@@ -426,54 +442,17 @@ impl Browser {
 
 impl Row {
     fn new(measurement: Measurement) -> Self {
-        let (group, metric) = match measurement.metric {
-            Metric::TotalCpu => (0, "Total CPU"),
-            Metric::CpuCore => (0, "CPU"),
-            Metric::RamUsed => (1, "RAM used"),
-            Metric::SwapUsed => (1, "Swap used"),
-            Metric::CpuSomeStall => (2, "CPU some"),
-            Metric::MemorySomeStall => (2, "Memory some"),
-            Metric::MemoryFullStall => (2, "Memory full"),
-            Metric::IoSomeStall => (2, "I/O some"),
-            Metric::IoFullStall => (2, "I/O full"),
-            Metric::NetworkReceive => (3, "RX"),
-            Metric::NetworkTransmit => (3, "TX"),
-            Metric::DiskBusy => (4, "Busy"),
-            Metric::DiskRead => (4, "Read"),
-            Metric::DiskWrite => (4, "Write"),
-        };
-        let label = match &measurement.resource {
-            None => metric.into(),
-            Some(HistoryResource::Core(id)) => format!("{metric} {id}"),
-            Some(HistoryResource::Interface(id)) => {
-                let name = display(&String::from_utf8_lossy(&id.name));
-                format!("{name} · {metric} · Interface {}", id.index)
-            }
-            Some(HistoryResource::Device(id)) => {
-                let (major, minor) = id.number;
-                let name = display(&String::from_utf8_lossy(&id.name));
-                format!(
-                    "{name} · {metric} · Device {major}:{minor} · Seq {}",
-                    id.sequence
-                )
-            }
-        };
+        let (group, _) = measurement.metric.group_and_label();
+        let folded = measurement.label().to_lowercase();
         Self {
             measurement,
             group,
-            folded: label.to_lowercase(),
-            label,
+            folded,
         }
     }
 
     fn name(&self, order: [usize; 2]) -> String {
-        if let Some(source) = self.measurement.source {
-            let original = usize::from(source == Side::After);
-            let side = SIDES[usize::from(order[0] != original)];
-            format!("{} · {side} endpoint", self.label)
-        } else {
-            self.label.clone()
-        }
+        self.measurement.name(order[0] == 1)
     }
 
     fn summary(&self, order: [usize; 2]) -> String {
@@ -483,31 +462,16 @@ impl Row {
         let format = |reading: Option<u64>| {
             reading.map_or_else(
                 || "Unavailable".into(),
-                |reading| value(unit, reading, false),
+                |reading| unit.format_value(reading, false),
             )
         };
         let mut summary = format!("Before {} · After {}", format(before), format(after));
         if let Some((before, after)) = before.zip(after) {
-            let delta = signed_delta(before, after, |delta| value(unit, delta, true));
+            let delta = signed_delta(before, after, |delta| unit.format_value(delta, true));
             summary.push_str(&format!(" · Change {delta}"));
         }
         summary
     }
-}
-
-fn value(unit: Unit, reading: u64, delta: bool) -> String {
-    let suffix = if delta { " pp" } else { "%" };
-    match unit {
-        Unit::Percent => format!("{reading}{suffix}"),
-        Unit::BasisPoints => format!("{}{suffix}", resource_history::pressure_decimal(reading)),
-        Unit::BytesPerSecond => format!("{}/s", bytes(reading)),
-    }
-}
-
-fn local_time(time: chrono::DateTime<chrono::FixedOffset>) -> String {
-    time.with_timezone(&chrono::Local)
-        .format("%Y-%m-%d %H:%M:%S %:z")
-        .to_string()
 }
 
 fn metadata(
@@ -651,7 +615,7 @@ impl TerminalApp {
                     self.remember_diagnostic_comparison(Kind::HealthHistory, sides, ctx);
                 }
             }
-            Action::Save(visit) => {
+            Action::Save(visit, format) => {
                 let Some(saved::ViewState::HistoryComparison(State::Ready(browser))) =
                     &self.health.saved
                 else {
@@ -660,13 +624,26 @@ impl TerminalApp {
                 if !Arc::ptr_eq(&visit, &browser.visit) {
                     return;
                 }
-                let archive = browser.model.archive().clone();
                 let swapped = browser.order[0] == 1;
-                self.begin_text_export(
-                    text_export::Subject::SshHealthHistoryComparisonArchive,
-                    move |file| archive.write(file, swapped),
-                    ctx,
-                );
+                match format {
+                    Export::Archive => {
+                        let archive = browser.model.archive().clone();
+                        self.begin_text_export(
+                            text_export::Subject::SshHealthHistoryComparisonArchive,
+                            move |file| archive.write(file, swapped),
+                            ctx,
+                        );
+                    }
+                    Export::Markdown => {
+                        let model = browser.model.clone();
+                        let changes_only = browser.changes_only;
+                        self.begin_text_export(
+                            text_export::Subject::SshHealthHistoryComparisonMarkdown,
+                            move |file| model.write_markdown(file, swapped, changes_only),
+                            ctx,
+                        );
+                    }
+                }
             }
         }
     }

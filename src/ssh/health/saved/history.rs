@@ -18,7 +18,7 @@ pub use archive::ComparisonArchive;
 pub(super) use archive::{ARCHIVE_FILE_LIMIT, ARCHIVE_KIND};
 pub use compare::{
     CheckReport, Comparison, DEFAULT_MIN_SAMPLES, HistoryHeader, Measurement, Metric, PeakBudget,
-    PeakMetric, PeakReport, Resource, Side, Unit,
+    PeakMetric, PeakReport, RESOURCE_GROUPS, Resource, Side, Unit, format_sample_time,
 };
 
 pub const HISTORY_VERSION: u8 = 1;
