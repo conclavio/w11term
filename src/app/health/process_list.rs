@@ -1,6 +1,8 @@
 use super::*;
 use std::{cmp::Reverse, num::NonZeroU32};
 
+pub(super) mod details;
+
 pub(super) const TITLE: &str = "Processes";
 pub(super) const REFRESH: &str = "Refresh processes";
 const PAGE: usize = 20;
@@ -28,6 +30,7 @@ pub enum Action {
     Page(Arc<()>, usize),
     Profile(Arc<()>, u32, u64),
     Journal(Arc<()>, u32, u64),
+    Details(details::Action),
 }
 
 pub(super) struct Row {
@@ -70,6 +73,21 @@ impl Row {
         let profile_visit = visit.clone();
         let pid = self.pid;
         let started = self.started;
+        let detail_visit = visit.clone();
+        let process = Button::new()
+            .automation_name(format!("Inspect PID {pid}"))
+            .style(ButtonStyle::Subtle)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .horizontal_content_alignment(HorizontalAlignment::Stretch)
+            .padding(Thickness::xy(3.0, 0.0))
+            .on_click(ctx.callback(move |_| {
+                message(Action::Details(details::Action::Open(
+                    detail_visit.clone(),
+                    pid,
+                    started,
+                )))
+            }))
+            .content(detail(name, &format!("PID {pid}")));
         let label = format!("Profile PID {pid}");
         let profile =
             title_tools::button(&label)
@@ -103,7 +121,7 @@ impl Row {
                         .tooltip_with(title_tools::below(label)),
                 );
         table().children((
-            detail(name, &format!("PID {}", self.pid)),
+            process,
             caption(&cpu)
                 .automation_name(cpu_label)
                 .grid_column(1)
@@ -130,13 +148,18 @@ pub(super) struct Browser {
     order: Order,
     matches: Vec<usize>,
     page: usize,
+    inspection: Option<details::Inspection>,
 }
 
 impl Browser {
-    fn contains_process(&self, pid: NonZeroU32, started: u64) -> bool {
+    fn process(&self, pid: NonZeroU32, started: u64) -> Option<&Row> {
         self.rows
             .iter()
-            .any(|row| row.pid == pid.get() && row.started == started)
+            .find(|row| row.pid == pid.get() && row.started == started)
+    }
+
+    pub(super) fn inspection(&self) -> Option<&details::Inspection> {
+        self.inspection.as_ref()
     }
 
     pub(super) fn new(reading: Option<&Reading>) -> Self {
@@ -335,19 +358,26 @@ impl Browser {
 }
 
 impl TerminalApp {
-    pub(super) fn open_process_service_journal(&mut self, visit: &Arc<()>, pid: u32, started: u64) {
-        let Some((pid, source)) = NonZeroU32::new(pid).zip(self.health.connection) else {
-            return;
-        };
-        if self
-            .health
-            .process_browser(visit)
-            .is_some_and(|browser| browser.contains_process(pid, started))
-            && self.triage_session().is_some_and(|session| {
-                session.pane_id == source.pane
-                    && session.health_connection_generation() == Some(source.generation)
-            })
+    fn selected_health_process(
+        &mut self,
+        visit: &Arc<()>,
+        pid: u32,
+        started: u64,
+    ) -> Option<(NonZeroU32, Connection, &Row)> {
+        let pid = NonZeroU32::new(pid)?;
+        let source = self.health.connection?;
+        let session = self.triage_session()?;
+        if session.pane_id != source.pane
+            || session.health_connection_generation() != Some(source.generation)
         {
+            return None;
+        }
+        let row = self.health.process_browser(visit)?.process(pid, started)?;
+        Some((pid, source, row))
+    }
+
+    pub(super) fn open_process_service_journal(&mut self, visit: &Arc<()>, pid: u32, started: u64) {
+        if let Some((pid, _, _)) = self.selected_health_process(visit, pid, started) {
             self.open_health_inventory(inventory::Browser::for_process(pid, started));
         }
     }

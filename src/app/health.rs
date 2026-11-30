@@ -160,7 +160,9 @@ impl Panel {
             || (self.saved.is_none()
                 && self.connection.is_some()
                 && self.inventory.as_ref().map_or(
-                    self.processes.is_some(),
+                    self.processes
+                        .as_ref()
+                        .is_some_and(|browser| browser.inspection().is_none()),
                     inventory::Browser::has_search_field,
                 ))
     }
@@ -288,10 +290,9 @@ impl Panel {
                 self.processes = Some(process_list::Browser::new(self.reading.as_ref()));
             }
             Action::Back(visit)
-                if self
-                    .processes
-                    .as_ref()
-                    .is_some_and(|browser| Arc::ptr_eq(&browser.visit, &visit)) =>
+                if self.processes.as_ref().is_some_and(|browser| {
+                    browser.inspection().is_none() && Arc::ptr_eq(&browser.visit, &visit)
+                }) =>
             {
                 self.processes = None;
             }
@@ -318,7 +319,7 @@ impl Panel {
     fn process_browser(&mut self, visit: &Arc<()>) -> Option<&mut process_list::Browser> {
         self.processes
             .as_mut()
-            .filter(|browser| Arc::ptr_eq(&browser.visit, visit))
+            .filter(|browser| browser.inspection().is_none() && Arc::ptr_eq(&browser.visit, visit))
     }
 
     fn finish(
@@ -624,6 +625,11 @@ impl TerminalApp {
             {
                 self.open_process_service_journal(&visit, pid, started);
             }
+            Action::Processes(process_list::Action::Details(action))
+                if self.health.open && self.health.inventory.is_none() =>
+            {
+                self.process_details_action(action, ctx);
+            }
             Action::Processes(action) if self.health.open && self.health.inventory.is_none() => {
                 self.health.process_action(action)
             }
@@ -755,6 +761,15 @@ impl TerminalApp {
             self.reconcile_inventory(connection, ctx);
             return;
         }
+        if self
+            .health
+            .processes
+            .as_ref()
+            .and_then(process_list::Browser::inspection)
+            .is_some_and(process_list::details::Inspection::loading)
+        {
+            return;
+        }
         if self.health.pending.is_some()
             || self
                 .health
@@ -812,8 +827,11 @@ impl TerminalApp {
         }
         let inventory = health.inventory.as_ref();
         let processes = health.processes.as_ref();
+        let inspection = processes.and_then(process_list::Browser::inspection);
         let (title, refresh) = if let Some(inventory) = inventory {
             (inventory.title(), inventory.refresh_label())
+        } else if inspection.is_some() {
+            ("Process details", process_list::REFRESH)
         } else if processes.is_some() {
             (process_list::TITLE, process_list::REFRESH)
         } else if health.device_mounts.is_some() {
@@ -839,6 +857,8 @@ impl TerminalApp {
                 can_export,
                 ctx,
             ));
+        } else if let Some(inspection) = inspection {
+            body.extend(inspection.view(self.can_open_process_directory(inspection.source()), ctx));
         } else if let Some(processes) = processes {
             body.extend(sampling_label(health, can_export, false, ctx));
             body.extend(processes.view(
@@ -932,30 +952,34 @@ impl TerminalApp {
                             || report::snapshot_buttons(health, self.export.pending.is_none(), ctx),
                             |view| view.follow_button(ctx),
                         ),
-                        title_tools::button(refresh)
-                            .grid_column(2)
-                            .is_enabled(
-                                health.connection.is_some()
-                                    && inventory.map_or_else(
-                                        || health.pending.is_none(),
-                                        inventory::Browser::can_refresh,
-                                    ),
-                            )
-                            .on_click(ctx.callback({
-                                let inventory = inventory.is_some();
-                                move |_| {
-                                    Message::Health(if inventory {
-                                        Action::Inventory(inventory::Action::Refresh)
-                                    } else {
-                                        Action::Refresh
-                                    })
-                                }
-                            }))
-                            .content(
-                                FontIcon::new()
-                                    .glyph("\u{e72c}")
-                                    .tooltip_with(title_tools::below(refresh)),
-                            ),
+                        if inspection.is_some() {
+                            View::empty()
+                        } else {
+                            title_tools::button(refresh)
+                                .grid_column(2)
+                                .is_enabled(
+                                    health.connection.is_some()
+                                        && inventory.map_or_else(
+                                            || health.pending.is_none(),
+                                            inventory::Browser::can_refresh,
+                                        ),
+                                )
+                                .on_click(ctx.callback({
+                                    let inventory = inventory.is_some();
+                                    move |_| {
+                                        Message::Health(if inventory {
+                                            Action::Inventory(inventory::Action::Refresh)
+                                        } else {
+                                            Action::Refresh
+                                        })
+                                    }
+                                }))
+                                .content(
+                                    FontIcon::new()
+                                        .glyph("\u{e72c}")
+                                        .tooltip_with(title_tools::below(refresh)),
+                                )
+                        },
                         if self.diagnostics_window_is_empty() {
                             View::empty()
                         } else {

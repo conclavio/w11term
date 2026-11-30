@@ -903,6 +903,42 @@ impl server::Handler for Peer {
         }
         #[cfg(feature = "ui-smoke")]
         if let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("/bin/sh -c '# w11term-health-process-details-v1")
+            && let Ok(mode) = fs::read_to_string(self.root.join("process-details-mode"))
+        {
+            if !command.ends_with(" w11term-health-process-details 42 7 16385") {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("health-trace"))?,
+                "process-details {c}"
+            )?;
+            s.channel_success(c)?;
+            let fields = [
+                "w11term-health-process-details-v1",
+                "10",
+                "1000",
+                "/usr/bin/worker",
+                "/work area",
+                if mode == "same-directory" { "1" } else { "0" },
+                "1",
+                "worker",
+                "--label",
+                "two words",
+                "",
+                "",
+            ];
+            s.data(c, fields.join("\0").into_bytes())?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("/bin/sh -c '# w11term-health-process-service-v1")
             && let Some((_, identity)) = command.rsplit_once(" w11term-health-process-service ")
             && let Ok(started) = fs::read_to_string(self.root.join("process-service-current-start"))

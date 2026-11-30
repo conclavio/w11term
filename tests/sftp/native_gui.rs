@@ -589,6 +589,13 @@ async fn native_ssh_health_processes_filter_rank_and_refresh() {
     fs::write(root.join("health-process-sample"), baseline).unwrap();
     fs::write(root.join("health-process-sample-second"), second).unwrap();
     fs::write(root.join("profile-start-ticks"), "7").unwrap();
+    fs::write(root.join("process-details-mode"), "same-directory").unwrap();
+    fs::create_dir(root.join("work area")).unwrap();
+    fs::write(
+        root.join("work area/working-note.txt"),
+        "process directory fixture",
+    )
+    .unwrap();
     fs::write(root.join("process-service-current-start"), "7").unwrap();
     fs::write(root.join("services-mode"), "sample").unwrap();
     fs::write(root.join("services-trace"), "").unwrap();
@@ -611,6 +618,12 @@ async fn native_ssh_health_processes_filter_rank_and_refresh() {
         .collect();
     assert!(scans.len() >= 2, "{trace}");
     assert!(scans.into_iter().all(|channel| channel != pty.trim()));
+    let details: Vec<_> = trace
+        .lines()
+        .filter_map(|line| line.strip_prefix("process-details "))
+        .collect();
+    assert_eq!(details.len(), 3, "{trace}");
+    assert!(details.into_iter().all(|channel| channel != pty.trim()));
     let services = fs::read_to_string(root.join("services-trace")).unwrap();
     let lookups: Vec<_> = services
         .lines()

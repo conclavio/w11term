@@ -4,7 +4,11 @@ use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
 use tokio::sync::oneshot;
 
 const PROBE: &str = include_str!("../health-services.sh");
-const PROCESS_SERVICE_PROBE: &str = include_str!("../health-process-service.sh");
+const PROCESS_SERVICE_PROBE: &str = concat!(
+    "# w11term-health-process-service-v1\n",
+    include_str!("../health-process-identity.sh"),
+    include_str!("../health-process-service.sh"),
+);
 const HEADER: &str = "w11term-systemd-services-v1";
 const MAX_SERVICES: usize = 4096;
 const QUERY_DEADLINE: Duration = Duration::from_secs(7);

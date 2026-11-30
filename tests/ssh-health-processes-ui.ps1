@@ -125,6 +125,35 @@ try {
             !(Find-Element 'Service journal')
     }
     Click-ProcessView 'Back to processes'
+    Click-ProcessView 'Inspect PID 42'
+    $null = Wait-Until 'process details include owner, parent, executable and argument boundaries' {
+        (Find-Element 'Real UID') -and (Find-Element '1000') -and
+            (Find-Element 'Parent PID') -and (Find-Element '10') -and
+            (Find-Element '/usr/bin/worker') -and (Find-Element '/work area') -and
+            (Find-Element '["worker", "--label", "two words", ""]')
+    }
+    Click-ProcessView 'Back to processes'
+    $null = Wait-Until 'closing process details restores the PID filter' {
+        $field = Find-Element 'Filter processes' $editType
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '42'
+    }
+    $detailsMode = Join-Path $fixture 'process-details-mode'
+    [IO.File]::WriteAllText($detailsMode, 'other-filesystem')
+    Click-ProcessView 'Inspect PID 42'
+    $null = Wait-Until 'a different filesystem view displays the path without offering navigation' {
+        (Find-Element '/work area') -and (Find-Element 'This path is unavailable in SSH Files') -and
+            !(Find-Element 'Open working directory in Files' $button)
+    }
+    Click-ProcessView 'Back to processes'
+    [IO.File]::WriteAllText($detailsMode, 'same-directory')
+    Click-ProcessView 'Inspect PID 42'
+    Click-ProcessView 'Open working directory in Files'
+    $null = Wait-Until 'Files opens the literal working directory on the same SSH pane' {
+        (Find-Element 'working-note.txt') -and !(Find-Element 'Back to processes' $button)
+    }
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Click-ProcessView 'Processes'
+    Filter-Processes '42'
     Click-ProcessView 'Profile PID 42'
     $null = Wait-Until 'the selected PID is pinned in the flame graph form' {
         (Find-Element 'Linux process ID: 42') -and !(Find-Element 'Record CPU profile' $button)

@@ -24,12 +24,14 @@ pub use journal_boots::{JournalBoot, JournalBootId};
 pub use log_range::{LOG_RANGE_MAX_BYTES, LogRange, parse_time as parse_log_time};
 pub use network::{MAX_INTERFACES, NetworkSample, PacketProblemReading, PacketProblems};
 mod pressure;
+mod process_details;
 mod processes;
 mod record;
 mod report;
 pub mod saved;
 mod services;
 pub use pressure::{PressureStalls, ResourceStalls};
+pub use process_details::ProcessDetails;
 pub use processes::{Process, ProcessSample, Processes};
 pub use record::{
     HISTORY_INTERVAL, HISTORY_SLOTS, RECORD_MAX_SECONDS, Recording, validate_record_duration,

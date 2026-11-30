@@ -1,19 +1,3 @@
-# w11term-health-process-service-v1
-set -efu
-export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
-pid=$1
-started=$2
-
-fail() { printf '%s\n' "$1" >&2; exit 1; }
-
-check_process() {
-    entry=$(cat "/proc/$pid/stat" 2>/dev/null) ||
-        fail 'The selected process is no longer visible.'
-    set -- ${entry##*) }
-    [ "$#" -ge 20 ] && [ "${20}" = "$started" ] ||
-        fail 'This PID now belongs to a different process. Select a current process in SSH Health.'
-}
-
 query() { busctl --system --no-pager --timeout=3 "$@"; }
 
 check_process

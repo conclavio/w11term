@@ -934,6 +934,8 @@ Open **Processes** in SSH Health to browse the latest process sample. Filter by 
 
 Use a row’s journal icon to open its owning systemd system service’s journal. w11term checks the process start time around the systemd lookup so a reused PID cannot open an unrelated journal. The viewer supports the usual search, history, and live follow. **Back to processes** restores the process filter and sort. The remote system manager must be reachable through `busctl`. [systemd unit lookup](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html)
 
+Choose a process’s name to see its parent PID, real UID, executable, working directory, and command arguments. The lookup checks the sampled process start time before and after reading `/proc`. Arguments are selectable and limited to complete entries within the first 16 KiB. **Open working directory in Files** opens the captured path on the same SSH connection when it resolves to the process’s directory in the remote shell’s filesystem view. [Linux process files](https://docs.kernel.org/filesystems/proc.html)
+
 ## Inspect Linux pressure stalls
 
 Open **Pressure stalls** in SSH Health to see how often workloads waited on CPU, memory, or I/O. The table shows the kernel’s 10-second, 1-minute, and 5-minute averages. **Some** measures time when at least one task stalled. **Full** measures time when all non-idle tasks stalled and is shown for memory and I/O. A dash marks a reading the host did not report. These metrics share the existing Health refresh. [Linux pressure stall information](https://docs.kernel.org/accounting/psi.html)
