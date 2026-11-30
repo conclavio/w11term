@@ -5,6 +5,8 @@ use w11term::triage_comparison::{
     Change, Filter, ProcessIntervals, SIDES, check_complete, check_status, coverage_summary,
 };
 
+mod interval_chart;
+
 pub enum EditFilter {
     Query(String),
     ChangesOnly(bool),
@@ -422,10 +424,13 @@ impl Comparison {
                     && let [Some(before), Some(after)] =
                         [0, 1].map(|side| self.model.process_intervals(change, side))
                 {
-                    columns(
-                        self.interval_column(change, before, 0, local_timestamps),
-                        self.interval_column(change, after, 1, local_timestamps),
-                    )
+                    StackPanel::new().spacing(10.0).children((
+                        interval_chart::view(&before, &after),
+                        columns(
+                            self.interval_column(change, before, 0, local_timestamps),
+                            self.interval_column(change, after, 1, local_timestamps),
+                        ),
+                    ))
                 } else {
                     View::empty()
                 };

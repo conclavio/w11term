@@ -165,6 +165,7 @@ try {
     $mpstat.stdout.text = $mpstat.stdout.text.Replace('09:00:01 2 10 0 10 6 0 0 4 0 0 70', '09:00:01 2 40 0 30 4 0 0 5 0 0 21')
     $pidstat = $saved.collection.samples | Where-Object id -eq 'pidstat'
     $pidstat.stdout.text = $pidstat.stdout.text.Replace('09:00:01 1000 36 20.0 render worker', '09:00:01 1000 88 105.0 render worker')
+    $pidstat.stdout.text = $pidstat.stdout.text.Replace("09:00:02 0 77 150.0 root worker`n", '')
     ($saved.target.probes | Where-Object id -eq 'top').sampling = 'Updated interval sampling'
     [IO.File]::WriteAllText($afterReport, ($saved | ConvertTo-Json -Depth 16))
     Click 'Compare reports'
@@ -356,10 +357,18 @@ try {
     Set-NativeExpansion 'Process CPU by interval' $true
     $null = Wait-Until 'process drill-down shows the gap and both interval readings' {
         (Find-Element "Before${dot}Process observed in 2 of 3 reported intervals") -and
-        (Find-Element "After${dot}Process observed in 2 of 3 reported intervals") -and
+        (Find-Element "After${dot}Process observed in 2 of 2 reported intervals") -and
         (Find-Element "Interval 1${dot}$beforeTime${dot}40.0%${dot}PID 32${dot}pidstat output line 3") -and
         (Find-Element "Interval 2${dot}$afterTime${dot}20.0%${dot}PID 36${dot}pidstat output line 4") -and
         (Find-Element "Interval 2${dot}$afterTime${dot}105.0%${dot}PID 88${dot}pidstat output line 4")
+    }
+    $null = Wait-Until 'process CPU charts share a scale and label gaps and unavailable intervals' {
+        (Find-Element "Shared CPU scale 0$([char]0x2013)105%") -and
+        (Find-Element 'Before process CPU chart') -and (Find-Element 'After process CPU chart') -and
+        (Find-Element "Before interval 1${dot}40.0% CPU") -and
+        (Find-Element "After interval 2${dot}105.0% CPU") -and
+        (Find-Element "Before interval 3${dot}Process not observed") -and
+        (Find-Element "After interval 3${dot}Outside reported intervals")
     }
     Set-NativeExpansion 'Process CPU by interval' $false
     $edit = [System.Windows.Automation.ControlType]::Edit
