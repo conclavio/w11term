@@ -136,6 +136,8 @@ fn an_offline_zip_round_trip_keeps_the_complete_packet_pair() {
         assert_eq!(archived.stdout, expanded.stdout);
     }
     let budgets = [
+        "--ip-pair",
+        "192.0.2.1,192.0.2.2",
         "--max-packet-decrease",
         "0",
         "--max-original-byte-decrease",
@@ -151,6 +153,8 @@ fn an_offline_zip_round_trip_keeps_the_complete_packet_pair() {
     assert_eq!(expanded.status.code(), Some(2), "{expanded:?}");
     assert_eq!(archived.stdout, expanded.stdout);
     let checked: Value = serde_json::from_slice(&archived.stdout).unwrap();
+    assert_eq!(checked["conversation"]["before"]["packets"], 1);
+    assert_eq!(checked["conversation"]["after"]["packets"], 0);
     assert_eq!(checked["checks"][0]["observed"], 1);
     assert_eq!(checked["checks"][1]["observed"], 20);
 
@@ -520,6 +524,7 @@ fn checks_packet_and_original_byte_changes_in_both_directions() {
     assert_eq!(report["kind"], "w11term-packet-capture-check");
     assert_eq!(report["version"], 1);
     assert_eq!(report["outcome"], "passed");
+    assert!(report.get("conversation").is_none());
     assert_eq!(report["totals_delta"]["captured_bytes"], 20);
     assert_eq!(report["totals_delta"]["original_bytes"], 100);
     assert_eq!(
@@ -557,6 +562,249 @@ fn checks_packet_and_original_byte_changes_in_both_directions() {
     assert_eq!(report["checks"][1]["observed"], 100);
     assert_eq!(packet_cli(root, &args).status.code(), Some(1));
     assert_eq!(fs::read(root.join("gate.json")).unwrap(), written);
+}
+
+#[test]
+fn packet_budget_counts_selected_ip_bytes_beyond_the_summary_tracking_limit() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let selected = (0xc0000201, 0xc0000202);
+    fs::write(root.join("before.pcap"), raw_ip_capture([selected])).unwrap();
+    let busy_pairs = 4100;
+    let mut after = raw_ip_capture(
+        (1..=busy_pairs)
+            .map(|id| (id, id + 1))
+            .chain([selected, (selected.1, selected.0)]),
+    );
+    // The first matching packet retained its 20-byte IPv4 header from a 100-byte frame.
+    let original_size = 24 + busy_pairs as usize * (16 + 20) + 12;
+    after[original_size..original_size + 4].copy_from_slice(&100_u32.to_le_bytes());
+    fs::write(root.join("after.pcap"), after).unwrap();
+    let output = packet_cli(
+        root,
+        &[
+            "check-packet-captures",
+            "before.pcap",
+            "after.pcap",
+            "--ip-pair",
+            "192.0.2.2,192.0.2.1",
+            "--max-packet-increase",
+            "1",
+            "--max-original-byte-increase",
+            "99",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(report["after"]["untracked_packets"].as_u64().unwrap() > 0);
+    assert_eq!(report["totals_delta"]["packets"], busy_pairs + 1);
+    let selected = &report["conversation"];
+    assert_eq!(selected["before"]["original_bytes"], 20);
+    assert_eq!(
+        selected["after"],
+        json!({
+            "packets": 2, "captured_bytes": 40, "original_bytes": 120,
+            "truncated_packets": 1, "unresolved_packets": 0,
+        })
+    );
+    assert_eq!(selected["totals_delta"]["original_bytes"], 100);
+    assert_eq!(report["checks"][0]["observed"], 1);
+    assert_eq!(report["checks"][0]["outcome"], "passed");
+    assert_eq!(report["checks"][1]["observed"], 100);
+    assert_eq!(report["checks"][1]["outcome"], "exceeded");
+}
+
+#[test]
+fn transport_budgets_exclude_other_services_and_qualify_uncertain_headers() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let run = |flag, exit| {
+        let output = packet_cli(
+            root,
+            &[
+                "check-packet-captures",
+                "before.pcap",
+                "after.pcap",
+                flag,
+                "192.0.2.1:50000,192.0.2.2:443",
+                "--max-packet-increase",
+                "1",
+            ],
+        );
+        assert_eq!(output.status.code(), Some(exit), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let tcp = raw_transport_packet(6, 50000, false);
+    let udp = raw_transport_packet(17, 50000, false);
+    let wrong_port = raw_transport_packet(6, 51000, false);
+    let mut unrelated = tcp[..20].to_vec();
+    unrelated[15] = 9;
+    let before = [tcp.clone(), udp.clone(), unrelated, wrong_port];
+    fs::write(root.join("before.pcap"), raw_capture(&before)).unwrap();
+    let mut after = before.to_vec();
+    after.push(raw_transport_packet(6, 50000, true));
+    fs::write(root.join("after.pcap"), raw_capture(&after)).unwrap();
+    assert_eq!(
+        run("--tcp-pair", 0)["conversation"]["totals_delta"]["packets"],
+        1
+    );
+    let udp_report = run("--udp-pair", 0);
+    assert_eq!(udp_report["conversation"]["after"]["packets"], 1);
+    assert_eq!(udp_report["conversation"]["totals_delta"]["packets"], 0);
+
+    // A truncated matching IP and TCP header cannot identify the ports.
+    after.push(tcp[..20].to_vec());
+    fs::write(root.join("after.pcap"), raw_capture(&after)).unwrap();
+    let uncertain = run("--tcp-pair", 1);
+    assert_eq!(
+        uncertain["coverage_issue"],
+        "incomplete_conversation_coverage"
+    );
+    assert_eq!(uncertain["conversation"]["before"]["unresolved_packets"], 0);
+    assert_eq!(uncertain["conversation"]["after"]["unresolved_packets"], 1);
+    assert!(uncertain["checks"][0]["observed"].is_null());
+    assert_eq!(
+        run("--udp-pair", 0)["conversation"]["after"]["unresolved_packets"],
+        0
+    );
+}
+
+#[test]
+fn conversation_budgets_distinguish_known_non_ip_from_unreadable_link_headers() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let capture = |frames: &[Vec<u8>]| {
+        let mut bytes = raw_capture(frames);
+        bytes[20..24].copy_from_slice(&1_u32.to_le_bytes());
+        bytes
+    };
+    let mut arp = vec![0; 42];
+    arp[12..14].copy_from_slice(&0x0806_u16.to_be_bytes());
+    let mut ip = vec![0; 14];
+    ip[12..14].copy_from_slice(&0x0800_u16.to_be_bytes());
+    ip.extend(raw_transport_packet(6, 50000, false));
+    fs::write(root.join("before.pcap"), capture(std::slice::from_ref(&ip))).unwrap();
+    let run = |exit| {
+        let output = packet_cli(
+            root,
+            &[
+                "check-packet-captures",
+                "before.pcap",
+                "after.pcap",
+                "--ip-pair",
+                "192.0.2.1,192.0.2.2",
+                "--max-packet-increase",
+                "0",
+            ],
+        );
+        assert_eq!(output.status.code(), Some(exit), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    fs::write(root.join("after.pcap"), capture(&[ip.clone(), arp.clone()])).unwrap();
+    let report = run(0);
+    assert_eq!(report["totals_delta"]["packets"], 1);
+    assert_eq!(report["conversation"]["totals_delta"]["packets"], 0);
+    fs::write(root.join("after.pcap"), capture(&[ip, arp, vec![0; 8]])).unwrap();
+    let report = run(1);
+    assert_eq!(report["coverage_issue"], "incomplete_conversation_coverage");
+    assert_eq!(report["conversation"]["after"]["unresolved_packets"], 1);
+}
+
+#[test]
+fn udp_budget_uses_ipv6_pcapng_packets_inside_the_requested_elapsed_interval() {
+    use std::net::Ipv6Addr;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let mut udp = [0; 48];
+    udp[0] = 0x60;
+    udp[5] = 8;
+    udp[6] = 17;
+    for (start, address) in [(8, "2001:db8::1"), (24, "2001:db8::2")] {
+        udp[start..start + 16].copy_from_slice(&address.parse::<Ipv6Addr>().unwrap().octets());
+    }
+    udp[40..42].copy_from_slice(&50000_u16.to_be_bytes());
+    udp[42..44].copy_from_slice(&443_u16.to_be_bytes());
+    udp[45] = 8;
+    let mut other_port = udp;
+    other_port[40..42].copy_from_slice(&51000_u16.to_be_bytes());
+    let capture = |records: [(u32, &[u8], u32); 3]| {
+        let mut bytes: Vec<_> = [
+            0x0a0d0d0a_u32,
+            28,
+            0x1a2b3c4d,
+            1,
+            u32::MAX,
+            u32::MAX,
+            28,
+            1,
+            20,
+            101,
+            64,
+            20,
+        ]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+        for (ticks, data, original) in records {
+            let captured = data.len() as u32;
+            let padded = captured.next_multiple_of(4);
+            let block_len = 32 + padded;
+            bytes.extend(
+                [6, block_len, 0, 0, ticks, captured, original]
+                    .into_iter()
+                    .flat_map(u32::to_le_bytes),
+            );
+            bytes.extend(data);
+            bytes.extend(std::iter::repeat_n(0, (padded - captured) as usize));
+            bytes.extend(block_len.to_le_bytes());
+        }
+        bytes
+    };
+    fs::write(
+        root.join("before.pcapng"),
+        capture([
+            (10_000_000, &udp[..4], 48),
+            (11_000_000, &other_port, 48),
+            (13_000_000, &udp, 48),
+        ]),
+    )
+    .unwrap();
+    fs::write(
+        root.join("after.pcapng"),
+        capture([
+            (30_000_000, &udp, 48),
+            (31_000_000, &udp, 96),
+            (33_000_000, &udp, 48),
+        ]),
+    )
+    .unwrap();
+    let output = packet_cli(
+        root,
+        &[
+            "check-packet-captures",
+            "before.pcapng",
+            "after.pcapng",
+            "--udp-pair",
+            "[2001:db8::1]:50000,[2001:db8::2]:443",
+            "--elapsed-ns",
+            "1000000000:3000000000",
+            "--max-packet-increase",
+            "1",
+            "--max-original-byte-increase",
+            "95",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["window"]["before"]["start_unix_ns"], "11000000000");
+    assert_eq!(report["window"]["after"]["start_unix_ns"], "31000000000");
+    assert_eq!(report["totals_delta"]["packets"], 0);
+    assert_eq!(report["conversation"]["before"]["packets"], 0);
+    assert_eq!(report["conversation"]["before"]["unresolved_packets"], 0);
+    assert_eq!(report["conversation"]["after"]["packets"], 1);
+    assert_eq!(report["conversation"]["after"]["original_bytes"], 96);
+    assert_eq!(report["checks"][1]["observed"], 96);
 }
 
 #[test]
@@ -625,6 +873,17 @@ fn packet_checks_validate_limits_before_opening_inputs() {
                 "2",
             ][..],
             "only once",
+        ),
+        (
+            &[
+                "--ip-pair",
+                "192.0.2.1,192.0.2.2",
+                "--udp-pair",
+                "192.0.2.1:50000,192.0.2.2:443",
+                "--max-packet-increase",
+                "0",
+            ][..],
+            "only one conversation pair",
         ),
     ] {
         let output = packet_cli(
@@ -745,11 +1004,15 @@ fn packet_budgets_use_verified_report_metadata_and_fully_covered_intervals() {
     );
     assert_eq!(checked["after"]["packets"], 2);
     assert_eq!(checked["checks"][0]["observed"], 0);
+    let selected = [elapsed.as_slice(), &["--ip-pair", "0.0.0.1,0.0.0.2"]].concat();
+    let checked = run(&after, &selected, 0);
+    assert_eq!(checked["conversation"]["after"]["packets"], 2);
+    assert_eq!(checked["conversation"]["totals_delta"]["packets"], 0);
 
     after["dropped_by_kernel"] = json!(2);
     after["rotation"] = json!({"retained_files":2,"overwritten_files":1,"captured_packets":5});
     after["reviewed"]["options"]["filter"] = json!("tcp");
-    let incomplete = run(&after, &elapsed, 1);
+    let incomplete = run(&after, &selected, 1);
     assert_eq!(incomplete["outcome"], "inconclusive");
     assert_eq!(incomplete["coverage_issue"], "capture_report_coverage");
     assert_eq!(incomplete["checks"][0]["observed"], 0);

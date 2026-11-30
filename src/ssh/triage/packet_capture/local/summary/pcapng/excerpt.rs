@@ -35,7 +35,7 @@ pub(in crate::ssh::triage::packet_capture::local) fn write_excerpt(
                 timestamp,
                 ticks,
                 decoded,
-            } if selected(timestamp, decoded.as_ref()) => {
+            } if selected(timestamp, decoded.as_packet()) => {
                 let order = section.context("Missing excerpt section")?;
                 if written_interfaces == 0 {
                     write_section(output, order)?;

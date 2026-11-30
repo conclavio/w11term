@@ -164,7 +164,7 @@ pub(super) fn compare_excerpts(args: &[String], stdout: &mut dyn Write) -> Resul
         .context("provide the packet excerpt folder or ZIP")?;
     let options = report_options(COMPARE_EXCERPTS_VERB, args)?;
     write_comparison(options, stdout, |elapsed| {
-        open_excerpt_comparison(source, elapsed)
+        open_excerpt_comparison(source, elapsed, None)
     })
 }
 
@@ -188,9 +188,15 @@ fn open_comparison(
 fn open_excerpt_comparison(
     source: &str,
     elapsed: Option<Range<i128>>,
+    conversation: Option<PacketConversationEndpoints>,
 ) -> Result<PacketCaptureComparison> {
     PacketCaptureExcerptPair::with_source_folder(&path::absolute(source)?, |folder| {
-        PacketCaptureComparison::compare_excerpt_folder(folder, elapsed)
+        match conversation {
+            Some(endpoints) => {
+                PacketCaptureComparison::compare_excerpt_conversation(folder, elapsed, endpoints)
+            }
+            None => PacketCaptureComparison::compare_excerpt_folder(folder, elapsed),
+        }
     })
     .with_context(|| format!("Comparing packet excerpts in {source}"))
 }
@@ -223,7 +229,7 @@ pub(super) fn clip_file(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     let output = options.output_file.context("provide --output-file PATH")?;
     let source = path::absolute(input)?;
     let plan = if let Some((kind, pair)) = options.pair {
-        PacketCaptureExcerptPlan::conversation(source, parse_clip_pair(kind, pair)?, bounds)?
+        PacketCaptureExcerptPlan::conversation(source, parse_pair(kind, pair)?, bounds)?
     } else {
         PacketCaptureExcerptPlan::elapsed(
             source,
@@ -293,7 +299,7 @@ fn clip_pair(
     let elapsed = options.elapsed_ns.map(parse_elapsed).transpose()?;
     let endpoints = options
         .pair
-        .map(|(kind, value)| parse_clip_pair(kind, value))
+        .map(|(kind, value)| parse_pair(kind, value))
         .transpose()?;
     let pair = save(endpoints, elapsed, &output)?;
     write_excerpt_reply(pair, stdout)
@@ -307,7 +313,7 @@ fn write_excerpt_reply(excerpt: impl serde::Serialize, stdout: &mut dyn Write) -
     Ok(())
 }
 
-fn parse_clip_pair(kind: &str, value: &str) -> Result<PacketConversationEndpoints> {
+fn parse_pair(kind: &str, value: &str) -> Result<PacketConversationEndpoints> {
     let (a, b) = value
         .split_once(',')
         .context("Separate the two endpoints with a comma")?;

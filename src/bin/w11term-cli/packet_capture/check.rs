@@ -1,10 +1,13 @@
-use super::{offline, open_comparison, open_excerpt_comparison, parse_elapsed};
+use super::{offline, open_comparison, open_excerpt_comparison, parse_elapsed, parse_pair};
 use crate::health::check_exit_code;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use serde_json::json;
 use std::{io::Write, ops::Range, path, process::ExitCode};
-use w11term::ssh::{CaptureReportVerification, PacketCaptureComparison, health::saved::Outcome};
+use w11term::ssh::{
+    CaptureReportVerification, PacketCaptureComparison, PacketConversationEndpoints,
+    health::saved::Outcome,
+};
 
 pub(crate) const CHECK_VERB: &str = "check-packet-captures";
 pub(crate) const CHECK_EXCERPTS_VERB: &str = "check-packet-excerpts";
@@ -14,6 +17,7 @@ macro_rules! budget_help {
         concat!(
             $invocation,
             " [--elapsed-ns START:END] [--output-file PATH]\n",
+            "[--ip-pair A,B | --tcp-pair A:PORT,B:PORT | --udp-pair A:PORT,B:PORT]\n",
             "Set at least one limit: --max-packet-increase N, --max-packet-decrease N, ",
             "--max-original-byte-increase N, or --max-original-byte-decrease N.\n",
             "Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
@@ -48,7 +52,12 @@ impl Metric {
     }
 
     fn observed(self, comparison: &PacketCaptureComparison) -> Option<u64> {
-        let delta = comparison.totals_delta.as_ref()?;
+        let delta = comparison
+            .conversation
+            .as_ref()
+            .map_or(comparison.totals_delta.as_ref(), |conversation| {
+                conversation.totals_delta.as_ref()
+            })?;
         let directed = match self {
             Self::PacketIncrease => delta.packets,
             Self::PacketDecrease => -delta.packets,
@@ -70,6 +79,7 @@ struct Evaluation {
 #[derive(Default)]
 struct Options<'a> {
     elapsed: Option<Range<i128>>,
+    conversation: Option<PacketConversationEndpoints>,
     output: Option<&'a str>,
     reports: [Option<&'a str>; 2],
     budgets: Vec<(Metric, u64)>,
@@ -98,6 +108,13 @@ impl<'a> Options<'a> {
                         options.elapsed.replace(elapsed).is_none(),
                         "Specify {flag} only once"
                     );
+                }
+                "--ip-pair" | "--tcp-pair" | "--udp-pair" => {
+                    ensure!(
+                        options.conversation.is_none(),
+                        "Specify only one conversation pair"
+                    );
+                    options.conversation = Some(parse_pair(flag, value)?);
                 }
                 "--before-report" | "--after-report" => {
                     ensure!(
@@ -145,7 +162,7 @@ pub(crate) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
         "Provide the Before and After captures"
     );
     let options = Options::parse(options, true)?;
-    let (comparison, reports) = if options.reports == [None; 2] {
+    let (comparison, reports) = if options.reports == [None; 2] && options.conversation.is_none() {
         (
             open_comparison(before, after, options.elapsed.clone())?,
             [None, None],
@@ -155,11 +172,21 @@ pub(crate) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
             .reports
             .map(|report| report.map(path::absolute).transpose());
         let report_paths = [before_report?, after_report?];
-        PacketCaptureComparison::compare_with_reports(
-            [path::absolute(before)?, path::absolute(after)?],
-            options.elapsed.clone(),
-            report_paths.each_ref().map(|report| report.as_deref()),
-        )?
+        let reports = report_paths.each_ref().map(|report| report.as_deref());
+        let paths = [path::absolute(before)?, path::absolute(after)?];
+        match options.conversation {
+            Some(endpoints) => PacketCaptureComparison::compare_conversation(
+                paths,
+                options.elapsed.clone(),
+                endpoints,
+                reports,
+            )?,
+            None => PacketCaptureComparison::compare_with_reports(
+                paths,
+                options.elapsed.clone(),
+                reports,
+            )?,
+        }
     };
     run(options, stdout, comparison, reports)
 }
@@ -170,7 +197,8 @@ pub(crate) fn check_excerpts(args: &[String], stdout: &mut dyn Write) -> Result<
         .filter(|(source, _)| !source.is_empty() && !source.starts_with("--"))
         .context("Provide a packet excerpt folder or ZIP")?;
     let options = Options::parse(options, false)?;
-    let comparison = open_excerpt_comparison(source, options.elapsed.clone())?;
+    let comparison =
+        open_excerpt_comparison(source, options.elapsed.clone(), options.conversation)?;
     run(options, stdout, comparison, [None, None])
 }
 
@@ -237,6 +265,12 @@ fn run(
         Some("partial_scan")
     } else if comparison.totals_delta.is_none() {
         Some("incomplete_elapsed_coverage")
+    } else if comparison
+        .conversation
+        .as_ref()
+        .is_some_and(|pair| pair.totals_delta.is_none())
+    {
+        Some("incomplete_conversation_coverage")
     } else if !report_issues.is_empty() {
         Some("capture_report_coverage")
     } else {
@@ -281,6 +315,9 @@ fn run(
         "coverage_issue": coverage_issue,
         "checks": checks,
     });
+    if let Some(conversation) = &comparison.conversation {
+        report["conversation"] = json!(conversation);
+    }
     let [before, after] = reports.each_ref().map(|report| report.as_ref().map(|report| {
         let details = report.details.as_deref();
         json!({

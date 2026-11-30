@@ -2022,7 +2022,10 @@ Use `check-packet-captures BEFORE AFTER` or `check-packet-excerpts FOLDER|ZIP` i
 ```powershell
 w11term-cli check-packet-captures baseline.pcap current.pcap --max-packet-increase 10 --max-original-byte-increase 65536
 w11term-cli check-packet-excerpts pair.zip --elapsed-ns '0:5000000000' --max-packet-decrease 0 --output-file packet-check.json
+w11term-cli check-packet-captures baseline.pcap current.pcap --tcp-pair '192.0.2.1:50000,192.0.2.2:443' --max-original-byte-increase 4096
 ```
+
+Use one of `--ip-pair A,B`, `--tcp-pair A:PORT,B:PORT`, or `--udp-pair A:PORT,B:PORT` to apply the limits to both directions of one conversation. Put IPv6 addresses in brackets when giving ports, for example `[2001:db8::1]:50000,[2001:db8::2]:443`. The check scans for that pair directly, even if the capture has more conversations than the summary tracks. A covered interval with no matching packets counts as zero. If relevant headers are unreadable or incomplete, the result is inconclusive and `conversation.before` and `conversation.after` list the unresolved packet counts. The scoped observations come from `conversation.totals_delta`. The top-level `totals_delta` describes the overall capture or elapsed interval.
 
 The JSON report includes both capture summaries, signed deltas when available, and the outcome of each limit. Exit code `0` means all limits passed, `2` means a limit was exceeded, and `1` means the check was inconclusive or an error occurred. Partial scans and elapsed intervals without full timestamp coverage yield an inconclusive report with unavailable observations. `--output-file` publishes the report to a new file and returns its path in a JSON receipt.
 

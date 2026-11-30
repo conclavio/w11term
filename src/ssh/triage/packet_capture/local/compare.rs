@@ -1,6 +1,9 @@
 use super::{
-    CaptureExcerptPair, CaptureExcerptPlan, CaptureReportVerification, LocalCapture, SourceStamp,
-    excerpt::ExcerptSelection, ip_protocol_label, summary::Traffic,
+    CaptureExcerptPair, CaptureExcerptPlan, CaptureReportVerification, LocalCapture, ScanScope,
+    SourceStamp,
+    excerpt::{ExcerptSelection, validate_endpoints},
+    ip_protocol_label,
+    summary::{PacketStats, Traffic},
 };
 use crate::prompts::sanitize_single_line;
 use anyhow::{Context, Result, ensure};
@@ -31,6 +34,8 @@ pub struct CaptureComparison {
     pub before: CaptureSide,
     pub after: CaptureSide,
     pub totals_delta: Option<CountsDelta>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<SelectedConversation>,
     pub average_rates: AverageRateComparison,
     pub timeline: Option<TimelineComparison>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -81,6 +86,62 @@ pub struct CountsDelta {
     pub captured_bytes: i64,
     pub original_bytes: i64,
     pub truncated_packets: i64,
+}
+
+impl CountsDelta {
+    fn between(before: &PacketStats, after: &PacketStats) -> Self {
+        Self {
+            packets: i64::from(after.packets) - i64::from(before.packets),
+            captured_bytes: bytes_delta(before.captured_bytes, after.captured_bytes),
+            original_bytes: bytes_delta(before.original_bytes, after.original_bytes),
+            truncated_packets: i64::from(after.truncated_packets)
+                - i64::from(before.truncated_packets),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct SelectedConversation {
+    pub endpoints: ConversationEndpoints,
+    pub before: ConversationSide,
+    pub after: ConversationSide,
+    pub totals_delta: Option<CountsDelta>,
+}
+
+impl SelectedConversation {
+    fn from_scans(sources: [&LocalCapture; 2], complete: bool) -> Option<Self> {
+        let [before, after] = sources.map(|source| source.summary.selected_conversation.as_ref());
+        let (before, after) = before.zip(after)?;
+        let resolved = before.unresolved_packets == 0 && after.unresolved_packets == 0;
+        Some(Self {
+            endpoints: before.endpoints,
+            before: ConversationSide::new(&before.stats, before.unresolved_packets),
+            after: ConversationSide::new(&after.stats, after.unresolved_packets),
+            totals_delta: (complete && resolved)
+                .then(|| CountsDelta::between(&before.stats, &after.stats)),
+        })
+    }
+}
+
+#[derive(Serialize)]
+pub struct ConversationSide {
+    pub packets: u32,
+    pub captured_bytes: u64,
+    pub original_bytes: u64,
+    pub truncated_packets: u32,
+    pub unresolved_packets: u32,
+}
+
+impl ConversationSide {
+    fn new(stats: &PacketStats, unresolved_packets: u32) -> Self {
+        Self {
+            packets: stats.packets,
+            captured_bytes: stats.captured_bytes,
+            original_bytes: stats.original_bytes,
+            truncated_packets: stats.truncated_packets,
+            unresolved_packets,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -173,15 +234,48 @@ impl CaptureComparison {
         offsets: Option<Range<i128>>,
         reports: [Option<&Path>; 2],
     ) -> Result<(Self, [Option<CaptureReportVerification>; 2])> {
+        Self::compare_scoped(
+            paths,
+            ScanScope {
+                elapsed: offsets,
+                conversation: None,
+            },
+            reports,
+        )
+    }
+
+    /// Scan both directions of one pair, independently of the summary's tracking limits.
+    pub fn compare_conversation(
+        paths: [PathBuf; 2],
+        offsets: Option<Range<i128>>,
+        endpoints: ConversationEndpoints,
+        reports: [Option<&Path>; 2],
+    ) -> Result<(Self, [Option<CaptureReportVerification>; 2])> {
+        validate_endpoints(endpoints)?;
+        Self::compare_scoped(
+            paths,
+            ScanScope {
+                elapsed: offsets,
+                conversation: Some(endpoints),
+            },
+            reports,
+        )
+    }
+
+    fn compare_scoped(
+        paths: [PathBuf; 2],
+        scope: ScanScope,
+        reports: [Option<&Path>; 2],
+    ) -> Result<(Self, [Option<CaptureReportVerification>; 2])> {
         ensure!(
-            offsets.as_ref().is_none_or(|range| !range.is_empty()),
+            scope.elapsed.as_ref().is_none_or(|range| !range.is_empty()),
             "Choose a nonempty elapsed interval"
         );
         let scan = |path, report| match report {
-            Some(report) => LocalCapture::scan_with_report(path, report, offsets.clone())
+            Some(report) => LocalCapture::scan_with_report(path, report, scope.clone())
                 .map(|(capture, verified)| (capture, Some(verified))),
             None => {
-                LocalCapture::scan(path, offsets.clone(), None, None).map(|capture| (capture, None))
+                LocalCapture::scan(path, scope.clone(), None, None).map(|capture| (capture, None))
             }
         };
         let [before_path, after_path] = paths;
@@ -190,7 +284,7 @@ impl CaptureComparison {
             scan(before_path, before_report).context("Opening the Before capture")?;
         let (after, after_report) =
             scan(after_path, after_report).context("Opening the After capture")?;
-        let comparison = match offsets {
+        let comparison = match scope.elapsed {
             Some(offsets) => Self::from_elapsed_scans([&before, &after], offsets)?,
             None => Self::new(&before, &after),
         };
@@ -199,12 +293,38 @@ impl CaptureComparison {
 
     /// Compare a portable pair using the recorded clocks when a manifest is present.
     pub fn compare_excerpt_folder(folder: &Path, offsets: Option<Range<i128>>) -> Result<Self> {
+        Self::compare_excerpt_scope(
+            folder,
+            ScanScope {
+                elapsed: offsets,
+                conversation: None,
+            },
+        )
+    }
+
+    pub fn compare_excerpt_conversation(
+        folder: &Path,
+        offsets: Option<Range<i128>>,
+        endpoints: ConversationEndpoints,
+    ) -> Result<Self> {
+        validate_endpoints(endpoints)?;
+        Self::compare_excerpt_scope(
+            folder,
+            ScanScope {
+                elapsed: offsets,
+                conversation: Some(endpoints),
+            },
+        )
+    }
+
+    fn compare_excerpt_scope(folder: &Path, scope: ScanScope) -> Result<Self> {
         ensure!(
-            offsets.as_ref().is_none_or(|range| !range.is_empty()),
+            scope.elapsed.as_ref().is_none_or(|range| !range.is_empty()),
             "Choose a nonempty elapsed interval"
         );
         let paths = CaptureExcerptPair::paths_in(folder)?;
-        let [before, after] = CaptureExcerptPair::scan(paths, offsets.clone())?;
+        let offsets = scope.elapsed.clone();
+        let [before, after] = CaptureExcerptPair::scan(paths, scope)?;
         match offsets {
             Some(offsets) => Self::from_elapsed_scans([&before, &after], offsets),
             None => Ok(Self::new(&before, &after)),
@@ -282,9 +402,13 @@ impl CaptureComparison {
             "Choose a nonempty elapsed interval"
         );
         let [before_path, after_path] = paths;
-        let before = LocalCapture::scan(before_path, Some(offsets.clone()), stamps[0], origins[0])
+        let scope = ScanScope {
+            elapsed: Some(offsets.clone()),
+            conversation: None,
+        };
+        let before = LocalCapture::scan(before_path, scope.clone(), stamps[0], origins[0])
             .context("Scanning the before capture")?;
-        let after = LocalCapture::scan(after_path, Some(offsets.clone()), stamps[1], origins[1])
+        let after = LocalCapture::scan(after_path, scope, stamps[1], origins[1])
             .context("Scanning the after capture")?;
         Self::from_elapsed_scans([&before, &after], offsets)
     }
@@ -319,13 +443,9 @@ impl CaptureComparison {
                 .iter()
                 .any(|source| source.comparison_origin.is_some()),
         );
-        let totals_delta = complete.then(|| CountsDelta {
-            packets: i64::from(after.packets) - i64::from(before.packets),
-            captured_bytes: bytes_delta(before.captured_bytes, after.captured_bytes),
-            original_bytes: bytes_delta(before.original_bytes, after.original_bytes),
-            truncated_packets: i64::from(after.truncated_packets)
-                - i64::from(before.truncated_packets),
-        });
+        let totals_delta = complete
+            .then(|| CountsDelta::between(&sources[0].summary.stats, &sources[1].summary.stats));
+        let conversation = SelectedConversation::from_scans(sources, complete);
         let rate_spans = window.as_ref().map_or_else(
             || sides.map(CaptureSide::average_rate_span),
             |window| {
@@ -395,6 +515,7 @@ impl CaptureComparison {
             before,
             after,
             totals_delta,
+            conversation,
             average_rates,
             timeline,
             window,

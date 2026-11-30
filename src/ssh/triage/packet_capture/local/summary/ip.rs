@@ -47,6 +47,43 @@ pub(in crate::ssh::triage::packet_capture::local) fn decode(
     link_type: u16,
     prefix: &[u8],
 ) -> Option<Packet> {
+    classify(link_type, prefix).into_packet()
+}
+
+pub(super) enum Decoded {
+    Ip(Packet),
+    NonIp,
+    Unknown,
+}
+
+impl Decoded {
+    pub(super) fn as_packet(&self) -> Option<&Packet> {
+        match self {
+            Self::Ip(packet) => Some(packet),
+            Self::NonIp | Self::Unknown => None,
+        }
+    }
+
+    pub(super) fn into_packet(self) -> Option<Packet> {
+        match self {
+            Self::Ip(packet) => Some(packet),
+            Self::NonIp | Self::Unknown => None,
+        }
+    }
+}
+
+pub(super) fn classify(link_type: u16, prefix: &[u8]) -> Decoded {
+    match network_payload(link_type, prefix) {
+        Some((protocol @ (IPV4 | IPV6), data)) => {
+            decode_ip(protocol, data).map_or(Decoded::Unknown, Decoded::Ip)
+        }
+        // ARP, RARP, Ethernet slow protocols, EAPOL, and LLDP carry no IP packets.
+        Some((0x0806 | 0x8035 | 0x8809 | 0x888e | 0x88cc, _)) => Decoded::NonIp,
+        _ => Decoded::Unknown,
+    }
+}
+
+fn network_payload(link_type: u16, prefix: &[u8]) -> Option<(u16, &[u8])> {
     let (protocol, ip) = match link_type {
         1 => (be16(prefix.get(12..14)?)?, prefix.get(14..)?), // Ethernet
         113 => (be16(prefix.get(14..16)?)?, prefix.get(16..)?), // Linux cooked v1
@@ -65,7 +102,7 @@ pub(in crate::ssh::triage::packet_capture::local) fn decode(
                 24 | 28 | 30 => IPV6,
                 _ => return None,
             };
-            return decode_ip(protocol, prefix.get(4..)?);
+            return Some((protocol, prefix.get(4..)?));
         }
         101 => {
             let protocol = match prefix.first()? >> 4 {
@@ -73,10 +110,10 @@ pub(in crate::ssh::triage::packet_capture::local) fn decode(
                 6 => IPV6,
                 _ => return None,
             };
-            return decode_ip(protocol, prefix);
+            return Some((protocol, prefix));
         }
-        228 => return decode_ip(IPV4, prefix),
-        229 => return decode_ip(IPV6, prefix),
+        228 => return Some((IPV4, prefix)),
+        229 => return Some((IPV6, prefix)),
         _ => return None,
     };
     let (mut protocol, mut ip) = (protocol, ip);
@@ -88,7 +125,7 @@ pub(in crate::ssh::triage::packet_capture::local) fn decode(
         protocol = be16(ip.get(2..4)?)?;
         ip = ip.get(4..)?;
     }
-    decode_ip(protocol, ip)
+    (!matches!(protocol, 0x8100 | 0x88a8)).then_some((protocol, ip))
 }
 
 fn decode_ip(protocol: u16, ip: &[u8]) -> Option<Packet> {
