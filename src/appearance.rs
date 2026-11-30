@@ -84,6 +84,8 @@ pub struct Appearance {
     pub follow_windows_text_size: bool,
     pub default_cursor_style: DefaultCursorStyle,
     pub cursor_guide: CursorGuide,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssh_health_width: Option<u16>,
     #[serde(skip, default = "default_text_scale")]
     windows_text_scale: f32,
     pub interaction: crate::interaction::Interaction,
@@ -102,6 +104,7 @@ impl Default for Appearance {
             follow_windows_text_size: true,
             default_cursor_style: DefaultCursorStyle::default(),
             cursor_guide: CursorGuide::default(),
+            ssh_health_width: None,
             windows_text_scale: default_text_scale(),
             interaction: crate::interaction::Interaction::default(),
             shortcuts: Default::default(),

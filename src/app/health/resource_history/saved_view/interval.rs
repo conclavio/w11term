@@ -1,0 +1,237 @@
+use super::*;
+
+mod compare;
+mod markdown;
+use compare::Readings;
+pub(super) use markdown::Report;
+
+const SELECTOR: &str = "SSH Health history interval";
+
+pub(super) fn view(
+    window: &Window,
+    inspection: Inspection,
+    peaks: &Arc<[peaks::Jump]>,
+    export_idle: bool,
+    (visit, source): (&Arc<()>, Option<Connection>),
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let intervals: Vec<_> = window.intervals().collect();
+    let labels: Vec<_> = intervals
+        .iter()
+        .map(|&(age, slot)| interval_label(age, slot.and_then(|slot| slot.last_sampled_at)))
+        .collect();
+    let slot = |index| {
+        intervals
+            .get(index)
+            .and_then(|&(_, slot)| slot)
+            .map(Arc::as_ref)
+    };
+    let current = slot(inspection.selected);
+    let baseline = inspection.baseline.and_then(slot);
+    let changes_only = baseline.is_some() && inspection.changes_only;
+    let content = if current.is_some() || baseline.is_some() {
+        measurements([baseline, current], changes_only)
+    } else {
+        caption("No readings were recorded in this interval.").into()
+    };
+    let interval_visit = visit.clone();
+    let selector = ComboBox::new()
+        .automation_name(SELECTOR)
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .items_source(labels)
+        .selected_index(Some(inspection.selected))
+        .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+            index.map_or(Message::ControlIdle, |index| {
+                Message::Health(Action::SavedHistoryInterval(interval_visit.clone(), index))
+            })
+        }));
+    StackPanel::new().spacing(5.0).children((
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .column_spacing(5.0)
+            .children((
+                selector,
+                peaks::button(peaks, visit, ctx),
+                baseline_button(baseline.is_some(), current.is_some(), visit, ctx),
+            )),
+        baseline.map_or_else(View::empty, |_| {
+            comparison_tools(changes_only, export_idle, visit, ctx)
+        }),
+        match (
+            source,
+            current
+                .and_then(|slot| slot.last_sampled_at)
+                .and_then(logs::range_around),
+        ) {
+            (Some(source), Some(_)) => logs::button(source, inspection.selected, visit, ctx),
+            _ => View::empty(),
+        },
+        content,
+    ))
+}
+
+fn comparison_tools(
+    changes_only: bool,
+    export_idle: bool,
+    visit: &Arc<()>,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let filter_visit = visit.clone();
+    let export_visit = visit.clone();
+    let label = "Export interval comparison as Markdown…";
+    Grid::new()
+        .columns([GridLength::STAR, GridLength::Auto])
+        .children((
+            CheckBox::new()
+                .automation_name("Changes only")
+                .is_checked(changes_only)
+                .on_is_checked_changed(ctx.callback(move |enabled| {
+                    Message::Health(Action::SavedHistoryChangesOnly(
+                        filter_visit.clone(),
+                        enabled,
+                    ))
+                }))
+                .content("Changes only"),
+            title_tools::button(label)
+                .grid_column(1)
+                .width(32.0)
+                .height(32.0)
+                .is_enabled(export_idle)
+                .on_click(ctx.callback(move |_| {
+                    Message::Health(Action::ExportSavedHistoryIntervals(export_visit.clone()))
+                }))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e72d}")
+                        .tooltip_with(title_tools::below(label)),
+                ),
+        ))
+}
+
+fn baseline_button(
+    pinned: bool,
+    sampled: bool,
+    visit: &Arc<()>,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let (label, glyph) = if pinned {
+        ("Clear interval baseline", "\u{e77a}")
+    } else {
+        ("Use interval as baseline", "\u{e718}")
+    };
+    let visit = visit.clone();
+    title_tools::button(label)
+        .grid_column(2)
+        .width(32.0)
+        .height(32.0)
+        .is_enabled(pinned || sampled)
+        .on_click(
+            ctx.callback(move |_| {
+                Message::Health(Action::ToggleSavedHistoryBaseline(visit.clone()))
+            }),
+        )
+        .content(
+            FontIcon::new()
+                .glyph(glyph)
+                .tooltip_with(title_tools::below(label)),
+        )
+}
+
+fn interval_label(age: u64, timestamp: Option<DateTime<FixedOffset>>) -> String {
+    let offset = if age == 0 {
+        "Latest".into()
+    } else {
+        format!("{age} s before latest")
+    };
+    let time = timestamp.map_or_else(
+        || "No sample".into(),
+        |time| {
+            time.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S %:z")
+                .to_string()
+        },
+    );
+    format!("{offset} · {time}")
+}
+
+fn sample_stamp(time: DateTime<FixedOffset>) -> String {
+    time.with_timezone(&chrono::Local)
+        .format("%Y-%m-%d %H:%M:%S%.3f %:z")
+        .to_string()
+}
+
+fn measurements([before, after]: [Option<&Slot>; 2], changes_only: bool) -> View {
+    let stamp = |slot: &Slot| slot.last_sampled_at.map(sample_stamp);
+    let summary = [
+        KeyedView::new(
+            "baseline",
+            before.and_then(stamp).map_or_else(View::empty, |time| {
+                caption(&format!("Baseline · {time}")).into()
+            }),
+        ),
+        KeyedView::new(
+            "sample",
+            after.and_then(stamp).map_or_else(
+                || caption("No readings were recorded in this interval."),
+                |time| caption(&format!("Last sample in interval · {time}")),
+            ),
+        ),
+        KeyedView::new(
+            "peak-label",
+            caption(if before.is_some() {
+                "Interval peak comparison"
+            } else {
+                "Peak readings during this interval"
+            }),
+        ),
+    ];
+    let data = Readings::new([before, after], changes_only);
+    let mode = data.mode;
+    let totals = data.totals.into_iter().map(|(name, pair)| {
+        let value = mode.percent(pair);
+        KeyedView::new(name, caption(&format!("{name} · {value}")))
+    });
+    let pressure = data.pressure.into_iter().map(|(name, pair)| {
+        let value = mode.pressure(pair);
+        KeyedView::new(name, caption(&format!("{name} · {value}")))
+    });
+    let links = rows("Network traffic", data.links, move |(id, pair)| {
+        let name = display(&String::from_utf8_lossy(&id.name));
+        detail(&link_title(id, &name), &mode.link(*pair))
+    });
+    let devices = rows("Block devices", data.devices, move |(id, pair)| {
+        let name = display(&String::from_utf8_lossy(&id.name));
+        detail(&disk_title(id, &name), &mode.device(*pair))
+    });
+    let cores = rows("Logical CPUs", data.cores, move |(id, pair)| {
+        caption(&format!("CPU {id} · {}", mode.percent(*pair))).into()
+    });
+    let mut readings: Vec<_> = totals
+        .chain(pressure)
+        .chain([links, devices, cores].into_iter().flatten())
+        .collect();
+    if changes_only && readings.is_empty() {
+        readings.push(KeyedView::new(
+            "no-changes",
+            caption("No differences in the readings"),
+        ));
+    }
+    StackPanel::new()
+        .spacing(3.0)
+        .keyed_children(summary.into_iter().chain(readings))
+}
+
+fn rows<T: 'static>(
+    heading: &'static str,
+    data: Arc<[T]>,
+    view: impl Fn(&T) -> View + 'static,
+) -> Option<KeyedView> {
+    (!data.is_empty()).then(|| {
+        KeyedView::new(
+            heading,
+            StackPanel::new()
+                .spacing(3.0)
+                .children((TextBlock::new().text(heading), chart_rows(data, view))),
+        )
+    })
+}

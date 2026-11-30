@@ -114,8 +114,22 @@ function Read-ClipboardFixture {
     try { $reader.ReadToEnd() } finally { $reader.Dispose() }
 }
 
-function Wait-Until([string]$Description, [scriptblock]$Probe) {
-    $until = [DateTime]::UtcNow.AddSeconds(15)
+function Read-NativeDocumentText([System.Windows.Automation.AutomationElement]$Element) {
+    try {
+        $pattern = $null
+        $textPattern = [System.Windows.Automation.TextPattern]::Pattern
+        if ($Element -and $Element.TryGetCurrentPattern($textPattern, [ref]$pattern) -and $pattern) {
+            $document = $pattern.DocumentRange
+            if ($document) { $document.GetText(-1) }
+        }
+    } catch [System.Windows.Automation.ElementNotAvailableException] {
+        # A viewer can replace the text element while automation is reading it.
+        return
+    }
+}
+
+function Wait-Until([string]$Description, [scriptblock]$Probe, [int]$TimeoutSeconds = 15) {
+    $until = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     do {
         if ($app.HasExited) { throw "w11term exited while waiting for $Description" }
         $answer = & $Probe
@@ -136,17 +150,49 @@ function Wait-OwnedDialog([string]$Title) {
         throw "$_ Expected owner $window. Visible windows: $visible"
     }
 }
-function Select-DialogItem([IntPtr]$Dialog, [string]$Name, [switch]$Add) {
+function Select-DialogItem([IntPtr]$Dialog, [string]$Name, [switch]$Add, [switch]$IncludeOffscreen) {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($Dialog)
     $byName = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::NameProperty, $Name)
     $selectable = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::IsSelectionItemPatternAvailableProperty, $true)
     $match = [System.Windows.Automation.AndCondition]::new($byName, $selectable)
+    $itemsViewName = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::NameProperty, 'Items View')
+    $browse = @{ Next = 0.0; Clock = [Diagnostics.Stopwatch]::new() }
+    $descendants = [System.Windows.Automation.TreeScope]::Descendants
     $null = Wait-Until "native picker selection '$Name'" {
-        $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $match)
+        $item = $root.FindFirst($descendants, $match)
+        if (!$item -and $IncludeOffscreen) {
+            $itemsView = $root.FindFirst($descendants, $itemsViewName)
+            if (!$itemsView) { return }
+            $container = $null
+            if ($itemsView.TryGetCurrentPattern([System.Windows.Automation.ItemContainerPattern]::Pattern, [ref]$container)) {
+                try {
+                    $item = $container.FindItemByProperty($null, [System.Windows.Automation.AutomationElement]::NameProperty, $Name)
+                    $virtual = $null
+                    if ($item -and $item.TryGetCurrentPattern([System.Windows.Automation.VirtualizedItemPattern]::Pattern, [ref]$virtual)) {
+                        $virtual.Realize()
+                    }
+                } catch [System.ArgumentException], [System.Windows.Automation.ElementNotAvailableException] {
+                    $item = $null
+                }
+            }
+            if (!$item -and $browse.Next -le 100 -and
+                (!$browse.Clock.IsRunning -or $browse.Clock.ElapsedMilliseconds -gt 300)) {
+                $scroll = $null
+                if ($itemsView.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$scroll) -and
+                    $scroll.Current.VerticallyScrollable) {
+                    $scroll.SetScrollPercent([System.Windows.Automation.ScrollPattern]::NoScroll, $browse.Next)
+                    $step = [Math]::Max(1.0, $scroll.Current.VerticalViewSize / 2.0)
+                    $browse.Next = if ($browse.Next -eq 100) { 101 } else { [Math]::Min(100.0, $browse.Next + $step) }
+                    $browse.Clock.Restart()
+                }
+            }
+        }
         if ($item) {
-            $selection = $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+            $selection = $null
+            if (!$item.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) { return }
             if (!$selection.Current.IsSelected) {
                 if ($Add) { $selection.AddToSelection() } else { $selection.Select() }
             }
@@ -228,8 +274,8 @@ function Get-NativeMenuAction([string]$TriggerName, [string]$Name, [string]$Subm
     $menu = [System.Windows.Automation.ControlType]::MenuItem
     try {
         Invoke-Button (Wait-Until "'$TriggerName' button" {
-            $trigger = Find-Element $TriggerName $button -Visible
-            if ($trigger -and $trigger.Current.IsEnabled) { return $trigger }
+            $visibleTrigger = Find-Element $TriggerName $button -Visible
+            if ($visibleTrigger -and $visibleTrigger.Current.IsEnabled) { return $visibleTrigger }
             if ($Reveal) { & $Reveal }
         })
     } catch {

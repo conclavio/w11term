@@ -19,6 +19,12 @@ mod diagnostics;
 mod dotfile_profiles;
 #[path = "w11term-cli/dotfiles.rs"]
 mod dotfiles;
+#[path = "w11term-cli/health.rs"]
+mod health;
+#[path = "w11term-cli/log_capture.rs"]
+mod log_capture;
+#[path = "w11term-cli/logs.rs"]
+mod logs;
 #[path = "w11term-cli/offline.rs"]
 mod offline;
 #[path = "w11term-cli/packet_capture.rs"]
@@ -110,6 +116,9 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "interrupt-command"
             | "wait-command"
             | "inspect"
+            | "ssh-health-snapshot"
+            | "ssh-health-history"
+            | "ssh-health-record"
             | "preview-linux-triage"
             | "linux-triage"
             | "playback"
@@ -153,6 +162,16 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                     "open-diagnostic accepts --pid before the command"
                 );
                 return Ok(Invocation::new(pid, diagnostics::parse(args)?));
+            }
+            log_capture::VERB if verb.is_none() => {
+                ensure!(
+                    payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "SSH log capture accepts --pid and --pane before the command"
+                );
+                return log_capture::parse(args, pane).map(|request| Invocation::new(pid, request));
             }
             command_reference::OPEN_VERB if verb.is_none() => {
                 ensure!(
@@ -357,7 +376,26 @@ async fn main() -> ExitCode {
         println!(
             "\nw11term-cli [--pid PID] preview-linux-triage --pane ID\nw11term-cli [--pid PID] linux-triage --pane ID --connection-generation N --output-file PATH"
         );
+        println!(
+            "w11term-cli [--pid PID] ssh-health-snapshot --pane ID [--connection-generation N] [--processes] [--output-file PATH]"
+        );
+        println!(
+            "w11term-cli [--pid PID] ssh-health-history --pane ID [--connection-generation N] [--output-file PATH]"
+        );
+        println!(
+            "w11term-cli [--pid PID] ssh-health-record --pane ID --seconds SECONDS [--connection-generation N] [--output-file PATH]"
+        );
+        println!("{}", health::COMPARE_HELP);
+        println!("{}", health::COMPARE_HISTORY_HELP);
+        println!("{}", logs::HELP);
+        println!("{}", logs::CHECK_HELP);
+        println!("{}", logs::UNPACK_HELP);
+        println!("{}", log_capture::HELP);
+        println!("{}", health::CHECK_HELP);
+        println!("{}", health::CHECK_HISTORY_HELP);
         println!("{}", triage::COMPARE_HELP);
+        println!("{}", triage::CHECK_HELP);
+        println!("{}", triage::SAVE_SETTINGS_HELP);
         println!(
             "\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             cpu_profile::HELP,
@@ -381,6 +419,11 @@ async fn main() -> ExitCode {
             packet_capture::UNPACK_EXCERPTS_HELP,
             packet_capture::SAVE_SETTINGS_HELP,
             packet_capture::VERIFY_REPORT_HELP
+        );
+        println!(
+            "{}\n{}",
+            packet_capture::CHECK_HELP,
+            packet_capture::CHECK_EXCERPTS_HELP
         );
         println!(
             "\n{}\n{}\n{}\n{}\n{}\n{}",

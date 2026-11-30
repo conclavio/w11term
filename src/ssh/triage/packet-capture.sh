@@ -20,8 +20,15 @@ interface=$2 snaplen=$3 count=$4 seconds=$5 budget_kib=$6
 require_tmpfs=$7 root=$8 filter=$9
 shift 9
 expected_mount=$1 job=$2
+shift 2
+if [[ ${1:-} == w11term-netns-v1 ]]; then
+    namespace=$2
+    shift 2
+    [[ $namespace =~ ^[0-9]+$ && $(readlink /proc/self/ns/net) == "net:[$namespace]" ]] \
+        || fail 'The socket network namespace changed. Select the socket again in SSH Health.'
+fi
 slots=0
-if [[ ${3:-} == w11term-ring-v1 ]]; then slots=$4 ring_worker=$5; fi
+if [[ ${1:-} == w11term-ring-v1 ]]; then slots=$2 ring_worker=$3; fi
 for tool in flock mkdir stat df tail id sha256sum mkfifo head cat wc rm; do
     command -v "$tool" >/dev/null || fail "Packet capture requires $tool."
 done

@@ -1,0 +1,368 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$trace = Join-Path $fixture 'services-trace'
+$mode = Join-Path $fixture 'services-mode'
+$release = Join-Path $fixture 'services-release'
+$followTrace = Join-Path $fixture 'live-log-trace'
+$followOutput = Join-Path $fixture 'live-log-output'
+
+function Click-Service([string]$Name) {
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $item = Find-Element $Name $button -Visible
+        if ($item -and $item.Current.IsEnabled) { $item }
+    })
+}
+
+function Assert-LiveShell([string]$Marker) {
+    $bytes = [Text.Encoding]::ASCII.GetBytes("`r`n$Marker`r`n")
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',[Convert]::ToBase64String($bytes))
+    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3',$Marker)
+}
+
+function Has-JournalText([string]$Marker, [string]$Scope = 'Service journal') {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $condition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'ssh-inventory-log')
+    $result = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    $result -and $result.Current.Name -ceq $Scope -and
+        $result.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains($Marker)
+}
+
+function Get-ServiceDetails([string]$Section) {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $id = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, "systemd-details-$Section")
+    $element = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
+    if ($element) { $element.Current.Name }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $remote = (Control @('list')).sessions[0].id
+    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
+    Click-Service 'Systemd services'
+    $null = Wait-Until 'service inventory request reaches the peer' {
+        Read-LiveLogTrace $trace | Where-Object { $_ -like 'services *' } | Select-Object -First 1
+    }
+    Assert-LiveShell 'shell-before-service-list/'
+    [IO.File]::WriteAllText($mode, 'ok')
+    [IO.File]::WriteAllText($release, '')
+    $null = Wait-Until 'four combined installed and loaded services' { Find-Element '4 of 4 services' }
+    $null = Wait-Until 'installed service that is not loaded' { Find-Element 'Journal for unused.service' $button }
+    if (Find-Element 'Journal for worker@.service' $button) { throw 'A service template exposed a journal action' }
+    if (Find-Element 'Inspect service worker@.service' $button) { throw 'A service template exposed inspection' }
+    $field = Wait-Until 'service filter' { Find-Element 'Filter systemd services' }
+    $field.SetFocus()
+    $focused = Wait-Until 'focused service filter HWND' {
+        $edit = Find-Element 'Filter systemd services'
+        if (!$edit -or !$edit.Current.HasKeyboardFocus) { return }
+        $hwnd = [FixtureMessages]::FocusedWindow($window, $app.Id)
+        if ($hwnd -ne [IntPtr]::Zero) { $hwnd }
+    }
+    foreach ($c in 'worker failed'.ToCharArray()) {
+        if (![FixtureMessages]::PostKey($focused, 0x102, [uint32]$c)) {
+            throw 'Could not type into the focused service filter'
+        }
+    }
+    $null = Wait-Until 'one filtered service' { Find-Element '1 of 4 services' }
+    if (Find-Element 'Journal for sshd.service' $button) { throw 'The service filter retained unrelated units' }
+    $dot = ' ' + [char]0xb7 + ' '
+    $started = [DateTimeOffset]::Parse('2026-01-01T00:05:00Z').ToLocalTime().ToString(
+        'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $finished = [DateTimeOffset]::Parse('2026-07-01T00:05:00Z').ToLocalTime().ToString(
+        'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    Click-Service 'Timers'
+    $timerFilter = Wait-Until 'two timers show next and previous Windows-local trigger times' {
+        if ((Find-Element '2 of 2 timers') -and (Find-Element "Next scheduled${dot}$finished") -and
+            (Find-Element "Last triggered${dot}$started") -and (Find-Element 'No next trigger reported') -and
+            (Find-Element 'Activates maintenance.target')) {
+            Find-Element 'Filter systemd timers'
+        }
+    }
+    $timerFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('cache.service')
+    $null = Wait-Until 'filter by activated service finds its timer' {
+        (Find-Element '1 of 2 timers') -and (Find-Element 'cache-refresh.timer') -and
+            !(Find-Element 'maintenance.timer')
+    }
+    Assert-LiveShell 'shell-during-timer-list/'
+    Click-Service 'Journal for timer service cache.service'
+    $null = Wait-Until 'timer opens its service journal' { Has-JournalText 'timer service fixture' }
+    Click-Service 'Inspect service cache.service'
+    $null = Wait-Until 'the activated service has a normal service inspector' { Find-Element 'Fixture cache service' }
+    Click-Service 'Back to service journal'
+    $null = Wait-Until 'Back restores the timer service journal' { Has-JournalText 'timer service fixture' }
+    Click-Service 'Back to timers'
+    $null = Wait-Until 'Back restores the timer filter' { Find-Element '1 of 2 timers' }
+    [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timers-mode'), 'reject')
+    Click-Service 'Refresh systemd timers'
+    $null = Wait-Until 'timer refresh denial preserves the filtered list' {
+        (Find-Element '1 of 2 timers') -and
+            (Find-Element "Previous result${dot}The server rejected the SSH exec request for SSH systemd timers")
+    }
+    Click-Service 'Back to services'
+    $null = Wait-Until 'Back restores the original service filter' { Find-Element '1 of 4 services' }
+    Click-Service 'Inspect service worker@demo.service'
+    $null = Wait-Until 'service alias, failure details, seasonal local times and resources' {
+        $runtime = Get-ServiceDetails 'runtime'
+        $resources = Get-ServiceDetails 'resources'
+        $configuration = Get-ServiceDetails 'configuration'
+        (Find-Element "Canonical unit${dot}worker@canonical.service") -and
+            $runtime -and $runtime.Contains("Last started${dot}$started") -and
+            $runtime.Contains("Last exited${dot}$finished") -and
+            $runtime.Contains("Main process exit code${dot}17") -and
+            $runtime.Contains("Automatic restarts${dot}3") -and
+            $resources -and $resources.Contains("CPU time${dot}1.250 s") -and
+            $resources.Contains("Memory${dot}32.0 MiB") -and $resources.Contains("Tasks${dot}4") -and
+            $configuration -and $configuration.Contains("/etc/systemd/service units/worker's unit.service") -and
+            $configuration.Contains("Restart policy${dot}on-failure")
+    }
+    Assert-LiveShell 'shell-during-service-inspection/'
+    Click-Service 'Inspect main process'
+    $null = Wait-Until 'a changed service invocation exposes no process details' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains('The service main process changed') }) -and
+            !(Find-Element 'Open working directory in Files' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'service-main-process-mode'), 'ok')
+    Click-Service 'Refresh main process'
+    $null = Wait-Until 'the verified main PID opens the existing process fields' {
+        (Find-Element "Main PID${dot}42") -and
+            (Find-Element '/usr/bin/service-worker') -and
+            (Find-Element '["service-worker", "--label", "two words"]') -and
+            (Find-Element 'Open working directory in Files' $button)
+    }
+    Assert-LiveShell 'shell-during-main-process-inspection/'
+    Click-Service 'Open files and handles'
+    $null = Wait-Until 'systemd main process opens its captured PID and start time' {
+        (Find-Element '4 of 4 handles') -and (Find-Element 'socket:[90]') -and
+            (Find-Element "Local 127.0.0.1:8080${dot}Peer 192.0.2.1:49153") -and
+            (Find-Element '/var/log/worker.log (deleted)')
+    }
+    Assert-LiveShell 'shell-during-main-process-handles/'
+    Click-Service 'Back to process details'
+    Click-Service 'Back to service details'
+    $null = Wait-Until 'back from the main process restores the selected service' {
+        (Find-Element "Canonical unit${dot}worker@canonical.service") -and
+            (Get-ServiceDetails 'runtime').Contains("Main PID${dot}42")
+    }
+    $detailMode = Join-Path $fixture 'service-details-mode'
+    [IO.File]::WriteAllText($detailMode, 'different')
+    Click-Service 'Refresh service details'
+    $null = Wait-Until 'a different service cannot replace the last verified details' {
+        (Find-Element "Previous result${dot}Systemd no longer reports the selected service") -and
+            (Get-ServiceDetails 'runtime').Contains("Main process exit code${dot}17") -and
+            !(Find-Element 'Open unit file in Files' $button)
+    }
+    [IO.File]::WriteAllText($detailMode, 'ok')
+    Click-Service 'Back to services'
+    $null = Wait-Until 'back from inspection preserves the service filter' { Find-Element '1 of 4 services' }
+    Click-Service 'Journal for worker@demo.service'
+    $null = Wait-Until 'journal for the exact unit is rendered' {
+        Has-JournalText 'exact service marker'
+    }
+    $localStamp = Local-LogTimestamp '2026-11-29T04:14:12-08:00'
+    $null = Wait-Until 'journal timestamps use Windows time by default' {
+        Has-JournalText "$localStamp worker[42]: exact service marker"
+    }
+    $clockName = 'Windows local timestamps'
+    $checkBoxType = [System.Windows.Automation.ControlType]::CheckBox
+    $toggle = [System.Windows.Automation.TogglePattern]::Pattern
+    (Find-Element $clockName $checkBoxType).GetCurrentPattern($toggle).Toggle()
+    $rawLine = '2026-11-29T04:14:12-0800 worker[42]: exact service marker'
+    $null = Wait-Until 'the original colonless journal offset is restored' { Has-JournalText $rawLine }
+    Click-Service 'Refresh service journal'
+    $null = Wait-Until 'refresh preserves the selected time zone' {
+        $refresh = Find-Element 'Refresh service journal' $button
+        $clock = Find-Element $clockName $checkBoxType
+        $refresh -and $refresh.Current.IsEnabled -and $clock -and
+            $clock.GetCurrentPattern($toggle).Current.ToggleState -eq 'Off' -and
+            (Has-JournalText $rawLine) -and
+            @(Read-LiveLogTrace $trace | Where-Object { $_ -like 'journal *' }).Count -eq 2
+    }
+    (Find-Element $clockName $checkBoxType).GetCurrentPattern($toggle).Toggle()
+    $field = Wait-Until 'journal search field' { Find-Element 'Find in service journal' }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('worker [ready]')
+    Click-Service 'Find'
+    $firstMatch = "Match 1 of 2${dot}line 1"
+    $lastMatch = "Match 2 of 2${dot}line 66"
+    $null = Wait-Until 'literal search goes to the earlier page' {
+        (Find-Element $firstMatch) -and (Has-JournalText 'Worker [ready] first')
+    }
+    Click-Service 'Next match'
+    $null = Wait-Until 'next match goes to the end of the snapshot' {
+        $range = 'Lines 63' + [char]0x2013 + '67 of 67'
+        (Find-Element $lastMatch) -and (Find-Element $range) -and (Has-JournalText 'WORKER [READY] last')
+    }
+    Click-Service 'Previous match'
+    $null = Wait-Until 'previous match restores the earlier line' { Find-Element $firstMatch }
+    Click-Service 'Inspect service worker@demo.service'
+    $null = Wait-Until 'details can also open from the selected service journal' { Get-ServiceDetails 'runtime' }
+    Click-Service 'Journal for this invocation'
+    $null = Wait-Until 'the pinned ID and only its journal entries are displayed' {
+        (Find-Element 'Invocation ID 0123456789abcdef0123456789abcdef') -and
+            (Has-JournalText 'pinned invocation ready' 'Invocation journal') -and
+            !(Has-JournalText 'exact service marker' 'Invocation journal')
+    }
+    Click-Service 'Refresh invocation journal'
+    $null = Wait-Until 'refresh uses the identical invocation filter' {
+        @(Read-LiveLogTrace $trace | Where-Object { $_ -like 'invocation-journal *' }).Count -eq 2 -and
+            (Has-JournalText 'pinned invocation ready' 'Invocation journal')
+    }
+    Click-Service 'Follow log'
+    $invocationChannel = Wait-LiveLogChannel $followTrace 1
+    $null = Wait-Until 'the invocation follow stream is visible' {
+        Has-JournalText 'pinned invocation follow' 'Invocation journal'
+    }
+    Assert-LiveShell 'shell-during-invocation-follow/'
+    Click-Service 'Back to service details'
+    Wait-LiveLogClose $followTrace $invocationChannel
+    $null = Wait-Until 'Back restores the service inspector' { Get-ServiceDetails 'runtime' }
+    Click-Service 'Recent service runs'
+    $older = 'ffffffffffffffffffffffffffffffff'
+    $null = Wait-Until 'recent runs show the scan scope and Windows-local journal times' {
+        (Find-Element 'Times observed in the latest 2 journal records') -and
+            (Find-Element $started) -and (Find-Element $finished) -and
+            (Find-Element "Journal for invocation $older" $button)
+    }
+    Click-Service "Journal for invocation $older"
+    $null = Wait-Until 'choosing an older run opens only its journal' {
+        (Find-Element "Invocation ID $older") -and
+            (Has-JournalText 'older service run fixture' 'Invocation journal') -and
+            !(Has-JournalText 'pinned invocation ready' 'Invocation journal')
+    }
+    Click-Service 'Back to service runs'
+    $null = Wait-Until 'Back restores the service run picker' {
+        Find-Element "Journal for invocation $older" $button
+    }
+    Click-Service 'Back to service details'
+    Click-Service 'Dependencies'
+    $null = Wait-Until 'first dependency page contains the first twenty sorted units' {
+        (Find-Element '24 of 24 related units') -and (Find-Element '1 / 2') -and
+            (Find-Element 'backend-19.target') -and !(Find-Element 'cache.service')
+    }
+    Click-Service 'Next'
+    $field = Wait-Until 'second page shows ordering-only units and reverse dependencies' {
+        if ((Find-Element '2 / 2') -and (Find-Element 'network.target') -and (Find-Element 'WantedBy') -and
+            (Find-Element "Requires${dot}After") -and
+            !(Find-Element 'Inspect related service network.target' $button)) {
+            Find-Element 'Filter service dependencies'
+        }
+    }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('requires')
+    $null = Wait-Until 'filtering by Requires hides ordering-only units' {
+        (Find-Element '1 of 24 related units') -and !(Find-Element 'network.target')
+    }
+    Click-Service 'Inspect related service cache.service'
+    $null = Wait-Until 'related service opens by its own exact unit' { Find-Element 'Fixture cache service' }
+    Assert-LiveShell 'shell-during-related-service-inspection/'
+    Click-Service 'Back to dependencies'
+    $null = Wait-Until 'Back restores the dependency filter' {
+        (Find-Element '1 of 24 related units') -and (Find-Element 'Inspect related service cache.service' $button)
+    }
+    Click-Service 'Back to service details'
+    Click-Service 'Back to service journal'
+    $null = Wait-Until 'service journal keeps the selected result after inspection' {
+        (Find-Element $firstMatch) -and (Has-JournalText 'Worker [ready] first')
+    }
+    [IO.File]::WriteAllText($mode, 'reject')
+    Click-Service 'Refresh service journal'
+    $null = Wait-Until 'journal denial is reported without clearing the saved output' {
+        $result = Find-Element 'Service journal'
+        $result -and (Find-Element $firstMatch) -and (@(Read-LiveLogTrace $trace | Where-Object { $_ -like 'journal *' }).Count -ge 3) -and
+            (Find-Element 'Refresh service journal' $button).Current.IsEnabled -and
+            (Find-Element ('Previous result ' + [char]0xb7 + ' The server rejected the SSH exec request for SSH service journal'))
+    }
+    Assert-LiveShell 'shell-after-journal-denial/'
+    Click-Service 'Follow log'
+    $firstChannel = Wait-LiveLogChannel $followTrace 2
+    $null = Wait-Until 'follow starts with the current tail' {
+        (Find-Element 'Following live output') -and (Has-JournalText 'initial journal follow line')
+    }
+    Assert-LiveShell 'shell-during-journal-follow/'
+    [IO.File]::AppendAllText($followOutput, "appended journal entry`n")
+    $null = Wait-Until 'a later journal batch is visible' { Has-JournalText 'appended journal entry' }
+    Click-Service 'Pause follow'
+    Wait-LiveLogClose $followTrace $firstChannel
+    [IO.File]::AppendAllText($followOutput, "new entry while paused`n")
+    $null = Wait-Until 'the paused document is retained' { Find-Element 'Live follow paused' }
+    if (Has-JournalText 'new entry while paused') { throw 'A paused document accepted live output' }
+    $field = Wait-Until 'paused journal search field' { Find-Element 'Find in service journal' }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('appended journal entry')
+    Click-Service 'Find'
+    $null = Wait-Until 'retained journal lines are searchable' { Find-Element "Match 1 of 1${dot}line 2" }
+    Click-Service 'Follow log'
+    $secondChannel = Wait-LiveLogChannel $followTrace 3
+    $null = Wait-Until 'resume shows output received during pause without duplicates' {
+        $log = Find-Element 'Service journal'
+        if ($log) {
+            $text = $log.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+            $text.Contains('new entry while paused') -and [regex]::Matches($text, 'appended journal entry').Count -eq 1
+        }
+    }
+    Click-Service 'Back to services'
+    Wait-LiveLogClose $followTrace $secondChannel
+    $null = Wait-Until 'return to the same service filter' { Find-Element '1 of 4 services' }
+    Click-Service 'Inspect service worker@demo.service'
+    Click-Service 'Open unit file in Files'
+    $null = Wait-Until 'the original SSH pane previews the literal service file' {
+        $field = Find-Element 'File contents'
+        if (!$field -or $field.Current.AutomationId -ne 'sftp-preview-text') { return }
+        $text = $field.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+        $text.Contains('Description=Exact inspected unit file') -and
+            $text.Contains('ExecStart=/bin/true') -and
+            !(Find-Element 'Refresh service details' $button)
+    }
+    Assert-LiveShell 'shell-after-unit-preview/'
+    Click-Service 'Close preview'
+    $null = Wait-Until 'the unit file stays selected in its containing folder' {
+        (Find-Element "worker's unit.service") -and (Find-Element "/etc/systemd/service units")
+    }
+    Click-Service 'Close files'
+    $null = Wait-Until 'Files returns to the terminal' { !(Find-Element 'Close files' $button) }
+    [IO.File]::WriteAllText($mode, 'ok')
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
+    Click-Service 'Systemd services'
+    Click-Service 'Inspect service worker@demo.service'
+    $overridePath = "/etc/systemd/service units/worker overrides.d/90-operator's override.conf"
+    $override = Get-NativeMenuAction 'Drop-ins' $overridePath
+    # Keep the picker open across a Health polling interval before choosing.
+    Start-Sleep -Milliseconds 1150
+    Invoke-Button $override
+    $null = Wait-Until 'opens the selected drop-in among the reported paths' {
+        $field = Find-Element 'File contents'
+        if (!$field -or $field.Current.AutomationId -ne 'sftp-preview-text') { return }
+        $text = $field.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+        $text.Contains('# Exact selected drop-in') -and $text.Contains('Nice=9')
+    }
+    Assert-LiveShell 'shell-after-drop-in-preview/'
+    Click-Service 'Close preview'
+    $null = Wait-Until 'the drop-in preview closes' { !(Find-Element 'Close preview' $button) }
+    Click-Service 'Close files'
+    $null = Wait-Until 'Files returns to the terminal again' { !(Find-Element 'Close files' $button) }
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
+    Click-Service 'Systemd services'
+    Click-Service 'Inspect service worker@demo.service'
+    Click-Service 'Inspect main process'
+    Click-Service 'Open working directory in Files'
+    $null = Wait-Until 'the verified service process opens its literal directory in Files' {
+        (Find-Element '/work area') -and (Find-Element 'service note.txt') -and
+            !(Find-Element 'Back to service details' $button)
+    }
+    Assert-LiveShell 'shell-after-service-process-directory/'
+} catch {
+    $labels = (Get-NativeTextLabels) -join ' | '
+    $preview = Find-Element 'File contents'
+    $text = if ($preview) {
+        $preview.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+    }
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Labels: $labels$([char]10)Preview: $text"
+} finally {
+    Close-FixtureApp $app
+}

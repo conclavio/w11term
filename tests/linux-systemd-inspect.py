@@ -1,0 +1,310 @@
+from contextlib import ExitStack
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import shlex
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+
+PROBE = Path(__file__).resolve().parents[1] / "src/ssh/health-service-details.sh"
+
+
+def properties(unit, probe=PROBE):
+    output = subprocess.run(
+        ["sh", probe, unit], capture_output=True, text=True, check=True, timeout=12
+    ).stdout
+    return dict(line.split("=", 1) for line in output.splitlines() if line)
+
+
+def check_live_service():
+    unit = "systemd-journald.service"
+    state = properties(unit)
+    assert state["Id"] == unit, state
+    assert unit in state["Names"].split(), state
+    assert state["LoadState"] == "loaded", state
+    assert state["ActiveState"] == "active", state
+    assert int(state["MainPID"]) > 0, state
+    assert state["FragmentPath"].endswith(f"/{unit}"), state
+    assert "Environment" not in state and "ExecStart" not in state
+    datetime.strptime(state["ExecMainStartTimestamp"], "%a %Y-%m-%d %H:%M:%S UTC")
+    check_main_process(unit, state["MainPID"], state["InvocationID"])
+
+
+def check_main_process(unit, pid, invocation):
+    scripts = ("health-process-identity.sh", "health-service-main-process.sh",
+               "health-process-details.sh")
+    probe = "".join((PROBE.parent / name).read_text() for name in scripts)
+    command = ["sudo", "-n", "sh", "-c", probe + "check_service_main\n",
+               "w11term-health-service-main-process", pid, unit, "16385"]
+    result = subprocess.run(
+        [*command, invocation], capture_output=True, check=True, timeout=12
+    )
+    fields = result.stdout.split(b"\0", 8)
+    assert fields[0] == b"w11term-health-process-details-v2", fields
+    assert int(fields[1]) > 0, fields
+    assert b"systemd-journald" in fields[3], fields
+    assert fields[6].isdigit(), fields
+    assert fields[7] == b"1", fields
+    other = "b" * 32 if invocation != "b" * 32 else "a" * 32
+    result = subprocess.run([*command, other], capture_output=True, timeout=12)
+    assert result.returncode != 0 and not result.stdout, result
+    assert b"The service main process changed" in result.stderr, result.stderr
+
+
+def root(*args):
+    subprocess.run(["sudo", "-n", *args], check=True, timeout=12)
+
+
+def proc_socket_address(address):
+    host, port = address[:2]
+    encoded = socket.inet_pton(socket.AF_INET6 if ":" in host else socket.AF_INET, host)
+    words = (int.from_bytes(encoded[i:i + 4], sys.byteorder) for i in range(0, len(encoded), 4))
+    return ("".join(f"{word:08X}" for word in words) + f":{port:04X}").encode("ascii")
+
+
+def check_process_handles():
+    probe = "".join(
+        PROBE.with_name(name).read_text()
+        for name in ("health-process-identity.sh", "health-process-handles.sh")
+    )
+    pid = str(os.getpid())
+    stat = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
+    started = stat[19].decode("ascii")
+    command = ["sh", "-c", probe, "w11term-health-process-handles", pid]
+
+    with tempfile.TemporaryDirectory() as scratch, ExitStack() as sockets:
+        listener = sockets.enter_context(socket.socket())
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        client = sockets.enter_context(socket.socket())
+        client.connect(listener.getsockname())
+        sockets.enter_context(listener.accept()[0])
+        udp = sockets.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+        udp.connect(listener.getsockname())
+        listener6 = sockets.enter_context(socket.socket(socket.AF_INET6))
+        listener6.bind(("::1", 0))
+        listener6.listen()
+        udp6 = sockets.enter_context(socket.socket(socket.AF_INET6, socket.SOCK_DGRAM))
+        udp6.bind(("::1", 0))
+        local = sockets.enter_context(socket.socket(socket.AF_UNIX))
+        name = os.fsencode(scratch) + b"/file-\xff\n"
+        with open(name, "w+b", buffering=0) as file:
+            file.write(b"123456")
+            file.seek(4)
+            read_end, write_end = os.pipe()
+            try:
+                raw = subprocess.check_output([*command, started, "256"], timeout=12)
+                fields = raw.split(b"\0")
+                assert fields[0] == b"w11term-health-process-handles-v3", fields[0]
+                fd_end = fields.index(b"end")
+                assert fields[fd_end + 1:fd_end + 3] == [b"complete", sys.byteorder.encode()]
+                assert fields[fd_end + 3] == os.readlink(f"/proc/{pid}/ns/net")[5:-1].encode()
+                assert fields[-3:] == [b"end", b"complete", b""], fields[-3:]
+                records = {
+                    int(number): (target, metadata.split(b":"))
+                    for number, target, metadata in zip(
+                        fields[1:fd_end:3], fields[2:fd_end:3], fields[3:fd_end:3], strict=True
+                    )
+                }
+                target, metadata = records[file.fileno()]
+                assert target == name, target
+                assert metadata[0] == b"4" and int(metadata[1], 8) & os.O_ACCMODE == os.O_RDWR
+                assert int(metadata[3]) == os.fstat(file.fileno()).st_ino
+                assert records[write_end][0] == records[read_end][0]
+                assert records[read_end][0].startswith(b"pipe:[")
+                endpoints = {
+                    int(inode): (family, source, peer, state)
+                    for family, inode, source, peer, state in
+                    (row.split(b"|") for row in fields[fd_end + 4:-3])
+                }
+                for sock, family, peer, state in (
+                    (listener, b"tcp", ("0.0.0.0", 0), b"0A"),
+                    (client, b"tcp", listener.getsockname(), b"01"),
+                    (udp, b"udp", listener.getsockname(), b"01"),
+                    (listener6, b"tcp6", ("::", 0), b"0A"),
+                    (udp6, b"udp6", ("::", 0), b"07"),
+                ):
+                    inode = os.fstat(sock.fileno()).st_ino
+                    assert records[sock.fileno()][0] == f"socket:[{inode}]".encode()
+                    assert endpoints[inode] == (
+                        family, proc_socket_address(sock.getsockname()), proc_socket_address(peer), state
+                    ), endpoints[inode]
+                assert os.fstat(local.fileno()).st_ino not in endpoints
+                captured = {target for target, _ in records.values()}
+                assert all(f"socket:[{inode}]".encode() in captured for inode in endpoints)
+                partial = subprocess.check_output([*command, started, "1"], timeout=12)
+                partial_fields = partial.split(b"\0")
+                assert partial_fields[partial_fields.index(b"end") + 1] == b"limited"
+            finally:
+                os.close(read_end)
+                os.close(write_end)
+    stale = subprocess.run([*command, str(int(started) + 1), "256"], capture_output=True, timeout=12)
+    assert stale.returncode != 0 and not stale.stdout
+    assert b"This PID now belongs to a different process" in stale.stderr
+
+
+def check_dependencies():
+    prefix = f"w11term-dependencies-{uuid.uuid4().hex}"
+    cache = rf"{prefix}@cache\x2d1.service"
+    # systemd-run unquotes dependency properties before sending them over D-Bus.
+    dependency = cache.replace("\\", "\\\\")
+    worker = prefix + ".service"
+    probe = PROBE.with_name("health-service-dependencies.sh")
+    transient = ("systemd-run", "--quiet", "--collect", "--property=Type=oneshot",
+                 "--property=RemainAfterExit=yes", "--property=DefaultDependencies=no")
+    root(*transient, f"--unit={cache}", "/bin/true")
+    try:
+        root(*transient, f"--unit={worker}", f"--property=Requires={dependency}",
+             f"--property=After={dependency}", "/bin/true")
+        try:
+            downstream = properties(worker, probe)
+            upstream = properties(cache, probe)
+            assert downstream["Id"] == worker and upstream["Id"] == cache
+            assert cache in shlex.split(downstream["Requires"]), downstream
+            assert cache in shlex.split(downstream["After"]), downstream
+            assert worker in shlex.split(upstream["RequiredBy"]), upstream
+            assert worker in shlex.split(upstream["Before"]), upstream
+        finally:
+            root("systemctl", "stop", "--", worker)
+    finally:
+        root("systemctl", "stop", "--", cache)
+
+
+def check_drop_ins():
+    # Inspect a uniquely named fixture in the hosted runner's runtime directory.
+    # The unit is never started and has no dependencies enabled by this test.
+    unit = f"w11term-inspect-{uuid.uuid4().hex}.service"
+    fragment = Path("/run/systemd/system") / unit
+    directory = fragment.with_name(unit + ".d")
+    first = directory / "10-vendor settings.conf"
+    second = directory / "90-operator's café $1.conf"
+    root("mkdir", "--", directory)
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            source = Path(scratch) / "unit"
+            source.write_text("[Service]\nExecStart=/bin/true\n")
+            root("install", "-m", "0644", "--", source, fragment)
+            source.write_text("[Service]\nNice=5\n")
+            root("install", "-m", "0644", "--", source, first)
+            source.write_text("[Service]\nNice=9\n")
+            root("install", "-m", "0644", "--", source, second)
+        state = properties(unit)
+        assert state["Id"] == unit and state["ActiveState"] == "inactive", state
+        drop_ins = state["DropInPaths"]
+        quoted_second = str(second).replace("$", r"\$")
+        assert drop_ins.index(f'"{first}"') < drop_ins.index(f'"{quoted_second}"'), state
+    finally:
+        root("rm", "-f", "--", first, second, fragment)
+        root("rmdir", "--", directory)
+
+
+def check_invocation_journal():
+    unit = f"w11term-journal-{uuid.uuid4().hex}.service"
+    messages = ("w11term first service run", "w11term second service run")
+    for message in messages:
+        root("systemd-run", "--quiet", "--wait", "--collect", f"--unit={unit}",
+             "--property=StandardOutput=journal", "/bin/echo", message)
+        # The next transient run can reuse the unit once the manager collects it.
+        for _ in range(25):
+            status = subprocess.run(
+                ["systemctl", "show", "--property=LoadState", "--value", "--", unit],
+                capture_output=True, text=True, timeout=3,
+            )
+            if status.stdout.strip() == "not-found":
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError(f"Transient unit was not collected: {unit}")
+    root("journalctl", "--sync")
+    journal = ["sudo", "-n", "journalctl", "--no-pager", "--quiet", "--output=json",
+               "--system", f"--unit={unit}"]
+    output = subprocess.check_output(journal, text=True, timeout=12)
+    observed = {
+        entry["MESSAGE"]: entry["_SYSTEMD_INVOCATION_ID"]
+        for entry in map(json.loads, output.splitlines())
+        if entry.get("MESSAGE") in messages
+    }
+    assert observed.keys() == set(messages), observed
+    assert observed[messages[0]] != observed[messages[1]], observed
+    id = observed[messages[0]]
+    filtered = subprocess.check_output(
+        [*journal, "--", f"_SYSTEMD_INVOCATION_ID={id}", "+",
+         f"OBJECT_SYSTEMD_INVOCATION_ID={id}", "+", f"INVOCATION_ID={id}", "+",
+         f"USER_INVOCATION_ID={id}"],
+        text=True,
+        timeout=12,
+    )
+    result = [entry["MESSAGE"] for entry in map(json.loads, filtered.splitlines())]
+    assert messages[0] in result and messages[1] not in result, result
+    check_service_runs(unit, observed[messages[0]], observed[messages[1]])
+
+
+def check_service_runs(unit, older, newer):
+    probe = PROBE.with_name("health-service-runs.sh")
+    output = subprocess.check_output(
+        ["sudo", "-n", "sh", probe, unit, "21", "2049"], text=True, timeout=12
+    )
+    mode, body = output.split("\n", 1)
+    help_text = subprocess.check_output(["journalctl", "--help"], text=True, timeout=5)
+    if "--list-invocations" in help_text:
+        assert mode == "invocations", output
+        rows = json.loads(body)
+        assert [row["invocation_id"] for row in rows] == [newer, older], rows
+        assert all(0 < row["first_entry"] <= row["last_entry"] for row in rows), rows
+    else:
+        assert mode == "records", output
+        rows = [json.loads(line) for line in body.splitlines()]
+        ids = [row.get("_SYSTEMD_INVOCATION_ID") for row in rows]
+        assert ids.index(newer) < ids.index(older), rows
+        assert all("MESSAGE" not in row for row in rows), rows
+
+
+def check_timers():
+    prefix = f"w11term-timers-{uuid.uuid4().hex}"
+    calendar = prefix + "-calendar"
+    elapsed = prefix + "-elapsed"
+    probe = PROBE.with_name("health-systemd-timers.sh")
+    start = ("systemd-run", "--quiet", "--collect", "--timer-property=AccuracySec=1ms")
+    root(*start, f"--unit={calendar}", "--on-calendar=2099-07-01 00:05:00 UTC", "/bin/true")
+    try:
+        before = time.time()
+        root(*start, f"--unit={elapsed}", "--on-active=50ms", "--on-unit-active=1h", "/bin/true")
+        try:
+            for _ in range(30):
+                output = subprocess.check_output(["sh", probe], timeout=12)
+                rows = {row["unit"]: row for row in json.loads(output)}
+                elapsed_row = rows.get(elapsed + ".timer", {})
+                if elapsed_row.get("last") and elapsed_row.get("next"):
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError(f"Elapsed timer did not trigger and rearm: {elapsed_row}")
+            calendar_row = rows[calendar + ".timer"]
+            expected = datetime(2099, 7, 1, 0, 5, tzinfo=timezone.utc).timestamp()
+            assert calendar_row["next"] == int(expected * 1_000_000), calendar_row
+            assert calendar_row["last"] in (None, 0), calendar_row
+            assert before - 1 <= elapsed_row["last"] / 1_000_000 <= time.time() + 1, elapsed_row
+            assert 3595 <= (elapsed_row["next"] - elapsed_row["last"]) / 1_000_000 <= 3605, elapsed_row
+            for (row, name) in ((calendar_row, calendar), (elapsed_row, elapsed)):
+                unit = name + ".service"
+                assert row["activates"] in (unit, [unit]), row
+        finally:
+            root("systemctl", "stop", "--", elapsed + ".timer")
+    finally:
+        root("systemctl", "stop", "--", calendar + ".timer")
+
+
+if __name__ == "__main__":
+    if "--journal-and-timers-only" not in sys.argv[1:]:
+        check_live_service()
+        check_drop_ins()
+        check_dependencies()
+        check_process_handles()
+    check_invocation_journal()
+    check_timers()

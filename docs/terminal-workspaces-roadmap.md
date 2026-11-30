@@ -22,6 +22,8 @@ The [SSH host groups roadmap](#ssh-host-groups) covers running the same command 
 
 The [SSH diagnostics roadmap](#ssh-diagnostics) covers packet capture, syscall tracing, Linux performance triage, and flame graphs. The [LLM assistance roadmap](#llm-assistance) covers reviewing selected terminal evidence and drafting Bash commands.
 
+The [SSH host dashboard](#ssh-host-dashboard) brings live health, processes, services, containers, and logs beside the interactive terminal.
+
 The [SSH shell setup](#ssh-shell-setup) brings your dotfiles and command-line tools to a Linux account. The [command reference](#command-reference) puts short manuals beside the terminal.
 
 ## Current capabilities
@@ -319,6 +321,43 @@ Start with a selected PID and a bounded Linux `perf record` call-stack capture. 
 Render the folded stacks locally with zoom, symbol search, sample counts, and each frame’s share of samples. Frame width represents sample weight. Keep unresolved frames visible and offer an export for sharing. Ship the triage collector and offline report first, then CPU capture and viewing.
 
 **Acceptance.** Use a Linux fixture with a known CPU hotspot, a missing utility, and a denied kernel-log read. Check that the report distinguishes each outcome and ends within its deadline. Confirm the flame graph finds the hotspot, preserves its callers and counts, and reopens offline on Windows.
+
+## SSH host dashboard
+
+Put **Health** in a collapsible, resizable right sidebar with a dark native Windows design. Show the selected SSH profile and verified endpoint at the top, including the port when it distinguishes hosts. Keep the terminal visible so an operator can work while checking the host. Remember the sidebar width, support per-monitor DPI, and give each icon a keyboard-accessible label. Cyberdog is the reference for moving from an overview to the affected process or service and then to its logs. [Cyberdog dashboard and sidebar](https://github.com/pickywawa/cyberdog#server-health-dashboard)
+
+### Tool-only SSH channels
+
+Open health probes on a sibling SSH session channel using an exec request without a PTY. Reuse the active pane’s authenticated connection and verified jump-host route, as Diagnostics does. The SSH shell and each tool channel have independent input, output, and flow-control windows. Decode tool output off the UI thread and publish it to the sidebar. If the server declines exec, surface that in the sidebar while the interactive session continues. [SSH channel mechanism](https://datatracker.ietf.org/doc/html/rfc4254#section-5) · [Existing Diagnostics channel](../src/ssh/triage.rs)
+
+Allow one health sample in flight per transport. Collect small snapshots at a fixed minimum interval with a deadline, output limit, and backoff after failures. Stop sampling when the sidebar hides. Tie each request to the selected pane and connection generation, cancel it when the pane or connection changes, and discard late results. A live log follow gets its own cancellable channel with bounded ingestion and batched rendering. Shell and tool channels share transport bandwidth and remote CPU, so verify shell response under load before increasing sampling or streaming rates.
+
+### Health details
+
+- **CPU.** Expand the total into individual logical CPUs with utilization from two samples and a short history. Show a ranked list of processes by interval CPU usage on demand. Identify each row by process and PID and state that 100% represents one logical CPU so multithreaded processes can exceed it.
+- **Memory.** Expand into total, available, applications, cache and buffers, and swap. Keep the figures consistent with the kernel's available-memory estimate and label overlapping counters. Rank processes by resident memory and mark that shared pages can appear under multiple processes.
+- **Disk.** List all mountpoints reported for the SSH session, including filesystem type and capacity when available. Expand a mountpoint to request a cancellable, depth-limited size scan in that filesystem and rank the largest immediate directories. Follow a selected directory deeper on demand. Keep scans off the refresh timer, bound their elapsed time and output, and show partial results when a path is slow or unreadable.
+- **Disk I/O.** Show Linux block-device read and write rates, busy time, and current requests in flight. Use the Health sample interval and start a new baseline when a device changes or its counters reset. Browse mountpoints by the kernel-reported device number and reuse the directory size scan with the mount identity checked on the server.
+- **Network.** Show receive and transmit rates, errors, and drops for each interface over the latest comparable sample interval. Keep loopback, bridges, and physical interfaces separate so shared traffic can be inspected at each layer. Open a packet capture draft for the selected interface and retain its SSH connection through review.
+
+### Logs and remote files
+
+Open logs as a read-only document with a monospace font, line numbers, selection, timestamp and severity highlighting, and literal or regex find. Build on the SFTP drawer's existing tail preview, follow and pause controls, and rotation handling. With follow off, preserve the reader's position and show that new lines arrived. Follow resumes at the end, and rotation or truncation is marked in the document. Index line offsets on disk, search the source away from the UI thread, and render only the visible range so a million lines stay navigable. Keep the SSH endpoint, log source, and search scope visible. [Existing SFTP tail preview](../src/app/file_drawer/preview.rs)
+
+Add **Modified** alongside the size already shown in the SFTP listing, using the cached directory metadata. Let Name keep the most space. At narrow widths, use a compact secondary line for metadata, and mark unreported values. Use the existing cached sort orders and keep selection on the same file. For Markdown previews, add **Source** and **Preview** using the same fetched snapshot. Keep editing on Source and render headings, lists, tables, code fences and links in Preview. Remote images and embedded HTML render as inert content by default.
+
+Windows Reactor already exposes native Expander, TreeView, ItemsRepeater and WebView2 controls. Start the Health tree with native controls. Benchmark a virtualized native text view for logs before selecting the renderer. A locally bundled editor in WebView2 is an option if it meets the same memory, search, keyboard, and rendering checks. Keep the log reader, SSH transport, and terminal independent of the viewer. [WinUI collection virtualization](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/items-repeater) · [WebView2 in WinUI](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/webview2)
+
+### Ship order
+
+1. **Health and resource breakdowns.** Ship the read-only overview with expandable CPU, memory, and mountpoints. Show the last successful refresh and distinguish a stale sample from a current one. Add on-demand process rankings and directory size drill-downs next, with separate collection limits. Export the current sample as a versioned JSON report with its SSH endpoint, local sample time, and coverage.
+2. **Searchable logs.** Add the document view with follow controls, then link exact log sources from read-only systemd and Docker views. Add service or container changes later, with the exact target and action shown before submission.
+3. **Remote files.** Add inline listing metadata and Markdown Source and Preview modes. Build desktop VS Code handoff on the SFTP drawer’s existing remote editor. Let the operator review and upload changes, check for remote conflicts and preserve file encoding and line endings. [Existing SFTP save logic](../src/sftp/editor.rs) · [Cyberdog editor workflow](https://github.com/pickywawa/cyberdog#built-in-editor)
+4. **Vault references in SSH profiles.** Store references in profiles and resolve them when connecting. Start with Windows credential storage and add an external provider after the authentication flow is established. [Cyberdog vault integrations](https://github.com/pickywawa/cyberdog#secret-vault-integrations)
+
+**Acceptance.** Delay a health reply on a loopback SSH fixture and verify the same connection still echoes input on its interactive channel before the tool reply arrives. Run the fixture with exec rejected and with oversized tool output, and verify the shell continues independently in both cases. Switch between two SSH endpoints and a local PowerShell pane during a refresh. Verify that no late result changes the selected host, and that hiding the sidebar ends background work. Compare typing latency with ordinary sampling and under a noisy log follow.
+
+Use an eight-CPU sample with two busy CPUs and verify the collapsed average and expanded readings. Exercise a mount with an unreadable subtree and cancel a scan before expanding another mount. Find a match near the end of a million-line log, append and rotate it with follow off, then resume following without affecting the shell. Verify file metadata and both Markdown modes at 150% Windows scaling with a narrow drawer.
 
 ## LLM assistance
 

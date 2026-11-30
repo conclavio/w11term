@@ -51,7 +51,9 @@ pub use group_upload::{GroupUploadFile, GroupUploadSet, validate_group_upload_pa
 mod drop_source;
 mod editor;
 mod file_tail;
+mod log_snapshot;
 pub use file_tail::FileTail;
+pub use log_snapshot::{LogChange, LogOutput, LogReport, LogVersion};
 mod find;
 mod folder_comparison;
 pub use folder_comparison::{
@@ -536,6 +538,12 @@ pub enum Operation {
         path: String,
     },
     #[serde(skip)]
+    CaptureLog {
+        path: String,
+        previous: Option<LogVersion>,
+        output: Option<LogOutput>,
+    },
+    #[serde(skip)]
     EntryProperties {
         path: String,
     },
@@ -968,6 +976,7 @@ pub(crate) async fn run(
                 Operation::PreviewText { .. } => Some("Missing SSH connection for text preview"),
                 Operation::PreviewImage { .. } => Some("Missing SSH connection for image preview"),
                 Operation::PreviewTail { .. } => Some("Missing SSH connection for file tail"),
+                Operation::CaptureLog { .. } => Some("Missing SSH connection for log snapshot"),
                 Operation::PutDrop { .. } => Some("Missing SSH connection for this dropped upload"),
                 Operation::PutGroupFile { .. } => {
                     Some("Missing SSH connection for this group upload")
@@ -1015,6 +1024,7 @@ pub(crate) async fn run(
                 Operation::PreviewText { .. } => Some("Text preview cancelled"),
                 Operation::PreviewImage { .. } => Some("Image preview cancelled"),
                 Operation::PreviewTail { .. } => Some("File tail cancelled"),
+                Operation::CaptureLog { .. } => Some("Log snapshot cancelled"),
                 Operation::EntryProperties { .. } => Some("File properties cancelled"),
                 Operation::OpenLinkTarget { .. } => Some("Opening the link target was cancelled"),
                 Operation::Sha256 { .. } => Some("SHA-256 calculation cancelled"),
@@ -1160,6 +1170,7 @@ pub(crate) async fn run(
                     JobStage::Checking("Image preview did not finish")
                 }
                 Operation::PreviewTail { .. } => JobStage::Checking("File tail did not finish"),
+                Operation::CaptureLog { .. } => JobStage::Checking("Log snapshot did not finish"),
                 Operation::OpenLinkTarget { .. } => {
                     JobStage::Checking("Link target lookup did not finish")
                 }
@@ -1972,6 +1983,14 @@ impl Engine {
                     .await?
             }
             PreviewImage { path } => self.read_preview_image(&path, cancel).await?,
+            CaptureLog {
+                path,
+                previous,
+                output,
+            } => serde_json::to_value(
+                self.capture_log(&path, previous.as_ref(), output, cancel)
+                    .await?,
+            )?,
             PreviewTail { path } => {
                 serde_json::to_value(self.read_file_tail(&path, cancel).await?)?
             }

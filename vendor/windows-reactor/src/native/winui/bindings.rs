@@ -14894,6 +14894,55 @@ pub struct IRichEditBoxStatics_Vtbl {
         *mut *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
 }
+// Minimal projection of Microsoft.UI.Xaml.Media.FontFamily from the App SDK
+// 2.4.0 WinMD. Its constructor is a composable WinRT factory.
+windows_core::imp::define_interface!(
+    FontFamily,
+    IFontFamily_Vtbl,
+    0x18fa5bc1_7294_527c_bb02_b213e0b3a2a3
+);
+impl windows_core::RuntimeName for FontFamily {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Media.FontFamily";
+}
+#[repr(C)]
+pub struct IFontFamily_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+}
+windows_core::imp::define_interface!(
+    IFontFamilyFactory,
+    IFontFamilyFactory_Vtbl,
+    0x61b88a77_d0f9_5e9e_8c28_eda01fede22e
+);
+#[repr(C)]
+pub struct IFontFamilyFactory_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub CreateInstanceWithName: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+impl FontFamily {
+    pub(crate) fn from_name(name: &str) -> windows_core::Result<Self> {
+        static FACTORY: windows_core::imp::FactoryCache<FontFamily, IFontFamilyFactory> =
+            windows_core::imp::FactoryCache::new();
+        FACTORY.call(|factory| unsafe {
+            let name = windows_core::HSTRING::from(name);
+            let mut inner: Option<windows_core::IInspectable> = None;
+            let mut result = core::ptr::null_mut();
+            (windows_core::Interface::vtable(factory).CreateInstanceWithName)(
+                windows_core::Interface::as_raw(factory),
+                core::mem::transmute_copy(&name),
+                core::ptr::null_mut(),
+                (&mut inner as *mut Option<windows_core::IInspectable>).cast(),
+                &mut result,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result))
+        })
+    }
+}
 windows_core::imp::define_interface!(
     IRichTextBlock,
     IRichTextBlock_Vtbl,
@@ -14904,6 +14953,15 @@ impl windows_core::RuntimeType for IRichTextBlock {
         windows_core::imp::ConstBuffer::for_interface::<Self>();
 }
 impl IRichTextBlock {
+    pub(crate) fn SetFontFamily(&self, value: &FontFamily) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetFontFamily)(
+                windows_core::Interface::as_raw(self),
+                windows_core::Interface::as_raw(value),
+            )
+            .ok()
+        }
+    }
     pub(crate) fn SetFontSize(&self, value: f64) -> windows_core::Result<()> {
         unsafe {
             (windows_core::Interface::vtable(self).SetFontSize)(
@@ -14949,7 +15007,10 @@ pub struct IRichTextBlock_Vtbl {
     pub SetFontSize:
         unsafe extern "system" fn(*mut core::ffi::c_void, f64) -> windows_core::HRESULT,
     FontFamily: usize,
-    SetFontFamily: usize,
+    pub SetFontFamily: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     FontWeight: usize,
     SetFontWeight: usize,
     FontStyle: usize,
@@ -14999,7 +15060,10 @@ pub struct IRichTextBlockStatics_Vtbl {
         *mut core::ffi::c_void,
         *mut *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
-    FontFamilyProperty: usize,
+    pub FontFamilyProperty: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     FontWeightProperty: usize,
     FontStyleProperty: usize,
     FontStretchProperty: usize,
@@ -18015,6 +18079,18 @@ impl windows_core::RuntimeType for ITextElement {
         windows_core::imp::ConstBuffer::for_interface::<Self>();
 }
 impl ITextElement {
+    pub(crate) fn SetForeground<P: windows_core::Param<Brush>>(
+        &self,
+        value: P,
+    ) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetForeground)(
+                windows_core::Interface::as_raw(self),
+                value.param().abi(),
+            )
+            .ok()
+        }
+    }
     pub(crate) fn SetFontWeight(&self, value: FontWeight) -> windows_core::Result<()> {
         unsafe {
             (windows_core::Interface::vtable(self).SetFontWeight)(
@@ -18048,6 +18124,15 @@ pub struct ITextElement_Vtbl {
     FontStyle: usize,
     pub SetFontStyle:
         unsafe extern "system" fn(*mut core::ffi::c_void, FontStyle) -> windows_core::HRESULT,
+    FontStretch: usize,
+    SetFontStretch: usize,
+    CharacterSpacing: usize,
+    SetCharacterSpacing: usize,
+    Foreground: usize,
+    pub SetForeground: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_interface!(
     ITimePicker,
@@ -25152,6 +25237,16 @@ impl RichTextBlock {
         Self::IRichTextBlockStatics(|this| unsafe {
             let mut result__ = core::mem::zeroed();
             (windows_core::Interface::vtable(this).FontSizeProperty)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        })
+    }
+    pub(crate) fn FontFamilyProperty() -> windows_core::Result<DependencyProperty> {
+        Self::IRichTextBlockStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).FontFamilyProperty)(
                 windows_core::Interface::as_raw(this),
                 &mut result__,
             )

@@ -1,6 +1,9 @@
 use super::*;
 use crate::ssh::{
     CaptureStop, TriageReport, TriageTarget,
+    health::{
+        Target as HealthTarget, log_snapshot::capture as health_log, validate_record_duration,
+    },
     triage::{cpu_profile::Recording, diagnostic_destination},
 };
 use std::num::NonZeroU64;
@@ -82,6 +85,158 @@ async fn publish_cpu_profile(
 }
 
 impl Registry {
+    pub(super) async fn ssh_health_log(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+        command_id: Option<NonZeroU64>,
+        mut options: health_log::Options,
+        output_file: PathBuf,
+    ) -> Result<Value> {
+        options.validate()?;
+        diagnostic_destination(&output_file, "SSH log snapshot")?;
+        if let Some(id) = command_id {
+            ensure!(
+                options.range.is_none(),
+                "Choose either a completed command or an explicit log range"
+            );
+            let generation =
+                generation.context("A command log capture requires --connection-generation")?;
+            let entry = self
+                .retained_command(pane, id.get(), generation.get())
+                .await?;
+            options.range = Some(health_log::Bounds::cover_command(entry.timing)?);
+        }
+        let target = self.ssh_health_target(pane, generation).await?;
+        let generation = target.connection_generation();
+        let (_cancel, cancel) = oneshot::channel();
+        tokio::task::spawn_blocking(move || -> Result<Value> {
+            let mut snapshot = health_log::Snapshot::collect(target, options, cancel)?;
+            crate::transcript::save_with(&output_file, false, |file| {
+                snapshot.write(std::io::BufWriter::new(file))
+            })?;
+            let mut reply = json!({
+                "pane": pane,
+                "connection_generation": generation,
+                "endpoint": snapshot.header.endpoint,
+                "source": snapshot.header.source,
+                "snapshot_path": output_file,
+            });
+            if let Some(id) = command_id {
+                reply["command_id"] = id.get().into();
+            }
+            Ok(reply)
+        })
+        .await
+        .context("Collecting the SSH log snapshot")?
+    }
+
+    pub(super) async fn ssh_health_history(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+        output_file: Option<PathBuf>,
+    ) -> Result<Value> {
+        ensure!(pane > 0, "provide a positive pane ID");
+        if let Some(path) = &output_file {
+            diagnostic_destination(path, "SSH Health history")?;
+        }
+        let (reply, response) = oneshot::channel();
+        self.post_pane_request(
+            pane,
+            UiRequest::SshHealthHistory {
+                pane,
+                connection_generation: generation,
+                output_file,
+                reply,
+            },
+        );
+        tokio::time::timeout(TIMEOUT + Duration::from_secs(10), response)
+            .await
+            .context("SSH Health history request timed out")?
+            .context("GUI is closed")?
+            .map_err(anyhow::Error::msg)
+    }
+
+    pub(super) async fn ssh_health_snapshot(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+        processes: bool,
+        output_file: Option<PathBuf>,
+    ) -> Result<Value> {
+        if let Some(path) = &output_file {
+            diagnostic_destination(path, "SSH Health snapshot")?;
+        }
+        let target = self.ssh_health_target(pane, generation).await?;
+        let connection_generation = target.connection_generation();
+        let report = target.collect_report(processes).await?;
+        if let Some(path) = output_file {
+            let path = tokio::task::spawn_blocking(move || -> Result<_> {
+                crate::transcript::save_with(&path, false, |file| report.write(file))?;
+                Ok(path)
+            })
+            .await??;
+            Ok(
+                json!({ "pane": pane, "connection_generation": connection_generation, "snapshot_path": path }),
+            )
+        } else {
+            Ok(
+                json!({ "pane": pane, "connection_generation": connection_generation, "snapshot": report.document() }),
+            )
+        }
+    }
+
+    pub(super) async fn ssh_health_record(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+        seconds: u64,
+        output_file: Option<PathBuf>,
+    ) -> Result<Value> {
+        validate_record_duration(seconds)?;
+        if let Some(path) = &output_file {
+            diagnostic_destination(path, "SSH Health history")?;
+        }
+        let target = self.ssh_health_target(pane, generation).await?;
+        let generation = target.connection_generation();
+        let recording = target.record(seconds).await?;
+        let (reply, response) = oneshot::channel();
+        self.post_pane_request(
+            pane,
+            UiRequest::SshHealthRecording {
+                pane,
+                generation,
+                recording,
+                output_file,
+                reply,
+            },
+        );
+        tokio::time::timeout(TIMEOUT + Duration::from_secs(10), response)
+            .await
+            .context("Writing the SSH Health recording timed out")?
+            .context("GUI is closed")?
+            .map_err(anyhow::Error::msg)
+    }
+
+    async fn ssh_health_target(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+    ) -> Result<HealthTarget> {
+        ensure!(pane > 0, "provide a positive pane ID");
+        let (reply, response) = oneshot::channel();
+        self.pane(pane)?
+            .input
+            .send(Command::SshHealthTarget { generation, reply })
+            .context("The selected pane is closed")?;
+        tokio::time::timeout(TIMEOUT, response)
+            .await
+            .context("The pane did not respond to the SSH Health request")?
+            .context("The selected pane is closed")?
+            .map_err(anyhow::Error::msg)
+    }
+
     pub(super) async fn linux_triage(
         &self,
         pane: u64,
@@ -238,7 +393,7 @@ impl Registry {
         options: PacketCaptureOptions,
     ) -> Result<Value> {
         let mut target = self.diagnostic_target(pane, None).await?;
-        Ok(json!({ "pane": pane, "plan": target.preview_packet_capture(options).await? }))
+        Ok(json!({ "pane": pane, "plan": target.preview_packet_capture(options, None).await? }))
     }
 
     pub(super) async fn list_packet_interfaces(&self, pane: u64) -> Result<Value> {
@@ -315,7 +470,7 @@ impl Registry {
             .capture_packets(
                 pane,
                 options,
-                review_id,
+                (review_id, None),
                 &job_id,
                 paths.capture,
                 CaptureStop::default(),

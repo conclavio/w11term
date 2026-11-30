@@ -1718,11 +1718,21 @@ $resume = (& $ctl --pid 12345 sftp --pane $pane preview-tool-bundle-resume my-to
 & $ctl --pid 12345 sftp --pane $pane resume-tool-bundle-updates my-tools $activeSha256 --review $resume.review
 ```
 
+### View SSH Health
+
+Open **More → SSH Health** or find **SSH Health** in the command palette while using a connected Linux SSH pane. The sidebar shows the verified endpoint, load averages, and uptime. Expand **CPU** for per-logical-CPU utilization, **Memory** for usage and swap, and **Disk** for the SSH session's mountpoints. CPU utilization appears after two readings. Local filesystem capacity appears when the host can report it.
+
+Health refreshes every five seconds on a separate channel of the pane's existing SSH connection. **Refresh SSH Health** requests another sample. If a probe fails, the last good values remain marked stale. Closing Health or changing panes retires the previous probe and its readings.
+
+Expanding **CPU** or **Memory** also collects process details. Each ranking shows up to ten processes visible to the SSH account. CPU ranks activity between consecutive samples, where 100% is one logical CPU. Memory ranks reported resident memory, which can include pages shared by several processes. Closing both sections stops process collection. A limited scan labels its ranking as partial.
+
+In **Disk**, select a mount to scan its allocated space and rank the immediate directories by size. Select a directory to drill down one level, use **Up** to return to its parent, or choose **Mounts** to switch filesystems. Scans use Bash, GNU coreutils, and `findmnt` on the host. They use the SSH account's read access, stay on the selected filesystem, and run only on request. **Stop disk scan** cancels the request. When a time, output, or access limit interrupts the scan, completed directory results remain visible with a **Partial disk scan** label.
+
 ### Open SSH diagnostics
 
 **Recent files** in **Diagnostics overview** remembers the last 12 Linux triage reports, folded CPU profiles, packet captures, or syscall trace sets opened or saved in the Windows app. The list survives app restarts. Use the file actions menu to **Pin** up to 12 entries in a separate section. **Unpin** moves an entry back to recent files. **Copy path** copies the full Windows path. For split syscall traces, **Copy paths** copies one path per line in the original selection order, and reopening loads the same set. Packet captures reopen in the capture panel, where you can choose **Open in Wireshark**. **Forget** removes the entry from the list and leaves the artifact on disk.
 
-**Recent comparisons** remembers the last eight comparisons of saved sources across app restarts. Choose a comparison to reopen its original Before and After files or Working and Failing trace sets. The viewer verifies any associated capture reports when reopening. **Forget** removes the comparison from the list and keeps its files and their individual history entries.
+**Recent comparisons** remembers the last eight comparisons of saved sources across app restarts. Choose a comparison to reopen its original Before and After files or Working and Failing trace sets. The viewer verifies any associated capture reports when reopening. Open the row's **Comparison actions** and choose **Forget comparison** to remove it from the list and keep its files and their individual history entries.
 
 Choose **Find saved diagnostic…** in the command palette to search pinned and recent files by name, path, artifact type, or pin state. Names support fuzzy abbreviations. The palette's search operators also apply, so `pinned .pcapng$` finds pinned captures or pairs with a matching member. Enter reopens the selected artifact with its saved report or comparison when available. Escape returns to the current view.
 
@@ -1738,7 +1748,7 @@ Use **Back** in the triage, flame graph, or packet capture panel to return to th
 
 In **Diagnostics overview**, choose **Open saved diagnostic…** or drop files into the labelled area. The overview recognizes `.folded`, `.collapsed`, triage `.json`, `.pcap`, `.pcapng`, `.cap`, `.strace`, and split `name.PID` traces. Select one saved file or all the parts of a single split trace. Each viewer validates the file before adding it to recent diagnostics.
 
-Choose **Compare saved diagnostics…** to browse for two CPU profiles, Linux triage reports, packet captures, or syscall traces. Pick the baseline first. It becomes **Before** in a CPU, triage, or packet comparison and **Working** in a syscall comparison. For a split trace, select all the files for that run in its dialog. Cancel either dialog to return to the overview. For files already in **Recent files** or **Pinned files**, choose **Use as baseline** on one file, then **Compare with baseline** on another of the same type.
+Choose **More diagnostic file actions → Compare saved diagnostics…** to browse for two CPU profiles, Linux triage reports, packet captures, or syscall traces. Pick the baseline first. It becomes **Before** in a CPU, triage, or packet comparison and **Working** in a syscall comparison. For a split trace, select all the files for that run in its dialog. Cancel either dialog to return to the overview. For files already in **Recent files** or **Pinned files**, choose **Use as baseline** on one file, then **Compare with baseline** on another of the same type.
 
 Recent and pinned CPU profiles remember capture reports you save or successfully verify, including reports verified from a comparison. Reopening a profile or comparing it from the list checks the report against the loaded folded stacks again. If the report is missing or no longer matches, the graph or comparison still opens and shows a warning for the affected recording. Use **Verify capture report…** or the corresponding comparison button to associate a replacement report.
 
@@ -1749,6 +1759,7 @@ Use `w11term.exe` to launch directly into the corresponding offline viewer. Path
 ```powershell
 .\w11term.exe --open-cpu-profile '.\worker profile.folded'
 .\w11term.exe --open-triage-report '.\linux-triage.json'
+.\w11term.exe --open-health-snapshot '.\ssh-health.json'
 .\w11term.exe --open-packet-capture '.\capture.pcapng'
 .\w11term.exe --open-syscall-trace '.\run.321' --open-syscall-trace '.\run.322'
 ```
@@ -1763,6 +1774,94 @@ To start in the comparison view, supply the Before or Working files with the `--
 ```
 
 Use `open-diagnostic` to open files in a running instance. Get the target ID with `list-windows`. The control command preserves desktop focus and returns the window ID, artifact kind, and whether it loaded a comparison. A load error produces a failed reply. Repeat `--file` or `--compare-with` for the parts of a split syscall trace.
+
+For saved SSH Health readings, use `open-diagnostic --window ID --kind health-snapshot --file PATH`. Add `--compare-with AFTER` to compare two snapshots offline. The viewer shows the recorded SSH endpoints and converts the sample times to the viewing machine's Windows time zone.
+
+For a self-contained file from **Save reopenable SSH Health comparison…**, use `open-diagnostic --window ID --kind health-comparison --file PATH` or launch `w11term --open-health-comparison PATH`. The file contains both readings.
+
+For a two-minute history from **Save SSH Health history…**, use `open-diagnostic --window ID --kind health-history --file PATH` or launch `w11term --open-health-history PATH`. The viewer restores the saved charts offline.
+
+Add `--compare-with AFTER` to either command to open a Before and After comparison of two histories. Select a measurement to see local peak times, sample counts, gaps, and both series on a shared scale. Each series ends at its own latest recorded interval.
+
+To open a self-contained comparison, use `open-diagnostic --window ID --kind health-history-comparison --file ARCHIVE` or launch `w11term --open-health-history-comparison ARCHIVE`.
+
+Use `open-diagnostic --window ID --kind health-process-handles --file REPORT` or launch `w11term --open-health-handles REPORT` to inspect a saved open-handle snapshot or a report with an embedded baseline.
+
+Add `--compare-with AFTER` to either command to compare two independently saved snapshots offline, with `REPORT` as Before. The recorded SSH endpoint, user, PID, and process start ticks must match. When both samples record a `boot_id`, it must match too. Missing boot IDs are accepted and flagged in the comparison view.
+
+For a text report from **Save log snapshot**, use `open-diagnostic --window ID --kind health-log --file PATH` or launch `w11term --open-health-log PATH`. The read-only viewer restores the saved scope, pages through the captured log offline, and supports literal or regex search.
+
+For a reopenable SSH log comparison saved as one `.w11log` file, use `open-diagnostic --window ID --kind health-log-comparison --file PATH` or launch `w11term --open-health-log-comparison PATH`. The control reply reports `comparison: true`. The file includes both original snapshots in the saved Before and After order.
+
+For a Linux triage comparison bundle, use `open-diagnostic --window ID --kind triage-comparison-bundle --file PATH` or launch `w11term --open-triage-comparison PATH`. The control reply reports `comparison: true`.
+
+#### Capture SSH log snapshots
+
+Run `w11term-cli ssh-health-log --pane ID --output-file PATH` against an already connected Linux SSH pane. It reads through a separate SSH channel and leaves focus and the sidebar alone. Use `--connection-generation N` to pin the request to the authenticated connection from `wait-ssh-connected`. The command writes a new UTF-8 snapshot atomically and returns `pane`, `connection_generation`, `endpoint`, `source`, and `snapshot_path`. Existing files are protected.
+
+The default source is the system journal. Use `--service UNIT` for a specific systemd service or `--container FULL_ID` for Docker. The system journal also accepts `--severity all|notice|warning|error|critical` and `--boot BOOT_ID` with a 32-digit hexadecimal boot ID.
+
+The default query asks for the latest 200 entries with a 256 KiB output limit. Supply both `--from` and `--before` for an inclusive start and exclusive end. A range has a 30-second deadline and a 128 MiB output limit. Plain dates and times use the Windows client's time zone. Include an offset for an hour that occurs twice. Recognized log timestamps and both range bounds carry the offset Windows applied at each instant. Use `--original-timestamps` to keep the server's log entry timestamps.
+
+Use `--last DURATION` for an elapsed window such as `30s`, `15m`, `2h`, or `1d`. Days are 24 elapsed hours. Use `--today` to start at the beginning of the Windows client's local calendar day. Both options include the current second and save the resolved range in the snapshot. Choose one range option per capture.
+
+For a completed shell command, use `--command-id ID` with the pane and connection generation returned by `list-commands` or `wait-command`. w11term captures the whole seconds containing the command's recorded start and finish and includes `command_id` in its receipt. It uses the Windows client's observed command times, so its clock and the server's log clock should agree. The command must still be retained and have a recorded start time. Use either a command ID or explicit range bounds.
+
+```powershell
+w11term-cli ssh-health-log --pane 4 --journal --severity warning --output-file recent.txt
+w11term-cli ssh-health-log --pane 4 --journal --severity warning --last 15m --output-file last-15m.txt
+w11term-cli ssh-health-log --pane 4 --service worker.service --today --output-file today.txt
+w11term-cli ssh-health-log --pane 4 --service worker.service --from '2026-11-01 01:30:00 -07:00' --before '2026-11-01 01:30:00 -08:00' --output-file fallback.txt
+w11term-cli ssh-health-log --pane 4 --connection-generation 2 --command-id 37 --service worker.service --output-file deploy-37.txt
+```
+
+The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connection_generation`, an absolute `output_file`, and `options`. The `options.source` object has a `kind` of `journal`, `service`, or `container`, with optional `severity` and `boot` for the journal, `unit` for a service, or `id` for a container. The optional `options.range` object takes absolute Unix seconds in `from` and `before`. The CLI resolves `--last` and `--today` into this same object. To use a command, pass `command_id` and `connection_generation` on the request and omit `options.range`. The optional `options.original_timestamps` defaults to false.
+
+#### SSH log comparison JSON
+
+Generate the same report without a running window using `w11term-cli compare-ssh-logs BEFORE AFTER` or `w11term-cli compare-ssh-logs ARCHIVE`. Output goes to stdout by default. `--output-file PATH` saves a new file atomically and prints a JSON receipt. Exit code `1` reports errors on stderr.
+
+```powershell
+w11term-cli compare-ssh-logs before.txt after.txt --filter 'request .* failed' --regex --category all --sort change --output-file report.json
+```
+
+Use `--category all|new|missing|frequency`, `--sort message|change`, and `--filter TEXT` with optional `--regex` and `--match-case` to select rows. A saved bundle supplies its grouping rule. `--group-regex PATTERN` applies a rule to either input form, and `--clear-grouping` clears an archive's rule. `--swap` exchanges Before and After before applying the category and reporting signed deltas.
+
+Select **JSON report** when exporting all changes or current results from the log comparison. The report has `kind` equal to `w11term-ssh-log-comparison` and an integer `version` of `1`. Its `metadata` contains the Before and After source names and capture coverage, totals for the comparison, the applied grouping regex if present, and the export scope, sort order, and filter.
+
+Each entry in `rows` contains `category`, `message`, numeric `before_count` and `after_count`, and a signed numeric `delta` equal to After minus Before. `before_line` and `after_line` are the first original line numbers, or `null` where the message is absent. Category values are `new`, `missing`, and `frequency`. Time range endpoints use ISO 8601 timestamps with the viewing machine’s Windows offsets. **Export current results** includes every matching page in the displayed order.
+
+#### Save an SSH log comparison bundle
+
+Use `--archive --output-file PATH` to package two SSH log snapshots into a single `.w11log` file. The command checks both snapshot headers and copies the full files byte for byte. It keeps their names and Before and After order, saves atomically to a new path, and prints a JSON receipt.
+
+```powershell
+w11term-cli compare-ssh-logs before.txt after.txt --archive --output-file comparison.w11log
+w11term --open-health-log-comparison comparison.w11log
+```
+
+Use `--group-regex` to save a message grouping rule and `--swap` to reverse the inputs. You can also use an existing bundle as input. Its grouping is preserved by default, and `--clear-grouping` removes it from the new bundle. Apply category, filter, and sort options when reading the bundle with `compare-ssh-logs`. The bundle also works with `check-ssh-logs`.
+
+Run `w11term-cli unpack-ssh-logs comparison.w11log --output-dir recovered` to recover the two original files byte for byte. Choose a new directory inside an existing parent. w11term validates the bundle and both snapshot headers before publishing `before.txt` and `after.txt` together. The JSON result contains the directory `path`, `before` and `after` objects with each snapshot's original `name` and extracted `path`, and `grouping_regex` when present or `null` otherwise.
+
+#### Check SSH log limits
+
+Use `w11term-cli check-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle. Use `--max-new N` for the number of distinct matching messages that first appear in After and `--max-missing N` for those that disappear from After. Use `--max-increase N` or `--max-decrease N` for the largest change in occurrences of any one matching message in that direction. A message that disappears counts toward both the missing-message total and the largest decrease. Specify at least one limit. Each is inclusive and follows the same filter, grouping, swap, and output-file options as `compare-ssh-logs`.
+
+```powershell
+w11term-cli check-ssh-logs before.txt after.txt --filter '^ERROR' --regex --max-new 0 --max-increase 2 --output-file check.json
+w11term-cli check-ssh-logs deploy.w11log --filter '^deployment ready' --regex --max-missing 0 --max-decrease 0
+```
+
+The versioned `w11term-ssh-log-check` report records the outcome, each limit and observed value, source coverage, and the largest increase with its original line numbers. When a missing-message or decrease limit is requested and a matching count went down, `largest_decrease` gives the message, counts, decrease, and first original line numbers. The After line is `null` if the message disappeared. Exit code `0` passes, `2` means a limit was exceeded, and `1` means the check was inconclusive or an error occurred. If either snapshot reports dropped or shortened lines, or the comparison skips oversized entries, the default outcome is inconclusive. Use `--allow-partial` to apply the limits to the captured rows with the coverage details still present.
+
+Add `--compare-with AFTER` to either command to compare two saved SSH logs offline. The comparison shows new and missing messages and frequency changes after removing valid leading timestamps.
+
+Use `w11term-cli compare-ssh-health BEFORE AFTER` to compare saved snapshots from the command line. One self-contained comparison file is also accepted as input. The default output is Markdown. Add `--changes-only` to keep just changed readings and coverage changes, or use `--format json` to create a self-contained file for the viewer. Use `--output-file PATH` to save to a new file.
+
+Run `w11term-cli check-ssh-health BEFORE AFTER` with one or more of `--max-cpu-increase-pp N`, `--max-memory-drop-mib N`, and `--max-io-full-increase-pp N` to enforce regression budgets. A single self-contained comparison file also works. CPU checks aggregate utilization. Memory checks the loss of available memory. I/O checks the increase in the 10-second full-stall average. Percentage-point limits accept up to two decimals. Memory limits use whole MiB.
+
+Exit code 0 means all requested readings were available and within their limits. Exit code 2 means at least one measured change exceeded its limit. A stale snapshot gives exit code 1. Missing data gives exit code 1 when no available reading exceeds a limit. The JSON report includes the before and after readings, observed increase or loss, and each check outcome. Values use bytes for memory and hundredths of a percentage point for CPU and I/O. Add `--output-file PATH` to save the report on any of these outcomes.
 
 With `--kind syscall-trace`, use `--working-report PATH` to attach the capture report for a single `--file` trace. Use `--failing-report PATH` for a single `--compare-with` trace. The viewer checks each report against the bytes it loads and includes the capture outcome and preset from the first view. Direct `open-diagnostic` requests use `working_report` and `failing_report` with absolute paths. The same flags work with `w11term --open-syscall-trace` when launching a diagnostic window directly.
 
@@ -1830,6 +1929,8 @@ Expand **Packet timeline** to see packet activity across the whole capture, with
 
 Select a populated interval, then choose **Open interval in Wireshark** to open the original capture with a UTC display filter for that interval. The selector starts at the peak bucket. **Open in Wireshark** opens the full capture. [Wireshark display filters](https://www.wireshark.org/docs/man-pages/wireshark-filter.html)
 
+The packet capture panel shows the first and last packet times and the selected interval in the viewing machine's Windows time zone. The comparison shows how the selected elapsed range maps to the local clock for each capture. Each endpoint includes the date and the offset in effect at that instant, including across midnight or a daylight-saving transition.
+
 Expand **IP protocols** for packet and captured-byte counts by outer IP protocol. IPv4 uses its protocol field. IPv6 follows supported extension headers within the first 256 captured bytes and counts unresolved protocol chains separately. The panel also reports unclassified records and identified fragments. It counts observed SYN without ACK, SYN-ACK, RST, and FIN flags when the full TCP header is available, including its options. Later fragments contribute protocol counts when the protocol can be identified. The JSON `ip_protocols` object exposes the same data, with numeric protocol keys in `by_number`. The counts describe captured packets and may include retransmissions. [IANA protocol numbers](https://www.iana.org/assignments/protocol-numbers) · [IPv6 extension headers](https://www.rfc-editor.org/rfc/rfc8200.html#section-4) · [TCP header](https://www.rfc-editor.org/rfc/rfc9293.html#section-3.1)
 
 Expand **IP conversations** to browse tracked outer IPv4 or IPv6 address pairs ranked by captured bytes, with totals and bytes in each direction. This works offline with Ethernet (including up to four 802.1Q or 802.1ad tags), Linux cooked v1 and v2, raw IP, and BSD or Npcap loopback captures. Each captured record contributes once, across all interfaces, with the link header included in its recorded byte count. The panel reports packets without classifiable IP headers and packets omitted after the first 4,096 distinct pairs. A tracked pair continues to accumulate traffic after that limit. JSON lists coverage and the top ten pairs under `ip_conversations`, with packet and byte counts in both `a_to_b` and `b_to_a`. [Link types](https://www.iana.org/assignments/pcap)
@@ -1882,7 +1983,7 @@ The pair appears as one **Before + After** entry in Diagnostics history. Choose 
 
 Expand **Exported clip criteria** in a reopened comparison to see the filters used to create it. Narrowing a pair records another step and keeps the earlier criteria. Text reports show the same steps, and JSON stores them in `clip_history` in the order applied. Interval values are decimal nanosecond strings and each side identifies its `elapsed` or `unix` clock. Earlier manifests can still supply clocks without clip criteria.
 
-To open a shared pair, choose **Open paired packet excerpts…** in Diagnostics overview, drop the folder onto the saved diagnostics area, or run `w11term --open-packet-excerpts "path\to\folder"`. Keep one `before.pcap` or `before.pcapng` and one `after.pcap` or `after.pcapng` in the folder. You can rename or move the folder. Opening it adds the pair at its new location to Diagnostics history.
+To open a shared pair, choose **More diagnostic file actions → Open paired packet excerpts…** in Diagnostics overview, drop the folder onto the saved diagnostics area, or run `w11term --open-packet-excerpts "path\to\folder"`. Keep one `before.pcap` or `before.pcapng` and one `after.pcap` or `after.pcapng` in the folder. You can rename or move the folder. Opening it adds the pair at its new location to Diagnostics history.
 
 For an offline report, use `w11term-cli compare-packet-excerpts FOLDER|ZIP [--elapsed-ns START:END] [--format json|text] [--output-file PATH]`. The command verifies both captures when the manifest is present and uses the original clocks for the timeline and any requested elapsed window. Output defaults to JSON on standard output. Comparing or clipping an excerpt ZIP uses temporary storage for the source files.
 
@@ -1919,6 +2020,25 @@ Set **Rolling capture files** in the Windows panel or pass `--rotate-files 2..16
 Windows verifies the hashes, headers, and packet records of the retained files, then saves them in capture order as one `.pcap`. **Stop and save** works with the rolling buffer. The result reports the total packets captured, packets saved and files overwritten. [tcpdump capture output](https://github.com/the-tcpdump-group/tcpdump/blob/master/tcpdump.1.in) · [libpcap savefile format](https://github.com/the-tcpdump-group/libpcap/blob/master/pcap-savefile.manfile.in)
 
 SFTP transfers the completed file over the existing SSH connection. w11term checks its size, SHA-256, and packet records before publishing a new local file and reports the packet count, stop reason, and available drop statistics. The private scratch files expire after the transfer lease or are cleaned up after verified receipt. `--wireshark` is optional and launches Wireshark on Windows after saving. If it cannot launch, the reply includes the saved path and the launch error. [Wireshark command-line options](https://www.wireshark.org/docs/wsug_html_chunked/ChCustCommandLine.html)
+
+#### Check packet comparison limits
+
+Use `check-packet-captures BEFORE AFTER` or `check-packet-excerpts FOLDER|ZIP` in CI. Set one or more inclusive limits with `--max-packet-increase N`, `--max-packet-decrease N`, `--max-original-byte-increase N`, or `--max-original-byte-decrease N`. Original byte totals use the packet lengths recorded before snap-length truncation. Add `--elapsed-ns START:END` to check the same elapsed interval on both sides.
+
+```powershell
+w11term-cli check-packet-captures baseline.pcap current.pcap --max-packet-increase 10 --max-original-byte-increase 65536
+w11term-cli check-packet-excerpts pair.zip --elapsed-ns '0:5000000000' --max-packet-decrease 0 --output-file packet-check.json
+w11term-cli check-packet-captures baseline.pcap current.pcap --tcp-pair '192.0.2.1:50000,192.0.2.2:443' --max-original-byte-increase 4096
+w11term-cli check-packet-captures baseline.pcap current.pcap --tcp-service '192.0.2.2:443' --max-packet-increase 10
+```
+
+Use one of `--ip-pair A,B`, `--tcp-pair A:PORT,B:PORT`, or `--udp-pair A:PORT,B:PORT` to apply the limits to both directions of one conversation. Put IPv6 addresses in brackets when giving ports, for example `[2001:db8::1]:50000,[2001:db8::2]:443`. The check scans for that pair directly, even if the capture has more conversations than the summary tracks. A covered interval with no matching packets counts as zero. If relevant headers are unreadable or incomplete, the result is inconclusive and `conversation.before` and `conversation.after` list the unresolved packet counts. The scoped observations come from `conversation.totals_delta`. The top-level `totals_delta` describes the overall capture or elapsed interval.
+
+Use `--tcp-service PORT|IP:PORT` or `--udp-service PORT|IP:PORT` to match either endpoint of a service while allowing the peer address and port to change between runs. A bare port matches across IP addresses. Use a socket such as `192.0.2.2:443` or `[2001:db8::2]:443` to restrict it to one address. Each matching packet counts once, even if both endpoints match. The JSON report records the selector, counts, unresolved packets, and deltas under `service`. Unreadable headers that could hide a match make the check inconclusive. Use one service or pair selector per check.
+
+The JSON report includes both capture summaries, signed deltas when available, and the outcome of each limit. Exit code `0` means all limits passed, `2` means a limit was exceeded, and `1` means the check was inconclusive or an error occurred. Partial scans and elapsed intervals without full timestamp coverage yield an inconclusive report with unavailable observations. `--output-file` publishes the report to a new file and returns its path in a JSON receipt.
+
+For original captures, pass `--before-report PATH` or `--after-report PATH` to verify a saved report's byte count and SHA-256 against the matching capture. The check includes the recorded filters, stop reasons, kernel drops, and overwritten file counts when available. Kernel drops, overwritten files, or different recorded filters make the check inconclusive. A manual stop or byte-budget stop also makes a whole-file check inconclusive. A fully covered elapsed interval can still be checked after those stops. The JSON retains measured deltas and names the issues under `capture_issues`. Digest-only reports verify the file and leave the recorded capture details unavailable.
 
 ### Capture Linux syscalls
 
@@ -1966,7 +2086,7 @@ Choose **Repeat capture…** on a completed capture or verified report to prefil
 
 After the repeated capture finishes, **Compare with original trace** opens both runs in a comparison tab. The original appears under **Working** and the repeat under **Failing**. The comparison uses the records already loaded in the viewer, and both trace tabs stay open.
 
-Open **More → Diagnostics → Syscall trace viewer** to inspect a saved trace offline. Open one combined log or select the files from the same `strace -ff` run together. Names ending in `.PID` identify the process for those split logs. w11term merges files with epoch timestamps. It also merges short runs with ordered time-of-day timestamps that fit in a window under 12 hours. A merge across midnight requires at least one file to show the rollover in its record order. When timestamps are ambiguous or incomplete, the viewer keeps the files in their input order. Capture with `-ttt` to retain dates in longer runs. [strace timestamp formats](https://github.com/strace/strace/blob/master/doc/strace-log-merge.1.in)
+Open **More → Diagnostics → Syscall trace viewer** to inspect a saved trace offline. Open one combined log or select the files from the same `strace -ff` run together. Names ending in `.PID` identify the process for those split logs. w11term merges files with epoch timestamps. It also merges short runs with ordered time-of-day timestamps that fit in a window under 12 hours. A merge across midnight requires at least one file to show the rollover in its record order. When timestamps are ambiguous or incomplete, the viewer keeps the files in their input order. Capture with `-ttt` to retain dates in longer runs. The viewer shows the date, time, and Windows offset in effect at each epoch-timestamped record alongside its original text. [strace timestamp formats](https://github.com/strace/strace/blob/master/doc/strace-log-merge.1.in)
 
 For a combined `strace -r` log, the viewer adds up the record deltas to show elapsed time from the first timed record. Resumed calls keep their entry time and contribute their resume delta to subsequent records. A missing delta on a trace event makes subsequent elapsed times unavailable. The viewer uses the absolute clock when both absolute and relative timestamps are present. Split files with relative timestamps alone keep their file order. [strace relative timestamps](https://github.com/strace/strace/blob/master/doc/strace.1.in)
 
@@ -1996,6 +2116,8 @@ Add `--max-total-increase-ms`, `--max-slowest-increase-ms`, `--max-call-increase
 
 Use `--max-errno-increase ERRNO=N` to check one error code per syscall. Repeat the option for different uppercase error codes. A selected syscall with no occurrences of that code on one side has a count of zero for that side. The report identifies each limit with `metric: "errno"` and its `errno` field. Combine these limits with the aggregate error limit and the same syscall and PID filters.
 
+Set individual limits in the same run with `SYSCALL=N` or `SYSCALL=MS` for count or timing options, and `SYSCALL:ERRNO=N` for errno limits. The name matches the recorded syscall exactly within the active PID and text filters. You can combine a broad limit with limits for specific syscalls. Each scoped JSON entry includes `syscall` and `matched_syscalls`. A limit is inconclusive when its syscall is absent on both sides or excluded by the filters.
+
 The command writes its report for every outcome. A verified partial capture or different recorded capture presets make the check inconclusive with exit code 1. Otherwise, an observed increase over any limit exits with code 2. If no limit is exceeded, missing matched syscalls, unavailable timing for a checked metric, or incomplete records in the selected process scope also make the check inconclusive. Otherwise the check exits with code 0. `budget_check` includes the outcome for each limit and the syscall with the largest increase. Duration limits and increases are decimal nanosecond strings in JSON.
 
 Both `compare-syscall-summaries` and `compare-syscall-traces` accept `--working-report PATH` and `--failing-report PATH` for [saved syscall capture reports](#capture-linux-syscalls). Each supplied report must match the byte count and SHA-256 of the single trace file on that side. The JSON includes the verified `capture_outcome` for each supplied report. A user stop, time limit, or byte budget on either side makes a checked comparison inconclusive with exit code 1, even when all available records parse cleanly. The report still includes the observed changes and increases. A traced command that exits with a nonzero status is a completed capture and can still be compared.
@@ -2005,6 +2127,7 @@ Both `compare-syscall-summaries` and `compare-syscall-traces` accept `--working-
 ```powershell
 & $ctl compare-syscall-summaries --working '.\working.strace' --failing '.\failing.strace' --filter 'read' --max-total-increase-ms 1.25 --max-error-increase 0
 & $ctl compare-syscall-summaries --working '.\working.strace' --failing '.\failing.strace' --filter 'openat' --max-errno-increase EACCES=0 --max-errno-increase EIO=1
+& $ctl compare-syscall-summaries --working '.\working.strace' --failing '.\failing.strace' --max-error-increase openat=0 --max-errno-increase connect:ETIMEDOUT=0 --max-total-increase-ms read=3.5
 & $ctl compare-syscall-summaries --working '.\working.strace' --working-report '.\working.json' --failing '.\failing.strace' --failing-report '.\failing.json' --max-errno-increase EACCES=0
 ```
 
@@ -2076,17 +2199,89 @@ $comparisonExit = $LASTEXITCODE
 ($json | ConvertFrom-Json).change_check
 ```
 
+### Collect an SSH Health snapshot
+
+Run `w11term-cli ssh-health-snapshot --pane ID [--connection-generation N] [--processes] [--output-file PATH]` against a connected Linux SSH pane. The command takes two bounded readings on sibling SSH channels and waits one second between them. The interactive pane remains available and the command leaves focus and the sidebar alone. Add `--processes` to include process CPU and resident memory.
+
+The reply includes `pane` and `connection_generation`. It includes the versioned `snapshot` object by default. With `--output-file`, it writes the snapshot to a new JSON file and returns `snapshot_path`. The file opens in the SSH Health viewer and uses Windows-local offsets for both sample timestamps. A requested generation must match the pane's current authenticated connection. Closing or replacing that connection interrupts collection.
+
+The direct request uses `verb: "ssh-health-snapshot"` with `pane`, optional `connection_generation`, optional `processes` (default false), and optional absolute `output_file`.
+
+### Save retained SSH Health history
+
+Open **SSH Health** on a connected pane and wait for a sample. Run `w11term-cli ssh-health-history --pane ID [--connection-generation N] [--output-file PATH]` to read the two-minute history already retained by that window. The command uses no additional SSH probes and leaves focus and the sidebar alone. A requested generation must match the pane’s current authenticated connection.
+
+The reply includes `pane`, `connection_generation`, `sampled_at`, and `stale`. It includes the offline viewer’s versioned `history` object by default. With `--output-file`, it saves a new JSON file and returns `history_path`. A stale report contains the last good readings and their original Windows-local offsets. The command fails clearly when the pane has no retained sample or the destination already exists.
+
+The direct request uses `verb: "ssh-health-history"` with `pane`, optional `connection_generation`, and optional absolute `output_file`.
+
+### Record SSH Health for a fixed duration
+
+The SSH Health sidebar offers **Record SSH Health history** beside the sample time. Choose a duration and keep working in the terminal while the original SSH pane records in the background. Return to the sidebar to save the completed history or cancel a recording in progress.
+
+**Inspect SSH Health recording** opens the completed recording in the history viewer. You can compare its intervals, export an interval comparison, or save the recording as a history file from there.
+
+Use **Compare with saved SSH Health history…** to compare a completed recording against a saved baseline before writing a history file. The comparison can save both inputs in a single archive.
+
+Run `w11term-cli ssh-health-record --pane ID --seconds SECONDS [--connection-generation N] [--output-file PATH]` to collect a fresh history from an authenticated Linux SSH pane. Choose a multiple of five seconds from 5 through 115. The first sample starts immediately and a sample starts every five seconds through the requested duration. The command uses sibling SSH channels and works with the sidebar closed. You can keep typing in the pane, or use another tab. Each SSH transport supports one recording at a time.
+
+The reply contains the same history and Windows-offset timestamps as the retained report, plus `successful_samples` and `missed_samples`. With `--output-file`, the CLI saves a new history file and returns `history_path`. Reopen it from Diagnostics or with `w11term --open-health-history PATH`. An unsuccessful first probe or a disconnected or replaced SSH connection ends the request with an error. Later probe failures leave gaps between successful samples, and a missed final sample marks the last retained reading stale. Closing the CLI during collection cancels the recording.
+
+The direct request uses `verb: "ssh-health-record"` with `pane`, `seconds`, optional `connection_generation`, and optional absolute `output_file`.
+
+### Compare saved SSH Health histories
+
+Run `w11term-cli compare-ssh-health-history (BEFORE AFTER | ARCHIVE) [--format json|markdown] [--changes-only] [--output-file PATH]` to compare SSH Health histories from the sidebar or a timed recording. The command runs offline. It compares the maximum observed value for each metric over each file's full history. Use `--changes-only` to hide rows with equal peaks and equal measured interval counts. JSON is the default format. Markdown includes the source filenames, coverage, and Windows-local peak time in each resource group. Use `--output-file` to write a new report and return its path.
+
+The versioned `w11term-ssh-health-history-comparison` JSON gives each input's endpoint, sample times, stale flag and measured intervals. `missing_intervals_within_span` counts gaps between the first and last recorded intervals. Each metric reports its peak, the most recent interval that reached it, and how many intervals measured it. Dates and offsets use the Windows time zone. Whole percentages use `percent`, pressure uses `basis_points` with 100 basis points per percentage point, and transfer rates use `bytes_per_second`. `delta` is After minus Before as a signed decimal string in the same scale, or `null` when either reading is missing.
+
+Host-wide peaks can be compared across endpoints. Per-core, interface, and device readings pair only when the SSH user, host, and port match and the resource identity matches. On different endpoints those rows carry a `source` of `before` or `after`. Interfaces use their raw name and index, and block devices use their raw name, number, and device sequence.
+
+Use `w11term-cli compare-ssh-health-history BEFORE AFTER --archive --output-file PATH` to save both validated recordings together. The versioned `w11term-ssh-health-history-comparison-archive` format carries each original filename and history under `before` and `after`. The Windows viewer saves the histories it loaded in the displayed order. Give `compare-ssh-health-history ARCHIVE` a single archive to generate the peak comparison again, or open it in Diagnostics.
+
+### Check saved SSH Health history budgets
+
+Run `w11term-cli check-ssh-health-history BEFORE AFTER` with one or more of `--max-cpu-peak-increase-pp N`, `--max-ram-peak-increase-pp N`, and `--max-io-full-peak-increase-pp N`. These limits apply to the increase in peak aggregate CPU utilization, RAM used as a percentage of capacity, and the ten-second full I/O stall average. Each limit accepts 0 through 100 percentage points with up to two decimal places. A lower After peak counts as zero increase.
+
+`w11term-cli check-ssh-health-history ARCHIVE` accepts the same limits and checks the histories embedded in the archive.
+
+Each checked metric needs at least two measured intervals in both histories. Use `--min-samples N` to choose a minimum from 1 to 24. A stale history, a missing peak, or insufficient measurements makes that check inconclusive. The first CPU sample of a timed recording establishes a baseline, so record for at least ten seconds to get two CPU measurements under normal conditions.
+
+The command exits **0** when all checks pass, **2** when a qualified increase exceeds a limit, and **1** when the result is inconclusive or an error occurs. A qualified failure still returns **2** if another metric is inconclusive. The versioned JSON report includes the basis-point limits and increases, peak intervals and local timestamps, sample counts, and reasons for inconclusive measurements. Use `--output-file PATH` to save the report to a new file, including a report that records a failed or inconclusive budget.
+
 ### Collect Linux performance triage
 
 In the Windows app, open **More → Diagnostics → Linux performance triage** or find it in the command palette. Select a connected SSH pane to review the endpoint and checks, then choose **Run triage**. Choose a resource under **Findings by resource**, then select a finding to see its source sample and output line when available. **Save report** writes a new JSON file. **Open report** reopens that format from the app, including reports collected by the CLI.
+
+From an open report, focus a connected SSH pane for the same verified endpoint and choose **Repeat and compare**. Review the baseline, verified endpoint, and current collection commands, then choose **Run and compare**. The open report is **Before** and the new capture is **After**. Running on a different connection requires a fresh review. **Cancel repeat** returns to the baseline, and **Stop and keep report** compares the partial capture with its coverage shown. Choose **Save bundle…** to keep both runs in one file.
 
 Findings summarize observed CPU activity and runnable tasks, available memory and swapping, disk activity and queueing, network traffic and TCP errors, and kernel-log evidence. Peaks use the collected interval rows and exclude the first vmstat row and sar averages. Missing or denied samples appear under their resource. The same findings are saved in the JSON report and can be derived when opening an earlier capture. [Linux performance checklist](https://www.brendangregg.com/Articles/Netflix_Linux_Perf_Analysis_60s.pdf) · [iostat metrics](https://github.com/sysstat/sysstat/blob/master/man/iostat.in) · [sar metrics](https://github.com/sysstat/sysstat/blob/master/man/sar.in)
 
 Choose **Compare reports** to use the displayed report as **Before** and open a saved JSON report as **After**. The offline view shows changes in check status, sampling commands, and reported observations. Choose a change to see the two values and their source output lines or excerpts. Numeric deltas require matching sampling commands and complete output on both sides. Disk and interface deltas also require the same recorded endpoint and device name. Returning to the original report restores its sample selection.
 
+Linux triage shows collection and probe times in the viewing machine’s Windows time zone. **Windows local timestamps** also converts dated `dmesg` messages and clock times in `uptime`, `top`, `mpstat`, `pidstat`, and `sar` output when the date is known. Clear the checkbox to see the original probe output. Text comparison exports show local collection times and recognized observation times alongside the original, numbered evidence. Saved reports and JSON exports retain the recorded Unix times and source text. [dmesg timestamp formats](https://kernel.googlesource.com/pub/scm/utils/util-linux/util-linux/+/refs/tags/v2.41.1/sys-utils/dmesg.1.adoc)
+
 Choose **Swap reports** to reverse Before and After and recalculate the differences. The selected change and its source evidence stay in view. With the order reversed, **Back to report** opens the new Before report.
 
+Use **Filter comparisons** to find rows by name, probe, PID, UID, status, or displayed value. All words must match somewhere in the row, regardless of case or word order. **Changes only** keeps summary changes, one-sided observations, and paired observations with a reported delta. The selection stays in place while it still matches. Swapping reports keeps the filters. Text and JSON exports use the matching rows and include their source probe output. Use `--query TEXT` and `--changes-only` for the same filters in `compare-linux-triage`.
+
+Choose **Disk devices** in the comparison view selector to see peak busy time, average queue depth, and average latency for each device with recorded `iostat` measurements. Select a measurement to see its paired source rows. The view includes unchanged readings and devices observed on one side only. Numeric deltas require a matching device name, endpoint, sampling recipe, and complete probes. Exports use the active view. Use `compare-linux-triage BEFORE AFTER --scope disks` to produce the same text or JSON offline. JSON adds `scope: "disks"` and each row names its device, metric, and whether the readings could be compared.
+
+Choose **Network interfaces** to compare peak receive, transmit, and combined traffic for each interface in `sar -n DEV`. Combined traffic uses receive and transmit from the same interval. The comparison uses interval rows and skips the summary averages. Unchanged and one-sided interface measurements remain available with their original rows. Numeric deltas require the same recorded endpoint, interface name, sampling recipe, and complete probes. Use `compare-linux-triage BEFORE AFTER --scope interfaces` for the same report offline. Each JSON row has an `interface` object with the name, metric, and comparability.
+
+Choose **Logical CPUs** to compare peak busy time, I/O wait, and steal time for each logical CPU in `mpstat -P ALL`. Busy time is 100% minus idle, I/O wait, and steal time in the same interval. Each peak links to the row where it occurred. The comparison skips aggregate and average rows. Numeric deltas require the same recorded endpoint, logical CPU number, sampling recipe, and complete probes. Use `compare-linux-triage BEFORE AFTER --scope cpus` for the same report offline. Each JSON row has a `cpu` object with the numeric ID, metric, and comparability. [mpstat manual](https://github.com/sysstat/sysstat/blob/master/man/mpstat.1)
+
+Choose **Processes** to compare the highest interval CPU usage for each recorded command name and numeric UID in `pidstat`. Each peak belongs to a single process instance and can exceed 100% when it uses multiple CPUs. The list starts with the highest observed peaks, and each side shows the contributing PID and source row. Numeric deltas require both observations, the same recorded endpoint and sampling recipe, and complete `pidstat` probes. One-sided observations remain available. Use `compare-linux-triage BEFORE AFTER --scope processes` for text or JSON. JSON includes `process.command`, `process.uid`, `process.comparable`, and the observed `pid` on each side. [pidstat manual](https://github.com/sysstat/sysstat/blob/master/man/pidstat.1)
+
+Expand **Process CPU by interval** for the selected process to see the busiest instance in each interval that recorded it. Each side shows how many reported intervals contain that process, flags incomplete probes, and keeps the contributing PID and exact source line. Skipped interval numbers indicate that the process was unobserved in those `pidstat` intervals. Use **Windows local timestamps** to switch the displayed clock. Text exports include the interval readings and source line numbers. JSON adds `intervals` to each process side with coverage, recorded clocks, and original evidence.
+
+The two CPU charts share a scale and align by reported interval number. Each bar shows the CPU reading for its interval, with a bottom marker for a measured zero. Hover over an empty column to see whether the process was unobserved or the capture had already ended. Dense captures group adjacent intervals and show the peak of each group, with the exact readings underneath.
+
+Use the interval picker beneath the charts to highlight the same reported interval on both sides and show its exact readings or explain missing data. In a dense chart, the highlight marks the group that contains that interval. The selected interval stays in place when you swap reports. Choose **All intervals** to see every reading again.
+
 Choose **Export comparison…**, then choose Text or JSON under **Save as type**. Both formats include all changes, both source names and coverage summaries, and the stored stdout and stderr text for each changed check. Output keeps its source line numbers so you can trace an observation back to either report. The file records whether the SSH endpoints match and uses only the report filenames from disk. JSON uses the same schema as the CLI.
+
+Choose **Save bundle…** to share or reopen a comparison as one `.w11triage` file. It embeds both reports in the displayed order and restores the comparison scope, search, and **Changes only** setting. Open it from **Open saved diagnostic…**, Recent files, or `w11term --open-triage-comparison PATH`. To create one from two files, run `w11term-cli compare-linux-triage BEFORE AFTER --format bundle --output-file comparison.w11triage`. Both `compare-linux-triage` and `check-linux-triage` also accept a single bundle path. The comparison command uses the saved view unless you override it with `--scope`, `--query`, `--all-rows`, or `--changes-only`. Budget checks use the embedded reports regardless of the saved filter.
 
 Run `compare-linux-triage` with the before and after report paths to compare offline from a script. The default schema-version-1 JSON includes coverage, check and observation changes, signed numeric deltas with units when the inputs support them, and both source outputs for each changed check. Use `--format text` for the same report the viewer exports.
 
@@ -2097,6 +2292,42 @@ $comparison.changes
 ```
 
 With `--output-file`, the command saves a new file and returns its path at `result.path`. Errors return a nonzero exit code and a JSON reply on stderr. The command requires no GUI or SSH connection.
+
+Run `check-linux-triage BEFORE AFTER` to set inclusive limits for a baseline and a new saved report from the same SSH endpoint. Use one or more of the following flags.
+
+- `--max-cpu-busy-increase-pp` measures peak user plus system CPU busy time, in percentage points.
+- `--max-process-cpu-increase-pp UID:COMMAND=N` limits the increase in peak CPU for a recorded command and numeric UID, in percentage points.
+- `--max-logical-cpu-busy-increase-pp CPU=N`, `--max-logical-cpu-io-wait-increase-pp CPU=N`, and `--max-logical-cpu-steal-increase-pp CPU=N` limit changes in the corresponding peak for one numeric logical CPU ID, in percentage points.
+- `--max-available-memory-drop-mib` measures a drop in available memory, in MiB.
+- `--max-device-busy-increase-pp` measures peak device busy time, in percentage points.
+- `--max-io-latency-increase-ms` measures peak average device I/O latency, in milliseconds.
+- `--max-interface-receive-increase-kib-per-second INTERFACE=N`, `--max-interface-transmit-increase-kib-per-second INTERFACE=N`, and `--max-interface-traffic-increase-kib-per-second INTERFACE=N` limit increases in peak receive, transmit, and combined traffic for a named interface, in KiB/s.
+- `--max-tcp-retransmits-increase-per-second` measures the peak TCP retransmission rate, in events per second.
+
+```powershell
+& $ctl check-linux-triage '.\before.json' '.\after.json' --max-cpu-busy-increase-pp 10 --max-available-memory-drop-mib 256 --max-tcp-retransmits-increase-per-second 0.25 --output-file '.\triage-check.json'
+```
+
+Limits accept up to two decimal places. The check rounds readings to hundredths before calculating the signed delta. A change in the opposite direction counts as zero against the limit. Each JSON result records the before and after readings and their source lines, the signed delta, the value checked against the limit, and any reason it was inconclusive.
+
+The selected probe must finish successfully on both sides with the same sampling recipe and complete output. A stopped or failed collection, a different endpoint, or an unavailable measurement makes the affected result inconclusive. Disk limits also require both peaks to come from the same device. An unrelated missing or denied probe can coexist with a passing limit. Exit code `2` means at least one qualified limit was exceeded. Otherwise exit code `1` means a limit was inconclusive or an error occurred, and `0` means every limit passed. Use `--output-file` to save the check report to a new file for any outcome.
+
+For the two disk limits, use `DEVICE=N` to compare the peaks for one exact `iostat` device name. For example, `--max-device-busy-increase-pp sda=10 --max-io-latency-increase-ms nvme0n1=2.5` checks two separate disks. You can repeat a limit for different devices and include an overall peak limit in the same run. If `iostat` omits the selected device on either side, the result is inconclusive and reports `device_not_observed`. Each named result includes the requested device and its source rows.
+
+For example, `--max-logical-cpu-busy-increase-pp 2=10 --max-logical-cpu-io-wait-increase-pp 2=2.5` checks CPU 2 using the same `mpstat` peaks as the **Logical CPUs** view. Repeat a flag to check another CPU. If a complete probe omits a selected CPU on either side, the result is inconclusive with `cpu_not_observed`. Each result includes the numeric `cpu` and the available source rows.
+
+For example, `--max-interface-traffic-increase-kib-per-second eth0=128` checks the peak combined rate on `eth0`. Each combined rate adds receive and transmit from the same `sar -n DEV` interval. Repeat a flag to check another interface. If a complete probe has no row for the selected interface on either side, the result is inconclusive with `interface_not_observed`. Each result includes the interface name and available source rows.
+
+For example, `--max-process-cpu-increase-pp '1000:render worker=25'` checks the busiest observed process named `render worker` under UID 1000 in each capture. Use the exact command name from the **Processes** view. The two peaks may come from different PIDs, and the limit can exceed 100 percentage points for a multicore workload. If a complete `pidstat` probe has no matching process on either side, the result is inconclusive with `process_not_observed`. Each available reading includes its PID and original sample row.
+
+Use `save-linux-triage-budget-settings` to save the same limit flags as JSON for review and reuse. Pass the file with `--settings-file` in place of the inline limit flags. Supply the Before and After report paths on each run. Saving settings without `--output-file` prints the JSON.
+
+```powershell
+& $ctl save-linux-triage-budget-settings --max-cpu-busy-increase-pp 10 --max-available-memory-drop-mib 256 --output-file '.\triage-budgets.json'
+& $ctl check-linux-triage '.\before.json' '.\after.json' --settings-file '.\triage-budgets.json' --output-file '.\triage-check.json'
+```
+
+The settings file uses `schema_version: 1` and an `options.limits` array. Each entry has a `metric` and a decimal `maximum` string in the units of its limit flag. A `process_cpu` entry requires a `process` object with `uid` and `command`. The `logical_cpu_busy`, `logical_cpu_io_wait`, and `logical_cpu_steal` entries require a numeric `cpu` ID. The `interface_receive`, `interface_transmit`, and `interface_traffic` entries require an `interface` string. The `device_busy` and `io_latency` entries can include a `device` string. The remaining metrics are `cpu_busy`, `available_memory`, and `tcp_retransmits`. Set each metric once per target. Loading the file preserves the order, limits, JSON results, and exit codes of the equivalent flags.
 
 Review the verified SSH endpoint, fixed sample commands and limits, then pass the reviewed connection generation when collecting. Choose a new Windows file for the report.
 

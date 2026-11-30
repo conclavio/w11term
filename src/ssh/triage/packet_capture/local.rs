@@ -16,7 +16,9 @@ mod compare;
 mod excerpt;
 mod search;
 mod summary;
-pub use compare::{CaptureComparison, ConversationChange, ConversationEndpoints};
+pub use compare::{
+    BudgetTarget, CaptureComparison, ConversationChange, ConversationEndpoints, ServiceEndpoint,
+};
 pub use excerpt::{CaptureExcerpt, CaptureExcerptPair, CaptureExcerptPairPlan, CaptureExcerptPlan};
 pub use search::ConversationQuery;
 pub use summary::ip_protocol_label;
@@ -33,6 +35,12 @@ pub struct LocalCapture {
     source_stamp: SourceStamp,
     comparison_origin: Option<i128>,
     clip_history: Option<Arc<[excerpt::ExcerptSelection]>>,
+}
+
+#[derive(Clone, Default)]
+struct ScanScope {
+    elapsed: Option<Range<i128>>,
+    target: Option<BudgetTarget>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -136,40 +144,52 @@ impl From<&PacketStats> for StatsReport {
 
 impl LocalCapture {
     pub fn open(path: PathBuf) -> Result<Self> {
-        Self::scan(path, None, None, None)
+        Self::scan(path, ScanScope::default(), None, None)
     }
 
     pub fn open_with_report(
         path: PathBuf,
         report_path: &Path,
     ) -> Result<(Self, CaptureReportVerification)> {
+        Self::scan_with_report(path, report_path, ScanScope::default())
+    }
+
+    fn scan_with_report(
+        path: PathBuf,
+        report_path: &Path,
+        scope: ScanScope,
+    ) -> Result<(Self, CaptureReportVerification)> {
         let report = report::read_report(report_path)?;
-        let capture = Self::open_verified(path, report.bytes, &report.sha256)?;
+        let capture = Self::scan_verified(path, report.bytes, &report.sha256, scope)?;
         Ok((capture, report))
     }
 
     /// Read the verified capture through the same handle that checked its digest.
     pub fn open_verified(path: PathBuf, bytes: u64, sha256: &str) -> Result<Self> {
+        Self::scan_verified(path, bytes, sha256, ScanScope::default())
+    }
+
+    fn scan_verified(path: PathBuf, bytes: u64, sha256: &str, scope: ScanScope) -> Result<Self> {
         ensure!(path.is_absolute(), "Choose an absolute capture file path");
         let file = crate::sftp::open_local_verified(&path, bytes, sha256)?;
-        Self::scan_file(path, file, None, None, None)
+        Self::scan_file(path, file, scope, None, None)
     }
 
     fn scan(
         path: PathBuf,
-        offsets: Option<Range<i128>>,
+        scope: ScanScope,
         expected: Option<SourceStamp>,
         comparison_origin: Option<i128>,
     ) -> Result<Self> {
         ensure!(path.is_absolute(), "Choose an absolute capture file path");
         let file = File::open(&path).context("Opening the capture file")?;
-        Self::scan_file(path, file, offsets, expected, comparison_origin)
+        Self::scan_file(path, file, scope, expected, comparison_origin)
     }
 
     fn scan_file(
         path: PathBuf,
         file: File,
-        offsets: Option<Range<i128>>,
+        scope: ScanScope,
         expected: Option<SourceStamp>,
         comparison_origin: Option<i128>,
     ) -> Result<Self> {
@@ -183,8 +203,8 @@ impl LocalCapture {
         let bytes = metadata.len();
         let mut file = BufReader::with_capacity(64 * 1024, file);
         let format = read_format(&mut file, bytes)?;
-        let scoped = offsets.is_some();
-        let summary = Summary::scan(&mut file, bytes, &format, offsets, comparison_origin);
+        let scoped = scope.elapsed.is_some() || scope.target.is_some();
+        let summary = Summary::scan(&mut file, bytes, &format, scope, comparison_origin);
         if scoped {
             let metadata = file
                 .get_ref()
@@ -192,7 +212,7 @@ impl LocalCapture {
                 .context("Checking capture file metadata")?;
             ensure!(
                 source_stamp == SourceStamp::from(&metadata),
-                "The capture file changed while comparing the elapsed interval"
+                "The capture file changed while scanning the comparison scope"
             );
         }
         Ok(Self {

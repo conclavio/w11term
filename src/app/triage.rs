@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use w11term::diagnostic_history::Kind as ArtifactKind;
 use w11term::ssh::{CaptureStop, TriagePlan, TriageReport, TriageResource, TriageSampleStatus};
 pub(super) use w11term::triage_comparison::display_output;
-use w11term::triage_comparison::{Comparison as TriageComparison, status_label};
+use w11term::triage_comparison::{
+    Comparison as TriageComparison, Scope, local_sample_output, local_window, status_label,
+};
 
 pub(super) const LABEL: &str = "Linux performance triage";
 mod compare;
@@ -15,17 +17,26 @@ pub enum Action {
     Open,
     Close,
     Review,
+    ReviewRepeat,
+    CancelRepeat,
     Run,
     Progress(Arc<()>, usize, usize),
     Stop(Arc<()>),
     OpenReport(Option<PathBuf>),
+    OpenBundle(PathBuf),
     SaveReport,
     CompareReport,
     SwapComparison(Arc<TriageComparison>),
     BackFromComparison,
     ExportComparison,
-    ComparisonChange(Arc<TriageComparison>, usize),
+    SaveComparisonBundle,
+    ComparisonChange(Arc<[usize]>, usize),
+    ComparisonFilter(Arc<()>, compare::EditFilter),
+    ComparisonIntervalsExpanded(Arc<()>, bool),
+    ComparisonIntervalSelected(Arc<TriageComparison>, Option<usize>),
+    ComparisonScope(Arc<TriageComparison>, Scope),
     Sample(usize),
+    LocalTimestamps(bool),
     Resource(usize),
     Finding(usize),
     Profile(NonZeroU32),
@@ -45,13 +56,19 @@ pub enum Outcome {
         comparison: Box<compare::Comparison>,
         install_baseline: bool,
     },
+    OpenedBundle {
+        comparison: Box<compare::Comparison>,
+        path: PathBuf,
+    },
+}
+
+struct Review {
+    connection: Connection,
+    plan: Box<TriagePlan>,
 }
 
 enum Content {
-    Review {
-        pane: u64,
-        plan: Box<TriagePlan>,
-    },
+    Review(Review),
     Report {
         report: Arc<TriageReport>,
         path: Option<PathBuf>,
@@ -63,8 +80,10 @@ pub(super) struct Panel {
     pub(super) open: bool,
     pub(super) activity: Option<diagnostics::Activity>,
     content: Option<Content>,
+    repeat: Option<Review>,
     comparison: Option<compare::Comparison>,
     sample: usize,
+    original_timestamps: bool,
     resource: TriageResource,
     evidence_line: Option<usize>,
     status: Option<String>,
@@ -97,6 +116,10 @@ fn endpoint(plan: &TriagePlan) -> String {
 }
 
 impl Panel {
+    pub(super) fn has_comparison_filter(&self) -> bool {
+        self.open && self.comparison.is_some()
+    }
+
     fn load_report(
         &mut self,
         report: Arc<TriageReport>,
@@ -110,6 +133,7 @@ impl Panel {
         self.busy_processes = source.map_or_else(Vec::new, |_| processes::busy_processes(&report));
         self.profile_source = source;
         self.content = Some(Content::Report { report, path });
+        self.repeat = None;
         self.comparison = None;
         self.sample = 0;
         self.resource = TriageResource::default();
@@ -138,7 +162,7 @@ impl Panel {
                 .content(label)
         };
         let mut fields = Vec::new();
-        if self.comparison.is_none() {
+        if self.comparison.is_none() && self.repeat.is_none() {
             fields.extend([
                 KeyedView::new(
                     "files",
@@ -182,14 +206,52 @@ impl Panel {
                     .content("Stop and keep report"),
             ));
         }
-        match (&self.comparison, &self.content) {
-            (Some(comparison), _) => fields.extend(comparison.fields(idle, export_idle, ctx)),
-            (None, Some(Content::Review { pane, plan })) => {
-                let ready = active
-                    == Some(Connection {
-                        pane: *pane,
-                        generation: plan.connection_generation,
-                    });
+        if self.repeat.is_none() && matches!(self.content, Some(Content::Report { .. })) {
+            fields.push(KeyedView::new(
+                "local-timestamps",
+                CheckBox::new()
+                    .automation_name("Windows local timestamps")
+                    .is_checked(!self.original_timestamps)
+                    .on_is_checked_changed(
+                        ctx.callback(|local| message(Action::LocalTimestamps(local))),
+                    )
+                    .content("Windows local timestamps"),
+            ));
+        }
+        match (&self.comparison, &self.content, &self.repeat) {
+            (Some(comparison), _, _) => {
+                fields.extend(comparison.fields(idle, export_idle, !self.original_timestamps, ctx))
+            }
+            (None, Some(Content::Review(review)), None) | (None, _, Some(review)) => {
+                let ready = active == Some(review.connection);
+                let plan = &review.plan;
+                let repeating = self.repeat.is_some();
+                if repeating && let Some(Content::Report { report, path }) = &self.content {
+                    let name = path.as_ref().and_then(|path| path.file_name()).map_or_else(
+                        || "Current collection".into(),
+                        |name| name.to_string_lossy(),
+                    );
+                    fields.push(detail(
+                        "repeat-baseline",
+                        display_output(&format!("Before · {name}")),
+                    ));
+                    if let Some(time) = local_window(
+                        Some(report.collection.started_unix_ms),
+                        Some(report.collection.finished_unix_ms),
+                    ) {
+                        fields.push(detail("repeat-baseline-window", time));
+                    }
+                    if report.target.probes != plan.probes {
+                        fields.push(detail(
+                            "repeat-recipe",
+                            "The new run uses the current sampling recipe. Changed checks are marked in the comparison.",
+                        ));
+                    }
+                    fields.push(KeyedView::new(
+                        "cancel-repeat",
+                        button("Cancel repeat", idle, || Action::CancelRepeat),
+                    ));
+                }
                 fields.extend([
                     detail("endpoint", endpoint(plan)),
                     detail(
@@ -200,7 +262,18 @@ impl Panel {
                             plan.max_bytes_per_stream / 1024
                         ),
                     ),
-                    KeyedView::new("run", button("Run triage", idle && ready, || Action::Run)),
+                    KeyedView::new(
+                        "run",
+                        button(
+                            if repeating {
+                                "Run and compare"
+                            } else {
+                                "Run triage"
+                            },
+                            idle && ready,
+                            || Action::Run,
+                        ),
+                    ),
                     detail(
                         "commands",
                         plan.probes
@@ -213,24 +286,36 @@ impl Panel {
                 if !ready {
                     fields.push(detail(
                         "stale",
-                        "Return to the reviewed SSH connection or review the selected pane.",
+                        if repeating {
+                            "Return to the reviewed SSH connection or cancel and review again."
+                        } else {
+                            "Return to the reviewed SSH connection or review the selected pane."
+                        },
                     ));
                 }
             }
-            (None, Some(Content::Report { report, .. })) => {
+            (None, Some(Content::Report { report, .. }), None) => {
                 fields.push(KeyedView::new(
                     "compare-report",
-                    button("Compare reports", idle, || Action::CompareReport),
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            button("Compare reports", idle, || Action::CompareReport),
+                            button("Repeat and compare", idle && active.is_some(), || {
+                                Action::ReviewRepeat
+                            }),
+                        )),
                 ));
                 self.report_view(report, active, &mut fields, ctx);
             }
-            (None, None) if self.status.is_none() => {
+            (None, None, None) if self.status.is_none() => {
                 fields.push(detail(
                     "empty",
                     "Select a connected Linux SSH pane or open a saved report.",
                 ));
             }
-            (None, None) => (),
+            (None, None, None) => (),
         }
         Grid::new()
             .rows([GridLength::Auto, GridLength::Star(1.0)])
@@ -278,6 +363,12 @@ impl Panel {
                 format!("{ok} of {} checks complete", collection.samples.len()),
             ),
         ]);
+        if let Some(time) = local_window(
+            Some(collection.started_unix_ms),
+            Some(collection.finished_unix_ms),
+        ) {
+            fields.push(detail("report-time", time));
+        }
         if collection.stopped_by_user {
             fields.push(detail("stop-reason", "Stopped by request"));
         }
@@ -324,6 +415,9 @@ impl Panel {
         };
         fields.push(detail("command", display_output(&probe.command)));
         fields.push(detail("sampling", display_output(&probe.sampling)));
+        if let Some(time) = local_window(sample.started_unix_ms, sample.finished_unix_ms) {
+            fields.push(detail("sample-time", time));
+        }
         fields.push(detail(
             "sample-status",
             sample.exit_status.map_or_else(
@@ -346,7 +440,7 @@ impl Panel {
             fields.push(KeyedView::new(
                 "evidence",
                 TextBlock::new()
-                    .text(display_output(text.trim()))
+                    .text(self.sample_stdout(report, text.trim()))
                     .text_wrapping(TextWrapping::Wrap)
                     .is_text_selection_enabled(true),
             ));
@@ -367,11 +461,23 @@ impl Panel {
                 fields.push(KeyedView::new(
                     key,
                     TextBlock::new()
-                        .text(display_output(&output.text))
+                        .text(if key == "stdout" {
+                            self.sample_stdout(report, &output.text)
+                        } else {
+                            display_output(&output.text)
+                        })
                         .text_wrapping(TextWrapping::Wrap)
                         .is_text_selection_enabled(true),
                 ));
             }
+        }
+    }
+
+    fn sample_stdout(&self, report: &TriageReport, text: &str) -> String {
+        if self.original_timestamps {
+            display_output(text)
+        } else {
+            display_output(&local_sample_output(report, self.sample, text))
         }
     }
 
@@ -563,23 +669,52 @@ impl TerminalApp {
                 return;
             }
         }
-        if matches!(action, Action::Open | Action::Review) {
-            if self.triage.pending.is_some() || self.triage.comparison.is_some() {
+        if matches!(action, Action::Open | Action::Review | Action::ReviewRepeat) {
+            if self.triage.pending.is_some()
+                || self.triage.comparison.is_some()
+                || self.triage.repeat.is_some()
+            {
                 return;
             }
+            let baseline = if matches!(action, Action::ReviewRepeat) {
+                let Some(Content::Report { report, .. }) = &self.triage.content else {
+                    return;
+                };
+                Some(report)
+            } else {
+                None
+            };
             let target = self
                 .triage_session()
                 .map(|session| (session.pane_id, session.triage_target()));
             match target {
                 Some((pane, Ok(target))) => {
-                    self.triage.activity = None;
-                    self.triage.content = Some(Content::Review {
-                        pane,
-                        plan: Box::new(target.preview()),
-                    });
+                    let plan = Box::new(target.preview());
+                    if let Some(report) = baseline
+                        && !report.target.same_endpoint(&plan)
+                    {
+                        self.triage.status = Some(format!(
+                            "Select a connected SSH pane matching the baseline.\n{}",
+                            endpoint(&report.target),
+                        ));
+                        return;
+                    }
+                    let review = Review {
+                        connection: Connection {
+                            pane,
+                            generation: plan.connection_generation,
+                        },
+                        plan,
+                    };
+                    if baseline.is_some() {
+                        self.triage.repeat = Some(review);
+                    } else {
+                        self.triage.activity = None;
+                        self.triage.content = Some(Content::Review(review));
+                    }
                     self.triage.status = None;
                 }
-                Some((_, Err(error))) if matches!(action, Action::Review) => {
+                Some((_, Err(error))) if !matches!(action, Action::Open) => {
                     self.triage.status = Some(format!("{error:#}"));
                 }
                 _ => (),
@@ -587,27 +722,31 @@ impl TerminalApp {
             return;
         }
         if matches!(action, Action::Run) {
-            let Some(Content::Review { pane, plan }) = &self.triage.content else {
-                return;
+            let (review, baseline) = match (&self.triage.repeat, &self.triage.content) {
+                (Some(review), Some(Content::Report { report, path })) => {
+                    (review, Some((report.clone(), path.clone())))
+                }
+                (None, Some(Content::Review(review))) => (review, None),
+                _ => return,
             };
+            let Review {
+                connection: source,
+                plan,
+            } = review;
+            let source = *source;
             let Some(session) = self
                 .triage_session()
-                .filter(|session| session.pane_id == *pane)
+                .filter(|session| session.pane_id == source.pane)
             else {
                 return;
             };
             let Ok(target) = session.triage_target() else {
                 return;
             };
-            if self.triage.pending.is_some()
-                || target.connection_generation() != plan.connection_generation
+            if self.triage.pending.is_some() || target.connection_generation() != source.generation
             {
                 return;
             }
-            let source = Connection {
-                pane: *pane,
-                generation: plan.connection_generation,
-            };
             let (user, host, port) = (plan.user.clone(), plan.host.clone(), plan.port);
             let total = plan.probes.len();
             let ticket = self.triage.begin("Collecting Linux performance samples…");
@@ -636,10 +775,20 @@ impl TerminalApp {
                     let result = target
                         .collect_blocking_with_progress(&stop, progress)
                         .map(|report| {
-                            Some(Outcome::Report {
-                                report: Arc::new(report),
-                                path: None,
-                                source: Some(source),
+                            let report = Arc::new(report);
+                            Some(match baseline {
+                                Some((before, path)) => Outcome::Compared {
+                                    comparison: Box::new(compare::Comparison::new(
+                                        [before, report],
+                                        [path, None],
+                                    )),
+                                    install_baseline: false,
+                                },
+                                None => Outcome::Report {
+                                    report,
+                                    path: None,
+                                    source: Some(source),
+                                },
                             })
                         })
                         .map_err(|error| format!("{error:#}"));
@@ -651,6 +800,10 @@ impl TerminalApp {
         }
         let panel = &mut self.triage;
         match action {
+            Action::CancelRepeat if panel.pending.is_none() && panel.repeat.is_some() => {
+                panel.repeat = None;
+                panel.status = None;
+            }
             Action::Close => {
                 panel.open = false;
                 self.close_empty_diagnostics_window(ctx);
@@ -684,6 +837,7 @@ impl TerminalApp {
                     panel.evidence_line = None;
                 }
             }
+            Action::LocalTimestamps(local) => panel.original_timestamps = !local,
             Action::Resource(index) if panel.comparison.is_none() => {
                 if let Some(resource) = TriageResource::ALL.get(index) {
                     panel.resource = *resource;
@@ -717,13 +871,30 @@ impl TerminalApp {
                 }
             }
             Action::ExportComparison if panel.pending.is_none() => {
-                if let Some(comparison) = panel.comparison.as_ref().map(|view| view.model.clone()) {
+                if let Some(view) = panel.comparison.as_ref() {
+                    let comparison = view.model.clone();
+                    let filter = view.filter.clone();
                     self.begin_comparison_export(
                         text_export::Subject::TriageComparison,
                         move |output, format| match format {
-                            file_picker::ComparisonFormat::Text => comparison.write_report(output),
-                            file_picker::ComparisonFormat::Json => comparison.write_json(output),
+                            file_picker::ComparisonFormat::Text => {
+                                comparison.write_filtered_report(&filter, output)
+                            }
+                            file_picker::ComparisonFormat::Json => {
+                                comparison.write_filtered_json(&filter, output)
+                            }
                         },
+                        ctx,
+                    );
+                }
+            }
+            Action::SaveComparisonBundle if panel.pending.is_none() => {
+                if let Some(view) = panel.comparison.as_ref() {
+                    let comparison = view.model.clone();
+                    let filter = view.filter.clone();
+                    self.begin_text_export(
+                        text_export::Subject::TriageComparisonBundle,
+                        move |output| comparison.write_bundle(&filter, output),
                         ctx,
                     );
                 }
@@ -733,14 +904,38 @@ impl TerminalApp {
                     comparison.select(&marker, index);
                 }
             }
-            Action::OpenReport(_) | Action::SaveReport | Action::CompareReport
+            Action::ComparisonFilter(visit, edit) if panel.pending.is_none() => {
+                if let Some(comparison) = &mut panel.comparison {
+                    comparison.edit_filter(&visit, edit);
+                }
+            }
+            Action::ComparisonIntervalsExpanded(visit, expanded) if panel.pending.is_none() => {
+                if let Some(comparison) = &mut panel.comparison {
+                    comparison.expand_intervals(&visit, expanded);
+                }
+            }
+            Action::ComparisonIntervalSelected(revision, interval) if panel.pending.is_none() => {
+                if let Some(comparison) = &mut panel.comparison {
+                    comparison.select_interval(&revision, interval);
+                }
+            }
+            Action::ComparisonScope(marker, scope) if panel.pending.is_none() => {
+                if let Some(comparison) = &mut panel.comparison {
+                    comparison.set_scope(&marker, scope);
+                }
+            }
+            Action::OpenReport(_)
+            | Action::OpenBundle(_)
+            | Action::SaveReport
+            | Action::CompareReport
                 if panel.pending.is_none() =>
             {
                 let recent = match &action {
                     Action::OpenReport(path) => path.clone(),
+                    Action::OpenBundle(path) => Some(path.clone()),
                     _ => None,
                 };
-                if panel.comparison.is_some() && recent.is_none() {
+                if (panel.comparison.is_some() || panel.repeat.is_some()) && recent.is_none() {
                     return;
                 }
                 let Some(owner) = self.keyboard.hwnd().map(|window| window.0 as usize) else {
@@ -748,6 +943,7 @@ impl TerminalApp {
                 };
                 let compare = matches!(action, Action::CompareReport);
                 let save = matches!(action, Action::SaveReport);
+                let bundle = matches!(action, Action::OpenBundle(_));
                 let report = if save || compare {
                     let Some(Content::Report { report, path }) = &panel.content else {
                         return;
@@ -767,7 +963,9 @@ impl TerminalApp {
                 } else {
                     file_picker::Purpose::OpenTriageReport(path)
                 };
-                let ticket = panel.begin(if recent.is_some() {
+                let ticket = panel.begin(if bundle {
+                    "Opening Linux triage comparison…"
+                } else if recent.is_some() {
                     "Opening Linux triage report…"
                 } else {
                     "Choosing a triage report file…"
@@ -805,6 +1003,15 @@ impl TerminalApp {
                                     report.save(&file)?;
                                     Outcome::Saved(file)
                                 }
+                                None if bundle => {
+                                    let (model, filter) = TriageComparison::load_bundle(&file)?;
+                                    Outcome::OpenedBundle {
+                                        comparison: Box::new(compare::Comparison::restore(
+                                            model, filter,
+                                        )),
+                                        path: file,
+                                    }
+                                }
                                 None => Outcome::Report {
                                     report: Arc::new(TriageReport::load(&file)?),
                                     path: Some(file),
@@ -831,11 +1038,17 @@ impl TerminalApp {
                 if let Some(activity) = &mut panel.activity {
                     activity.finish(&ticket, &result, |outcome| {
                         let collected = "Collected Linux performance report";
-                        Some(match outcome {
-                            Outcome::Report { report, .. } if report.collection.stopped_by_user => {
-                                format!("{collected}\nStopped by request")
+                        let stopped = match outcome {
+                            Outcome::Report { report, .. } => report.collection.stopped_by_user,
+                            Outcome::Compared { comparison, .. } => {
+                                comparison.model.reports()[1].collection.stopped_by_user
                             }
-                            _ => collected.into(),
+                            _ => false,
+                        };
+                        Some(if stopped {
+                            format!("{collected}\nStopped by request")
+                        } else {
+                            collected.into()
                         })
                     });
                 }
@@ -863,6 +1076,7 @@ impl TerminalApp {
                         comparison,
                         install_baseline,
                     })) => {
+                        panel.repeat = None;
                         let (report, before) = comparison.model.before_source();
                         if install_baseline {
                             panel.load_report(report, before.clone(), None);
@@ -890,6 +1104,13 @@ impl TerminalApp {
                                 ctx,
                             );
                         }
+                    }
+                    Ok(Some(Outcome::OpenedBundle { comparison, path })) => {
+                        let (report, _) = comparison.model.before_source();
+                        panel.load_report(report, None, None);
+                        panel.last_path = Some(path.clone());
+                        panel.comparison = Some(*comparison);
+                        self.remember_diagnostic(ArtifactKind::TriageComparisonBundle, [path], ctx);
                     }
                     Ok(None) => (),
                     Err(error) => panel.status = Some(error),

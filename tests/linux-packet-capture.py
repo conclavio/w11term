@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import select
@@ -19,17 +20,45 @@ SCRIPT = Path("src/ssh/triage/packet-capture.sh").read_text()
 RING = Path("src/ssh/triage/packet-ring.py").read_text()
 
 
-def run(mode, root, port, *, mount="", job="", count=3, seconds=8, script=SCRIPT, slots=None):
+def run(mode, root, port, *, mount="", job="", count=3, seconds=8, script=SCRIPT,
+        slots=None, namespace=None, packet_filter=None):
     if mode == "interfaces":
         return ["/bin/bash", "-c", script, "w11term-packet-capture", mode]
     args = [
         "/bin/bash", "-c", script, "w11term-packet-capture", mode, "lo", "192",
-        str(count), str(seconds), "1024", "yes", str(root), f"udp and dst port {port}",
+        str(count), str(seconds), "1024", "yes", str(root),
+        packet_filter if packet_filter is not None else f"udp and dst port {port}",
         mount, job,
     ]
+    if namespace is not None:
+        args.extend(["w11term-netns-v1", str(namespace)])
     if slots is not None:
         args.extend(["w11term-ring-v1", str(slots), RING])
     return args
+
+
+def verify_scoped_review(root, port):
+    namespace = int(os.readlink("/proc/self/ns/net")[5:-1])
+    for family, protocol, local, peer, slots in (
+        ("ip", "tcp", "127.0.0.1", "192.0.2.1", None),
+        ("ip6", "udp", "::1", "2001:db8::1", 2),
+    ):
+        forward = f"src host {local} and src port {port} and dst host {peer} and dst port 49153"
+        reverse = f"src host {peer} and src port 49153 and dst host {local} and dst port {port}"
+        expression = f"{family} and {protocol} and (({forward}) or ({reverse}))"
+        result = subprocess.run(
+            run("inspect", root, port, namespace=namespace, packet_filter=expression, slots=slots),
+            capture_output=True, check=True, timeout=10,
+        )
+        assert result.stdout.startswith(b"w11term-packet-plan-v1\t")
+        for mode in ("inspect", "capture"):
+            mismatch = subprocess.run(
+                run(mode, root, port, namespace=namespace + 1, packet_filter=expression, slots=slots),
+                capture_output=True, timeout=10,
+            )
+            assert mismatch.returncode != 0 and not mismatch.stdout, mismatch
+            assert b"The socket network namespace changed" in mismatch.stderr, mismatch.stderr
+    assert not list(root.glob("w11term-pcap-*"))
 
 
 def line(process):
@@ -150,6 +179,7 @@ def smoke():
             devices = subprocess.run(run("interfaces", root, port), capture_output=True, check=True, timeout=8)
             assert re.search(rb"^\d+\.lo(?:\s|$)", devices.stdout, re.MULTILINE), devices.stdout
             assert not list(root.glob("w11term-pcap-*"))
+            verify_scoped_review(root, port)
             print("Listed the Linux loopback device without starting a packet capture.")
             preflight = subprocess.run(run("inspect", root, port), capture_output=True, check=True, timeout=10)
             marker, kind, mount_id, resolved = preflight.stdout.decode().strip().split("\t")

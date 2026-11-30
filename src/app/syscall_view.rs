@@ -616,12 +616,16 @@ fn append_raw(text: &mut String, trace: &Trace, raw: Raw) {
         .file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy();
-    let _ = writeln!(text, "{} · Line {}", safe_text(&file), raw.line);
     let fragment = &bytes[..bytes.len().min(RAW_PREVIEW_BYTES)];
-    text.push_str(&safe_text(
-        String::from_utf8_lossy(fragment).trim_end_matches(['\r', '\n']),
-    ));
-    if bytes.len() > fragment.len() {
+    let record = String::from_utf8_lossy(fragment);
+    let _ = write!(text, "{} · Line {}", safe_text(&file), raw.line);
+    if let Some(timestamp) = trace::record_timestamp(&record) {
+        let local = timestamp.with_timezone(&chrono::Local);
+        let _ = write!(text, " · {}", local.format("%Y-%m-%d %H:%M:%S%.f %:z"));
+    }
+    text.push('\n');
+    text.push_str(&safe_text(record.trim_end_matches(['\r', '\n'])));
+    if fragment.len() < bytes.len() {
         text.push_str(" [preview clipped]");
     }
     text.push_str("\n\n");
@@ -683,6 +687,48 @@ fn navigation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evidence_formats_epoch_records_and_preserves_other_clocks() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let records = [
+            "[pid 42] 1793523599.123456789 read(3, <unfinished ...>",
+            "[pid 42] 1793523600.000000 <... read resumed>\"a\", 1) = 1",
+            "42 01:00:00.123456 close(3) = 0",
+            "42 0.123456 close(4) = 0",
+            "42 1767225600 openat(AT_FDCWD, \"/tmp/log\", O_RDONLY) = 5",
+        ];
+        std::fs::write(file.path(), records.join("\n") + "\n").unwrap();
+        let trace = Trace::open(vec![file.path().to_owned()]).unwrap();
+        let expected_time = |seconds, nanos| {
+            chrono::DateTime::from_timestamp(seconds, nanos)
+                .unwrap()
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S%.f %:z")
+                .to_string()
+        };
+        let mut evidence = String::new();
+        for raw in trace.events().iter().flat_map(|event| event.originals()) {
+            append_raw(&mut evidence, &trace, raw);
+        }
+        for (index, time) in [
+            Some(expected_time(1793523599, 123456789)),
+            Some(expected_time(1793523600, 0)),
+            None,
+            None,
+            Some(expected_time(1767225600, 0)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let stamp = time.map_or_else(String::new, |time| format!(" · {time}"));
+            assert!(evidence.contains(&format!(
+                " · Line {}{stamp}\n{}\n\n",
+                index + 1,
+                records[index]
+            )));
+        }
+    }
 
     #[test]
     fn evidence_selects_later_group_and_record_pages() {

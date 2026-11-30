@@ -1,0 +1,393 @@
+use super::*;
+use std::io::{self, BufWriter, Write};
+use w11term::ssh::health::log_snapshot::{Clock, Header, MAGIC, Scope};
+
+impl SaveKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Snapshot => "Save log snapshot…",
+            Self::Matches => "Save matches…",
+        }
+    }
+
+    fn subject(self) -> text_export::Subject {
+        match self {
+            Self::Snapshot => text_export::Subject::SshLogSnapshot,
+            Self::Matches => text_export::Subject::SshLogMatches,
+        }
+    }
+}
+
+struct Capture {
+    endpoint: String,
+    source: String,
+    container_id: Option<String>,
+    filter: JournalFilter,
+    range: Option<LogRange>,
+    saved_clock: Option<Clock>,
+    content: Content,
+}
+
+struct Content {
+    timestamps: TimestampFormat,
+    snapshot: Snapshot,
+    search: Option<Search>,
+}
+
+struct Search {
+    query: Query,
+    hits: SearchHits,
+}
+
+impl Capture {
+    fn write(&self, mut output: impl Write) -> io::Result<()> {
+        let Content {
+            timestamps,
+            snapshot,
+            search,
+        } = &self.content;
+        let title = if search.is_some() {
+            "w11term SSH log matches"
+        } else {
+            MAGIC
+        };
+        writeln!(output, "{title}")?;
+        let header = Header {
+            endpoint: self.endpoint.clone(),
+            source: self.source.clone(),
+            container_id: self.container_id.clone(),
+            severity: self.filter.severity,
+            boot: self.filter.boot.clone(),
+            scope: self.range.map_or(
+                if snapshot.from_follow {
+                    Scope::Retained
+                } else {
+                    Scope::Recent
+                },
+                Scope::Range,
+            ),
+            clock: if *timestamps == TimestampFormat::Windows {
+                Clock::Windows
+            } else {
+                Clock::Original
+            },
+            dropped: snapshot.first,
+            shortened: snapshot.shortened,
+            body_offset: 0,
+        };
+        header.write_metadata(&mut output, clock_label(*timestamps, self.saved_clock))?;
+        if let Some(search) = search {
+            return search.write(output, snapshot, *timestamps);
+        }
+        writeln!(output)?;
+        match &snapshot.lines {
+            Lines::InMemory(lines) => {
+                for line in lines.iter() {
+                    writeln!(output, "{}", timestamps.for_line(line))?;
+                }
+            }
+            Lines::Indexed(snapshot) => snapshot.write(&mut output, *timestamps)?,
+        }
+        output.flush()
+    }
+
+    fn live(browser: &Browser, endpoint: &str, visit: &Arc<()>, kind: SaveKind) -> Option<Self> {
+        if browser.pending() || browser.history.editing() || browser.action_review.is_some() {
+            return None;
+        }
+        let (target, name) = browser.selected.as_ref()?;
+        let content = browser.log.as_ref()?.capture(visit, kind)?;
+        let name = diagnostics::safe_text(name);
+        let (source, container_id) = match target {
+            LogSource::SystemJournal(_) => (SYSTEM_JOURNAL.into(), None),
+            LogSource::Target(InventoryTarget::Service(_)) => {
+                (format!("Systemd journal for {name}"), None)
+            }
+            LogSource::Invocation(_, id) => (
+                format!("Systemd journal for {name} · Invocation {}", id.as_str()),
+                None,
+            ),
+            LogSource::Target(InventoryTarget::Container(id)) => (
+                format!("Docker logs for {name}"),
+                Some(id.full().to_owned()),
+            ),
+        };
+        Some(Self {
+            endpoint: diagnostics::safe_text(endpoint),
+            source,
+            container_id,
+            filter: browser.loaded_filter.clone(),
+            range: browser.history.loaded,
+            saved_clock: None,
+            content,
+        })
+    }
+
+    fn saved(header: &Header, content: Content) -> Self {
+        Self {
+            endpoint: diagnostics::safe_text(&header.endpoint),
+            source: diagnostics::safe_text(&header.source),
+            container_id: header.container_id.clone(),
+            filter: JournalFilter {
+                severity: header.severity,
+                boot: header.boot.clone(),
+            },
+            range: match header.scope {
+                Scope::Range(range) => Some(range),
+                _ => None,
+            },
+            saved_clock: Some(header.clock),
+            content,
+        }
+    }
+}
+
+fn clock_label(timestamps: TimestampFormat, saved_clock: Option<Clock>) -> &'static str {
+    match (timestamps, saved_clock) {
+        (TimestampFormat::Windows, _) => Clock::Windows.label(),
+        (TimestampFormat::Server, Some(Clock::Windows)) => {
+            "Saved log timestamps · Exporting machine’s Windows time"
+        }
+        (TimestampFormat::Server, _) => Clock::Original.label(),
+    }
+}
+
+impl Search {
+    fn write(
+        &self,
+        mut output: impl Write,
+        snapshot: &Snapshot,
+        timestamps: TimestampFormat,
+    ) -> io::Result<()> {
+        writeln!(
+            output,
+            "Search · {} · {}",
+            self.query.mode_label(),
+            self.query.case_label()
+        )?;
+        writeln!(output, "Query {}", diagnostics::safe_text(&self.query.text))?;
+        writeln!(output, "{} matching lines", self.hits.len())?;
+        if let Some(index) = snapshot.index()
+            && index.long_lines > 0
+        {
+            writeln!(
+                output,
+                "Search skipped {} lines over 64 KiB",
+                index.long_lines
+            )?;
+        }
+        writeln!(output, "\nLine\tText")?;
+        match (&snapshot.lines, &self.hits) {
+            (Lines::InMemory(lines), SearchHits::InMemory(hits)) => {
+                for hit in hits.iter() {
+                    let text = lines
+                        .get(hit.line)
+                        .ok_or_else(|| io::Error::other("A log match is unavailable"))?;
+                    writeln!(
+                        output,
+                        "{}\t{}",
+                        snapshot.first + hit.line + 1,
+                        timestamps.for_line(text)
+                    )?;
+                }
+            }
+            (Lines::Indexed(index), SearchHits::Indexed(hits)) => {
+                index.write_matches(&mut output, hits, timestamps, snapshot.first)?;
+            }
+            _ => return Err(io::Error::other("The original log matches are unavailable")),
+        }
+        output.flush()
+    }
+}
+
+impl Document {
+    fn capture(&self, visit: &Arc<()>, kind: SaveKind) -> Option<Content> {
+        if !Arc::ptr_eq(&self.visit, visit) || !self.can_search() {
+            return None;
+        }
+        let search = match kind {
+            SaveKind::Snapshot => None,
+            SaveKind::Matches => {
+                let matches = self
+                    .matches
+                    .as_ref()
+                    .filter(|matches| matches.hits.len() != 0)?;
+                Some(Search {
+                    query: self.query.clone(),
+                    hits: matches.hits.clone(),
+                })
+            }
+        };
+        Some(Content {
+            timestamps: self.timestamps,
+            snapshot: self.snapshot.clone(),
+            search,
+        })
+    }
+
+    pub(in crate::app::health::inventory) fn save_button(
+        &self,
+        kind: SaveKind,
+        allowed: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let visit = self.visit.clone();
+        let label = kind.label();
+        title_tools::button(label)
+            .grid_column(i32::from(kind == SaveKind::Matches))
+            .width(32.0)
+            .height(32.0)
+            .is_enabled(allowed && self.can_search())
+            .on_click(ctx.callback(move |_| {
+                message(super::super::Action::Document(
+                    visit.clone(),
+                    Action::Save(kind),
+                ))
+            }))
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e74e}")
+                    .tooltip_with(title_tools::below(label)),
+            )
+    }
+}
+
+impl TerminalApp {
+    pub(in crate::app::health::inventory) fn save_health_log(
+        &mut self,
+        visit: &Arc<()>,
+        kind: SaveKind,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.export.pending.is_some() || !self.health.open {
+            return;
+        }
+        let capture = match &self.health.saved {
+            Some(saved::ViewState::Log(state)) if kind == SaveKind::Matches => {
+                state.export_source().and_then(|(header, document)| {
+                    document
+                        .capture(visit, kind)
+                        .map(|content| Capture::saved(header, content))
+                })
+            }
+            None if self.health.connection.is_some() => self
+                .health
+                .inventory
+                .as_ref()
+                .zip(self.health.endpoint.as_deref())
+                .and_then(|(browser, endpoint)| Capture::live(browser, endpoint, visit, kind)),
+            _ => None,
+        };
+        if let Some(capture) = capture {
+            self.begin_text_export(
+                kind.subject(),
+                move |file| capture.write(BufWriter::new(file)),
+                ctx,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_all_retained_lines_with_source_details_and_truncation() {
+        let snapshot =
+            Snapshot::new("2026-01-01T00:05:00.001020300Z  first incident 雪\n\nthird record\n");
+        let capture = Capture {
+            endpoint: "user@server:2222".into(),
+            source: "Systemd journal for worker.service".into(),
+            container_id: None,
+            filter: JournalFilter::default(),
+            range: None,
+            saved_clock: None,
+            content: Content {
+                timestamps: TimestampFormat::Server,
+                snapshot: Snapshot {
+                    first: 217,
+                    shortened: true,
+                    from_follow: true,
+                    ..snapshot
+                },
+                search: None,
+            },
+        };
+        let mut output = Vec::new();
+        capture.write(&mut output).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            concat!(
+                "w11term SSH log snapshot\nSSH user@server:2222\nSystemd journal for worker.service\n",
+                "Retained live output\nOriginal log timestamps\n217 earlier live lines dropped\n",
+                "Some live lines were shortened\n\n",
+                "2026-01-01T00:05:00.001020300Z  first incident 雪\n\nthird record\n",
+            )
+        );
+    }
+
+    #[test]
+    fn match_export_keeps_frozen_hits_and_continues_retained_line_numbers() {
+        let mut document = Document::new(Snapshot {
+            first: 217,
+            from_follow: true,
+            ..Snapshot::new("2026-07-01T00:05:00Z failed to open 雪\nnoise\nfailed again\nFAILED\n")
+        });
+        document.timestamps = TimestampFormat::Server;
+        document.query = Query {
+            text: "failed (to open|again)".into(),
+            regex: true,
+            match_case: true,
+        };
+        let hits = document
+            .snapshot
+            .lines
+            .find(
+                &document.query,
+                document.timestamps,
+                &TransferCancel::default(),
+            )
+            .unwrap();
+        document.matches = Some(Matches::new(hits));
+        let visit = document.visit();
+        let content = document.capture(&visit, SaveKind::Matches).unwrap();
+        document.invalidate_search();
+        assert!(document.capture(&visit, SaveKind::Matches).is_none());
+        document.replace(Snapshot::new("a newer log"));
+        assert!(document.capture(&visit, SaveKind::Snapshot).is_none());
+
+        let capture = Capture {
+            endpoint: "user@server:22".into(),
+            source: SYSTEM_JOURNAL.into(),
+            container_id: None,
+            filter: JournalFilter::default(),
+            range: None,
+            saved_clock: None,
+            content,
+        };
+        let mut output = Vec::new();
+        capture.write(&mut output).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        let (header, body) = output.split_once("\n\n").unwrap();
+        assert!(header.starts_with("w11term SSH log matches\n"));
+        assert!(header.contains("217 earlier live lines dropped\nSearch · Regex · Match case"));
+        assert!(header.contains("Query failed (to open|again)\n2 matching lines"));
+        assert_eq!(
+            body,
+            "Line\tText\n218\t2026-07-01T00:05:00Z failed to open 雪\n220\tfailed again\n"
+        );
+    }
+
+    #[test]
+    fn distinguishes_saved_local_timestamps_from_server_timestamps() {
+        assert_eq!(
+            clock_label(TimestampFormat::Server, Some(Clock::Windows)),
+            "Saved log timestamps · Exporting machine’s Windows time"
+        );
+        assert_eq!(
+            clock_label(TimestampFormat::Server, Some(Clock::Original)),
+            Clock::Original.label()
+        );
+    }
+}

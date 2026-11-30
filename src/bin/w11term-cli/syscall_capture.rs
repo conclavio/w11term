@@ -134,9 +134,10 @@ pub(super) const COMPARE_SUMMARIES_HELP: &str = concat!(
     "--failing PATH [--failing PATH ...] [--working-pid PID] [--failing-pid PID] ",
     "[--working-report PATH] [--failing-report PATH] ",
     "[--filter NAME] [--sort total|slowest|calls|errors] [--output-file PATH]\n",
-    "BUDGET OPTIONS: [--max-total-increase-ms MS] [--max-slowest-increase-ms MS] ",
-    "[--max-call-increase N] [--max-error-increase N] ",
-    "[--max-errno-increase ERRNO=N ...]",
+    "[--max-total-increase-ms [SYSCALL=]MS] [--max-slowest-increase-ms [SYSCALL=]MS]\n",
+    "[--max-call-increase [SYSCALL=]N] [--max-error-increase [SYSCALL=]N] ",
+    "[--max-errno-increase [SYSCALL:]ERRNO=N]\n",
+    "Repeat a budget option to set limits for different syscalls.",
 );
 
 pub(super) fn compare_summaries(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
@@ -178,11 +179,10 @@ pub(super) fn compare_summaries(args: &[String], stdout: &mut dyn Write) -> Resu
                     "--max-call-increase" => SummaryBudgetMetric::Calls,
                     _ => SummaryBudgetMetric::Errors,
                 };
-                ensure!(
-                    budgets.iter().all(|budget| budget.metric != metric),
-                    "specify {flag} only once"
-                );
                 let value = value()?.trim();
+                let (syscall, value) = value
+                    .split_once('=')
+                    .map_or((None, value), |(name, limit)| (Some(name), limit));
                 let maximum = if metric.is_duration() {
                     milliseconds_to_ns(value).with_context(|| {
                         format!(
@@ -194,23 +194,32 @@ pub(super) fn compare_summaries(args: &[String], stdout: &mut dyn Write) -> Resu
                         .parse::<u64>()
                         .with_context(|| format!("{flag} requires a nonnegative whole number"))?
                 };
-                budgets.push(SummaryBudget { metric, maximum });
+                let budget = SummaryBudget::new(metric, maximum, syscall)?;
+                ensure!(
+                    !budgets.iter().any(|other| other.same_target(&budget)),
+                    "specify {flag} only once per syscall scope"
+                );
+                budgets.push(budget);
             }
             "--max-errno-increase" => {
-                let (code, maximum) = value()?
+                let (target, maximum) = value()?
                     .trim()
                     .split_once('=')
                     .context("--max-errno-increase requires ERRNO=N")?;
+                let (syscall, code) = target
+                    .split_once(':')
+                    .map_or((None, target), |(name, code)| (Some(name), code));
                 let metric = SummaryBudgetMetric::for_errno(code)
                     .context("--max-errno-increase requires an uppercase errno such as EACCES")?;
                 let maximum = maximum.parse::<u64>().context(
                     "--max-errno-increase requires a nonnegative whole number after '='",
                 )?;
+                let budget = SummaryBudget::new(metric, maximum, syscall)?;
                 ensure!(
-                    budgets.iter().all(|budget| budget.metric != metric),
-                    "specify --max-errno-increase only once per errno ({code})"
+                    !budgets.iter().any(|other| other.same_target(&budget)),
+                    "specify --max-errno-increase only once per errno ({code}) in each syscall scope"
                 );
-                budgets.push(SummaryBudget { metric, maximum });
+                budgets.push(budget);
             }
             "--filter" | "--output-file" => {
                 let target = if flag == "--filter" {

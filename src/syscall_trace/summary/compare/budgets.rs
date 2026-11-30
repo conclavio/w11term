@@ -1,12 +1,32 @@
 use super::{SummaryChange, SummaryComparison, SummarySort};
-use crate::syscall_trace::{Filter, Trace, errno};
+use crate::syscall_trace::{Filter, Trace, errno, syscall_name};
+use anyhow::{Result, ensure};
 use serde::Serialize;
 use std::cmp::Reverse;
 
 pub struct SummaryBudget {
-    pub metric: SummaryBudgetMetric,
+    metric: SummaryBudgetMetric,
     /// The largest allowed increase per syscall, in nanoseconds or calls.
-    pub maximum: u64,
+    maximum: u64,
+    syscall: Option<String>,
+}
+
+impl SummaryBudget {
+    pub fn new(metric: SummaryBudgetMetric, maximum: u64, syscall: Option<&str>) -> Result<Self> {
+        ensure!(
+            syscall.is_none_or(syscall_name),
+            "Choose an exact syscall name using up to 80 ASCII letters, digits, or underscores"
+        );
+        Ok(Self {
+            metric,
+            maximum,
+            syscall: syscall.map(str::to_owned),
+        })
+    }
+
+    pub fn same_target(&self, other: &Self) -> bool {
+        self.metric == other.metric && self.syscall == other.syscall
+    }
 }
 
 #[derive(PartialEq, Eq, Serialize)]
@@ -61,6 +81,10 @@ pub(super) struct BudgetReport<'a> {
 struct Limit<'a> {
     #[serde(flatten)]
     metric: &'a SummaryBudgetMetric,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    syscall: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matched_syscalls: Option<usize>,
     maximum: Amount,
     status: SummaryBudgetStatus,
     unavailable_syscalls: usize,
@@ -105,9 +129,15 @@ impl<'a> BudgetReport<'a> {
             .iter()
             .map(|budget| {
                 let metric = &budget.metric;
+                let syscall = budget.syscall.as_deref();
+                let mut matched_syscalls = 0;
                 let mut unavailable_syscalls = 0;
                 let mut largest = None;
                 for row in &comparison.rows {
+                    if syscall.is_some_and(|name| name != row.syscall.as_ref()) {
+                        continue;
+                    }
+                    matched_syscalls += 1;
                     if let Some(value) = metric.delta(comparison, row) {
                         if value > 0 {
                             let candidate = (value as u128, Reverse(row.syscall.as_ref()));
@@ -121,7 +151,7 @@ impl<'a> BudgetReport<'a> {
                 let status = if exceeded && !capture_inconclusive {
                     SummaryBudgetStatus::Exceeded
                 } else if capture_inconclusive
-                    || comparison.rows.is_empty()
+                    || matched_syscalls == 0
                     || incomplete
                     || unavailable_syscalls != 0
                 {
@@ -131,6 +161,8 @@ impl<'a> BudgetReport<'a> {
                 };
                 Limit {
                     metric,
+                    syscall,
+                    matched_syscalls: syscall.map(|_| matched_syscalls),
                     maximum: Amount::new(metric, u128::from(budget.maximum)),
                     status,
                     unavailable_syscalls,

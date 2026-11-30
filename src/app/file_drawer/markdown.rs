@@ -1,0 +1,439 @@
+use super::*;
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag};
+use url::Url;
+
+const MAX_EVENTS: usize = 6_000;
+const MAX_DEPTH: usize = 32;
+const MAX_COLUMNS: usize = 24;
+
+#[derive(Clone)]
+pub enum Action {
+    Show(bool),
+    Parsed(Result<Arc<Document>, String>),
+}
+
+pub(super) type PreviewResult = Result<Arc<Document>, String>;
+
+#[derive(Default)]
+pub(super) struct Preview {
+    pub(super) shown: bool,
+    pub(super) result: Option<PreviewResult>,
+    pub(super) parsing: bool,
+}
+
+impl Preview {
+    pub(super) fn view(&self) -> View {
+        match &self.result {
+            Some(Ok(document)) => document.view(),
+            Some(Err(error)) => TextBlock::new()
+                .text(error)
+                .text_wrapping(TextWrapping::Wrap)
+                .automation_id("sftp-markdown-error")
+                .into(),
+            None => TextBlock::new().text("Preparing Markdown preview…").into(),
+        }
+    }
+}
+
+pub struct Document(Vec<Node>);
+
+enum Node {
+    Group(Tag<'static>, Vec<Node>),
+    Leaf(Event<'static>),
+}
+
+pub(super) fn file_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, extension)| {
+        ["md", "markdown", "mdown", "mkd"]
+            .iter()
+            .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+    })
+}
+
+impl Document {
+    pub(super) fn parse(source: &str, cancel: &TransferCancel) -> Result<Self> {
+        const COMPLEX: &str =
+            "This document is too complex for formatted preview. Use Source to read it.";
+        let parser = Parser::new_ext(source, Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS);
+        let mut root = Vec::new();
+        let mut groups: Vec<(Tag<'static>, Vec<Node>)> = Vec::new();
+        for (count, event) in parser.enumerate() {
+            ensure!(!cancel.is_cancelled(), "Markdown preview cancelled");
+            ensure!(count < MAX_EVENTS, COMPLEX);
+            let node = match event {
+                Event::Start(tag) => {
+                    ensure!(groups.len() < MAX_DEPTH, COMPLEX);
+                    if let Tag::Table(columns) = &tag {
+                        ensure!(columns.len() <= MAX_COLUMNS, COMPLEX);
+                    }
+                    groups.push((tag.into_static(), Vec::new()));
+                    continue;
+                }
+                Event::End(_) => {
+                    let (tag, children) = groups.pop().context("Could not parse Markdown")?;
+                    Node::Group(tag, children)
+                }
+                event => Node::Leaf(event.into_static()),
+            };
+            groups
+                .last_mut()
+                .map_or(&mut root, |(_, nodes)| nodes)
+                .push(node);
+        }
+        Ok(Self(root))
+    }
+
+    fn view(&self) -> View {
+        let blocks = if self.0.is_empty() {
+            vec![TextBlock::new().text("Empty file").into()]
+        } else {
+            render_blocks(&self.0)
+        };
+        ScrollViewer::new()
+            .automation_name("Rendered Markdown")
+            .automation_id("sftp-rendered-markdown")
+            .max_height(420.0)
+            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+            .content(block_stack(blocks))
+    }
+}
+
+fn render_blocks(nodes: &[Node]) -> Vec<View> {
+    let mut blocks = Vec::new();
+    let mut start = 0;
+    for (position, node) in nodes.iter().enumerate() {
+        if let Some(block) = render_block(node) {
+            if start < position {
+                blocks.push(
+                    paragraph(
+                        &nodes[start..position],
+                        14.0,
+                        false,
+                        "sftp-markdown-paragraph",
+                    )
+                    .into(),
+                );
+            }
+            blocks.push(block);
+            start = position + 1;
+        }
+    }
+    if start < nodes.len() {
+        blocks.push(paragraph(&nodes[start..], 14.0, false, "sftp-markdown-paragraph").into());
+    }
+    blocks
+}
+
+fn render_block(node: &Node) -> Option<View> {
+    if matches!(node, Node::Leaf(Event::Rule)) {
+        return Some(
+            Border::new()
+                .height(1.0)
+                .background(Color::rgb(120, 120, 120))
+                .into(),
+        );
+    }
+    let Node::Group(tag, nodes) = node else {
+        return None;
+    };
+    Some(match tag {
+        Tag::Paragraph => paragraph(nodes, 14.0, false, "sftp-markdown-paragraph").into(),
+        Tag::Heading { level, .. } => {
+            let size = match level {
+                HeadingLevel::H1 => 26.0,
+                HeadingLevel::H2 => 22.0,
+                HeadingLevel::H3 => 19.0,
+                HeadingLevel::H4 => 17.0,
+                HeadingLevel::H5 | HeadingLevel::H6 => 15.0,
+            };
+            paragraph(nodes, size, true, "sftp-markdown-heading").into()
+        }
+        Tag::BlockQuote(_) => Border::new()
+            .border_brush(Color::rgb(120, 120, 120))
+            .border_thickness(Thickness::new(2.0, 0.0, 0.0, 0.0))
+            .padding(Thickness::xy(10.0, 2.0))
+            .content(block_stack(render_blocks(nodes))),
+        Tag::CodeBlock(kind) => code_block(kind, nodes),
+        Tag::HtmlBlock => TextBlock::new()
+            .text(plain(nodes))
+            .text_wrapping(TextWrapping::Wrap)
+            .is_text_selection_enabled(true)
+            .automation_id("sftp-markdown-literal-html")
+            .into(),
+        Tag::List(first) => list(*first, nodes),
+        Tag::Table(columns) => table(columns.len(), nodes),
+        _ => return None,
+    })
+}
+
+fn block_stack(blocks: Vec<View>) -> View {
+    StackPanel::new().spacing(8.0).keyed_children(
+        blocks
+            .into_iter()
+            .enumerate()
+            .map(|(i, block)| KeyedView::new(i.to_string(), block)),
+    )
+}
+
+fn code_block(kind: &CodeBlockKind<'_>, nodes: &[Node]) -> View {
+    let mut blocks = Vec::with_capacity(2);
+    if let CodeBlockKind::Fenced(info) = kind
+        && let Some(language) = info.split_whitespace().next()
+    {
+        blocks.push(TextBlock::new().font_size(12.0).text(language).into());
+    }
+    let code = plain(nodes);
+    blocks.push(
+        ScrollViewer::new()
+            .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
+            .vertical_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+            .content(
+                TextBlock::new()
+                    .text(code.trim_end_matches('\n'))
+                    .is_text_selection_enabled(true)
+                    .automation_id("sftp-markdown-code"),
+            ),
+    );
+    Border::new()
+        .padding(Thickness::xy(10.0, 5.0))
+        .border_brush(Color::rgb(120, 120, 120))
+        .border_thickness(1.0)
+        .content(block_stack(blocks))
+}
+
+fn list(first: Option<u64>, nodes: &[Node]) -> View {
+    let items = nodes.iter().filter_map(|node| {
+        if let Node::Group(Tag::Item, item) = node {
+            Some(item)
+        } else {
+            None
+        }
+    });
+    block_stack(
+        items
+            .enumerate()
+            .map(|(index, item)| {
+                let marker = first.map_or_else(
+                    || "•".into(),
+                    |start| format!("{}.", start.saturating_add(index as u64)),
+                );
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::STAR])
+                    .column_spacing(8.0)
+                    .automation_id("sftp-markdown-list-item")
+                    .children((
+                        TextBlock::new().text(marker).min_width(14.0),
+                        Grid::new()
+                            .grid_column(1)
+                            .children((block_stack(render_blocks(item)),)),
+                    ))
+            })
+            .collect(),
+    )
+}
+
+fn table(columns: usize, nodes: &[Node]) -> View {
+    let rows = nodes.iter().filter_map(|node| {
+        let Node::Group(tag, cells) = node else {
+            return None;
+        };
+        let head = matches!(tag, Tag::TableHead);
+        if !head && !matches!(tag, Tag::TableRow) {
+            return None;
+        }
+        let cells = cells.iter().enumerate().filter_map(|(column, cell)| {
+            let Node::Group(Tag::TableCell, content) = cell else {
+                return None;
+            };
+            let block = Border::new()
+                .grid_column(column as i32)
+                .padding(Thickness::xy(6.0, 3.0))
+                .border_brush(Color::rgb(120, 120, 120))
+                .border_thickness(Thickness::new(0.0, 0.0, 1.0, 1.0))
+                .content(paragraph(content, 13.0, head, "sftp-markdown-table-cell"));
+            Some(KeyedView::new(column.to_string(), block))
+        });
+        Some(
+            Grid::new()
+                .columns(vec![GridLength::STAR; columns])
+                .keyed_children(cells),
+        )
+    });
+    ScrollViewer::new()
+        .automation_id("sftp-markdown-table")
+        .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
+        .vertical_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+        .content(
+            StackPanel::new()
+                .min_width(columns as f64 * 84.0)
+                .keyed_children(
+                    rows.enumerate()
+                        .map(|(i, row)| KeyedView::new(i.to_string(), row)),
+                ),
+        )
+}
+
+fn paragraph(nodes: &[Node], size: f64, bold: bool, id: &'static str) -> RichTextBlock {
+    let mut inlines = Vec::new();
+    append_inlines(nodes, bold, false, &mut inlines);
+    RichTextBlock::new()
+        .font_size(size)
+        .text_wrapping(TextWrapping::Wrap)
+        .is_text_selection_enabled(true)
+        .automation_id(id)
+        .paragraphs(RichText::single_paragraph(inlines))
+}
+
+fn append_inlines(nodes: &[Node], bold: bool, italic: bool, out: &mut Vec<RichTextInline>) {
+    let run = |text, bold, italic| {
+        RichTextInline::Run(RichTextRun {
+            text,
+            is_bold: bold,
+            is_italic: italic,
+            foreground: None,
+        })
+    };
+    for node in nodes {
+        match node {
+            Node::Group(Tag::Strong, nodes) => append_inlines(nodes, true, italic, out),
+            Node::Group(Tag::Emphasis, nodes) => append_inlines(nodes, bold, true, out),
+            Node::Group(Tag::Image { .. }, nodes) => {
+                let alt = plain(nodes);
+                let image = if alt.is_empty() {
+                    "[Image]".into()
+                } else {
+                    format!("[Image: {alt}]")
+                };
+                out.push(run(image, bold, true));
+            }
+            Node::Group(Tag::Link { dest_url, .. }, nodes) => {
+                if let Some(uri) = web_link(dest_url) {
+                    let label = plain(nodes);
+                    let text = if label.is_empty() { uri.clone() } else { label };
+                    out.push(RichTextInline::Hyperlink(RichTextHyperlink { text, uri }));
+                } else {
+                    append_inlines(nodes, bold, italic, out);
+                }
+            }
+            Node::Group(_, nodes) => append_inlines(nodes, bold, italic, out),
+            Node::Leaf(Event::Code(code)) => out.push(run(code.to_string(), true, italic)),
+            Node::Leaf(Event::HardBreak) => out.push(RichTextInline::LineBreak),
+            Node::Leaf(event) => {
+                if let Some(text) = event_text(event) {
+                    out.push(run(text.to_owned(), bold, italic));
+                }
+            }
+        }
+    }
+}
+
+fn plain(nodes: &[Node]) -> String {
+    fn collect(nodes: &[Node], out: &mut String) {
+        for node in nodes {
+            match node {
+                Node::Group(_, nodes) => collect(nodes, out),
+                Node::Leaf(event) => {
+                    if let Some(text) = event_text(event) {
+                        out.push_str(text);
+                    }
+                }
+            }
+        }
+    }
+    let mut text = String::new();
+    collect(nodes, &mut text);
+    text
+}
+
+fn event_text<'a>(event: &'a Event<'_>) -> Option<&'a str> {
+    Some(match event {
+        Event::Text(text) | Event::Code(text) | Event::Html(text) | Event::InlineHtml(text) => text,
+        Event::SoftBreak => " ",
+        Event::HardBreak => "\n",
+        Event::TaskListMarker(true) => "☑ ",
+        Event::TaskListMarker(false) => "☐ ",
+        _ => return None,
+    })
+}
+
+fn web_link(target: &str) -> Option<String> {
+    let (scheme, _) = target.split_once("://")?;
+    if (!scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https"))
+        || target.contains('\\')
+        || target.contains(char::is_control)
+    {
+        return None;
+    }
+    let url = Url::parse(target).ok()?;
+    (matches!(url.scheme(), "https" | "http")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| url.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markdown_uses_commonmark_blocks_and_limits_rendering_work() -> Result<()> {
+        let cancel = TransferCancel::default();
+        let document = Document::parse(
+            "# Title\n\n7. numbered\n   - nested\n\n| Host | Port |\n| --- | --: |\n| alpha | 22 |\n\n```sh\n  echo hello\n```\n",
+            &cancel,
+        )?;
+        assert!(matches!(
+            document.0[0],
+            Node::Group(
+                Tag::Heading {
+                    level: HeadingLevel::H1,
+                    ..
+                },
+                _
+            )
+        ));
+        assert!(matches!(document.0[1], Node::Group(Tag::List(Some(7)), _)));
+        assert!(
+            matches!(document.0[2], Node::Group(Tag::Table(ref columns), _) if columns.len() == 2)
+        );
+        let Node::Group(Tag::CodeBlock(CodeBlockKind::Fenced(ref info)), ref code) = document.0[3]
+        else {
+            panic!("expected a fenced code block");
+        };
+        assert_eq!(info.as_ref(), "sh");
+        assert_eq!(plain(code), "  echo hello\n");
+        assert!(Document::parse(&"foo\n\n".repeat(MAX_EVENTS), &cancel).is_err());
+        assert!(file_name("README.MARKDOWN"));
+        assert!(!file_name("README.md.backup"));
+        Ok(())
+    }
+
+    #[test]
+    fn only_http_and_https_links_are_interactive_and_markup_is_literal() -> Result<()> {
+        let doc = Document::parse(
+            "[Documentation](https://example.com/guide) [local](file:///C:/config) \
+             [script](<javascript:alert(1)>) ![tracker](https://example.net/pixel) \
+             <img src=\"https://example.net/a\">",
+            &TransferCancel::default(),
+        )?;
+        let mut inlines = Vec::new();
+        append_inlines(&doc.0, false, false, &mut inlines);
+        let mut links = Vec::new();
+        let mut text = String::new();
+        for inline in inlines {
+            match inline {
+                RichTextInline::Hyperlink(link) => links.push(link.uri),
+                RichTextInline::Run(run) => text.push_str(&run.text),
+                RichTextInline::LineBreak => {}
+            }
+        }
+        assert_eq!(links, ["https://example.com/guide"]);
+        assert!(text.contains("local script [Image: tracker]"));
+        assert!(text.contains("<img src=\"https://example.net/a\">"));
+        assert_eq!(web_link("https://user@example.com/a"), None);
+        assert_eq!(web_link("https:example.com/a"), None);
+        assert_eq!(web_link("../README.md"), None);
+        Ok(())
+    }
+}

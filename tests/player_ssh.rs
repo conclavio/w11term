@@ -1,6 +1,10 @@
 //! Real isolated SSH peers exercise trust, private prompts, env, and reconnection.
+#[path = "support/drive_gui.rs"]
+mod drive_gui;
 #[path = "player_ssh/key_second_factor.rs"]
 mod key_second_factor;
+#[path = "player_ssh/windows_vault.rs"]
+mod windows_vault;
 
 use anyhow::Result;
 use russh::{

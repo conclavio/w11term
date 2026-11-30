@@ -41,10 +41,13 @@ function Set-Sort([string]$Label) {
     $dropdown = (Sort-Combo).GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
     if ($dropdown.Current.ExpandCollapseState -eq 'Expanded') { $dropdown.Collapse() }
 }
-function Size-Cell($Row) {
+function Row-Cell($Row, [string]$Id) {
     $condition = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'sftp-entry-size')
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
     return $Row.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+}
+function Size-Cell($Row) {
+    Row-Cell $Row 'sftp-entry-size'
 }
 function Expect-Size([string]$Name, [int]$Bytes) {
     $null = Wait-Until "size cell for $Name has $Bytes bytes" {
@@ -56,6 +59,26 @@ function Expect-Size([string]$Name, [int]$Bytes) {
         $cell = $size.Current.BoundingRectangle
         !$cell.IsEmpty -and $cell.Width -ge 10 -and
             $cell.Left -gt $bounds.Left -and $cell.Right -le $bounds.Right + 1
+    }
+}
+function Expect-Modified([string]$Name, [DateTimeOffset]$Utc, [bool]$Compact) {
+    $localTime = $Utc.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $null = Wait-Until "modified time for $Name shows $localTime" {
+        $row = Find-Element $Name $button
+        if (!$row) { return }
+        $modified = Row-Cell $row 'sftp-entry-modified'
+        $size = Size-Cell $row
+        if (!$modified -or $modified.Current.Name -cne "Modified $localTime") { return }
+        $bounds = $row.Current.BoundingRectangle
+        $cell = $modified.Current.BoundingRectangle
+        if ($cell.IsEmpty -or $cell.Width -lt 10 -or $cell.Right -gt $bounds.Right + 1) { return }
+        if (!$size) { return $true }
+        $sizeBounds = $size.Current.BoundingRectangle
+        if ($Compact) {
+            $cell.Top -gt $bounds.Top + 10 -and $cell.Left -gt $sizeBounds.Left
+        } else {
+            [Math]::Abs($cell.Top - $sizeBounds.Top) -lt 3 -and $cell.Left -gt $sizeBounds.Left
+        }
     }
 }
 function Wait-Order([string[]]$Expected) {
@@ -100,6 +123,12 @@ try {
     $null = Picker-Query 'palette-ssh'
     Press-Key 13
     Wait-Focus $remote
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $bounds = $root.Current.BoundingRectangle
+    $resize = $root.GetCurrentPattern([System.Windows.Automation.TransformPattern]::Pattern)
+    $scale = [FixtureMessages]::GetDpiForWindow($window) / 96.0
+    $wideWidth = [Math]::Round(830 * $scale)
+    $resize.Resize($wideWidth, $bounds.Height)
     Run-Palette 'Open files here'
     $null = Wait-Until 'initial listing' { (Find-Element '/shell directory') -and (Find-Element '1 / 2') }
     if ((Selected-Sort) -cne 'Sort by name') {
@@ -109,6 +138,19 @@ try {
     Expect-Size 'aa-review.log' 18
     Expect-Size 'batch-00.log' 1536
     Expect-Size 'batch-01.log' 0
+    $null = Wait-Until 'wide drawer column headings' { Find-Element 'Modified' }
+    # Both UTC timestamps cross a calendar boundary in Pacific time, with
+    # standard time in January and daylight time in September.
+    $winter = [DateTimeOffset]::FromUnixTimeSeconds(946702800)
+    $summer = [DateTimeOffset]::FromUnixTimeSeconds(1000000000)
+    Expect-Modified 'batch-00.log' $winter $false
+    Expect-Modified 'aa-review.log' $summer $false
+    $resize.Resize([Math]::Round(600 * $scale), $bounds.Height)
+    $null = Wait-Until 'compact drawer hides heading row' { !(Find-Element 'Modified') }
+    Expect-Modified 'aa-review.log' $summer $true
+    Expect-Size 'aa-review.log' 18
+    $resize.Resize($wideWidth, $bounds.Height)
+    $null = Wait-Until 'the column heading returns at wide width' { Find-Element 'Modified' }
     if (Size-Cell (Find-Element $folder $button)) { throw 'A directory displayed a file size' }
     if (Find-Element $target $button) { throw 'Expected the Unicode target on the second page of the name sort' }
     Click 'Next'
@@ -118,10 +160,13 @@ try {
     # A concurrent edit makes the selected file the oldest on disk. Resorting
     # this existing listing must still use its original READDIR attributes.
     $fixtureDirectory = [IO.File]::ReadAllText((Join-Path $State 'fixture-directory'))
-    [IO.File]::SetLastWriteTimeUtc((Join-Path $fixtureDirectory $target),[datetime]::new(2000,1,1,0,0,0,[DateTimeKind]::Utc))
+    $targetPath = Join-Path $fixtureDirectory $target
+    $cachedTime = [DateTimeOffset]::new([IO.File]::GetLastWriteTimeUtc($targetPath))
+    [IO.File]::SetLastWriteTimeUtc($targetPath,[datetime]::new(2000,1,1,0,0,0,[DateTimeKind]::Utc))
     Set-Sort 'Newest first'
     $null = Wait-Until 'page follows selected file' { Find-Element '1 / 2' }
     Wait-Order @($folder,$target,'yy-review.log','batch-34.log','batch-33.log')
+    Expect-Modified $target $cachedTime $false
     Invoke-SftpEntryAction $preview # No row reselected after the reorder.
     $null = Wait-Until 'preview for the same selected Unicode file' {
         $body = Find-Element 'File contents'

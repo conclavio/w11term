@@ -87,7 +87,7 @@ enum Entry {
         original: u32,
         timestamp: Option<i128>,
         ticks: Option<u64>,
-        decoded: Option<ip::Packet>,
+        decoded: ip::Decoded,
     },
     Statistics {
         interface: usize,
@@ -453,10 +453,10 @@ impl<T: Read + Seek> Block<'_, T> {
         })
     }
 
-    fn decode_ip(&mut self, link_type: u16, captured: u32) -> Result<Option<ip::Packet>> {
+    fn decode_ip(&mut self, link_type: u16, captured: u32) -> Result<ip::Decoded> {
         let mut prefix = [0; ip::PREFIX_BYTES];
         let kept = prefix.len().min(captured as usize);
         self.read_into(&mut prefix[..kept])?;
-        Ok(ip::decode(link_type, &prefix[..kept]))
+        Ok(ip::classify(link_type, &prefix[..kept]))
     }
 }

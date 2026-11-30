@@ -1,5 +1,5 @@
 use super::{
-    ConversationEndpoints, Format, LocalCapture, SourceStamp, read_format,
+    ConversationEndpoints, Format, LocalCapture, ScanScope, SourceStamp, read_format,
     summary::{check_record_limit, ip, pcapng},
 };
 use crate::ssh::triage::packet_capture::ClassicPcap;
@@ -81,13 +81,10 @@ impl CaptureExcerptPair {
 
     /// Verify a pair's manifest before restoring its clocks. Older pairs open directly.
     pub fn open(paths: [PathBuf; 2]) -> Result<[LocalCapture; 2]> {
-        Self::scan(paths, None)
+        Self::scan(paths, ScanScope::default())
     }
 
-    pub(super) fn scan(
-        paths: [PathBuf; 2],
-        offsets: Option<Range<i128>>,
-    ) -> Result<[LocalCapture; 2]> {
+    pub(super) fn scan(paths: [PathBuf; 2], scope: ScanScope) -> Result<[LocalCapture; 2]> {
         let [before, after] = &paths;
         ensure!(
             before.is_absolute() && after.is_absolute(),
@@ -99,13 +96,13 @@ impl CaptureExcerptPair {
             && let Some(manifest) =
                 manifest::Manifest::read(folder).context("Reading the packet excerpt manifest")?
         {
-            return manifest.scan(paths, offsets);
+            return manifest.scan(paths, scope);
         }
         let [before, after] = paths;
         Ok([
-            LocalCapture::scan(before, offsets.clone(), None, None)
+            LocalCapture::scan(before, scope.clone(), None, None)
                 .context("Opening the before capture")?,
-            LocalCapture::scan(after, offsets, None, None).context("Opening the after capture")?,
+            LocalCapture::scan(after, scope, None, None).context("Opening the after capture")?,
         ])
     }
 }
@@ -458,7 +455,7 @@ impl LocalCapture {
     }
 }
 
-fn validate_endpoints(endpoints: ConversationEndpoints) -> Result<()> {
+pub(super) fn validate_endpoints(endpoints: ConversationEndpoints) -> Result<()> {
     let (a, b) = match endpoints {
         ConversationEndpoints::Ip { a, b } => (a, b),
         ConversationEndpoints::Transport { protocol, a, b } => {
@@ -483,21 +480,7 @@ fn validate_endpoints(endpoints: ConversationEndpoints) -> Result<()> {
 }
 
 fn matches_pair(endpoints: ConversationEndpoints, packet: &ip::Packet) -> bool {
-    let (source, destination) = packet.addresses;
-    let both_directions = |a, b| packet.addresses == (a, b) || packet.addresses == (b, a);
-    match endpoints {
-        ConversationEndpoints::Ip { a, b } => both_directions(a, b),
-        ConversationEndpoints::Transport { protocol, a, b } => {
-            packet.protocol == Some(protocol)
-                && packet.ports.is_some_and(|(src_port, dst_port)| {
-                    let pair = (
-                        SocketAddr::new(source, src_port),
-                        SocketAddr::new(destination, dst_port),
-                    );
-                    pair == (a, b) || pair == (b, a)
-                })
-        }
-    }
+    endpoints.matches_packet(packet) == Some(true)
 }
 
 fn open_source(

@@ -22,7 +22,7 @@ w11term-cli [--pid PID] sftp --pane ID [--timeout SECONDS] COMMAND [ARGS]\n\
   ls [PATH] | opendir PATH | readdir --handle ID | close --handle ID\n\
   find ROOT [QUERY] [--regex] [--match-case] [--match-path] [--kind file|directory|symlink]\n\
        [--exclude-dir-regex PATTERN] [--min-size SIZE] [--max-size SIZE]\n\
-       [--modified-from YYYY-MM-DD] [--modified-through YYYY-MM-DD]\n\
+       [--modified-from YYYY-MM-DD] [--modified-through YYYY-MM-DD] [--utc-dates]\n\
        [--contains TEXT]\n\
   sha256 PATH [--max-bytes N]\n\
   preview-tool-bundle BUNDLE.json\n\
@@ -59,7 +59,7 @@ ATTRS: --size N --uid N --gid N --permissions OCTAL --atime UNIX_SECONDS --mtime
 Find matches filenames by default. --match-path matches slash-separated paths relative to ROOT.\n\
 --exclude-dir-regex skips matching relative folder paths and their contents.\n\
 Size limits are inclusive and accept whole bytes or binary units (for example 16MiB).\n\
-Modification date limits are inclusive UTC calendar dates.\n\
+Modification date limits are inclusive Windows calendar dates. Use --utc-dates for UTC.\n\
 --contains searches UTF-8 file lines. --regex and --match-case apply to both queries.\n\
 Use --fish-config-dir RELATIVE_DIR to target a custom Fish dotfile startup directory.\n\
 Underscore spellings (remove_file, remove_dir) are accepted. Use -- before paths starting with --.\n\
@@ -124,7 +124,7 @@ pub fn parse(
                 ensure!(!spec_order, "duplicate --spec-order");
                 spec_order = true;
             }
-            "--regex" | "--match-case" | "--match-path" => {
+            "--regex" | "--match-case" | "--match-path" | "--utc-dates" => {
                 ensure!(
                     opts.insert(arg.clone(), String::new()).is_none(),
                     "duplicate option {arg}"
@@ -304,6 +304,7 @@ pub fn parse(
                 modified_dates: ModifiedDateRange {
                     from: opts.remove("--modified-from").unwrap_or_default(),
                     through: opts.remove("--modified-through").unwrap_or_default(),
+                    local_time: opts.remove("--utc-dates").is_none(),
                 },
                 content_query: opts.remove("--contains").unwrap_or_default(),
             };
@@ -1420,7 +1421,7 @@ mod tests {
     }
 
     #[test]
-    fn find_accepts_utc_date_bounds_and_rejects_invalid_calendar_dates() {
+    fn find_uses_windows_dates_by_default_and_accepts_explicit_utc_dates() {
         let (_, request) = p(&[
             "find",
             "--pane",
@@ -1434,7 +1435,7 @@ mod tests {
         .unwrap();
         assert!(matches!(request, Request::Sftp {
             operation: Operation::Find { query, modified_dates, .. }, ..
-        } if query.is_empty() && modified_dates.from == "2024-02-29" && modified_dates.through == "2024-03-01"));
+        } if query.is_empty() && modified_dates.from == "2024-02-29" && modified_dates.through == "2024-03-01" && modified_dates.local_time));
         let (_, request) = p(&[
             "find",
             "--pane",
@@ -1442,11 +1443,16 @@ mod tests {
             "/repo",
             "--modified-through",
             "1969-12-31",
+            "--utc-dates",
         ])
         .unwrap();
         assert!(matches!(request, Request::Sftp {
             operation: Operation::Find { modified_dates, .. }, ..
-        } if modified_dates.from.is_empty() && modified_dates.through == "1969-12-31"));
+        } if modified_dates.from.is_empty() && modified_dates.through == "1969-12-31" && !modified_dates.local_time));
+    }
+
+    #[test]
+    fn find_rejects_invalid_calendar_dates() {
         for args in [
             &[
                 "find",

@@ -1,5 +1,6 @@
 /// WinUI can return CR for every line break. Keep the file's UTF-8 BOM and
 /// its original line endings, including mixed endings, outside the TextBox.
+#[derive(Clone)]
 pub(super) struct TextDraft {
     visible: String,
     endings: Vec<Ending>,

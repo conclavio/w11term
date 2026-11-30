@@ -2,7 +2,7 @@ use super::{
     diagnostics::{CaptureFlags, read_capture_flags},
     offline,
 };
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::BTreeMap,
     io::Write,
@@ -182,7 +182,7 @@ pub(super) fn compare_symbols(args: &[String], stdout: &mut dyn Write) -> Result
     };
     let limit = flags
         .get(limit_flag)
-        .map(|value| parse_increase_limit(limit_flag, value))
+        .map(|value| offline::parse_percentage_points(limit_flag, value))
         .transpose()?;
     let paths = [PathBuf::from(before), PathBuf::from(after)];
     let profiles = read_comparison_profiles(&paths)?.map(Arc::new);
@@ -346,7 +346,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<E
         Some(_) => bail!("--format requires json or svg"),
     };
     let increase_limit = increase_limit
-        .map(|value| parse_increase_limit("--max-stack-increase-pp", value))
+        .map(|value| offline::parse_percentage_points("--max-stack-increase-pp", value))
         .transpose()?;
     let paths = [PathBuf::from(before), PathBuf::from(after)];
     let profiles = read_comparison_profiles(&paths)?.map(Arc::new);
@@ -407,32 +407,6 @@ fn verify_comparison_reports(
         .transpose()
     };
     Ok([verify(0, "Before", before)?, verify(1, "After", after)?])
-}
-
-fn parse_increase_limit(flag: &str, value: &str) -> Result<u16> {
-    let invalid =
-        || anyhow!("{flag} requires a number from 0 to 100 with up to two decimal places");
-    let (whole, fraction) = value
-        .split_once('.')
-        .map_or((value, ""), |(whole, fraction)| (whole, fraction));
-    let decimal_places = fraction.len();
-    if whole.is_empty()
-        || !whole.bytes().all(|byte| byte.is_ascii_digit())
-        || decimal_places > 2
-        || (decimal_places == 0 && value.contains('.'))
-        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return Err(invalid());
-    }
-    let whole = whole.parse::<u8>().map_err(|_| invalid())?;
-    let hundredths = match decimal_places {
-        0 => 0,
-        1 => fraction.parse::<u16>()? * 10,
-        _ => fraction.parse::<u16>()?,
-    };
-    let hundredths = u16::from(whole) * 100 + hundredths;
-    ensure!(hundredths <= 10_000, invalid());
-    Ok(hundredths)
 }
 
 pub(super) fn parse(

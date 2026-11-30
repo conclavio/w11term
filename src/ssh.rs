@@ -6,6 +6,7 @@ mod durability;
 mod folder_mount_fixture;
 mod folder_share;
 mod game_resume;
+pub mod health;
 mod herdr;
 mod known_hosts;
 mod local_forward;
@@ -35,19 +36,22 @@ pub use triage::cpu_profile::{
     CpuProfileSummary, PERF_DATA_TRANSFER_SECONDS, PerfDataArtifact, verify_cpu_profile_report,
 };
 pub use triage::packet_capture::{
-    Capture as PacketCapture, CaptureComparison as PacketCaptureComparison,
-    CaptureExcerpt as PacketCaptureExcerpt, CaptureExcerptPair as PacketCaptureExcerptPair,
+    BudgetTarget as PacketBudgetTarget, Capture as PacketCapture,
+    CaptureComparison as PacketCaptureComparison, CaptureExcerpt as PacketCaptureExcerpt,
+    CaptureExcerptPair as PacketCaptureExcerptPair,
     CaptureExcerptPairPlan as PacketCaptureExcerptPairPlan,
     CaptureExcerptPlan as PacketCaptureExcerptPlan, CaptureInterfaces as PacketCaptureInterfaces,
     CaptureReportDetails, CaptureReportReview, CaptureReportVerification,
     ConversationChange as PacketConversationChange,
     ConversationEndpoints as PacketConversationEndpoints,
     ConversationQuery as PacketConversationQuery, LocalCapture as LocalPacketCapture,
-    Plan as PacketCapturePlan, ip_protocol_label, open_capture_comparison_in_wireshark,
-    open_capture_conversation_in_wireshark, open_capture_conversation_interval_in_wireshark,
-    open_capture_in_wireshark, open_capture_interval_in_wireshark, open_capture_pair_in_wireshark,
+    Plan as PacketCapturePlan, ServiceEndpoint as PacketServiceEndpoint, ip_protocol_label,
+    open_capture_comparison_in_wireshark, open_capture_conversation_in_wireshark,
+    open_capture_conversation_interval_in_wireshark, open_capture_in_wireshark,
+    open_capture_interval_in_wireshark, open_capture_pair_in_wireshark,
     open_capture_transport_in_wireshark, verify_packet_capture_report,
 };
+pub use triage::pidstat::{PidstatRow as TriagePidstatRow, parse as parse_triage_pidstat};
 pub use triage::syscall_capture::{
     Capture as SyscallCapture, Plan as SyscallCapturePlan, SyscallCaptureReport,
     SyscallCaptureReportReview, verify_syscall_capture_report,

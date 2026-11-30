@@ -388,12 +388,16 @@ try {
         $run = Button 'Search'
         $run -and !$run.Current.IsEnabled
     }
-    $fromLabel = 'Modified from (UTC)'
-    $throughLabel = 'Modified through (UTC)'
+    $invariant = [Globalization.CultureInfo]::InvariantCulture
+    $modified = [DateTimeOffset]::FromUnixTimeSeconds(2114380800).ToLocalTime()
+    $modifiedDay = $modified.ToString('yyyy-MM-dd', $invariant)
+    $modifiedLabel = $modified.ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+    $fromLabel = 'Modified from (local date)'
+    $throughLabel = 'Modified through (local date)'
     $fromField = Find-Element $fromLabel ([System.Windows.Automation.ControlType]::Edit)
     $throughField = Find-Element $throughLabel ([System.Windows.Automation.ControlType]::Edit)
-    $fromField.GetCurrentPattern($value).SetValue('2037-01-01')
-    $throughField.GetCurrentPattern($value).SetValue('2037-01-01')
+    $fromField.GetCurrentPattern($value).SetValue($modifiedDay)
+    $throughField.GetCurrentPattern($value).SetValue($modifiedDay)
     $null = Wait-Until 'date bounds allow a search without a name' {
         $run = Button 'Search'
         $run -and $run.Current.IsEnabled
@@ -401,7 +405,7 @@ try {
     $throughField.SetFocus()
     $null = Wait-Until 'modified through has keyboard focus' { $throughField.Current.HasKeyboardFocus }
     $null = Press-FocusedKey 13
-    $null = Wait-Until 'date-only search returns the file for the selected UTC day' {
+    $null = Wait-Until 'date-only search returns the file for the selected Windows calendar day' {
         (Find-Element '1 matches in 2 folders') -and (Button "Reveal $parent/build-37.log") -and
             !(Button "Reveal $parent/build-00.log") -and !(Button "Reveal $parent/nested")
     }
@@ -435,7 +439,7 @@ try {
     }
     Set-AdvancedSearchField $excludeLabel $savedExclusion "Exclude folders $savedExclusion"
     Set-AdvancedSearchField $maxSizeLabel '1 MiB' 'Max size 1 MiB'
-    Set-AdvancedSearchField $throughLabel $savedThrough "Modified through $savedThrough UTC"
+    Set-AdvancedSearchField $throughLabel $savedThrough "Modified through $savedThrough local"
     Click 'Search'
     $null = Wait-Until 'folder-sorted recursive results span two pages' {
         (Find-Element '1 / 2') -and (Button "Reveal $parent/build-00.log") -and
@@ -501,7 +505,7 @@ try {
     Set-SearchChoice 'Sort search results' 'Newest first'
     $null = Wait-Until 'newest file moves onto the first page' {
         (Find-Element '1 / 2') -and (Button "Reveal $newest") -and
-            (Find-Element '2037-01-01 00:00:00 UTC')
+            (Find-Element $modifiedLabel)
     }
     Set-SearchChoice 'Sort search results' 'Sort by folder'
     $null = Wait-Until 'original first page restored without rescanning' {
@@ -555,7 +559,7 @@ try {
     $null = Wait-Until 'saved advanced filters shown while collapsed' {
         $summary = Get-AdvancedSearchSummary
         $summary -and $summary.Contains("Exclude folders $savedExclusion") -and
-            $summary.Contains('Max size 1048576') -and $summary.Contains("Modified through $savedThrough UTC")
+            $summary.Contains('Max size 1048576') -and $summary.Contains("Modified through $savedThrough local")
     }
     Click 'More filters'
     $excludeField = Wait-Until 'saved advanced fields are visible after expanding' {

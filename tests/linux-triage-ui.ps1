@@ -57,6 +57,26 @@ function Select-TriageChange([string]$Name) {
     $change.GetCurrentPattern($selectPattern).Select()
 }
 
+function Select-TriageView([string]$Name, [string]$ExpectedList) {
+    $null = Wait-Until "triage comparison view '$Name'" {
+        if (Find-Element $ExpectedList) { return $true }
+        $scope = Find-Element 'Triage comparison view' $combo
+        if (!$scope) { return }
+        try {
+            $popup = $scope.GetCurrentPattern($expandPattern)
+            if ($popup.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) {
+                $scope.SetFocus()
+                $popup.Expand()
+            } else {
+                $choice = Find-Element $Name ([System.Windows.Automation.ControlType]::ListItem)
+                if ($choice) { $choice.GetCurrentPattern($selectPattern).Select() }
+            }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            # Reacquire elements after the comparison view replaces its rows.
+        }
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -93,6 +113,13 @@ try {
     $null = Wait-Until 'stopped collection keeps its completed checks' {
         (Find-Element '7 of 10 checks complete') -and (Find-Element 'Stopped by request')
     }
+    $captureStart = [DateTimeOffset]::FromUnixTimeMilliseconds(1793523598000).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss.fff zzz', [cultureinfo]::InvariantCulture)
+    $captureFinish = [DateTimeOffset]::FromUnixTimeMilliseconds(1793523604000).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss.fff zzz', [cultureinfo]::InvariantCulture)
+    $captureTime = "Started $captureStart${dot}Finished $captureFinish"
+    $uptime = [DateTimeOffset]::FromUnixTimeSeconds(1793523598).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
+    $null = Wait-Until 'capture window and uptime output use Windows local time' {
+        (Find-Element $captureTime) -and (Find-Element "$uptime up 2 days, 1 user, load average: 0.00, 0.00, 0.00")
+    }
     Click 'Return to diagnostics overview'
     $null = Wait-Until 'overview shows the completed performance report' {
         Find-Element ('Collected Linux performance report' + [char]10 + 'Stopped by request')
@@ -118,7 +145,8 @@ try {
     $null = Wait-Until 'enter the saved report path' { [FixtureDialog]::SetFilename($open, $report, '') }
     $null = Wait-Until 'open through native dialog' { [FixtureDialog]::ClickButton($open, 1) }
     $null = Wait-Until 'saved triage reopened without the SSH pane' {
-        (Find-Element 'Opened Linux triage report') -and (Find-Element 'Stopped by request')
+        (Find-Element 'Opened Linux triage report') -and (Find-Element 'Stopped by request') -and
+        (Find-Element $captureTime)
     }
     Show-CpuEvidence
     Show-KernelCheck
@@ -128,7 +156,17 @@ try {
     $saved.collection.samples[1].stderr.text = ''
     $vmstat = $saved.collection.samples | Where-Object id -eq 'vmstat'
     $vmstat.stdout.text = $vmstat.stdout.text.Replace('3 0 0 8 40 12 46 1 1','3 0 0 8 70 14 14 1 1')
-    ($saved.target.probes | Where-Object id -eq 'mpstat').sampling = 'Updated interval sampling'
+    $iostat = $saved.collection.samples | Where-Object id -eq 'iostat'
+    $iostat.stdout.text = $iostat.stdout.text.Replace('sda 3 2.00 0.50 20', 'sda 3 3.00 0.60 26')
+    $iostat.stdout.text = $iostat.stdout.text.Replace('sdb 2 1.00 0.10 19', 'sdb 2 9.00 0.50 85')
+    $interfaces = $saved.collection.samples | Where-Object id -eq 'sar-dev'
+    $interfaces.stdout.text = $interfaces.stdout.text.Replace('09:00:01 eth0 10.00 3.00', '09:00:01 eth0 10.00 29.00')
+    $mpstat = $saved.collection.samples | Where-Object id -eq 'mpstat'
+    $mpstat.stdout.text = $mpstat.stdout.text.Replace('09:00:01 2 10 0 10 6 0 0 4 0 0 70', '09:00:01 2 40 0 30 4 0 0 5 0 0 21')
+    $pidstat = $saved.collection.samples | Where-Object id -eq 'pidstat'
+    $pidstat.stdout.text = $pidstat.stdout.text.Replace('09:00:01 1000 36 20.0 render worker', '09:00:01 1000 88 105.0 render worker')
+    $pidstat.stdout.text = $pidstat.stdout.text.Replace("09:00:02 0 77 150.0 root worker`n", '')
+    ($saved.target.probes | Where-Object id -eq 'top').sampling = 'Updated interval sampling'
     [IO.File]::WriteAllText($afterReport, ($saved | ConvertTo-Json -Depth 16))
     Click 'Compare reports'
     $open = Wait-Until 'owned after report dialog' { Find-OwnedDialog 'Choose after triage report' }
@@ -141,7 +179,7 @@ try {
         (Find-Element "After${dot}OK${dot}Exit 0") -and
         (Find-Element 'Operation not permitted')
     }
-    Select-TriageChange 'mpstat check or sampling changed'
+    Select-TriageChange 'top check or sampling changed'
     $null = Wait-Until 'sampling changes are visible with the probe commands' {
         (Find-Element 'Updated interval sampling') -and (Find-Element "After${dot}Utility missing${dot}Exit 127")
     }
@@ -224,6 +262,217 @@ try {
     $null = Wait-Until 'swapping again restores the original selected evidence' {
         (Find-Element "Before${dot}52% user + system") -and (Find-Element "After${dot}84% user + system")
     }
+    Select-TriageView 'Disk devices' 'Disk measurements'
+    Select-TriageChange "sda${dot}Peak device busy time${dot}+6.0 pp"
+    $null = Wait-Until 'selected disk keeps its own paired source rows' {
+        (Find-Element "Before${dot}20.0%") -and (Find-Element "After${dot}26.0%") -and
+        (Find-Element 'sda 3 2.00 0.50 20') -and (Find-Element 'sda 3 3.00 0.60 26')
+    }
+    Select-TriageChange "sdb${dot}Peak device busy time${dot}+66.0 pp"
+    $null = Wait-Until 'second disk shows independent evidence' {
+        (Find-Element "Before${dot}19.0%") -and (Find-Element "After${dot}85.0%")
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'disk selection follows the swapped reports' {
+        (Find-Element "sdb${dot}Peak device busy time${dot}-66.0 pp") -and
+        (Find-Element "Before${dot}85.0%") -and (Find-Element "After${dot}19.0%")
+    }
+    $savedDisks = Join-Path $State 'disk comparison.txt'
+    Click ('Export comparison' + [char]0x2026)
+    $save = Wait-Until 'owned disk comparison export dialog' { Find-OwnedDialog 'Save Linux triage comparison' }
+    $null = Wait-Until 'enter the disk comparison export path' {
+        [FixtureDialog]::SetFilename($save, $savedDisks, 'linux-triage-comparison.txt') -or
+            [FixtureDialog]::SetCommonDialogFilename($save, $savedDisks)
+    }
+    $null = Wait-Until 'save the disk comparison' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'disk comparison report is published' { [IO.File]::Exists($savedDisks) }
+    $cliDisks = Join-Path $State 'offline disk comparison.txt'
+    $null = & $Cli compare-linux-triage $afterReport $report --scope disks --format text --output-file $cliDisks
+    if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText($savedDisks) -cne [IO.File]::ReadAllText($cliDisks)) {
+        throw 'The Windows disk comparison export differs from the equivalent CLI report'
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'original report order restored in disk view' { Find-Element "Before${dot}19.0%" }
+    Select-TriageView 'Network interfaces' 'Interface measurements'
+    Select-TriageChange "eth0${dot}Peak transmit rate${dot}+9.00 KiB/s"
+    $beforeTime = [DateTimeOffset]::FromUnixTimeSeconds(1793523599).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
+    $afterTime = [DateTimeOffset]::FromUnixTimeSeconds(1793523601).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
+    $null = Wait-Until 'interface comparison localizes each transmit interval' {
+        (Find-Element "Before${dot}20.00 KiB/s") -and (Find-Element "After${dot}29.00 KiB/s") -and
+        (Find-Element "$beforeTime eth0 2.00 20.00") -and (Find-Element "$afterTime eth0 10.00 29.00")
+    }
+    $clock = Wait-Until 'Windows local timestamp option' {
+        Find-Element 'Windows local timestamps' ([System.Windows.Automation.ControlType]::CheckBox)
+    }
+    $clock.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    $null = Wait-Until 'interface comparison can show the original captured clocks' {
+        (Find-Element '08:59:59 eth0 2.00 20.00') -and (Find-Element '09:00:01 eth0 10.00 29.00')
+    }
+    $clock.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    $null = Wait-Until 'local timestamp display is restored' { Find-Element "$beforeTime eth0 2.00 20.00" }
+    Click 'Swap reports'
+    $null = Wait-Until 'interface selection survives a swap' {
+        (Find-Element "eth0${dot}Peak transmit rate${dot}-9.00 KiB/s") -and
+        (Find-Element "Before${dot}29.00 KiB/s") -and (Find-Element "After${dot}20.00 KiB/s")
+    }
+    $savedInterfaces = Join-Path $State 'interface comparison.txt'
+    Click ('Export comparison' + [char]0x2026)
+    $save = Wait-Until 'owned interface comparison export dialog' { Find-OwnedDialog 'Save Linux triage comparison' }
+    $null = Wait-Until 'enter the interface comparison export path' {
+        [FixtureDialog]::SetFilename($save, $savedInterfaces, 'linux-triage-comparison.txt') -or
+            [FixtureDialog]::SetCommonDialogFilename($save, $savedInterfaces)
+    }
+    $null = Wait-Until 'save the interface comparison' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'interface comparison report is published' { [IO.File]::Exists($savedInterfaces) }
+    $cliInterfaces = Join-Path $State 'offline interface comparison.txt'
+    $null = & $Cli compare-linux-triage $afterReport $report --scope interfaces --format text --output-file $cliInterfaces
+    if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText($savedInterfaces) -cne [IO.File]::ReadAllText($cliInterfaces)) {
+        throw 'The Windows interface export differs from the equivalent CLI report'
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'original report order restored in interface view' { Find-Element "Before${dot}20.00 KiB/s" }
+    Select-TriageView 'Logical CPUs' 'Logical CPU measurements'
+    Select-TriageChange "CPU 2${dot}Peak busy time${dot}+30.0 pp"
+    $null = Wait-Until 'logical CPU comparison shows each peak interval' {
+        (Find-Element "Before${dot}40.0%") -and (Find-Element "After${dot}70.0%") -and
+        (Find-Element "$beforeTime 2 20 0 20 3 0 0 2 0 0 55") -and
+        (Find-Element "$afterTime 2 40 0 30 4 0 0 5 0 0 21")
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'logical CPU comparison retains the selected CPU after swapping' {
+        (Find-Element "CPU 2${dot}Peak busy time${dot}-30.0 pp") -and
+        (Find-Element "Before${dot}70.0%") -and (Find-Element "After${dot}40.0%")
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'original report order restored in CPU view' { Find-Element "Before${dot}40.0%" }
+    Select-TriageView 'Processes' 'Process CPU measurements'
+    Select-TriageChange "render worker${dot}UID 1000${dot}Peak process CPU${dot}+65.0 pp"
+    $null = Wait-Until 'process comparison shows each contributing PID and peak row' {
+        (Find-Element "Before${dot}40.0%${dot}PID 32") -and (Find-Element "After${dot}105.0%${dot}PID 88") -and
+        (Find-Element "$beforeTime 1000 32 40.0 render worker") -and (Find-Element "$afterTime 1000 88 105.0 render worker")
+    }
+    $null = Wait-Until 'process interval expander is exposed to UI Automation' {
+        Get-NativeExpanderElement 'Process CPU by interval'
+    }
+    Set-NativeExpansion 'Process CPU by interval' $true
+    $null = Wait-Until 'process drill-down shows the gap and both interval readings' {
+        (Find-Element "Before${dot}Process observed in 2 of 3 reported intervals") -and
+        (Find-Element "After${dot}Process observed in 2 of 2 reported intervals") -and
+        (Find-Element "Interval 1${dot}$beforeTime${dot}40.0%${dot}PID 32${dot}pidstat output line 3") -and
+        (Find-Element "Interval 2${dot}$afterTime${dot}20.0%${dot}PID 36${dot}pidstat output line 4") -and
+        (Find-Element "Interval 2${dot}$afterTime${dot}105.0%${dot}PID 88${dot}pidstat output line 4")
+    }
+    $null = Wait-Until 'process CPU charts share a scale and label gaps and unavailable intervals' {
+        (Find-Element "Shared CPU scale 0$([char]0x2013)105%") -and
+        (Find-Element 'Before process CPU chart') -and (Find-Element 'After process CPU chart') -and
+        (Find-Element "Before interval 1${dot}40.0% CPU") -and
+        (Find-Element "After interval 2${dot}105.0% CPU") -and
+        (Find-Element "Before interval 3${dot}Process not observed") -and
+        (Find-Element "After interval 3${dot}Outside reported intervals")
+    }
+    Select-NativeComboItem 'Process CPU interval' 'Interval 2' -Close
+    $null = Wait-Until 'the same interval is highlighted with exact evidence on both sides' {
+        (Find-Element "Before interval 2${dot}20.0% CPU${dot}Selected") -and
+        (Find-Element "After interval 2${dot}105.0% CPU${dot}Selected") -and
+        (Find-Element "Interval 2${dot}$afterTime${dot}20.0%${dot}PID 36${dot}pidstat output line 4") -and
+        (Find-Element "Interval 2${dot}$afterTime${dot}105.0%${dot}PID 88${dot}pidstat output line 4") -and
+        !(Find-Element "Interval 1${dot}$beforeTime${dot}40.0%${dot}PID 32${dot}pidstat output line 3")
+    }
+    Select-NativeComboItem 'Process CPU interval' 'Interval 3' -Close
+    $null = Wait-Until 'the selected interval explains why its evidence is missing on each side' {
+        (Find-Element "Before interval 3${dot}Process not observed${dot}Selected") -and
+        (Find-Element "After interval 3${dot}Outside reported intervals${dot}Selected") -and
+        (Find-Element "Before${dot}Interval 3${dot}Process not observed") -and
+        (Find-Element "After${dot}Interval 3${dot}Outside reported intervals")
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'the selected interval survives exchanging the reports' {
+        (Find-Element "Before interval 3${dot}Outside reported intervals${dot}Selected") -and
+        (Find-Element "After interval 3${dot}Process not observed${dot}Selected") -and
+        (Find-Element "Before${dot}Interval 3${dot}Outside reported intervals") -and
+        (Find-Element "After${dot}Interval 3${dot}Process not observed")
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'interval selection survives restoring the original report order' {
+        (Find-Element "Before${dot}Interval 3${dot}Process not observed") -and
+        (Find-Element "After${dot}Interval 3${dot}Outside reported intervals")
+    }
+    Select-NativeComboItem 'Process CPU interval' 'All intervals' -Close
+    $null = Wait-Until 'all intervals restores the exact readings and clears the highlight' {
+        (Find-Element "Before interval 3${dot}Process not observed") -and
+        (Find-Element "Interval 1${dot}$beforeTime${dot}40.0%${dot}PID 32${dot}pidstat output line 3") -and
+        !(Find-Element "Before${dot}Interval 3${dot}Process not observed")
+    }
+    Set-NativeExpansion 'Process CPU by interval' $false
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+    $filter = Wait-Until 'triage comparison filter' { Find-Element 'Filter triage comparisons' $edit }
+    $filter.SetFocus()
+    $null = Wait-Until 'triage comparison filter has keyboard focus' { (Find-Element 'Filter triage comparisons' $edit).Current.HasKeyboardFocus }
+    $null = Press-FocusedKey 0x52
+    $null = Wait-Until 'typing reaches the focused triage filter' {
+        (Find-Element 'Filter triage comparisons' $edit).GetCurrentPattern($valuePattern).Current.Value -ieq 'r'
+    }
+    $filter.GetCurrentPattern($valuePattern).SetValue('RENDER PID 88')
+    $null = Wait-Until 'filtering keeps the selected evidence when the row moves' {
+        (Find-Element 'Showing 1 of 2 rows') -and (Find-Element "After${dot}105.0%${dot}PID 88")
+    }
+    $filter.GetCurrentPattern($valuePattern).SetValue('missing process')
+    $null = Wait-Until 'unmatched filter clears the selected evidence' {
+        (Find-Element 'No matching triage comparisons.') -and !(Find-Element "After${dot}105.0%${dot}PID 88")
+    }
+    $filter.GetCurrentPattern($valuePattern).SetValue('')
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    $null = Wait-Until 'unchanged process is hidden and changed evidence is selected' {
+        (Find-Element 'Showing 1 of 2 rows') -and (Find-Element "After${dot}105.0%${dot}PID 88")
+    }
+    $filter.GetCurrentPattern($valuePattern).SetValue('RENDER PID 88')
+    $null = Wait-Until 'search matches the contributing PID across both sides' {
+        (Find-Element 'Showing 1 of 2 rows') -and (Find-Element "After${dot}105.0%${dot}PID 88")
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'process identity and evidence survive swapping reports' {
+        (Find-Element "render worker${dot}UID 1000${dot}Peak process CPU${dot}-65.0 pp") -and
+        (Find-Element "Before${dot}105.0%${dot}PID 88") -and (Find-Element "After${dot}40.0%${dot}PID 32")
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'original report order restored in process view' { Find-Element "Before${dot}40.0%${dot}PID 32" }
+    $filteredPath = Join-Path $State 'filtered processes.txt'
+    Click ('Export comparison' + [char]0x2026)
+    $save = Wait-Until 'owned filtered process export dialog' { Find-OwnedDialog 'Save Linux triage comparison' }
+    $null = Wait-Until 'set filtered process export filename' {
+        [FixtureDialog]::SetFilename($save, $filteredPath, 'linux-triage-comparison.txt') -or
+            [FixtureDialog]::SetCommonDialogFilename($save, $filteredPath)
+    }
+    $null = Wait-Until 'save filtered process report' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'filtered process report is published' { [IO.File]::Exists($filteredPath) }
+    $offlineFilter = Join-Path $State 'offline filtered processes.txt'
+    $null = & $Cli compare-linux-triage $report $afterReport --scope processes --query 'RENDER PID 88' --changes-only --format text --output-file $offlineFilter
+    if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText($filteredPath) -cne [IO.File]::ReadAllText($offlineFilter)) {
+        throw 'The Windows filtered export differs from the same CLI query'
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'swapped process comparison is ready for saving' {
+        (Find-Element "Before${dot}after triage.json") -and (Find-Element "Before${dot}105.0%${dot}PID 88")
+    }
+    $bundlePath = Join-Path $State 'paired triage.w11triage'
+    Click ('Save bundle' + [char]0x2026)
+    $save = Wait-Until 'owned Linux triage bundle dialog' { Find-OwnedDialog 'Save Linux triage bundle' }
+    $null = Wait-Until 'enter the triage bundle path' {
+        [FixtureDialog]::SetFilename($save, $bundlePath, 'linux-triage-comparison.w11triage') -or
+            [FixtureDialog]::SetCommonDialogFilename($save, $bundlePath)
+    }
+    $null = Wait-Until 'save the triage bundle' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'the triage bundle is published' { [IO.File]::Exists($bundlePath) }
+    Click 'Swap reports'
+    $null = Wait-Until 'original report order is restored after saving the bundle' {
+        Find-Element "Before${dot}40.0%${dot}PID 32"
+    }
+    (Find-Element 'Filter triage comparisons' $edit).GetCurrentPattern($valuePattern).SetValue('')
+    (Wait-CheckBox 'Changes only' On).Toggle()
+    $null = Wait-Until 'clearing the filters restores the unchanged process' { Find-Element "root worker${dot}UID 0${dot}Peak process CPU" }
+    Select-TriageView 'Summary changes' 'Triage report changes'
+    Select-TriageChange "Peak CPU busy${dot}+32.0 pp"
     Click ('Review comparison with OpenRouter' + [char]0x2026)
     $null = Wait-Until 'comparison remains open beside the paired review preview' {
         $field = Find-Element 'OpenRouter request preview' ([System.Windows.Automation.ControlType]::Edit)
@@ -277,6 +526,75 @@ try {
     Click 'Back to report'
     $null = Wait-Until 'triage returns to the new baseline report' {
         (Find-Element '8 of 10 checks complete') -and !(Find-Element 'Triage report changes')
+    }
+    Click 'Return to diagnostics overview'
+    Click 'Reopen paired triage.w11triage'
+    $null = Wait-Until 'the bundle restores its source order, process scope and filters' {
+        $field = Find-Element 'Filter triage comparisons' $edit
+        $field -and
+            $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'RENDER PID 88' -and
+            (Find-Element 'Process CPU measurements') -and (Find-Element 'Showing 1 of 2 rows') -and
+            (Find-Element "render worker${dot}UID 1000${dot}Peak process CPU${dot}-65.0 pp") -and
+            (Find-Element "Before${dot}after triage.json") -and (Find-Element "After${dot}captured.json")
+    }
+    $null = Wait-CheckBox 'Changes only' On
+
+    Click 'Return to diagnostics overview'
+    Click 'Reopen captured.json'
+    $null = Wait-Until 'a standalone baseline requires a live SSH pane to repeat' {
+        $repeat = Find-Element 'Repeat and compare' $button
+        $repeat -and !$repeat.Current.IsEnabled -and (Find-Element '7 of 10 checks complete')
+    }
+    $remote = (Control @('open','--profile','palette-ssh','--activate')).pane
+    Wait-Focus $remote
+    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    $fixtureRoot = Split-Path -Parent $command
+    [IO.File]::Copy((Join-Path $State 'triage-repeat-response'), (Join-Path $fixtureRoot 'triage-response'), $true)
+    [IO.File]::Delete((Join-Path $fixtureRoot 'triage-wait-for-stop'))
+    [IO.File]::WriteAllText($command, 'waiting for repeat approval')
+    $wrongIdentity = [IO.File]::ReadAllText($report) | ConvertFrom-Json
+    $wrongIdentity.target.host_key_fingerprint = 'SHA256:other-fixture-host-key'
+    $wrongPath = Join-Path $State 'other host key.json'
+    [IO.File]::WriteAllText($wrongPath, ($wrongIdentity | ConvertTo-Json -Depth 20))
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-report','--file',$wrongPath)
+    Click 'Repeat and compare'
+    $null = Wait-Until 'a different saved host key blocks repeat before any collection' {
+        (Get-NativeTextLabels | Where-Object { $_.StartsWith('Select a connected SSH pane matching the baseline.') }) -and
+        !(Find-Element 'Run and compare' $button)
+    }
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-report','--file',$report)
+    Click 'Repeat and compare'
+    $null = Wait-Until 'repeat review names the baseline and the new collection limits' {
+        $run = Find-Element 'Run and compare' $button
+        (Find-Element "Before${dot}captured.json") -and
+        (Find-Element "60-second deadline${dot}16 KiB per output stream") -and
+        $run -and $run.Current.IsEnabled
+    }
+    Click 'Cancel repeat'
+    $null = Wait-Until 'cancel preserves the original saved report' {
+        (Find-Element '7 of 10 checks complete') -and (Find-Element 'Stopped by request') -and
+        !(Find-Element 'Run and compare' $button)
+    }
+    Click 'Repeat and compare'
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $null = Wait-Until 'repeat is disabled on a different pane' {
+        $run = Find-Element 'Run and compare' $button
+        $run -and !$run.Current.IsEnabled
+    }
+    if ([IO.File]::ReadAllText($command) -cne 'waiting for repeat approval') { throw 'Repeat started during review' }
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    Click 'Run and compare'
+    $null = Wait-Until 'run opens a comparison with the saved baseline and live observation' {
+        (Find-Element "Before${dot}captured.json") -and
+        (Find-Element "After${dot}Current collection") -and
+        (Find-Element "Peak CPU busy${dot}+32.0 pp")
+    }
+    Select-TriageChange "Peak CPU busy${dot}+32.0 pp"
+    $null = Wait-Until 'new collection and baseline show their exact measured rows' {
+        (Find-Element '3 0 0 8 40 12 46 1 1') -and (Find-Element '3 0 0 8 70 14 14 1 1')
     }
 } finally {
     Close-FixtureApp $app

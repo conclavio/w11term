@@ -63,7 +63,7 @@ struct PinnedElevatedDir {
 
 static ELEVATED_DIR: std::sync::OnceLock<PinnedElevatedDir> = std::sync::OnceLock::new();
 
-pub(crate) fn is_elevated() -> Result<bool> {
+pub fn is_elevated() -> Result<bool> {
     Ok(Identity::current()?.integrity >= HIGH_INTEGRITY_RID)
 }
 

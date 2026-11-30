@@ -30,8 +30,9 @@ $value = [System.Windows.Automation.ValuePattern]::Pattern
 $selection = [System.Windows.Automation.SelectionPattern]::Pattern
 $browse = 'Archived versions' + [char]0x2026
 $chooser = 'Archived private page versions'
-$older = '2026-01-01 03:04:05.000 UTC'
-$newer = '2026-01-02 03:04:05.000 UTC'
+$invariant = [Globalization.CultureInfo]::InvariantCulture
+$older = [DateTimeOffset]::Parse('2026-01-01T03:04:05Z', $invariant).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss.fff zzz', $invariant)
+$newer = [DateTimeOffset]::Parse('2026-01-02T03:04:05Z', $invariant).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss.fff zzz', $invariant)
 
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {

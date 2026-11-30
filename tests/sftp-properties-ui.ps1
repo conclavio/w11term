@@ -135,7 +135,7 @@ try {
     [IO.File]::WriteAllBytes($disk,[byte[]](0..31))
     [IO.File]::SetLastWriteTimeUtc($disk,[DateTime]::new(2001,2,3,4,5,6,[DateTimeKind]::Utc))
     Click $filename
-    Open-Properties @("Path  $parent/$filename",'Type  Regular file','Size  32 bytes','Modified  2001-02-03 04:05:06 UTC','Permissions  0777','Owner UID  Not reported','Group GID  Not reported')
+    Open-Properties @("Path  $parent/$filename",'Type  Regular file','Size  32 bytes',('Modified  ' + [DateTimeOffset]::new(2001,2,3,4,5,6,[TimeSpan]::Zero).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz',[Globalization.CultureInfo]::InvariantCulture)),'Permissions  0777','Owner UID  Not reported','Group GID  Not reported')
     [IO.File]::WriteAllBytes($disk,[byte[]](0..56))
     # Reopening without selecting a row proves the same selection survived Close.
     Open-Properties @("Path  $parent/$filename",'Type  Regular file','Size  57 bytes')

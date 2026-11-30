@@ -15,6 +15,7 @@ use w11term::{
     appearance::{Appearance, CursorGuide, DefaultCursorStyle, installed_fonts},
     clipboard::RemoteClipboardAccess,
     control::{Pane, Registry, Server},
+    credential_vault::CredentialRef,
     interaction::{
         Link, MultiLinePasteWarning, Point, Selection, TabSwitcherMode, link_at, safe_url,
         word_range,
@@ -91,6 +92,7 @@ mod disconnect_ssh;
 mod durable_view;
 mod explorer;
 mod flame_graph;
+mod health;
 #[cfg(feature = "ui-smoke")]
 mod ime_smoke;
 mod inspector;
@@ -98,6 +100,8 @@ mod keyboard_copy;
 mod keyboard_hints;
 #[cfg(feature = "ui-smoke")]
 mod local_smoke;
+mod log_index;
+mod log_text;
 mod openrouter_assistance;
 mod packet_capture;
 mod pane_broadcast;
@@ -564,6 +568,7 @@ struct ProfileDraft {
     certificate: String,
     agent_fingerprint: String,
     agent_pipe: String,
+    credential_ref: Option<CredentialRef>,
     fingerprint: String,
     host_key_alias: String,
     group_prompt: String,
@@ -608,6 +613,7 @@ impl Default for ProfileDraft {
             certificate: String::new(),
             agent_fingerprint: String::new(),
             agent_pipe: String::new(),
+            credential_ref: None,
             fingerprint: String::new(),
             host_key_alias: String::new(),
             group_prompt: String::new(),
@@ -632,6 +638,7 @@ impl ProfileDraft {
             &self.identity,
             &self.certificate,
             &self.agent_fingerprint,
+            self.credential_ref.as_ref(),
         )?;
         let mut player = self.player.clone();
         match self.reconnect_window.trim().parse() {
@@ -718,6 +725,7 @@ impl ProfileDraft {
             identity,
             certificate,
             agent_fingerprint,
+            credential_ref: vault_reference(&options.authentication),
             agent_pipe: options
                 .agent_pipe
                 .as_ref()
@@ -741,7 +749,8 @@ impl ProfileDraft {
 const PRIVATE_KEY_AUTH: usize = 1;
 const SPECIFIC_AGENT_KEY_AUTH: usize = 5;
 const AGENT_CERTIFICATE_AUTH: usize = 6;
-const SSH_AUTH_LABELS: [&str; 7] = [
+const WINDOWS_VAULT_AUTH: usize = 7;
+const SSH_AUTH_LABELS: [&str; 8] = [
     "Windows SSH agent",
     "Private key file",
     "None (keyless server)",
@@ -749,7 +758,16 @@ const SSH_AUTH_LABELS: [&str; 7] = [
     "Keyboard-interactive (password / MFA)",
     "Specific SSH agent key",
     "SSH agent with user certificate",
+    "Windows vault password",
 ];
+const WINDOWS_VAULT_HELP: &str = "The first successful password sign-in saves the password in Windows Credential Manager on this PC.";
+
+fn vault_reference(authentication: &Authentication) -> Option<CredentialRef> {
+    match authentication {
+        Authentication::WindowsVault { credential_ref } => Some(credential_ref.clone()),
+        _ => None,
+    }
+}
 
 fn uses_agent_auth(index: usize) -> bool {
     matches!(index, 0 | SPECIFIC_AGENT_KEY_AUTH | AGENT_CERTIFICATE_AUTH)
@@ -844,6 +862,7 @@ fn ssh_auth_fields(authentication: &Authentication) -> (usize, String, String, S
         ),
         Authentication::None => empty(2),
         Authentication::Password => empty(3),
+        Authentication::WindowsVault { .. } => empty(WINDOWS_VAULT_AUTH),
         Authentication::KeyboardInteractive => empty(4),
     }
 }
@@ -853,6 +872,7 @@ fn ssh_authentication(
     identity: &str,
     certificate: &str,
     agent_fingerprint: &str,
+    credential_ref: Option<&CredentialRef>,
 ) -> anyhow::Result<Authentication> {
     Ok(match index {
         PRIVATE_KEY_AUTH => {
@@ -867,6 +887,11 @@ fn ssh_authentication(
         2 => Authentication::None,
         3 => Authentication::Password,
         4 => Authentication::KeyboardInteractive,
+        WINDOWS_VAULT_AUTH => Authentication::WindowsVault {
+            credential_ref: credential_ref
+                .cloned()
+                .context("Choose Windows vault password in a saved SSH profile")?,
+        },
         SPECIFIC_AGENT_KEY_AUTH => Authentication::AgentKey {
             agent_fingerprint: agent_fingerprint.parse()?,
         },
@@ -1067,6 +1092,7 @@ fn tab_menu_message(label: String) -> Message {
         "Terminal inspector" => Message::ToggleInspector,
         command_reference::LABEL => Message::CommandReference(command_reference::Action::Open),
         diagnostics::LABEL => Message::Diagnostics(diagnostics::Action::Open),
+        health::LABEL => Message::Health(health::Action::Open),
         triage::LABEL => Message::Triage(triage::Action::Open),
         flame_graph::LABEL => Message::FlameGraph(flame_graph::Action::Open),
         packet_capture::LABEL => Message::PacketCapture(packet_capture::Action::Open),
@@ -1396,6 +1422,7 @@ pub struct TerminalApp {
     diagnostics_open: bool,
     diagnostics_recent: diagnostics::Recent,
     diagnostic_control: diagnostics::ControlOpen,
+    health: health::Panel,
     triage: triage::Panel,
     flame_graph: flame_graph::Panel,
     packet_capture: packet_capture::Panel,
@@ -1603,6 +1630,7 @@ pub enum Message {
     SavedCommands(saved_commands::Edit),
     CommandReference(command_reference::Action),
     Diagnostics(diagnostics::Action),
+    Health(health::Action),
     Triage(triage::Action),
     FlameGraph(flame_graph::Action),
     PacketCapture(packet_capture::Action),
@@ -1871,9 +1899,11 @@ impl TerminalApp {
             tab.files.cancel_entry_dialog();
             tab.files.end_filter_edit();
         }
-        let editing_files = tab.files.entry_dialog_open() || tab.files.filter_editing();
-        self.keyboard
-            .watch_file_drawer(tab.files.open.then_some(tab.session.pane_id));
+        let editing_files =
+            !self.health.open && (tab.files.entry_dialog_open() || tab.files.filter_editing());
+        self.keyboard.watch_file_drawer(
+            (tab.files.open && !self.health.open).then_some(tab.session.pane_id),
+        );
         self.clipboard.connection_changed(
             tab.session.pane_id,
             frame.connection_generation,
@@ -1899,9 +1929,17 @@ impl TerminalApp {
                     SearchField::Sessions(id, state.listing_revision, browser.query_revision)
                 })
                 .or_else(|| {
+                    (prompt_id.is_none() && self.triage.has_comparison_filter())
+                        .then_some(SearchField::TriageComparison)
+                })
+                .or_else(|| {
                     tab.files
                         .keyboard_search(tab.session.pane_id)
-                        .filter(|_| prompt_id.is_none())
+                        .filter(|_| prompt_id.is_none() && !self.health.open)
+                })
+                .or_else(|| {
+                    (prompt_id.is_none() && self.health.has_inventory_filter())
+                        .then_some(SearchField::HealthInventory)
                 }),
         );
         // A browser can pass through Connecting or Failed after Choose. Keep
@@ -4720,6 +4758,7 @@ impl TerminalApp {
                 KeyAction::FindCommandHistory,
             ),
             MenuItem::item("command-reference", command_reference::LABEL),
+            MenuItem::item("ssh-health", health::LABEL),
             diagnostics::menu(),
             MenuItem::item("openrouter-draft", openrouter_assistance::DRAFT),
             command_menu_item(
@@ -5384,6 +5423,14 @@ impl TerminalApp {
         );
         use identity_picker::{Kind, Target};
         let can_browse = self.identity_picker.is_none() && !draft.generating;
+        if draft.authentication == WINDOWS_VAULT_AUTH {
+            fields.push(
+                TextBlock::new()
+                    .text(WINDOWS_VAULT_HELP)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            );
+        }
         if uses_agent_auth(draft.authentication) {
             fields.push(agent_key_picker::pipe_field(
                 "SSH agent pipe (optional)",
@@ -5995,6 +6042,7 @@ impl Component for TerminalApp {
             diagnostics_open: false,
             diagnostics_recent: diagnostics::Recent::default(),
             diagnostic_control: diagnostics::ControlOpen::default(),
+            health: Default::default(),
             triage: Default::default(),
             flame_graph: Default::default(),
             packet_capture: Default::default(),
@@ -6130,10 +6178,13 @@ impl Component for TerminalApp {
 
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         let _native = self.keyboard.scope().enter();
+        let health_was_open = self.health.open;
+        let inventory_filter_was_open = self.health.has_inventory_filter();
         self.reconcile_broadcast();
         if !matches!(
             &message,
             Message::FrameReady(..)
+                | Message::Health(..)
                 | Message::FolderShare(folder_shares::Action::Panel(..))
                 | Message::LocalForward(local_forwards::Action::Panel(..))
                 | Message::WindowActivation(_)
@@ -6764,6 +6815,31 @@ impl Component for TerminalApp {
                     let _ = reply.send(Ok(self.control_ssh_groups()));
                 }
             }
+            Message::Control(w11term::control::UiRequest::SshHealthHistory {
+                pane,
+                connection_generation,
+                output_file,
+                reply,
+            }) => self.control_ssh_health_history(
+                pane,
+                connection_generation,
+                output_file,
+                reply,
+                context,
+            ),
+            Message::Control(w11term::control::UiRequest::SshHealthRecording {
+                pane,
+                generation,
+                recording,
+                output_file,
+                reply,
+            }) => self.control_ssh_health_recording(
+                flame_graph::Connection { pane, generation },
+                recording,
+                output_file,
+                reply,
+                context,
+            ),
             Message::Control(w11term::control::UiRequest::ListSftpTransfers { pane, reply }) => {
                 if !reply.is_closed() {
                     let _ = reply.send(Ok(self.control_sftp_transfers(pane)));
@@ -7906,6 +7982,7 @@ impl Component for TerminalApp {
             Message::SavedCommands(edit) => self.edit_saved_commands(edit),
             Message::CommandReference(action) => self.command_reference_action(action, context),
             Message::Diagnostics(action) => self.diagnostics_action(action, context),
+            Message::Health(action) => self.health_action(action, context),
             Message::Triage(action) => self.triage_action(action, context),
             Message::FlameGraph(action) => self.flame_graph_action(action, context),
             Message::PacketCapture(action) => self.packet_capture_action(action, context),
@@ -8429,9 +8506,15 @@ impl Component for TerminalApp {
                     page: Page::NewProfile(draft),
                     ..
                 }) = self.tabs.get_mut(id)
+                    && index < SSH_AUTH_LABELS.len()
                 {
                     if draft.authentication != index {
                         draft.saved = false;
+                    }
+                    if index == WINDOWS_VAULT_AUTH {
+                        draft
+                            .credential_ref
+                            .get_or_insert_with(CredentialRef::generate);
                     }
                     draft.authentication = index;
                 }
@@ -8571,6 +8654,13 @@ impl Component for TerminalApp {
         }
         self.discard_inactive_paste();
         self.reconcile_broadcast();
+        self.reconcile_health(context);
+        if (health_was_open != self.health.open
+            || inventory_filter_was_open != self.health.has_inventory_filter())
+            && let Some(id) = self.tabs.active_id()
+        {
+            self.connection_ui(id);
+        }
     }
 
     fn view(&self, input: &Self::Input, context: &mut ViewContext<Self>) -> View {
@@ -8734,6 +8824,8 @@ impl Component for TerminalApp {
             self.with_diagnostics(content, context)
         } else if self.command_reference.open {
             self.with_command_reference(content, context)
+        } else if self.health.open {
+            self.with_health(content, context)
         } else {
             self.with_file_drawer(content, context)
         };
@@ -9925,6 +10017,12 @@ mod profile_ui_tests {
             ),
             (2, Authentication::None),
             (3, Authentication::Password),
+            (
+                WINDOWS_VAULT_AUTH,
+                Authentication::WindowsVault {
+                    credential_ref: CredentialRef::generate(),
+                },
+            ),
             (4, Authentication::KeyboardInteractive),
             (
                 SPECIFIC_AGENT_KEY_AUTH,

@@ -1,0 +1,732 @@
+use chrono::{DateTime, Local};
+use serde_json::Value;
+use std::{
+    fs::{self, File},
+    path::Path,
+    process::{Command, Output},
+};
+use w11term::ssh::health::log_snapshot::archive;
+
+fn run(directory: &Path, args: &[&str]) -> Output {
+    run_verb(directory, "compare-ssh-logs", args)
+}
+
+fn run_verb(directory: &Path, verb: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+        .current_dir(directory)
+        .arg(verb)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn check(directory: &Path, args: &[&str], exit: i32) -> Value {
+    let output = run_verb(directory, "check-ssh-logs", args);
+    assert_eq!(
+        output.status.code(),
+        Some(exit),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn write_snapshot(path: &Path, coverage: &str, contents: &str) {
+    fs::write(
+        path,
+        format!(
+            "w11term SSH log snapshot\nSSH test@example:22\nSystem journal\nRetained live output\nOriginal log timestamps\n{coverage}\n{contents}"
+        ),
+    )
+    .unwrap();
+}
+
+fn report(output: Output) -> Value {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn compares_snapshots_and_saved_groups_offline_with_the_same_json() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path();
+    fs::write(
+        path.join("old.txt"),
+        "w11term SSH log snapshot\nSSH old@example:22\nSystem journal\nRetained live output\nOriginal log timestamps\n2 earlier live lines dropped\n\n\
+        2026-11-01T00:05:00Z request 100 failed\nrequest 101 failed\nhealthy\n",
+    ).unwrap();
+    fs::write(
+        path.join("new.txt"),
+        "w11term SSH log snapshot\nSSH new@example:2222\nSystem journal\nFrom 2026-11-01T00:05:00Z · Before 2026-11-01T09:30:00Z\nOriginal log timestamps\n\n\
+        request 201 failed\nrequest 202 failed\nrequest 203 failed\nrequest 204 failed\nrequest 205 failed\nnew alert\nhealthy\n",
+    ).unwrap();
+
+    let original = report(run(path, &["old.txt", "new.txt"]));
+    assert_eq!(original["kind"], "w11term-ssh-log-comparison");
+    assert_eq!(original["version"], 1);
+    assert_eq!(original["metadata"]["view"]["scope"], "all");
+    assert_eq!(original["metadata"]["counts"]["new"], 6);
+    assert_eq!(original["metadata"]["counts"]["missing"], 2);
+    assert_eq!(original["metadata"]["counts"]["unchanged"], 1);
+    assert_eq!(original["rows"].as_array().unwrap().len(), 8);
+
+    let rule = "[0-9]+";
+    let archived = path.join("pair.w11log");
+    archive::write(
+        &mut File::create(&archived).unwrap(),
+        [
+            ("old.txt".into(), File::open(path.join("old.txt")).unwrap()),
+            ("new.txt".into(), File::open(path.join("new.txt")).unwrap()),
+        ],
+        Some(rule),
+    )
+    .unwrap();
+    let view = [
+        "--category",
+        "all",
+        "--sort",
+        "change",
+        "--filter",
+        r"^(request \* failed|new alert)$",
+        "--regex",
+        "--match-case",
+        "--swap",
+    ];
+    let mut raw_args = vec!["old.txt", "new.txt", "--group-regex", rule];
+    raw_args.extend(view);
+    let direct = report(run(path, &raw_args));
+    let mut saved_args = vec!["pair.w11log"];
+    saved_args.extend(view);
+    fs::rename(path.join("old.txt"), path.join("moved-old.txt")).unwrap();
+    fs::rename(path.join("new.txt"), path.join("moved-new.txt")).unwrap();
+    let saved = report(run(path, &saved_args));
+    assert_eq!(saved, direct);
+    assert_eq!(saved["metadata"]["grouping_regex"], rule);
+    assert_eq!(saved["metadata"]["before"]["file_name"], "new.txt");
+    assert_eq!(saved["metadata"]["after"]["dropped_lines"], 2);
+    let scope = &saved["metadata"]["before"]["scope"];
+    for (bound, value) in [
+        ("from", "2026-11-01T00:05:00Z"),
+        ("before", "2026-11-01T09:30:00Z"),
+    ] {
+        assert_eq!(
+            scope[bound],
+            DateTime::parse_from_rfc3339(value)
+                .unwrap()
+                .with_timezone(&Local)
+                .to_rfc3339()
+        );
+    }
+    let rows = saved["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["message"], "request * failed");
+    assert_eq!(rows[0]["category"], "frequency");
+    assert_eq!(rows[0]["delta"], -3);
+    assert_eq!(rows[0]["before_line"], 1);
+    assert_eq!(rows[0]["after_line"], 3);
+    assert_eq!(rows[1]["category"], "missing");
+    assert!(rows[1]["after_line"].is_null());
+
+    let args = [
+        "pair.w11log",
+        "--clear-grouping",
+        "--output-file",
+        "result.json",
+    ];
+    let receipt = report(run(path, &args));
+    assert_eq!(receipt["ok"], true);
+    let written = fs::read(path.join("result.json")).unwrap();
+    let restored: Value = serde_json::from_slice(&written).unwrap();
+    assert_eq!(restored, original);
+    let refused = run(path, &args);
+    assert!(!refused.status.success());
+    assert_eq!(fs::read(path.join("result.json")).unwrap(), written);
+}
+
+#[test]
+fn rejects_invalid_arguments_and_malformed_inputs_without_creating_a_report() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path();
+    fs::write(path.join("broken.w11log"), b"invalid archive").unwrap();
+    for args in [
+        vec!["broken.w11log", "--regex"],
+        vec!["broken.w11log", "--filter", "--swap"],
+        vec!["broken.w11log", "--clear-grouping", "--group-regex", "x"],
+        vec!["broken.w11log", "--sort", "unknown"],
+        vec!["broken.w11log", "--output-file", "bad.json"],
+    ] {
+        let output = run(path, &args);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["ok"], false);
+    }
+    assert!(!path.join("bad.json").exists());
+}
+
+#[test]
+fn packs_original_snapshots_and_repacks_with_stable_names_and_order() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path();
+    let header = "w11term SSH log snapshot\r\nSSH test@example:22\r\nSystem journal\r\nRecent entries\r\nOriginal log timestamps\r\n\r\n";
+    let before = [header.as_bytes(), b"request 100 failed\r\nraw \xff\r\n"].concat();
+    let after = [
+        header.as_bytes(),
+        b"request 101 failed\r\nrequest 102 failed\r\nraw \xff\r\n",
+    ]
+    .concat();
+    fs::write(path.join("before log.txt"), &before).unwrap();
+    fs::write(path.join("after log.txt"), &after).unwrap();
+    let args = [
+        "before log.txt",
+        "after log.txt",
+        "--archive",
+        "--output-file",
+        "pair.w11log",
+        "--group-regex",
+        "[0-9]+",
+    ];
+    let receipt = report(run(path, &args));
+    assert_eq!(receipt["ok"], true);
+    assert_eq!(
+        receipt["result"]["path"],
+        path.join("pair.w11log").to_str().unwrap()
+    );
+    let packed = fs::read(path.join("pair.w11log")).unwrap();
+    assert!(!run(path, &args).status.success());
+    assert_eq!(fs::read(path.join("pair.w11log")).unwrap(), packed);
+
+    let archived = archive::extract(
+        File::open(path.join("pair.w11log")).unwrap(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(archived.names, ["before log.txt", "after log.txt"]);
+    assert_eq!(archived.grouping.as_deref(), Some("[0-9]+"));
+    assert_eq!(fs::read(&archived.files[0]).unwrap(), before);
+    assert_eq!(fs::read(&archived.files[1]).unwrap(), after);
+    let direct = report(run(
+        path,
+        &["before log.txt", "after log.txt", "--group-regex", "[0-9]+"],
+    ));
+    fs::rename(path.join("before log.txt"), path.join("moved-before.txt")).unwrap();
+    fs::rename(path.join("after log.txt"), path.join("moved-after.txt")).unwrap();
+    assert_eq!(report(run(path, &["pair.w11log"])), direct);
+    assert_eq!(
+        check(path, &["pair.w11log", "--max-increase", "0"], 2)["outcome"],
+        "exceeded"
+    );
+
+    report(run(
+        path,
+        &[
+            "pair.w11log",
+            "--archive",
+            "--swap",
+            "--output-file",
+            "reversed.w11log",
+        ],
+    ));
+    let reversed = report(run(path, &["reversed.w11log"]));
+    assert_eq!(reversed, report(run(path, &["pair.w11log", "--swap"])));
+    assert_eq!(reversed["metadata"]["before"]["file_name"], "after log.txt");
+    assert_eq!(reversed["metadata"]["grouping_regex"], "[0-9]+");
+
+    report(run(
+        path,
+        &[
+            "reversed.w11log",
+            "--archive",
+            "--clear-grouping",
+            "--output-file",
+            "exact.w11log",
+        ],
+    ));
+    assert_eq!(
+        report(run(path, &["exact.w11log"])),
+        report(run(path, &["pair.w11log", "--swap", "--clear-grouping"]))
+    );
+}
+
+#[test]
+fn unpacks_both_original_files_and_reports_their_labels_and_grouping() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path();
+    let header = "w11term SSH log snapshot\r\nSSH test@example:22\r\nSystem journal\r\nRecent entries\r\nOriginal log timestamps\r\n\r\n";
+    let before = [header.as_bytes(), b"request 100 failed\r\nraw \xff\r\n"].concat();
+    let after = [header.as_bytes(), b"request 201 failed\r\nnew alert"].concat();
+    for (dir, bytes) in [("old", &before), ("new", &after)] {
+        fs::create_dir(path.join(dir)).unwrap();
+        fs::write(path.join(dir).join("worker.txt"), bytes).unwrap();
+    }
+    report(run(
+        path,
+        &[
+            "old/worker.txt",
+            "new/worker.txt",
+            "--archive",
+            "--swap",
+            "--group-regex",
+            "[0-9]+",
+            "--output-file",
+            "pair.w11log",
+        ],
+    ));
+
+    let args = ["pair.w11log", "--output-dir", "extracted pair"];
+    let receipt = report(run_verb(path, "unpack-ssh-logs", &args));
+    let directory = path.join("extracted pair");
+    let before_file = directory.join("before.txt");
+    let after_file = directory.join("after.txt");
+    assert_eq!(receipt["ok"], true);
+    assert_eq!(
+        receipt["result"],
+        serde_json::json!({
+            "path": directory,
+            "before": {"name": "worker.txt", "path": before_file},
+            "after": {"name": "worker.txt", "path": after_file},
+            "grouping_regex": "[0-9]+",
+        })
+    );
+    assert_eq!(fs::read(&before_file).unwrap(), after);
+    assert_eq!(fs::read(&after_file).unwrap(), before);
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+    let original = report(run(path, &["pair.w11log"]));
+    let recovered = report(run(
+        path,
+        &[
+            "extracted pair/before.txt",
+            "extracted pair/after.txt",
+            "--group-regex",
+            "[0-9]+",
+        ],
+    ));
+    assert_eq!(recovered["rows"], original["rows"]);
+    assert_eq!(
+        recovered["metadata"]["counts"],
+        original["metadata"]["counts"]
+    );
+
+    fs::write(&before_file, b"operator edits").unwrap();
+    let refused = run_verb(path, "unpack-ssh-logs", &args);
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(fs::read(&before_file).unwrap(), b"operator edits");
+    assert_eq!(fs::read(&after_file).unwrap(), before);
+}
+
+#[test]
+fn unpack_validates_both_snapshots_before_publishing_and_cleans_failed_staging() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path();
+    write_snapshot(&path.join("valid.txt"), "", "healthy\n");
+    fs::write(path.join("bad.txt"), "not a snapshot").unwrap();
+    let bundle = path.join("bad.w11log");
+    archive::write(
+        &mut File::create(&bundle).unwrap(),
+        [
+            (
+                "valid.txt".into(),
+                File::open(path.join("valid.txt")).unwrap(),
+            ),
+            ("bad.txt".into(), File::open(path.join("bad.txt")).unwrap()),
+        ],
+        None,
+    )
+    .unwrap();
+    let bytes = fs::read(&bundle).unwrap();
+    fs::write(path.join("truncated.w11log"), &bytes[..bytes.len() - 1]).unwrap();
+    for (args, message) in [
+        (
+            vec!["bad.w11log", "--output-dir", "failed"],
+            "Validating the After log",
+        ),
+        (
+            vec!["truncated.w11log", "--output-dir", "failed"],
+            "length does not match",
+        ),
+        (
+            vec!["bad.w11log", "--output-dir", "absent/failed"],
+            "parent directory does not exist",
+        ),
+        (
+            vec!["bad.w11log", "--output-dir", "valid.txt"],
+            "destination already exists",
+        ),
+        (
+            vec!["bad.w11log", "--output-dir", "failed", "--swap"],
+            "NEW_DIRECTORY",
+        ),
+    ] {
+        let failed = run_verb(path, "unpack-ssh-logs", &args);
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(failed.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&failed.stderr).unwrap();
+        assert_eq!(error["ok"], false);
+        assert!(
+            error["error"].as_str().unwrap().contains(message),
+            "{error}"
+        );
+    }
+    assert_eq!(fs::read_dir(path).unwrap().count(), 4);
+    assert!(!path.join("failed").exists());
+}
+
+#[test]
+fn rejects_archive_row_options_and_invalid_snapshots_before_publishing() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path();
+    write_snapshot(&path.join("valid.txt"), "", "healthy\n");
+    fs::write(path.join("invalid.txt"), "not a snapshot").unwrap();
+    for args in [
+        vec!["valid.txt", "valid.txt", "--archive"],
+        vec![
+            "valid.txt",
+            "valid.txt",
+            "--archive",
+            "--output-file",
+            "bad.w11log",
+            "--group-regex",
+            "[",
+        ],
+        vec![
+            "valid.txt",
+            "valid.txt",
+            "--archive",
+            "--output-file",
+            "bad.w11log",
+            "--sort",
+            "message",
+        ],
+        vec![
+            "valid.txt",
+            "valid.txt",
+            "--archive",
+            "--output-file",
+            "bad.w11log",
+            "--category",
+            "all",
+        ],
+        vec![
+            "valid.txt",
+            "valid.txt",
+            "--archive",
+            "--output-file",
+            "bad.w11log",
+            "--filter",
+            "healthy",
+        ],
+        vec![
+            "valid.txt",
+            "invalid.txt",
+            "--archive",
+            "--output-file",
+            "bad.w11log",
+        ],
+        vec!["invalid.txt", "--archive", "--output-file", "bad.w11log"],
+    ] {
+        let error = run(path, &args);
+        assert_eq!(error.status.code(), Some(1));
+        assert!(error.stdout.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&error.stderr).unwrap()["ok"],
+            false
+        );
+        assert!(!path.join("bad.w11log").exists());
+    }
+    assert_eq!(fs::read_dir(path).unwrap().count(), 2);
+}
+
+#[test]
+fn checks_inclusive_budgets_for_new_messages_and_count_increases() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path();
+    write_snapshot(
+        &path.join("before.txt"),
+        "",
+        "request 100 failed\nrequest 101 failed\nhealthy\n",
+    );
+    write_snapshot(
+        &path.join("after.txt"),
+        "",
+        "healthy\nrequest 200 failed\nrequest 201 failed\nrequest 202 failed\nrequest 203 failed\nrequest 204 failed\nnew alert\nignored\n",
+    );
+    let base = [
+        "before.txt",
+        "after.txt",
+        "--group-regex",
+        "[0-9]+",
+        "--filter",
+        r"^(request \* failed|new alert)$",
+        "--regex",
+    ];
+    let args = |new, increase| {
+        [
+            base.as_slice(),
+            &["--max-new", new, "--max-increase", increase],
+        ]
+        .concat()
+    };
+    let pass = check(path, &args("1", "3"), 0);
+    assert_eq!(pass["kind"], "w11term-ssh-log-check");
+    assert_eq!(pass["version"], 1);
+    assert_eq!(pass["outcome"], "passed");
+    assert_eq!(pass["matched_changes"], 2);
+    assert_eq!(pass["checks"][0]["observed"], 1);
+    assert_eq!(pass["checks"][1]["observed"], 3);
+    assert_eq!(pass["largest_increase"]["message"], "request * failed");
+    assert_eq!(pass["largest_increase"]["before_line"], 1);
+    assert_eq!(pass["largest_increase"]["after_line"], 2);
+    assert!(pass.get("largest_decrease").is_none());
+
+    let fail = check(path, &args("0", "2"), 2);
+    assert_eq!(fail["outcome"], "exceeded");
+    assert_eq!(fail["checks"][0]["outcome"], "exceeded");
+    assert_eq!(fail["checks"][1]["outcome"], "exceeded");
+
+    let reversed = check(path, &[args("0", "0"), vec!["--swap"]].concat(), 0);
+    assert_eq!(reversed["checks"][0]["observed"], 0);
+    assert_eq!(reversed["checks"][1]["observed"], 0);
+    assert!(reversed["largest_increase"].is_null());
+
+    let no_matches = check(
+        path,
+        &[
+            "before.txt",
+            "after.txt",
+            "--filter",
+            "absent",
+            "--max-new",
+            "0",
+        ],
+        0,
+    );
+    assert_eq!(no_matches["matched_changes"], 0);
+}
+
+#[test]
+fn checks_missing_messages_and_decreases_in_grouped_saved_logs() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path();
+    write_snapshot(
+        &path.join("before.txt"),
+        "",
+        "unchanged\naudit 100 started\naudit 101 started\naudit 102 started\nheartbeat\nheartbeat\nheartbeat\nheartbeat\ncleanup completed\n",
+    );
+    write_snapshot(
+        &path.join("after.txt"),
+        "",
+        "unchanged\nheartbeat\nrecovered\n",
+    );
+    report(run(
+        path,
+        &[
+            "before.txt",
+            "after.txt",
+            "--archive",
+            "--output-file",
+            "deploy.w11log",
+            "--group-regex",
+            "[0-9]+",
+        ],
+    ));
+    let limits = |missing, decrease| {
+        [
+            "deploy.w11log",
+            "--filter",
+            "^(audit|heartbeat|cleanup)",
+            "--regex",
+            "--max-missing",
+            missing,
+            "--max-decrease",
+            decrease,
+        ]
+    };
+    let pass = check(path, &limits("2", "3"), 0);
+    assert_eq!(pass["matched_changes"], 3);
+    assert_eq!(
+        pass["checks"],
+        serde_json::json!([
+            {"metric": "missing_messages", "maximum": 2, "observed": 2, "outcome": "passed"},
+            {"metric": "largest_count_decrease", "maximum": 3, "observed": 3, "outcome": "passed"},
+        ])
+    );
+    assert_eq!(
+        pass["largest_decrease"],
+        serde_json::json!({
+            "message": "audit * started", "before_count": 3, "after_count": 0,
+            "before_line": 2, "after_line": null, "decrease": 3,
+        })
+    );
+    let fail = check(path, &limits("1", "2"), 2);
+    assert_eq!(fail["checks"][0]["outcome"], "exceeded");
+    assert_eq!(fail["checks"][1]["outcome"], "exceeded");
+
+    let decreased = check(
+        path,
+        &[
+            "deploy.w11log",
+            "--max-decrease",
+            "2",
+            "--filter",
+            "heartbeat",
+        ],
+        2,
+    );
+    assert_eq!(decreased["checks"][0]["observed"], 3);
+    assert_eq!(decreased["largest_decrease"]["before_line"], 5);
+    assert_eq!(decreased["largest_decrease"]["after_line"], 2);
+    let reversed = check(
+        path,
+        &[
+            "deploy.w11log",
+            "--swap",
+            "--max-missing",
+            "0",
+            "--max-decrease",
+            "0",
+            "--filter",
+            "^(audit|heartbeat|cleanup)",
+            "--regex",
+        ],
+        0,
+    );
+    assert_eq!(reversed["checks"][0]["observed"], 0);
+    assert_eq!(reversed["checks"][1]["observed"], 0);
+    assert!(reversed.get("largest_decrease").is_none());
+    assert_eq!(reversed["largest_increase"]["increase"], 3);
+}
+
+#[test]
+fn makes_disappearance_checks_inconclusive_with_incomplete_logs() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path();
+    write_snapshot(&path.join("before.txt"), "", "started\nstarted\n");
+    write_snapshot(
+        &path.join("after.txt"),
+        "1 earlier live lines dropped\n",
+        "finished\n",
+    );
+    let args = [
+        "before.txt",
+        "after.txt",
+        "--max-missing",
+        "0",
+        "--max-decrease",
+        "1",
+    ];
+    let incomplete = check(path, &args, 1);
+    assert_eq!(incomplete["outcome"], "inconclusive");
+    assert_eq!(
+        incomplete["incomplete_sources"],
+        serde_json::json!(["after"])
+    );
+    assert_eq!(incomplete["checks"][0]["outcome"], "inconclusive");
+    assert_eq!(incomplete["checks"][1]["outcome"], "inconclusive");
+    assert_eq!(incomplete["largest_decrease"]["decrease"], 2);
+    let captured = check(path, &[args.as_slice(), &["--allow-partial"]].concat(), 2);
+    assert_eq!(captured["checks"][0]["outcome"], "exceeded");
+    assert_eq!(captured["checks"][1]["outcome"], "exceeded");
+}
+
+#[test]
+fn reports_incomplete_bundle_coverage_and_supports_checking_captured_rows() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path();
+    write_snapshot(
+        &path.join("before.txt"),
+        "2 earlier live lines dropped\nSome live lines were shortened\n",
+        "healthy\n",
+    );
+    write_snapshot(
+        &path.join("after.txt"),
+        "",
+        &format!("healthy\nnew alert\n{}\n", "x".repeat(65_537)),
+    );
+    archive::write(
+        &mut File::create(path.join("pair.w11log")).unwrap(),
+        [
+            (
+                "before.txt".into(),
+                File::open(path.join("before.txt")).unwrap(),
+            ),
+            (
+                "after.txt".into(),
+                File::open(path.join("after.txt")).unwrap(),
+            ),
+        ],
+        None,
+    )
+    .unwrap();
+    let args = [
+        "pair.w11log",
+        "--max-new",
+        "0",
+        "--max-increase",
+        "0",
+        "--output-file",
+        "check.json",
+    ];
+    assert_eq!(check(path, &args, 1)["ok"], true);
+    let written = fs::read(path.join("check.json")).unwrap();
+    let report: Value = serde_json::from_slice(&written).unwrap();
+    assert_eq!(report["outcome"], "inconclusive");
+    assert_eq!(report["before"]["dropped_lines"], 2);
+    assert_eq!(report["before"]["some_lines_shortened"], true);
+    assert_eq!(report["after"]["oversized_lines_skipped"], 1);
+    assert_eq!(
+        report["incomplete_sources"],
+        serde_json::json!(["before", "after"])
+    );
+    assert_eq!(report["checks"][0]["observed"], 1);
+    assert_eq!(report["checks"][0]["outcome"], "inconclusive");
+    let args = [
+        "pair.w11log",
+        "--max-new",
+        "0",
+        "--allow-partial",
+        "--output-file",
+        "captured.json",
+    ];
+    assert_eq!(check(path, &args, 2)["ok"], true);
+    let captured: Value =
+        serde_json::from_slice(&fs::read(path.join("captured.json")).unwrap()).unwrap();
+    assert_eq!(captured["allow_partial"], true);
+    assert_eq!(captured["outcome"], "exceeded");
+    assert_eq!(captured["largest_increase"]["after_line"], 2);
+    assert!(captured["largest_increase"]["before_line"].is_null());
+}
+
+#[test]
+fn rejects_invalid_checks_without_opening_inputs_or_creating_reports() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path();
+    for args in [
+        vec!["missing.w11log"],
+        vec!["missing.w11log", "--max-new", "-1"],
+        vec![
+            "missing.w11log",
+            "--max-increase",
+            "1",
+            "--max-increase",
+            "2",
+        ],
+        vec!["missing.w11log", "--max-new", "0", "--category", "new"],
+    ] {
+        let output = run_verb(path, "check-ssh-logs", &args);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["ok"], false);
+        assert!(
+            !error["error"]
+                .as_str()
+                .unwrap()
+                .contains("Opening the SSH log")
+        );
+    }
+}

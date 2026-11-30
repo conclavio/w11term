@@ -1,0 +1,939 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
+$env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
+
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$mode = Join-Path $fixture 'health-mode'
+$dot = ' ' + [char]0xb7 + ' '
+$save = 'Save SSH Health snapshot' + [char]0x2026
+$title = 'Save SSH Health snapshot'
+$selectedPath = Join-Path $State 'selected-health.json'
+$stalePath = Join-Path $State 'stale-health.json'
+
+function Click-HealthSnapshot([string]$Name) {
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $item = Find-Element $Name $button -Visible
+        if ($item -and $item.Current.IsEnabled) { $item }
+    })
+}
+
+function Set-Reading([string]$Name) {
+    foreach ($file in 'health-sample', 'health-process-sample') {
+        [IO.File]::Copy((Join-Path $fixture "$file-$Name"), (Join-Path $fixture $file), $true)
+    }
+}
+
+function Start-HealthCapture([string[]]$Arguments) {
+    $start = [Diagnostics.ProcessStartInfo]::new($Cli)
+    $start.Arguments = (@('--pid', "$($app.Id)") + $Arguments) -join ' '
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    [Diagnostics.Process]::Start($start)
+}
+
+function Save-Json([IntPtr]$Dialog, [string]$Name, [string]$DefaultName = 'ssh-health.json') {
+    $path = Join-Path $State $Name
+    $null = Wait-Until "enter the destination for $Name" {
+        [FixtureDialog]::SetCommonDialogFilename($Dialog, $path) -or
+            [FixtureDialog]::SetFilename($Dialog, $path, $DefaultName)
+    }
+    $null = Wait-Until "accept the destination for $Name" { [FixtureDialog]::ClickButton($Dialog, 1) }
+    $null = Wait-Until "$Name was saved" { [IO.File]::Exists($path) }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $remote = (Control @('list')).sessions[0].id
+    $ready = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    $generation = $ready.connection_generation
+    $controlSnapshot = Join-Path $State 'control-health.json'
+    $capture = $null
+    $initial = @{}
+    foreach ($name in 'health-sample', 'health-process-sample') {
+        $initial[$name] = [IO.File]::ReadAllBytes((Join-Path $fixture $name))
+    }
+    try {
+        [IO.File]::WriteAllText($mode, 'hold')
+        $capture = Start-HealthCapture @(
+            'ssh-health-snapshot','--pane',"$remote",'--connection-generation',"$generation",
+            '--processes','--output-file',('"' + $controlSnapshot + '"')
+        )
+        $snapshotResponse = $capture.StandardOutput.ReadToEndAsync()
+        $snapshotError = $capture.StandardError.ReadToEndAsync()
+        $null = Wait-Until 'the first control snapshot sample is held remotely' {
+            [IO.File]::Exists((Join-Path $fixture 'health-ready'))
+        }
+        $null = Control @('send-text','--pane',"$remote",'--no-paste','health-snapshot-shell-still-live')
+        $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3','health-snapshot-shell-still-live')
+        Set-Reading 'selected'
+        [IO.File]::WriteAllText($mode, 'sample')
+        [IO.File]::WriteAllText((Join-Path $fixture 'health-release'), '')
+        $null = Wait-Until 'the control snapshot command completes' {
+            $capture.HasExited -and $snapshotResponse.IsCompleted -and $snapshotError.IsCompleted
+        }
+        $replyText = $snapshotResponse.GetAwaiter().GetResult()
+        $reportReply = $replyText | ConvertFrom-Json
+        if ($capture.ExitCode -ne 0 -or -not $reportReply.ok) {
+            throw "Control snapshot capture failed: $replyText $($snapshotError.GetAwaiter().GetResult())"
+        }
+        $controlReport = [IO.File]::ReadAllText($controlSnapshot) | ConvertFrom-Json
+        if ($reportReply.result.connection_generation -ne $generation -or
+            !( [FixtureDialog]::SameFile($reportReply.result.snapshot_path, $controlSnapshot) ) -or
+            $controlReport.kind -cne 'w11term-ssh-health' -or $controlReport.cpu.total_percent -ne 50 -or
+            $controlReport.network.interfaces[0].receive_bytes_per_second -ne 2048 -or
+            $controlReport.processes.entries[0].cpu_tenths_percent -ne 1600) {
+            throw 'Control snapshot did not preserve the two samples, rates, and verified generation'
+        }
+        if (Find-Element 'SSH Health panel') { throw 'Control capture opened the Health sidebar' }
+    } finally {
+        if ($capture) {
+            if (-not $capture.HasExited) { $capture.Kill() }
+            $capture.Dispose()
+        }
+        [IO.File]::WriteAllText($mode, 'sample')
+        foreach ($name in $initial.Keys) {
+            [IO.File]::WriteAllBytes((Join-Path $fixture $name), $initial[$name])
+        }
+    }
+    $inline = Control @('ssh-health-snapshot','--pane',"$remote")
+    if ($inline.snapshot.kind -cne 'w11term-ssh-health' -or $inline.snapshot.processes.state -cne 'not_requested' -or
+        $inline.snapshot.stale -or !$inline.snapshot.previous_sampled_at) {
+        throw 'Inline control snapshot metadata did not match the default sampling mode'
+    }
+    $rejected = & $Cli --pid $app.Id ssh-health-snapshot --pane $remote --connection-generation ($generation + 1) | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $rejected.ok) { throw 'Control snapshot accepted a different generation' }
+    $savedBytes = [IO.File]::ReadAllText($controlSnapshot)
+    $existing = & $Cli --pid $app.Id ssh-health-snapshot --pane $remote --output-file $controlSnapshot | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $existing.ok -or [IO.File]::ReadAllText($controlSnapshot) -cne $savedBytes) {
+        throw 'Control snapshot overwrote an existing report'
+    }
+    $unavailableHistory = & $Cli --pid $app.Id ssh-health-history --pane $remote | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $unavailableHistory.ok -or $unavailableHistory.error -notmatch 'Open SSH Health' -or
+        (Find-Element 'SSH Health panel')) {
+        throw 'Control history capture should require a retained reading without opening the sidebar'
+    }
+    $recordedPath = Join-Path $State 'recorded-health.json'
+    $record = $null
+    $held = Join-Path $fixture 'health-ready'
+    $release = Join-Path $fixture 'health-release'
+    foreach ($path in $held, $release) {
+        if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
+    }
+    try {
+        [IO.File]::WriteAllText($mode, 'hold')
+        $recordingClock = [Diagnostics.Stopwatch]::StartNew()
+        $record = Start-HealthCapture @(
+            'ssh-health-record','--pane',"$remote",'--seconds','5','--connection-generation',"$generation",
+            '--output-file',('"' + $recordedPath + '"')
+        )
+        $recordResponse = $record.StandardOutput.ReadToEndAsync()
+        $recordError = $record.StandardError.ReadToEndAsync()
+        $null = Wait-Until 'timed capture requests a sample while the sidebar is closed' { [IO.File]::Exists($held) }
+        $concurrent = & $Cli --pid $app.Id ssh-health-record --pane $remote --seconds 5 | ConvertFrom-Json
+        if ($LASTEXITCODE -eq 0 -or $concurrent.ok -or $concurrent.error -notmatch 'already recording') {
+            throw 'A concurrent recording was allowed on the same SSH transport'
+        }
+        $null = Control @('send-text','--pane',"$remote",'--no-paste','health-recording-shell-still-live')
+        $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3','health-recording-shell-still-live')
+        Set-Reading 'selected'
+        [IO.File]::WriteAllText($mode, 'sample')
+        [IO.File]::WriteAllText($release, '')
+        $null = Wait-Until 'the timed Health capture completes' {
+            $record.HasExited -and $recordResponse.IsCompleted -and $recordError.IsCompleted
+        }
+        $replyText = $recordResponse.GetAwaiter().GetResult()
+        $recordReply = $replyText | ConvertFrom-Json
+        if ($record.ExitCode -ne 0 -or !$recordReply.ok) {
+            throw "Timed SSH Health capture failed: $replyText $($recordError.GetAwaiter().GetResult())"
+        }
+        $receipt = $recordReply.result
+        $reportBytes = [IO.File]::ReadAllText($recordedPath)
+        $history = $reportBytes | ConvertFrom-Json
+        $first = $history.buckets[-2]
+        $second = $history.buckets[-1]
+        if ($recordingClock.Elapsed.TotalSeconds -lt 5 -or
+            $receipt.connection_generation -ne $generation -or $receipt.successful_samples -ne 2 -or
+            $receipt.missed_samples -ne 0 -or $receipt.stale -or
+            !( [FixtureDialog]::SameFile($receipt.history_path, $recordedPath) ) -or
+            $history.kind -cne 'w11term-ssh-health-history' -or $history.buckets.Count -ne 24 -or
+            $history.buckets[-3].peaks -ne $null -or $first.seconds_before_latest_interval -ne 5 -or
+            $first.peaks.cpu.total_percent -ne $null -or $first.peaks.memory.ram_used_percent -ne 25 -or
+            $second.last_sampled_at -cne $receipt.sampled_at -or $second.peaks.cpu.total_percent -ne 50 -or
+            $second.peaks.pressure.io_some_percent -ne 2.5 -or
+            $second.peaks.network.interfaces[0].receive_bytes_per_second -ne 2048 -or
+            $second.peaks.block_io.devices[0].busy_percent -ne 60 -or (Find-Element 'SSH Health panel')) {
+            throw 'Timed Health capture did not preserve adjacent intervals, resource rates, or the background pane'
+        }
+        $existing = & $Cli --pid $app.Id ssh-health-record --pane $remote --seconds 5 --output-file $recordedPath |
+            ConvertFrom-Json
+        if ($LASTEXITCODE -eq 0 -or $existing.ok -or [IO.File]::ReadAllText($recordedPath) -cne $reportBytes) {
+            throw 'Timed Health capture overwrote an existing report'
+        }
+        $wrongGeneration = & $Cli --pid $app.Id ssh-health-record --pane $remote --seconds 5 --connection-generation ($generation + 1) |
+            ConvertFrom-Json
+        if ($LASTEXITCODE -eq 0 -or $wrongGeneration.ok) {
+            throw 'Timed Health capture accepted a different connection generation'
+        }
+    } finally {
+        if ($record) {
+            if (-not $record.HasExited) { $record.Kill() }
+            $record.Dispose()
+        }
+        [IO.File]::WriteAllText($mode, 'sample')
+        foreach ($name in $initial.Keys) {
+            [IO.File]::WriteAllBytes((Join-Path $fixture $name), $initial[$name])
+        }
+    }
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    $recordButton = 'Record SSH Health history'
+    Invoke-Button (Get-NativeMenuAction $recordButton 'Record for 115 seconds' -VisibleItem)
+    $progress = [System.Windows.Automation.ControlType]::ProgressBar
+    $null = Wait-Until 'native recording progress' { Find-Element 'SSH Health recording progress' $progress }
+    Click-HealthSnapshot 'Cancel SSH Health recording'
+    $null = Wait-Until 'recording cancellation completes' { Find-Element 'SSH Health recording canceled' }
+    $saveRecording = 'Save SSH Health recording' + [char]0x2026
+    if (Find-Element $saveRecording) { throw 'A canceled recording was offered for saving' }
+
+    Invoke-Button (Get-NativeMenuAction $recordButton 'Record for 5 seconds' -VisibleItem)
+    $null = Wait-Until 'progress for a new recording' { Find-Element 'SSH Health recording progress' $progress }
+    Click-HealthSnapshot 'Close SSH Health'
+    $null = Wait-Until 'SSH Health is closed during collection' { !(Find-Element 'SSH Health panel') }
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','health-sidebar-recording-shell-still-live')
+    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3','health-sidebar-recording-shell-still-live')
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    $null = Wait-Until 'both timed samples are ready after returning to the sidebar' {
+        (Find-Element 'SSH Health recording ready') -and (Find-Element '2 of 2 samples collected')
+    }
+    if (Find-OwnedDialog 'Save SSH Health history') { throw 'A timed recording opened a save dialog automatically' }
+    Click-HealthSnapshot 'Inspect SSH Health recording'
+    $null = Wait-Until 'the in-memory inspection shows the recording coverage' {
+        (Find-Element 'SSH Health recording') -and (Find-Element 'Timed recording') -and
+            (Find-Element '2 of 2 samples collected') -and (Find-Element 'Inspect interval')
+    }
+    if (Find-OwnedDialog 'Save SSH Health history') { throw 'Inspecting a recording opened a save dialog' }
+    Set-NativeExpansion 'Memory' $true
+    $null = Wait-Until 'the recording shows its RAM peak' {
+        Find-Element ("RAM used history" + $dot + "Peak 25%")
+    }
+    Set-NativeExpansion 'Inspect interval' $true
+    $null = Wait-Until 'the latest interval has its recorded RAM reading' {
+        (Find-Element ("RAM used" + $dot + "25%")) -and
+            (Find-Element ('Logs around sample' + [char]0x2026) $button)
+    }
+    Click-HealthSnapshot 'Use interval as baseline'
+    Select-NativeComboItem 'SSH Health history interval' ("10 s before latest" + $dot + "No sample") -Close
+    $null = Wait-Until 'an unmeasured bucket remains distinct from the recorded baseline' {
+        (Find-Element 'No readings were recorded in this interval.') -and
+            (Find-Element ("RAM used" + $dot + "Before 25%" + $dot + "After Unavailable")) -and
+            !(Find-Element ('Logs around sample' + [char]0x2026) $button)
+    }
+    $inspectionReportName = 'unsaved-recording-interval.md'
+    Click-HealthSnapshot ('Export interval comparison as Markdown' + [char]0x2026)
+    $inspectionDialog = Wait-OwnedDialog 'Export SSH Health interval comparison as Markdown'
+    Save-Json $inspectionDialog $inspectionReportName 'ssh-health-interval-comparison.md'
+    $inspectionReport = [IO.File]::ReadAllText((Join-Path $State $inspectionReportName))
+    $sourceLabel = 'History ' + [char]96 + ' Timed recording ' + [char]96
+    if (!$inspectionReport.Contains($sourceLabel) -or
+        !$inspectionReport.Contains("Before 25%" + $dot + "After Unavailable") -or $inspectionReport.Contains($State)) {
+        throw 'The interval report did not identify the unsaved recording and retain its gap'
+    }
+    $compareRecording = 'Compare with saved SSH Health history' + [char]0x2026
+    $chooseRecordingBaseline = 'Choose baseline SSH Health history'
+    Click-HealthSnapshot $compareRecording
+    $baselineDialog = Wait-OwnedDialog $chooseRecordingBaseline
+    $null = Wait-Until 'cancel selecting a recording baseline' { [FixtureDialog]::ClickButton($baselineDialog, 2) }
+    $null = Wait-Until 'the original interval is still on screen after cancel' {
+        !(Find-OwnedDialog $chooseRecordingBaseline) -and
+            (Find-Element 'No readings were recorded in this interval.')
+    }
+    Click-HealthSnapshot $compareRecording
+    $baselineDialog = Wait-OwnedDialog $chooseRecordingBaseline
+    Select-DialogItem $baselineDialog ([IO.Path]::GetFileName($controlSnapshot)) -IncludeOffscreen
+    $null = Wait-Until 'submit a snapshot in the history picker' { [FixtureDialog]::ClickButton($baselineDialog, 1) }
+    $null = Wait-Until 'reject an incompatible baseline while keeping the recording visible' {
+        (Find-Element 'No readings were recorded in this interval.') -and
+            (Get-NativeTextLabels | Where-Object { $_.StartsWith('Could not compare SSH Health histories') })
+    }
+    $recordingBaselineName = 'recording-baseline.json'
+    $recordingBaselinePath = Join-Path $State $recordingBaselineName
+    $recordingBaseline = [IO.File]::ReadAllText($recordedPath) | ConvertFrom-Json
+    $recordingBaseline.buckets[-1].peaks.memory.ram_used_percent = 43
+    [IO.File]::WriteAllText($recordingBaselinePath, (ConvertTo-Json -InputObject $recordingBaseline -Depth 16))
+    Click-HealthSnapshot $compareRecording
+    $baselineDialog = Wait-OwnedDialog $chooseRecordingBaseline
+    Select-DialogItem $baselineDialog $recordingBaselineName -IncludeOffscreen
+    $null = Wait-Until 'open the saved baseline for the unsaved recording' {
+        [FixtureDialog]::ClickButton($baselineDialog, 1)
+    }
+    $null = Wait-Until 'the baseline is Before and the recording is After' {
+        (Find-Element 'SSH Health history comparison') -and
+            (Find-Element ('Before' + $dot + $recordingBaselineName)) -and
+            (Find-Element ('After' + $dot + 'Timed recording'))
+    }
+    Select-NativeComboItem 'History resource group' 'Memory' -Close
+    $null = Wait-Until 'the history comparison shows the recorded RAM change' {
+        Find-Element ("Before 43%" + $dot + "After 25%" + $dot + "Change $([char]0x2212)18 pp")
+    }
+    [IO.File]::Move($recordingBaselinePath, "$recordingBaselinePath.moved")
+    $recordingPairName = 'unsaved-recording-pair.json'
+    $recordingPairPath = Join-Path $State $recordingPairName
+    Click-HealthSnapshot ('Save reopenable SSH Health history comparison' + [char]0x2026)
+    Save-Json (Wait-OwnedDialog 'Save SSH Health history comparison') $recordingPairName 'ssh-health-history-comparison.json'
+    $recordingPair = [IO.File]::ReadAllText($recordingPairPath) | ConvertFrom-Json
+    $recordingDifferences = & $Cli compare-ssh-health-history $recordingPairPath --changes-only | ConvertFrom-Json
+    $ramDelta = $recordingDifferences.measurements | Where-Object { $_.metric -ceq 'ram_used' }
+    if ($LASTEXITCODE -ne 0 -or $recordingPair.before.name -cne $recordingBaselineName -or
+        $recordingPair.after.name -cne 'Timed recording' -or $ramDelta.delta -cne '-18') {
+        throw 'The archive could not reproduce the baseline and the unsaved recording without the source file'
+    }
+    Click-HealthSnapshot 'Return to SSH Health recording'
+    $null = Wait-Until 'return restores the chosen interval and its baseline' {
+        (Find-Element 'SSH Health recording') -and (Find-Element 'No readings were recorded in this interval.') -and
+            (Find-Element ("RAM used" + $dot + "Before 25%" + $dot + "After Unavailable"))
+    }
+    Click-HealthSnapshot $saveRecording
+    $sidebarRecordingName = 'sidebar-recorded-health.json'
+    Save-Json (Wait-OwnedDialog 'Save SSH Health history') $sidebarRecordingName 'ssh-health-history.json'
+    $sidebarRecording = [IO.File]::ReadAllText((Join-Path $State $sidebarRecordingName)) | ConvertFrom-Json
+    $latest = [DateTimeOffset]::Parse($sidebarRecording.sampled_at, [Globalization.CultureInfo]::InvariantCulture)
+    if ($sidebarRecording.kind -cne 'w11term-ssh-health-history' -or $sidebarRecording.stale -or
+        $sidebarRecording.buckets.Count -ne 24 -or $sidebarRecording.buckets[-3].peaks -ne $null -or
+        $sidebarRecording.buckets[-2].peaks.memory.ram_used_percent -ne 25 -or
+        $sidebarRecording.buckets[-1].peaks.memory.ram_used_percent -ne 25 -or
+        $latest.Offset -ne $latest.ToLocalTime().Offset -or
+        (Control @('wait-ssh-connected','--pane',"$remote",'--timeout','3')).connection_generation -ne $generation) {
+        throw 'The sidebar recording did not preserve the two samples and original SSH connection'
+    }
+    Click-HealthSnapshot 'Return to SSH Health'
+    $null = Wait-Until 'return restores the live sidebar and the completed recording' {
+        (Find-Element 'SSH Health panel') -and (Find-Element 'SSH Health recording ready')
+    }
+    Click-HealthSnapshot 'Dismiss SSH Health recording'
+    $null = Wait-Until 'dismiss clears the saved recording' { !(Find-Element 'SSH Health recording ready') }
+
+    Click-HealthSnapshot 'Processes'
+    $null = Wait-Until 'baseline process reading' { Find-Element 'CPU for PID 42 unavailable' }
+
+    Set-Reading 'selected'
+    Click-HealthSnapshot 'Refresh processes'
+    $null = Wait-Until 'the second reading has computed interval values' { Find-Element "CPU for PID 42${dot}160.0%" }
+    $historyReceipt = Control @('ssh-health-history','--pane',"$remote",'--connection-generation',"$generation")
+    if ($historyReceipt.pane -ne $remote -or $historyReceipt.connection_generation -ne $generation -or
+        $historyReceipt.history.kind -cne 'w11term-ssh-health-history' -or
+        $historyReceipt.history.buckets.Count -ne 24 -or $historyReceipt.stale -or
+        $historyReceipt.sampled_at -cne $historyReceipt.history.sampled_at -or
+        $historyReceipt.history.buckets[-1].peaks.memory.ram_used_percent -ne 25) {
+        throw 'Inline history did not return the retained measurements and verified generation'
+    }
+    $rejectedHistory = & $Cli --pid $app.Id ssh-health-history --pane $remote --connection-generation ($generation + 1) | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $rejectedHistory.ok -or $rejectedHistory.error -notmatch 'generation') {
+        throw 'Control history accepted a different generation'
+    }
+    Click-HealthSnapshot $save
+    $dialog = Wait-OwnedDialog $title
+    Set-Reading 'next'
+    $null = Wait-Until 'Health receives another sample while the file dialog is open' {
+        Find-Element 'replacement worker'
+    }
+    Save-Json $dialog 'selected-health.json'
+
+    [IO.File]::WriteAllText($mode, 'reject')
+    Click-HealthSnapshot 'Refresh processes'
+    $null = Wait-Until 'a rejected refresh leaves the last reading available' {
+        (Find-Element 'The server rejected the SSH exec request for SSH Health') -and
+            (Find-Element 'replacement worker')
+    }
+    $staleHistoryFile = Join-Path $State 'control-health-history.json'
+    $staleHistory = Control @('ssh-health-history','--pane',"$remote",'--output-file',$staleHistoryFile)
+    $staleHistoryText = [IO.File]::ReadAllText($staleHistoryFile)
+    $staleHistoryDocument = $staleHistoryText | ConvertFrom-Json
+    $liveTime = ([DateTimeOffset]$staleHistory.sampled_at).ToLocalTime().ToString(
+        'yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
+    $null = Wait-Until 'live Health shows the Windows date and offset of the stale sample' {
+        Find-Element "Stale${dot}Last sampled $liveTime"
+    }
+    if (!( [FixtureDialog]::SameFile($staleHistory.history_path, $staleHistoryFile) ) -or
+        !$staleHistory.stale -or !$staleHistoryDocument.stale -or
+        $staleHistory.sampled_at -cne $staleHistoryDocument.sampled_at -or
+        $staleHistoryDocument.buckets[-1].peaks.memory.ram_used_percent -ne 50 -or
+        !(Find-Element 'replacement worker')) {
+        throw 'Control history did not save the retained stale reading from the current pane'
+    }
+    $existingHistory = & $Cli --pid $app.Id ssh-health-history --pane $remote --output-file $staleHistoryFile | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $existingHistory.ok -or [IO.File]::ReadAllText($staleHistoryFile) -cne $staleHistoryText) {
+        throw 'Control history overwrote an existing file'
+    }
+    Click-HealthSnapshot $save
+    Save-Json (Wait-OwnedDialog $title) 'stale-health.json'
+
+    $compareLive = 'Compare with saved SSH Health snapshot' + [char]0x2026
+    $baselineTitle = 'Choose baseline SSH Health snapshot'
+    Click-HealthSnapshot $compareLive
+    $baselineDialog = Wait-OwnedDialog $baselineTitle
+    $null = Wait-Until 'cancel the live comparison picker' { [FixtureDialog]::ClickButton($baselineDialog, 2) }
+    $null = Wait-Until 'canceling leaves live Health open' {
+        (Find-Element 'SSH Health panel') -and (Find-Element 'replacement worker')
+    }
+
+    [IO.File]::WriteAllText($mode, 'sample')
+    Click-HealthSnapshot 'Refresh processes'
+    $null = Wait-Until 'the live reading is current before comparing' {
+        (Find-Element 'replacement worker') -and
+            (-not (Find-Element 'The server rejected the SSH exec request for SSH Health'))
+    }
+    $invalidBaseline = Join-Path $State 'invalid-baseline.json'
+    [IO.File]::WriteAllText($invalidBaseline, '{"kind":"wrong-report"}')
+    Click-HealthSnapshot $compareLive
+    $baselineDialog = Wait-OwnedDialog $baselineTitle
+    $null = Wait-Until 'enter the invalid baseline' { [FixtureDialog]::SetFilename($baselineDialog, $invalidBaseline, '') }
+    $null = Wait-Until 'open the invalid baseline' { [FixtureDialog]::ClickButton($baselineDialog, 1) }
+    $null = Wait-Until 'an invalid baseline displays an error without closing live Health' {
+        (Find-Element "Could not compare SSH Health${dot}Opening baseline SSH Health snapshot: Choose an exported SSH Health snapshot") -and
+            (Find-Element 'SSH Health panel')
+    }
+
+    Click-HealthSnapshot $compareLive
+    $baselineDialog = Wait-OwnedDialog $baselineTitle
+    Set-Reading 'selected'
+    $null = Wait-Until 'live Health takes a newer reading while choosing the baseline' { Find-Element 'worker' }
+    $null = Wait-Until 'enter the baseline snapshot' { [FixtureDialog]::SetFilename($baselineDialog, $selectedPath, '') }
+    $null = Wait-Until 'open the baseline snapshot' { [FixtureDialog]::ClickButton($baselineDialog, 1) }
+    $null = Wait-Until 'the saved baseline is compared to the frozen live reading' {
+        (Find-Element 'SSH Health snapshot comparison') -and (Find-Element 'Frozen live reading') -and
+            (Find-Element "Available${dot}Before 6.0 MiB${dot}After 8.0 MiB${dot}Change +2.0 MiB")
+    }
+    if ((Control @('list')).sessions[0].id -ne $remote) { throw 'Live comparison changed the SSH pane' }
+    Click-HealthSnapshot ('Export comparison as Markdown' + [char]0x2026)
+    $liveExport = Wait-OwnedDialog 'Export SSH Health comparison as Markdown'
+    $liveMarkdown = Join-Path $State 'live-comparison.md'
+    $null = Wait-Until 'select the live comparison export location' { [FixtureDialog]::SetFilename($liveExport, $liveMarkdown, 'ssh-health-comparison.md') }
+    $null = Wait-Until 'accept the live comparison export' { [FixtureDialog]::ClickButton($liveExport, 1) }
+    $null = Wait-Until 'the exported report identifies the frozen live After reading' {
+        [IO.File]::Exists($liveMarkdown) -and
+            [IO.File]::ReadAllText($liveMarkdown).Contains('Snapshot ` Frozen live reading `')
+    }
+    $archiveName = 'full-health-comparison.json'
+    $archivePath = Join-Path $State $archiveName
+    $hiddenBaseline = Join-Path $State 'original-baseline.json'
+    [IO.File]::Move($selectedPath, $hiddenBaseline)
+    try {
+        Click-HealthSnapshot ('Save reopenable SSH Health comparison' + [char]0x2026)
+        Save-Json (Wait-OwnedDialog 'Save SSH Health comparison') $archiveName 'ssh-health-comparison.json'
+        $archiveText = [IO.File]::ReadAllText($archivePath)
+        $archive = $archiveText | ConvertFrom-Json
+        if ($archiveText.Contains($State) -or
+            $archive.kind -cne 'w11term-ssh-health-comparison' -or
+            $archive.schema_version -ne 1 -or
+            $archive.before.name -cne 'selected-health.json' -or
+            $archive.before.sample.memory.available_bytes -ne 6MB -or
+            $archive.before.sample.mounts[0].path_bytes_base64 -cne 'L2JhY2t1cP8=' -or
+            $archive.after.name -cne 'Frozen live reading' -or
+            $archive.after.sample.memory.available_bytes -ne 8MB) {
+            throw 'The comparison file did not preserve both frozen inputs'
+        }
+    } finally {
+        [IO.File]::Move($hiddenBaseline, $selectedPath)
+    }
+    Click-HealthSnapshot 'Return to SSH Health'
+    $null = Wait-Until 'returning restores the newer live Health reading' {
+        (Find-Element 'SSH Health panel') -and (Find-Element 'worker')
+    }
+
+    $historyTitle = 'Save SSH Health history'
+    Click-HealthSnapshot ($historyTitle + [char]0x2026)
+    $historyDialog = Wait-OwnedDialog $historyTitle
+    Set-Reading 'next'
+    $null = Wait-Until 'Health moves on while the history save dialog is open' {
+        Find-Element 'replacement worker'
+    }
+    $historyName = 'selected-health-history.json'
+    Save-Json $historyDialog $historyName 'ssh-health-history.json'
+    $historyPath = Join-Path $State $historyName
+    $history = [IO.File]::ReadAllText($historyPath) | ConvertFrom-Json
+    $lastBucket = $history.buckets[-1]
+    $sampledAt = [DateTimeOffset]::Parse($history.sampled_at, [Globalization.CultureInfo]::InvariantCulture)
+    if ($history.kind -cne 'w11term-ssh-health-history' -or $history.schema_version -ne 1 -or
+        $history.endpoint.host -cne $controlReport.endpoint.host -or
+        $history.endpoint.user -cne $controlReport.endpoint.user -or
+        $history.endpoint.port -ne $controlReport.endpoint.port -or
+        $history.bucket_seconds -ne 5 -or $history.buckets.Count -ne 24 -or
+        $null -ne $history.buckets[0].peaks -or $history.stale -or
+        $lastBucket.peaks.memory.ram_used_percent -ne 25 -or
+        $lastBucket.peaks.pressure.io_some_percent -ne 2.5 -or
+        $lastBucket.last_sampled_at -cne $history.sampled_at -or
+        $sampledAt.Offset -ne $sampledAt.ToLocalTime().Offset) {
+        throw 'The history export did not freeze the earlier charts and local sample time'
+    }
+
+    Run-Palette 'Diagnostics overview'
+    Click-HealthSnapshot ('Open saved diagnostic' + [char]0x2026)
+    $open = Wait-OwnedDialog 'Open saved diagnostic'
+    Select-DialogItem $open ([IO.Path]::GetFileName($selectedPath)) -IncludeOffscreen
+    $null = Wait-Until 'accept the Health snapshot' { [FixtureDialog]::ClickButton($open, 1) }
+    $null = Wait-Until 'the generic file picker reopens Health data' {
+        (Find-Element 'Saved SSH Health snapshot') -and (Find-Element '6.0 MiB available of 8.0 MiB')
+    }
+    Set-NativeExpansion 'CPU' $true
+    $null = Wait-Until 'loaded per-core values are accessible' { Find-Element 'CPU 0' }
+    Set-NativeExpansion 'CPU' $false
+    Set-NativeExpansion 'Processes' $true
+    $null = Wait-Until 'the saved process CPU reading and partial coverage are visible' {
+        (Find-Element 'worker (PID 42)') -and
+            (Find-Element "1 process${dot}Partial") -and
+            (Find-Element "160.0% CPU${dot}2.0 MiB resident")
+    }
+
+    Close-FixtureApp $app
+    $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--open-health-snapshot',('"' + $controlSnapshot + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'snapshot-launch.log')
+    $window = Wait-InputWindow
+    $null = Wait-Until 'offline snapshot has a control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $null = Wait-Until 'offline launch opens the snapshot' { Find-Element '6.0 MiB available of 8.0 MiB' }
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening a saved snapshot started a terminal session' }
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',$recordedPath)
+    $null = Wait-Until 'the timed recording opens as a saved history' { Find-Element 'Saved SSH Health history' }
+    Set-NativeExpansion 'CPU' $true
+    $null = Wait-Until 'the timed recording reopens offline with its CPU peak' {
+        Find-Element "Total CPU history${dot}Peak 50%"
+    }
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Reopening the timed recording started a shell' }
+    $comparison = & $Cli compare-ssh-health-history $recordedPath $historyPath | ConvertFrom-Json
+    $totalCpu = $comparison.measurements | Where-Object { $_.metric -ceq 'total_cpu' }
+    if ($LASTEXITCODE -ne 0 -or !$comparison.same_endpoint -or
+        $comparison.kind -cne 'w11term-ssh-health-history-comparison' -or
+        $comparison.before.measured_intervals -ne 2 -or $totalCpu.before.value -ne 50) {
+        throw 'The offline comparison did not read the timed recording and the saved sidebar history'
+    }
+    $sidebarRamPeak = ($history.buckets | ForEach-Object { $_.peaks.memory.ram_used_percent } |
+        Measure-Object -Maximum).Maximum * 100
+    $budget = & $Cli check-ssh-health-history $recordedPath $historyPath --max-ram-peak-increase-pp 100 --min-samples 1 |
+        ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $budget.outcome -cne 'passed' -or
+        $budget.checks[0].before.value -ne 2500 -or $budget.checks[0].after.value -ne $sidebarRamPeak -or
+        $budget.checks[0].observed_increase_basis_points -ne [Math]::Max(0, $sidebarRamPeak - 2500)) {
+        throw 'The offline budget did not compare the RAM peaks from the timed and sidebar histories'
+    }
+    $invalidHistoryPath = Join-Path $State 'malformed-health-history.json'
+    $history.buckets[-1].peaks.memory.ram_used_percent = 101
+    [IO.File]::WriteAllText($invalidHistoryPath, (ConvertTo-Json -InputObject $history -Depth 16))
+    $rejectedHistory = & $Cli --pid $app.Id open-diagnostic --window $windowId --kind health-history --file $invalidHistoryPath | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $rejectedHistory.ok -or $rejectedHistory.error -notmatch 'percentage outside') {
+        throw 'The history viewer accepted a malformed percentage'
+    }
+    $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',$historyPath)
+    if ($opened.kind -cne 'health-history' -or $opened.comparison) { throw 'Control did not identify the saved history' }
+    $savedTime = $sampledAt.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $null = Wait-Until 'saved history shows the capture time offline' {
+        (Find-Element 'Saved SSH Health history') -and (Find-Element "Last sampled $savedTime")
+    }
+    Set-NativeExpansion 'Memory' $true
+    Set-NativeExpansion 'Pressure stalls' $true
+    $null = Wait-Until 'saved history reuses chart labels and recorded peaks' {
+        (Find-Element "RAM used history${dot}Peak 25%") -and
+            (Find-Element "I/O some history${dot}Peak 2.50%")
+    }
+    $inspection = [IO.File]::ReadAllText($historyPath) | ConvertFrom-Json
+    $older = $inspection.buckets[-3]
+    $invariant = [Globalization.CultureInfo]::InvariantCulture
+    $afterMidnight = [DateTime]::new(2026, 7, 1, 0, 0, 5)
+    $latestTime = [DateTimeOffset]::new($afterMidnight, [TimeZoneInfo]::Local.GetUtcOffset($afterMidnight))
+    $olderTime = $latestTime.AddSeconds(-10)
+    $inspection.sampled_at = $latestTime.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant)
+    $inspection.buckets[-1].last_sampled_at = $inspection.sampled_at
+    $older.last_sampled_at = $olderTime.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant)
+    $older.peaks = $inspection.buckets[-1].peaks | ConvertTo-Json -Depth 16 | ConvertFrom-Json
+    $older.peaks.cpu.total_percent = 0
+    $older.peaks.memory.ram_used_percent = 74
+    $older.peaks.pressure.io_some_percent = 9.75
+    $older.peaks.network.interfaces = @([pscustomobject]@{
+        name = 'eth0'; ifindex = 12; receive_bytes_per_second = 4096; transmit_bytes_per_second = 0
+    })
+    $older.peaks.block_io.devices = @([pscustomobject]@{
+        name = 'nvme0n1'; device_number = '259:0'; device_sequence = 21
+        busy_percent = 60; read_bytes_per_second = 2048; write_bytes_per_second = 0
+    })
+    $inspection.buckets[-1].peaks.network.interfaces = @([pscustomobject]@{
+        name = 'eth0'; ifindex = 12; receive_bytes_per_second = 8192; transmit_bytes_per_second = 0
+    })
+    $inspection.buckets[-1].peaks.block_io.devices = @([pscustomobject]@{
+        name = 'nvme0n1'; device_number = '259:0'; device_sequence = 22
+        busy_percent = 35; read_bytes_per_second = 4096; write_bytes_per_second = 0
+    })
+    $inspection.buckets[-2].last_sampled_at = $null
+    $inspection.buckets[-2].peaks = $null
+    $inspectionPath = Join-Path $State 'inspect-health-history.json'
+    [IO.File]::WriteAllText($inspectionPath, (ConvertTo-Json -InputObject $inspection -Depth 16))
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',$inspectionPath)
+    Set-NativeExpansion 'Inspect interval' $true
+    $null = Wait-Until 'interval inspection initially shows the latest readings' {
+        Find-Element "RAM used${dot}25%"
+    }
+    $selector = 'SSH Health history interval'
+    $olderLabel = $olderTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+    Select-NativeComboItem $selector "10 s before latest${dot}$olderLabel" -Close
+    $olderStamp = $olderTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss.fff zzz', $invariant)
+    $null = Wait-Until 'the older interval shows its local timestamp, idle CPU, memory and pressure' {
+        (Find-Element "Last sample in interval${dot}$olderStamp") -and
+            (Find-Element "Total CPU${dot}0%") -and (Find-Element "RAM used${dot}74%") -and
+            (Find-Element "I/O some${dot}9.75%")
+    }
+    $null = Wait-Until 'the same interval distinguishes device identities and known zero rates' {
+        (Find-Element "eth0${dot}Interface index 12") -and
+            (Find-Element "RX 4.0 KiB/s${dot}TX 0 B/s") -and
+            (Find-Element "nvme0n1${dot}Device 259:0${dot}Sequence 21") -and
+            (Find-Element "60% busy${dot}Read 2.0 KiB/s${dot}Write 0 B/s")
+    }
+    Select-NativeComboItem $selector "5 s before latest${dot}No sample" -Close
+    $null = Wait-Until 'a missing interval clears earlier metrics' {
+        (Find-Element 'No readings were recorded in this interval.') -and !(Find-Element "RAM used${dot}74%")
+    }
+    Invoke-Button (Get-NativeMenuAction 'Jump to peak' "RAM used${dot}74%" -VisibleItem)
+    try {
+        $null = Wait-Until 'jumping to a peak restores its recorded interval and other readings' {
+            (Find-Element "Last sample in interval${dot}$olderStamp") -and
+                (Find-Element "RAM used${dot}74%") -and (Find-Element "I/O some${dot}9.75%")
+        }
+    } catch {
+        $chooser = Find-Element $selector ([System.Windows.Automation.ControlType]::ComboBox)
+        $selection = $chooser.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+        throw "$_ Selected interval: $($selection | ForEach-Object { $_.Current.Name })"
+    }
+    Click-HealthSnapshot 'Use interval as baseline'
+    $latestLabel = $latestTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+    Select-NativeComboItem $selector "Latest${dot}$latestLabel" -Close
+    $minus = [char]0x2212
+    $null = Wait-Until 'an interval baseline shows signed percentage point and throughput changes' {
+        (Find-Element "Baseline${dot}$olderStamp") -and
+            (Find-Element "RAM used${dot}Before 74%${dot}After 25%${dot}Change ${minus}49 pp") -and
+            (Find-Element "I/O some${dot}Before 9.75%${dot}After 2.50%${dot}Change ${minus}7.25 pp") -and
+            (Find-Element "RX Before 4.0 KiB/s${dot}After 8.0 KiB/s${dot}Change +4.0 KiB/s${dot}TX Before 0 B/s${dot}After 0 B/s${dot}Change 0 B/s")
+    }
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    $null = Wait-Until 'the filter hides unchanged directions and keeps recorded changes' {
+        (Find-Element "RX Before 4.0 KiB/s${dot}After 8.0 KiB/s${dot}Change +4.0 KiB/s") -and
+            !(Find-Element "RX Before 4.0 KiB/s${dot}After 8.0 KiB/s${dot}Change +4.0 KiB/s${dot}TX Before 0 B/s${dot}After 0 B/s${dot}Change 0 B/s") -and
+            !(Find-Element "Swap used${dot}Before Unavailable${dot}After Unavailable")
+    }
+    Click-HealthSnapshot ('Export interval comparison as Markdown' + [char]0x2026)
+    $intervalDialog = Wait-OwnedDialog 'Export SSH Health interval comparison as Markdown'
+    $intervalMarkdown = Join-Path $State 'interval-review.md'
+    $originalInspection = [IO.File]::ReadAllBytes($inspectionPath)
+    try {
+        [IO.File]::WriteAllText($inspectionPath, '{"kind":"changed after opening"}')
+        $null = Wait-Until 'choose the interval report path' {
+            [FixtureDialog]::SetFilename($intervalDialog, $intervalMarkdown, 'ssh-health-interval-comparison.md')
+        }
+        $null = Wait-Until 'save the interval report' { [FixtureDialog]::ClickButton($intervalDialog, 1) }
+        $null = Wait-Until 'the interval report was saved' { [IO.File]::Exists($intervalMarkdown) }
+    } finally {
+        [IO.File]::WriteAllBytes($inspectionPath, $originalInspection)
+    }
+    $intervalText = [IO.File]::ReadAllText($intervalMarkdown)
+    $latestStamp = $latestTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss.fff zzz', $invariant)
+    if (-not $intervalText.StartsWith('# SSH Health interval comparison') -or
+        !$intervalText.Contains("Before${dot}10 s before latest interval${dot}$olderStamp") -or
+        !$intervalText.Contains("After${dot}Latest interval${dot}$latestStamp") -or
+        !$intervalText.Contains("Scope${dot}Changes only") -or
+        !$intervalText.Contains("Before 74%${dot}After 25%${dot}Change ${minus}49 pp") -or
+        $intervalText.Contains('TX Before 0 B/s') -or $intervalText.Contains($State)) {
+        throw 'Markdown did not preserve the displayed interval comparison and filter'
+    }
+    Select-NativeComboItem $selector "10 s before latest${dot}$olderLabel" -Close
+    $null = Wait-Until 'comparing an interval with itself shows the empty changes state' {
+        (Find-Element 'No differences in the readings') -and !(Find-Element "RAM used${dot}Before 74%${dot}After 74%${dot}Change 0 pp")
+    }
+    Select-NativeComboItem $selector "5 s before latest${dot}No sample" -Close
+    $null = Wait-Until 'comparing with a gap shows unavailable readings without a delta' {
+        (Find-Element 'No readings were recorded in this interval.') -and
+            (Find-Element "RAM used${dot}Before 74%${dot}After Unavailable")
+    }
+    Click-HealthSnapshot 'Clear interval baseline'
+    $null = Wait-Until 'clearing the baseline restores the gap without comparison rows' {
+        (Find-Element 'No readings were recorded in this interval.') -and
+            !(Find-Element 'Changes only') -and
+            !(Find-Element "RAM used${dot}Before 74%${dot}After Unavailable")
+    }
+    Click-HealthSnapshot 'Return to diagnostics overview'
+    Click-HealthSnapshot "Reopen $historyName"
+    $null = Wait-Until 'recent diagnostics reopens the history' { Find-Element "Last sampled $savedTime" }
+    Click-HealthSnapshot 'Return to diagnostics overview'
+    Click-HealthSnapshot ('Open saved diagnostic' + [char]0x2026)
+    $open = Wait-OwnedDialog 'Open saved diagnostic'
+    Select-DialogItem $open ([IO.Path]::GetFileName($historyPath)) -IncludeOffscreen
+    $null = Wait-Until 'open the saved Health history' { [FixtureDialog]::ClickButton($open, 1) }
+    $null = Wait-Until 'the generic picker recognizes saved Health history JSON' { Find-Element "Last sampled $savedTime" }
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening a Health history started a terminal session' }
+
+    $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',$recordedPath,'--compare-with',$inspectionPath)
+    if ($opened.kind -cne 'health-history' -or !$opened.comparison) { throw 'The control receipt did not identify the history pair' }
+    $null = Wait-Until 'both saved histories open in a single comparison' {
+        (Find-Element 'SSH Health history comparison') -and
+            (Find-Element "Before${dot}recorded-health.json") -and (Find-Element "After${dot}inspect-health-history.json")
+    }
+    Select-NativeComboItem 'History resource group' 'Memory' -Close
+    $comparisonPeakTime = $olderTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+    $null = Wait-Until 'history comparison shows the memory peaks, shared scale, and timestamp' {
+        (Find-Element "Before 25%${dot}After 74%${dot}Change +49 pp") -and
+            (Find-Element "Before history${dot}Peak 25%") -and (Find-Element "After history${dot}Peak 74%") -and
+            (Find-Element "5 s per interval${dot}Shared scale 0$([char]0x2013)100%") -and
+            (Get-NativeTextLabels | Where-Object { $_.StartsWith("After peak 74%${dot}") -and $_.EndsWith($comparisonPeakTime) })
+    }
+    $comparisonFilter = Wait-Until 'comparison measurement filter' {
+        Find-Element 'Filter history measurements' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $comparisonFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('absent measurement')
+    $null = Wait-Until 'the filter hides peak rows' { Find-Element 'No matching measurements' }
+    $comparisonFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('RAM')
+    $null = Wait-Until 'the filter restores the matching peak row' { Find-Element "After history${dot}Peak 74%" }
+    Click-HealthSnapshot 'Swap Before and After histories'
+    $null = Wait-Until 'swapping keeps the selected metric and reverses the delta' {
+        (Find-Element "Before${dot}inspect-health-history.json") -and
+            (Find-Element "Before 74%${dot}After 25%${dot}Change $([char]0x2212)49 pp") -and
+            (Find-Element "Before history${dot}Peak 74%")
+    }
+    $historyArchiveName = 'saved-history-comparison.json'
+    $historyArchive = Join-Path $State $historyArchiveName
+    $sources = @($inspectionPath, $recordedPath)
+    try {
+        foreach ($source in $sources) { [IO.File]::Move($source, "$source.moved") }
+        (Wait-CheckBox 'Changes only' Off).Toggle()
+        Click-HealthSnapshot ('Export history comparison as Markdown' + [char]0x2026)
+        $markdownDialog = Wait-OwnedDialog 'Export SSH Health history comparison as Markdown'
+        $historyMarkdownPath = Join-Path $State 'history-peak-review.md'
+        $null = Wait-Until 'choose the history Markdown path' {
+            [FixtureDialog]::SetFilename($markdownDialog, $historyMarkdownPath, 'ssh-health-history-comparison.md')
+        }
+        $null = Wait-Until 'save the history Markdown' { [FixtureDialog]::ClickButton($markdownDialog, 1) }
+        $null = Wait-Until 'history Markdown is saved' { [IO.File]::Exists($historyMarkdownPath) }
+        $historyMarkdown = [IO.File]::ReadAllText($historyMarkdownPath)
+        if (!$historyMarkdown.StartsWith('# SSH Health history comparison') -or
+            !$historyMarkdown.Contains('Before' + $dot + [char]96 + ' inspect-health-history.json ') -or
+            !$historyMarkdown.Contains('After' + $dot + [char]96 + ' recorded-health.json ') -or
+            !$historyMarkdown.Contains('Scope' + $dot + 'Changes only') -or
+            !$historyMarkdown.Contains('Before 74%' + $dot + '2 intervals measured' + $dot + $comparisonPeakTime) -or
+            !$historyMarkdown.Contains("Change $([char]0x2212)49 pp") -or
+            !$historyMarkdown.Contains('## Pressure stalls') -or
+            $historyMarkdown.Contains($State)) {
+            throw 'The history Markdown did not preserve the displayed order, coverage, and changes across resources'
+        }
+
+        Click-HealthSnapshot ('Save reopenable SSH Health history comparison' + [char]0x2026)
+        Save-Json (Wait-OwnedDialog 'Save SSH Health history comparison') $historyArchiveName 'ssh-health-history-comparison.json'
+        $archiveText = [IO.File]::ReadAllText($historyArchive)
+        $savedHistoryPair = $archiveText | ConvertFrom-Json
+        if ($archiveText.Contains($State) -or
+            $savedHistoryPair.kind -cne 'w11term-ssh-health-history-comparison-archive' -or
+            $savedHistoryPair.before.name -cne 'inspect-health-history.json' -or
+            $savedHistoryPair.after.name -cne 'recorded-health.json' -or
+            $savedHistoryPair.before.history.buckets[-3].peaks.memory.ram_used_percent -ne 74) {
+            throw 'The history archive did not preserve the compared recordings and their displayed order'
+        }
+        $openedArchive = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history-comparison','--file',$historyArchive)
+        if ($openedArchive.kind -cne 'health-history-comparison' -or !$openedArchive.comparison) {
+            throw 'The control receipt did not identify the history archive'
+        }
+        $null = Wait-Until 'the history archive reopens with both original files moved' {
+            (Find-Element "Before${dot}inspect-health-history.json") -and (Find-Element "After${dot}recorded-health.json")
+        }
+        Select-NativeComboItem 'History resource group' 'Memory' -Close
+        $null = Wait-Until 'the archive retains the reversed memory delta and both charts' {
+            (Find-Element "Before 74%${dot}After 25%${dot}Change $([char]0x2212)49 pp") -and
+                (Find-Element "Before history${dot}Peak 74%") -and (Find-Element "After history${dot}Peak 25%")
+        }
+        Click-HealthSnapshot 'Return to diagnostics overview'
+        Click-HealthSnapshot ('Open saved diagnostic' + [char]0x2026)
+        $open = Wait-OwnedDialog 'Open saved diagnostic'
+        Select-DialogItem $open $historyArchiveName -IncludeOffscreen
+        $null = Wait-Until 'open the shared history archive' { [FixtureDialog]::ClickButton($open, 1) }
+        $null = Wait-Until 'the generic picker recognizes the history archive' {
+            (Find-Element 'SSH Health history comparison') -and (Find-Element "Before${dot}inspect-health-history.json") -and
+                (Find-Element "After${dot}recorded-health.json")
+        }
+    } finally {
+        foreach ($source in $sources) {
+            if ([IO.File]::Exists("$source.moved")) { [IO.File]::Move("$source.moved", $source) }
+        }
+    }
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Comparing Health histories started a terminal session' }
+    Click-HealthSnapshot 'Return to diagnostics overview'
+    $historyPair = "SSH Health histories${dot}inspect-health-history.json $([char]0x2192) recorded-health.json"
+    Invoke-Button (Wait-Until 'recent diagnostics lists the compared histories in their new order' {
+        Find-Element "Reopen comparison $historyPair" $button
+    })
+    $null = Wait-Until 'the recent comparison reopens both histories in order' {
+        (Find-Element "Before${dot}inspect-health-history.json") -and (Find-Element "After${dot}recorded-health.json")
+    }
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',$recordedPath,'--compare-with',$recordedPath)
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    $null = Wait-Until 'identical histories have no changes to show' { Find-Element 'No matching measurements' }
+
+    $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-snapshot','--file',$stalePath)
+    if ($opened.kind -cne 'health-snapshot' -or $opened.comparison) { throw 'The control receipt did not identify the saved snapshot' }
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $snapshot = [IO.File]::ReadAllText($stalePath) | ConvertFrom-Json
+    $stamp = [DateTimeOffset]::Parse($snapshot.sampled_at, $culture).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $culture)
+    $null = Wait-Until 'the stale snapshot displays Windows local time without an SSH session' {
+        (Find-Element "Stale${dot}Sampled $stamp") -and (Find-Element '8.0 MiB available of 16.0 MiB')
+    }
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Reopening through the control pipe started a terminal session' }
+
+    $winterFile = Join-Path $State 'winter-health.json'
+    $summerFile = Join-Path $State 'summer-health.json'
+    $before = [IO.File]::ReadAllText($selectedPath) | ConvertFrom-Json
+    $before.sampled_at = '2026-01-15T07:30:00+00:00'
+    $before.previous_sampled_at = '2026-01-15T07:29:00+00:00'
+    $snapshot.sampled_at = '2026-07-15T06:30:00+00:00'
+    $snapshot.previous_sampled_at = '2026-07-15T06:29:00+00:00'
+    foreach ($source in @(@{Path=$winterFile; Sample=$before}, @{Path=$summerFile; Sample=$snapshot})) {
+        [IO.File]::WriteAllText($source.Path, (ConvertTo-Json -InputObject $source.Sample -Depth 16))
+    }
+    $winter = [DateTimeOffset]::Parse($before.sampled_at, $culture).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $culture)
+    $summer = [DateTimeOffset]::Parse($snapshot.sampled_at, $culture).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $culture)
+    $previous = [DateTimeOffset]::Parse($snapshot.previous_sampled_at, $culture).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $culture)
+    $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-snapshot','--file',$winterFile)
+    $null = Wait-Until 'a standalone snapshot converts its on-disk UTC timestamp to local time' {
+        Find-Element "Sampled $winter"
+    }
+    $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-snapshot','--file',$winterFile,'--compare-with',$summerFile)
+    if ($opened.kind -cne 'health-snapshot' -or -not $opened.comparison) { throw 'The control receipt did not identify the comparison' }
+    $null = Wait-Until 'the comparison renders both samples in Windows local time and computes a memory delta' {
+        (Find-Element 'SSH Health snapshot comparison') -and
+            (Find-Element "Before${dot}Sampled $winter") -and
+            (Find-Element "After${dot}Stale${dot}Sampled $summer") -and
+            (Find-Element "After${dot}Previous sample $previous") -and
+            (Find-Element "Available${dot}Before 6.0 MiB${dot}After 8.0 MiB${dot}Change +2.0 MiB")
+    }
+    $null = Wait-Until 'the comparison distinguishes a missing network sample' { Find-Element "Before 1 interface${dot}After Unavailable" }
+    Set-NativeExpansion 'Network' $true
+    $null = Wait-Until 'the comparison retains the last known interface rate' { Find-Element 'eth0' }
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Comparing snapshots started a terminal session' }
+
+    Click-HealthSnapshot 'Return to diagnostics overview'
+    $pair = "SSH Health snapshots${dot}winter-health.json $([char]0x2192) summer-health.json"
+    Invoke-Button (Wait-Until 'the comparison is listed in recent diagnostics' {
+        Find-Element "Reopen comparison $pair" $button
+    })
+    $null = Wait-Until 'recent diagnostics can reopen the Health comparison' {
+        Find-Element "After${dot}Stale${dot}Sampled $summer"
+    }
+
+    Click-HealthSnapshot 'Return to diagnostics overview'
+    $compareLabel = 'Compare saved diagnostics' + [char]0x2026
+    $menuItem = [System.Windows.Automation.ControlType]::MenuItem
+    $menuAttempt = [Diagnostics.Stopwatch]::new()
+    Invoke-Button (Wait-Until 'the diagnostic comparison command is visible' {
+        $command = Find-Element $compareLabel $menuItem -Visible
+        if ($command -and $command.Current.IsEnabled) { return $command }
+        if (!$menuAttempt.IsRunning -or $menuAttempt.ElapsedMilliseconds -ge 500) {
+            $trigger = Find-Element 'More diagnostic file actions' $button -Visible
+            if ($trigger -and $trigger.Current.IsEnabled) {
+                Invoke-Button $trigger
+                $menuAttempt.Restart()
+            }
+        }
+    })
+    foreach ($source in @(@{Title='Choose baseline diagnostic'; Path=$winterFile}, @{Title='Choose after SSH Health snapshot'; Path=$summerFile})) {
+        $picker = Wait-OwnedDialog $source.Title
+        $null = Wait-Until "enter the $($source.Title) file path" {
+            [FixtureDialog]::SetFilename($picker, $source.Path, '') -or
+                [FixtureDialog]::SetCommonDialogFilename($picker, $source.Path)
+        }
+        $null = Wait-Until "accept the $($source.Title) file" { [FixtureDialog]::ClickButton($picker, 1) }
+    }
+    $null = Wait-Until 'the file pickers reopen both Health snapshots together' {
+        (Find-Element "Before${dot}Sampled $winter") -and (Find-Element "After${dot}Stale${dot}Sampled $summer")
+    }
+
+    Set-NativeExpansion 'Memory' $true
+    $null = Wait-Until 'all readings are initially displayed' { Find-Element 'Swap total' }
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    $null = Wait-Until 'the filter keeps changed rows and hides unchanged rows' {
+        (Find-Element 'Total memory') -and (-not (Find-Element 'Swap total'))
+    }
+    (Wait-CheckBox 'Changes only' On).Toggle()
+    $null = Wait-Until 'clearing the filter restores unchanged rows in the same section' {
+        Find-Element 'Swap total'
+    }
+    Set-NativeExpansion 'Memory' $false
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    Set-NativeExpansion 'Network' $true
+    $null = Wait-Until 'the filter keeps a network device present in only one sample' {
+        (Find-Element 'eth0') -and (Find-Element "Before 1 interface${dot}After Unavailable")
+    }
+
+    $exportTitle = 'Export SSH Health comparison as Markdown'
+    $exportButton = 'Export comparison as Markdown' + [char]0x2026
+    $markdownPath = Join-Path $State 'reviewed-health.md'
+    Click-HealthSnapshot $exportButton
+    $exportDialog = Wait-OwnedDialog $exportTitle
+    $null = Wait-Until 'cancel Markdown export' { [FixtureDialog]::ClickButton($exportDialog, 2) }
+    if ([IO.File]::Exists((Join-Path $State 'ssh-health-comparison.md'))) { throw 'Cancelled Markdown export left a report' }
+    Click-HealthSnapshot $exportButton
+    $exportDialog = Wait-OwnedDialog $exportTitle
+    $null = Wait-Until 'choose the Markdown export path' {
+        [FixtureDialog]::SetFilename($exportDialog, $markdownPath, 'ssh-health-comparison.md')
+    }
+    $original = [IO.File]::ReadAllBytes($winterFile)
+    try {
+        [IO.File]::WriteAllText($winterFile, '{"kind":"modified after viewing"}')
+        $null = Wait-Until 'save the frozen Markdown comparison' { [FixtureDialog]::ClickButton($exportDialog, 1) }
+        $null = Wait-Until 'the Markdown report was saved' { [IO.File]::Exists($markdownPath) }
+    } finally {
+        [IO.File]::WriteAllBytes($winterFile, $original)
+    }
+    $markdown = [IO.File]::ReadAllText($markdownPath)
+    foreach ($line in @(
+        '# SSH Health snapshot comparison',
+        ('- Snapshot ` winter-health.json `'),
+        "- Sampled $winter",
+        "- Sampled $summer (stale)",
+        "- Previous sample $previous",
+        "Available${dot}Before 6.0 MiB${dot}After 8.0 MiB${dot}Change +2.0 MiB",
+        "RX${dot}Before 2.0 KiB/s${dot}After Unavailable",
+        'Swap total',
+        '## Processes'
+    )) {
+        if (!$markdown.Contains($line)) { throw "Missing comparison report text '$line'" }
+    }
+    if ($markdown.Contains($State)) { throw 'Markdown report exposed the absolute local source path' }
+
+    $sameReadings = Join-Path $State 'same-health.json'
+    [IO.File]::Copy($winterFile, $sameReadings)
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-snapshot','--file',$winterFile,'--compare-with',$sameReadings)
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    $null = Wait-Until 'identical measurements show an empty filter result' {
+        (Find-Element 'No differences in the readings') -and (-not (Find-Element 'Total memory'))
+    }
+    [IO.File]::Move($selectedPath, $hiddenBaseline)
+    try {
+        $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-comparison','--file',$archivePath)
+        if ($opened.kind -cne 'health-comparison' -or -not $opened.comparison) { throw 'The control receipt did not identify a comparison file' }
+        $null = Wait-Until 'the saved comparison reopens with the original baseline absent' {
+            (Find-Element 'SSH Health snapshot comparison') -and (Find-Element 'Frozen live reading') -and
+                (Find-Element "Available${dot}Before 6.0 MiB${dot}After 8.0 MiB${dot}Change +2.0 MiB")
+        }
+        Click-HealthSnapshot 'Return to diagnostics overview'
+        Click-HealthSnapshot ('Open saved diagnostic' + [char]0x2026)
+        $open = Wait-OwnedDialog 'Open saved diagnostic'
+        Select-DialogItem $open ([IO.Path]::GetFileName($archivePath)) -IncludeOffscreen
+        $null = Wait-Until 'open the comparison JSON' { [FixtureDialog]::ClickButton($open, 1) }
+        $null = Wait-Until 'the generic picker recognizes the self-contained comparison' {
+            (Find-Element 'SSH Health snapshot comparison') -and (Find-Element 'selected-health.json')
+        }
+        if ((Control @('list')).sessions.Count -ne 0) { throw 'The comparison file opened a terminal session' }
+    } finally {
+        [IO.File]::Move($hiddenBaseline, $selectedPath)
+    }
+} catch {
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+} finally {
+    Close-FixtureApp $app
+}

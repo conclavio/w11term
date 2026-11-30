@@ -1,0 +1,1661 @@
+use super::*;
+use std::num::NonZeroU32;
+use w11term::ssh::health::{
+    CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerId, ContainerUsage, InvocationId,
+    JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter, JournalSeverity, LogFollow,
+    LogRange, ProcessDetails, Service, ServiceDependency, ServiceDetails, ServiceMainProcess,
+    ServiceRunList, ServiceUnit, SystemdTimer, Target,
+};
+
+mod boots;
+mod container_details;
+mod history;
+mod inspection;
+mod log;
+mod service_dependencies;
+mod service_details;
+mod service_runs;
+mod timers;
+pub(super) use history::{range_caption, range_label};
+pub(super) use log::offline as saved_log;
+pub(super) use w11term::ssh::health::log_snapshot::SYSTEM_JOURNAL_SOURCE as SYSTEM_JOURNAL;
+
+const PAGE: usize = 20;
+const MAX_DEPENDENCY_DEPTH: usize = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Systemd,
+    Docker,
+}
+
+struct Labels {
+    title: &'static str,
+    plural: &'static str,
+    filter: &'static str,
+    refresh_list: &'static str,
+    log_action: &'static str,
+    loading_list: &'static str,
+    log: LogLabels,
+}
+
+struct LogLabels {
+    name: &'static str,
+    refresh: &'static str,
+    loading: &'static str,
+    empty: &'static str,
+    lines: usize,
+}
+
+const SYSTEM_LOG_LABELS: LogLabels = LogLabels {
+    name: SYSTEM_JOURNAL,
+    refresh: "Refresh system journal",
+    loading: "Reading system journal…",
+    empty: "No system journal entries available to this SSH account",
+    lines: JOURNAL_LINES,
+};
+
+const INVOCATION_LOG_LABELS: LogLabels = LogLabels {
+    name: "Invocation journal",
+    refresh: "Refresh invocation journal",
+    loading: "Reading invocation journal…",
+    empty: "No journal entries for this service invocation",
+    lines: JOURNAL_LINES,
+};
+
+impl Kind {
+    fn labels(self) -> &'static Labels {
+        match self {
+            Self::Systemd => &Labels {
+                title: "Services",
+                plural: "services",
+                filter: "Filter systemd services",
+                refresh_list: "Refresh systemd services",
+                log_action: "Journal for",
+                loading_list: "Reading systemd services…",
+                log: LogLabels {
+                    name: "Service journal",
+                    refresh: "Refresh service journal",
+                    loading: "Reading service journal…",
+                    empty: "No journal entries available for this service",
+                    lines: JOURNAL_LINES,
+                },
+            },
+            Self::Docker => &Labels {
+                title: "Containers",
+                plural: "containers",
+                filter: "Filter Docker containers",
+                refresh_list: "Refresh Docker containers",
+                log_action: "Logs for",
+                loading_list: "Reading Docker containers…",
+                log: LogLabels {
+                    name: "Container logs",
+                    refresh: "Refresh container logs",
+                    loading: "Reading container logs…",
+                    empty: "No logs available for this container",
+                    lines: CONTAINER_LOG_LINES,
+                },
+            },
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum InventoryTarget {
+    Service(ServiceUnit),
+    Container(ContainerId),
+}
+
+impl InventoryTarget {
+    pub(super) fn kind(&self) -> Kind {
+        match self {
+            Self::Service(_) => Kind::Systemd,
+            Self::Container(_) => Kind::Docker,
+        }
+    }
+
+    pub(super) fn noun(&self) -> &'static str {
+        match self {
+            Self::Service(_) => "service",
+            Self::Container(_) => "container",
+        }
+    }
+
+    pub(super) fn id(&self) -> &str {
+        match self {
+            Self::Service(unit) => unit.name(),
+            Self::Container(id) => id.full(),
+        }
+    }
+
+    fn available(&self) -> bool {
+        match self {
+            Self::Service(unit) => unit.has_journal(),
+            Self::Container(_) => true,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum LogSource {
+    SystemJournal(JournalFilter),
+    Target(InventoryTarget),
+    Invocation(ServiceUnit, InvocationId),
+}
+
+impl LogSource {
+    fn journal_filter(&self) -> Option<&JournalFilter> {
+        match self {
+            Self::SystemJournal(filter) => Some(filter),
+            Self::Target(_) | Self::Invocation(..) => None,
+        }
+    }
+
+    fn follow(&self, target: Target) -> anyhow::Result<LogFollow> {
+        match self {
+            Self::SystemJournal(filter) => target.follow_journal(Journal::System(filter)),
+            Self::Invocation(unit, id) => target.follow_journal(Journal::Invocation(unit, id)),
+            Self::Target(InventoryTarget::Service(unit)) => {
+                target.follow_service_journal(unit.clone())
+            }
+            Self::Target(InventoryTarget::Container(id)) => {
+                Ok(target.follow_container_logs(id.clone()))
+            }
+        }
+    }
+
+    fn log_snapshot(
+        self,
+        target: Target,
+        range: Option<LogRange>,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> anyhow::Result<log::Snapshot> {
+        if let Some(range) = range {
+            let file = match self {
+                Self::SystemJournal(filter) => {
+                    target.journal_range_blocking(Journal::System(&filter), range, &mut cancel)
+                }
+                Self::Invocation(unit, id) => target.journal_range_blocking(
+                    Journal::Invocation(&unit, &id),
+                    range,
+                    &mut cancel,
+                ),
+                Self::Target(InventoryTarget::Service(unit)) => {
+                    target.service_log_range_blocking(unit, range, &mut cancel)
+                }
+                Self::Target(InventoryTarget::Container(id)) => {
+                    target.container_log_range_blocking(id, range, &mut cancel)
+                }
+            }?;
+            log::Snapshot::from_file(file, &mut cancel)
+        } else {
+            let text = match self {
+                Self::SystemJournal(filter) => {
+                    target.journal_blocking(Journal::System(&filter), cancel)
+                }
+                Self::Invocation(unit, id) => {
+                    target.journal_blocking(Journal::Invocation(&unit, &id), cancel)
+                }
+                Self::Target(InventoryTarget::Service(unit)) => {
+                    target.service_journal_blocking(unit, cancel)
+                }
+                Self::Target(InventoryTarget::Container(id)) => {
+                    target.container_logs_blocking(id, cancel)
+                }
+            }?;
+            Ok(log::Snapshot::new(&text))
+        }
+    }
+}
+
+pub enum Action {
+    Open(Kind),
+    Back,
+    Refresh,
+    Filter(String),
+    Page(usize),
+    Log(Arc<()>, InventoryTarget),
+    Inspect(Arc<()>, InventoryTarget),
+    OpenUnitFile(Arc<()>, String),
+    OpenInvocation(Arc<()>, InvocationId),
+    OpenServiceRuns(Arc<()>),
+    OpenServiceDependencies(Arc<()>),
+    ServiceDependencies(Arc<()>, service_dependencies::Action),
+    InspectMainProcess(Arc<()>, ServiceMainProcess),
+    BrowseMainProcessDirectory(Arc<()>),
+    MonitorContainerUsage(Arc<()>, bool),
+    SystemJournal(Arc<()>),
+    OpenTimers(Arc<()>),
+    TimerList(Arc<()>, timers::Action),
+    OpenTimerJournal(Arc<()>, String, ServiceUnit),
+    JournalSeverity(Arc<()>, JournalSeverity),
+    JournalBoots(Arc<()>, boots::Action),
+    History(Arc<()>, history::Action),
+    Document(Arc<()>, log::Action),
+    Finished(Arc<()>, Result<Data, String>),
+}
+
+pub enum Data {
+    List(Vec<Row>),
+    Log(log::Snapshot, Option<LogRange>, JournalFilter),
+    JournalBoots(Vec<JournalBoot>),
+    Timers(Vec<SystemdTimer>),
+    ProcessService(ServiceUnit),
+    Details(inspection::Details),
+    MainProcess(Box<ProcessDetails>),
+    ServiceRuns(ServiceRunList),
+    ServiceDependencies(Vec<ServiceDependency>),
+    ContainerUsage(Option<Box<ContainerUsage>>),
+}
+
+pub struct Row {
+    target: InventoryTarget,
+    name: String,
+    status: String,
+    description: String,
+}
+
+struct Pending {
+    ticket: Arc<()>,
+    _cancel: oneshot::Sender<()>,
+    request: Request,
+}
+
+#[derive(Clone)]
+enum Request {
+    Inventory(Kind),
+    Log(LogSource, Option<LogRange>),
+    JournalBoots,
+    Timers,
+    ProcessService(NonZeroU32, u64),
+    Inspect(InventoryTarget),
+    MainProcess(ServiceMainProcess),
+    ServiceRuns(ServiceUnit),
+    ServiceDependencies(ServiceUnit),
+    ContainerUsage(ContainerId),
+}
+
+impl Request {
+    fn run(self, target: Target, canceled: oneshot::Receiver<()>) -> anyhow::Result<Data> {
+        match self {
+            Self::Log(source, range) => {
+                let filter = source.journal_filter().cloned().unwrap_or_default();
+                let snapshot = source.log_snapshot(target, range, canceled)?;
+                Ok(Data::Log(snapshot, range, filter))
+            }
+            Self::Inventory(Kind::Systemd) => target
+                .services_blocking(canceled)
+                .map(|rows| Data::List(rows.into_iter().map(Row::from).collect())),
+            Self::Inventory(Kind::Docker) => target
+                .containers_blocking(canceled)
+                .map(|rows| Data::List(rows.into_iter().map(Row::from).collect())),
+            Self::JournalBoots => target
+                .journal_boots_blocking(canceled)
+                .map(Data::JournalBoots),
+            Self::Timers => target.systemd_timers_blocking(canceled).map(Data::Timers),
+            Self::ProcessService(pid, started) => target
+                .process_service_blocking(pid, started, canceled)
+                .map(Data::ProcessService),
+            Self::Inspect(InventoryTarget::Container(id)) => target
+                .container_details_blocking(id, canceled)
+                .map(|details| Data::Details(inspection::Details::Container(Box::new(details)))),
+            Self::Inspect(InventoryTarget::Service(unit)) => target
+                .service_details_blocking(unit, canceled)
+                .map(|details| Data::Details(inspection::Details::Service(Box::new(details)))),
+            Self::MainProcess(process) => target
+                .service_main_process_blocking(process, canceled)
+                .map(|details| Data::MainProcess(Box::new(details))),
+            Self::ServiceRuns(unit) => target
+                .service_runs_blocking(unit, canceled)
+                .map(Data::ServiceRuns),
+            Self::ServiceDependencies(unit) => target
+                .service_dependencies_blocking(unit, canceled)
+                .map(Data::ServiceDependencies),
+            Self::ContainerUsage(id) => target
+                .container_usage_blocking(id, canceled)
+                .map(|usage| Data::ContainerUsage(usage.map(Box::new))),
+        }
+    }
+}
+
+impl From<Service> for Row {
+    fn from(service: Service) -> Self {
+        let (mut status, description) = service.runtime.map_or_else(
+            || ("Not loaded".into(), String::new()),
+            |state| {
+                (
+                    format!("{} · {} ({})", state.active, state.sub, state.load),
+                    state.description,
+                )
+            },
+        );
+        if let Some(installed) = service.installed {
+            status.push_str(" · ");
+            status.push_str(&installed);
+        }
+        Self {
+            name: service.unit.name().into(),
+            target: InventoryTarget::Service(service.unit),
+            status,
+            description,
+        }
+    }
+}
+
+impl From<Container> for Row {
+    fn from(container: Container) -> Self {
+        let mut description = container.image;
+        if !container.ports.is_empty() {
+            description.push_str(" · ");
+            description.push_str(&container.ports);
+        }
+        Self {
+            name: container.name,
+            target: InventoryTarget::Container(container.id),
+            status: format!("{} · {}", container.state, container.status),
+            description,
+        }
+    }
+}
+
+pub(super) struct Browser {
+    kind: Kind,
+    visit: Arc<()>,
+    query: String,
+    page: usize,
+    rows: Vec<Row>,
+    matches: Vec<usize>,
+    selected: Option<(LogSource, String)>,
+    log: Option<log::Document>,
+    loaded_filter: JournalFilter,
+    boots: boots::Picker,
+    resume_follow_on_load: bool,
+    start_range: Option<LogRange>,
+    return_label: &'static str,
+    direct: bool,
+    process: Option<(NonZeroU32, u64)>,
+    inspection: Option<inspection::Inspection>,
+    inspection_path: Vec<inspection::Inspection>,
+    timers: Option<timers::Picker>,
+    return_browser: Option<Box<Browser>>,
+    history: history::History,
+    pending: Option<Pending>,
+    started: bool,
+    list_loaded: bool,
+    error: Option<String>,
+    action_review: Option<Arc<inventory_control::Review>>,
+    refresh_state: bool,
+}
+
+fn message(action: Action) -> Message {
+    Message::Health(super::Action::Inventory(action))
+}
+
+#[derive(Clone, Copy)]
+pub enum LogDestination {
+    SystemJournal,
+    Service,
+    Docker,
+}
+
+impl LogDestination {
+    pub(in crate::app) fn menu(
+        sender: LocalSender<Message>,
+        select: impl Fn(Self) -> Message + 'static,
+    ) -> Menu {
+        Menu::new(
+            [
+                MenuItem::item("system", SYSTEM_JOURNAL),
+                MenuItem::item("service", "Service journal"),
+                MenuItem::item("docker", "Docker logs"),
+            ],
+            sender.callback(move |label: String| match label.as_str() {
+                SYSTEM_JOURNAL => select(Self::SystemJournal),
+                "Service journal" => select(Self::Service),
+                "Docker logs" => select(Self::Docker),
+                _ => Message::ControlIdle,
+            }),
+        )
+    }
+
+    pub(super) fn browser(self, range: LogRange, return_label: &'static str) -> Browser {
+        let kind = match self {
+            Self::SystemJournal | Self::Service => Kind::Systemd,
+            Self::Docker => Kind::Docker,
+        };
+        let mut browser = Browser {
+            start_range: Some(range),
+            return_label,
+            ..Browser::new(kind)
+        };
+        if matches!(self, Self::SystemJournal) {
+            browser.direct = true;
+            browser.select_log(
+                LogSource::SystemJournal(JournalFilter::default()),
+                SYSTEM_JOURNAL.into(),
+            );
+        }
+        browser
+    }
+}
+
+impl Browser {
+    pub(super) fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            visit: Arc::new(()),
+            query: String::new(),
+            page: 0,
+            rows: Vec::new(),
+            matches: Vec::new(),
+            selected: None,
+            log: None,
+            loaded_filter: JournalFilter::default(),
+            boots: boots::Picker::default(),
+            resume_follow_on_load: false,
+            start_range: None,
+            return_label: "Back to Health",
+            direct: false,
+            process: None,
+            inspection: None,
+            inspection_path: Vec::new(),
+            timers: None,
+            return_browser: None,
+            history: history::History::default(),
+            pending: None,
+            started: false,
+            list_loaded: false,
+            error: None,
+            action_review: None,
+            refresh_state: false,
+        }
+    }
+
+    pub(super) fn for_process(pid: NonZeroU32, started: u64) -> Self {
+        Self {
+            return_label: "Back to processes",
+            direct: true,
+            process: Some((pid, started)),
+            ..Self::new(Kind::Systemd)
+        }
+    }
+
+    pub(super) fn is_process_service(&self) -> bool {
+        self.process.is_some()
+    }
+
+    fn select_log(&mut self, source: LogSource, name: String) {
+        self.pending = None;
+        self.selected = Some((source, name));
+        self.history.requested = self.start_range;
+        self.started = false;
+        self.error = None;
+    }
+
+    fn change_journal_filter(&mut self, change: impl FnOnce(&mut JournalFilter)) {
+        let Some((LogSource::SystemJournal(current), _)) = &mut self.selected else {
+            return;
+        };
+        let previous = current.clone();
+        change(current);
+        if *current != previous {
+            let was_following = self.log.as_mut().is_some_and(log::Document::pause_follow);
+            self.resume_follow_on_load = was_following && current.boot.is_none();
+            self.started = false;
+            self.error = None;
+        }
+    }
+
+    fn requesting_boots(&self) -> bool {
+        matches!(&self.pending, Some(pending) if matches!(pending.request, Request::JournalBoots))
+    }
+
+    fn next_request(&mut self) -> Option<Request> {
+        if self.pending() {
+            return None;
+        }
+        if let Some(inspection) = &mut self.inspection {
+            return inspection.next_request();
+        }
+        if let Some(timers) = &mut self.timers {
+            return std::mem::take(&mut timers.requested).then_some(Request::Timers);
+        }
+        if !self.started || self.refresh_state {
+            let request = if !self.started
+                && let Some((source, _)) = &self.selected
+            {
+                Request::Log(source.clone(), self.history.requested)
+            } else if let Some((pid, started)) = self.process {
+                Request::ProcessService(pid, started)
+            } else {
+                self.refresh_state = false;
+                Request::Inventory(self.kind)
+            };
+            self.started = true;
+            Some(request)
+        } else if std::mem::take(&mut self.boots.requested) {
+            Some(Request::JournalBoots)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        *self = Self::new(self.kind);
+    }
+
+    fn update_matches(&mut self) {
+        let terms: Vec<_> = self
+            .query
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
+        self.matches = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                terms.is_empty() || {
+                    let haystack = format!(
+                        "{} {} {} {}",
+                        row.name,
+                        row.target.id(),
+                        row.status,
+                        row.description
+                    )
+                    .to_lowercase();
+                    terms.iter().all(|term| haystack.contains(term))
+                }
+            })
+            .map(|(index, _)| index)
+            .collect();
+        self.page = self.page.min(self.matches.len().saturating_sub(1) / PAGE);
+    }
+
+    pub(super) fn title(&self) -> &'static str {
+        if self.invocation_journal() {
+            INVOCATION_LOG_LABELS.name
+        } else if let Some(inspection) = &self.inspection {
+            inspection.title()
+        } else if self.timers.is_some() {
+            "Systemd timers"
+        } else if self.system_journal() {
+            SYSTEM_JOURNAL
+        } else if self.is_process_service() {
+            "Process service"
+        } else {
+            self.kind.labels().title
+        }
+    }
+
+    pub(super) fn refresh_label(&self) -> &'static str {
+        let labels = self.kind.labels();
+        if let Some(inspection) = &self.inspection {
+            inspection.refresh_label()
+        } else if self.timers.is_some() {
+            "Refresh systemd timers"
+        } else if self.listing() {
+            labels.refresh_list
+        } else if self.is_process_service() && self.selected.is_none() {
+            "Find process service"
+        } else {
+            self.log_labels().refresh
+        }
+    }
+
+    pub(super) fn listing(&self) -> bool {
+        self.selected.is_none() && !self.is_process_service()
+    }
+
+    fn system_journal(&self) -> bool {
+        matches!(self.selected, Some((LogSource::SystemJournal(_), _)))
+    }
+
+    fn invocation_journal(&self) -> bool {
+        matches!(self.selected, Some((LogSource::Invocation(..), _)))
+    }
+
+    fn log_labels(&self) -> &LogLabels {
+        if self.invocation_journal() {
+            &INVOCATION_LOG_LABELS
+        } else if self.system_journal() {
+            &SYSTEM_LOG_LABELS
+        } else {
+            &self.kind.labels().log
+        }
+    }
+
+    pub(super) fn has_search_field(&self) -> bool {
+        if let Some(inspection) = &self.inspection {
+            inspection.has_search_field()
+        } else {
+            self.listing() || self.log.as_ref().is_some_and(log::Document::can_search)
+        }
+    }
+
+    pub(super) fn follow_button(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        if self.inspection.is_some() {
+            return View::empty();
+        }
+        self.log.as_ref().map_or_else(View::empty, |log| {
+            log.follow_button(self.permits_follow(), ctx)
+        })
+    }
+
+    fn permits_follow(&self) -> bool {
+        self.inspection.is_none()
+            && !self.pending()
+            && self.action_review.is_none()
+            && self.history.permits_follow()
+            && self.selected.as_ref().is_some_and(|(source, _)| {
+                source
+                    .journal_filter()
+                    .is_none_or(|filter| filter.boot.is_none() && filter == &self.loaded_filter)
+            })
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(super) fn handle_identity(&self, owner: &Arc<()>) -> Option<(NonZeroU32, u64)> {
+        self.inspection.as_ref()?.handle_identity(owner)
+    }
+
+    pub(super) fn can_refresh(&self) -> bool {
+        !self.pending() && !self.history.editing()
+    }
+
+    fn service_dependencies(&mut self, visit: &Arc<()>, action: service_dependencies::Action) {
+        use service_dependencies::Action;
+        let can_open = !self.pending() && self.inspection_path.len() < MAX_DEPENDENCY_DEPTH;
+        let Some(picker) = self
+            .inspection
+            .as_mut()
+            .and_then(|inspection| inspection.dependencies(visit))
+        else {
+            return;
+        };
+
+        match action {
+            Action::Filter(text) => picker.set_filter(text),
+            Action::Page(page) => picker.set_page(page),
+            Action::Inspect(unit) if can_open && picker.can_inspect(&unit) => {
+                let name = unit.name().to_owned();
+                let related = inspection::Inspection::new(InventoryTarget::Service(unit), name);
+                self.inspection_path
+                    .extend(self.inspection.replace(related));
+            }
+            Action::Inspect(_) => {}
+        }
+    }
+
+    fn selected_row(&self, target: &InventoryTarget) -> Option<&Row> {
+        let (LogSource::Target(selected), _) = self.selected.as_ref()? else {
+            return None;
+        };
+        if selected != target || !target.available() {
+            return None;
+        }
+        self.rows.iter().find(|row| &row.target == target)
+    }
+
+    pub(super) fn review_name(&self, visit: &Arc<()>, target: &InventoryTarget) -> Option<&str> {
+        if !Arc::ptr_eq(visit, &self.visit)
+            || self.pending()
+            || self.inspection.is_some()
+            || self.action_review.is_some()
+            || self.history.editing()
+        {
+            return None;
+        }
+        self.selected_row(target).map(|row| row.name.as_str())
+    }
+
+    pub(super) fn show_review(&mut self, review: inventory_control::Review) {
+        if let Some(log) = &mut self.log {
+            log.pause_follow();
+        }
+        self.action_review = Some(Arc::new(review));
+    }
+
+    pub(super) fn take_action_review(&mut self, review: &Arc<inventory_control::Review>) -> bool {
+        self.action_review
+            .take_if(|current| Arc::ptr_eq(current, review))
+            .is_some()
+    }
+
+    pub(super) fn refresh_inventory_state(&mut self, kind: Kind) {
+        if self.kind == kind && !self.direct {
+            self.action_review = None;
+            self.refresh_state = true;
+        }
+    }
+
+    pub(super) fn view(
+        &self,
+        eligible: bool,
+        change_allowed: bool,
+        save_allowed: bool,
+        files_allowed: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
+        let labels = self.kind.labels();
+        let log_labels = self.log_labels();
+        let can_save = save_allowed
+            && !self.pending()
+            && !self.history.editing()
+            && self.action_review.is_none();
+        let back = if let Some(inspection) = &self.inspection {
+            if !inspection.showing_details() {
+                "Back to service details".into()
+            } else if !self.inspection_path.is_empty() {
+                "Back to dependencies".into()
+            } else if self.listing() {
+                format!("Back to {}", labels.plural)
+            } else {
+                match self.kind {
+                    Kind::Systemd => "Back to service journal".into(),
+                    Kind::Docker => "Back to container logs".into(),
+                }
+            }
+        } else if self.timers.is_some() {
+            "Back to services".into()
+        } else if self.listing() || self.direct {
+            self.return_label.into()
+        } else {
+            format!("Back to {}", labels.plural)
+        };
+        let mut body = vec![KeyedView::new(
+            "back",
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .on_click(ctx.callback(|_| message(Action::Back)))
+                .content(back),
+        )];
+        if !eligible {
+            return body;
+        }
+        if let Some(inspection) = &self.inspection {
+            let pending = self.pending.as_ref().map(|pending| &pending.request);
+            body.extend(inspection.fields(
+                pending,
+                files_allowed,
+                self.inspection_path.len() < MAX_DEPENDENCY_DEPTH,
+                ctx,
+            ));
+            return body;
+        }
+        if let Some(timers) = &self.timers {
+            body.extend(timers.fields(self.pending(), ctx));
+            return body;
+        }
+        if let Some((pid, _)) = self.process {
+            body.push(KeyedView::new(
+                "process",
+                caption(&format!("From PID {pid}")),
+            ));
+        }
+        if let Some((source, name)) = &self.selected {
+            let name = diagnostics::safe_text(name);
+            let scope = if self.history.loaded.is_some()
+                || (self.log.is_none() && self.history.requested.is_some())
+            {
+                "historical range".to_owned()
+            } else {
+                format!("up to {} recent entries", log_labels.lines)
+            };
+            let count = format!("{} · {scope}", log_labels.name);
+            match source {
+                LogSource::SystemJournal(filter) => {
+                    body.push(KeyedView::new("selected", caption(&count)));
+                    body.push(KeyedView::new(
+                        "journal-severity",
+                        self.severity_control(filter.severity, ctx),
+                    ));
+                    body.push(KeyedView::new(
+                        "journal-boots",
+                        self.boots.view(
+                            filter.boot.as_ref(),
+                            &self.visit,
+                            self.requesting_boots(),
+                            self.can_refresh(),
+                            ctx,
+                        ),
+                    ));
+                    if self.log.is_some() && filter != &self.loaded_filter {
+                        let mut label =
+                            format!("Displayed result · {}", self.loaded_filter.severity.label());
+                        if filter.boot != self.loaded_filter.boot {
+                            label.push_str(" · ");
+                            label.push_str(&self.boots.label(self.loaded_filter.boot.as_ref()));
+                        }
+                        body.push(KeyedView::new("displayed-filters", caption(&label)));
+                    }
+                }
+                LogSource::Target(target) => {
+                    body.push(KeyedView::new("selected", detail(&name, &count)));
+                    self.selected_target_view(&mut body, target, change_allowed, ctx);
+                    if target.available() && self.action_review.is_none() {
+                        body.push(KeyedView::new(
+                            "inspect-target",
+                            self.inspect_button(target, &name, false, ctx),
+                        ));
+                    }
+                }
+                LogSource::Invocation(_, id) => {
+                    body.push(KeyedView::new("selected", detail(&name, &count)));
+                    body.push(KeyedView::new(
+                        "invocation-id",
+                        caption(&format!("Invocation ID {}", id.as_str()))
+                            .is_text_selection_enabled(true),
+                    ));
+                }
+            }
+            if self.action_review.is_none() {
+                if self.log.is_none()
+                    && let Some(range) = self.history.requested
+                {
+                    body.push(KeyedView::new(
+                        "requested-range",
+                        history::range_caption(range),
+                    ));
+                }
+                let save = self.log.as_ref().map_or_else(View::empty, |log| {
+                    log.save_button(log::SaveKind::Snapshot, can_save, ctx)
+                });
+                body.push(KeyedView::new(
+                    "log-history",
+                    self.history.view(&self.visit, !self.pending(), save, ctx),
+                ));
+            }
+            if let Some(log) = &self.log {
+                let empty = if self.loaded_filter.boot.is_some() {
+                    "No system journal entries match the selected boot and filters"
+                } else if self.loaded_filter.severity != JournalSeverity::All {
+                    "No system journal entries match this severity"
+                } else {
+                    log_labels.empty
+                };
+                body.extend(log.view(log_labels.name, empty, can_save, ctx));
+            }
+        } else if self.listing() {
+            self.listing_view(&mut body, labels, ctx);
+        }
+        if let Some(pending) = &self.pending {
+            let status = match pending.request {
+                Request::Inventory(_) => Some(labels.loading_list),
+                Request::Log(..) => Some(log_labels.loading),
+                Request::JournalBoots | Request::Timers => None,
+                Request::ProcessService(..) => Some("Finding the systemd service…"),
+                Request::Inspect(_)
+                | Request::ContainerUsage(_)
+                | Request::MainProcess(_)
+                | Request::ServiceRuns(_)
+                | Request::ServiceDependencies(_) => None,
+            };
+            if let Some(status) = status {
+                body.push(KeyedView::new("pending", caption(status)));
+            }
+        }
+        if let Some(error) = &self.error {
+            let prefix = if self.log.is_some() || (!self.rows.is_empty() && self.listing()) {
+                "Previous result · "
+            } else {
+                ""
+            };
+            body.push(KeyedView::new(
+                "error",
+                caption(&format!("{prefix}{}", triage::display_output(error))),
+            ));
+        }
+        body
+    }
+
+    fn severity_control(&self, severity: JournalSeverity, ctx: &ViewContext<TerminalApp>) -> View {
+        let visit = self.visit.clone();
+        ComboBox::new()
+            .automation_name("Journal severity")
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .is_enabled(self.can_refresh())
+            .items_source(JournalSeverity::OPTIONS.map(JournalSeverity::label))
+            .selected_index(
+                JournalSeverity::OPTIONS
+                    .iter()
+                    .position(|option| *option == severity),
+            )
+            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                index
+                    .and_then(|index| JournalSeverity::OPTIONS.get(index).copied())
+                    .map_or(Message::ControlIdle, |severity| {
+                        message(Action::JournalSeverity(visit.clone(), severity))
+                    })
+            }))
+            .into()
+    }
+
+    fn selected_target_view(
+        &self,
+        body: &mut Vec<KeyedView>,
+        target: &InventoryTarget,
+        change_allowed: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) {
+        if self.action_review.is_none() && matches!(target, InventoryTarget::Container(_)) {
+            body.push(KeyedView::new(
+                "identity",
+                caption(&format!("ID {}", target.id())).is_text_selection_enabled(true),
+            ));
+        }
+        if let Some(row) = self.selected_row(target) {
+            body.push(KeyedView::new(
+                "inventory-state",
+                caption(&diagnostics::safe_text(&row.status)),
+            ));
+            if self.start_range.is_none() {
+                let enabled = change_allowed && !self.pending() && !self.history.editing();
+                let actions = self.action_review.as_ref().map_or_else(
+                    || inventory_control::buttons(&self.visit, target, enabled, ctx),
+                    |review| review.view(enabled, ctx),
+                );
+                body.push(KeyedView::new("inventory-action", actions));
+            }
+        }
+    }
+
+    fn listing_view(
+        &self,
+        body: &mut Vec<KeyedView>,
+        labels: &Labels,
+        ctx: &ViewContext<TerminalApp>,
+    ) {
+        if let Some(range) = self.start_range {
+            body.push(KeyedView::new(
+                "starting-range",
+                history::range_caption(range),
+            ));
+        }
+        if self.kind == Kind::Systemd {
+            let visit = self.visit.clone();
+            let journal = Button::new()
+                .style(ButtonStyle::Subtle)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .on_click(ctx.callback(move |_| message(Action::SystemJournal(visit.clone()))))
+                .content(SYSTEM_JOURNAL);
+            let timers = if self.start_range.is_none() {
+                let visit = self.visit.clone();
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .is_enabled(!self.pending())
+                    .on_click(ctx.callback(move |_| message(Action::OpenTimers(visit.clone()))))
+                    .content("Timers")
+            } else {
+                View::empty()
+            };
+            body.push(KeyedView::new(
+                "system-tools",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((journal, timers)),
+            ));
+        }
+        body.push(KeyedView::new(
+            "filter",
+            TextBox::new()
+                .automation_name(labels.filter)
+                .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
+                .placeholder_text(format!("Filter {}", labels.plural))
+                .on_text_changed(ctx.callback(|query| message(Action::Filter(query))))
+                .text(&self.query),
+        ));
+        let pages = self.matches.len().div_ceil(PAGE).max(1);
+        body.push(KeyedView::new(
+            "count",
+            caption(&format!(
+                "{} of {} {}",
+                self.matches.len(),
+                self.rows.len(),
+                labels.plural
+            )),
+        ));
+        if pages > 1 {
+            let button = |name, enabled, page| {
+                Button::new()
+                    .is_enabled(enabled)
+                    .on_click(ctx.callback(move |_| message(Action::Page(page))))
+                    .content(name)
+            };
+            body.push(KeyedView::new(
+                "pages",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((
+                        button(
+                            format!("Previous {}", labels.plural),
+                            self.page > 0,
+                            self.page.saturating_sub(1),
+                        ),
+                        caption(&format!("{} / {pages}", self.page + 1)),
+                        button(
+                            format!("Next {}", labels.plural),
+                            self.page + 1 < pages,
+                            self.page + 1,
+                        ),
+                    )),
+            ));
+        }
+        body.extend(
+            self.matches
+                .iter()
+                .skip(self.page * PAGE)
+                .take(PAGE)
+                .map(|&index| {
+                    let row = &self.rows[index];
+                    let name = diagnostics::safe_text(&row.name);
+                    let status = diagnostics::safe_text(&row.status);
+                    let description = diagnostics::safe_text(&row.description);
+                    let fields = std::iter::once(KeyedView::new("state", detail(&name, &status)))
+                        .chain(
+                            (!description.is_empty())
+                                .then(|| KeyedView::new("description", caption(&description))),
+                        );
+                    let content = StackPanel::new().spacing(2.0).keyed_children(fields);
+                    let item = if row.target.available() {
+                        let target = row.target.clone();
+                        let visit = self.visit.clone();
+                        Button::new()
+                            .automation_name(format!("{} {name}", labels.log_action))
+                            .style(ButtonStyle::Subtle)
+                            .horizontal_alignment(HorizontalAlignment::Stretch)
+                            .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                            .padding(Thickness::xy(5.0, 0.0))
+                            .is_enabled(!self.pending())
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::Log(visit.clone(), target.clone()))
+                            }))
+                            .content(content)
+                    } else {
+                        content
+                    };
+                    let item = if row.target.available() {
+                        Grid::new()
+                            .columns([GridLength::Star(1.0), GridLength::Auto])
+                            .column_spacing(4.0)
+                            .children((item, self.inspect_button(&row.target, &name, true, ctx)))
+                    } else {
+                        item
+                    };
+                    KeyedView::new(row.target.id(), item)
+                }),
+        );
+    }
+
+    fn inspect_button(
+        &self,
+        target: &InventoryTarget,
+        name: &str,
+        icon: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let visit = self.visit.clone();
+        let noun = target.noun();
+        let target = target.clone();
+        let action = ctx.callback(move |_| message(Action::Inspect(visit.clone(), target.clone())));
+        let label = format!("Inspect {noun} {name}");
+        if icon {
+            title_tools::button(&label)
+                .grid_column(1)
+                .width(32.0)
+                .height(32.0)
+                .vertical_alignment(VerticalAlignment::Center)
+                .is_enabled(self.can_refresh())
+                .on_click(action)
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e946}")
+                        .tooltip_with(title_tools::below(label)),
+                )
+        } else {
+            Button::new()
+                .automation_name(&label)
+                .style(ButtonStyle::Subtle)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .is_enabled(self.can_refresh())
+                .on_click(action)
+                .content(format!("Inspect {noun}"))
+        }
+    }
+}
+
+impl TerminalApp {
+    pub(super) fn open_health_inventory(&mut self, browser: Browser) {
+        self.health.pending = None;
+        self.health.history.interrupt();
+        self.health.disk = None;
+        self.health.device_mounts = None;
+        if !browser.is_process_service() {
+            self.health.processes = None;
+        }
+        self.health.inventory = Some(browser);
+    }
+
+    pub(super) fn health_inventory_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        if !self.health.open {
+            return;
+        }
+        if self.health.command_logs.is_some() && self.health_log_session().is_none() {
+            self.close_health();
+            return;
+        }
+        if let Action::Document(visit, log::Action::Save(kind)) = &action {
+            self.save_health_log(visit, *kind, ctx);
+            return;
+        }
+        if let Some(saved::ViewState::Log(snapshot)) = &mut self.health.saved {
+            if let Action::Document(visit, action) = action {
+                snapshot.update(&visit, action, ctx);
+            }
+            return;
+        }
+        if let Action::Open(kind) = action {
+            if self.health.saved.is_none()
+                && self.health.log_inspection.is_none()
+                && self.health.command_logs.is_none()
+            {
+                self.open_health_inventory(Browser::new(kind));
+            }
+            return;
+        }
+        if let Action::Document(visit, log::Action::StartFollow) = &action {
+            return self.follow_health_log(visit, ctx);
+        }
+        if let Action::OpenUnitFile(visit, path) = &action {
+            return self.open_health_unit_file(visit, path, ctx);
+        }
+        if let Action::OpenInvocation(visit, id) = action {
+            return self.open_invocation_journal(&visit, id);
+        }
+        if let Action::OpenTimerJournal(visit, timer, service) = action {
+            return self.open_timer_journal(&visit, &timer, service);
+        }
+        if let Action::BrowseMainProcessDirectory(visit) = &action {
+            return self.open_main_process_directory(visit, ctx);
+        }
+        let Some(browser) = self.health.inventory.as_mut() else {
+            return;
+        };
+        match action {
+            Action::Back if let Some(inspection) = &mut browser.inspection => {
+                if inspection.showing_details() {
+                    browser.inspection = browser.inspection_path.pop();
+                } else {
+                    inspection.back_to_details();
+                }
+                browser.pending = None;
+            }
+            Action::Back if browser.return_browser.is_some() => {
+                self.health.inventory = browser.return_browser.take().map(|browser| *browser);
+            }
+            Action::Back if browser.timers.is_some() => {
+                browser.timers = None;
+                browser.pending = None;
+            }
+            Action::Back if !browser.listing() && !browser.direct => {
+                browser.pending = None;
+                browser.selected = None;
+                browser.visit = Arc::new(());
+                browser.log = None;
+                browser.loaded_filter = JournalFilter::default();
+                browser.boots = boots::Picker::default();
+                browser.resume_follow_on_load = false;
+                browser.history = history::History::default();
+                browser.error = None;
+                browser.started = browser.list_loaded;
+                browser.action_review = None;
+            }
+            Action::Back => {
+                if self.health.command_logs.is_some() {
+                    self.close_health();
+                } else if !self.return_from_health_interval_logs() {
+                    self.health.inventory = None;
+                    self.health.next_sample = None;
+                }
+            }
+            Action::Refresh if browser.can_refresh() => {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.refresh();
+                    return;
+                }
+                if let Some(timers) = &mut browser.timers {
+                    timers.requested = true;
+                    return;
+                }
+                if let Some(log) = browser.log.as_mut() {
+                    log.pause_follow();
+                }
+                browser.started = false;
+                browser.action_review = None;
+            }
+            Action::Filter(query)
+                if browser.inspection.is_none()
+                    && browser.timers.is_none()
+                    && browser.listing()
+                    && browser.query != query =>
+            {
+                browser.query = query;
+                browser.page = 0;
+                browser.update_matches();
+            }
+            Action::Page(page)
+                if browser.inspection.is_none()
+                    && browser.timers.is_none()
+                    && browser.listing() =>
+            {
+                browser.page = page.min(browser.matches.len().saturating_sub(1) / PAGE)
+            }
+            Action::Log(visit, target)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.inspection.is_none()
+                    && browser.timers.is_none()
+                    && browser.listing()
+                    && !browser.pending()
+                    && target.available() =>
+            {
+                if let Some(row) = browser.rows.iter().find(|row| row.target == target) {
+                    browser.select_log(LogSource::Target(target), row.name.clone());
+                }
+            }
+            Action::Inspect(visit, target)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.inspection.is_none()
+                    && browser.timers.is_none()
+                    && browser.action_review.is_none()
+                    && browser.can_refresh()
+                    && target.available() =>
+            {
+                let name = if browser.listing() {
+                    browser
+                        .rows
+                        .iter()
+                        .find(|row| row.target == target)
+                        .map(|row| row.name.as_str())
+                } else {
+                    browser
+                        .selected
+                        .as_ref()
+                        .and_then(|(source, name)| match source {
+                            LogSource::Target(selected) if selected == &target => {
+                                Some(name.as_str())
+                            }
+                            _ => None,
+                        })
+                };
+                if let Some(name) = name {
+                    browser.inspection = Some(inspection::Inspection::new(target, name.to_owned()));
+                }
+            }
+            Action::MonitorContainerUsage(visit, enabled)
+                if let Some(inspection) = &mut browser.inspection
+                    && Arc::ptr_eq(&inspection.visit, &visit) =>
+            {
+                inspection.monitor_usage(enabled);
+                if !enabled
+                    && matches!(&browser.pending, Some(pending) if matches!(pending.request, Request::ContainerUsage(_)))
+                {
+                    browser.pending = None;
+                }
+            }
+            Action::SystemJournal(visit)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.listing()
+                    && browser.inspection.is_none()
+                    && browser.timers.is_none()
+                    && browser.kind == Kind::Systemd =>
+            {
+                browser.select_log(
+                    LogSource::SystemJournal(JournalFilter::default()),
+                    SYSTEM_JOURNAL.into(),
+                );
+            }
+            Action::OpenTimers(visit)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.kind == Kind::Systemd
+                    && browser.listing()
+                    && browser.start_range.is_none()
+                    && browser.inspection.is_none()
+                    && browser.timers.is_none()
+                    && !browser.pending() =>
+            {
+                browser.timers = Some(timers::Picker::new());
+            }
+            Action::TimerList(visit, action)
+                if let Some(timers) = &mut browser.timers
+                    && Arc::ptr_eq(&timers.visit, &visit) =>
+            {
+                timers.update(action);
+            }
+            Action::InspectMainProcess(visit, process)
+                if !browser.pending()
+                    && let Some(inspection) = &mut browser.inspection
+                    && Arc::ptr_eq(&inspection.visit, &visit) =>
+            {
+                inspection.open_main_process(process);
+            }
+            Action::OpenServiceRuns(visit)
+                if !browser.pending()
+                    && let Some(inspection) = &mut browser.inspection
+                    && Arc::ptr_eq(&inspection.visit, &visit) =>
+            {
+                inspection.open_service_runs();
+            }
+            Action::OpenServiceDependencies(visit)
+                if !browser.pending()
+                    && let Some(inspection) = &mut browser.inspection
+                    && Arc::ptr_eq(&inspection.visit, &visit) =>
+            {
+                inspection.open_service_dependencies();
+            }
+            Action::ServiceDependencies(visit, action) => {
+                browser.service_dependencies(&visit, action);
+            }
+            Action::JournalSeverity(visit, severity)
+                if Arc::ptr_eq(&visit, &browser.visit) && browser.can_refresh() =>
+            {
+                browser.change_journal_filter(|filter| filter.severity = severity);
+            }
+            Action::JournalBoots(visit, action)
+                if Arc::ptr_eq(&visit, &browser.visit) && browser.system_journal() =>
+            {
+                match action {
+                    boots::Action::Expand(open) => {
+                        let waiting = browser.requesting_boots();
+                        browser.boots.expand(open, waiting);
+                    }
+                    boots::Action::Refresh if browser.can_refresh() => {
+                        browser.boots.requested = true
+                    }
+                    boots::Action::Select(id)
+                        if browser.can_refresh()
+                            && id.as_ref().is_none_or(|id| browser.boots.contains(id)) =>
+                    {
+                        browser.change_journal_filter(|filter| filter.boot = id);
+                    }
+                    _ => {}
+                }
+            }
+            Action::History(visit, action)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && !browser.listing()
+                    && !browser.pending()
+                    && browser.action_review.is_none() =>
+            {
+                if matches!(&action, history::Action::Open)
+                    && let Some(log) = &mut browser.log
+                {
+                    log.pause_follow();
+                }
+                if browser.history.update(action) {
+                    browser.started = false;
+                    browser.error = None;
+                }
+            }
+            Action::Document(visit, action) => {
+                if let Some(log) = browser.log.as_mut() {
+                    log.update(&visit, action, ctx);
+                }
+            }
+            Action::Finished(ticket, result) => {
+                let Some(pending) = browser
+                    .pending
+                    .take_if(|current| Arc::ptr_eq(&current.ticket, &ticket))
+                else {
+                    return;
+                };
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.finish(&pending.request, result);
+                    return;
+                }
+                if let Some(timers) = &mut browser.timers {
+                    match result {
+                        Ok(Data::Timers(rows)) => timers.loaded(rows),
+                        Err(error) => timers.error = Some(error),
+                        _ => {}
+                    }
+                    return;
+                }
+                if matches!(pending.request, Request::JournalBoots) {
+                    match result {
+                        Ok(Data::JournalBoots(boots)) => browser.boots.replace(boots),
+                        Err(error) => browser.boots.error = Some(error),
+                        _ => {}
+                    }
+                    return;
+                }
+                browser.error = None;
+                let resume_follow = std::mem::take(&mut browser.resume_follow_on_load);
+                match result {
+                    Ok(Data::List(rows)) => {
+                        browser.rows = rows;
+                        browser.list_loaded = true;
+                        browser.update_matches();
+                    }
+                    Ok(Data::Log(snapshot, range, filter)) => {
+                        browser.history.loaded = range;
+                        browser.loaded_filter = filter;
+                        if let Some(log) = &mut browser.log {
+                            log.replace(snapshot);
+                        } else {
+                            browser.log = Some(log::Document::new(snapshot));
+                        }
+                        if resume_follow && let Some(log) = &browser.log {
+                            let visit = log.visit();
+                            self.follow_health_log(&visit, ctx);
+                        }
+                    }
+                    Ok(Data::ProcessService(unit)) => {
+                        let name = unit.name().to_owned();
+                        browser.select_log(LogSource::Target(InventoryTarget::Service(unit)), name);
+                    }
+                    Err(error) => browser.error = Some(error),
+                    Ok(
+                        Data::JournalBoots(_)
+                        | Data::Timers(_)
+                        | Data::Details(_)
+                        | Data::ContainerUsage(_)
+                        | Data::MainProcess(_)
+                        | Data::ServiceRuns(_)
+                        | Data::ServiceDependencies(_),
+                    ) => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn open_invocation_journal(&mut self, visit: &Arc<()>, id: InvocationId) {
+        let Some(unit) = self
+            .health
+            .inventory
+            .as_ref()
+            .filter(|browser| !browser.pending() && !browser.invocation_journal())
+            .and_then(|browser| browser.inspection.as_ref())
+            .filter(|inspection| Arc::ptr_eq(&inspection.visit, visit))
+            .and_then(|inspection| inspection.invocation_unit(&id))
+            .cloned()
+        else {
+            return;
+        };
+        let mut parent = self
+            .health
+            .inventory
+            .take()
+            .expect("service inspection is open");
+        let return_label = if parent
+            .inspection
+            .as_ref()
+            .is_some_and(inspection::Inspection::showing_service_runs)
+        {
+            "Back to service runs"
+        } else {
+            "Back to service details"
+        };
+        if let Some(log) = &mut parent.log {
+            log.pause_follow();
+        }
+        let mut browser = Browser {
+            return_browser: Some(Box::new(parent)),
+            direct: true,
+            return_label,
+            ..Browser::new(Kind::Systemd)
+        };
+        let name = unit.name().to_owned();
+        browser.select_log(LogSource::Invocation(unit, id), name);
+        self.health.inventory = Some(browser);
+    }
+
+    fn open_health_unit_file(&mut self, visit: &Arc<()>, path: &str, ctx: &ComponentContext<Self>) {
+        let Some(source) = self
+            .health
+            .connection
+            .filter(|&source| self.can_reveal_health_path(source))
+        else {
+            return;
+        };
+        let location = self
+            .health
+            .inventory
+            .as_ref()
+            .filter(|browser| !browser.pending())
+            .and_then(|browser| browser.inspection.as_ref())
+            .filter(|inspection| Arc::ptr_eq(&inspection.visit, visit))
+            .and_then(|inspection| inspection.configuration_location(path));
+        if let Some((directory, name)) = location {
+            let action = FileAction::RevealText(
+                source.pane,
+                source.generation,
+                directory.into(),
+                name.into(),
+            );
+            self.close_health();
+            self.file_action(action, ctx);
+        }
+    }
+
+    fn open_main_process_directory(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
+        let source = self
+            .health
+            .connection
+            .filter(|&source| self.can_reveal_health_path(source));
+        let directory = self
+            .health
+            .inventory
+            .as_ref()
+            .and_then(|browser| browser.inspection.as_ref())
+            .and_then(|inspection| inspection.main_process_directory(visit));
+        if let (Some(source), Some(directory)) = (source, directory) {
+            let action = FileAction::Reveal(source.pane, source.generation, directory.into(), None);
+            self.close_health();
+            self.file_action(action, ctx);
+        }
+    }
+
+    fn follow_health_log(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
+        let Some((browser, connection)) = self
+            .health
+            .inventory
+            .as_ref()
+            .zip(self.health.connection)
+            .filter(|(browser, _)| browser.permits_follow())
+        else {
+            return;
+        };
+        let Some((source, document)) = browser.selected.as_ref().zip(browser.log.as_ref()) else {
+            return;
+        };
+        if !document.can_follow(visit) {
+            return;
+        }
+        let result = self
+            .health_log_session()
+            .filter(|session| session.pane_id == connection.pane)
+            .context("The selected SSH pane changed")
+            .and_then(|session| session.health_target(connection.generation))
+            .and_then(|target| source.0.follow(target));
+        let browser = self.health.inventory.as_mut().unwrap();
+        match result {
+            Ok(stream) => {
+                browser.error = None;
+                browser.log.as_mut().unwrap().start_follow(stream, ctx);
+            }
+            Err(error) => browser.error = Some(format!("{error:#}")),
+        }
+    }
+
+    pub(super) fn reconcile_inventory(
+        &mut self,
+        connection: Connection,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(browser) = &mut self.health.inventory else {
+            return;
+        };
+        if let Some(log) = &mut browser.log {
+            log.poll_follow();
+        }
+        let Some(request) = browser.next_request() else {
+            return;
+        };
+        let target = self
+            .health_log_session()
+            .context("The SSH pane is closed")
+            .and_then(|session| session.health_target(connection.generation));
+        let browser = self.health.inventory.as_mut().unwrap();
+        let loading_boots = matches!(request, Request::JournalBoots);
+        let target = match target {
+            Ok(target) => target,
+            Err(error) => {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.finish(&request, Err(error.to_string()));
+                } else if let Some(timers) = &mut browser.timers {
+                    timers.error = Some(error.to_string());
+                } else if loading_boots {
+                    browser.boots.error = Some(error.to_string());
+                } else {
+                    browser.resume_follow_on_load = false;
+                    browser.error = Some(error.to_string());
+                }
+                return;
+            }
+        };
+        let (cancel, canceled) = oneshot::channel();
+        let ticket = Arc::new(());
+        browser.pending = Some(Pending {
+            ticket: ticket.clone(),
+            _cancel: cancel,
+            request: request.clone(),
+        });
+        if let Some(timers) = &mut browser.timers {
+            timers.error = None;
+        } else if loading_boots {
+            browser.boots.error = None;
+        } else {
+            browser.error = None;
+        }
+        let rejected = message(Action::Finished(
+            ticket.clone(),
+            Err("SSH inventory worker is unavailable".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                let response = request.run(target, canceled);
+                message(Action::Finished(
+                    ticket,
+                    response.map_err(|error| format!("{error:#}")),
+                ))
+            },
+            rejected,
+        );
+    }
+}

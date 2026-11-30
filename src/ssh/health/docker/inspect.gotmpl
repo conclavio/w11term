@@ -1,0 +1,41 @@
+{
+  "id":{{json .Id}},
+  "name":{{json .Name}},
+  "image":{{json (index .Config "Image")}},
+  "image_id":{{json (index . "Image")}},
+  "status":{{json .State.Status}},
+  "exit_code":{{json (index .State "ExitCode")}},
+  "oom_killed":{{json (index .State "OOMKilled")}},
+  "health":{{with index .State "Health"}}{{json (index . "Status")}}{{else}}null{{end}},
+  "restarts":{{json (index . "RestartCount")}},
+  "created":{{json (index . "Created")}},
+  "started":{{json (index .State "StartedAt")}},
+  "finished":{{json (index .State "FinishedAt")}},
+  "memory":{{json (index .HostConfig "Memory")}},
+  "nanocpus":{{json (index .HostConfig "NanoCpus")}},
+  "cpu_quota":{{json (index .HostConfig "CpuQuota")}},
+  "cpu_period":{{json (index .HostConfig "CpuPeriod")}},
+  "cpuset":{{json (index .HostConfig "CpusetCpus")}},
+  "restart_policy":{{with index .HostConfig "RestartPolicy"}}{{json (index . "Name")}}{{else}}null{{end}},
+  "logging_driver":{{with index .HostConfig "LogConfig"}}{{json (index . "Type")}}{{else}}null{{end}},
+  "network_mode":{{json (index .HostConfig "NetworkMode")}},
+  "ports":{{json (index .NetworkSettings "Ports")}},
+  "mounts":[{{range $i, $mount := index . "Mounts"}}{{if $i}},{{end}}
+    {
+      "kind":{{json $mount.Type}},
+      "source":{{json (index $mount "Source")}},
+      "destination":{{json $mount.Destination}},
+      "read_write":{{json (index $mount "RW")}}
+    }
+  {{end}}],
+  "networks":[{{$first := true}}
+    {{range $name, $network := index .NetworkSettings "Networks"}}{{if $network}}
+      {{if $first}}{{$first = false}}{{else}},{{end}}
+      {
+        "name":{{json $name}},
+        "ipv4":{{json (index $network "IPAddress")}},
+        "ipv6":{{json (index $network "GlobalIPv6Address")}}
+      }
+    {{end}}{{end}}
+  ]
+}

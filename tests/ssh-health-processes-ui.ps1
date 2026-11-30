@@ -1,0 +1,420 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
+$env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
+
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$first = Join-Path $fixture 'health-process-sample'
+$second = Join-Path $fixture 'health-process-sample-second'
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$editType = [System.Windows.Automation.ControlType]::Edit
+$dot = ' ' + [char]0xb7 + ' '
+$bootId = '90a364b8-a5d7-405f-8d04-920a94650d99'
+$rebootedId = 'b742b517-2a66-4036-8456-55dbe60a2bed'
+
+function Click-ProcessView([string]$Name) {
+    $scroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $item = Find-Element $Name $button
+        if (!$item -or !$item.Current.IsEnabled) { return }
+        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
+        else { $item }
+    })
+}
+
+function Filter-Processes([string]$Query) {
+    $field = Wait-Until 'process filter' { Find-Element 'Filter processes' }
+    $field.GetCurrentPattern($value).SetValue($Query)
+}
+
+function Save-HandleReport([string]$Kind, [string]$Name = "$Kind.json", [switch]$FromPair) {
+    if ($FromPair) {
+        Click-ProcessView ('Save reopenable SSH process handle comparison' + [char]0x2026)
+    } else {
+        Invoke-NativeMenuAction 'Save open files and handles' ("Save $Kind" + [char]0x2026)
+    }
+    $dialog = Wait-OwnedDialog 'Save SSH process handles'
+    $path = Join-Path $State $Name
+    $null = Wait-Until "enter the $Kind destination" {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $path) -or
+            [FixtureDialog]::SetFilename($dialog, $path, "ssh-handles-$Kind-42.json")
+    }
+    $null = Wait-Until "save the $Kind" { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until "the $Kind file was committed" { [IO.File]::Exists($path) }
+    [IO.File]::ReadAllText($path) | ConvertFrom-Json
+}
+
+function Assert-WindowsSampleTime([string]$Timestamp) {
+    if ($Timestamp -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2}$') {
+        throw "Expected a timestamp with an explicit Windows offset, got $Timestamp"
+    }
+    $sample = [DateTimeOffset]::Parse($Timestamp, [Globalization.CultureInfo]::InvariantCulture)
+    if ($sample.Offset -ne [TimeZoneInfo]::Local.GetUtcOffset($sample.UtcDateTime)) {
+        throw "Unexpected Windows offset in $Timestamp"
+    }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $remote = (Control @('list')).sessions[0].id
+    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Click-ProcessView 'Processes'
+    $null = Wait-Until 'the first full process sample appears' {
+        (Find-Element '28 of 28 processes') -and
+            (Find-Element 'CPU for PID 42 unavailable') -and
+            !(Find-Element 'Late audit task')
+    }
+    (Wait-CheckBox 'Process tree' Off).Toggle()
+    Select-NativeComboItem 'Process order' 'PID' -Close
+    $null = Wait-Until 'the tree shows two levels under the parent process' {
+        $root = Find-Element 'PID 42'
+        $child = Find-Element 'PID 222'
+        $grandchild = Find-Element 'PID 124'
+        $root -and $child -and $grandchild -and
+            $root.Current.BoundingRectangle.Top -lt $child.Current.BoundingRectangle.Top -and
+            $child.Current.BoundingRectangle.Top -lt $grandchild.Current.BoundingRectangle.Top -and
+            (Find-Element 'Parent PID 42') -and (Find-Element 'Parent PID 222')
+    }
+    Click-ProcessView 'Collapse children of PID 42'
+    $null = Wait-Until 'collapse hides both descendant levels' {
+        (Find-Element '26 of 28 processes') -and !(Find-Element 'PID 222') -and !(Find-Element 'PID 124')
+    }
+    Filter-Processes 'AUDIT late'
+    $null = Wait-Until 'tree filtering reveals a matching descendant and keeps its ancestors' {
+        (Find-Element "1 of 28 processes${dot}2 parent rows") -and
+            (Find-Element 'PID 42') -and (Find-Element 'PID 222') -and (Find-Element 'Late audit task')
+    }
+    Filter-Processes ''
+    $null = Wait-Until 'clearing the filter restores the collapsed branch' {
+        (Find-Element 'Expand children of PID 42' $button) -and !(Find-Element 'PID 222')
+    }
+    Click-ProcessView 'Expand children of PID 42'
+    $null = Wait-Until 'expanding the branch returns both descendants' {
+        (Find-Element 'PID 222') -and (Find-Element 'PID 124')
+    }
+    (Wait-CheckBox 'Process tree' On).Toggle()
+    Select-NativeComboItem 'Process order' 'CPU usage' -Close
+    $null = Wait-Until 'the flat process view is restored' { !(Find-Element 'Late audit task') }
+    Click-ProcessView 'Next page'
+    $null = Wait-Until 'the second page includes a process outside the top rows' {
+        (Find-Element 'Late audit task') -and (Find-Element '2 / 2')
+    }
+
+    Filter-Processes 'AUDIT late'
+    $null = Wait-Until 'name filtering searches every page case-insensitively' {
+        (Find-Element '1 of 28 processes') -and (Find-Element 'Late audit task') -and
+            !(Find-Element 'Next page' $button)
+    }
+    Filter-Processes 'worker'
+    Select-NativeComboItem 'Process order' 'Resident memory' -Close
+    $null = Wait-Until 'resident memory order brings the larger worker first' {
+        $small = Find-Element 'PID 42'
+        $large = Find-Element 'PID 222'
+        $small -and $large -and $large.Current.BoundingRectangle.Top -lt $small.Current.BoundingRectangle.Top
+    }
+    Filter-Processes '42'
+    $null = Wait-Until 'numeric input matches the exact PID' {
+        (Find-Element '1 of 28 processes') -and (Find-Element 'PID 42') -and !(Find-Element 'PID 222')
+    }
+
+    $marker = 'shell-live-with-process-browser/'
+    $crlf = [string][char]13 + [char]10
+    $payload = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$crlf$marker$crlf"))
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$payload)
+    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3',$marker)
+
+    [IO.File]::Copy($second, $first, $true)
+    Click-ProcessView 'Refresh processes'
+    $null = Wait-Until 'refresh keeps the query and reports interval CPU and partial coverage' {
+        (Find-Element "CPU for PID 42${dot}160.0%") -and (Find-Element '1 of 28 processes') -and
+            (Find-Element 'Partial process sample')
+    }
+    $field = Find-Element 'Filter processes'
+    if ($field.GetCurrentPattern($value).Current.Value -cne '42') { throw 'Refresh lost the query' }
+
+    Filter-Processes '444'
+    $null = Wait-Until 'a replacement PID gets a new row without an inherited CPU reading' {
+        (Find-Element 'replacement process') -and (Find-Element 'CPU for PID 444 unavailable') -and
+            !(Find-Element 'old process')
+    }
+
+    $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
+    $null = Wait-Until 'switching away retires the previous host processes' {
+        (Sessions | Where-Object id -eq $local).active -and
+            (Find-Element 'Select a connected Linux SSH pane') -and
+            !(Find-Element 'Filter processes') -and !(Find-Element 'replacement process')
+    }
+
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    Filter-Processes '42'
+    Select-NativeComboItem 'Process order' 'Resident memory' -Close
+    Click-ProcessView 'Service journal for PID 42'
+    $null = Wait-Until 'process lookup opens the exact service journal' {
+        $log = Find-Element 'Service journal'
+        if ($log) {
+            $text = $log.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+            $text.Contains('Confirmed worker service log') -and
+                (Find-Element 'worker@demo.service') -and (Find-Element 'From PID 42')
+        }
+    }
+    $journalMarker = 'shell-live-with-process-service-journal/'
+    $journalPayload = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$crlf$journalMarker$crlf"))
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$journalPayload)
+    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3',$journalMarker)
+    Click-ProcessView 'Back to processes'
+    $null = Wait-Until 'return keeps the exact PID filter' {
+        $field = Find-Element 'Filter processes' $editType
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '42' -and
+            (Find-Element 'PID 42') -and !(Find-Element 'PID 222')
+    }
+    Filter-Processes 'worker'
+    $null = Wait-Until 'return keeps resident memory order' {
+        $small = Find-Element 'PID 42'
+        $large = Find-Element 'PID 222'
+        $small -and $large -and $large.Current.BoundingRectangle.Top -lt $small.Current.BoundingRectangle.Top
+    }
+    Filter-Processes '42'
+    [IO.File]::WriteAllText((Join-Path $fixture 'process-service-current-start'), '60')
+    Click-ProcessView 'Service journal for PID 42'
+    $null = Wait-Until 'a reused PID cannot open the old service journal' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains('This PID now belongs to a different process.') }) -and
+            !(Find-Element 'Service journal')
+    }
+    Click-ProcessView 'Back to processes'
+    Click-ProcessView 'Inspect PID 42'
+    $null = Wait-Until 'process details include owner, parent, executable and argument boundaries' {
+        (Find-Element 'Real UID') -and (Find-Element '1000') -and
+            (Find-Element 'Parent PID') -and (Find-Element '10') -and
+            (Find-Element '/usr/bin/worker') -and (Find-Element '/work area') -and
+            (Find-Element '["worker", "--label", "two words", ""]')
+    }
+    Click-ProcessView 'Open files and handles'
+    $handles = Wait-Until 'file descriptor paths, kernel objects and metadata' {
+        if ((Find-Element '4 of 4 handles') -and (Find-Element "FD 3${dot}Path") -and
+            (Find-Element '/var/log/worker.log (deleted)') -and (Find-Element 'pipe:[84]') -and
+            (Find-Element "FD 7${dot}TCP${dot}Established") -and
+            (Find-Element "Local 127.0.0.1:8080${dot}Peer 192.0.2.1:49153") -and
+            (Find-Element "FD 8${dot}Socket") -and (Find-Element 'socket:[91]') -and
+            (Find-Element "Offset 12${dot}Flags 0100000${dot}Mount ID 20${dot}Inode 22")) {
+            Find-Element 'Filter open files and handles' $editType
+        }
+    }
+    $handles.GetCurrentPattern($value).SetValue('192.0.2.1')
+    $null = Wait-Until 'filter by peer socket address' {
+        (Find-Element '1 of 4 handles') -and (Find-Element 'socket:[90]') -and !(Find-Element 'socket:[91]')
+    }
+    $snapshot = Save-HandleReport 'snapshot'
+    Assert-WindowsSampleTime $snapshot.current.sampled_at
+    if ($snapshot.kind -cne 'w11term-ssh-process-handles' -or $snapshot.schema_version -ne 1 -or
+        $snapshot.process.pid -ne 42 -or $snapshot.process.start_time_ticks -ne 7 -or
+        $snapshot.current.descriptor_limit_reached -or $snapshot.current.socket_scan_limit_reached -or
+        $snapshot.current.handles.Count -ne 4 -or $null -ne $snapshot.comparison -or $snapshot.current.boot_id -cne $bootId -or
+        $snapshot.current.handles[0].flags_octal -cne '0100000' -or
+        $snapshot.current.handles[2].socket.peer -cne '192.0.2.1:49153' -or
+        $snapshot.current.handles[2].socket.state -cne 'Established') {
+        throw 'The snapshot did not retain the complete unfiltered descriptor list'
+    }
+    $handles = Find-Element 'Filter open files and handles' $editType
+    $handles.GetCurrentPattern($value).SetValue('')
+    Click-ProcessView 'Set baseline'
+    $null = Wait-Until 'the baseline starts with zero observed changes' {
+        Find-Element "0 added${dot}0 removed${dot}0 changed target"
+    }
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    [IO.File]::Copy((Join-Path $fixture 'process-handles-updated'), (Join-Path $fixture 'process-handles-output'), $true)
+    Click-ProcessView 'Refresh open files and handles'
+    $null = Wait-Until 'comparison distinguishes one added, removed, and replaced target' {
+        (Find-Element "1 added${dot}1 removed${dot}1 changed target") -and
+            (Find-Element '3 of 5 descriptor numbers') -and
+            (Find-Element "FD 3${dot}Changed target") -and
+            (Find-Element "Before${dot}/var/log/worker.log (deleted)${dot}Mount ID 20${dot}Inode 22") -and
+            (Find-Element "FD 5${dot}Removed") -and (Find-Element "FD 11${dot}Added") -and
+            !(Find-Element 'socket:[90]')
+    }
+    $afterSnapshot = Save-HandleReport 'snapshot' 'after-handles.json'
+    if ($afterSnapshot.current.handles[0].inode -ne 23 -or $null -ne $afterSnapshot.comparison) {
+        throw 'The second standalone snapshot did not capture the refreshed descriptors'
+    }
+    $handles = Find-Element 'Filter open files and handles' $editType
+    $handles.GetCurrentPattern($value).SetValue('pipe:[84]')
+    $null = Wait-Until 'filter finds a removed handle from the baseline' {
+        (Find-Element '1 of 5 descriptor numbers') -and (Find-Element 'pipe:[84]')
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'process-handles-mode'), 'changed')
+    Click-ProcessView 'Refresh open files and handles'
+    $null = Wait-Until 'refresh refuses a changed PID and identifies the previous result' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains("Previous result${dot}") -and $_.Contains('This PID now belongs to a different process.') }) -and
+            (Find-Element "1 added${dot}1 removed${dot}1 changed target") -and
+            (Find-Element '1 of 5 descriptor numbers') -and (Find-Element 'pipe:[84]')
+    }
+    $comparison = Save-HandleReport 'comparison'
+    Assert-WindowsSampleTime $comparison.current.sampled_at
+    $changes = @($comparison.comparison.descriptors | ForEach-Object { "$($_.number)=$($_.change)" }) -join ','
+    if ($comparison.comparison.baseline.sampled_at -cne $snapshot.current.sampled_at -or
+        [DateTimeOffset]::Parse($comparison.current.sampled_at) -le [DateTimeOffset]::Parse($snapshot.current.sampled_at) -or
+        $comparison.comparison.baseline.handles.Count -ne 4 -or $comparison.current.handles.Count -ne 4 -or
+        $comparison.current.handles[0].inode -ne 23 -or
+        $changes -cne '3=target_changed,5=removed,7=unchanged,8=unchanged,11=added') {
+        throw 'The comparison did not retain all observations after a filtered, unsuccessful refresh'
+    }
+    $handleFixture = Join-Path $fixture 'process-handles-output'
+    [IO.File]::WriteAllText($handleFixture, [IO.File]::ReadAllText($handleFixture).Replace($bootId, $rebootedId))
+    [IO.File]::WriteAllText((Join-Path $fixture 'process-handles-mode'), 'ok')
+    Click-ProcessView 'Refresh open files and handles'
+    $null = Wait-Until 'a boot ID change keeps the last successful live comparison visible' {
+        (Find-Element "Previous result${dot}The host boot changed. Select a current process in SSH Health.") -and
+            (Find-Element "1 added${dot}1 removed${dot}1 changed target")
+    }
+    Click-ProcessView 'Clear baseline'
+    $null = Wait-Until 'clearing the baseline returns to the current snapshot' {
+        (Find-Element '0 of 4 handles') -and !(Find-Element 'pipe:[84]') -and
+            !(Find-Element 'Changes only')
+    }
+    Click-ProcessView 'Back to process details'
+    $null = Wait-Until 'Back restores the selected process details' { Find-Element '/usr/bin/worker' }
+    Click-ProcessView 'Back to processes'
+    $null = Wait-Until 'closing process details restores the PID filter' {
+        $field = Find-Element 'Filter processes' $editType
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '42'
+    }
+    $detailsMode = Join-Path $fixture 'process-details-mode'
+    [IO.File]::WriteAllText($detailsMode, 'other-filesystem')
+    Click-ProcessView 'Inspect PID 42'
+    $null = Wait-Until 'a different filesystem view displays the path without offering navigation' {
+        (Find-Element '/work area') -and (Find-Element 'This path is unavailable in SSH Files') -and
+            !(Find-Element 'Open working directory in Files' $button)
+    }
+    Click-ProcessView 'Back to processes'
+    [IO.File]::WriteAllText($detailsMode, 'same-directory')
+    Click-ProcessView 'Inspect PID 42'
+    Click-ProcessView 'Open working directory in Files'
+    $null = Wait-Until 'Files opens the literal working directory on the same SSH pane' {
+        (Find-Element 'working-note.txt') -and !(Find-Element 'Back to processes' $button)
+    }
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Click-ProcessView 'Processes'
+    Filter-Processes '42'
+    Click-ProcessView 'Profile PID 42'
+    $null = Wait-Until 'the selected PID is pinned in the flame graph form' {
+        (Find-Element 'Linux process ID: 42') -and !(Find-Element 'Record CPU profile' $button)
+    }
+    $duration = Wait-Until 'CPU profile duration' { Find-Element 'Duration in seconds' $editType }
+    $duration.GetCurrentPattern($value).SetValue('2')
+    Click-ProcessView 'Review CPU profile'
+    $null = Wait-Until 'the live identity matches the sampled process and permits recording' {
+        (Find-Element "PID 42${dot}worker") -and (Find-Element 'Record CPU profile' $button)
+    }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $null = Wait-Until 'another pane cannot record the reviewed process' {
+        $record = Find-Element 'Record CPU profile' $button
+        $record -and !$record.Current.IsEnabled
+    }
+
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    [IO.File]::WriteAllText((Join-Path $fixture 'profile-start-ticks'), '60')
+    Click-ProcessView 'Review CPU profile'
+    $null = Wait-Until 'PID reuse invalidates the selected process and clears approval' {
+        (Find-Element 'This PID now belongs to a different process. Select a current process in SSH Health.') -and
+            !(Find-Element 'Record CPU profile' $button)
+    }
+
+    $null = Control @('close-pane','--pane',"$remote")
+    $null = Wait-Until 'the SSH pane is closed before reading saved files' {
+        !(Sessions | Where-Object id -eq $remote)
+    }
+    Wait-Focus $local
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Diagnostics overview' -Submenu 'Diagnostics')
+    Click-ProcessView ('Open saved diagnostic' + [char]0x2026)
+    $openReport = Wait-OwnedDialog 'Open saved diagnostic'
+    Select-DialogItem $openReport 'comparison.json' -IncludeOffscreen
+    $null = Wait-Until 'open the saved process handle comparison' { [FixtureDialog]::ClickButton($openReport, 1) }
+    $beforeTime = [DateTimeOffset]::Parse($comparison.comparison.baseline.sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
+    $afterTime = [DateTimeOffset]::Parse($comparison.current.sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
+    $null = Wait-Until 'the offline comparison shows both local times and retained socket observations' {
+        (Find-Element 'Saved SSH process handle comparison') -and (Find-Element '5 of 5 descriptor numbers') -and
+            (Find-Element "Baseline${dot}$beforeTime") -and (Find-Element "Sampled${dot}$afterTime") -and
+            (Find-Element "Local 127.0.0.1:8080${dot}Peer 192.0.2.1:49153") -and
+            !(Find-Element 'Prepare packet capture for FD 7' $button) -and !(Find-Element 'Replace baseline' $button)
+    }
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    $offlineFilter = Find-Element 'Filter open files and handles' $editType
+    $offlineFilter.GetCurrentPattern($value).SetValue('pipe:[84]')
+    $null = Wait-Until 'the offline filter finds the removed target' {
+        (Find-Element '1 of 5 descriptor numbers') -and (Find-Element "FD 5${dot}Removed")
+    }
+
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $openHandles = @('open-diagnostic','--window',"$windowId",'--kind','health-process-handles','--file')
+    $openedComparison = Control ($openHandles + (Join-Path $State 'comparison.json'))
+    $openedSnapshot = Control ($openHandles + (Join-Path $State 'snapshot.json'))
+    if ($openedComparison.kind -cne 'health-process-handles' -or $openedComparison.comparison -ne $true -or
+        $openedSnapshot.kind -cne 'health-process-handles' -or $openedSnapshot.comparison -ne $false) {
+        throw 'The control receipts did not distinguish between a snapshot and a comparison'
+    }
+    $null = Wait-Until 'the control request reopens the saved snapshot in the same window' {
+        (Find-Element 'Saved SSH process handles') -and (Find-Element '4 of 4 handles') -and
+            (Find-Element 'pipe:[84]') -and !(Find-Element 'Changes only')
+    }
+    Click-ProcessView 'Return to diagnostics overview'
+    Invoke-NativeMenuAction 'More diagnostic file actions' ('Compare saved diagnostics' + [char]0x2026)
+    foreach ($source in @(@{Title='Choose baseline diagnostic'; Name='snapshot.json'},
+                          @{Title='Choose after SSH process handles'; Name='after-handles.json'})) {
+        $picker = Wait-OwnedDialog $source.Title
+        Select-DialogItem $picker $source.Name -IncludeOffscreen
+        $null = Wait-Until "submit $($source.Name)" { [FixtureDialog]::ClickButton($picker, 1) }
+    }
+    $null = Wait-Until 'two standalone reports compare offline in the requested order' {
+        (Find-Element 'Saved SSH process handle comparison') -and (Find-Element "FD 5${dot}Removed") -and
+            (Find-Element "FD 11${dot}Added") -and (Find-Element 'Swap Before and After handle snapshots' $button)
+    }
+    Click-ProcessView 'Swap Before and After handle snapshots'
+    $null = Wait-Until 'swapping the files reverses added and removed descriptors' {
+        (Find-Element "FD 5${dot}Added") -and (Find-Element "FD 11${dot}Removed")
+    }
+    $paired = Save-HandleReport 'comparison' 'paired-handles.json' -FromPair
+    if ($paired.comparison.baseline.sampled_at -cne $afterSnapshot.current.sampled_at -or
+        $paired.current.sampled_at -cne $snapshot.current.sampled_at) {
+        throw 'The bundled comparison did not preserve the swapped order'
+    }
+    $openedPair = Control ($openHandles + @((Join-Path $State 'snapshot.json'),'--compare-with',(Join-Path $State 'after-handles.json')))
+    if (!$openedPair.comparison) { throw 'The control reply did not identify the two-file comparison' }
+    $null = Wait-Until 'the control pair uses the specified Before and After order' {
+        (Find-Element "FD 5${dot}Removed") -and (Find-Element "FD 11${dot}Added")
+    }
+    $otherBoot = Join-Path $State 'after-different-boot.json'
+    $afterSnapshot.current.boot_id = $rebootedId
+    [IO.File]::WriteAllText($otherBoot, (ConvertTo-Json -InputObject $afterSnapshot -Depth 16))
+    $differentBoot = & $Cli --pid $app.Id open-diagnostic --window $windowId --kind health-process-handles --file (Join-Path $State 'snapshot.json') --compare-with $otherBoot | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $differentBoot.ok -or $differentBoot.error -notmatch 'different Linux boots') {
+        throw 'The control comparison accepted snapshots from different boots'
+    }
+    $legacyFile = Join-Path $State 'after-legacy.json'
+    $afterSnapshot.current.PSObject.Properties.Remove('boot_id')
+    [IO.File]::WriteAllText($legacyFile, (ConvertTo-Json -InputObject $afterSnapshot -Depth 16))
+    $null = Control ($openHandles + @((Join-Path $State 'snapshot.json'),'--compare-with',$legacyFile))
+    $null = Wait-Until 'older snapshots still compare with boot coverage visible' {
+        (Find-Element 'Linux boot identity unavailable for one or both samples') -and (Find-Element "FD 11${dot}Added")
+    }
+    foreach ($name in @('snapshot.json','after-handles.json')) {
+        $original = Join-Path $State $name
+        [IO.File]::Move($original, "$original.moved")
+    }
+    $null = Control ($openHandles + (Join-Path $State 'paired-handles.json'))
+    $null = Wait-Until 'the bundled comparison reopens after both original snapshots move' {
+        (Find-Element 'Saved SSH process handle comparison') -and (Find-Element "FD 5${dot}Added") -and
+            (Find-Element "FD 11${dot}Removed")
+    }
+} catch {
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+} finally {
+    Close-FixtureApp $app
+}

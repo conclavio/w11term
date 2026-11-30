@@ -286,9 +286,9 @@ impl List {
             let dates = &search.filter.modified_dates;
             let date_summary = match (dates.from.trim(), dates.through.trim()) {
                 ("", "") => None,
-                ("", through) => Some(format!("Modified through {through} UTC")),
-                (from, "") => Some(format!("Modified from {from} UTC")),
-                (from, through) => Some(format!("Modified {from} through {through} UTC")),
+                ("", through) => Some(format!("Modified through {through} local")),
+                (from, "") => Some(format!("Modified from {from} local")),
+                (from, through) => Some(format!("Modified {from} through {through} local")),
             };
             if let Some(summary) = date_summary {
                 rows.push(KeyedView::new(

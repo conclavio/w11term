@@ -1,0 +1,797 @@
+use chrono::{DateTime, Local};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+use w11term::ssh::health::saved::Document;
+
+fn run(directory: &Path, verb: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+        .current_dir(directory)
+        .arg(verb)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn compare(directory: &Path, args: &[&str]) -> Output {
+    run(directory, "compare-ssh-health", args)
+}
+
+fn check(directory: &Path, args: &[&str]) -> Output {
+    run(directory, "check-ssh-health", args)
+}
+
+fn compare_history(directory: &Path, args: &[&str]) -> Output {
+    run(directory, "compare-ssh-health-history", args)
+}
+
+fn check_history(directory: &Path, args: &[&str]) -> Output {
+    run(directory, "check-ssh-health-history", args)
+}
+
+fn history(earlier: usize, timestamps: [&str; 2], peaks: [Value; 2]) -> Value {
+    let mut buckets: Vec<_> = (0..24)
+        .map(|number| {
+            json!({
+                "seconds_before_latest_interval": (23 - number) * 5,
+                "last_sampled_at": null,
+                "peaks": null,
+            })
+        })
+        .collect();
+    for ((number, timestamp), peaks) in [earlier, 23].into_iter().zip(timestamps).zip(peaks) {
+        buckets[number]["last_sampled_at"] = json!(timestamp);
+        buckets[number]["peaks"] = peaks;
+    }
+    json!({
+        "kind": "w11term-ssh-health-history",
+        "schema_version": 1,
+        "endpoint": {"user": "dev", "host": "::1", "port": 2222},
+        "sampled_at": timestamps[1],
+        "stale": false,
+        "bucket_seconds": 5,
+        "buckets": buckets,
+    })
+}
+
+fn history_peaks(cpu: u8, receive: u64, sequence: u64) -> Value {
+    json!({
+        "cpu": {"total_percent": cpu, "logical_cpus": [{"id": 0, "percent": cpu}]},
+        "memory": {"ram_used_percent": 25, "swap_used_percent": null},
+        "pressure": {"window_seconds": 10, "io_full_percent": 2.5},
+        "network": {"interfaces": [{
+            "name": "eth�", "name_bytes_base64": "ZXRo/w==", "ifindex": 7,
+            "receive_bytes_per_second": receive, "transmit_bytes_per_second": 0,
+        }]},
+        "block_io": {"devices": [{
+            "name": "sda", "device_number": "8:0", "device_sequence": sequence,
+            "busy_percent": 0, "read_bytes_per_second": 0, "write_bytes_per_second": 0,
+        }]},
+    })
+}
+
+#[test]
+fn compares_recorded_peaks_coverage_and_exact_device_identities_offline() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let before_times = ["2026-11-01T08:59:45Z", "2026-11-01T08:59:55Z"];
+    let after_times = ["2026-11-01T09:00:00Z", "2026-11-01T09:00:05Z"];
+    let before = history(
+        21,
+        before_times,
+        [history_peaks(40, u64::MAX, 7), history_peaks(40, 0, 7)],
+    );
+    let mut after = history(
+        22,
+        after_times,
+        [history_peaks(60, 0, 8), history_peaks(10, 0, 8)],
+    );
+    after["buckets"][23]["peaks"]["memory"]["swap_used_percent"] = json!(0);
+    after["buckets"][23]["peaks"]["pressure"]["io_full_percent"] = json!(2.75);
+    after["stale"] = json!(true);
+    write(&dir.join("before file.json"), &before);
+    write(&dir.join("after.json"), &after);
+
+    let output = compare_history(dir, &["before file.json", "after.json", "--changes-only"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["kind"], "w11term-ssh-health-history-comparison");
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["interval_seconds"], 5);
+    assert_eq!(report["same_endpoint"], true);
+    assert_eq!(report["before"]["measured_intervals"], 2);
+    assert_eq!(report["before"]["missing_intervals_within_span"], 1);
+    assert_eq!(report["after"]["missing_intervals_within_span"], 0);
+    assert_eq!(report["after"]["stale"], true);
+    let rows = report["measurements"].as_array().unwrap();
+    let metric = |name: &str| rows.iter().find(|row| row["metric"] == name).unwrap();
+    let cpu = metric("total_cpu");
+    assert_eq!(cpu["before"]["value"], 40);
+    assert_eq!(cpu["after"]["value"], 60);
+    assert_eq!(cpu["delta"], "20");
+    assert_eq!(cpu["before"]["seconds_before_latest_interval"], 0);
+    assert_eq!(cpu["after"]["seconds_before_latest_interval"], 5);
+    let local = |time| {
+        DateTime::parse_from_rfc3339(time)
+            .unwrap()
+            .with_timezone(&Local)
+            .to_rfc3339()
+    };
+    assert_eq!(cpu["before"]["sampled_at"], local(before_times[1]));
+    assert_eq!(cpu["after"]["sampled_at"], local(after_times[0]));
+
+    let swap = metric("swap_used");
+    assert!(swap["before"].is_null());
+    assert_eq!(swap["after"]["value"], 0);
+    assert!(swap["delta"].is_null());
+    assert!(rows.iter().all(|row| row["metric"] != "ram_used"));
+    let pressure = metric("io_full_stall");
+    assert_eq!(pressure["unit"], "basis_points");
+    assert_eq!(pressure["delta"], "25");
+    let network = metric("network_receive");
+    assert_eq!(network["identity"]["name_bytes_base64"], "ZXRo/w==");
+    assert_eq!(network["identity"]["ifindex"], 7);
+    assert_eq!(network["before"]["value"], u64::MAX);
+    assert_eq!(network["delta"], "-18446744073709551615");
+    let disks: Vec<_> = rows
+        .iter()
+        .filter(|row| row["metric"] == "disk_busy")
+        .collect();
+    assert_eq!(disks.len(), 2);
+    assert_eq!(disks[0]["identity"]["device_sequence"], 7);
+    assert_eq!(disks[1]["identity"]["device_sequence"], 8);
+    assert!(disks.iter().all(|row| row["delta"].is_null()));
+
+    let markdown = compare_history(
+        dir,
+        &[
+            "before file.json",
+            "after.json",
+            "--format",
+            "markdown",
+            "--changes-only",
+        ],
+    );
+    assert!(markdown.status.success(), "{:?}", markdown);
+    let markdown = String::from_utf8(markdown.stdout).unwrap();
+    assert!(markdown.starts_with("# SSH Health history comparison"));
+    assert!(markdown.contains(" before file.json "));
+    assert!(markdown.contains("Measured intervals 2 · Gaps 1"));
+    assert!(markdown.contains("Stale · Last sampled"));
+    let peak_stamp = DateTime::parse_from_rfc3339(after_times[0])
+        .unwrap()
+        .with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M:%S %:z")
+        .to_string();
+    assert!(markdown.contains(&format!("After 60% · 2 intervals measured · {peak_stamp}")));
+    assert!(markdown.contains("Change +20 pp"));
+    assert!(markdown.contains("Change +0.25 pp"));
+    assert!(markdown.contains("Swap used"));
+    assert!(markdown.contains("Before unavailable\n  - After 0%"));
+    assert!(markdown.contains("Device 8:0 · Seq 7"));
+    assert!(markdown.contains("Device 8:0 · Seq 8"));
+    assert!(!markdown.contains("RAM used"));
+}
+
+#[test]
+fn scopes_resource_ids_to_their_endpoint_and_keeps_existing_reports() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let timestamps = ["2026-01-01T07:59:55Z", "2026-01-01T08:00:00Z"];
+    let before = history(
+        22,
+        timestamps,
+        [history_peaks(5, 1, 7), history_peaks(10, 2, 7)],
+    );
+    let mut after = before.clone();
+    after["endpoint"]["host"] = json!("different-host");
+    write(&dir.join("before.json"), &before);
+    write(&dir.join("after.json"), &after);
+    let args = [
+        "before.json",
+        "after.json",
+        "--output-file",
+        "comparison.json",
+    ];
+    let output = compare_history(dir, &args);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["ok"], true);
+    let dest = dir.join("comparison.json");
+    let original = fs::read(&dest).unwrap();
+    let report: Value = serde_json::from_slice(&original).unwrap();
+    assert_eq!(report["same_endpoint"], false);
+    let rows = report["measurements"].as_array().unwrap();
+    let cpu: Vec<_> = rows
+        .iter()
+        .filter(|row| row["metric"] == "cpu_core")
+        .collect();
+    assert_eq!(cpu.len(), 2);
+    assert_eq!(cpu[0]["source"], "before");
+    assert_eq!(cpu[1]["source"], "after");
+    assert!(cpu.iter().all(|row| row["delta"].is_null()));
+    let total = rows
+        .iter()
+        .find(|row| row["metric"] == "total_cpu")
+        .unwrap();
+    assert_eq!(total["delta"], "0");
+    assert!(!compare_history(dir, &args).status.success());
+    assert_eq!(fs::read(dest).unwrap(), original);
+
+    after["buckets"][23]["peaks"]["memory"]["ram_used_percent"] = json!(101);
+    write(&dir.join("after.json"), &after);
+    let invalid = compare_history(
+        dir,
+        &["before.json", "after.json", "--output-file", "invalid.json"],
+    );
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("percentage outside"));
+    assert!(!dir.join("invalid.json").exists());
+}
+
+#[test]
+fn checks_exact_peak_budgets_and_exports_a_failed_check() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let before_times = ["2026-11-01T08:59:45Z", "2026-11-01T08:59:50Z"];
+    let after_times = ["2026-11-01T08:59:55Z", "2026-11-01T09:00:00Z"];
+    let before = history(
+        22,
+        before_times,
+        [history_peaks(20, 0, 1), history_peaks(30, 0, 1)],
+    );
+    let mut after = history(
+        22,
+        after_times,
+        [history_peaks(45, 0, 1), history_peaks(35, 0, 1)],
+    );
+    after["buckets"][23]["peaks"]["memory"]["ram_used_percent"] = json!(35);
+    after["buckets"][23]["peaks"]["pressure"]["io_full_percent"] = json!(2.75);
+    write(&dir.join("before.json"), &before);
+    write(&dir.join("after.json"), &after);
+
+    let passed = check_history(
+        dir,
+        &[
+            "before.json",
+            "after.json",
+            "--max-cpu-peak-increase-pp",
+            "15",
+            "--max-ram-peak-increase-pp",
+            "10",
+            "--max-io-full-peak-increase-pp",
+            "0.25",
+        ],
+    );
+    assert!(
+        passed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&passed.stderr)
+    );
+    let report: Value = serde_json::from_slice(&passed.stdout).unwrap();
+    assert_eq!(report["kind"], "w11term-ssh-health-history-check");
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["outcome"], "passed");
+    assert_eq!(report["unit"], "basis_points");
+    assert_eq!(report["min_samples"], 2);
+    assert_eq!(report["checks"][0]["before"]["value"], 3000);
+    assert_eq!(report["checks"][0]["after"]["value"], 4500);
+    assert_eq!(report["checks"][0]["after"]["measured_intervals"], 2);
+    assert_eq!(report["checks"][0]["observed_increase_basis_points"], 1500);
+    assert_eq!(report["checks"][1]["observed_increase_basis_points"], 1000);
+    assert_eq!(report["checks"][2]["observed_increase_basis_points"], 25);
+    let peak_time = DateTime::parse_from_rfc3339(after_times[0])
+        .unwrap()
+        .with_timezone(&Local)
+        .to_rfc3339();
+    assert_eq!(report["checks"][0]["after"]["sampled_at"], peak_time);
+
+    let args = [
+        "before.json",
+        "after.json",
+        "--max-io-full-peak-increase-pp",
+        "0.24",
+        "--output-file",
+        "budget.json",
+    ];
+    let failed = check_history(dir, &args);
+    assert_eq!(failed.status.code(), Some(2));
+    let receipt: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(receipt["ok"], true);
+    let dest = dir.join("budget.json");
+    let original = fs::read(&dest).unwrap();
+    let report: Value = serde_json::from_slice(&original).unwrap();
+    assert_eq!(report["outcome"], "exceeded");
+    assert_eq!(report["checks"][0]["outcome"], "exceeded");
+    assert_eq!(report["checks"][0]["maximum_increase_basis_points"], 24);
+    assert_eq!(check_history(dir, &args).status.code(), Some(1));
+    assert_eq!(fs::read(dest).unwrap(), original);
+}
+
+#[test]
+fn handles_sparse_and_stale_history_without_passing_an_unqualified_budget() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let timestamps = ["2026-01-01T08:00:00Z", "2026-01-01T08:00:05Z"];
+    let before = history(
+        22,
+        timestamps,
+        [history_peaks(70, 0, 1), history_peaks(60, 0, 1)],
+    );
+    let mut after = history(
+        22,
+        timestamps,
+        [history_peaks(30, 0, 1), history_peaks(40, 0, 1)],
+    );
+    after["buckets"][22]["peaks"]["cpu"]["total_percent"] = Value::Null;
+    for bucket in [22, 23] {
+        after["buckets"][bucket]["peaks"]["memory"]["ram_used_percent"] = json!(35);
+        after["buckets"][bucket]["peaks"]["pressure"]["io_full_percent"] = Value::Null;
+    }
+    write(&dir.join("before.json"), &before);
+    write(&dir.join("after.json"), &after);
+
+    let cpu = [
+        "before.json",
+        "after.json",
+        "--max-cpu-peak-increase-pp",
+        "0",
+    ];
+    let sparse = check_history(dir, &cpu);
+    assert_eq!(sparse.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&sparse.stdout).unwrap();
+    assert_eq!(report["outcome"], "inconclusive");
+    assert_eq!(report["checks"][0]["reason"], "insufficient-samples");
+    assert_eq!(report["checks"][0]["after"]["measured_intervals"], 1);
+    assert!(report["checks"][0]["observed_increase_basis_points"].is_null());
+
+    let override_minimum = [cpu.as_slice(), &["--min-samples", "1"]].concat();
+    let allowed = check_history(dir, &override_minimum);
+    assert!(allowed.status.success());
+    let report: Value = serde_json::from_slice(&allowed.stdout).unwrap();
+    assert_eq!(report["checks"][0]["observed_increase_basis_points"], 0);
+
+    let combined = [
+        "before.json",
+        "after.json",
+        "--max-ram-peak-increase-pp",
+        "0",
+        "--max-io-full-peak-increase-pp",
+        "0",
+    ];
+    let exceeded = check_history(dir, &combined);
+    assert_eq!(exceeded.status.code(), Some(2));
+    let report: Value = serde_json::from_slice(&exceeded.stdout).unwrap();
+    assert_eq!(report["checks"][1]["reason"], "missing-peak");
+    assert!(report["checks"][1]["after"].is_null());
+
+    after["stale"] = json!(true);
+    write(&dir.join("after.json"), &after);
+    let stale = check_history(dir, &combined);
+    assert_eq!(stale.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&stale.stdout).unwrap();
+    assert_eq!(report["after"]["stale"], true);
+    assert_eq!(report["outcome"], "inconclusive");
+    assert_eq!(report["checks"][0]["reason"], "stale-history");
+    assert!(report["checks"][0]["observed_increase_basis_points"].is_null());
+}
+
+#[test]
+fn rejects_invalid_history_budget_arguments() {
+    let directory = tempfile::tempdir().unwrap();
+    let check = |flags: &[&str]| {
+        let args = [&["before.json", "after.json"][..], flags].concat();
+        let output = check_history(directory.path(), &args);
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    assert!(check(&[]).contains("at least one"));
+    assert!(check(&["--max-cpu-peak-increase-pp", "0.001"]).contains("two decimal places"));
+    assert!(check(&["--min-samples", "0"]).contains("from 1 to 24"));
+    assert!(check(&["--min-samples", "25"]).contains("from 1 to 24"));
+    assert!(
+        check(&[
+            "--max-ram-peak-increase-pp",
+            "2",
+            "--max-ram-peak-increase-pp",
+            "3"
+        ])
+        .contains("only once")
+    );
+}
+
+#[test]
+fn saves_reopenable_history_comparisons_and_checks_them_without_the_sources() {
+    use w11term::{diagnostic_history::Kind, ssh::health::saved::artifact_kind};
+
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let times = ["2026-01-01T07:59:55Z", "2026-01-01T08:00:00Z"];
+    let before = history(
+        22,
+        times,
+        [history_peaks(25, 0, 7), history_peaks(30, 0, 7)],
+    );
+    let after = history(
+        22,
+        times,
+        [history_peaks(45, 0, 7), history_peaks(35, 0, 7)],
+    );
+    write(&dir.join("before file.json"), &before);
+    write(&dir.join("after.json"), &after);
+    let args = [
+        "before file.json",
+        "after.json",
+        "--archive",
+        "--output-file",
+        "pair.json",
+    ];
+    let created = compare_history(dir, &args);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let path = dir.join("pair.json");
+    assert_eq!(artifact_kind(&path), Some(Kind::HealthHistoryComparison));
+    let bytes = fs::read(&path).unwrap();
+    let archived: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        archived["kind"],
+        "w11term-ssh-health-history-comparison-archive"
+    );
+    assert_eq!(
+        archived["before"],
+        json!({"name": "before file.json", "history": before})
+    );
+    assert_eq!(
+        archived["after"],
+        json!({"name": "after.json", "history": after})
+    );
+    assert_eq!(archived["schema_version"], 1);
+    assert!(!compare_history(dir, &args).status.success());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+
+    fs::remove_file(dir.join("before file.json")).unwrap();
+    fs::remove_file(dir.join("after.json")).unwrap();
+    let compared = compare_history(dir, &["pair.json", "--changes-only"]);
+    assert!(
+        compared.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compared.stderr)
+    );
+    let report: Value = serde_json::from_slice(&compared.stdout).unwrap();
+    assert_eq!(report["measurements"][0]["metric"], "total_cpu");
+    assert_eq!(report["measurements"][0]["delta"], "15");
+    let markdown = compare_history(
+        dir,
+        &[
+            "pair.json",
+            "--format",
+            "markdown",
+            "--output-file",
+            "pair.md",
+        ],
+    );
+    assert!(markdown.status.success(), "{:?}", markdown);
+    let markdown = fs::read_to_string(dir.join("pair.md")).unwrap();
+    assert!(markdown.contains("RAM used"));
+    assert!(markdown.contains("Change +15 pp"));
+    assert!(!markdown.contains(dir.to_str().unwrap()));
+    let incompatible = compare_history(dir, &["pair.json", "--archive", "--format", "markdown"]);
+    assert!(!incompatible.status.success());
+    assert!(String::from_utf8_lossy(&incompatible.stderr).contains("--archive requires JSON"));
+    let checked = check_history(dir, &["pair.json", "--max-cpu-peak-increase-pp", "14.99"]);
+    assert_eq!(checked.status.code(), Some(2));
+    let report: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(report["checks"][0]["observed_increase_basis_points"], 1500);
+}
+
+#[test]
+fn validates_archived_histories_before_copying_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let times = ["2026-01-01T07:59:55Z", "2026-01-01T08:00:00Z"];
+    let history = history(
+        22,
+        times,
+        [history_peaks(25, 0, 7), history_peaks(30, 0, 7)],
+    );
+    let mut artifact = json!({
+        "kind": "w11term-ssh-health-history-comparison-archive",
+        "schema_version": 1,
+        "before": {"name": "C:\\private\\before.json", "history": history},
+        "after": {"name": "after.json", "history": history},
+    });
+    let path = dir.join("pair.json");
+    write(&path, &artifact);
+    let copied = compare_history(dir, &["pair.json", "--archive"]);
+    assert!(copied.status.success());
+    let normalized: Value = serde_json::from_slice(&copied.stdout).unwrap();
+    assert_eq!(normalized["before"]["name"], "before.json");
+
+    artifact["after"]["history"]["buckets"][23]["peaks"]["memory"]["ram_used_percent"] = json!(101);
+    write(&path, &artifact);
+    let bad = compare_history(
+        dir,
+        &["pair.json", "--archive", "--output-file", "rejected.json"],
+    );
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("percentage outside"));
+    assert!(!dir.join("rejected.json").exists());
+    let incompatible = compare_history(dir, &["pair.json", "--archive", "--changes-only"]);
+    assert!(!incompatible.status.success());
+    assert!(
+        String::from_utf8_lossy(&incompatible.stderr)
+            .contains("Choose --archive or --changes-only")
+    );
+}
+
+fn sample(available_mib: u64, sampled_at: &str) -> Value {
+    json!({
+        "kind": "w11term-ssh-health",
+        "schema_version": 1,
+        "endpoint": {"user": "dev", "host": "::1", "port": 2222},
+        "sampled_at": sampled_at,
+        "stale": false,
+        "uptime_seconds": 100,
+        "load_average": {"one_minute": 0.5, "five_minutes": 0.5, "fifteen_minutes": 0.5},
+        "cpu": {"total_percent": 0, "logical_cpus": [{"id": 0, "percent": 0}]},
+        "memory": {
+            "total_bytes": 8 * 1024 * 1024,
+            "available_bytes": available_mib * 1024 * 1024,
+            "used_bytes": (8 - available_mib) * 1024 * 1024,
+            "free_bytes": 0,
+            "cache_bytes": 0,
+            "buffers_bytes": 0,
+            "in_use_excluding_cache_bytes": 0,
+            "swap_total_bytes": 0,
+            "swap_free_bytes": 0
+        },
+        "pressure": {"windows_seconds": [10, 60, 300]},
+        "mounts": [],
+        "processes": {"state": "not_requested"}
+    })
+}
+
+fn write(path: &Path, value: &Value) {
+    fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
+}
+
+#[test]
+fn reports_deltas_and_coverage_without_starting_w11term() {
+    let directory = tempfile::tempdir().unwrap();
+    let timestamp = "2026-01-15T07:30:00+00:00";
+    let mut before = sample(6, timestamp);
+    before["network"] = json!({
+        "partial": false,
+        "interfaces": [{"name": "eth0", "receive_bytes_per_second": 0,
+            "packet_problems": {"state": "unavailable"}}]
+    });
+    write(&directory.path().join("before file.json"), &before);
+    write(&directory.path().join("after.json"), &sample(8, timestamp));
+
+    let full = compare(directory.path(), &["before file.json", "after.json"]);
+    assert!(
+        full.status.success(),
+        "{}",
+        String::from_utf8_lossy(&full.stderr)
+    );
+    let full = String::from_utf8(full.stdout).unwrap();
+    let local = DateTime::parse_from_rfc3339(timestamp)
+        .unwrap()
+        .with_timezone(&Local);
+    assert!(full.contains(&format!(
+        "Sampled {}",
+        local.format("%Y-%m-%d %H:%M:%S %:z")
+    )));
+    assert!(full.contains("SSH endpoint ` dev@[::1]:2222 `"));
+    assert!(full.contains("Swap total"));
+
+    let changed = compare(
+        directory.path(),
+        &["before file.json", "after.json", "--changes-only"],
+    );
+    assert!(
+        changed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&changed.stderr)
+    );
+    let changed = String::from_utf8(changed.stdout).unwrap();
+    assert!(changed.contains("Before 6.0 MiB · After 8.0 MiB · Change +2.0 MiB"));
+    assert!(changed.contains("RX · Before 0 B/s · After Unavailable"));
+    assert!(changed.contains("Reported only in Before"));
+    assert!(!changed.contains("Swap total"));
+    assert!(!changed.contains("## CPU"));
+
+    let same = compare(
+        directory.path(),
+        &["after.json", "after.json", "--changes-only"],
+    );
+    assert!(same.status.success());
+    assert!(
+        String::from_utf8(same.stdout)
+            .unwrap()
+            .contains("No differences in the readings.")
+    );
+}
+
+#[test]
+fn writes_a_reopenable_comparison_and_can_render_it_after_inputs_are_removed() {
+    let directory = tempfile::tempdir().unwrap();
+    let before = sample(6, "2026-01-15T07:30:00+00:00");
+    let after = sample(8, "2026-07-15T06:30:00+00:00");
+    write(&directory.path().join("before.json"), &before);
+    write(&directory.path().join("after.json"), &after);
+    let args = [
+        "before.json",
+        "after.json",
+        "--format",
+        "json",
+        "--output-file",
+        "comparison.json",
+    ];
+    let created = compare(directory.path(), &args);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let reply: Value = serde_json::from_slice(&created.stdout).unwrap();
+    assert!(reply["ok"].as_bool().unwrap());
+    let report_path = directory.path().join("comparison.json");
+    let original = fs::read(&report_path).unwrap();
+    let archived: Value = serde_json::from_slice(&original).unwrap();
+    assert_eq!(archived["kind"], "w11term-ssh-health-comparison");
+    assert_eq!(archived["before"]["sample"], before);
+    assert_eq!(archived["after"]["sample"], after);
+    assert!(!compare(directory.path(), &args).status.success());
+    assert_eq!(fs::read(&report_path).unwrap(), original);
+
+    fs::remove_file(directory.path().join("before.json")).unwrap();
+    fs::remove_file(directory.path().join("after.json")).unwrap();
+    assert!(
+        Document::open_archive(&report_path)
+            .unwrap()
+            .after
+            .is_some()
+    );
+    let rendered = compare(directory.path(), &["comparison.json", "--changes-only"]);
+    assert!(rendered.status.success());
+    assert!(
+        String::from_utf8(rendered.stdout)
+            .unwrap()
+            .contains("Change +2.0 MiB")
+    );
+    let checked = check(
+        directory.path(),
+        &["comparison.json", "--max-memory-drop-mib", "0"],
+    );
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let report: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(report["outcome"], "passed");
+    assert_eq!(report["checks"][0]["observed"], 0);
+}
+
+#[test]
+fn checks_exact_limits_and_saves_a_report_for_exceeded_budgets() {
+    let directory = tempfile::tempdir().unwrap();
+    let timestamp = "2026-01-15T07:30:00+00:00";
+    let mut before = sample(6, timestamp);
+    before["cpu"]["total_percent"] = json!(20);
+    before["pressure"]["io_full_percent"] = json!([0.1, 30.0, 40.0]);
+    let mut after = sample(5, timestamp);
+    after["cpu"]["total_percent"] = json!(35);
+    after["pressure"]["windows_seconds"] = json!([60, 10, 300]);
+    after["pressure"]["io_full_percent"] = json!([32.0, 0.3, 38.0]);
+    write(&directory.path().join("before.json"), &before);
+    write(&directory.path().join("after.json"), &after);
+
+    let at_limits = check(
+        directory.path(),
+        &[
+            "before.json",
+            "after.json",
+            "--max-cpu-increase-pp",
+            "15",
+            "--max-memory-drop-mib",
+            "1",
+            "--max-io-full-increase-pp",
+            "0.20",
+        ],
+    );
+    assert!(
+        at_limits.status.success(),
+        "{}",
+        String::from_utf8_lossy(&at_limits.stderr)
+    );
+    let passed: Value = serde_json::from_slice(&at_limits.stdout).unwrap();
+    assert_eq!(passed["outcome"], "passed");
+    assert_eq!(passed["checks"][0]["observed"], 1500);
+    assert_eq!(passed["checks"][1]["observed"], 1024 * 1024);
+    assert_eq!(passed["checks"][2]["metric"], "io-full-10s-increase");
+    assert_eq!(passed["checks"][2]["observed"], 20);
+
+    let exceeded = check(
+        directory.path(),
+        &[
+            "before.json",
+            "after.json",
+            "--max-cpu-increase-pp",
+            "14.99",
+            "--max-memory-drop-mib",
+            "0",
+            "--max-io-full-increase-pp",
+            "0.19",
+            "--output-file",
+            "budget.json",
+        ],
+    );
+    assert_eq!(exceeded.status.code(), Some(2));
+    let report: Value =
+        serde_json::from_slice(&fs::read(directory.path().join("budget.json")).unwrap()).unwrap();
+    assert_eq!(report["outcome"], "exceeded");
+    assert!(
+        report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|check| check["outcome"] == "exceeded")
+    );
+}
+
+#[test]
+fn distinguishes_an_inconclusive_check_from_an_observed_regression() {
+    let directory = tempfile::tempdir().unwrap();
+    let timestamp = "2026-01-15T07:30:00+00:00";
+    let before = sample(6, timestamp);
+    let mut after = sample(5, timestamp);
+    after["cpu"]["total_percent"] = Value::Null;
+    write(&directory.path().join("before.json"), &before);
+    write(&directory.path().join("after.json"), &after);
+    let run = |memory_limit| {
+        check(
+            directory.path(),
+            &[
+                "before.json",
+                "after.json",
+                "--max-cpu-increase-pp",
+                "0",
+                "--max-memory-drop-mib",
+                memory_limit,
+            ],
+        )
+    };
+    let missing = run("1");
+    assert_eq!(missing.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(report["outcome"], "inconclusive");
+    assert_eq!(report["reason"], "missing-reading");
+    assert_eq!(report["checks"][0]["before"], 0);
+    assert!(report["checks"][0]["after"].is_null());
+    assert!(report["checks"][0]["observed"].is_null());
+    assert_eq!(run("0").status.code(), Some(2));
+
+    after["stale"] = json!(true);
+    write(&directory.path().join("after.json"), &after);
+    let stale = run("0");
+    assert_eq!(stale.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&stale.stdout).unwrap();
+    assert_eq!(report["reason"], "stale-snapshot");
+    assert_eq!(report["checks"][1]["outcome"], "exceeded");
+}

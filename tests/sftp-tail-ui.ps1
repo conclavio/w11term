@@ -12,6 +12,26 @@ $disk = Join-Path (Join-Path $fixture 'shell directory') $name
 $button = [System.Windows.Automation.ControlType]::Button
 $tail = 'Tail text file' + [char]0x2026
 $utf8 = [Text.UTF8Encoding]::new($false)
+$invariant = [Globalization.CultureInfo]::InvariantCulture
+$winter = '2026-01-01T00:05:00.125Z'
+$summer = '2026-07-01T00:05:00.125Z'
+$newline = [char]10
+$sourceLines = "$winter winter${newline}$summer summer${newline}initial line"
+
+function Shown-Time([string]$Stamp) {
+    [DateTimeOffset]::Parse($Stamp, $invariant).ToLocalTime().ToString(
+        "yyyy-MM-dd'T'HH:mm:ss.fffzzz", $invariant)
+}
+function Toggle-Clock([string]$Expected) {
+    $clock = Wait-Until "Windows local timestamps is $Expected" {
+        $item = Find-Element 'Windows local timestamps' ([System.Windows.Automation.ControlType]::CheckBox)
+        if ($item -and $item.Current.IsEnabled) {
+            $toggle = $item.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+            if ($toggle.Current.ToggleState.ToString() -eq $Expected) { $toggle }
+        }
+    }
+    $clock.Toggle()
+}
 
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
@@ -38,15 +58,20 @@ try {
     Run-Palette 'Open files here'
     Click $name
     Invoke-SftpEntryAction $tail
-    Wait-Tail 'initial line'
+    $localLines = "$(Shown-Time $winter) winter${newline}$(Shown-Time $summer) summer${newline}initial line"
+    Wait-Tail $localLines
     $size = [IO.FileInfo]::new($disk).Length
     $summary = "File size  $size bytes " + [char]0xb7 + ' Earlier text omitted'
     $null = Wait-Until 'earlier text omitted indicator' { Find-Element $summary }
     if (Find-Element 'Edit' $button) { throw 'The tail exposed a write action' }
 
-    [IO.File]::AppendAllText($disk, "new line$([char]10)", $utf8)
+    Toggle-Clock 'On'
+    Wait-Tail $sourceLines
+    [IO.File]::AppendAllText($disk, "new line${newline}", $utf8)
     Click 'Refresh tail'
-    Wait-Tail "initial line$([char]10)new line"
+    Wait-Tail "$sourceLines${newline}new line"
+    Toggle-Clock 'Off'
+    Wait-Tail "$localLines${newline}new line"
     [IO.File]::Move($disk, "$disk.old")
     Click 'Refresh tail'
     $null = Wait-Until 'the failed refresh is reported' {
@@ -56,7 +81,7 @@ try {
         $message = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $match)
         $message -and $message.Current.Name.StartsWith('Could not refresh the file tail.')
     }
-    Wait-Tail "initial line$([char]10)new line"
+    Wait-Tail "$localLines${newline}new line"
 
     [IO.File]::WriteAllText($disk, "rotated log$([char]10)", $utf8)
     Click 'Refresh tail'

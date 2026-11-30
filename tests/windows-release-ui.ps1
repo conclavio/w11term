@@ -13,6 +13,12 @@ $check = 'Check latest Windows release'
 $save = 'Save verified ZIP'
 $saveDialog = 'Save verified Windows ZIP'
 
+function Get-PublishedLabel([string]$Timestamp) {
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $local = [DateTimeOffset]::Parse($Timestamp, $culture).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $culture)
+    "Published $local $([char]0x00b7) $($expected.zip_size)"
+}
+
 function Start-ReleaseCheck([int]$Number) {
     $control = Wait-Until 'the release check is available' {
         $candidate = Find-Element $check $button
@@ -54,8 +60,9 @@ try {
         (Find-Element $expected.running) -and (Find-Element 'Open Latest on GitHub')
     }
     Start-ReleaseCheck 0
-    $null = Wait-Until 'the latest verified release information' {
-        (Find-Element $expected.first) -and (Find-Element $expected.published) -and (Find-Element 'Open release page on GitHub')
+    $summer = Get-PublishedLabel $expected.summer_release
+    $null = Wait-Until 'the latest verified release shows the Windows summer date and offset' {
+        (Find-Element $expected.first) -and (Find-Element $summer) -and (Find-Element 'Open release page on GitHub')
     }
     Start-ReleaseCheck 1
     $rateLimit = 'Release check failed ' + [char]0x00b7 + ' GitHub refused or rate-limited the release check (HTTP 429)'
@@ -63,8 +70,9 @@ try {
         (Find-Element $rateLimit) -and (Find-Element 'Open Latest on GitHub')
     }
     Start-ReleaseCheck 2
-    $null = Wait-Until 'a retry shows the other release' {
-        (Find-Element $expected.retry) -and (Find-Element 'Open release page on GitHub')
+    $winter = Get-PublishedLabel $expected.winter_release
+    $null = Wait-Until 'a retry shows the other release with the Windows winter date and offset' {
+        (Find-Element $expected.retry) -and (Find-Element $winter) -and (Find-Element 'Open release page on GitHub')
     }
     Start-ZipSave
     $downloads = Join-Path $State 'verified releases'

@@ -41,7 +41,7 @@ fn runs(text: &str, mut ranges: Vec<Range<usize>>) -> Vec<RichTextRun> {
     let run = |text: &str, is_bold| RichTextRun {
         text: text.to_owned(),
         is_bold,
-        is_italic: false,
+        ..Default::default()
     };
     for (index, grapheme) in text.grapheme_indices(true) {
         while spans.peek().is_some_and(|span| span.end <= index) {

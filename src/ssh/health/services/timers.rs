@@ -1,0 +1,160 @@
+use super::{QUERY_DEADLINE, ServiceUnit, Target, triage, unit_name_syntax};
+use anyhow::{Context, Result, ensure};
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use std::collections::HashSet;
+use tokio::sync::oneshot;
+
+const PROBE: &str = include_str!("../../health-systemd-timers.sh");
+const MAX_OUTPUT: usize = 512 * 1024;
+const MAX_TIMERS: usize = 4096;
+const MAX_ACTIVATIONS: usize = 64;
+
+pub struct SystemdTimer {
+    pub name: String,
+    pub next: Option<DateTime<Utc>>,
+    pub last: Option<DateTime<Utc>>,
+    pub activates: Vec<TimerActivation>,
+}
+
+pub struct TimerActivation {
+    pub name: String,
+    pub service: Option<ServiceUnit>,
+}
+
+impl Target {
+    pub fn systemd_timers_blocking(
+        self,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<Vec<SystemdTimer>> {
+        let output = self.read_blocking(
+            "SSH systemd timers",
+            format!(
+                "/bin/sh -c {} w11term-health-systemd-timers",
+                triage::quote(PROBE)
+            ),
+            QUERY_DEADLINE,
+            MAX_OUTPUT,
+            cancel,
+        )?;
+        parse(&output)
+    }
+}
+
+#[derive(Deserialize)]
+struct Timer {
+    unit: String,
+    next: Option<u64>,
+    last: Option<u64>,
+    activates: Option<Activations>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Activations {
+    /// Older systemd versions join multiple units with a comma and space.
+    Text(String),
+    Names(Vec<String>),
+}
+
+fn parse(output: &[u8]) -> Result<Vec<SystemdTimer>> {
+    let rows: Vec<Timer> =
+        serde_json::from_slice(output).context("Could not read the systemd timer list as JSON")?;
+    ensure!(rows.len() <= MAX_TIMERS, "Too many systemd timers");
+    let mut seen = HashSet::new();
+    let mut timers = Vec::with_capacity(rows.len());
+    for row in rows {
+        ensure!(
+            row.unit.ends_with(".timer") && unit_name_syntax(&row.unit),
+            "Invalid systemd timer name"
+        );
+        ensure!(seen.insert(row.unit.clone()), "Duplicate systemd timer");
+        timers.push(SystemdTimer {
+            name: row.unit,
+            next: timestamp(row.next)?,
+            last: timestamp(row.last)?,
+            activates: activations(row.activates)?,
+        });
+    }
+    timers.sort_by(|left, right| {
+        (left.next.is_none(), left.next, &left.name).cmp(&(
+            right.next.is_none(),
+            right.next,
+            &right.name,
+        ))
+    });
+    Ok(timers)
+}
+
+fn timestamp(micros: Option<u64>) -> Result<Option<DateTime<Utc>>> {
+    micros
+        .filter(|&value| value != 0 && value != u64::MAX)
+        .map(|value| {
+            DateTime::from_timestamp_micros(i64::try_from(value)?)
+                .context("Invalid timer timestamp")
+        })
+        .transpose()
+}
+
+fn activations(value: Option<Activations>) -> Result<Vec<TimerActivation>> {
+    let mut names = match value {
+        Some(Activations::Text(text)) if !text.is_empty() => {
+            text.split(',').map(|name| name.trim().to_owned()).collect()
+        }
+        Some(Activations::Names(names)) => names,
+        _ => Vec::new(),
+    };
+    ensure!(names.len() <= MAX_ACTIVATIONS, "Too many activated units");
+    names.sort_unstable();
+    names.dedup();
+    names
+        .into_iter()
+        .map(|name| {
+            ensure!(unit_name_syntax(&name), "Invalid activated unit name");
+            Ok(TimerActivation {
+                service: ServiceUnit::parse(&name)
+                    .ok()
+                    .filter(ServiceUnit::has_journal),
+                name,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_calendar_and_elapsed_timer_dates_and_sorts_unscheduled_last() -> Result<()> {
+        let rows = parse(br#"[
+          {"unit":"off.timer","next":null,"last":0,"activates":null},
+          {"unit":"nightly.timer","next":1782864300000000,"last":1767225900000000,"activates":"run.service, other.target"},
+          {"unit":"first.timer","next":1782864299000000,"last":null,"activates":["one.service","two.target","one.service"]}
+        ]"#)?;
+        assert_eq!(
+            rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
+            ["first.timer", "nightly.timer", "off.timer"]
+        );
+        assert_eq!(rows[1].next.unwrap().timestamp(), 1_782_864_300);
+        assert_eq!(rows[1].last.unwrap().timestamp(), 1_767_225_900);
+        assert_eq!(rows[1].activates[0].name, "other.target");
+        assert!(rows[1].activates[0].service.is_none());
+        assert_eq!(
+            rows[1].activates[1].service.as_ref().unwrap().name(),
+            "run.service"
+        );
+        assert_eq!(rows[0].activates.len(), 2);
+        assert!(rows[2].next.is_none() && rows[2].last.is_none() && rows[2].activates.is_empty());
+        assert!(parse(b"[]")?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_unusable_timer_data() {
+        assert!(parse(br#"[{"unit":"*.timer","next":0}]"#).is_err());
+        assert!(parse(br#"[{"unit":"unit.timer","activates":"*.service"}]"#).is_err());
+        assert!(parse(br#"[{"unit":"unit.timer"},{"unit":"unit.timer"}]"#).is_err());
+        assert!(parse(br#"[{"unit":"unit.timer","next":"tomorrow"}]"#).is_err());
+    }
+}

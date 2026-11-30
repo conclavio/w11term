@@ -277,6 +277,7 @@ pub(super) fn endpoint(
             None => format!("key file {}", identity.display()),
         },
         Authentication::Password => "password".to_owned(),
+        Authentication::WindowsVault { .. } => "Windows vault password".to_owned(),
         Authentication::KeyboardInteractive => "keyboard-interactive".to_owned(),
     };
     if let Some(pipe) = agent_pipe {

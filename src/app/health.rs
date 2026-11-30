@@ -1,0 +1,1257 @@
+use super::*;
+use tokio::sync::oneshot;
+use w11term::diagnostic_text::bytes;
+use w11term::ssh::health::{Process, Processes, Snapshot};
+
+mod block_io;
+mod command_logs;
+mod disk;
+mod history_comparison;
+mod inventory;
+mod inventory_control;
+mod log_comparison;
+mod network;
+mod pressure;
+mod process_handles;
+mod process_list;
+mod recording;
+mod report;
+mod resource_history;
+mod saved;
+mod width;
+pub(super) use inventory::LogDestination;
+pub(super) use saved::artifact_kind as saved_artifact_kind;
+
+pub(super) const LABEL: &str = "SSH Health";
+const POLL: Duration = w11term::ssh::health::HISTORY_INTERVAL;
+const RETRY: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Connection {
+    pane: u64,
+    generation: u64,
+}
+
+enum Resource {
+    Cpu,
+    Memory,
+    Disk,
+    Pressure,
+    Network,
+    BlockIo,
+}
+
+pub enum Action {
+    Open,
+    Close,
+    Poll,
+    Refresh,
+    Expanded(usize, bool),
+    Sample(Arc<()>, Result<Box<Snapshot>, String>),
+    Disk(disk::Action),
+    Inventory(inventory::Action),
+    Control(inventory_control::Action),
+    Processes(process_list::Action),
+    ProcessHandles(process_handles::Action),
+    CaptureInterface(flame_graph::Connection, String),
+    ToggleNetworkHistory(flame_graph::Connection, network::InterfaceId),
+    ToggleDiskHistory(flame_graph::Connection, disk::Device),
+    SaveSnapshot(flame_graph::Connection),
+    SaveHistory(flame_graph::Connection),
+    Recording(recording::Action),
+    CompareLive(flame_graph::Connection),
+    LiveComparisonLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
+    ReturnFromLiveComparison(Arc<()>),
+    ExportSavedComparison(Arc<()>),
+    SaveComparisonArchive(Arc<()>),
+    SavedExpanded(Arc<()>, usize, bool),
+    SavedChangesOnly(Arc<()>, bool),
+    SavedLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
+    SavedHistoryLoaded(
+        Arc<()>,
+        Result<Option<Box<resource_history::saved_view::Loaded>>, String>,
+    ),
+    SavedHistoryExpanded(Arc<()>, usize, bool),
+    SavedHistoryInterval(Arc<()>, usize),
+    SavedIntervalLogs(resource_history::saved_view::LogRequest),
+    SavedLogLoaded(
+        Arc<()>,
+        Result<Option<Box<inventory::saved_log::Loaded>>, String>,
+    ),
+    ToggleSavedHistoryBaseline(Arc<()>),
+    SavedHistoryChangesOnly(Arc<()>, bool),
+    ExportSavedHistoryIntervals(Arc<()>),
+    HistoryComparison(history_comparison::Action),
+    LogComparison(log_comparison::Action),
+    Resize(u64, width::Action),
+}
+
+struct Pending {
+    ticket: Arc<()>,
+    _cancel: oneshot::Sender<()>,
+    include_processes: bool,
+}
+
+struct Reading {
+    snapshot: Arc<Snapshot>,
+    previous_snapshot: Option<Arc<Snapshot>>,
+    previous_timestamp: Option<chrono::DateTime<chrono::FixedOffset>>,
+    cpu: Option<u8>,
+    core_usage: Arc<[(u32, Option<u8>)]>,
+    history: resource_history::Window,
+    cores: VirtualSource,
+    mounts: disk::MountRows,
+    network: Option<network::Rows>,
+    block_io: Option<block_io::Rows>,
+    rankings: Option<Rankings>,
+    timestamp: chrono::DateTime<chrono::FixedOffset>,
+}
+
+struct Rankings {
+    cpu: Option<Vec<(String, String)>>,
+    memory: Vec<(String, String)>,
+    cpu_partial: bool,
+    memory_partial: bool,
+    process_rows: Arc<[process_list::Row]>,
+}
+
+#[derive(Default)]
+pub(super) struct Panel {
+    pub(super) open: bool,
+    saved: Option<saved::ViewState>,
+    log_inspection: Option<resource_history::saved_view::State>,
+    command_logs: Option<command_logs::Context>,
+    baseline_picker: Option<Arc<()>>,
+    baseline_error: Option<String>,
+    connection: Option<Connection>,
+    endpoint: Option<String>,
+    expanded: [bool; 6],
+    timer: Option<crate::ui_timer::RetryTimer>,
+    pending: Option<Pending>,
+    next_sample: Option<Instant>,
+    last_process_start: Option<Instant>,
+    history: resource_history::History,
+    recording: recording::State,
+    network_history: Option<network::InterfaceId>,
+    disk_history: Option<disk::Device>,
+    reading: Option<Reading>,
+    error: Option<String>,
+    disk: Option<disk::Navigation>,
+    device_mounts: Option<disk::DeviceMounts>,
+    disk_revision: u64,
+    inventory: Option<inventory::Browser>,
+    processes: Option<process_list::Browser>,
+    handles: Option<process_handles::Browser>,
+    inventory_control: inventory_control::Operations,
+    resize: width::Resize,
+}
+
+impl Panel {
+    pub(super) fn has_inventory_filter(&self) -> bool {
+        matches!(
+            &self.saved,
+            Some(saved::ViewState::HistoryComparison(
+                history_comparison::State::Ready(_)
+            ))
+        ) || matches!(&self.saved, Some(saved::ViewState::Log(state)) if state.can_search())
+            || matches!(
+                &self.saved,
+                Some(saved::ViewState::LogComparison(
+                    log_comparison::State::Ready(_)
+                ))
+            )
+            || matches!(
+                &self.saved,
+                Some(saved::ViewState::Handles(
+                    process_handles::review::State::Ready(_)
+                ))
+            )
+            || (self.saved.is_none()
+                && self.connection.is_some()
+                && (self.handles.is_some()
+                    || self.inventory.as_ref().map_or(
+                        self.processes
+                            .as_ref()
+                            .is_some_and(|browser| browser.inspection().is_none()),
+                        inventory::Browser::has_search_field,
+                    )))
+    }
+
+    pub(super) fn showing_snapshot(&self) -> bool {
+        self.open && self.saved.is_some()
+    }
+
+    pub(super) fn snapshot_title(&self) -> Option<&'static str> {
+        self.saved
+            .as_ref()
+            .filter(|_| self.open)
+            .map(saved::ViewState::title)
+    }
+
+    pub(super) fn snapshot_ticket(&self) -> Option<Arc<()>> {
+        self.saved.as_ref().and_then(saved::ViewState::pending)
+    }
+
+    pub(super) fn close(&mut self, control: &mut diagnostics::ControlOpen) {
+        if let Some(ticket) = self.snapshot_ticket() {
+            control.cancel(&ticket);
+        }
+        self.open = false;
+        self.saved = None;
+        self.log_inspection = None;
+        self.command_logs = None;
+        self.resize.close();
+        self.timer = None;
+        self.inventory = None;
+        self.processes = None;
+        self.select(None, None);
+    }
+
+    fn select(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
+        self.connection = connection;
+        self.handles = None;
+        if self
+            .inventory
+            .as_ref()
+            .is_some_and(inventory::Browser::is_process_service)
+        {
+            self.inventory = None;
+        } else if let Some(inventory) = &mut self.inventory {
+            inventory.reset();
+        }
+        if let Some(processes) = &mut self.processes {
+            *processes = process_list::Browser::new(None);
+        }
+        self.endpoint = endpoint;
+        self.pending = None;
+        self.reading = None;
+        self.disk = None;
+        self.device_mounts = None;
+        self.next_sample = None;
+        self.last_process_start = None;
+        self.history = resource_history::History::default();
+        self.network_history = None;
+        self.disk_history = None;
+        self.error = None;
+        self.baseline_picker = None;
+        self.baseline_error = None;
+    }
+
+    fn resource_is_open(&self, resource: Resource, source: flame_graph::Connection) -> bool {
+        self.open
+            && self.saved.is_none()
+            && self.inventory.is_none()
+            && self.processes.is_none()
+            && self.device_mounts.is_none()
+            && self.expanded[resource as usize]
+            && self.connection
+                == Some(Connection {
+                    pane: source.pane,
+                    generation: source.generation,
+                })
+    }
+
+    fn wants_processes(&self) -> bool {
+        self.processes.is_some()
+            || self.expanded[Resource::Cpu as usize]
+            || self.expanded[Resource::Memory as usize]
+    }
+
+    fn next_process_sample(&self, now: Instant) -> Instant {
+        self.last_process_start
+            .map_or(now, |last| now.max(last + POLL))
+    }
+
+    fn set_expanded(&mut self, index: usize, open: bool) {
+        let was_sampling_processes = self.wants_processes();
+        self.expanded[index] = open;
+        if index == Resource::Disk as usize && !open && self.device_mounts.is_none() {
+            self.disk = None;
+        }
+        self.adjust_process_sampling(was_sampling_processes);
+    }
+
+    fn adjust_process_sampling(&mut self, was_sampling_processes: bool) {
+        match (was_sampling_processes, self.wants_processes()) {
+            (false, true) => self.next_sample = Some(self.next_process_sample(Instant::now())),
+            (true, false)
+                if self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.include_processes) =>
+            {
+                self.pending = None;
+                self.next_sample = Some(Instant::now() + POLL);
+            }
+            _ => {}
+        }
+    }
+
+    fn process_action(&mut self, action: process_list::Action) {
+        use process_list::Action;
+        let was = self.wants_processes();
+        match action {
+            Action::Open
+                if self.connection.is_some()
+                    && self.inventory.is_none()
+                    && self.device_mounts.is_none()
+                    && self.processes.is_none() =>
+            {
+                self.disk = None;
+                self.processes = Some(process_list::Browser::new(self.reading.as_ref()));
+            }
+            Action::Back(visit)
+                if self.processes.as_ref().is_some_and(|browser| {
+                    browser.inspection().is_none() && Arc::ptr_eq(&browser.visit, &visit)
+                }) =>
+            {
+                self.processes = None;
+            }
+            Action::Filter(visit, query) => {
+                if let Some(browser) = self.process_browser(&visit) {
+                    browser.filter(query);
+                }
+            }
+            Action::Order(visit, order) => {
+                if let Some(browser) = self.process_browser(&visit) {
+                    browser.order(order);
+                }
+            }
+            Action::Page(visit, page) => {
+                if let Some(browser) = self.process_browser(&visit) {
+                    browser.page(page);
+                }
+            }
+            Action::Tree(visit, enabled) => {
+                if let Some(browser) = self.process_browser(&visit) {
+                    browser.set_tree(enabled);
+                }
+            }
+            Action::ExpandBranch(visit, id, expanded) => {
+                if let Some(browser) = self.process_browser(&visit) {
+                    browser.set_branch(id, expanded);
+                }
+            }
+            _ => {}
+        }
+        self.adjust_process_sampling(was);
+    }
+
+    fn process_browser(&mut self, visit: &Arc<()>) -> Option<&mut process_list::Browser> {
+        self.processes
+            .as_mut()
+            .filter(|browser| browser.inspection().is_none() && Arc::ptr_eq(&browser.visit, visit))
+    }
+
+    fn finish(
+        &mut self,
+        result: Result<Box<Snapshot>, String>,
+        included_processes: bool,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        let Some(connection) = self.connection else {
+            return;
+        };
+        let now = Instant::now();
+        match result {
+            Ok(snapshot) => {
+                if self
+                    .disk
+                    .as_ref()
+                    .is_some_and(|disk| !disk.mount_exists(&snapshot.mounts))
+                    || self
+                        .device_mounts
+                        .as_ref()
+                        .is_some_and(|mounts| !mounts.available(&snapshot))
+                {
+                    self.disk = None;
+                }
+                let reading = Reading::new(
+                    Arc::from(snapshot),
+                    &mut self.history,
+                    now,
+                    self.reading.as_ref(),
+                    connection,
+                    ctx.sender(),
+                );
+                if self.network_history.as_ref().is_some_and(|id| {
+                    reading
+                        .network
+                        .as_ref()
+                        .is_none_or(|rows| !rows.contains(id))
+                }) {
+                    self.network_history = None;
+                }
+                if self.disk_history.as_ref().is_some_and(|id| {
+                    reading
+                        .block_io
+                        .as_ref()
+                        .is_none_or(|rows| !rows.contains(id))
+                }) {
+                    self.disk_history = None;
+                }
+                self.reading = Some(reading);
+                if let Some(browser) = &mut self.processes {
+                    browser.replace(self.reading.as_ref());
+                }
+                self.error = None;
+                self.next_sample = Some(if !included_processes && self.wants_processes() {
+                    self.next_process_sample(now)
+                } else {
+                    now + POLL
+                });
+            }
+            Err(error) => {
+                self.history.interrupt();
+                self.error = Some(error);
+                self.next_sample = Some(now + RETRY);
+            }
+        }
+    }
+}
+
+impl Reading {
+    fn new(
+        snapshot: Arc<Snapshot>,
+        history: &mut resource_history::History,
+        now: Instant,
+        previous: Option<&Self>,
+        connection: Connection,
+        sender: LocalSender<Message>,
+    ) -> Self {
+        let before = previous.map(|reading| &reading.snapshot);
+        let network = snapshot
+            .network
+            .as_ref()
+            .map(|network| network::Rows::new(network, previous));
+        let mounts = disk::MountRows::new(
+            &snapshot.mounts,
+            snapshot.block_io.as_ref(),
+            previous.map(|before| &before.mounts),
+            connection,
+            sender,
+        );
+        let block_io = snapshot
+            .block_io
+            .as_ref()
+            .map(|sample| block_io::Rows::new(sample, &mounts, previous));
+        let timestamp = chrono::Local::now().fixed_offset();
+        let sample = history.observe(
+            now,
+            timestamp,
+            &snapshot,
+            before.map(Arc::as_ref),
+            network.iter().flat_map(network::Rows::measurements),
+            block_io.iter().flat_map(block_io::Rows::measurements),
+        );
+        let cores =
+            resource_history::core_rows(sample.cores.clone(), sample.window.clone(), previous);
+        let rankings = match &snapshot.processes {
+            Processes::Sample(sample) => {
+                let previous = before.and_then(|before| match &before.processes {
+                    Processes::Sample(previous) => Some(previous),
+                    _ => None,
+                });
+                let measurements = sample.readings(previous);
+                let cpu = measurements.top_cpu().map(|ranked| {
+                    ranked
+                        .into_iter()
+                        .map(|(process, usage)| {
+                            (
+                                process_label(process),
+                                format!("{}.{}% CPU", usage / 10, usage % 10),
+                            )
+                        })
+                        .collect()
+                });
+                let memory = sample
+                    .top_memory()
+                    .into_iter()
+                    .map(|process| {
+                        (
+                            process_label(process),
+                            format!("{} resident", bytes(process.resident_bytes)),
+                        )
+                    })
+                    .collect();
+                Some(Rankings {
+                    cpu,
+                    memory,
+                    cpu_partial: sample.partial
+                        || previous.is_some_and(|previous| previous.partial),
+                    memory_partial: sample.partial,
+                    process_rows: measurements
+                        .iter()
+                        .map(|(process, cpu)| process_list::Row::from_reading(process, cpu))
+                        .collect(),
+                })
+            }
+            _ => None,
+        };
+        Self {
+            snapshot,
+            previous_snapshot: previous.map(|before| before.snapshot.clone()),
+            previous_timestamp: previous.map(|before| before.timestamp),
+            cpu: sample.total,
+            core_usage: sample.cores,
+            history: sample.window,
+            cores,
+            mounts,
+            network,
+            block_io,
+            rankings,
+            timestamp,
+        }
+    }
+}
+
+fn process_label(process: &Process) -> String {
+    let name = diagnostics::safe_text(&process.name);
+    if name.is_empty() {
+        format!("PID {}", process.pid)
+    } else {
+        format!("{name} (PID {})", process.pid)
+    }
+}
+
+fn process_ranking(reading: &Reading, cpu: bool) -> View {
+    let (title, measurement) = if cpu {
+        ("Top CPU processes", "100% is one logical CPU")
+    } else {
+        (
+            "Top memory processes",
+            "Resident memory includes shared pages",
+        )
+    };
+    let (rows, partial, status) = match (&reading.rankings, &reading.snapshot.processes) {
+        (Some(ranked), _) if cpu => (
+            ranked.cpu.as_deref().unwrap_or_default(),
+            ranked.cpu_partial,
+            if ranked.cpu.is_some() {
+                "No CPU activity in sampled processes"
+            } else {
+                "Waiting for a second process sample…"
+            },
+        ),
+        (Some(ranked), _) => (
+            ranked.memory.as_slice(),
+            ranked.memory_partial,
+            "No resident memory reported",
+        ),
+        (None, Processes::Unavailable) => (&[][..], false, "Process readings are unavailable"),
+        (None, _) => (&[][..], false, "Waiting for process data…"),
+    };
+    StackPanel::new()
+        .margin(Thickness::new(0.0, 8.0, 0.0, 0.0))
+        .spacing(4.0)
+        .keyed_children(
+            [
+                KeyedView::new("heading", TextBlock::new().text(title)),
+                KeyedView::new("measurement", caption(measurement)),
+            ]
+            .into_iter()
+            .chain(partial.then(|| KeyedView::new("partial", caption("Partial process sample"))))
+            .chain(
+                rows.is_empty()
+                    .then(|| KeyedView::new("status", caption(status))),
+            )
+            .chain(rows.iter().enumerate().map(|(index, (label, value))| {
+                KeyedView::new(index.to_string(), detail(label, value))
+            })),
+        )
+}
+
+fn percent(value: Option<u8>) -> String {
+    value.map_or_else(|| "Measuring…".into(), |value| format!("{value}%"))
+}
+
+fn detail(label: &str, value: &str) -> View {
+    StackPanel::new()
+        .spacing(2.0)
+        .margin(Thickness::xy(0.0, 4.0))
+        .children((
+            TextBlock::new()
+                .text(label)
+                .text_trimming(TextTrimming::CharacterEllipsis)
+                .tooltip_with(title_tools::below(label)),
+            caption(value),
+        ))
+}
+
+fn caption(value: &str) -> TextBlock {
+    TextBlock::new()
+        .text(value)
+        .font_size(12.0)
+        .foreground(Color::rgb(184, 184, 184))
+        .text_wrapping(TextWrapping::Wrap)
+}
+
+impl TerminalApp {
+    fn can_reveal_health_path(&self, source: Connection) -> bool {
+        matches!(
+            self.tabs.active().map(|tab| &tab.page),
+            Some(Page::Terminal(live))
+                if live.session.pane_id == source.pane
+                    && live.session.health_connection_generation() == Some(source.generation)
+                    && live.files.can_reveal_path()
+        )
+    }
+
+    pub(super) fn close_health(&mut self) {
+        self.health.close(&mut self.diagnostic_control);
+    }
+
+    fn start_live_health(&mut self, ctx: &ComponentContext<Self>) {
+        self.close_health();
+        self.command_reference.close();
+        self.set_diagnostics_drawer(None);
+        self.health.open = true;
+        let sender = ctx.sender();
+        self.health.timer = crate::ui_timer::RetryTimer::with_next_delay(1000, move || {
+            sender.send(Message::Health(Action::Poll));
+            1000
+        })
+        .ok();
+    }
+
+    pub(super) fn health_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        match action {
+            Action::Open if !self.health.open || self.health.saved.is_some() => {
+                self.start_live_health(ctx);
+            }
+            Action::Close => {
+                let saved = self.health.showing_snapshot();
+                self.close_health();
+                if saved {
+                    self.close_empty_diagnostics_window(ctx);
+                }
+            }
+            Action::Refresh => self.health.next_sample = None,
+            Action::Expanded(index, open) => self.health.set_expanded(index, open),
+            Action::Disk(action)
+                if self.health.inventory.is_none() && self.health.processes.is_none() =>
+            {
+                self.health_disk_action(action, ctx)
+            }
+            Action::Inventory(action) if self.health.device_mounts.is_none() => {
+                self.health_inventory_action(action, ctx)
+            }
+            Action::Control(action) => self.health_control_action(action, ctx),
+            Action::Processes(process_list::Action::Profile(visit, pid, started))
+                if self.health.open && self.health.inventory.is_none() =>
+            {
+                if self.health.process_browser(&visit).is_some()
+                    && let Some(Connection { pane, generation }) = self.health.connection
+                    && let Some(pid) = std::num::NonZeroU32::new(pid)
+                {
+                    self.show_health_process_profile(
+                        flame_graph::Connection { pane, generation },
+                        pid,
+                        started,
+                    );
+                }
+            }
+            Action::Processes(process_list::Action::Journal(visit, pid, started))
+                if self.health.open && self.health.inventory.is_none() =>
+            {
+                self.open_process_service_journal(&visit, pid, started);
+            }
+            Action::Processes(process_list::Action::Details(action))
+                if self.health.open && self.health.inventory.is_none() =>
+            {
+                self.process_details_action(action, ctx);
+            }
+            Action::Processes(action) if self.health.open && self.health.inventory.is_none() => {
+                self.health.process_action(action)
+            }
+            Action::ProcessHandles(action) if self.health.open => {
+                self.process_handles_action(action, ctx);
+            }
+            Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
+            Action::ToggleNetworkHistory(source, id) => self.toggle_network_history(source, id),
+            Action::ToggleDiskHistory(source, id) => self.toggle_disk_history(source, id),
+            Action::SaveSnapshot(source) => self.save_health_snapshot(source, ctx),
+            Action::SaveHistory(source) => self.save_health_history(source, ctx),
+            Action::Recording(action) => self.health_recording_action(action, ctx),
+            Action::CompareLive(source) => self.compare_live_health(source, ctx),
+            Action::LiveComparisonLoaded(ticket, result) => {
+                self.live_health_comparison_loaded(ticket, result, ctx);
+            }
+            Action::ReturnFromLiveComparison(visit) => self.return_from_live_comparison(&visit),
+            Action::ExportSavedComparison(visit) => {
+                self.export_saved_health_comparison(&visit, ctx)
+            }
+            Action::SaveComparisonArchive(visit) => {
+                self.save_health_comparison_archive(&visit, ctx)
+            }
+            Action::SavedExpanded(visit, index, open) => {
+                if let Some(saved::ViewState::Ready {
+                    visit: current,
+                    expanded,
+                    ..
+                }) = &mut self.health.saved
+                    && Arc::ptr_eq(current, &visit)
+                    && let Some(value) = expanded.get_mut(index)
+                {
+                    *value = open;
+                }
+            }
+            Action::SavedChangesOnly(visit, filtered) => {
+                if let Some(saved::ViewState::Ready {
+                    visit: current,
+                    changes_only,
+                    ..
+                }) = &mut self.health.saved
+                    && Arc::ptr_eq(current, &visit)
+                {
+                    *changes_only = filtered;
+                }
+            }
+            Action::SavedLoaded(ticket, result) => self.health_snapshot_loaded(ticket, result, ctx),
+            Action::SavedHistoryLoaded(ticket, result) => {
+                self.health_history_loaded(ticket, result, ctx)
+            }
+            Action::SavedHistoryExpanded(visit, section, open) => {
+                self.expand_saved_health_history(&visit, section, open)
+            }
+            Action::SavedHistoryInterval(visit, interval) => {
+                self.select_saved_health_interval(&visit, interval)
+            }
+            Action::SavedIntervalLogs(request) => self.open_health_interval_logs(request),
+            Action::SavedLogLoaded(ticket, result) => {
+                self.saved_health_log_loaded(ticket, result, ctx)
+            }
+            Action::ToggleSavedHistoryBaseline(visit) => self.toggle_saved_health_baseline(&visit),
+            Action::SavedHistoryChangesOnly(visit, enabled) => {
+                self.filter_saved_health_intervals(&visit, enabled)
+            }
+            Action::ExportSavedHistoryIntervals(visit) => {
+                self.export_saved_health_intervals(&visit, ctx)
+            }
+            Action::HistoryComparison(action) => self.health_history_comparison_action(action, ctx),
+            Action::LogComparison(action) => self.health_log_comparison_action(action, ctx),
+            Action::Resize(epoch, action) => self.resize_health(epoch, action),
+            Action::Sample(ticket, result)
+                if self
+                    .health
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| Arc::ptr_eq(&pending.ticket, &ticket)) =>
+            {
+                let included_processes = self.health.pending.take().unwrap().include_processes;
+                self.health.finish(result, included_processes, ctx);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn reconcile_health(&mut self, ctx: &ComponentContext<Self>) {
+        if !self.health.open {
+            return;
+        }
+        if self.command_reference.open
+            || self.diagnostics_open
+            || self.triage.open
+            || self.flame_graph.open
+            || self.packet_capture.open
+        {
+            self.close_health();
+            return;
+        }
+        if self.health.saved.is_some() {
+            return;
+        }
+        if self
+            .health
+            .handles
+            .as_ref()
+            .is_some_and(|handles| !handles.matches_live(&self.health))
+        {
+            self.health.handles = None;
+        }
+        if let Some(logs) = self.health.command_logs {
+            if self.health_log_session().is_some() {
+                self.reconcile_inventory(logs.source, ctx);
+            } else {
+                self.close_health();
+            }
+            return;
+        }
+        let connection = self.triage_session().and_then(|session| {
+            let generation = session.health_connection_generation()?;
+            Some(Connection {
+                pane: session.pane_id,
+                generation,
+            })
+        });
+        if self.health.connection != connection {
+            // A historical log range belongs to the pane used to open it.
+            if self.return_from_health_interval_logs() {
+                return;
+            }
+            let endpoint = connection.and_then(|connection| {
+                let link = self
+                    .triage_session()?
+                    .ssh_connection_at(connection.generation)?;
+                let (host, user, port, _) = link.verified_endpoint();
+                Some(diagnostics::ssh_endpoint(user, host, port))
+            });
+            self.health.select(connection, endpoint);
+        }
+        let Some(connection) = connection else { return };
+        if self.health.inventory.is_some() {
+            self.reconcile_inventory(connection, ctx);
+            return;
+        }
+        if self
+            .health
+            .processes
+            .as_ref()
+            .and_then(process_list::Browser::inspection)
+            .is_some_and(process_list::details::Inspection::loading)
+        {
+            return;
+        }
+        if self.health.pending.is_some()
+            || self
+                .health
+                .disk
+                .as_ref()
+                .is_some_and(disk::Navigation::scanning)
+            || self
+                .health
+                .next_sample
+                .is_some_and(|next| Instant::now() < next)
+        {
+            return;
+        }
+        let Some(session) = self.triage_session() else {
+            return;
+        };
+        let target = match session.health_target(connection.generation) {
+            Ok(target) => target,
+            Err(error) => {
+                self.health.finish(Err(error.to_string()), false, ctx);
+                return;
+            }
+        };
+        let (cancel, canceled) = oneshot::channel();
+        let ticket = Arc::new(());
+        let include_processes = self.health.wants_processes();
+        if include_processes {
+            self.health.last_process_start = Some(Instant::now());
+        }
+        self.health.pending = Some(Pending {
+            ticket: ticket.clone(),
+            _cancel: cancel,
+            include_processes,
+        });
+        let rejected = Message::Health(Action::Sample(
+            ticket.clone(),
+            Err("SSH Health worker is unavailable".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                let result = target
+                    .sample_blocking(include_processes, canceled)
+                    .map(Box::new)
+                    .map_err(|error| format!("{error:#}"));
+                Message::Health(Action::Sample(ticket, result))
+            },
+            rejected,
+        );
+    }
+
+    fn health_view(&self, ctx: &ViewContext<Self>) -> View {
+        let health = &self.health;
+        if let Some(saved) = &health.saved {
+            return saved.view(self.export.pending.is_none(), self.triage_session(), ctx);
+        }
+        let inventory = health.inventory.as_ref();
+        let processes = health.processes.as_ref();
+        let inspection = processes.and_then(process_list::Browser::inspection);
+        let handles = health.handles.as_ref();
+        let (title, refresh) = if handles.is_some() {
+            (process_handles::TITLE, process_handles::REFRESH)
+        } else if let Some(inventory) = inventory {
+            (inventory.title(), inventory.refresh_label())
+        } else if inspection.is_some() {
+            ("Process details", process_list::REFRESH)
+        } else if processes.is_some() {
+            (process_list::TITLE, process_list::REFRESH)
+        } else if health.device_mounts.is_some() {
+            ("Device mounts", "Refresh SSH Health")
+        } else {
+            ("Health", "Refresh SSH Health")
+        };
+        let close = "Close SSH Health";
+        let endpoint = health
+            .endpoint
+            .as_deref()
+            .unwrap_or("Select a connected Linux SSH pane");
+        let mut body = Vec::new();
+        let can_export = self.export.pending.is_none();
+        body.extend(health.recording.status(can_export, ctx));
+        if let Some(status) = health.inventory_control.status() {
+            body.push(KeyedView::new("control-outcome", caption(&status)));
+        }
+        if let Some(handles) = handles {
+            body.extend(handles.view(self.packet_capture.pending.is_none(), ctx));
+        } else if let Some(inventory) = inventory {
+            body.extend(
+                inventory.view(
+                    health.connection.is_some(),
+                    self.control_connection().is_some() && !health.inventory_control.busy(),
+                    can_export,
+                    health
+                        .connection
+                        .is_some_and(|source| self.can_reveal_health_path(source)),
+                    ctx,
+                ),
+            );
+        } else if let Some(inspection) = inspection {
+            body.extend(inspection.view(self.can_reveal_health_path(inspection.source()), ctx));
+        } else if let Some(processes) = processes {
+            body.extend(sampling_label(health, can_export, false, ctx));
+            body.extend(processes.view(
+                health.connection.is_some(),
+                self.flame_graph.pending.is_none(),
+                ctx,
+            ));
+        } else if let Some(device_mounts) = &health.device_mounts {
+            body.extend(sampling_label(health, can_export, false, ctx));
+            body.push(KeyedView::new(
+                "device-mounts",
+                device_mounts.view(health, ctx),
+            ));
+        } else {
+            let open = |column, label, accessible, action: fn() -> Message| {
+                Button::new()
+                    .grid_column(column)
+                    .automation_name(accessible)
+                    .style(ButtonStyle::Subtle)
+                    .is_enabled(health.connection.is_some())
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .padding(Thickness::xy(5.0, 4.0))
+                    .on_click(ctx.callback(move |_| action()))
+                    .content(label)
+            };
+            body.push(KeyedView::new(
+                "inventories",
+                Grid::new()
+                    .columns([GridLength::STAR; 3])
+                    .column_spacing(4.0)
+                    .children((
+                        open(0, "Processes", process_list::TITLE, || {
+                            Message::Health(Action::Processes(process_list::Action::Open))
+                        }),
+                        open(1, "Services", "Systemd services", || {
+                            Message::Health(Action::Inventory(inventory::Action::Open(
+                                inventory::Kind::Systemd,
+                            )))
+                        }),
+                        open(2, "Containers", "Docker containers", || {
+                            Message::Health(Action::Inventory(inventory::Action::Open(
+                                inventory::Kind::Docker,
+                            )))
+                        }),
+                    )),
+            ));
+            body.extend(sampling_label(health, can_export, true, ctx));
+            if let Some(reading) = &health.reading {
+                body.extend(health_resources(
+                    health,
+                    reading,
+                    self.packet_capture.pending.is_none(),
+                    ctx,
+                ));
+            }
+        }
+        if handles.is_none()
+            && inventory.is_none()
+            && let Some(error) = &health.error
+        {
+            body.insert(
+                0,
+                KeyedView::new("health-error", caption(&triage::display_output(error))),
+            );
+        }
+        if handles.is_none()
+            && inventory.is_none()
+            && let Some(error) = &health.baseline_error
+        {
+            body.insert(0, KeyedView::new("baseline-error", caption(error)));
+        }
+        Grid::new()
+            .rows([GridLength::Auto, GridLength::Star(1.0)])
+            .children((
+                Grid::new()
+                    .margin(10.0)
+                    .columns([
+                        GridLength::Star(1.0),
+                        GridLength::Auto,
+                        GridLength::Auto,
+                        GridLength::Auto,
+                        GridLength::Auto,
+                    ])
+                    .children((
+                        StackPanel::new().spacing(3.0).children((
+                            TextBlock::new()
+                                .text(title)
+                                .automation_name("SSH Health panel")
+                                .font_size(18.0),
+                            caption(&triage::display_output(endpoint)),
+                        )),
+                        if let Some(handles) = handles {
+                            handles.export_menu(can_export, ctx)
+                        } else {
+                            inventory.map_or_else(
+                                || {
+                                    report::snapshot_buttons(
+                                        health,
+                                        self.export.pending.is_none(),
+                                        ctx,
+                                    )
+                                },
+                                |view| view.follow_button(ctx),
+                            )
+                        },
+                        if inspection.is_some() && handles.is_none() {
+                            View::empty()
+                        } else {
+                            title_tools::button(refresh)
+                                .grid_column(2)
+                                .is_enabled(handles.map_or_else(
+                                    || {
+                                        health.connection.is_some()
+                                            && inventory.map_or_else(
+                                                || health.pending.is_none(),
+                                                inventory::Browser::can_refresh,
+                                            )
+                                    },
+                                    |handles| !handles.pending(),
+                                ))
+                                .on_click(ctx.callback({
+                                    let inventory = inventory.is_some();
+                                    let handles = handles.map(|browser| browser.visit.clone());
+                                    move |_| {
+                                        Message::Health(if let Some(visit) = &handles {
+                                            Action::ProcessHandles(
+                                                process_handles::Action::Refresh(visit.clone()),
+                                            )
+                                        } else if inventory {
+                                            Action::Inventory(inventory::Action::Refresh)
+                                        } else {
+                                            Action::Refresh
+                                        })
+                                    }
+                                }))
+                                .content(
+                                    FontIcon::new()
+                                        .glyph("\u{e72c}")
+                                        .tooltip_with(title_tools::below(refresh)),
+                                )
+                        },
+                        if self.diagnostics_window_is_empty() {
+                            View::empty()
+                        } else {
+                            health.resize.menu(
+                                self.width,
+                                self.appearance.read().unwrap().ssh_health_width,
+                                ctx,
+                            )
+                        },
+                        title_tools::button(close)
+                            .grid_column(4)
+                            .on_click(ctx.callback(|_| Message::Health(Action::Close)))
+                            .content(
+                                FontIcon::new()
+                                    .glyph("\u{e8bb}")
+                                    .tooltip_with(title_tools::below(close)),
+                            ),
+                    )),
+                ScrollViewer::new()
+                    .grid_row(1)
+                    .margin(Thickness::new(10.0, 0.0, 10.0, 10.0))
+                    .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                    .content(StackPanel::new().spacing(7.0).keyed_children(body)),
+            ))
+    }
+}
+
+fn sampling_label(
+    health: &Panel,
+    can_export: bool,
+    show_record: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> Option<KeyedView> {
+    let source = health
+        .connection
+        .filter(|_| show_record)
+        .map(|Connection { pane, generation }| flame_graph::Connection { pane, generation });
+    if health.reading.is_none() && source.is_none() {
+        return None;
+    }
+    let status = if health.error.is_some() {
+        "Stale · Last sampled"
+    } else {
+        "Last sampled"
+    };
+    let label = if let Some(reading) = &health.reading {
+        format!(
+            "{status} {}",
+            reading.timestamp.format("%Y-%m-%d %H:%M:%S %:z")
+        )
+    } else if health.pending.is_some() {
+        "Collecting host health…".into()
+    } else {
+        String::new()
+    };
+    let save = health.reading.as_ref().map_or_else(View::empty, |_| {
+        report::history_button(health, can_export, ctx)
+    });
+    let record = source.map_or_else(View::empty, |source| health.recording.button(source, ctx));
+    Some(KeyedView::new(
+        "last-sampled",
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .children((
+                caption(&label).vertical_alignment(VerticalAlignment::Center),
+                StackPanel::new()
+                    .grid_column(1)
+                    .orientation(Orientation::Horizontal)
+                    .children((save, record)),
+            )),
+    ))
+}
+
+fn health_resources(
+    health: &Panel,
+    reading: &Reading,
+    capture_idle: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> [KeyedView; 8] {
+    let snapshot = &reading.snapshot;
+    let expand = |resource: Resource, label: &str, caption: String, content: &dyn Fn() -> View| {
+        let index = resource as usize;
+        let expanded = health.expanded[index];
+        KeyedView::new(
+            label,
+            Expander::new()
+                .automation_name(label)
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .is_expanded(expanded)
+                .on_is_expanded_changed(
+                    ctx.callback(move |open| Message::Health(Action::Expanded(index, open))),
+                )
+                .slots([
+                    SlotView::new(ExpanderSlot::Header, detail(label, &caption)),
+                    SlotView::new(
+                        ExpanderSlot::Content,
+                        if expanded { content() } else { View::empty() },
+                    ),
+                ]),
+        )
+    };
+    let memory = &snapshot.memory;
+    let disk = snapshot
+        .mounts
+        .iter()
+        .rev()
+        .find(|item| item.path.is_root())
+        .and_then(|item| item.space.as_ref())
+        .and_then(|space| space.used_percent())
+        .map_or_else(
+            || format!("{} mountpoints", snapshot.mounts.len()),
+            |used| format!("/ · {used}% used"),
+        );
+    let seconds = snapshot.uptime_seconds;
+    let [one, five, fifteen] = snapshot.load;
+    [
+        expand(Resource::Cpu, "CPU", percent(reading.cpu), &|| {
+            StackPanel::new().children((
+                reading.history.cpu_overview(),
+                ItemsRepeater::new().virtual_source(reading.cores.clone()),
+                process_ranking(reading, true),
+            ))
+        }),
+        expand(
+            Resource::Memory,
+            "Memory",
+            format!(
+                "{} available of {}",
+                bytes(memory.available),
+                bytes(memory.total)
+            ),
+            &|| {
+                StackPanel::new().children((
+                    reading.history.memory_overview(),
+                    detail("Used (from available)", &bytes(memory.used())),
+                    detail("Free", &bytes(memory.free)),
+                    detail("Cache and reclaimable memory", &bytes(memory.cache)),
+                    detail("Buffers", &bytes(memory.buffers)),
+                    detail(
+                        "In use excluding cache and buffers",
+                        &bytes(memory.in_use_excluding_cache()),
+                    ),
+                    detail(
+                        "Swap used",
+                        &format!(
+                            "{} of {}",
+                            bytes(memory.swap_total - memory.swap_free),
+                            bytes(memory.swap_total)
+                        ),
+                    ),
+                    process_ranking(reading, false),
+                ))
+            },
+        ),
+        expand(Resource::Disk, "Disk", disk, &|| {
+            health.disk.as_ref().map_or_else(
+                || {
+                    ItemsRepeater::new()
+                        .virtual_source(reading.mounts.all.clone())
+                        .into()
+                },
+                |disk| disk.view(ctx),
+            )
+        }),
+        expand(
+            Resource::BlockIo,
+            "Disk I/O",
+            block_io::summary(reading.block_io.as_ref()).into(),
+            &|| block_io::view(reading, health, ctx.sender()),
+        ),
+        expand(
+            Resource::Pressure,
+            "Pressure stalls",
+            pressure::summary(&snapshot.pressure),
+            &|| pressure::view(&snapshot.pressure, &reading.history),
+        ),
+        expand(
+            Resource::Network,
+            "Network",
+            network::summary(reading),
+            &|| network::view(reading, health, capture_idle, ctx.sender()),
+        ),
+        KeyedView::new(
+            "load",
+            detail(
+                "Load average",
+                &format!("{one:.2} / {five:.2} / {fifteen:.2}"),
+            ),
+        ),
+        KeyedView::new(
+            "uptime",
+            detail(
+                "Uptime",
+                &format!(
+                    "{}d {:02}h {:02}m",
+                    seconds / 86_400,
+                    seconds / 3600 % 24,
+                    seconds / 60 % 60
+                ),
+            ),
+        ),
+    ]
+}

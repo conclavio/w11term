@@ -31,6 +31,46 @@ struct Peer {
     reject: bool,
 }
 
+#[cfg(feature = "ui-smoke")]
+fn trace_live_log(root: &Path, event: &str) -> anyhow::Result<()> {
+    let mut trace = fs::OpenOptions::new()
+        .append(true)
+        .open(root.join("live-log-trace"))?;
+    writeln!(trace, "{event}")?;
+    Ok(())
+}
+
+#[cfg(feature = "ui-smoke")]
+const PREVIOUS_JOURNAL_BOOT: &str = "9bad41f738254cc5b7e928eba53a1615";
+
+#[cfg(feature = "ui-smoke")]
+const INVOCATION_JOURNAL_FILTER: &str = concat!(
+    " --system --unit='worker@canonical.service' -- _SYSTEMD_INVOCATION_ID=0123456789abcdef0123456789abcdef",
+    " + OBJECT_SYSTEMD_INVOCATION_ID=0123456789abcdef0123456789abcdef",
+    " + INVOCATION_ID=0123456789abcdef0123456789abcdef",
+    " + USER_INVOCATION_ID=0123456789abcdef0123456789abcdef",
+);
+
+#[cfg(feature = "ui-smoke")]
+const OLDER_INVOCATION: &str = "ffffffffffffffffffffffffffffffff";
+
+#[cfg(feature = "ui-smoke")]
+fn system_journal_fixture(root: &Path, command: &str, base: &str) -> Option<&'static str> {
+    if !root.join("system-journal-mode").is_file() {
+        return None;
+    }
+    let suffix = command.strip_prefix(base)?;
+    match suffix {
+        "" => Some(""),
+        " --priority=warning" => Some("-warning"),
+        " --priority=err" => Some("-error"),
+        suffix if suffix.strip_prefix(" --priority=err --boot=") == Some(PREVIOUS_JOURNAL_BOOT) => {
+            Some("-previous-error")
+        }
+        _ => None,
+    }
+}
+
 const PERF_DATA_FIXTURE: &[u8] = b"PERFILE2\0\xff\r\nraw perf fixture\0";
 static CONTROL_PIPE_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const SYSCALL_FIXTURE: &[u8] =
@@ -334,6 +374,997 @@ impl server::Handler for Peer {
         command: &[u8],
         s: &mut server::Session,
     ) -> anyhow::Result<()> {
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("service-control-mode"))
+            && let Some(command) = std::str::from_utf8(command)
+                .ok()
+                .filter(|command| command.starts_with("LC_ALL=C SYSTEMD_COLORS=0 systemctl "))
+        {
+            let mut trace = fs::OpenOptions::new()
+                .append(true)
+                .open(self.root.join("service-control-trace"))?;
+            writeln!(trace, "{c} {command}")?;
+            let Some(verb) = ["start", "stop", "restart"].into_iter().find(|verb| {
+                command == format!("LC_ALL=C SYSTEMD_COLORS=0 systemctl --system --no-ask-password --no-pager {verb} -- 'worker@demo.service'")
+            }) else {
+                s.channel_failure(c)?;
+                return Ok(());
+            };
+            s.channel_success(c)?;
+            if mode == "denied" {
+                s.extended_data(c, 1, b"Access denied by the service manager\n".to_vec())?;
+                s.exit_status_request(c, 1)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
+            let root = self.root.clone();
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(12), async {
+                        while !root.join("service-control-release").is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let status = if verb == "stop" {
+                    "inactive dead"
+                } else {
+                    "active running"
+                };
+                let contents = format!(
+                    "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded {status} Demo worker\nsshd.service loaded active running SSH server\ninstalled\nworker@demo.service enabled enabled\nend\n"
+                );
+                if fs::write(root.join("services-output"), contents).is_ok() && mode != "no-status"
+                {
+                    let _ = handle.exit_status_request(c, 0).await;
+                }
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if self.root.join("live-log-trace").is_file()
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("exec env LC_ALL=C ")
+        {
+            let docker = command.contains("docker container logs ");
+            let invocation = self.root.join("invocation-journal-output").is_file()
+                && command.strip_prefix(
+                    "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow",
+                ) == Some(INVOCATION_JOURNAL_FILTER);
+            let system = system_journal_fixture(
+                &self.root,
+                command,
+                "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow --system",
+            );
+            let exact = if docker {
+                let selected = fs::read_to_string(self.root.join("docker-id"))?;
+                command
+                    == format!(
+                        "exec env LC_ALL=C docker container logs --timestamps --tail=200 --follow -- {selected}"
+                    )
+            } else {
+                command
+                    == "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow --unit='worker@demo.service'"
+                    || system.is_some()
+                    || invocation
+            };
+            trace_live_log(&self.root, &format!("follow {c} {command}"))?;
+            if !exact {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            s.channel_success(c)?;
+            let handle = s.handle();
+            let root = self.root.clone();
+            tokio::spawn(async move {
+                let suffix = if invocation {
+                    "-invocation"
+                } else {
+                    system.unwrap_or_default()
+                };
+                let output = root.join(format!("live-log{suffix}-output"));
+                let _ = tokio::time::timeout(Duration::from_secs(20), async {
+                    let mut sent = 0;
+                    if docker {
+                        handle
+                            .extended_data(c, 1, b"docker follow stderr\n".to_vec())
+                            .await
+                            .ok()?;
+                    }
+                    loop {
+                        if fs::read_to_string(root.join("live-log-trace")).is_ok_and(|trace| {
+                            trace.lines().any(|line| line == format!("close {c}"))
+                        }) {
+                            return Some(());
+                        }
+                        if let Ok(bytes) = fs::read(&output)
+                            && bytes.len() > sent
+                        {
+                            handle.data(c, bytes[sent..].to_vec()).await.ok()?;
+                            sent = bytes.len();
+                        }
+                        tokio::time::sleep(Duration::from_millis(15)).await;
+                    }
+                })
+                .await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Some((_, arguments)) = std::str::from_utf8(command)
+            .ok()
+            .filter(|command| command.starts_with("/bin/bash -c '# w11term-health-disk-v1"))
+            .and_then(|command| command.rsplit_once(" w11term-health-disk "))
+            && let Ok(mode) = fs::read_to_string(self.root.join("disk-mode"))
+        {
+            let (mount, argument) = arguments.split_once(' ').unwrap();
+            let (argument, device) = argument
+                .split_once(' ')
+                .map_or((argument, None), |(path, device)| (path, Some(device)));
+            let encoded = argument
+                .strip_prefix('\'')
+                .unwrap()
+                .strip_suffix('\'')
+                .unwrap();
+            let mut directory = Vec::new();
+            let (chunks, remainder) = encoded.as_bytes().as_chunks::<5>();
+            anyhow::ensure!(remainder.is_empty(), "invalid fixture path");
+            for chunk in chunks {
+                anyhow::ensure!(chunk.starts_with(b"\\0"), "invalid fixture octal byte");
+                directory.push(u8::from_str_radix(std::str::from_utf8(&chunk[2..])?, 8)?);
+            }
+            let directory = String::from_utf8(directory)?;
+            let device = device.map_or_else(String::new, |device| format!(" device={device}"));
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("disk-trace"))?,
+                "scan {c} {mount} {directory}{device}"
+            )?;
+            let header = b"w11term-health-disk-v1\0".as_slice();
+            let payload = match (mount, directory.as_str()) {
+                ("22", "/data archive") => [
+                    header,
+                    b"2147483648\t/data archive/media\0",
+                    b"3221225472\t/data archive/logs\0",
+                    b"5368709120\t/data archive\0",
+                    b"\0disk-end=complete\0",
+                ]
+                .concat(),
+                ("22", "/data archive/logs") => [
+                    header,
+                    b"4096\t/data archive/logs/old\0",
+                    b"\0disk-end=partial\0",
+                ]
+                .concat(),
+                _ => anyhow::bail!("unexpected disk scan target {mount} {directory}"),
+            };
+            s.channel_success(c)?;
+            let handle = s.handle();
+            let release = self.root.join("disk-release");
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(12), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, payload).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("log-history-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.contains(" --since=")
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("log-history-trace"))?,
+                "{c} {command}"
+            )?;
+            let command_windows = (mode == "command-window")
+                .then(|| fs::read_to_string(self.root.join("log-history-command-windows")).ok())
+                .flatten();
+            let mut windows = command_windows.as_deref().unwrap_or_default().lines();
+            let journal_window = windows.next();
+            let docker_window = windows.next();
+            let docker = fs::read_to_string(self.root.join("docker-id")).is_ok_and(|id| {
+                command == format!(
+                    "LC_ALL=C docker container logs --timestamps --since=2026-01-01T00:05:00Z --until=2026-01-01T00:09:59.999999999Z -- {id}"
+                ) || docker_window.is_some_and(|window| {
+                    command == format!("LC_ALL=C docker container logs --timestamps {window} -- {id}")
+                })
+            });
+            let journal_prefix = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso";
+            let command_journal = journal_window.is_some_and(|window| {
+                command == format!("{journal_prefix} {window} --unit='worker@demo.service'")
+            });
+            let preset_journal = mode == "presets"
+                && command
+                    .strip_prefix("LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@")
+                    .and_then(|options| options.strip_suffix(".999999 --unit='worker@demo.service'"))
+                    .and_then(|options| options.split_once(" --until=@"))
+                    .is_some_and(|(from, through)| {
+                        matches!((from.parse::<i64>(), through.parse::<i64>()),
+                            (Ok(from), Ok(through)) if from >= 0 && from <= through)
+                    });
+            let repeated_hour = mode == "repeated-hour"
+                && command
+                    == "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1793521800 --until=@1793525399.999999 --unit='worker@demo.service'";
+            let journal = preset_journal
+                || command_journal
+                || repeated_hour
+                || command
+                    == "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service'";
+            let system = system_journal_fixture(
+                &self.root,
+                command,
+                "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --system",
+            );
+            let command_system = journal_window
+                .is_some_and(|window| command == format!("{journal_prefix} {window} --system"));
+            if !docker && !journal && system.is_none() && !command_system {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            s.channel_success(c)?;
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "overflow" {
+                    const CHUNK: usize = 64 * 1024;
+                    for _ in 0..=w11term::ssh::health::LOG_RANGE_MAX_BYTES / CHUNK {
+                        if handle.data(c, vec![b'x'; CHUNK]).await.is_err() {
+                            return;
+                        }
+                    }
+                } else if command_system || command_journal {
+                    let _ = handle
+                        .data(c, b"command window journal event\n".to_vec())
+                        .await;
+                } else if docker && mode == "command-window" {
+                    let _ = handle
+                        .extended_data(c, 1, b"command window docker stderr\n".to_vec())
+                        .await;
+                } else if docker {
+                    let _ = handle
+                        .data(
+                            c,
+                            b"2026-01-01T00:05:00.000000000Z historical docker stdout\n".to_vec(),
+                        )
+                        .await;
+                    let _ = handle
+                        .extended_data(
+                            c,
+                            1,
+                            b"2026-01-01T00:09:59.999999999Z historical docker stderr\n".to_vec(),
+                        )
+                        .await;
+                    if mode == "large" {
+                        let batch = b"Historical output with enough data to span the original response limit and many pages.\n"
+                            .repeat(250);
+                        for _ in 0..80 {
+                            if handle.data(c, batch.clone()).await.is_err() {
+                                return;
+                            }
+                        }
+                        let _ = handle
+                            .data(
+                                c,
+                                b"2026-01-01T00:09:59.999999999Z historical docker final marker\n"
+                                    .to_vec(),
+                            )
+                            .await;
+                    }
+                } else if let Some(severity) = system {
+                    let error = if severity == "-previous-error" {
+                        "2026-07-01T00:05:01+0000 kernel: historical previous boot error\n"
+                    } else {
+                        "2026-07-01T00:05:01+0000 kernel: historical system event\n"
+                    };
+                    let _ = handle.data(c, error.as_bytes().to_vec()).await;
+                    if severity.is_empty() {
+                        let _ = handle
+                            .data(
+                                c,
+                                b"2026-07-01T00:05:03+0000 sshd[22]: historical system login\n"
+                                    .to_vec(),
+                            )
+                            .await;
+                    }
+                } else if repeated_hour {
+                    let _ = handle
+                        .data(
+                            c,
+                            b"2026-11-01T08:50:00+0000 historical service event\n".to_vec(),
+                        )
+                        .await;
+                } else if preset_journal {
+                    let _ = handle.data(c, b"preset journal result\n".to_vec()).await;
+                } else {
+                    let _ = handle
+                        .data(
+                            c,
+                            b"2026-07-01T00:05:03+0000 historical journal record\n".to_vec(),
+                        )
+                        .await;
+                }
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-control-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("actual=$(LC_ALL=C docker container inspect ")
+        {
+            let selected = fs::read_to_string(self.root.join("docker-id"))?;
+            let Some(verb) = ["start", "stop", "restart"].into_iter().find(|verb| {
+                command == format!(
+                    "actual=$(LC_ALL=C docker container inspect --format '{{{{.Id}}}}' -- {selected}) || exit $?\n\
+                     if [ \"$actual\" != '{selected}' ]; then\n\
+                     printf '%s\\n' 'Docker no longer reports the reviewed container ID' >&2\n\
+                     exit 1\n\
+                     fi\n\
+                     exec env LC_ALL=C docker container {verb} -- {selected}"
+                )
+            }) else {
+                s.channel_failure(c)?;
+                return Ok(());
+            };
+            s.channel_success(c)?;
+            if mode != "replaced" {
+                let mut trace = fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-control-trace"))?;
+                writeln!(trace, "{c} {verb} {selected}")?;
+            }
+            let error: Option<&[u8]> = match mode.as_str() {
+                "denied" => Some(b"Access denied by the Docker daemon\n"),
+                "replaced" => Some(b"Docker no longer reports the reviewed container ID\n"),
+                _ => None,
+            };
+            if let Some(error) = error {
+                s.extended_data(c, 1, error.to_vec())?;
+                s.exit_status_request(c, 1)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
+            let inventory_path = self.root.join("docker-list");
+            let list = fs::read_to_string(&inventory_path)?;
+            let mut rows = list
+                .lines()
+                .map(serde_json::from_str::<serde_json::Value>)
+                .collect::<Result<Vec<_>, _>>()?;
+            let container = rows
+                .iter_mut()
+                .find(|row| row["ID"].as_str() == Some(&selected))
+                .ok_or_else(|| anyhow::anyhow!("Missing selected Docker fixture"))?;
+            let (state, status) = if verb == "stop" {
+                ("exited", "Exited after stop")
+            } else {
+                ("running", "Up after restart")
+            };
+            container["State"] = state.into();
+            container["Status"] = status.into();
+            let list = rows
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let release = self.root.join("docker-control-release");
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(12), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                if fs::write(inventory_path, list).is_ok() && mode != "no-status" {
+                    let _ = handle.exit_status_request(c, 0).await;
+                }
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-usage-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("LC_ALL=C docker container stats ")
+        {
+            let selected = fs::read_to_string(self.root.join("docker-id"))?;
+            if command
+                != format!(
+                    "LC_ALL=C docker container stats --no-stream --no-trunc --format '{{{{json .}}}}' -- {selected}"
+                )
+            {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-trace"))?,
+                "{c} {command}"
+            )?;
+            s.channel_success(c)?;
+            if mode == "hold" {
+                return Ok(());
+            }
+            let id = if mode == "replaced" {
+                format!("{}2", "a".repeat(63))
+            } else {
+                selected
+            };
+            let usage = json!({
+                "ID": id, "CPUPerc": "23.75%", "MemUsage": "32MiB / 256MiB", "MemPerc": "12.50%",
+                "NetIO": "20kB / 5kB", "BlockIO": "9kB / 3kB", "PIDs": "7"
+            });
+            s.data(c, serde_json::to_vec(&usage)?)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-inspect-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("LC_ALL=C docker container inspect --format ")
+        {
+            let selected = fs::read_to_string(self.root.join("docker-id"))?;
+            if !command.ends_with(&format!(" -- {selected}")) || command.contains("Env") {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-trace"))?,
+                "{c} {command}"
+            )?;
+            let mut reply: serde_json::Value =
+                serde_json::from_slice(&fs::read(self.root.join("docker-inspect"))?)?;
+            if mode == "replaced" {
+                reply["id"] = format!("{}2", "a".repeat(63)).into();
+                reply["restarts"] = 999.into();
+            }
+            s.channel_success(c)?;
+            s.data(c, serde_json::to_vec(&reply)?)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("LC_ALL=C docker container ")
+        {
+            let list =
+                command.starts_with("LC_ALL=C docker container ls --all --no-trunc --format ");
+            let selected = fs::read_to_string(self.root.join("docker-id"))?;
+            let logs = command
+                == format!("LC_ALL=C docker container logs --timestamps --tail=200 -- {selected}");
+            let mut trace = fs::OpenOptions::new()
+                .append(true)
+                .open(self.root.join("docker-trace"))?;
+            writeln!(trace, "{c} {command}")?;
+            if !list && !logs {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            s.channel_success(c)?;
+            let handle = s.handle();
+            let release = self.root.join("docker-release");
+            let response = if list {
+                fs::read(self.root.join("docker-list"))?
+            } else {
+                Vec::new()
+            };
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let status = if list {
+                    let _ = handle.data(c, response).await;
+                    0
+                } else if mode == "daemon-denied" {
+                    let _ = handle
+                        .extended_data(c, 1, b"daemon permission denied".to_vec())
+                        .await;
+                    1
+                } else {
+                    let _ = handle
+                        .data(
+                            c,
+                            b"2026-01-01T00:05:00.001020300Z first docker stdout\n".to_vec(),
+                        )
+                        .await;
+                    let _ = handle
+                        .extended_data(
+                            c,
+                            1,
+                            b"2026-07-01T00:05:00.000000010Z middle docker stderr\n".to_vec(),
+                        )
+                        .await;
+                    let _ = handle.data(c, b"last docker stdout\n".to_vec()).await;
+                    0
+                };
+                let _ = handle.exit_status_request(c, status).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if command == b"LC_ALL=C TZ=UTC0 SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --system --list-boots --no-pager --quiet --full --lines=64"
+            && let Ok(mode) = fs::read_to_string(self.root.join("journal-boots-mode"))
+        {
+            writeln!(
+                fs::OpenOptions::new().append(true).open(self.root.join("journal-boots-trace"))?,
+                "{c} {mode}"
+            )?;
+            s.channel_success(c)?;
+            if mode == "denied" {
+                s.extended_data(c, 1, b"Permission denied reading the boot list\n".to_vec())?;
+                s.exit_status_request(c, 1)?;
+            } else {
+                let output = if mode == "rotated" {
+                    "journal-boots-rotated"
+                } else {
+                    "journal-boots-output"
+                };
+                s.data(c, fs::read(self.root.join(output))?)?;
+                s.exit_status_request(c, 0)?;
+            }
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(command) = std::str::from_utf8(command)
+            && let Some(severity) = system_journal_fixture(
+                &self.root,
+                command,
+                "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --system",
+            )
+            && let Ok(mode) = fs::read_to_string(self.root.join("system-journal-mode"))
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("system-journal-trace"))?,
+                "{c} {command}"
+            )?;
+            s.channel_success(c)?;
+            if mode == "denied" {
+                s.extended_data(
+                    c,
+                    1,
+                    b"Failed to open system journals: Permission denied\n".to_vec(),
+                )?;
+                s.exit_status_request(c, 1)?;
+            } else {
+                s.data(
+                    c,
+                    fs::read(self.root.join(format!("system-journal{severity}-output")))?,
+                )?;
+                s.exit_status_request(c, 0)?;
+            }
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-process-handles-v4")
+            && command.ends_with(b" w11term-health-process-handles 42 7 256")
+            && let Ok(mode) = fs::read_to_string(self.root.join("process-handles-mode"))
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("process-handles-trace"))?,
+                "{c}"
+            )?;
+            s.channel_success(c)?;
+            if mode == "changed" {
+                s.extended_data(
+                    c, 1,
+                    b"This PID now belongs to a different process. Select a current process in SSH Health.\n".to_vec(),
+                )?;
+                s.exit_status_request(c, 1)?;
+            } else {
+                s.data(c, fs::read(self.root.join("process-handles-output"))?)?;
+                s.exit_status_request(c, 0)?;
+            }
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("/bin/sh -c '# w11term-health-process-details-v2")
+            && let Ok(mode) = fs::read_to_string(self.root.join("process-details-mode"))
+        {
+            if !command.ends_with(" w11term-health-process-details 42 7 16385") {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("health-trace"))?,
+                "process-details {c}"
+            )?;
+            s.channel_success(c)?;
+            let fields = [
+                "w11term-health-process-details-v2",
+                "10",
+                "1000",
+                "/usr/bin/worker",
+                "/work area",
+                if mode == "same-directory" { "1" } else { "0" },
+                "7",
+                "1",
+                "worker",
+                "--label",
+                "two words",
+                "",
+                "",
+            ];
+            s.data(c, fields.join("\0").into_bytes())?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("/bin/sh -c '# w11term-health-process-service-v1")
+            && let Some((_, identity)) = command.rsplit_once(" w11term-health-process-service ")
+            && let Ok(started) = fs::read_to_string(self.root.join("process-service-current-start"))
+        {
+            let mut trace = fs::OpenOptions::new()
+                .append(true)
+                .open(self.root.join("services-trace"))?;
+            writeln!(trace, "process-service {c} {identity}")?;
+            s.channel_success(c)?;
+            if identity == format!("42 {}", started.trim()) {
+                s.data(c, b"s \"worker@demo.service\"\n".to_vec())?;
+                s.exit_status_request(c, 0)?;
+            } else {
+                s.extended_data(
+                    c,
+                    1,
+                    b"This PID now belongs to a different process. Select a current process in SSH Health.\n".to_vec(),
+                )?;
+                s.exit_status_request(c, 1)?;
+            }
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("service-main-process-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("/bin/sh -c '# w11term-health-service-main-process-v1")
+        {
+            if !command.ends_with(" w11term-health-service-main-process 42 'worker@canonical.service' 16385 0123456789abcdef0123456789abcdef") {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("services-trace"))?,
+                "main-process {c}"
+            )?;
+            s.channel_success(c)?;
+            if mode == "changed" {
+                s.extended_data(
+                    c,
+                    1,
+                    b"The service main process changed. Refresh its service details.\n".to_vec(),
+                )?;
+                s.exit_status_request(c, 1)?;
+            } else {
+                let fields = [
+                    "w11term-health-process-details-v2",
+                    "10",
+                    "1000",
+                    "/usr/bin/service-worker",
+                    "/work area",
+                    "1",
+                    "7",
+                    "1",
+                    "service-worker",
+                    "--label",
+                    "two words",
+                    "",
+                ];
+                s.data(c, fields.join("\0").into_bytes())?;
+                s.exit_status_request(c, 0)?;
+            }
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("service-details-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("/bin/sh -c '# w11term-health-service-details-v1")
+        {
+            let (kind, fixture) =
+                if command.ends_with(" w11term-health-service-details 'cache.service'") {
+                    ("related-details", "related-service-details-output")
+                } else {
+                    ("details", "service-details-output")
+                };
+            if (kind == "details"
+                && !command.ends_with(" w11term-health-service-details 'worker@demo.service'"))
+                || !command.contains("TZ=UTC0")
+                || command.contains("Environment")
+            {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("services-trace"))?,
+                "{kind} {c}"
+            )?;
+            let response = if mode == "different" {
+                b"Id=other.service\nNames=other.service\n".to_vec()
+            } else {
+                fs::read(self.root.join(fixture))?
+            };
+            s.channel_success(c)?;
+            s.data(c, response)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-systemd-timers-v1")
+            && command.ends_with(b" w11term-health-systemd-timers")
+            && let Ok(mode) = fs::read_to_string(self.root.join("systemd-timers-mode"))
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("services-trace"))?,
+                "timers {c}"
+            )?;
+            if mode == "reject" {
+                s.channel_failure(c)?;
+            } else {
+                s.channel_success(c)?;
+                s.data(c, fs::read(self.root.join("systemd-timers-output"))?)?;
+                s.exit_status_request(c, 0)?;
+                s.eof(c)?;
+            }
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if command == b"LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --unit='cache.service'"
+            && let Ok(body) = fs::read(self.root.join("timer-service-journal"))
+        {
+            writeln!(
+                fs::OpenOptions::new().append(true).open(self.root.join("services-trace"))?,
+                "timer-journal {c}"
+            )?;
+            s.channel_success(c)?;
+            s.data(c, body)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(body) = fs::read(self.root.join("service-dependencies-output"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("/bin/sh -c '# w11term-health-service-dependencies-v1")
+            && command.ends_with(" w11term-health-service-dependencies 'worker@canonical.service'")
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("services-trace"))?,
+                "dependencies {c}"
+            )?;
+            s.channel_success(c)?;
+            s.data(c, body)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(body) = fs::read(self.root.join("service-runs-output"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("/bin/sh -c '# w11term-health-service-runs-v1")
+            && command.ends_with(" w11term-health-service-runs 'worker@canonical.service' 21 2049")
+        {
+            s.channel_success(c)?;
+            s.data(c, body)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(body) = fs::read(self.root.join("older-invocation-output"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.strip_prefix(
+                "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200",
+            ).is_some_and(|suffix| suffix == INVOCATION_JOURNAL_FILTER.replace(
+                "0123456789abcdef0123456789abcdef", OLDER_INVOCATION,
+            ))
+        {
+            writeln!(
+                fs::OpenOptions::new().append(true).open(self.root.join("services-trace"))?,
+                "older-invocation {c}"
+            )?;
+            s.channel_success(c)?;
+            s.data(c, body)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(body) = fs::read(self.root.join("invocation-journal-output"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.strip_prefix(
+                "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200",
+            ) == Some(INVOCATION_JOURNAL_FILTER)
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("services-trace"))?,
+                "invocation-journal {c}"
+            )?;
+            s.channel_success(c)?;
+            s.data(c, body)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("services-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && (command.starts_with("/bin/sh -c '# w11term-systemd-services-v1")
+                || command.starts_with("LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl "))
+        {
+            let journal = !command.starts_with("/bin/sh");
+            let kind = if journal { "journal" } else { "services" };
+            let mut trace = fs::OpenOptions::new()
+                .append(true)
+                .open(self.root.join("services-trace"))?;
+            writeln!(trace, "{kind} {c}")?;
+            if journal {
+                writeln!(trace, "{command}")?;
+            }
+            if mode == "reject" || (journal && !command.ends_with("--unit='worker@demo.service'")) {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            s.channel_success(c)?;
+            let handle = s.handle();
+            let release = self.root.join("services-release");
+            let response = fs::read(self.root.join(format!("{kind}-output")))?;
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, response).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-v1")
+            && let Ok(mode) = fs::read_to_string(self.root.join("health-mode"))
+        {
+            let include_processes = command.ends_with(b" w11term-health processes");
+            let mut trace = fs::OpenOptions::new()
+                .append(true)
+                .open(self.root.join("health-trace"))?;
+            if include_processes {
+                writeln!(trace, "process-probe {c}")?;
+            }
+            writeln!(trace, "probe {c}")?;
+            if mode == "reject" {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            s.channel_success(c)?;
+            let handle = s.handle();
+            let response = if mode == "oversize" {
+                vec![b'x'; (if include_processes { 768 } else { 256 }) * 1024 + 1]
+            } else {
+                let mut response = fs::read(self.root.join("health-sample"))?;
+                if include_processes {
+                    anyhow::ensure!(response.ends_with(b"end\n"));
+                    response.truncate(response.len() - b"end\n".len());
+                    response.extend(fs::read(self.root.join("health-process-sample"))?);
+                    response.extend_from_slice(b"end\n");
+                }
+                response
+            };
+            let release = self.root.join("health-release");
+            if mode == "hold" {
+                fs::write(self.root.join("health-ready"), [])?;
+            }
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(12), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, response).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
         if let Some((_, args)) = std::str::from_utf8(command)
             .ok()
             .filter(|command| command.starts_with("/bin/bash -c '# w11term-packet-capture-v1"))
@@ -346,6 +1377,10 @@ impl server::Handler for Peer {
                 s.eof(c)?;
                 s.close(c)?;
             } else if args.starts_with("inspect ") {
+                let trace = self.root.join("pcap-review-trace");
+                if trace.is_file() {
+                    writeln!(fs::OpenOptions::new().append(true).open(trace)?, "{args}")?;
+                }
                 s.data(
                     c,
                     b"w11term-packet-plan-v1\ttmpfs\t12:34\t/dev/shm\n".to_vec(),
@@ -357,6 +1392,9 @@ impl server::Handler for Peer {
                 let ring = args.rsplit_once(" w11term-ring-v1 ");
                 let job = ring
                     .map_or(args, |(prefix, _)| prefix)
+                    .split(" w11term-netns-v1 ")
+                    .next()
+                    .unwrap()
                     .rsplit_once(' ')
                     .unwrap()
                     .1
@@ -944,7 +1982,32 @@ impl server::Handler for Peer {
         Ok(())
     }
     async fn channel_close(&mut self, c: ChannelId, _: &mut server::Session) -> anyhow::Result<()> {
+        #[cfg(feature = "ui-smoke")]
+        if self.root.join("live-log-trace").is_file() {
+            trace_live_log(&self.root, &format!("close {c}"))?;
+        }
+        #[cfg(feature = "ui-smoke")]
+        if self.root.join("health-trace").is_file() {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("health-trace"))?,
+                "close {c}"
+            )?;
+        }
         self.forwarded.remove(&c);
+        Ok(())
+    }
+    #[cfg(feature = "ui-smoke")]
+    async fn signal(
+        &mut self,
+        c: ChannelId,
+        signal: russh::Sig,
+        _: &mut server::Session,
+    ) -> anyhow::Result<()> {
+        if matches!(signal, russh::Sig::TERM) && self.root.join("live-log-trace").is_file() {
+            trace_live_log(&self.root, &format!("term {c}"))?;
+        }
         Ok(())
     }
     async fn subsystem_request(
