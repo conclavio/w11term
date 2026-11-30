@@ -347,6 +347,156 @@ fn named_disk_budgets_distinguish_missing_devices_and_unavailable_measurements()
 }
 
 #[test]
+fn interface_budgets_use_independent_peaks_and_replay_saved_settings() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][7]["stdout"]["text"] = json!(concat!(
+        "08:00:00 IFACE rxkB/s txkB/s\n",
+        "08:00:01 eth0 100.03 1.00\n",
+        "08:00:01 eth0.20 30.00 20.00\n",
+        "08:00:02 eth0 8.00 90.25\n",
+        "Average: eth0 990.00 0.00\n",
+    ));
+    let mut after = fixture(false);
+    after["collection"]["samples"][7]["stdout"]["text"] = json!(concat!(
+        "09:00:00 IFACE rxkB/s txkB/s\n",
+        "09:00:01 eth0 110.04 2.00\n",
+        "09:00:01 eth0.20 29.00 20.00\n",
+        "09:00:02 eth0 9.00 95.30\n",
+        "Average: eth0 999.00 999.00\n",
+    ));
+    reports(path, after);
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let receive = "--max-interface-receive-increase-kib-per-second";
+    let transmit = "--max-interface-transmit-increase-kib-per-second";
+    let traffic = "--max-interface-traffic-increase-kib-per-second";
+    let flags = [
+        receive,
+        "eth0=10.01",
+        transmit,
+        "eth0=5.05",
+        traffic,
+        "eth0=11.01",
+        traffic,
+        "eth0.20=0",
+    ];
+    let passed = checked(path, &flags, 0);
+    let rows = passed["limits"].as_array().unwrap();
+    assert_eq!(rows[0]["observed"], 10.01);
+    assert_eq!(rows[1]["observed"], 5.05);
+    assert_eq!(rows[1]["after"]["stdout_line"], 4);
+    let total = &rows[2];
+    assert_eq!(total["metric"], "interface_traffic");
+    assert_eq!(total["interface"], "eth0");
+    assert_eq!(total["probe"], "sar-dev");
+    assert_eq!(total["unit"], "kibibytes_per_second");
+    assert_eq!(total["before"]["value"], 101.03);
+    assert_eq!(total["after"]["value"], 112.04);
+    assert_eq!(total["after"]["text"], "09:00:01 eth0 110.04 2.00");
+    assert_eq!(total["observed"], 11.01);
+    assert_eq!(rows[3]["interface"], "eth0.20");
+    assert_eq!(rows[3]["delta"], -1.0);
+    assert_eq!(rows[3]["observed"], 0.0);
+
+    let saved = save_budget_settings(path, &flags);
+    assert!(saved.status.success(), "{saved:?}");
+    let settings: Value = serde_json::from_slice(&saved.stdout).unwrap();
+    assert_eq!(
+        settings["options"]["limits"][2],
+        json!({"metric":"interface_traffic","interface":"eth0","maximum":"11.01"})
+    );
+    fs::write(path.join("network settings.json"), saved.stdout).unwrap();
+    assert_eq!(
+        checked(path, &["--settings-file", "network settings.json"], 0),
+        passed
+    );
+
+    let failed = checked(path, &[traffic, "eth0=11.00", traffic, "lo=0"], 2);
+    assert_eq!(failed["limits"][0]["outcome"], "exceeded");
+    assert_eq!(failed["limits"][1]["reason"], "interface_not_observed");
+}
+
+#[test]
+fn interface_budgets_explain_unavailable_coverage_and_validate_targets() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let flag = "--max-interface-traffic-increase-kib-per-second";
+    for (options, message) in [
+        (&[flag, "10"][..], "requires INTERFACE=N"),
+        (&[flag, "eth 0=10"][..], "Use a sar interface name"),
+        (
+            &[flag, "eth0=10", flag, "eth0=20"][..],
+            "only once for the same target",
+        ),
+    ] {
+        let output = save_budget_settings(path, options);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+    }
+    let file = "invalid interfaces.json";
+    for (limit, message) in [
+        (
+            json!({"metric":"interface_traffic", "maximum":"0"}),
+            "requires a network interface name",
+        ),
+        (
+            json!({"metric":"device_busy", "interface":"eth0", "maximum":"0"}),
+            "Only interface limits",
+        ),
+    ] {
+        fs::write(
+            path.join(file),
+            json!({"schema_version":1, "options":{"limits":[limit]}}).to_string(),
+        )
+        .unwrap();
+        let output = triage_cli(path, "check-linux-triage", &["--settings-file", file]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+    }
+
+    let mut before = fixture(false);
+    before["collection"]["samples"][7]["stdout"]["text"] =
+        json!("08:00:00 IFACE rxkB/s txkB/s\n08:00:01 eth0 10.0 5.0\n");
+    for (data, truncated, reason) in [
+        (
+            "09:00:00 IFACE rxkB/s txkB/s\n09:00:01 eth0.20 10 6\n",
+            false,
+            "interface_not_observed",
+        ),
+        (
+            "09:00:00 IFACE rxkB/s\n09:00:01 eth0 40\n",
+            false,
+            "measurement_unavailable",
+        ),
+        (
+            "09:00:00 IFACE rxkB/s txkB/s\n09:00:01 eth0 40 60\n",
+            true,
+            "incomplete_probe",
+        ),
+    ] {
+        let mut after = fixture(false);
+        after["collection"]["samples"][7]["stdout"] =
+            json!({"text": data, "at_byte_limit": truncated});
+        reports(path, after);
+        fs::write(path.join("before report.json"), before.to_string()).unwrap();
+        let report = checked(path, &[flag, "eth0=0"], 1);
+        let limit = &report["limits"][0];
+        assert_eq!(limit["before"]["value"], 15.0);
+        assert_eq!(limit["reason"], reason);
+        assert!(limit["observed"].is_null());
+    }
+}
+
+#[test]
 fn logical_cpu_budgets_enforce_exact_limits_and_replay_saved_settings() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

@@ -690,12 +690,33 @@ fn interfaces(sample: &Sample, summary: &mut Vec<Finding>) {
     }
 }
 
-pub(crate) fn interface_peaks(sample: &Sample) -> NamedPeaks<'_> {
-    named_peaks(
-        &rows(sample, Table::Interface),
-        &INTERFACE_METRICS,
-        interface_value,
-    )
+pub(crate) struct InterfaceRows<'a>(Vec<Row<'a>>);
+
+impl<'a> InterfaceRows<'a> {
+    pub fn new(sample: &'a Sample) -> Self {
+        Self(rows(sample, Table::Interface))
+    }
+
+    pub fn has_interface(&self, name: &str) -> bool {
+        self.0.iter().any(|row| row.cells[0] == name)
+    }
+
+    pub fn peak(&self, metric: Metric, name: &str) -> Option<PeakReading> {
+        let (row, value) = peak(&self.0, |row| {
+            if row.cells[0] != name {
+                return None;
+            }
+            interface_value(row, metric)
+        })?;
+        Some(PeakReading {
+            line: row.line,
+            value,
+        })
+    }
+
+    pub fn peaks_by_interface(&self) -> NamedPeaks<'a> {
+        named_peaks(&self.0, &INTERFACE_METRICS, interface_value)
+    }
 }
 
 pub(crate) struct CpuRows<'a>(Vec<Row<'a>>);

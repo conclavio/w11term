@@ -13,7 +13,7 @@ pub(crate) mod cpu_profile;
 mod findings;
 pub(crate) mod packet_capture;
 pub(crate) mod syscall_capture;
-pub(crate) use findings::{CpuRows, DiskRows, NamedPeaks, PeakReading, Unit, interface_peaks};
+pub(crate) use findings::{CpuRows, DiskRows, InterfaceRows, NamedPeaks, PeakReading, Unit};
 pub use findings::{Delta, Finding, Metric, Resource};
 
 pub(crate) const DEADLINE: Duration = Duration::from_secs(60);

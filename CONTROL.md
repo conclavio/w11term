@@ -2280,6 +2280,7 @@ Run `check-linux-triage BEFORE AFTER` to set inclusive limits for a baseline and
 - `--max-available-memory-drop-mib` measures a drop in available memory, in MiB.
 - `--max-device-busy-increase-pp` measures peak device busy time, in percentage points.
 - `--max-io-latency-increase-ms` measures peak average device I/O latency, in milliseconds.
+- `--max-interface-receive-increase-kib-per-second INTERFACE=N`, `--max-interface-transmit-increase-kib-per-second INTERFACE=N`, and `--max-interface-traffic-increase-kib-per-second INTERFACE=N` limit increases in peak receive, transmit, and combined traffic for a named interface, in KiB/s.
 - `--max-tcp-retransmits-increase-per-second` measures the peak TCP retransmission rate, in events per second.
 
 ```powershell
@@ -2294,6 +2295,8 @@ For the two disk limits, use `DEVICE=N` to compare the peaks for one exact `iost
 
 For example, `--max-logical-cpu-busy-increase-pp 2=10 --max-logical-cpu-io-wait-increase-pp 2=2.5` checks CPU 2 using the same `mpstat` peaks as the **Logical CPUs** view. Repeat a flag to check another CPU. If a complete probe omits a selected CPU on either side, the result is inconclusive with `cpu_not_observed`. Each result includes the numeric `cpu` and the available source rows.
 
+For example, `--max-interface-traffic-increase-kib-per-second eth0=128` checks the peak combined rate on `eth0`. Each combined rate adds receive and transmit from the same `sar -n DEV` interval. Repeat a flag to check another interface. If a complete probe has no row for the selected interface on either side, the result is inconclusive with `interface_not_observed`. Each result includes the interface name and available source rows.
+
 Use `save-linux-triage-budget-settings` to save the same limit flags as JSON for review and reuse. Pass the file with `--settings-file` in place of the inline limit flags. Supply the Before and After report paths on each run. Saving settings without `--output-file` prints the JSON.
 
 ```powershell
@@ -2301,7 +2304,7 @@ Use `save-linux-triage-budget-settings` to save the same limit flags as JSON for
 & $ctl check-linux-triage '.\before.json' '.\after.json' --settings-file '.\triage-budgets.json' --output-file '.\triage-check.json'
 ```
 
-The settings file uses `schema_version: 1` and an `options.limits` array. Each entry has a `metric` and a decimal `maximum` string in the units of its limit flag. The `logical_cpu_busy`, `logical_cpu_io_wait`, and `logical_cpu_steal` entries require a numeric `cpu` ID. The `device_busy` and `io_latency` entries can include a `device` string. The remaining metrics are `cpu_busy`, `available_memory`, and `tcp_retransmits`. Set each metric once per target. Loading the file preserves the order, limits, JSON results, and exit codes of the equivalent flags.
+The settings file uses `schema_version: 1` and an `options.limits` array. Each entry has a `metric` and a decimal `maximum` string in the units of its limit flag. The `logical_cpu_busy`, `logical_cpu_io_wait`, and `logical_cpu_steal` entries require a numeric `cpu` ID. The `interface_receive`, `interface_transmit`, and `interface_traffic` entries require an `interface` string. The `device_busy` and `io_latency` entries can include a `device` string. The remaining metrics are `cpu_busy`, `available_memory`, and `tcp_retransmits`. Set each metric once per target. Loading the file preserves the order, limits, JSON results, and exit codes of the equivalent flags.
 
 Review the verified SSH endpoint, fixed sample commands and limits, then pass the reviewed connection generation when collecting. Choose a new Windows file for the report.
 

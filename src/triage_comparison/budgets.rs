@@ -2,7 +2,7 @@ use super::{Comparison, check_complete, same_recipe};
 use crate::ssh::{
     TriageReport,
     health::saved::Outcome,
-    triage::{CpuRows, DiskRows, Unit},
+    triage::{CpuRows, DiskRows, InterfaceRows, Unit},
 };
 use serde::Serialize;
 use std::{
@@ -17,6 +17,7 @@ pub struct Budget {
     pub maximum_hundredths: u64,
     pub device: Option<String>,
     pub cpu: Option<u32>,
+    pub interface: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -37,6 +38,8 @@ struct Limit<'a> {
     device: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cpu: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interface: Option<&'a str>,
     probe: &'static str,
     unit: Unit,
     direction: Direction,
@@ -65,6 +68,7 @@ enum CoverageIssue {
     IncompleteProbe,
     DeviceNotObserved,
     CpuNotObserved,
+    InterfaceNotObserved,
     MeasurementUnavailable,
     DifferentSubject,
 }
@@ -82,6 +86,7 @@ struct Reading<'a> {
 struct ProbeRows<'a> {
     disks: Option<DiskRows<'a>>,
     cpus: Option<CpuRows<'a>>,
+    interfaces: Option<InterfaceRows<'a>>,
 }
 
 impl Comparison {
@@ -90,6 +95,7 @@ impl Comparison {
         let reports = self.reports.each_ref().map(|report| report.as_ref());
         let needs_disks = budgets.iter().any(|budget| budget.device.is_some());
         let needs_cpus = budgets.iter().any(|budget| budget.cpu.is_some());
+        let needs_interfaces = budgets.iter().any(|budget| budget.interface.is_some());
         let rows = reports.map(|report| {
             let sample = |id| {
                 report
@@ -104,6 +110,9 @@ impl Comparison {
                     .flatten(),
                 cpus: needs_cpus
                     .then(|| sample("mpstat").map(CpuRows::new))
+                    .flatten(),
+                interfaces: needs_interfaces
+                    .then(|| sample("sar-dev").map(InterfaceRows::new))
                     .flatten(),
             }
         });
@@ -159,6 +168,7 @@ impl<'a> Limit<'a> {
             .expect("validated triage report contains the probe");
         let device = budget.device.as_deref();
         let cpu = budget.cpu.map(|cpu| cpu.to_string());
+        let interface = budget.interface.as_deref();
         let [before, after] = std::array::from_fn(|side| {
             if let Some(device) = device {
                 let peak = rows[side].disks.as_ref()?.peak(metric, Some(device))?;
@@ -172,6 +182,9 @@ impl<'a> Limit<'a> {
             } else if let Some(cpu) = cpu.as_deref() {
                 let peak = rows[side].cpus.as_ref()?.peak(metric, cpu)?;
                 reading_at(reports[side], probe, peak.line, peak.value, None)
+            } else if let Some(interface) = interface {
+                let peak = rows[side].interfaces.as_ref()?.peak(metric, interface)?;
+                reading_at(reports[side], probe, peak.line, peak.value, Some(interface))
             } else {
                 reading(reports[side], probe, metric)
             }
@@ -188,6 +201,14 @@ impl<'a> Limit<'a> {
             rows.iter()
                 .any(|rows| rows.cpus.as_ref().is_none_or(|rows| !rows.has_cpu(cpu)))
                 .then_some(CoverageIssue::CpuNotObserved)
+        } else if let Some(interface) = interface {
+            rows.iter()
+                .any(|rows| {
+                    rows.interfaces
+                        .as_ref()
+                        .is_none_or(|rows| !rows.has_interface(interface))
+                })
+                .then_some(CoverageIssue::InterfaceNotObserved)
         } else {
             None
         };
@@ -228,6 +249,7 @@ impl<'a> Limit<'a> {
             metric,
             device,
             cpu: budget.cpu,
+            interface,
             probe: metric.probe(),
             unit: metric.unit(),
             direction,

@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, path::Path};
 
-const LIMITS: [(&str, BudgetMetric, bool); 8] = [
+const LIMITS: [(&str, BudgetMetric, bool); 11] = [
     ("--max-cpu-busy-increase-pp", BudgetMetric::CpuBusy, true),
     (
         "--max-logical-cpu-busy-increase-pp",
@@ -41,6 +41,21 @@ const LIMITS: [(&str, BudgetMetric, bool); 8] = [
         BudgetMetric::TcpRetransmits,
         false,
     ),
+    (
+        "--max-interface-receive-increase-kib-per-second",
+        BudgetMetric::InterfaceReceive,
+        false,
+    ),
+    (
+        "--max-interface-transmit-increase-kib-per-second",
+        BudgetMetric::InterfaceTransmit,
+        false,
+    ),
+    (
+        "--max-interface-traffic-increase-kib-per-second",
+        BudgetMetric::InterfaceTraffic,
+        false,
+    ),
 ];
 const MAX_HUNDREDTHS: u64 = (1_u64 << 53) - 1;
 const SETTINGS_MAX_KIB: u64 = 16;
@@ -59,6 +74,8 @@ struct SavedLimit {
     device: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cpu: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    interface: Option<String>,
     maximum: String,
 }
 
@@ -71,18 +88,27 @@ impl Budget {
         let (target, value) = value
             .split_once('=')
             .map_or((None, value), |(name, limit)| (Some(name), limit));
-        let (device, cpu) = if needs_cpu(metric) {
+        let (device, cpu, interface) = if needs_cpu(metric) {
             let cpu = target
                 .filter(|id| id.bytes().all(|byte| byte.is_ascii_digit()))
                 .and_then(|id| id.parse::<u32>().ok())
                 .with_context(|| {
                     format!("{flag} requires CPU=N with a nonnegative logical CPU number")
                 })?;
-            (None, Some(cpu))
+            (None, Some(cpu), None)
+        } else if needs_interface(metric) {
+            ensure!(target.is_some(), "{flag} requires INTERFACE=N");
+            (None, None, target.map(str::to_owned))
         } else {
-            (target.map(str::to_owned), None)
+            (target.map(str::to_owned), None, None)
         };
-        parse(metric, flag, percentage, device, cpu, value)
+        Ok(Self {
+            metric,
+            maximum_hundredths: parse_limit(value, flag, percentage)?,
+            device,
+            cpu,
+            interface,
+        })
     }
 
     pub fn load_settings(path: &Path) -> Result<Vec<Self>> {
@@ -93,14 +119,13 @@ impl Budget {
             .into_iter()
             .map(|limit| {
                 let (flag, percentage) = limit_spec(limit.metric)?;
-                parse(
-                    limit.metric,
-                    flag,
-                    percentage,
-                    limit.device,
-                    limit.cpu,
-                    &limit.maximum,
-                )
+                Ok(Self {
+                    metric: limit.metric,
+                    maximum_hundredths: parse_limit(&limit.maximum, flag, percentage)?,
+                    device: limit.device,
+                    cpu: limit.cpu,
+                    interface: limit.interface,
+                })
             })
             .collect::<Result<Vec<_>>>()?;
         Self::validate_limits(&budgets)?;
@@ -116,6 +141,7 @@ impl Budget {
                     metric: budget.metric,
                     device: budget.device.clone(),
                     cpu: budget.cpu,
+                    interface: budget.interface.clone(),
                     maximum: format!(
                         "{}.{:02}",
                         budget.maximum_hundredths / 100,
@@ -148,10 +174,7 @@ impl Budget {
                     "Only device busy time and I/O latency limits support a device"
                 );
                 ensure!(
-                    !device.is_empty()
-                        && !device.chars().any(|char| {
-                            char.is_whitespace() || char.is_control() || char == '='
-                        }),
+                    valid_name(device),
                     "Use an iostat device name without whitespace, control characters, or '='"
                 );
             }
@@ -163,8 +186,27 @@ impl Budget {
                     "Only logical CPU limits support a CPU number"
                 );
             }
+            let interface = budget.interface.as_deref();
+            if needs_interface(budget.metric) {
+                let interface = interface
+                    .with_context(|| format!("{flag} requires a network interface name"))?;
+                ensure!(
+                    valid_name(interface),
+                    "Use a sar interface name without whitespace, control characters, or '='"
+                );
+            } else {
+                ensure!(
+                    interface.is_none(),
+                    "Only interface limits support a network interface name"
+                );
+            }
             ensure!(
-                seen.insert((budget.metric, budget.device.as_deref(), budget.cpu)),
+                seen.insert((
+                    budget.metric,
+                    budget.device.as_deref(),
+                    budget.cpu,
+                    interface
+                )),
                 "Specify {flag} only once for the same target"
             );
             ensure!(
@@ -184,6 +226,22 @@ fn needs_cpu(metric: BudgetMetric) -> bool {
             | BudgetMetric::LogicalCpuIoWait
             | BudgetMetric::LogicalCpuSteal
     )
+}
+
+fn needs_interface(metric: BudgetMetric) -> bool {
+    matches!(
+        metric,
+        BudgetMetric::InterfaceReceive
+            | BudgetMetric::InterfaceTransmit
+            | BudgetMetric::InterfaceTraffic
+    )
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name
+            .chars()
+            .any(|char| char.is_whitespace() || char.is_control() || char == '=')
 }
 
 fn limit_spec(metric: BudgetMetric) -> Result<(&'static str, bool)> {
@@ -209,23 +267,10 @@ fn invalid_limit(flag: &str, percentage: bool) -> String {
     }
 }
 
-fn parse(
-    metric: BudgetMetric,
-    flag: &str,
-    percentage: bool,
-    device: Option<String>,
-    cpu: Option<u32>,
-    value: &str,
-) -> Result<Budget> {
-    let maximum_hundredths = parse_hundredths(value)
+fn parse_limit(value: &str, flag: &str, percentage: bool) -> Result<u64> {
+    parse_hundredths(value)
         .filter(|&value| value <= max_for(percentage))
-        .with_context(|| invalid_limit(flag, percentage))?;
-    Ok(Budget {
-        metric,
-        maximum_hundredths,
-        device,
-        cpu,
-    })
+        .with_context(|| invalid_limit(flag, percentage))
 }
 
 fn parse_hundredths(text: &str) -> Option<u64> {

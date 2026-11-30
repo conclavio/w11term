@@ -24,6 +24,9 @@ macro_rules! budget_help {
             "[--max-logical-cpu-busy-increase-pp CPU=N] [--max-logical-cpu-io-wait-increase-pp CPU=N]\n",
             "[--max-logical-cpu-steal-increase-pp CPU=N]\n",
             "[--max-device-busy-increase-pp [DEVICE=]N] [--max-io-latency-increase-ms [DEVICE=]N]\n",
+            "[--max-interface-receive-increase-kib-per-second INTERFACE=N]\n",
+            "[--max-interface-transmit-increase-kib-per-second INTERFACE=N]\n",
+            "[--max-interface-traffic-increase-kib-per-second INTERFACE=N]\n",
             "[--max-tcp-retransmits-increase-per-second N]\n",
             $details,
         )
