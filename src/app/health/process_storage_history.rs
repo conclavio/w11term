@@ -1,4 +1,5 @@
 use super::*;
+use std::path::{Path, PathBuf};
 use w11term::{
     diagnostic_history::Kind,
     ssh::health::{
@@ -7,36 +8,84 @@ use w11term::{
     },
 };
 
-pub(super) const TITLE: &str = "Saved process storage I/O history";
+mod comparison;
+
+const TITLE: &str = "Saved process storage I/O history";
+const COMPARISON_TITLE: &str = "Process storage I/O history comparison";
+
+struct SavedHistory {
+    path: PathBuf,
+    report: Report,
+}
+
+impl SavedHistory {
+    fn open(path: PathBuf) -> anyhow::Result<Self> {
+        let report = Report::open(&path)?;
+        Ok(Self { path, report })
+    }
+}
+
+pub struct Loaded {
+    before: SavedHistory,
+    after: Option<SavedHistory>,
+}
 
 pub(super) enum State {
-    Loading(Arc<()>),
-    Ready(PathBuf, Box<Report>),
-    Failed(String),
+    Loading(Arc<()>, bool),
+    Ready(Box<Loaded>),
+    Failed(String, bool),
 }
 
 impl State {
     pub(super) fn pending(&self) -> Option<Arc<()>> {
         match self {
-            Self::Loading(ticket) => Some(ticket.clone()),
+            Self::Loading(ticket, _) => Some(ticket.clone()),
             _ => None,
         }
     }
 
+    fn is_comparison(&self) -> bool {
+        match self {
+            Self::Loading(_, comparison) | Self::Failed(_, comparison) => *comparison,
+            Self::Ready(loaded) => loaded.after.is_some(),
+        }
+    }
+
+    pub(super) fn title(&self) -> &'static str {
+        if self.is_comparison() {
+            COMPARISON_TITLE
+        } else {
+            TITLE
+        }
+    }
+
     pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        let comparison = self.is_comparison();
         let body = match self {
-            Self::Loading(_) => caption("Opening saved process storage I/O history…").into(),
-            Self::Failed(error) => caption(&diagnostics::safe_text(error)).into(),
-            Self::Ready(path, report) => report_view(path, report),
+            Self::Loading(_, _) => caption("Opening saved process storage I/O data…").into(),
+            Self::Failed(error, _) => caption(&diagnostics::safe_text(error)).into(),
+            Self::Ready(loaded) => match &loaded.after {
+                Some(after) => comparison::view(&loaded.before, after),
+                None => report_view(&loaded.before),
+            },
         };
+        let close = if comparison {
+            "Close process storage I/O history comparison"
+        } else {
+            "Close saved process storage I/O history"
+        };
+        let mut scroll = ScrollViewer::new();
+        if comparison {
+            scroll = scroll.horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto);
+        }
         Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
             .children((
                 Border::new()
                     .margin(10.0)
                     .content(diagnostics::header_with_action(
-                        TITLE,
-                        "Close saved process storage I/O history",
+                        self.title(),
+                        close,
                         ctx.callback(|_| Message::Health(Action::Close)),
                         None,
                         None,
@@ -45,12 +94,12 @@ impl State {
                 Border::new()
                     .grid_row(1)
                     .padding(10.0)
-                    .content(ScrollViewer::new().content(body)),
+                    .content(scroll.content(body)),
             ))
     }
 }
 
-fn report_view(path: &std::path::Path, report: &Report) -> View {
+fn metadata(path: &Path, report: &Report) -> Vec<KeyedView> {
     let (host, user, port) = report.endpoint();
     let (pid, start) = report.identity();
     let status = match report.status {
@@ -79,26 +128,41 @@ fn report_view(path: &std::path::Path, report: &Report) -> View {
             caption(&format!("Saved · {}", local_time(saved))),
         ));
     }
+    rows
+}
+
+fn report_view(history: &SavedHistory) -> View {
+    let report = &history.report;
+    let mut rows = metadata(&history.path, report);
     rows.extend(charts(&report.buckets));
     rows.push(KeyedView::new(
         "intervals",
         caption("5-second buckets · oldest first"),
     ));
     rows.extend(report.buckets.iter().enumerate().map(|(index, point)| {
-        let seconds = (HISTORY_SLOTS - 1 - index) as u64 * POLL.as_secs();
-        let age = format!("{seconds} s before latest bucket");
-        let reading = point.as_ref().map_or_else(
-            || "No measured interval".into(),
-            |point| {
-                let time = point
-                    .sample_time()
-                    .map_or_else(|_| "Unavailable".into(), local_time);
-                format!("{time}\n{}", rate_summary(point))
-            },
-        );
-        KeyedView::new(format!("bucket-{index}"), detail(&age, &reading))
+        KeyedView::new(
+            format!("bucket-{index}"),
+            detail(&bucket_age(index), &bucket_reading(point.as_ref())),
+        )
     }));
     StackPanel::new().spacing(5.0).keyed_children(rows)
+}
+
+fn bucket_age(index: usize) -> String {
+    let seconds = (HISTORY_SLOTS - 1 - index) as u64 * POLL.as_secs();
+    format!("{seconds} s before latest bucket")
+}
+
+fn bucket_reading(point: Option<&Observation>) -> String {
+    point.map_or_else(
+        || "No measured interval".into(),
+        |point| {
+            let time = point
+                .sample_time()
+                .map_or_else(|_| "Unavailable".into(), local_time);
+            format!("{time}\n{}", rate_summary(point))
+        },
+    )
 }
 
 fn local_time(time: chrono::DateTime<chrono::FixedOffset>) -> String {
@@ -121,11 +185,28 @@ fn format_rate(rate: u64) -> String {
     format!("{}/s", bytes(rate))
 }
 
+type Series = [Option<u64>; HISTORY_SLOTS];
+
+fn series(points: &[Option<Observation>; HISTORY_SLOTS]) -> [Series; 2] {
+    [
+        std::array::from_fn(|index| points[index].as_ref()?.read_bytes_per_second),
+        std::array::from_fn(|index| points[index].as_ref()?.write_bytes_per_second),
+    ]
+}
+
+fn plot(label: &str, points: Series, scale: u64) -> Option<View> {
+    let chart = resource_history::chart(label, points, scale, 12.0, format_rate)?;
+    Some(
+        StackPanel::new()
+            .spacing(2.0)
+            .children((caption(label), chart)),
+    )
+}
+
 pub(super) fn charts(
     points: &[Option<Observation>; HISTORY_SLOTS],
 ) -> impl Iterator<Item = KeyedView> {
-    let read = std::array::from_fn(|index| points[index].as_ref()?.read_bytes_per_second);
-    let write = std::array::from_fn(|index| points[index].as_ref()?.write_bytes_per_second);
+    let [read, write] = series(points);
     let scale = read
         .iter()
         .chain(&write)
@@ -139,15 +220,7 @@ pub(super) fn charts(
         ("watch-write", "Storage write rate", write),
     ]
     .into_iter()
-    .filter_map(move |(key, label, points)| {
-        let plot = resource_history::chart(label, points, scale, 12.0, format_rate)?;
-        Some(KeyedView::new(
-            key,
-            StackPanel::new()
-                .spacing(2.0)
-                .children((caption(label), plot)),
-        ))
-    })
+    .filter_map(move |(key, label, points)| Some(KeyedView::new(key, plot(label, points, scale)?)))
 }
 
 impl TerminalApp {
@@ -156,17 +229,39 @@ impl TerminalApp {
         path: PathBuf,
         ctx: &ComponentContext<Self>,
     ) {
+        self.begin_process_storage_history(path, None, ctx);
+    }
+
+    pub(in crate::app) fn compare_saved_process_storage_histories(
+        &mut self,
+        [before, after]: [PathBuf; 2],
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        if self.health.snapshot_ticket().is_some() {
+            return false;
+        }
+        self.begin_process_storage_history(before, Some(after), ctx);
+        true
+    }
+
+    fn begin_process_storage_history(
+        &mut self,
+        before: PathBuf,
+        after: Option<PathBuf>,
+        ctx: &ComponentContext<Self>,
+    ) {
         self.close_health();
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
         let ticket = Arc::new(());
+        let comparison = after.is_some();
         self.health.open = true;
         self.health.saved = Some(saved::ViewState::ProcessStorageHistory(State::Loading(
             ticket.clone(),
+            comparison,
         )));
         let rejected = Message::Health(Action::SavedProcessStorageLoaded(
             ticket.clone(),
-            path.clone(),
             Err("Process storage history worker is unavailable".into()),
         ));
         ctx.spawn_background_with_rejection(
@@ -174,11 +269,21 @@ impl TerminalApp {
                 let result = if scope.is_cancelled() {
                     Ok(None)
                 } else {
-                    Report::open(&path)
-                        .map(|report| Some(Box::new(report)))
-                        .map_err(|error| format!("{error:#}"))
+                    let read = || -> anyhow::Result<_> {
+                        let before = SavedHistory::open(before).context(if comparison {
+                            "Opening the Before storage history"
+                        } else {
+                            "Opening the process storage history"
+                        })?;
+                        let after = after
+                            .map(SavedHistory::open)
+                            .transpose()
+                            .context("Opening the After storage history")?;
+                        Ok(Some(Box::new(Loaded { before, after })))
+                    };
+                    read().map_err(|error| format!("{error:#}"))
                 };
-                Message::Health(Action::SavedProcessStorageLoaded(ticket, path, result))
+                Message::Health(Action::SavedProcessStorageLoaded(ticket, result))
             },
             rejected,
         );
@@ -187,27 +292,43 @@ impl TerminalApp {
     pub(super) fn saved_process_storage_history_loaded(
         &mut self,
         ticket: Arc<()>,
-        path: PathBuf,
-        result: Result<Option<Box<Report>>, String>,
+        result: Result<Option<Box<Loaded>>, String>,
         ctx: &ComponentContext<Self>,
     ) {
+        if let Ok(Some(loaded)) = &result {
+            self.diagnostic_control
+                .set_comparison(&ticket, loaded.after.is_some());
+        }
         self.diagnostic_control.finish(&ticket, &result);
-        if !matches!(&self.health.saved,
-            Some(saved::ViewState::ProcessStorageHistory(State::Loading(pending)))
-                if Arc::ptr_eq(pending, &ticket))
-        {
+        let Some(saved::ViewState::ProcessStorageHistory(State::Loading(pending, comparison))) =
+            &self.health.saved
+        else {
+            return;
+        };
+        if !Arc::ptr_eq(pending, &ticket) {
             return;
         }
         self.health.saved = match result {
-            Ok(Some(report)) => {
-                self.remember_diagnostic(Kind::HealthProcessStorageHistory, [path.clone()], ctx);
+            Ok(Some(loaded)) => {
+                let before = &loaded.before.path;
+                let kind = Kind::HealthProcessStorageHistory;
+                self.remember_diagnostic(kind, [before.clone()], ctx);
+                if let Some(after) = &loaded.after {
+                    self.remember_diagnostic(kind, [after.path.clone()], ctx);
+                    self.remember_diagnostic_comparison(
+                        kind,
+                        [vec![before.clone()], vec![after.path.clone()]],
+                        ctx,
+                    );
+                }
                 Some(saved::ViewState::ProcessStorageHistory(State::Ready(
-                    path, report,
+                    loaded,
                 )))
             }
             Ok(None) => None,
             Err(error) => Some(saved::ViewState::ProcessStorageHistory(State::Failed(
                 error,
+                *comparison,
             ))),
         };
     }

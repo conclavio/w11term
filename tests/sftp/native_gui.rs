@@ -381,6 +381,57 @@ async fn native_ssh_health_samples_without_blocking_the_shell() {
     server.abort();
 }
 
+#[test]
+#[ignore = "opens two saved process I/O histories and verifies their native comparison"]
+fn native_saved_process_storage_histories_compare_on_one_scale() {
+    use std::num::NonZeroU32;
+    use w11term::ssh::health::{
+        HISTORY_SLOTS,
+        process_io::{
+            StorageInterval,
+            history::{Observation, Report, Status},
+        },
+    };
+
+    let state = tempfile::tempdir().unwrap();
+    let path = state.path();
+    fs::write(path.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    let earlier = chrono::DateTime::parse_from_rfc3339("2026-11-01T01:59:55-07:00").unwrap();
+    let later = chrono::DateTime::parse_from_rfc3339("2026-11-01T01:00:10-08:00").unwrap();
+    let observation = |time, read, write| {
+        Some(Observation::new(
+            time,
+            StorageInterval {
+                elapsed: Duration::from_secs(5),
+                read,
+                write,
+            },
+        ))
+    };
+    let mut before = std::array::from_fn(|_| None);
+    before[HISTORY_SLOTS - 3] = observation(earlier, Some(1024), Some(2048));
+    before[HISTORY_SLOTS - 1] = observation(later, Some(0), Some(3072));
+    let mut after = std::array::from_fn(|_| None);
+    after[HISTORY_SLOTS - 3] = observation(earlier, Some(1024), Some(2048));
+    after[HISTORY_SLOTS - 2] = observation(later - chrono::Duration::seconds(5), None, Some(0));
+    after[HISTORY_SLOTS - 1] = observation(later, Some(8192), Some(1024));
+    for (name, host, pid, started, buckets) in [
+        ("before.json", "before.example", 42, 7, before),
+        ("after.json", "after.example", 84, 71, after),
+    ] {
+        Report::new(
+            (host, "fixture", 22),
+            (NonZeroU32::new(pid).unwrap(), started),
+            later,
+            Status::Paused,
+            buckets,
+        )
+        .write(fs::File::create(path.join(name)).unwrap())
+        .unwrap();
+    }
+    drive_gui("ssh-process-storage-comparison-ui.ps1", path);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "watches verified process storage rates over a sibling SSH channel"]
 async fn native_ssh_process_storage_history_pauses_resumes_and_stops_on_reuse() {

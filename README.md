@@ -946,6 +946,8 @@ Choose **Watch storage I/O** in that inspector to chart read and write rates on 
 
 Choose **Save storage history…** beside the watch control to freeze the chart as JSON. The report includes the SSH endpoint, PID and start time, sample timestamps, gaps, and measured rates. Reopen it from **Diagnostics → Open saved diagnostic…** to see both charts and the individual intervals in the viewing machine’s Windows time zone. [Open saved process storage history](CONTROL.md#open-ssh-diagnostics)
 
+Use **Compare saved diagnostics…** to put two process storage histories side by side. Both use the same chart scale. The comparison shows observed peak changes and measured bucket counts, and lines up intervals by their age within each history.
+
 From process details or a systemd service’s main process, choose **Open files and handles**. Filter the snapshot by descriptor number, path, or type. The view shows paths, pipes, sockets by inode, and available file offsets, octal flags, mount IDs, and inode numbers. It reads up to 256 descriptors visible to the SSH account and marks unreadable targets. **Refresh open files and handles** checks the process’s original start time again and keeps the previous snapshot if the read fails. [Linux descriptor links](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html) · [Linux descriptor metadata](https://man7.org/linux/man-pages/man5/proc_pid_fdinfo.5.html)
 
 Use the folder icon beside a live descriptor with an absolute path to show it in SSH Files. The client rechecks the process and descriptor against the current Linux path before opening the directory or selecting the regular file in its containing folder. If the path is gone or resolves to a different object, Health keeps the snapshot visible and shows the reason.

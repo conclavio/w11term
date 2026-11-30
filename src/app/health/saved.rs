@@ -93,7 +93,7 @@ impl ViewState {
             Self::HistoryComparison(_) => return history_comparison::TITLE,
             Self::Log(_) => return inventory::saved_log::TITLE,
             Self::LogComparison(_) => return log_comparison::TITLE,
-            Self::ProcessStorageHistory(_) => return process_storage_history::TITLE,
+            Self::ProcessStorageHistory(state) => return state.title(),
             Self::Loading { comparison, .. } | Self::Failed { comparison, .. } => *comparison,
             Self::Ready { loaded, .. } => loaded.document.after.is_some(),
         };

@@ -43,7 +43,6 @@ impl Kind {
                 | Self::HealthComparison
                 | Self::HealthHistoryComparison
                 | Self::HealthLogComparison
-                | Self::HealthProcessStorageHistory
         )
     }
 

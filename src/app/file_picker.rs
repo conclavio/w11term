@@ -466,7 +466,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             }),
                         ),
                         Kind::HealthProcessStorageHistory => (
-                            w!("Open process storage I/O history"),
+                            w!("Choose after process storage I/O history"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("SSH process storage I/O histories"),
                                 pszSpec: w!("*.json"),

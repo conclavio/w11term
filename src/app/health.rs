@@ -1,5 +1,4 @@
 use super::*;
-use std::path::PathBuf;
 use tokio::sync::oneshot;
 use w11term::diagnostic_text::bytes;
 use w11term::ssh::health::{Process, ProcessScope, Processes, Snapshot};
@@ -60,8 +59,7 @@ pub enum Action {
     ProcessInspection(process_inspection::Action),
     SavedProcessStorageLoaded(
         Arc<()>,
-        PathBuf,
-        Result<Option<Box<w11term::ssh::health::process_io::history::Report>>, String>,
+        Result<Option<Box<process_storage_history::Loaded>>, String>,
     ),
     CaptureInterface(flame_graph::Connection, String),
     ToggleNetworkHistory(flame_graph::Connection, network::InterfaceId),
@@ -729,8 +727,8 @@ impl TerminalApp {
             {
                 self.process_inspection_action(action, ctx);
             }
-            Action::SavedProcessStorageLoaded(ticket, path, result) => {
-                self.saved_process_storage_history_loaded(ticket, path, result, ctx);
+            Action::SavedProcessStorageLoaded(ticket, result) => {
+                self.saved_process_storage_history_loaded(ticket, result, ctx);
             }
             Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
             Action::ToggleNetworkHistory(source, id) => self.toggle_network_history(source, id),
