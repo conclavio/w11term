@@ -89,6 +89,7 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         ),
         triage::COMPARE_VERB => (triage::COMPARE_HELP, triage::compare_files),
         health::COMPARE_VERB => (health::COMPARE_HELP, health::compare_files),
+        health::COMPARE_HISTORY_VERB => (health::COMPARE_HISTORY_HELP, health::compare_histories),
         packet_capture::INSPECT_VERB => {
             (packet_capture::INSPECT_HELP, packet_capture::inspect_file)
         }

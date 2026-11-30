@@ -3,7 +3,7 @@ use crate::diagnostic_history::Kind;
 use crate::diagnostic_text::{bytes, safe_text, ssh_endpoint};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Local};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{fs::File, io::Read, path::Path, sync::Arc};
 
 mod archive;
@@ -11,6 +11,7 @@ pub use archive::Archive;
 mod check;
 pub use check::{Budget, Metric, Outcome, Report as CheckReport};
 mod compare;
+pub mod history;
 mod markdown;
 
 const KIND: &str = "w11term-ssh-health";
@@ -40,7 +41,7 @@ struct Snapshot {
     processes: Processes,
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 struct Endpoint {
     user: String,
     host: String,

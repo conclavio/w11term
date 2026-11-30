@@ -372,6 +372,7 @@ async fn main() -> ExitCode {
             "w11term-cli [--pid PID] ssh-health-record --pane ID --seconds SECONDS [--connection-generation N] [--output-file PATH]"
         );
         println!("{}", health::COMPARE_HELP);
+        println!("{}", health::COMPARE_HISTORY_HELP);
         println!("{}", health::CHECK_HELP);
         println!("{}", triage::COMPARE_HELP);
         println!(

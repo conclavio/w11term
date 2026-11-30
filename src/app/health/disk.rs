@@ -24,24 +24,7 @@ pub enum Action {
     Finished(Arc<()>, Result<Box<DiskUsage>, String>),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Device {
-    pub(super) number: (u32, u32),
-    pub(super) sequence: u64,
-    pub(super) name: Vec<u8>,
-}
-
-impl Device {
-    fn exists(&self, snapshot: &Snapshot) -> bool {
-        snapshot.block_io.as_ref().is_some_and(|sample| {
-            sample.readings(None).any(|reading| {
-                reading.identifier == self.number
-                    && reading.sequence == self.sequence
-                    && reading.name == self.name.as_slice()
-            })
-        })
-    }
-}
+pub use w11term::ssh::health::saved::history::DeviceId as Device;
 
 pub(super) struct DeviceMounts {
     device: Device,

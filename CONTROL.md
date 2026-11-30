@@ -2125,6 +2125,14 @@ The reply contains the same history and Windows-offset timestamps as the retaine
 
 The direct request uses `verb: "ssh-health-record"` with `pane`, `seconds`, optional `connection_generation`, and optional absolute `output_file`.
 
+### Compare saved SSH Health histories
+
+Run `w11term-cli compare-ssh-health-history BEFORE AFTER [--changes-only] [--output-file PATH]` to compare two history JSON files from the sidebar or a timed recording. The command runs offline. It compares the maximum observed value for each metric over each file's full history. Use `--changes-only` to hide rows with equal peaks and equal measured interval counts. Add `--output-file` to write a new report and return its path.
+
+The versioned `w11term-ssh-health-history-comparison` JSON gives each input's endpoint, sample times, stale flag and measured intervals. `missing_intervals_within_span` counts gaps between the first and last recorded intervals. Each metric reports its peak, the most recent interval that reached it, and how many intervals measured it. Dates and offsets use the Windows time zone. Whole percentages use `percent`, pressure uses `basis_points` with 100 basis points per percentage point, and transfer rates use `bytes_per_second`. `delta` is After minus Before as a signed decimal string in the same scale, or `null` when either reading is missing.
+
+Host-wide peaks can be compared across endpoints. Per-core, interface, and device readings pair only when the SSH user, host, and port match and the resource identity matches. On different endpoints those rows carry a `source` of `before` or `after`. Interfaces use their raw name and index, and block devices use their raw name, number, and device sequence.
+
 ### Collect Linux performance triage
 
 In the Windows app, open **More → Diagnostics → Linux performance triage** or find it in the command palette. Select a connected SSH pane to review the endpoint and checks, then choose **Run triage**. Choose a resource under **Findings by resource**, then select a finding to see its source sample and output line when available. **Save report** writes a new JSON file. **Open report** reopens that format from the app, including reports collected by the CLI.

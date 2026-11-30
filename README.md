@@ -970,6 +970,8 @@ Use `w11term-cli ssh-health-history --pane ID` to collect the same retained repo
 
 Use `w11term-cli ssh-health-record --pane ID --seconds 30 --output-file health.json` to start a fresh recording while the sidebar is closed. The terminal stays usable while recordings take a sample every five seconds. [Timed SSH Health recordings](CONTROL.md#record-ssh-health-for-a-fixed-duration)
 
+Use `w11term-cli compare-ssh-health-history before.json after.json --changes-only` to compare peak readings and sample coverage across two saved histories. The offline JSON report includes the Windows time and offset of each peak. [Compare saved SSH Health histories](CONTROL.md#compare-saved-ssh-health-histories)
+
 Reopen a history from **Diagnostics overview → Open saved diagnostic…**, from recent diagnostics, or with `w11term --open-health-history PATH`. The offline viewer uses the viewing machine’s Windows time zone for the sample time. Expand a resource to inspect its recorded peaks and gaps. If a device was replaced during the recording, its identities appear on separate rows.
 
 Expand **Inspect interval** and choose one of the five-second buckets to see its CPU, RAM, swap, pressure, network, and disk readings together. Each value is that metric’s peak within the bucket. The chooser starts on the latest interval and keeps gaps selectable, so a missing sample stays distinct from an idle interval.

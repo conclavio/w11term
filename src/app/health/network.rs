@@ -25,11 +25,7 @@ pub(super) fn summary(reading: &Reading) -> String {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct InterfaceId {
-    pub(super) name: Arc<[u8]>,
-    pub(super) index: u32,
-}
+pub use w11term::ssh::health::saved::history::InterfaceId;
 
 struct Row {
     id: InterfaceId,

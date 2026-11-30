@@ -375,6 +375,13 @@ try {
         Find-Element "Total CPU history${dot}Peak 50%"
     }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Reopening the timed recording started a shell' }
+    $comparison = & $Cli compare-ssh-health-history $recordedPath $historyPath | ConvertFrom-Json
+    $totalCpu = $comparison.measurements | Where-Object { $_.metric -ceq 'total_cpu' }
+    if ($LASTEXITCODE -ne 0 -or !$comparison.same_endpoint -or
+        $comparison.kind -cne 'w11term-ssh-health-history-comparison' -or
+        $comparison.before.measured_intervals -ne 2 -or $totalCpu.before.value -ne 50) {
+        throw 'The offline comparison did not read the timed recording and the saved sidebar history'
+    }
     $invalidHistoryPath = Join-Path $State 'malformed-health-history.json'
     $history.buckets[-1].peaks.memory.ram_used_percent = 101
     [IO.File]::WriteAllText($invalidHistoryPath, (ConvertTo-Json -InputObject $history -Depth 16))

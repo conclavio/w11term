@@ -3,10 +3,10 @@ use chrono::{DateTime, FixedOffset};
 use std::collections::{BTreeSet, VecDeque};
 use w11term::ssh::health::{
     BlockIoUsage, MAX_BLOCK_DEVICES, MAX_INTERFACES, Memory, PressureStalls,
+    saved::history::HISTORY_VERSION,
 };
 
 const SLOTS: usize = w11term::ssh::health::HISTORY_SLOTS;
-const REPORT_VERSION: u8 = 1;
 const LONG_INTERVAL: Duration = Duration::from_secs(12);
 const HEIGHTS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 

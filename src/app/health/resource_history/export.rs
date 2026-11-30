@@ -1,4 +1,4 @@
-use super::{DateTime, FixedOffset, POLL, REPORT_VERSION, Slot, Window};
+use super::{DateTime, FixedOffset, HISTORY_VERSION, POLL, Slot, Window};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::SecondsFormat;
 use serde::Serialize;
@@ -72,7 +72,7 @@ impl Window {
             .collect();
         Document {
             kind: HISTORY_KIND,
-            schema_version: REPORT_VERSION,
+            schema_version: HISTORY_VERSION,
             endpoint: Endpoint { host, user, port },
             sampled_at: timestamp(sampled_at),
             stale,
