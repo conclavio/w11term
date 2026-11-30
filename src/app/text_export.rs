@@ -74,6 +74,10 @@ pub enum Subject {
     SshLogComparison,
     SshLogComparisonArchive,
     SshHealthSnapshot,
+    SshProcessHandles {
+        pid: u32,
+        comparison: bool,
+    },
     SshHealthHistory,
     SshHealthComparison,
     SshHealthIntervalComparison,
@@ -120,6 +124,12 @@ impl Subject {
             Self::SshLogComparison => "SSH log comparison report".into(),
             Self::SshLogComparisonArchive => "SSH log comparison file".into(),
             Self::SshHealthSnapshot => "SSH Health snapshot".into(),
+            Self::SshProcessHandles { comparison, .. } => if comparison {
+                "open-handle comparison"
+            } else {
+                "open-handle snapshot"
+            }
+            .into(),
             Self::SshHealthHistory => "SSH Health history".into(),
             Self::SshHealthComparison => "SSH Health comparison".into(),
             Self::SshHealthIntervalComparison => "SSH Health interval comparison".into(),
@@ -204,6 +214,10 @@ impl Subject {
             Self::SshLogComparison => file_picker::Purpose::SshLogComparison,
             Self::SshLogComparisonArchive => file_picker::Purpose::SshLogComparisonArchive,
             Self::SshHealthSnapshot => file_picker::Purpose::SshHealthSnapshot,
+            Self::SshProcessHandles { pid, comparison } => {
+                let kind = if comparison { "comparison" } else { "snapshot" };
+                file_picker::Purpose::SshProcessHandles(format!("ssh-handles-{kind}-{pid}.json"))
+            }
             Self::SshHealthHistory => file_picker::Purpose::SshHealthHistory,
             Self::SshHealthComparison => file_picker::Purpose::SshHealthComparison,
             Self::SshHealthIntervalComparison => file_picker::Purpose::SshHealthIntervalComparison,

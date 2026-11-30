@@ -1,0 +1,265 @@
+use super::*;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use chrono::SecondsFormat;
+use serde_json::{Value, json};
+use std::io::{self, BufWriter, Write};
+
+const SAVE: &str = "Save open files and handles";
+const SNAPSHOT: &str = "Save snapshot…";
+const COMPARISON: &str = "Save comparison…";
+
+impl Browser {
+    pub(in crate::app::health) fn export_menu(
+        &self,
+        allowed: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        if self.result.is_none() {
+            return View::empty();
+        }
+        View::component::<ExportMenu>(MenuInput {
+            visit: self.visit.clone(),
+            enabled: allowed && !self.pending(),
+            has_baseline: self.baseline.is_some(),
+            sender: ctx.sender(),
+        })
+    }
+}
+
+#[derive(Clone)]
+struct MenuInput {
+    visit: Arc<()>,
+    enabled: bool,
+    has_baseline: bool,
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for MenuInput {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.visit, &other.visit)
+            && self.enabled == other.enabled
+            && self.has_baseline == other.has_baseline
+    }
+}
+
+struct ExportMenu;
+
+impl Component for ExportMenu {
+    type Input = MenuInput;
+    type Message = ();
+
+    fn create(_: &MenuInput, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &MenuInput, _: &mut ViewContext<Self>) -> View {
+        let items = std::iter::once(MenuItem::item("snapshot", SNAPSHOT)).chain(
+            input
+                .has_baseline
+                .then(|| MenuItem::item("comparison", COMPARISON)),
+        );
+        let visit = input.visit.clone();
+        title_tools::button(SAVE)
+            .grid_column(1)
+            .is_enabled(input.enabled)
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e74e}")
+                    .tooltip_with(title_tools::below(SAVE)),
+            )
+            .menu(Menu::new(
+                items,
+                input
+                    .sender
+                    .callback(move |label: String| match label.as_str() {
+                        SNAPSHOT => dispatch(Action::Save(visit.clone(), false)),
+                        COMPARISON => dispatch(Action::Save(visit.clone(), true)),
+                        _ => Message::ControlIdle,
+                    }),
+            ))
+    }
+}
+
+impl TerminalApp {
+    pub(super) fn save_process_handles(
+        &mut self,
+        visit: Arc<()>,
+        comparison: bool,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(browser) = self
+            .health
+            .handles
+            .as_ref()
+            .filter(|browser| Arc::ptr_eq(&browser.visit, &visit) && !browser.pending())
+        else {
+            return;
+        };
+        let Some(current) = browser.result.clone() else {
+            return;
+        };
+        let baseline = browser.baseline.clone().filter(|_| comparison);
+        if comparison && baseline.is_none() {
+            return;
+        }
+        let source = browser.source;
+        let Some(connection) = self
+            .health_log_session()
+            .filter(|session| session.pane_id == source.pane)
+            .and_then(|session| session.ssh_connection_at(source.generation))
+        else {
+            return;
+        };
+        let (host, user, port, _) = connection.verified_endpoint();
+        let (host, user) = (host.to_owned(), user.to_owned());
+        let identity = browser.identity;
+        self.begin_text_export(
+            text_export::Subject::SshProcessHandles {
+                pid: identity.0.get(),
+                comparison,
+            },
+            move |file| {
+                let report = document(
+                    (&host, &user, port),
+                    identity,
+                    &current,
+                    baseline.as_deref(),
+                );
+                let mut output = BufWriter::new(file);
+                serde_json::to_writer_pretty(&mut output, &report).map_err(io::Error::other)?;
+                output.write_all(b"\n")?;
+                output.flush()
+            },
+            ctx,
+        );
+    }
+}
+
+fn document(
+    (host, user, port): (&str, &str, u16),
+    (pid, start_time_ticks): (NonZeroU32, u64),
+    current: &Snapshot,
+    baseline: Option<&Snapshot>,
+) -> Value {
+    let comparison = baseline.map(|baseline| {
+        let descriptors: Vec<_> = current
+            .handles
+            .compare_to(&baseline.handles)
+            .into_iter()
+            .map(|row| {
+                let change = match row.change {
+                    HandleChange::Unchanged => "unchanged",
+                    HandleChange::Added => "added",
+                    HandleChange::Removed => "removed",
+                    HandleChange::TargetChanged => "target_changed",
+                    HandleChange::Incomplete => "incomplete",
+                };
+                json!({"number": row.displayed().number, "change": change})
+            })
+            .collect();
+        json!({"baseline": sample(baseline), "descriptors": descriptors})
+    });
+    json!({
+        "kind": "w11term-ssh-process-handles",
+        "schema_version": 1,
+        "endpoint": {"host": host, "user": user, "port": port},
+        "process": {"pid": pid.get(), "start_time_ticks": start_time_ticks},
+        "current": sample(current),
+        "comparison": comparison,
+    })
+}
+
+fn sample(snapshot: &Snapshot) -> Value {
+    let handles = &snapshot.handles;
+    let entries: Vec<_> = handles
+        .entries
+        .iter()
+        .map(|entry| {
+            let target = (!entry.target.is_empty()).then(|| String::from_utf8_lossy(&entry.target));
+            let target_bytes = std::str::from_utf8(&entry.target)
+                .is_err()
+                .then(|| STANDARD.encode(&entry.target));
+            let socket = entry.socket.map(|socket| {
+                json!({
+                    "protocol": socket.protocol,
+                    "local": socket.local,
+                    "peer": socket.peer,
+                    "state": socket.state,
+                })
+            });
+            json!({
+                "number": entry.number,
+                "target": target,
+                "target_bytes_base64": target_bytes,
+                "offset": entry.offset,
+                "flags_octal": entry.flags.map(|flags| format!("0{flags:o}")),
+                "mount_id": entry.mount_id,
+                "inode": entry.inode,
+                "socket": socket,
+            })
+        })
+        .collect();
+    json!({
+        "sampled_at": snapshot.observed_at.to_rfc3339_opts(SecondsFormat::Millis, false),
+        "descriptor_limit_reached": handles.limited,
+        "socket_scan_limit_reached": handles.sockets_limited,
+        "handles": entries,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot(at: &str, entries: &[(u32, &[u8])], limited: bool) -> Snapshot {
+        Snapshot {
+            observed_at: DateTime::parse_from_rfc3339(at).unwrap(),
+            handles: ProcessHandles {
+                entries: entries
+                    .iter()
+                    .map(|&(number, target)| ProcessHandle {
+                        number,
+                        target: target.into(),
+                        offset: None,
+                        flags: None,
+                        mount_id: None,
+                        inode: None,
+                        socket: None,
+                    })
+                    .collect(),
+                limited,
+                sockets_limited: false,
+                capture_namespace: None,
+            },
+        }
+    }
+
+    #[test]
+    fn report_preserves_sample_offsets_raw_targets_and_incomplete_comparisons() {
+        let before = "2026-11-01T01:55:00.000-07:00";
+        let after = "2026-11-01T01:05:00.000-08:00";
+        let baseline = snapshot(before, &[(3, b"/tmp/old"), (5, b"/tmp/missing")], false);
+        let current = snapshot(after, &[(3, b"/tmp/\xff\n"), (7, b"")], true);
+        let report = document(
+            ("example.test", "user", 2200),
+            (NonZeroU32::new(42).unwrap(), 7),
+            &current,
+            Some(&baseline),
+        );
+        assert_eq!(report["current"]["sampled_at"], after);
+        assert_eq!(report["comparison"]["baseline"]["sampled_at"], before);
+        assert_eq!(report["current"]["descriptor_limit_reached"], true);
+        let handles = &report["current"]["handles"];
+        assert_eq!(handles[0]["target_bytes_base64"], "L3RtcC//Cg==");
+        assert!(handles[1]["target"].is_null());
+        assert!(handles[1]["target_bytes_base64"].is_null());
+        assert_eq!(
+            report["comparison"]["descriptors"],
+            json!([
+                {"number": 3, "change": "target_changed"},
+                {"number": 5, "change": "incomplete"},
+                {"number": 7, "change": "added"}
+            ])
+        );
+    }
+}

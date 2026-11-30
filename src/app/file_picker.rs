@@ -71,6 +71,7 @@ pub(super) enum Purpose {
     SshLogComparison,
     SshLogComparisonArchive,
     SshHealthSnapshot,
+    SshProcessHandles(String),
     SshHealthHistory,
     SshHealthComparison,
     SshHealthIntervalComparison,
@@ -1109,6 +1110,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLogComparison
             | Purpose::SshLogComparisonArchive
             | Purpose::SshHealthSnapshot
+            | Purpose::SshProcessHandles(_)
             | Purpose::SshHealthHistory
             | Purpose::SshHealthComparison
             | Purpose::SshHealthIntervalComparison
@@ -1189,6 +1191,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshHealthSnapshot => (
                         w!("Save SSH Health snapshot"),
                         "ssh-health.json",
+                        w!("json"),
+                    ),
+                    Purpose::SshProcessHandles(suggestion) => (
+                        w!("Save SSH process handles"),
+                        suggestion.as_str(),
                         w!("json"),
                     ),
                     Purpose::SshHealthHistory => (

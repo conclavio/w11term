@@ -2,6 +2,8 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $first = Join-Path $fixture 'health-process-sample'
@@ -23,6 +25,29 @@ function Click-ProcessView([string]$Name) {
 function Filter-Processes([string]$Query) {
     $field = Wait-Until 'process filter' { Find-Element 'Filter processes' }
     $field.GetCurrentPattern($value).SetValue($Query)
+}
+
+function Save-HandleReport([string]$Kind) {
+    Invoke-NativeMenuAction 'Save open files and handles' ("Save $Kind" + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH process handles'
+    $path = Join-Path $State "$Kind.json"
+    $null = Wait-Until "enter the $Kind destination" {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $path) -or
+            [FixtureDialog]::SetFilename($dialog, $path, "ssh-handles-$Kind-42.json")
+    }
+    $null = Wait-Until "save the $Kind" { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until "the $Kind file was committed" { [IO.File]::Exists($path) }
+    [IO.File]::ReadAllText($path) | ConvertFrom-Json
+}
+
+function Assert-WindowsSampleTime([string]$Timestamp) {
+    if ($Timestamp -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2}$') {
+        throw "Expected a timestamp with an explicit Windows offset, got $Timestamp"
+    }
+    $sample = [DateTimeOffset]::Parse($Timestamp, [Globalization.CultureInfo]::InvariantCulture)
+    if ($sample.Offset -ne [TimeZoneInfo]::Local.GetUtcOffset($sample.UtcDateTime)) {
+        throw "Unexpected Windows offset in $Timestamp"
+    }
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -178,6 +203,18 @@ try {
     $null = Wait-Until 'filter by peer socket address' {
         (Find-Element '1 of 4 handles') -and (Find-Element 'socket:[90]') -and !(Find-Element 'socket:[91]')
     }
+    $snapshot = Save-HandleReport 'snapshot'
+    Assert-WindowsSampleTime $snapshot.current.sampled_at
+    if ($snapshot.kind -cne 'w11term-ssh-process-handles' -or $snapshot.schema_version -ne 1 -or
+        $snapshot.process.pid -ne 42 -or $snapshot.process.start_time_ticks -ne 7 -or
+        $snapshot.current.descriptor_limit_reached -or $snapshot.current.socket_scan_limit_reached -or
+        $snapshot.current.handles.Count -ne 4 -or $null -ne $snapshot.comparison -or
+        $snapshot.current.handles[0].flags_octal -cne '0100000' -or
+        $snapshot.current.handles[2].socket.peer -cne '192.0.2.1:49153' -or
+        $snapshot.current.handles[2].socket.state -cne 'Established') {
+        throw 'The snapshot did not retain the complete unfiltered descriptor list'
+    }
+    $handles = Find-Element 'Filter open files and handles' $editType
     $handles.GetCurrentPattern($value).SetValue('')
     Click-ProcessView 'Set baseline'
     $null = Wait-Until 'the baseline starts with zero observed changes' {
@@ -205,6 +242,16 @@ try {
         (Get-NativeTextLabels | Where-Object { $_.Contains("Previous result${dot}") -and $_.Contains('This PID now belongs to a different process.') }) -and
             (Find-Element "1 added${dot}1 removed${dot}1 changed target") -and
             (Find-Element '1 of 5 descriptor numbers') -and (Find-Element 'pipe:[84]')
+    }
+    $comparison = Save-HandleReport 'comparison'
+    Assert-WindowsSampleTime $comparison.current.sampled_at
+    $changes = @($comparison.comparison.descriptors | ForEach-Object { "$($_.number)=$($_.change)" }) -join ','
+    if ($comparison.comparison.baseline.sampled_at -cne $snapshot.current.sampled_at -or
+        [DateTimeOffset]::Parse($comparison.current.sampled_at) -le [DateTimeOffset]::Parse($snapshot.current.sampled_at) -or
+        $comparison.comparison.baseline.handles.Count -ne 4 -or $comparison.current.handles.Count -ne 4 -or
+        $comparison.current.handles[0].inode -ne 23 -or
+        $changes -cne '3=target_changed,5=removed,7=unchanged,8=unchanged,11=added') {
+        throw 'The comparison did not retain all observations after a filtered, unsuccessful refresh'
     }
     Click-ProcessView 'Clear baseline'
     $null = Wait-Until 'clearing the baseline returns to the current snapshot' {

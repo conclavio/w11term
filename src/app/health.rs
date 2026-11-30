@@ -994,8 +994,8 @@ impl TerminalApp {
                                 .font_size(18.0),
                             caption(&triage::display_output(endpoint)),
                         )),
-                        if handles.is_some() {
-                            View::empty()
+                        if let Some(handles) = handles {
+                            handles.export_menu(can_export, ctx)
                         } else {
                             inventory.map_or_else(
                                 || {

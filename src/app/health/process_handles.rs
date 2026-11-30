@@ -1,7 +1,9 @@
 use super::*;
-use chrono::{DateTime, Local};
+use chrono::{DateTime, FixedOffset, Local};
 use std::num::NonZeroU32;
 use w11term::ssh::health::{HandleChange, HandleRow, ProcessHandle, ProcessHandles, SocketDetails};
+
+mod export;
 
 const PAGE: usize = 20;
 pub(super) const TITLE: &str = "Open files and handles";
@@ -15,6 +17,7 @@ pub enum Action {
     Page(Arc<()>, usize),
     Baseline(Arc<()>, bool),
     ChangesOnly(Arc<()>, bool),
+    Save(Arc<()>, bool),
     PrepareCapture(Arc<()>, u32, SocketDetails),
     Loaded(Arc<()>, Result<ProcessHandles, String>),
 }
@@ -34,7 +37,7 @@ pub(super) struct Browser {
 }
 
 struct Snapshot {
-    observed_at: DateTime<Local>,
+    observed_at: DateTime<FixedOffset>,
     handles: ProcessHandles,
 }
 
@@ -467,6 +470,10 @@ impl TerminalApp {
             }
             return;
         }
+        if let Action::Save(visit, comparison) = action {
+            self.save_process_handles(visit, comparison, ctx);
+            return;
+        }
         if let Action::PrepareCapture(visit, number, expected) = action {
             if let Some(browser) = self.health.handles.as_ref()
                 && Arc::ptr_eq(&browser.visit, &visit)
@@ -536,7 +543,7 @@ impl TerminalApp {
                 match result {
                     Ok(result) => {
                         browser.result = Some(Arc::new(Snapshot {
-                            observed_at: Local::now(),
+                            observed_at: Local::now().fixed_offset(),
                             handles: result,
                         }));
                         browser.error = None;
