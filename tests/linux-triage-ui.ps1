@@ -350,6 +350,9 @@ try {
         (Find-Element "Before${dot}40.0%${dot}PID 32") -and (Find-Element "After${dot}105.0%${dot}PID 88") -and
         (Find-Element "$beforeTime 1000 32 40.0 render worker") -and (Find-Element "$afterTime 1000 88 105.0 render worker")
     }
+    $null = Wait-Until 'process interval expander is exposed to UI Automation' {
+        Get-NativeExpanderElement 'Process CPU by interval'
+    }
     Set-NativeExpansion 'Process CPU by interval' $true
     $null = Wait-Until 'process drill-down shows the gap and both interval readings' {
         (Find-Element "Before${dot}Process observed in 2 of 3 reported intervals") -and

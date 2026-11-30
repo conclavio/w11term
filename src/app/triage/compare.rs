@@ -17,6 +17,7 @@ pub struct Comparison {
     visible: Arc<[usize]>,
     selected: Option<usize>,
     swapped: bool,
+    intervals_expanded: bool,
 }
 
 impl Comparison {
@@ -32,6 +33,7 @@ impl Comparison {
             visible,
             selected,
             swapped: false,
+            intervals_expanded: false,
         }
     }
 
@@ -55,6 +57,12 @@ impl Comparison {
             _ => return,
         }
         self.refresh_visible();
+    }
+
+    pub(super) fn expand_intervals(&mut self, visit: &Arc<()>, expanded: bool) {
+        if Arc::ptr_eq(&self.visit, visit) && self.model.scope() == Scope::Processes {
+            self.intervals_expanded = expanded;
+        }
     }
 
     fn refresh_visible(&mut self) {
@@ -409,25 +417,34 @@ impl Comparison {
                     self.evidence(change, 1, local_timestamps),
                 ),
             ));
-            if let [Some(before), Some(after)] =
-                [0, 1].map(|side| self.model.process_intervals(change, side))
-            {
+            if self.model.scope() == Scope::Processes {
+                let body = if self.intervals_expanded
+                    && let [Some(before), Some(after)] =
+                        [0, 1].map(|side| self.model.process_intervals(change, side))
+                {
+                    columns(
+                        self.interval_column(change, before, 0, local_timestamps),
+                        self.interval_column(change, after, 1, local_timestamps),
+                    )
+                } else {
+                    View::empty()
+                };
+                let visit = self.visit.clone();
                 fields.push(KeyedView::new(
                     "compare-process-intervals",
                     Expander::new()
                         .automation_name("Process CPU by interval")
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .is_expanded(self.intervals_expanded)
+                        .on_is_expanded_changed(ctx.callback(move |expanded| {
+                            message(Action::ComparisonIntervalsExpanded(visit.clone(), expanded))
+                        }))
                         .slots([
                             SlotView::new(
                                 ExpanderSlot::Header,
                                 TextBlock::new().text("Process CPU by interval"),
                             ),
-                            SlotView::new(
-                                ExpanderSlot::Content,
-                                columns(
-                                    self.interval_column(change, before, 0, local_timestamps),
-                                    self.interval_column(change, after, 1, local_timestamps),
-                                ),
-                            ),
+                            SlotView::new(ExpanderSlot::Content, body),
                         ]),
                 ));
             }
