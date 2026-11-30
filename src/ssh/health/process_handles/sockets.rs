@@ -108,11 +108,10 @@ fn address(field: &str, ipv6: bool, order: ByteOrder) -> Result<SocketAddr> {
     let ip = if ipv6 {
         ensure!(host.len() == 32, "Invalid IPv6 socket address");
         let mut address = [0; 16];
-        for (target, word) in address
-            .chunks_exact_mut(4)
-            .zip(host.as_bytes().chunks_exact(8))
-        {
-            target.copy_from_slice(&word_bytes(str::from_utf8(word)?, order)?);
+        let (encoded_words, _) = host.as_bytes().as_chunks::<8>();
+        let (address_words, _) = address.as_chunks_mut::<4>();
+        for (target, word) in address_words.iter_mut().zip(encoded_words) {
+            *target = word_bytes(str::from_utf8(word)?, order)?;
         }
         IpAddr::from(address)
     } else {
