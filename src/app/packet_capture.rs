@@ -1,4 +1,5 @@
 use super::*;
+use chrono::{DateTime, Local, TimeZone};
 use std::{
     ops::{Range, RangeInclusive},
     path::{Path, PathBuf},
@@ -895,6 +896,15 @@ impl Panel {
             } else if stats.packets != 0 {
                 files.push(text("local-packet-span", "No usable packet timestamps"));
             }
+            if let Some((first, last)) = stats.timestamp_bounds_ns()
+                && let (Some(first), Some(last)) =
+                    (packet_time(first, &Local), packet_time(last, &Local))
+            {
+                files.push(text(
+                    "local-packet-dates",
+                    format!("First packet {first} · Last packet {last}"),
+                ));
+            }
             if let Some(timeline) = &summary.timeline {
                 let buckets: Vec<_> = timeline.buckets().collect();
                 if let Some((peak_index, peak)) = timeline.peak() {
@@ -985,6 +995,15 @@ impl Panel {
                         "Packet timeline chart · selected +{} s",
                         seconds_text(width * selected as u128)
                     );
+                    let interval_times = timeline
+                        .selected_interval(Some(selected))
+                        .and_then(|range| packet_interval_times(range, &Local))
+                        .map_or_else(View::empty, |times| {
+                            TextBlock::new()
+                                .text(format!("Selected interval · {times}"))
+                                .text_wrapping(TextWrapping::Wrap)
+                                .into()
+                        });
                     files.push(KeyedView::new("local-timeline",
                         Expander::new().automation_name("Packet timeline").automation_id("packet-timeline")
                             .is_expanded(self.timeline_expanded)
@@ -999,6 +1018,7 @@ impl Panel {
                                     peak.packets, peak.captured_bytes, seconds_text(width * peak_index as u128)))
                                     .text_wrapping(TextWrapping::Wrap),
                                 selection,
+                                interval_times,
                                 Button::new().is_enabled(idle)
                                     .on_click(ctx.callback(move |_| message(Action::OpenTimelineInterval(open_path.clone()))))
                                     .content("Open interval in Wireshark"),
@@ -1261,6 +1281,22 @@ fn seconds_text(ns: u128) -> String {
     let fraction = format!("{:09}", ns % 1_000_000_000);
     let digits = fraction.trim_end_matches('0').len().max(3);
     format!("{}.{}", ns / 1_000_000_000, &fraction[..digits])
+}
+
+fn packet_time(unix_ns: i128, zone: &impl TimeZone) -> Option<String> {
+    let seconds = i64::try_from(unix_ns.div_euclid(1_000_000_000)).ok()?;
+    let nanos = unix_ns.rem_euclid(1_000_000_000) as u32;
+    let time = DateTime::from_timestamp(seconds, nanos)?
+        .with_timezone(zone)
+        .fixed_offset();
+    time.naive_utc().checked_add_offset(*time.offset())?;
+    Some(time.format("%Y-%m-%d %H:%M:%S%.f %:z").to_string())
+}
+
+fn packet_interval_times(interval: Range<i128>, zone: &impl TimeZone) -> Option<String> {
+    let start = packet_time(interval.start, zone)?;
+    let end = packet_time(interval.end, zone)?;
+    Some(format!("{start} to before {end}"))
 }
 
 fn link_type(value: u16) -> String {

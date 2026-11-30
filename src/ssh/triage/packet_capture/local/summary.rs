@@ -225,6 +225,10 @@ impl PacketStats {
         Some(self.latest?.abs_diff(self.earliest?))
     }
 
+    pub fn timestamp_bounds_ns(&self) -> Option<(i128, i128)> {
+        Some((self.earliest?, self.latest?))
+    }
+
     fn record(&mut self, captured: u32, original: u32, timestamp: Option<i128>) {
         self.packets += 1;
         self.captured_bytes += u64::from(captured);

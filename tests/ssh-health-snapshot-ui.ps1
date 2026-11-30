@@ -149,6 +149,11 @@ try {
     $staleHistory = Control @('ssh-health-history','--pane',"$remote",'--output-file',$staleHistoryFile)
     $staleHistoryText = [IO.File]::ReadAllText($staleHistoryFile)
     $staleHistoryDocument = $staleHistoryText | ConvertFrom-Json
+    $liveTime = ([DateTimeOffset]$staleHistory.sampled_at).ToLocalTime().ToString(
+        'yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
+    $null = Wait-Until 'live Health shows the Windows date and offset of the stale sample' {
+        Find-Element "Stale${dot}Last sampled $liveTime"
+    }
     if (!( [FixtureDialog]::SameFile($staleHistory.history_path, $staleHistoryFile) ) -or
         !$staleHistory.stale -or !$staleHistoryDocument.stale -or
         $staleHistory.sampled_at -cne $staleHistoryDocument.sampled_at -or

@@ -939,7 +939,7 @@ fn sampling_label(
             .children((
                 caption(&format!(
                     "{status} {}",
-                    reading.timestamp.format("%H:%M:%S")
+                    reading.timestamp.format("%Y-%m-%d %H:%M:%S %:z")
                 ))
                 .vertical_alignment(VerticalAlignment::Center),
                 report::history_button(health, can_export, ctx),
