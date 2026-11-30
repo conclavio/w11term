@@ -61,8 +61,7 @@ impl State {
                             FontIcon::new()
                                 .glyph("\u{e8ab}")
                                 .tooltip_with(title_tools::below(SWAP)),
-                        )
-                        .into(),
+                        ),
                 ),
             ),
         };
@@ -209,70 +208,62 @@ impl Browser {
         let filter = self.visit.clone();
         let toggle = self.visit.clone();
         let content = self.list(ctx);
-        StackPanel::new()
-            .spacing(9.0)
-            .children((
-                Grid::new()
-                    .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
-                    .column_spacing(10.0)
-                    .keyed_children(self.order.into_iter().enumerate().map(|(index, source)| {
-                        KeyedView::new(
+        StackPanel::new().spacing(9.0).children((
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
+                .column_spacing(10.0)
+                .keyed_children(self.order.into_iter().enumerate().map(|(index, source)| {
+                    KeyedView::new(
+                        SIDES[index],
+                        metadata(
                             SIDES[index],
-                            metadata(
-                                SIDES[index],
-                                &self.paths[source],
-                                &self.headers[source],
-                                index,
-                            ),
-                        )
-                    })),
-                if self.model.same_endpoint() {
-                    View::empty()
-                } else {
-                    caption(
-                        "Different SSH endpoints · Device and core readings are shown separately",
+                            &self.paths[source],
+                            &self.headers[source],
+                            index,
+                        ),
                     )
+                })),
+            if self.model.same_endpoint() {
+                View::empty()
+            } else {
+                caption("Different SSH endpoints · Device and core readings are shown separately")
                     .into()
-                },
-                Grid::new()
-                    .columns([GridLength::Star(1.0), GridLength::Auto])
-                    .column_spacing(6.0)
-                    .children((
-                        ComboBox::new()
-                            .automation_name("History resource group")
-                            .horizontal_alignment(HorizontalAlignment::Stretch)
-                            .items_source(GROUPS)
-                            .selected_index(Some(self.group))
-                            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                                index.map_or(Message::ControlIdle, |index| {
-                                    message(Action::Change(group.clone(), Change::Group(index)))
-                                })
-                            })),
-                        CheckBox::new()
-                            .automation_name("Changes only")
-                            .grid_column(1)
-                            .is_checked(self.changes_only)
-                            .on_is_checked_changed(ctx.callback(move |enabled| {
-                                message(Action::Change(
-                                    toggle.clone(),
-                                    Change::ChangesOnly(enabled),
-                                ))
-                            }))
-                            .content("Changes only"),
-                    )),
-                TextBox::new()
-                    .automation_name("Filter history measurements")
-                    .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
-                    .placeholder_text("Filter measurements")
-                    .text(&self.query)
-                    .on_text_changed(ctx.callback(move |query| {
-                        message(Action::Change(filter.clone(), Change::Filter(query)))
-                    })),
-                content,
-                self.selected
-                    .map_or_else(View::empty, |id| self.selection(&self.rows[id])),
-            ))
-            .into()
+            },
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .column_spacing(6.0)
+                .children((
+                    ComboBox::new()
+                        .automation_name("History resource group")
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .items_source(GROUPS)
+                        .selected_index(Some(self.group))
+                        .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                            index.map_or(Message::ControlIdle, |index| {
+                                message(Action::Change(group.clone(), Change::Group(index)))
+                            })
+                        })),
+                    CheckBox::new()
+                        .automation_name("Changes only")
+                        .grid_column(1)
+                        .is_checked(self.changes_only)
+                        .on_is_checked_changed(ctx.callback(move |enabled| {
+                            message(Action::Change(toggle.clone(), Change::ChangesOnly(enabled)))
+                        }))
+                        .content("Changes only"),
+                )),
+            TextBox::new()
+                .automation_name("Filter history measurements")
+                .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
+                .placeholder_text("Filter measurements")
+                .text(&self.query)
+                .on_text_changed(ctx.callback(move |query| {
+                    message(Action::Change(filter.clone(), Change::Filter(query)))
+                })),
+            content,
+            self.selected
+                .map_or_else(View::empty, |id| self.selection(&self.rows[id])),
+        ))
     }
 
     fn list(&self, ctx: &ViewContext<TerminalApp>) -> View {
@@ -317,29 +308,26 @@ impl Browser {
             );
         let pages = self.pages();
         if pages == 1 {
-            return list.into();
+            return list;
         }
-        StackPanel::new()
-            .spacing(4.0)
-            .children((
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(6.0)
-                    .children((
-                        Button::new()
-                            .is_enabled(self.page > 0)
-                            .on_click(self.callback(Change::Page(self.page.saturating_sub(1)), ctx))
-                            .content("Previous page"),
-                        caption(&format!("Page {} of {pages}", self.page + 1))
-                            .vertical_alignment(VerticalAlignment::Center),
-                        Button::new()
-                            .is_enabled(self.page + 1 < pages)
-                            .on_click(self.callback(Change::Page(self.page + 1), ctx))
-                            .content("Next page"),
-                    )),
-                list,
-            ))
-            .into()
+        StackPanel::new().spacing(4.0).children((
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children((
+                    Button::new()
+                        .is_enabled(self.page > 0)
+                        .on_click(self.callback(Change::Page(self.page.saturating_sub(1)), ctx))
+                        .content("Previous page"),
+                    caption(&format!("Page {} of {pages}", self.page + 1))
+                        .vertical_alignment(VerticalAlignment::Center),
+                    Button::new()
+                        .is_enabled(self.page + 1 < pages)
+                        .on_click(self.callback(Change::Page(self.page + 1), ctx))
+                        .content("Next page"),
+                )),
+            list,
+        ))
     }
 
     fn selection(&self, row: &Row) -> View {
@@ -404,7 +392,6 @@ impl Browser {
                     .spacing(6.0)
                     .keyed_children(captions.into_iter().chain(sides)),
             )
-            .into()
     }
 }
 
@@ -520,7 +507,6 @@ fn metadata(side: &str, path: &Path, header: &HistoryHeader, index: usize) -> Vi
                 header.measured_intervals, header.missing_intervals_within_span
             )),
         ))
-        .into()
 }
 
 fn message(action: Action) -> Message {
