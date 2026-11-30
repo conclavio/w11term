@@ -369,6 +369,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             purpose,
             Purpose::SyscallComparison | Purpose::TriageComparison | Purpose::PacketComparison
         );
+        #[cfg(feature = "ui-smoke")]
+        let health_fixture_picker = matches!(
+            &purpose,
+            Purpose::OpenDiagnostic { .. } | Purpose::OpenHealthHistoryBaseline
+        );
         let cookie = match purpose {
             Purpose::OpenSyscallComparisonSettings(trace_path) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
@@ -464,23 +469,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 if let Some(folder) = path.parent() {
                     local_folder(&dialog, folder);
                 }
-                #[cfg(feature = "ui-smoke")]
-                if matches!(
-                    &purpose,
-                    Purpose::OpenDiagnostic {
-                        stage: DiagnosticStage::Open,
-                        ..
-                    }
-                ) {
-                    fixture_picker_folder(&dialog, "W11TERM_HEALTH_PICKER_SMOKE_DIR")?;
-                }
                 None
             }
             Purpose::OpenHealthBaseline | Purpose::OpenHealthHistoryBaseline => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 let (title, name) = if matches!(purpose, Purpose::OpenHealthHistoryBaseline) {
-                    #[cfg(feature = "ui-smoke")]
-                    fixture_picker_folder(&dialog, "W11TERM_HEALTH_PICKER_SMOKE_DIR")?;
                     (
                         w!("Choose baseline SSH Health history"),
                         w!("SSH Health histories"),
@@ -1315,6 +1308,10 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         dialog.SetOptions(options)?;
         if let Some(folder) = initial_folder {
             local_folder(&dialog, &folder);
+        }
+        #[cfg(feature = "ui-smoke")]
+        if health_fixture_picker {
+            fixture_picker_folder(&dialog, "W11TERM_HEALTH_PICKER_SMOKE_DIR")?;
         }
         let shown = dialog.Show(Some(HWND(owner as *mut _)));
         if let Some(cookie) = cookie {

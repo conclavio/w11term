@@ -136,17 +136,49 @@ function Wait-OwnedDialog([string]$Title) {
         throw "$_ Expected owner $window. Visible windows: $visible"
     }
 }
-function Select-DialogItem([IntPtr]$Dialog, [string]$Name, [switch]$Add) {
+function Select-DialogItem([IntPtr]$Dialog, [string]$Name, [switch]$Add, [switch]$IncludeOffscreen) {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($Dialog)
     $byName = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::NameProperty, $Name)
     $selectable = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::IsSelectionItemPatternAvailableProperty, $true)
     $match = [System.Windows.Automation.AndCondition]::new($byName, $selectable)
+    $itemsViewName = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::NameProperty, 'Items View')
+    $browse = @{ Next = 0.0; Clock = [Diagnostics.Stopwatch]::new() }
+    $descendants = [System.Windows.Automation.TreeScope]::Descendants
     $null = Wait-Until "native picker selection '$Name'" {
-        $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $match)
+        $item = $root.FindFirst($descendants, $match)
+        if (!$item -and $IncludeOffscreen) {
+            $itemsView = $root.FindFirst($descendants, $itemsViewName)
+            if (!$itemsView) { return }
+            $container = $null
+            if ($itemsView.TryGetCurrentPattern([System.Windows.Automation.ItemContainerPattern]::Pattern, [ref]$container)) {
+                try {
+                    $item = $container.FindItemByProperty($null, [System.Windows.Automation.AutomationElement]::NameProperty, $Name)
+                    $virtual = $null
+                    if ($item -and $item.TryGetCurrentPattern([System.Windows.Automation.VirtualizedItemPattern]::Pattern, [ref]$virtual)) {
+                        $virtual.Realize()
+                    }
+                } catch [System.ArgumentException], [System.Windows.Automation.ElementNotAvailableException] {
+                    $item = $null
+                }
+            }
+            if (!$item -and $browse.Next -le 100 -and
+                (!$browse.Clock.IsRunning -or $browse.Clock.ElapsedMilliseconds -gt 300)) {
+                $scroll = $null
+                if ($itemsView.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$scroll) -and
+                    $scroll.Current.VerticallyScrollable) {
+                    $scroll.SetScrollPercent([System.Windows.Automation.ScrollPattern]::NoScroll, $browse.Next)
+                    $step = [Math]::Max(1.0, $scroll.Current.VerticalViewSize / 2.0)
+                    $browse.Next = if ($browse.Next -eq 100) { 101 } else { [Math]::Min(100.0, $browse.Next + $step) }
+                    $browse.Clock.Restart()
+                }
+            }
+        }
         if ($item) {
-            $selection = $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+            $selection = $null
+            if (!$item.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) { return }
             if (!$selection.Current.IsSelected) {
                 if ($Add) { $selection.AddToSelection() } else { $selection.Select() }
             }

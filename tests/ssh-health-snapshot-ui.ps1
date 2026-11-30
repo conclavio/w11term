@@ -39,9 +39,12 @@ function Start-HealthCapture([string[]]$Arguments) {
 
 function Save-Json([IntPtr]$Dialog, [string]$Name, [string]$DefaultName = 'ssh-health.json') {
     $path = Join-Path $State $Name
-    $null = Wait-Until 'select JSON snapshot location' { [FixtureDialog]::SetFilename($Dialog, $path, $DefaultName) }
-    $null = Wait-Until 'accept JSON snapshot location' { [FixtureDialog]::ClickButton($Dialog, 1) }
-    $null = Wait-Until 'JSON snapshot was saved' { [IO.File]::Exists($path) }
+    $null = Wait-Until "enter the destination for $Name" {
+        [FixtureDialog]::SetCommonDialogFilename($Dialog, $path) -or
+            [FixtureDialog]::SetFilename($Dialog, $path, $DefaultName)
+    }
+    $null = Wait-Until "accept the destination for $Name" { [FixtureDialog]::ClickButton($Dialog, 1) }
+    $null = Wait-Until "$Name was saved" { [IO.File]::Exists($path) }
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -251,7 +254,7 @@ try {
     }
     Click-HealthSnapshot $compareRecording
     $baselineDialog = Wait-OwnedDialog $chooseRecordingBaseline
-    Select-DialogItem $baselineDialog ([IO.Path]::GetFileName($controlSnapshot))
+    Select-DialogItem $baselineDialog ([IO.Path]::GetFileName($controlSnapshot)) -IncludeOffscreen
     $null = Wait-Until 'submit a snapshot in the history picker' { [FixtureDialog]::ClickButton($baselineDialog, 1) }
     $null = Wait-Until 'reject an incompatible baseline while keeping the recording visible' {
         (Find-Element 'No readings were recorded in this interval.') -and
@@ -264,7 +267,7 @@ try {
     [IO.File]::WriteAllText($recordingBaselinePath, (ConvertTo-Json -InputObject $recordingBaseline -Depth 16))
     Click-HealthSnapshot $compareRecording
     $baselineDialog = Wait-OwnedDialog $chooseRecordingBaseline
-    Select-DialogItem $baselineDialog $recordingBaselineName
+    Select-DialogItem $baselineDialog $recordingBaselineName -IncludeOffscreen
     $null = Wait-Until 'open the saved baseline for the unsaved recording' {
         [FixtureDialog]::ClickButton($baselineDialog, 1)
     }
@@ -471,7 +474,7 @@ try {
     Run-Palette 'Diagnostics overview'
     Click-HealthSnapshot ('Open saved diagnostic' + [char]0x2026)
     $open = Wait-OwnedDialog 'Open saved diagnostic'
-    Select-DialogItem $open ([IO.Path]::GetFileName($selectedPath))
+    Select-DialogItem $open ([IO.Path]::GetFileName($selectedPath)) -IncludeOffscreen
     $null = Wait-Until 'accept the Health snapshot' { [FixtureDialog]::ClickButton($open, 1) }
     $null = Wait-Until 'the generic file picker reopens Health data' {
         (Find-Element 'Saved SSH Health snapshot') -and (Find-Element '6.0 MiB available of 8.0 MiB')
@@ -662,7 +665,7 @@ try {
     Click-HealthSnapshot 'Return to diagnostics overview'
     Click-HealthSnapshot ('Open saved diagnostic' + [char]0x2026)
     $open = Wait-OwnedDialog 'Open saved diagnostic'
-    Select-DialogItem $open ([IO.Path]::GetFileName($historyPath))
+    Select-DialogItem $open ([IO.Path]::GetFileName($historyPath)) -IncludeOffscreen
     $null = Wait-Until 'open the saved Health history' { [FixtureDialog]::ClickButton($open, 1) }
     $null = Wait-Until 'the generic picker recognizes saved Health history JSON' { Find-Element "Last sampled $savedTime" }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening a Health history started a terminal session' }
@@ -746,7 +749,7 @@ try {
         Click-HealthSnapshot 'Return to diagnostics overview'
         Click-HealthSnapshot ('Open saved diagnostic' + [char]0x2026)
         $open = Wait-OwnedDialog 'Open saved diagnostic'
-        Select-DialogItem $open $historyArchiveName
+        Select-DialogItem $open $historyArchiveName -IncludeOffscreen
         $null = Wait-Until 'open the shared history archive' { [FixtureDialog]::ClickButton($open, 1) }
         $null = Wait-Until 'the generic picker recognizes the history archive' {
             (Find-Element 'SSH Health history comparison') -and (Find-Element "Before${dot}inspect-health-history.json") -and
@@ -821,10 +824,23 @@ try {
     }
 
     Click-HealthSnapshot 'Return to diagnostics overview'
-    Invoke-Button (Get-NativeMenuAction 'More diagnostic file actions' ('Compare saved diagnostics' + [char]0x2026))
+    $compareLabel = 'Compare saved diagnostics' + [char]0x2026
+    $menuItem = [System.Windows.Automation.ControlType]::MenuItem
+    $menuAttempt = [Diagnostics.Stopwatch]::new()
+    Invoke-Button (Wait-Until 'the diagnostic comparison command is visible' {
+        $command = Find-Element $compareLabel $menuItem -Visible
+        if ($command -and $command.Current.IsEnabled) { return $command }
+        if (!$menuAttempt.IsRunning -or $menuAttempt.ElapsedMilliseconds -ge 500) {
+            $trigger = Find-Element 'More diagnostic file actions' $button -Visible
+            if ($trigger -and $trigger.Current.IsEnabled) {
+                Invoke-Button $trigger
+                $menuAttempt.Restart()
+            }
+        }
+    })
     foreach ($source in @(@{Title='Choose baseline diagnostic'; Path=$winterFile}, @{Title='Choose after SSH Health snapshot'; Path=$summerFile})) {
         $picker = Wait-OwnedDialog $source.Title
-        $null = Wait-Until "enter the $($source.Title) file" { [FixtureDialog]::SetFilename($picker, $source.Path, '') }
+        Select-DialogItem $picker ([IO.Path]::GetFileName($source.Path)) -IncludeOffscreen
         $null = Wait-Until "accept the $($source.Title) file" { [FixtureDialog]::ClickButton($picker, 1) }
     }
     $null = Wait-Until 'the file pickers reopen both Health snapshots together' {
@@ -902,7 +918,7 @@ try {
         Click-HealthSnapshot 'Return to diagnostics overview'
         Click-HealthSnapshot ('Open saved diagnostic' + [char]0x2026)
         $open = Wait-OwnedDialog 'Open saved diagnostic'
-        Select-DialogItem $open ([IO.Path]::GetFileName($archivePath))
+        Select-DialogItem $open ([IO.Path]::GetFileName($archivePath)) -IncludeOffscreen
         $null = Wait-Until 'open the comparison JSON' { [FixtureDialog]::ClickButton($open, 1) }
         $null = Wait-Until 'the generic picker recognizes the self-contained comparison' {
             (Find-Element 'SSH Health snapshot comparison') -and (Find-Element 'selected-health.json')
