@@ -60,14 +60,22 @@ impl Comparison {
     fn source(&self, side: usize) -> View {
         let report = &self.model.reports()[side];
         let name = self.model.source_name(side);
-        StackPanel::new().spacing(4.0).keyed_children([
+        let mut fields = vec![
             detail("file", display_output(&format!("{} · {name}", SIDES[side]))),
             detail("target", display_output(&endpoint(&report.target))),
             detail("coverage", coverage_summary(report)),
-        ])
+        ];
+        let collection = &report.collection;
+        if let Some(time) = local_window(
+            Some(collection.started_unix_ms),
+            Some(collection.finished_unix_ms),
+        ) {
+            fields.push(detail("time", time));
+        }
+        StackPanel::new().spacing(4.0).keyed_children(fields)
     }
 
-    fn evidence(&self, change: &Change, side: usize) -> View {
+    fn evidence(&self, change: &Change, side: usize, local_timestamps: bool) -> View {
         let report = &self.model.reports()[side];
         let probe = &report.target.probes[change.probe];
         let sample = &report.collection.samples[change.probe];
@@ -79,12 +87,20 @@ impl Comparison {
             detail("command", display_output(&probe.command)),
             detail("sampling", display_output(&probe.sampling)),
         ];
+        if let Some(time) = local_window(sample.started_unix_ms, sample.finished_unix_ms) {
+            fields.push(detail("sample-time", time));
+        }
         if let Some((line, evidence)) = self.model.observation_line(change, side) {
             fields.push(detail(
                 "evidence-label",
                 format!("{} output line {line}", probe.id),
             ));
-            fields.push(selectable("evidence", evidence));
+            let evidence = if local_timestamps {
+                local_sample_output(report, change.probe, evidence)
+            } else {
+                evidence.into()
+            };
+            fields.push(selectable("evidence", &evidence));
         } else {
             fields.push(detail("check-status", check_status(report, change.probe)));
             for (key, label, output) in [
@@ -93,7 +109,12 @@ impl Comparison {
             ] {
                 if !output.is_empty() {
                     fields.push(detail(format!("{key}-label"), label));
-                    fields.push(selectable(key, output));
+                    let output = if key == "stdout" && local_timestamps {
+                        local_sample_output(report, change.probe, output)
+                    } else {
+                        output.as_str().into()
+                    };
+                    fields.push(selectable(key, &output));
                 }
             }
             if sample.stdout.text.is_empty() && sample.stderr.text.is_empty() {
@@ -197,6 +218,7 @@ impl Comparison {
         &self,
         idle: bool,
         export_idle: bool,
+        local_timestamps: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let swap_revision = self.model.clone();
@@ -298,7 +320,10 @@ impl Comparison {
         {
             fields.push(KeyedView::new(
                 "compare-evidence",
-                columns(self.evidence(change, 0), self.evidence(change, 1)),
+                columns(
+                    self.evidence(change, 0, local_timestamps),
+                    self.evidence(change, 1, local_timestamps),
+                ),
             ));
         }
         fields

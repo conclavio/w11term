@@ -113,6 +113,13 @@ try {
     $null = Wait-Until 'stopped collection keeps its completed checks' {
         (Find-Element '7 of 10 checks complete') -and (Find-Element 'Stopped by request')
     }
+    $captureStart = [DateTimeOffset]::FromUnixTimeMilliseconds(1793523598000).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss.fff zzz', [cultureinfo]::InvariantCulture)
+    $captureFinish = [DateTimeOffset]::FromUnixTimeMilliseconds(1793523604000).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss.fff zzz', [cultureinfo]::InvariantCulture)
+    $captureTime = "Started $captureStart${dot}Finished $captureFinish"
+    $uptime = [DateTimeOffset]::FromUnixTimeSeconds(1793523598).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
+    $null = Wait-Until 'capture window and uptime output use Windows local time' {
+        (Find-Element $captureTime) -and (Find-Element "$uptime up 2 days, 1 user, load average: 0.00, 0.00, 0.00")
+    }
     Click 'Return to diagnostics overview'
     $null = Wait-Until 'overview shows the completed performance report' {
         Find-Element ('Collected Linux performance report' + [char]10 + 'Stopped by request')
@@ -138,7 +145,8 @@ try {
     $null = Wait-Until 'enter the saved report path' { [FixtureDialog]::SetFilename($open, $report, '') }
     $null = Wait-Until 'open through native dialog' { [FixtureDialog]::ClickButton($open, 1) }
     $null = Wait-Until 'saved triage reopened without the SSH pane' {
-        (Find-Element 'Opened Linux triage report') -and (Find-Element 'Stopped by request')
+        (Find-Element 'Opened Linux triage report') -and (Find-Element 'Stopped by request') -and
+        (Find-Element $captureTime)
     }
     Show-CpuEvidence
     Show-KernelCheck
@@ -152,7 +160,7 @@ try {
     $iostat.stdout.text = $iostat.stdout.text.Replace('sda 3 2.00 0.50 20', 'sda 3 3.00 0.60 26')
     $iostat.stdout.text = $iostat.stdout.text.Replace('sdb 2 1.00 0.10 19', 'sdb 2 9.00 0.50 85')
     $interfaces = $saved.collection.samples | Where-Object id -eq 'sar-dev'
-    $interfaces.stdout.text = $interfaces.stdout.text.Replace('11:11:14 eth0 2.00 20.00', '11:11:14 eth0 2.00 29.00')
+    $interfaces.stdout.text = $interfaces.stdout.text.Replace('09:00:01 eth0 10.00 3.00', '09:00:01 eth0 10.00 29.00')
     ($saved.target.probes | Where-Object id -eq 'mpstat').sampling = 'Updated interval sampling'
     [IO.File]::WriteAllText($afterReport, ($saved | ConvertTo-Json -Depth 16))
     Click 'Compare reports'
@@ -282,10 +290,21 @@ try {
     $null = Wait-Until 'original report order restored in disk view' { Find-Element "Before${dot}19.0%" }
     Select-TriageView 'Network interfaces' 'Interface measurements'
     Select-TriageChange "eth0${dot}Peak transmit rate${dot}+9.00 KiB/s"
-    $null = Wait-Until 'interface comparison shows the exact transmit interval on both sides' {
+    $beforeTime = [DateTimeOffset]::FromUnixTimeSeconds(1793523599).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
+    $afterTime = [DateTimeOffset]::FromUnixTimeSeconds(1793523601).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
+    $null = Wait-Until 'interface comparison localizes each transmit interval' {
         (Find-Element "Before${dot}20.00 KiB/s") -and (Find-Element "After${dot}29.00 KiB/s") -and
-        (Find-Element '11:11:14 eth0 2.00 20.00') -and (Find-Element '11:11:14 eth0 2.00 29.00')
+        (Find-Element "$beforeTime eth0 2.00 20.00") -and (Find-Element "$afterTime eth0 10.00 29.00")
     }
+    $clock = Wait-Until 'Windows local timestamp option' {
+        Find-Element 'Windows local timestamps' ([System.Windows.Automation.ControlType]::CheckBox)
+    }
+    $clock.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    $null = Wait-Until 'interface comparison can show the original captured clocks' {
+        (Find-Element '08:59:59 eth0 2.00 20.00') -and (Find-Element '09:00:01 eth0 10.00 29.00')
+    }
+    $clock.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    $null = Wait-Until 'local timestamp display is restored' { Find-Element "$beforeTime eth0 2.00 20.00" }
     Click 'Swap reports'
     $null = Wait-Until 'interface selection survives a swap' {
         (Find-Element "eth0${dot}Peak transmit rate${dot}-9.00 KiB/s") -and

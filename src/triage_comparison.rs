@@ -14,6 +14,8 @@ pub use budgets::{Budget, BudgetMetric};
 mod export;
 mod json;
 mod named;
+mod time;
+pub use time::{local_sample_output, local_window};
 
 pub const SIDES: [&str; 2] = ["Before", "After"];
 

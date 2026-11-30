@@ -830,6 +830,19 @@ fn interface_comparison_pairs_interval_peaks_without_combining_separate_times() 
         "21:11:14 lo 0.50 0.50 0\n",
         "Average: eth0 1000.00 1000.00 99\n",
     ));
+    for (report, start) in [
+        (&mut before, "2026-01-02T11:11:12Z"),
+        (&mut after, "2026-07-02T21:11:12Z"),
+    ] {
+        let start = chrono::DateTime::parse_from_rfc3339(start)
+            .unwrap()
+            .timestamp_millis();
+        let collection = &mut report["collection"];
+        collection["started_unix_ms"] = json!(start);
+        collection["finished_unix_ms"] = json!(start + 5000);
+        collection["samples"][7]["started_unix_ms"] = json!(start);
+        collection["samples"][7]["finished_unix_ms"] = json!(start + 5000);
+    }
     reports(path, after.clone());
     fs::write(path.join("before report.json"), before.to_string()).unwrap();
     let output = compare(path, &["--scope", "interfaces"]);
@@ -870,7 +883,14 @@ fn interface_comparison_pairs_interval_peaks_without_combining_separate_times() 
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("Interface measurements · 12"));
-    assert!(text.contains("After · 95.00 KiB/s · sar-dev stdout line 3"));
+    let time = chrono::DateTime::parse_from_rfc3339("2026-07-02T21:11:14Z")
+        .unwrap()
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m-%d %H:%M:%S %:z");
+    assert!(text.contains(&format!(
+        "After · 95.00 KiB/s · sar-dev stdout line 3 · {time}"
+    )));
+    assert!(text.contains("3 | 21:11:14 eth0 7.00 95.00 1"));
     assert!(text.contains("Delta · +5.00 KiB/s"));
 
     after["collection"]["samples"][7]["stdout"]["at_byte_limit"] = json!(true);

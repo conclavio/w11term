@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use w11term::diagnostic_history::Kind as ArtifactKind;
 use w11term::ssh::{CaptureStop, TriagePlan, TriageReport, TriageResource, TriageSampleStatus};
 pub(super) use w11term::triage_comparison::display_output;
-use w11term::triage_comparison::{Comparison as TriageComparison, Scope, status_label};
+use w11term::triage_comparison::{
+    Comparison as TriageComparison, Scope, local_sample_output, local_window, status_label,
+};
 
 pub(super) const LABEL: &str = "Linux performance triage";
 mod compare;
@@ -27,6 +29,7 @@ pub enum Action {
     ComparisonChange(Arc<TriageComparison>, usize),
     ComparisonScope(Arc<TriageComparison>, Scope),
     Sample(usize),
+    LocalTimestamps(bool),
     Resource(usize),
     Finding(usize),
     Profile(NonZeroU32),
@@ -66,6 +69,7 @@ pub(super) struct Panel {
     content: Option<Content>,
     comparison: Option<compare::Comparison>,
     sample: usize,
+    original_timestamps: bool,
     resource: TriageResource,
     evidence_line: Option<usize>,
     status: Option<String>,
@@ -183,8 +187,22 @@ impl Panel {
                     .content("Stop and keep report"),
             ));
         }
+        if matches!(self.content, Some(Content::Report { .. })) {
+            fields.push(KeyedView::new(
+                "local-timestamps",
+                CheckBox::new()
+                    .automation_name("Windows local timestamps")
+                    .is_checked(!self.original_timestamps)
+                    .on_is_checked_changed(
+                        ctx.callback(|local| message(Action::LocalTimestamps(local))),
+                    )
+                    .content("Windows local timestamps"),
+            ));
+        }
         match (&self.comparison, &self.content) {
-            (Some(comparison), _) => fields.extend(comparison.fields(idle, export_idle, ctx)),
+            (Some(comparison), _) => {
+                fields.extend(comparison.fields(idle, export_idle, !self.original_timestamps, ctx))
+            }
             (None, Some(Content::Review { pane, plan })) => {
                 let ready = active
                     == Some(Connection {
@@ -279,6 +297,12 @@ impl Panel {
                 format!("{ok} of {} checks complete", collection.samples.len()),
             ),
         ]);
+        if let Some(time) = local_window(
+            Some(collection.started_unix_ms),
+            Some(collection.finished_unix_ms),
+        ) {
+            fields.push(detail("report-time", time));
+        }
         if collection.stopped_by_user {
             fields.push(detail("stop-reason", "Stopped by request"));
         }
@@ -325,6 +349,9 @@ impl Panel {
         };
         fields.push(detail("command", display_output(&probe.command)));
         fields.push(detail("sampling", display_output(&probe.sampling)));
+        if let Some(time) = local_window(sample.started_unix_ms, sample.finished_unix_ms) {
+            fields.push(detail("sample-time", time));
+        }
         fields.push(detail(
             "sample-status",
             sample.exit_status.map_or_else(
@@ -347,7 +374,7 @@ impl Panel {
             fields.push(KeyedView::new(
                 "evidence",
                 TextBlock::new()
-                    .text(display_output(text.trim()))
+                    .text(self.sample_stdout(report, text.trim()))
                     .text_wrapping(TextWrapping::Wrap)
                     .is_text_selection_enabled(true),
             ));
@@ -368,11 +395,23 @@ impl Panel {
                 fields.push(KeyedView::new(
                     key,
                     TextBlock::new()
-                        .text(display_output(&output.text))
+                        .text(if key == "stdout" {
+                            self.sample_stdout(report, &output.text)
+                        } else {
+                            display_output(&output.text)
+                        })
                         .text_wrapping(TextWrapping::Wrap)
                         .is_text_selection_enabled(true),
                 ));
             }
+        }
+    }
+
+    fn sample_stdout(&self, report: &TriageReport, text: &str) -> String {
+        if self.original_timestamps {
+            display_output(text)
+        } else {
+            display_output(&local_sample_output(report, self.sample, text))
         }
     }
 
@@ -685,6 +724,7 @@ impl TerminalApp {
                     panel.evidence_line = None;
                 }
             }
+            Action::LocalTimestamps(local) => panel.original_timestamps = !local,
             Action::Resource(index) if panel.comparison.is_none() => {
                 if let Some(resource) = TriageResource::ALL.get(index) {
                     panel.resource = *resource;

@@ -1,4 +1,7 @@
-use super::{Comparison, SIDES, Scope, check_status, coverage_summary, display_output};
+use super::{
+    Comparison, SIDES, Scope, check_status, coverage_summary, display_output, local_window,
+    time::local_observation_time,
+};
 use std::io::{self, BufWriter, Write};
 
 impl Comparison {
@@ -6,12 +9,20 @@ impl Comparison {
         let mut output = BufWriter::new(output);
         writeln!(output, "Linux performance triage comparison")?;
         for (side, label) in SIDES.into_iter().enumerate() {
+            let report = &self.reports[side];
             writeln!(
                 output,
                 "{label} · {} · {}",
                 field(&self.source_name(side)),
-                coverage_summary(&self.reports[side]),
+                coverage_summary(report),
             )?;
+            let collection = &report.collection;
+            if let Some(time) = local_window(
+                Some(collection.started_unix_ms),
+                Some(collection.finished_unix_ms),
+            ) {
+                writeln!(output, "{label} · {time}")?;
+            }
         }
         let endpoint = if self.same_endpoint() {
             "Same recorded SSH endpoint"
@@ -36,8 +47,12 @@ impl Comparison {
             writeln!(output, "\n{id} · {}", field(&self.title(change)))?;
             for (side, label) in SIDES.into_iter().enumerate() {
                 write!(output, "{label} · {}", field(&self.value(change, side)))?;
-                if let Some((line, _)) = self.observation_line(change, side) {
+                if let Some((line, row)) = self.observation_line(change, side) {
                     write!(output, " · {id} stdout line {line}")?;
+                    let sample = &self.reports[side].collection.samples[change.probe];
+                    if let Some(time) = local_observation_time(sample, row) {
+                        write!(output, " · {time}")?;
+                    }
                 }
                 writeln!(output)?;
             }
