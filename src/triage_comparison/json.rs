@@ -43,15 +43,24 @@ impl Comparison {
                     ),
                     _ => (None, None, None),
                 };
+                let process = match &change.kind {
+                    Kind::Process(reading) => Some(ProcessDetails {
+                        command: &reading.command,
+                        uid: reading.uid,
+                        comparable: reading.comparable,
+                    }),
+                    _ => None,
+                };
                 ChangeReport {
                     probe_id: &self.reports[0].target.probes[change.probe].id,
                     kind: match &change.kind {
                         Kind::Check => "check",
-                        Kind::Finding(_) | Kind::Named(_) => "observation",
+                        Kind::Finding(_) | Kind::Named(_) | Kind::Process(_) => "observation",
                     },
                     disk,
                     interface,
                     cpu,
+                    process,
                     title: self.title(change),
                     before,
                     after,
@@ -100,11 +109,20 @@ impl Comparison {
             Kind::Finding(indices) => indices[side]
                 .map(|index| Cow::Borrowed(self.reports[side].findings[index].value.as_str())),
             Kind::Named(reading) => reading.value(side).map(Cow::Owned),
+            Kind::Process(reading) => reading.value(side).map(Cow::Owned),
         };
         let evidence = self
             .observation_line(change, side)
             .map(|(stdout_line, text)| Observation { stdout_line, text });
-        ChangeSide { value, evidence }
+        let pid = match &change.kind {
+            Kind::Process(reading) => reading.peaks[side].map(|peak| peak.pid),
+            _ => None,
+        };
+        ChangeSide {
+            value,
+            evidence,
+            pid,
+        }
     }
 }
 
@@ -141,6 +159,8 @@ struct ChangeReport<'a> {
     interface: Option<InterfaceDetails<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cpu: Option<CpuDetails>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    process: Option<ProcessDetails<'a>>,
     title: String,
     before: ChangeSide<'a>,
     after: ChangeSide<'a>,
@@ -169,9 +189,18 @@ struct CpuDetails {
 }
 
 #[derive(Serialize)]
+struct ProcessDetails<'a> {
+    command: &'a str,
+    uid: u32,
+    comparable: bool,
+}
+
+#[derive(Serialize)]
 struct ChangeSide<'a> {
     value: Option<Cow<'a, str>>,
     evidence: Option<Observation<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pid: Option<u32>,
 }
 
 #[derive(Serialize)]

@@ -1322,6 +1322,105 @@ fn logical_cpu_comparison_pairs_independent_peaks_and_keeps_incomparable_evidenc
 }
 
 #[test]
+fn process_comparison_pairs_command_and_owner_with_each_peaks_pid() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][4]["stdout"]["text"] = json!(concat!(
+        "Linux (8 CPU)\n",
+        "08:00:00 AM UID PID %usr %system %CPU CPU Command\n",
+        "08:00:01 AM 1000 42 90.00 30.50 120.50 2 worker alpha\n",
+        "08:00:01 AM 1000 43 90.00 0.00 90.00 3 worker alpha\n",
+        "08:00:01 AM 0 44 20.00 0.00 20.00 3 worker alpha\n",
+        "08:00:02 AM 1000 45 75.00 0.00 75.00 3 worker  alpha\n",
+        "08:00:02 AM 1000 46 0.00 0.00 0.00 3 sleeper\n",
+        "Average: 1000 42 500.00 0.00 500.00 - worker alpha\n",
+    ));
+    let mut after = fixture(false);
+    after["collection"]["samples"][4]["stdout"]["text"] = json!(concat!(
+        "17:00:00 UID PID %CPU CPU Command\n",
+        "17:00:01 1000 77 160.50 2 worker alpha\n",
+        "17:00:01 0 78 60.00 3 worker alpha\n",
+        "17:00:02 1000 42 10.00 3 different command\n",
+        "17:00:02 1000 100 12.00 1 sleeper\n",
+        "17:00:02 1000 0 999.00 2 invalid pid\n",
+    ));
+    reports(path, after.clone());
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let read = || {
+        let output = compare(path, &["--scope", "processes"]);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let report = read();
+    assert_eq!(report["scope"], "processes");
+    assert_eq!(report["changed_checks"][0]["id"], "pidstat");
+    let rows = report["changes"].as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(
+        rows[0]["title"],
+        "worker alpha · UID 1000 · Peak process CPU"
+    );
+    assert_eq!(
+        rows[0]["process"],
+        json!({"command":"worker alpha","uid":1000,"comparable":true})
+    );
+    assert_eq!(
+        rows[0]["delta"],
+        json!({"amount":40.0,"unit":"percentage_points"})
+    );
+    assert_eq!(rows[0]["before"]["pid"], 42);
+    assert_eq!(rows[0]["after"]["pid"], 77);
+    assert_eq!(rows[0]["before"]["evidence"]["stdout_line"], 3);
+    assert_eq!(
+        rows[0]["after"]["evidence"]["text"],
+        "17:00:01 1000 77 160.50 2 worker alpha"
+    );
+    let one_sided = change(&report, "worker  alpha · UID 1000 · Peak process CPU");
+    assert_eq!(one_sided["before"]["pid"], 45);
+    assert_eq!(one_sided["process"]["comparable"], false);
+    assert!(one_sided["after"]["value"].is_null());
+    assert_eq!(
+        change(&report, "worker alpha · UID 0 · Peak process CPU")["before"]["pid"],
+        44
+    );
+    assert_eq!(
+        change(&report, "sleeper · UID 1000 · Peak process CPU")["delta"]["amount"],
+        12.0
+    );
+    assert!(change(&report, "different command · UID 1000 · Peak process CPU")["delta"].is_null());
+
+    let output = compare(path, &["--scope", "processes", "--format", "text"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Process CPU measurements · 5"));
+    assert!(text.contains("After · 160.5% · PID 77 · pidstat stdout line 2"));
+
+    let mut incomplete = after.clone();
+    incomplete["collection"]["samples"][4]["stdout"]["at_byte_limit"] = json!(true);
+    incomplete["collection"]["samples"][4]["stdout"]["text"] = json!(format!(
+        "{}17:00:03 1000 77 990.00 2 worker al",
+        after["collection"]["samples"][4]["stdout"]["text"]
+            .as_str()
+            .unwrap()
+    ));
+    let mut stderr_limit = incomplete.clone();
+    stderr_limit["collection"]["samples"][4]["status"] = json!("output-limit");
+    stderr_limit["collection"]["samples"][4]["stdout"]["at_byte_limit"] = json!(false);
+    stderr_limit["collection"]["samples"][4]["stderr"]["at_byte_limit"] = json!(true);
+    after["target"]["probes"][4]["sampling"] = json!("Different sampling");
+    for report in [incomplete, stderr_limit, after] {
+        fs::write(path.join("after report.json"), report.to_string()).unwrap();
+        let result = read();
+        let row = change(&result, "worker alpha · UID 1000 · Peak process CPU");
+        assert_eq!(result["changes"].as_array().unwrap().len(), 5);
+        assert_eq!(row["process"]["comparable"], false);
+        assert_eq!(row["after"]["pid"], 77);
+        assert!(row["delta"].is_null());
+    }
+}
+
+#[test]
 fn withholds_incomparable_deltas_and_never_replaces_a_report() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

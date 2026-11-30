@@ -1,4 +1,4 @@
-use super::{Change, Kind, Scope, check_complete, same_recipe};
+use super::{Change, Kind, Scope, comparable_probe};
 use crate::ssh::{
     TriageDelta, TriageReport,
     triage::{CpuRows, DiskRows, InterfaceRows, Metric, NamedPeaks, PeakReading, Sample},
@@ -41,7 +41,7 @@ pub(super) fn changes(reports: [&TriageReport; 2], same_target: bool, scope: Sco
             InterfaceRows::new(sample).peaks_by_interface()
         }),
         Scope::Cpus => ("mpstat", |sample| CpuRows::new(sample).peaks_by_cpu()),
-        Scope::Summary => return Vec::new(),
+        Scope::Summary | Scope::Processes => return Vec::new(),
     };
     let probe = reports[0]
         .target
@@ -49,11 +49,7 @@ pub(super) fn changes(reports: [&TriageReport; 2], same_target: bool, scope: Sco
         .iter()
         .position(|probe| probe.id == probe_id)
         .expect("validated triage report contains the selected probe");
-    let qualified = same_target
-        && same_recipe(reports, probe)
-        && reports.iter().all(|report| {
-            check_complete(report, probe) && report.collection.samples[probe].exit_status == Some(0)
-        });
+    let qualified = comparable_probe(reports, probe, same_target);
     let tables = reports.map(|report| read(&report.collection.samples[probe]));
     let keys: BTreeSet<_> = tables
         .iter()

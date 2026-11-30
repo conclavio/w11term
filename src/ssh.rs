@@ -51,6 +51,7 @@ pub use triage::packet_capture::{
     open_capture_interval_in_wireshark, open_capture_pair_in_wireshark,
     open_capture_transport_in_wireshark, verify_packet_capture_report,
 };
+pub use triage::pidstat::{PidstatRow as TriagePidstatRow, parse as parse_triage_pidstat};
 pub use triage::syscall_capture::{
     Capture as SyscallCapture, Plan as SyscallCapturePlan, SyscallCaptureReport,
     SyscallCaptureReportReview, verify_syscall_capture_report,

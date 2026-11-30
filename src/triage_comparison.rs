@@ -14,6 +14,7 @@ pub use budgets::{Budget, BudgetMetric};
 mod export;
 mod json;
 mod named;
+mod processes;
 mod time;
 pub use time::{local_sample_output, local_window};
 
@@ -27,14 +28,16 @@ pub enum Scope {
     Disks,
     Interfaces,
     Cpus,
+    Processes,
 }
 
 impl Scope {
-    pub const CHOICES: [(&'static str, Self); 4] = [
+    pub const CHOICES: [(&'static str, Self); 5] = [
         ("Summary changes", Self::Summary),
         ("Disk devices", Self::Disks),
         ("Network interfaces", Self::Interfaces),
         ("Logical CPUs", Self::Cpus),
+        ("Processes", Self::Processes),
     ];
 
     pub fn list_label(self) -> &'static str {
@@ -43,6 +46,7 @@ impl Scope {
             Self::Disks => "Disk measurements",
             Self::Interfaces => "Interface measurements",
             Self::Cpus => "Logical CPU measurements",
+            Self::Processes => "Process CPU measurements",
         }
     }
 
@@ -52,6 +56,7 @@ impl Scope {
             Self::Disks => "No iostat device measurements were recognized.",
             Self::Interfaces => "No sar interface measurements were recognized.",
             Self::Cpus => "No mpstat logical CPU measurements were recognized.",
+            Self::Processes => "No pidstat process CPU measurements were recognized.",
         }
     }
 
@@ -64,6 +69,7 @@ enum Kind {
     Check,
     Finding([Option<usize>; 2]),
     Named(named::NamedChange),
+    Process(processes::ProcessChange),
 }
 
 pub struct Change {
@@ -81,6 +87,9 @@ impl Change {
                 (Kind::Finding(new), Kind::Finding([before, after])) => new == &[*after, *before],
                 (Kind::Named(new), Kind::Named(old)) => {
                     new.name == old.name && new.metric == old.metric
+                }
+                (Kind::Process(new), Kind::Process(old)) => {
+                    new.uid == old.uid && new.command == old.command
                 }
                 _ => false,
             }
@@ -103,7 +112,11 @@ impl Comparison {
         let [before, after] = &reports;
         let same_target = same_target(&before.target, &after.target);
         if !scope.is_summary() {
-            let changes = named::changes([before, after], same_target, scope);
+            let changes = if scope == Scope::Processes {
+                processes::changes([before, after], same_target)
+            } else {
+                named::changes([before, after], same_target, scope)
+            };
             return Self {
                 reports,
                 paths,
@@ -218,6 +231,9 @@ impl Comparison {
             Kind::Named(reading) => reading
                 .value(side)
                 .unwrap_or_else(|| "Observation unavailable".into()),
+            Kind::Process(reading) => reading
+                .value(side)
+                .unwrap_or_else(|| "Observation unavailable".into()),
         }
     }
 
@@ -248,6 +264,12 @@ impl Comparison {
                     reading.metric.label()
                 )
             }
+            Kind::Process(reading) => format!(
+                "{} · UID {} · {}",
+                display_output(&reading.command),
+                reading.uid,
+                crate::ssh::triage::Metric::ProcessCpu.label()
+            ),
         }
     }
 
@@ -269,6 +291,7 @@ impl Comparison {
             Kind::Check => return None,
             Kind::Finding(indices) => report.findings[indices[side]?].stdout_line?,
             Kind::Named(reading) => reading.line(side)?,
+            Kind::Process(reading) => reading.peaks[side]?.line,
         };
         let sample = &report.collection.samples[change.probe];
         let text = sample.stdout.text.lines().nth(line.checked_sub(1)?)?;
@@ -300,6 +323,14 @@ fn same_target(before: &TriagePlan, after: &TriagePlan) -> bool {
 fn same_recipe(reports: [&TriageReport; 2], probe: usize) -> bool {
     let [before, after] = reports.map(|report| &report.target.probes[probe]);
     before.command == after.command && before.sampling == after.sampling
+}
+
+fn comparable_probe(reports: [&TriageReport; 2], probe: usize, same_endpoint: bool) -> bool {
+    same_endpoint
+        && same_recipe(reports, probe)
+        && reports.iter().all(|report| {
+            check_complete(report, probe) && report.collection.samples[probe].exit_status == Some(0)
+        })
 }
 
 pub fn check_complete(report: &TriageReport, probe: usize) -> bool {

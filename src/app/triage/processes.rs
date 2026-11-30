@@ -1,5 +1,5 @@
 use std::{collections::BTreeMap, num::NonZeroU32};
-use w11term::ssh::{TriageReport, TriageSampleStatus};
+use w11term::ssh::{TriagePidstatRow, TriageReport, TriageSampleStatus};
 
 #[derive(Clone, Copy)]
 enum Source {
@@ -25,7 +25,7 @@ impl Process {
 }
 
 pub(super) fn busy_processes(report: &TriageReport) -> Vec<Process> {
-    let processes = parse_pidstat(sample_text(report, "pidstat"));
+    let processes = rank_pidstat(report.pidstat_rows());
     if processes.is_empty() {
         parse_top(sample_text(report, "top"))
     } else {
@@ -62,46 +62,16 @@ fn complete_lines(output: &str, may_end_mid_row: bool) -> &str {
     }
 }
 
-fn parse_pidstat(output: &str) -> Vec<Process> {
-    let mut layout = None;
-    let mut processes = BTreeMap::<NonZeroU32, Process>::new();
-    for line in output.lines() {
-        let Some((clock, rest)) = line.trim_start().split_once(char::is_whitespace) else {
-            continue;
-        };
-        if !clock.contains(':')
-            || !clock
-                .chars()
-                .all(|character| character.is_ascii_digit() || character == ':')
-        {
-            // Average rows are not part of the peak interval measurement.
-            continue;
-        }
-        let fields: Vec<_> = rest.split_ascii_whitespace().collect();
-        let fields = if matches!(fields.first(), Some(&("AM" | "PM"))) {
-            &fields[1..]
-        } else {
-            &fields
-        };
-        if fields.first() == Some(&"UID") && fields.get(1) == Some(&"PID") {
-            layout = fields
-                .iter()
-                .position(|&field| field == "%CPU")
-                .zip(fields.iter().position(|&field| field == "Command"));
-            continue;
-        }
-        let Some((cpu_index, command_index)) = layout else {
-            continue;
-        };
-        if let Some(command) = fields.get(command_index..) {
-            record(
-                &mut processes,
-                fields.get(1).copied(),
-                fields.get(cpu_index).copied(),
-                command,
-                Source::Interval,
-            );
-        }
+fn rank_pidstat<'a>(rows: impl Iterator<Item = TriagePidstatRow<'a>>) -> Vec<Process> {
+    let mut processes = BTreeMap::new();
+    for row in rows.filter(|row| row.cpu > 0.0) {
+        record_peak(
+            &mut processes,
+            row.pid,
+            row.cpu,
+            row.command,
+            Source::Interval,
+        );
     }
     rank(processes)
 }
@@ -162,12 +132,24 @@ fn record(
     else {
         return;
     };
-    if !command.is_empty() && processes.get(&pid).is_none_or(|process| cpu > process.cpu) {
+    if !command.is_empty() {
+        record_peak(processes, pid, cpu, command.join(" "), source);
+    }
+}
+
+fn record_peak(
+    processes: &mut BTreeMap<NonZeroU32, Process>,
+    pid: NonZeroU32,
+    cpu: f64,
+    command: impl Into<String>,
+    source: Source,
+) {
+    if processes.get(&pid).is_none_or(|process| cpu > process.cpu) {
         processes.insert(
             pid,
             Process {
                 pid,
-                command: command.join(" "),
+                command: command.into(),
                 cpu,
                 source,
             },
@@ -190,10 +172,11 @@ fn rank(processes: BTreeMap<NonZeroU32, Process>) -> Vec<Process> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use w11term::ssh::parse_triage_pidstat;
 
     #[test]
     fn selects_peaks_by_pid_from_interval_rows_and_excludes_averages() {
-        let processes = parse_pidstat(concat!(
+        let processes = rank_pidstat(parse_triage_pidstat(concat!(
             "Linux 6.8 x86_64 (8 CPU)\n",
             "06:30:00 AM UID PID %usr %system %guest %wait %CPU CPU Command\n",
             "06:30:01 AM 1000 42 60.0 20.0 0.0 0.0 80.0 3 two words\n",
@@ -201,7 +184,7 @@ mod tests {
             "06:30:02 AM 1000 42 90.0 20.0 0.0 0.0 110.0 3 two words\n",
             "06:30:02 AM 1000 99 0.0 0.0 0.0 0.0 0.0 3 idle\n",
             "Average: 1000 80 200.0 0.0 0.0 0.0 200.0 - helper\n",
-        ));
+        )));
         assert_eq!(processes.len(), 2);
         assert_eq!(processes[0].pid.get(), 42);
         assert_eq!(processes[0].command, "two words");

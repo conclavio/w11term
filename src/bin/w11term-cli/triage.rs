@@ -12,7 +12,7 @@ use w11term::{
 };
 
 pub(super) const COMPARE_VERB: &str = "compare-linux-triage";
-pub(super) const COMPARE_HELP: &str = "w11term-cli compare-linux-triage BEFORE AFTER [--scope summary|disks|interfaces|cpus] [--format json|text] [--output-file PATH]";
+pub(super) const COMPARE_HELP: &str = "w11term-cli compare-linux-triage BEFORE AFTER [--scope summary|disks|interfaces|cpus|processes] [--format json|text] [--output-file PATH]";
 pub(super) const CHECK_VERB: &str = "check-linux-triage";
 pub(super) const SAVE_SETTINGS_VERB: &str = "save-linux-triage-budget-settings";
 macro_rules! budget_help {
@@ -72,7 +72,8 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
         Some("disks") => Scope::Disks,
         Some("interfaces") => Scope::Interfaces,
         Some("cpus") => Scope::Cpus,
-        Some(_) => bail!("--scope requires summary, disks, interfaces, or cpus"),
+        Some("processes") => Scope::Processes,
+        Some(_) => bail!("--scope requires summary, disks, interfaces, cpus, or processes"),
     };
     let mut comparison = load_comparison(before, after)?;
     if scope != comparison.scope() {

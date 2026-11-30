@@ -163,7 +163,9 @@ try {
     $interfaces.stdout.text = $interfaces.stdout.text.Replace('09:00:01 eth0 10.00 3.00', '09:00:01 eth0 10.00 29.00')
     $mpstat = $saved.collection.samples | Where-Object id -eq 'mpstat'
     $mpstat.stdout.text = $mpstat.stdout.text.Replace('09:00:01 2 10 0 10 6 0 0 4 0 0 70', '09:00:01 2 40 0 30 4 0 0 5 0 0 21')
-    ($saved.target.probes | Where-Object id -eq 'pidstat').sampling = 'Updated interval sampling'
+    $pidstat = $saved.collection.samples | Where-Object id -eq 'pidstat'
+    $pidstat.stdout.text = $pidstat.stdout.text.Replace('09:00:01 1000 36 20.0 render worker', '09:00:01 1000 88 105.0 render worker')
+    ($saved.target.probes | Where-Object id -eq 'top').sampling = 'Updated interval sampling'
     [IO.File]::WriteAllText($afterReport, ($saved | ConvertTo-Json -Depth 16))
     Click 'Compare reports'
     $open = Wait-Until 'owned after report dialog' { Find-OwnedDialog 'Choose after triage report' }
@@ -176,7 +178,7 @@ try {
         (Find-Element "After${dot}OK${dot}Exit 0") -and
         (Find-Element 'Operation not permitted')
     }
-    Select-TriageChange 'pidstat check or sampling changed'
+    Select-TriageChange 'top check or sampling changed'
     $null = Wait-Until 'sampling changes are visible with the probe commands' {
         (Find-Element 'Updated interval sampling') -and (Find-Element "After${dot}Utility missing${dot}Exit 127")
     }
@@ -342,6 +344,19 @@ try {
     }
     Click 'Swap reports'
     $null = Wait-Until 'original report order restored in CPU view' { Find-Element "Before${dot}40.0%" }
+    Select-TriageView 'Processes' 'Process CPU measurements'
+    Select-TriageChange "render worker${dot}UID 1000${dot}Peak process CPU${dot}+65.0 pp"
+    $null = Wait-Until 'process comparison shows each contributing PID and peak row' {
+        (Find-Element "Before${dot}40.0%${dot}PID 32") -and (Find-Element "After${dot}105.0%${dot}PID 88") -and
+        (Find-Element "$beforeTime 1000 32 40.0 render worker") -and (Find-Element "$afterTime 1000 88 105.0 render worker")
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'process identity and evidence survive swapping reports' {
+        (Find-Element "render worker${dot}UID 1000${dot}Peak process CPU${dot}-65.0 pp") -and
+        (Find-Element "Before${dot}105.0%${dot}PID 88") -and (Find-Element "After${dot}40.0%${dot}PID 32")
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'original report order restored in process view' { Find-Element "Before${dot}40.0%${dot}PID 32" }
     Select-TriageView 'Summary changes' 'Triage report changes'
     Select-TriageChange "Peak CPU busy${dot}+32.0 pp"
     Click ('Review comparison with OpenRouter' + [char]0x2026)

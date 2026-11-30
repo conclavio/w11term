@@ -12,6 +12,7 @@ pub(crate) mod capture_settings;
 pub(crate) mod cpu_profile;
 mod findings;
 pub(crate) mod packet_capture;
+pub(super) mod pidstat;
 pub(crate) mod syscall_capture;
 pub(crate) use findings::{CpuRows, DiskRows, InterfaceRows, NamedPeaks, PeakReading, Unit};
 pub use findings::{Delta, Finding, Metric, Resource};
@@ -267,6 +268,16 @@ pub struct Report {
 }
 
 impl Report {
+    pub fn pidstat_rows(&self) -> impl Iterator<Item = pidstat::PidstatRow<'_>> {
+        let output = self
+            .collection
+            .samples
+            .iter()
+            .find(|sample| sample.id == "pidstat")
+            .map_or("", pidstat::complete_stdout);
+        pidstat::parse(output)
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let file = std::fs::File::open(path)?;
         ensure!(

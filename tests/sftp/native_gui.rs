@@ -619,6 +619,12 @@ async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
         unreachable!()
     };
     let uptime = STANDARD.encode("08:59:58 up 2 days, 1 user, load average: 0.00, 0.00, 0.00");
+    let pidstat = STANDARD.encode(concat!(
+        "08:59:58 UID PID %CPU Command\n",
+        "08:59:59 0 77 160.0 root worker\n",
+        "08:59:59 1000 32 40.0 render worker\n",
+        "09:00:01 1000 36 20.0 render worker\n",
+    ));
     let mpstat = STANDARD.encode(concat!(
         "08:59:58 CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle\n",
         "08:59:59 2 20 0 20 3 0 0 2 0 0 55\n",
@@ -647,9 +653,10 @@ async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
         )
         .replacen(
             "pidstat\t1000\t2000\t0\t\t\n",
-            "pidstat\t1000\t1010\t127\t\t\n",
+            &format!("pidstat\t1000\t2000\t0\t{pidstat}\t\n"),
             1,
         )
+        .replacen("top\t1000\t1010\t0\t\t\n", "top\t1000\t1010\t127\t\t\n", 1)
         .replacen(
             "iostat\t1000\t2000\t0\t\t\n",
             &format!("iostat\t1000\t2000\t0\t{iostat}\t\n"),

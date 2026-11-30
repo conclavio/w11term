@@ -64,6 +64,7 @@ pub enum Metric {
     LogicalCpuBusy,
     LogicalCpuIoWait,
     LogicalCpuSteal,
+    ProcessCpu,
 }
 
 impl Metric {
@@ -85,6 +86,7 @@ impl Metric {
             Self::LogicalCpuBusy => "Peak busy time",
             Self::LogicalCpuIoWait => "Peak I/O wait",
             Self::LogicalCpuSteal => "Peak steal time",
+            Self::ProcessCpu => "Peak process CPU",
         }
     }
 
@@ -96,6 +98,7 @@ impl Metric {
             Self::InterfaceReceive | Self::InterfaceTransmit | Self::InterfaceTraffic => "sar-dev",
             Self::TcpRetransmits | Self::TcpInputErrors => "sar-tcp",
             Self::LogicalCpuBusy | Self::LogicalCpuIoWait | Self::LogicalCpuSteal => "mpstat",
+            Self::ProcessCpu => "pidstat",
         }
     }
 
@@ -105,7 +108,8 @@ impl Metric {
             | Self::DeviceBusy
             | Self::LogicalCpuBusy
             | Self::LogicalCpuIoWait
-            | Self::LogicalCpuSteal => Unit::Percent,
+            | Self::LogicalCpuSteal
+            | Self::ProcessCpu => Unit::Percent,
             Self::RunnableTasks => Unit::Tasks,
             Self::SwapIn
             | Self::SwapOut
@@ -348,7 +352,7 @@ impl Row<'_> {
     }
 }
 
-fn clock_prefix<'a, 'text>(words: &'a [&'text str]) -> Option<&'a [&'text str]> {
+pub(super) fn clock_prefix<'a, 'text>(words: &'a [&'text str]) -> Option<&'a [&'text str]> {
     let (clock, rest) = words.split_first()?;
     if clock.len() != 8
         || !clock.as_bytes().iter().enumerate().all(|(index, c)| {
