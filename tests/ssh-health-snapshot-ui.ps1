@@ -190,6 +190,42 @@ try {
         }
     }
     Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    $recordButton = 'Record SSH Health history'
+    Invoke-Button (Get-NativeMenuAction $recordButton 'Record for 115 seconds' -VisibleItem)
+    $progress = [System.Windows.Automation.ControlType]::ProgressBar
+    $null = Wait-Until 'native recording progress' { Find-Element 'SSH Health recording progress' $progress }
+    Click-HealthSnapshot 'Cancel SSH Health recording'
+    $null = Wait-Until 'recording cancellation completes' { Find-Element 'SSH Health recording canceled' }
+    $saveRecording = 'Save SSH Health recording' + [char]0x2026
+    if (Find-Element $saveRecording) { throw 'A canceled recording was offered for saving' }
+
+    Invoke-Button (Get-NativeMenuAction $recordButton 'Record for 5 seconds' -VisibleItem)
+    $null = Wait-Until 'progress for a new recording' { Find-Element 'SSH Health recording progress' $progress }
+    Click-HealthSnapshot 'Close SSH Health'
+    $null = Wait-Until 'SSH Health is closed during collection' { !(Find-Element 'SSH Health panel') }
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','health-sidebar-recording-shell-still-live')
+    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3','health-sidebar-recording-shell-still-live')
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    $null = Wait-Until 'both timed samples are ready after returning to the sidebar' {
+        (Find-Element 'SSH Health recording ready') -and (Find-Element '2 of 2 samples collected')
+    }
+    if (Find-OwnedDialog 'Save SSH Health history') { throw 'A timed recording opened a save dialog automatically' }
+    Click-HealthSnapshot $saveRecording
+    $sidebarRecordingName = 'sidebar-recorded-health.json'
+    Save-Json (Wait-OwnedDialog 'Save SSH Health history') $sidebarRecordingName 'ssh-health-history.json'
+    $sidebarRecording = [IO.File]::ReadAllText((Join-Path $State $sidebarRecordingName)) | ConvertFrom-Json
+    $latest = [DateTimeOffset]::Parse($sidebarRecording.sampled_at, [Globalization.CultureInfo]::InvariantCulture)
+    if ($sidebarRecording.kind -cne 'w11term-ssh-health-history' -or $sidebarRecording.stale -or
+        $sidebarRecording.buckets.Count -ne 24 -or $sidebarRecording.buckets[-3].peaks -ne $null -or
+        $sidebarRecording.buckets[-2].peaks.memory.ram_used_percent -ne 25 -or
+        $sidebarRecording.buckets[-1].peaks.memory.ram_used_percent -ne 25 -or
+        $latest.Offset -ne $latest.ToLocalTime().Offset -or
+        (Control @('wait-ssh-connected','--pane',"$remote",'--timeout','3')).connection_generation -ne $generation) {
+        throw 'The sidebar recording did not preserve the two samples and original SSH connection'
+    }
+    Click-HealthSnapshot 'Dismiss SSH Health recording'
+    $null = Wait-Until 'dismiss clears the saved recording' { !(Find-Element 'SSH Health recording ready') }
+
     Click-HealthSnapshot 'Processes'
     $null = Wait-Until 'baseline process reading' { Find-Element 'CPU for PID 42 unavailable' }
 

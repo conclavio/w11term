@@ -25,6 +25,58 @@ struct HistoryReport {
     stale: bool,
 }
 
+pub struct RecordedHistory {
+    report: HistoryReport,
+    pub(super) successful_samples: usize,
+    pub(super) missed_samples: usize,
+}
+
+impl RecordedHistory {
+    pub(super) fn new(recording: Recording) -> anyhow::Result<Self> {
+        let (history, timestamp) = resource_history::from_recording(&recording)
+            .context("No SSH Health samples were collected")?;
+        let successful_samples = recording.samples.iter().flatten().count();
+        let missed_samples = recording.samples.len() - successful_samples;
+        let report = HistoryReport {
+            host: recording.host,
+            user: recording.user,
+            port: recording.port,
+            history,
+            timestamp,
+            stale: recording.samples.last().is_some_and(Option::is_none),
+        };
+        Ok(Self {
+            report,
+            successful_samples,
+            missed_samples,
+        })
+    }
+
+    pub(super) fn endpoint(&self) -> String {
+        let (host, user, port) = self.report.endpoint();
+        diagnostics::ssh_endpoint(user, host, port)
+    }
+
+    pub(super) fn stale(&self) -> bool {
+        self.report.stale
+    }
+
+    pub(super) fn write(&self, output: impl Write) -> io::Result<()> {
+        self.report.write(output)
+    }
+
+    fn control_result(
+        &self,
+        source: flame_graph::Connection,
+        output_file: Option<PathBuf>,
+    ) -> anyhow::Result<Value> {
+        let mut receipt = self.report.control_result(source, output_file)?;
+        receipt["successful_samples"] = json!(self.successful_samples);
+        receipt["missed_samples"] = json!(self.missed_samples);
+        Ok(receipt)
+    }
+}
+
 impl HistoryReport {
     fn endpoint(&self) -> (&str, &str, u16) {
         (&self.host, &self.user, self.port)
@@ -107,7 +159,6 @@ pub(super) fn history_button(
     };
     let source = flame_graph::Connection { pane, generation };
     title_tools::button(SAVE_HISTORY)
-        .grid_column(1)
         .width(32.0)
         .height(28.0)
         .is_enabled(allowed && health.baseline_picker.is_none())
@@ -220,26 +271,12 @@ impl TerminalApp {
         ctx.spawn_background_with_rejection(
             move |cancel| {
                 let result = || -> anyhow::Result<Value> {
-                    let (history, timestamp) = resource_history::from_recording(&recording)
-                        .context("No SSH Health samples were collected")?;
-                    let successful_samples = recording.samples.iter().flatten().count();
-                    let missed_samples = recording.samples.len() - successful_samples;
-                    let report = HistoryReport {
-                        host: recording.host,
-                        user: recording.user,
-                        port: recording.port,
-                        history,
-                        timestamp,
-                        stale: recording.samples.last().is_some_and(Option::is_none),
-                    };
+                    let report = RecordedHistory::new(recording)?;
                     anyhow::ensure!(
                         !cancel.is_cancelled() && !reply.is_closed(),
                         "SSH Health recording was canceled"
                     );
-                    let mut receipt = report.control_result(source, output_file)?;
-                    receipt["successful_samples"] = json!(successful_samples);
-                    receipt["missed_samples"] = json!(missed_samples);
-                    Ok(receipt)
+                    report.control_result(source, output_file)
                 }();
                 let _ = reply.send(result.map_err(|error| format!("{error:#}")));
                 Message::ControlIdle

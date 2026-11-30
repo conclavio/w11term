@@ -5,7 +5,10 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::time::{self, Instant as TokioInstant};
+use tokio::{
+    sync::oneshot,
+    time::{self, Instant as TokioInstant},
+};
 
 pub const HISTORY_INTERVAL: Duration = Duration::from_secs(5);
 pub const HISTORY_SLOTS: usize = 24;
@@ -30,6 +33,21 @@ pub struct Recording {
 }
 
 impl Target {
+    /// Record on the existing SSH transport until the duration ends or the caller cancels.
+    pub fn record_blocking(
+        self,
+        seconds: u64,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<Recording> {
+        super::super::NETWORK.block_on(async {
+            tokio::select! {
+                biased;
+                _ = &mut cancel => bail!("SSH Health recording canceled"),
+                result = self.record(seconds) => result,
+            }
+        })
+    }
+
     pub(crate) async fn record(&self, seconds: u64) -> Result<Recording> {
         validate_record_duration(seconds)?;
         let _recording = self.link.try_lock_health_recording()?;

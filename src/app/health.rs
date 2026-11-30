@@ -11,6 +11,7 @@ mod inventory_control;
 mod network;
 mod pressure;
 mod process_list;
+mod recording;
 mod report;
 mod resource_history;
 mod saved;
@@ -52,6 +53,7 @@ pub enum Action {
     ToggleDiskHistory(flame_graph::Connection, disk::Device),
     SaveSnapshot(flame_graph::Connection),
     SaveHistory(flame_graph::Connection),
+    Recording(recording::Action),
     CompareLive(flame_graph::Connection),
     LiveComparisonLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
     ReturnFromLiveComparison(Arc<()>),
@@ -116,6 +118,7 @@ pub(super) struct Panel {
     next_sample: Option<Instant>,
     last_process_start: Option<Instant>,
     history: resource_history::History,
+    recording: recording::State,
     network_history: Option<network::InterfaceId>,
     disk_history: Option<disk::Device>,
     reading: Option<Reading>,
@@ -593,6 +596,7 @@ impl TerminalApp {
             Action::ToggleDiskHistory(source, id) => self.toggle_disk_history(source, id),
             Action::SaveSnapshot(source) => self.save_health_snapshot(source, ctx),
             Action::SaveHistory(source) => self.save_health_history(source, ctx),
+            Action::Recording(action) => self.health_recording_action(action, ctx),
             Action::CompareLive(source) => self.compare_live_health(source, ctx),
             Action::LiveComparisonLoaded(ticket, result) => {
                 self.live_health_comparison_loaded(ticket, result, ctx);
@@ -770,6 +774,8 @@ impl TerminalApp {
             .as_deref()
             .unwrap_or("Select a connected Linux SSH pane");
         let mut body = Vec::new();
+        let can_export = self.export.pending.is_none();
+        body.extend(health.recording.status(can_export, ctx));
         if let Some(status) = health.inventory_control.status() {
             body.push(KeyedView::new("control-outcome", caption(&status)));
         }
@@ -777,18 +783,18 @@ impl TerminalApp {
             body.extend(inventory.view(
                 health.connection.is_some(),
                 self.control_connection().is_some() && !health.inventory_control.busy(),
-                self.export.pending.is_none(),
+                can_export,
                 ctx,
             ));
         } else if let Some(processes) = processes {
-            body.extend(sampling_label(health, self.export.pending.is_none(), ctx));
+            body.extend(sampling_label(health, can_export, false, ctx));
             body.extend(processes.view(
                 health.connection.is_some(),
                 self.flame_graph.pending.is_none(),
                 ctx,
             ));
         } else if let Some(device_mounts) = &health.device_mounts {
-            body.extend(sampling_label(health, self.export.pending.is_none(), ctx));
+            body.extend(sampling_label(health, can_export, false, ctx));
             body.push(KeyedView::new(
                 "device-mounts",
                 device_mounts.view(health, ctx),
@@ -826,18 +832,13 @@ impl TerminalApp {
                         }),
                     )),
             ));
-            body.extend(sampling_label(health, self.export.pending.is_none(), ctx));
+            body.extend(sampling_label(health, can_export, true, ctx));
             if let Some(reading) = &health.reading {
                 body.extend(health_resources(
                     health,
                     reading,
                     self.packet_capture.pending.is_none(),
                     ctx,
-                ));
-            } else if health.pending.is_some() {
-                body.push(KeyedView::new(
-                    "waiting",
-                    caption("Collecting host health…"),
                 ));
             }
         }
@@ -932,25 +933,45 @@ impl TerminalApp {
 fn sampling_label(
     health: &Panel,
     can_export: bool,
+    show_record: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> Option<KeyedView> {
-    let reading = health.reading.as_ref()?;
+    let source = health
+        .connection
+        .filter(|_| show_record)
+        .map(|Connection { pane, generation }| flame_graph::Connection { pane, generation });
+    if health.reading.is_none() && source.is_none() {
+        return None;
+    }
     let status = if health.error.is_some() {
         "Stale · Last sampled"
     } else {
         "Last sampled"
     };
+    let label = if let Some(reading) = &health.reading {
+        format!(
+            "{status} {}",
+            reading.timestamp.format("%Y-%m-%d %H:%M:%S %:z")
+        )
+    } else if health.pending.is_some() {
+        "Collecting host health…".into()
+    } else {
+        String::new()
+    };
+    let save = health.reading.as_ref().map_or_else(View::empty, |_| {
+        report::history_button(health, can_export, ctx)
+    });
+    let record = source.map_or_else(View::empty, |source| health.recording.button(source, ctx));
     Some(KeyedView::new(
         "last-sampled",
         Grid::new()
             .columns([GridLength::STAR, GridLength::Auto])
             .children((
-                caption(&format!(
-                    "{status} {}",
-                    reading.timestamp.format("%Y-%m-%d %H:%M:%S %:z")
-                ))
-                .vertical_alignment(VerticalAlignment::Center),
-                report::history_button(health, can_export, ctx),
+                caption(&label).vertical_alignment(VerticalAlignment::Center),
+                StackPanel::new()
+                    .grid_column(1)
+                    .orientation(Orientation::Horizontal)
+                    .children((save, record)),
             )),
     ))
 }
