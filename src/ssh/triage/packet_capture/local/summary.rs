@@ -1,4 +1,4 @@
-use super::{super::ClassicPcap, Format};
+use super::{super::ClassicPcap, Format, ScanScope};
 use anyhow::{Result, ensure};
 use serde::Serialize;
 use std::{
@@ -7,12 +7,14 @@ use std::{
     ops::Range,
 };
 
+mod budget_scope;
 mod conversations;
 pub(super) mod ip;
 pub(super) mod pcapng;
 mod protocols;
 mod timeline;
 mod transport;
+use budget_scope::BudgetScan;
 pub use conversations::{Conversation, Conversations, Traffic};
 pub use protocols::{IpProtocols, TcpFlags, ip_protocol_label};
 pub use timeline::{Bucket, Timeline};
@@ -34,6 +36,7 @@ pub struct Summary {
     pub ip_protocols: IpProtocols,
     pub transport_conversations: TransportConversations,
     pub(super) window: Option<WindowScan>,
+    pub(super) selected_traffic: Option<BudgetScan>,
 }
 
 pub(super) struct WindowScan {
@@ -110,9 +113,13 @@ impl Summary {
         file: &mut (impl Read + Seek),
         bytes: u64,
         format: &Format,
-        offsets: Option<Range<i128>>,
+        scope: ScanScope,
         comparison_origin: Option<i128>,
     ) -> Self {
+        let ScanScope {
+            elapsed: offsets,
+            target,
+        } = scope;
         let mut summary = Self {
             relative_timeline: if offsets.is_none() {
                 comparison_origin.map(RelativeTimeline::new)
@@ -124,6 +131,7 @@ impl Summary {
                 stats: PacketStats::default(),
                 origin: comparison_origin,
             }),
+            selected_traffic: target.map(BudgetScan::new),
             ..Self::default()
         };
         let mut conversations = ConversationScans::default();
@@ -172,7 +180,7 @@ impl Summary {
                 captured,
                 original,
                 timestamp,
-                ip::decode(format.link_type, &prefix[..kept]),
+                ip::classify(format.link_type, &prefix[..kept]),
                 conversations,
             );
         }
@@ -190,7 +198,7 @@ impl Summary {
         captured: u32,
         original: u32,
         timestamp: Option<i128>,
-        decoded: Option<ip::Packet>,
+        decoded: ip::Decoded,
         conversations: &mut ConversationScans,
     ) {
         if let Some(window) = &mut self.window
@@ -198,6 +206,10 @@ impl Summary {
         {
             return;
         }
+        if let Some(selected) = &mut self.selected_traffic {
+            selected.record(&decoded, captured, original, timestamp);
+        }
+        let decoded = decoded.into_packet();
         self.stats.record(captured, original, timestamp);
         self.interfaces[interface]
             .stats
@@ -223,6 +235,10 @@ impl Summary {
 impl PacketStats {
     pub fn span_ns(&self) -> Option<u128> {
         Some(self.latest?.abs_diff(self.earliest?))
+    }
+
+    pub fn timestamp_bounds_ns(&self) -> Option<(i128, i128)> {
+        Some((self.earliest?, self.latest?))
     }
 
     fn record(&mut self, captured: u32, original: u32, timestamp: Option<i128>) {
@@ -266,7 +282,7 @@ mod tests {
             &mut Cursor::new(bytes),
             bytes.len() as u64,
             &format,
-            None,
+            ScanScope::default(),
             None,
         )
     }

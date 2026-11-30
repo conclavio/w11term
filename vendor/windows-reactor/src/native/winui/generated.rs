@@ -2905,6 +2905,20 @@ pub fn set_property(
                         .and_then(|run| run.SetFontStyle(bindings::FontStyle::Italic))
                         .map_err(native_error)?;
                 }
+                if let Some(color) = value.foreground {
+                    let brush = SolidColorBrush::new().map_err(native_error)?;
+                    brush
+                        .SetColor(bindings::Color {
+                            a: color.a,
+                            r: color.r,
+                            g: color.g,
+                            b: color.b,
+                        })
+                        .map_err(native_error)?;
+                    run.cast::<ITextElement>()
+                        .and_then(|run| run.SetForeground(&brush))
+                        .map_err(native_error)?;
+                }
                 let run = run.cast::<Inline>().map_err(native_error)?;
                 inlines.Append(&run).map_err(native_error)
             };
@@ -2950,6 +2964,13 @@ pub fn set_property(
             PropertyId::RichTextBlockFontSize,
             PropertyValue::F64(value),
         ) => control.SetFontSize(*value).map_err(native_error),
+        (
+            Handle::RichTextBlock(control),
+            PropertyId::RichTextBlockFontFamily,
+            PropertyValue::Str(value),
+        ) => bindings::FontFamily::from_name(value)
+            .and_then(|font| control.SetFontFamily(&font))
+            .map_err(native_error),
         (
             Handle::RichTextBlock(control),
             PropertyId::RichTextBlockIsTextSelectionEnabled,
@@ -3801,6 +3822,9 @@ pub fn clear_property(handle: &Handle, property: PropertyId) -> Result<(), Runti
             .map_err(native_error),
         (Handle::RichTextBlock(_), PropertyId::RichTextBlockFontSize) => dependency_object
             .ClearValue(&bindings::RichTextBlock::FontSizeProperty().map_err(native_error)?)
+            .map_err(native_error),
+        (Handle::RichTextBlock(_), PropertyId::RichTextBlockFontFamily) => dependency_object
+            .ClearValue(&bindings::RichTextBlock::FontFamilyProperty().map_err(native_error)?)
             .map_err(native_error),
         (Handle::RichTextBlock(_), PropertyId::RichTextBlockIsTextSelectionEnabled) => {
             dependency_object
@@ -5019,8 +5043,11 @@ pub fn subscribe_event(
         })
         .map_err(native_error),
         (Handle::TextBox(value), EventId::TextBoxTextChanged) => {
-            let event_source = (*value).clone();
-            value.TextChanged({
+            let object = value.cast::<DependencyObject>().map_err(native_error)?;
+            let property = bindings::TextBox::TextProperty().map_err(native_error)?;
+            // WinUI's deferred TextChanged can arrive after a form's submit event.
+            let callback = DependencyPropertyChangedCallback::new({
+                let event_source = (*value).clone();
                 move |_, _| match event_source.Text() {
                     Ok(value) => sink.enqueue(
                         node,
@@ -5035,13 +5062,16 @@ pub fn subscribe_event(
                         native_error(error),
                     ),
                 }
+            });
+            let token = object
+                .RegisterPropertyChangedCallback(&property, &callback)
+                .map_err(native_error)?;
+            Ok(NativeSubscription::Property {
+                object,
+                property,
+                token,
             })
         }
-        .map(|revoker| NativeSubscription::Event {
-            _revoker: revoker,
-            revision,
-        })
-        .map_err(native_error),
         (Handle::AutoSuggestBox(value), EventId::AutoSuggestBoxTextChanged) => {
             let event_source = (*value).clone();
             value.TextChanged({

@@ -1,0 +1,173 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
+
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$services = Join-Path $fixture 'services-trace'
+$mode = Join-Path $fixture 'system-journal-mode'
+$bootMode = Join-Path $fixture 'journal-boots-mode'
+$previousBootId = '9bad41f738254cc5b7e928eba53a1615'
+$followTrace = Join-Path $fixture 'live-log-trace'
+$warningOutput = Join-Path $fixture 'live-log-warning-output'
+$errorOutput = Join-Path $fixture 'live-log-error-output'
+$valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+$dot = ' ' + [char]0xb7 + ' '
+
+function Click-Journal([string]$Name) {
+    $scroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $item = Find-Element $Name $button
+        if (!$item -or !$item.Current.IsEnabled) { return }
+        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
+        else { $item }
+    })
+}
+
+function Set-Field([string]$Name, [string]$Text) {
+    $item = Wait-Until "'$Name' text field" { Find-Element $Name }
+    $item.GetCurrentPattern($valuePattern).SetValue($Text)
+}
+
+function Wait-Journal([string]$Text, [string]$Without) {
+    $null = Wait-Until "system journal shows '$Text'" {
+        $shown = Read-DisplayedHealthLog $window
+        $shown -and $shown.Contains($Text) -and (!$Without -or !$shown.Contains($Without))
+    }
+}
+
+function Local-BootTime([string]$Timestamp) {
+    $invariant = [Globalization.CultureInfo]::InvariantCulture
+    [DateTimeOffset]::Parse($Timestamp, $invariant).ToLocalTime().ToString('yyyy-MM-dd HH:mm zzz', $invariant)
+}
+
+function Confirm-Shell([int]$Pane, [string]$Marker) {
+    $bytes = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("`r`n$Marker"))
+    $null = Control @('send-text','--pane',"$Pane",'--no-paste','--base64',$bytes)
+    Wait-Text $Pane $Marker
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $remote = (Control @('list')).sessions[0].id
+    $login = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Click-Journal 'Systemd services'
+    $null = Wait-Until 'the services request is in flight' {
+        (Read-LiveLogTrace $services) -like 'services *'
+    }
+    Click-Journal 'System journal'
+    Wait-Journal 'kernel: recent system event'
+    Wait-Journal 'sshd[22]: recent system login'
+    Set-Field 'Find in system journal' 'recent system login'
+    Click-Journal 'Find'
+    $null = Wait-Until 'whole-journal search includes the SSH daemon entry' {
+        Find-Element "Match 1 of 1${dot}line 2"
+    }
+
+    [IO.File]::WriteAllText($mode, 'denied')
+    Select-NativeComboItem 'Journal severity' 'Warnings and above' -Close
+    $null = Wait-Until 'permission denial retains the previous journal' {
+        (Find-Element "Match 1 of 1${dot}line 2") -and
+            (Find-Element "Displayed result${dot}All severities") -and
+            (Get-NativeTextLabels | Where-Object { $_ -like '*Failed to open system journals: Permission denied*' })
+    }
+    [IO.File]::WriteAllText($mode, 'ok')
+    Click-Journal 'Refresh system journal'
+    Wait-Journal 'recent system warning' 'recent system login'
+
+    Click-Journal 'Follow log'
+    $warning = Wait-LiveLogChannel $followTrace 1
+    Wait-Journal 'initial warning on follow'
+    Confirm-Shell $remote '/system-journal-shell-active/'
+    [IO.File]::AppendAllText($warningOutput, "new warning on follow`n")
+    Wait-Journal 'new warning on follow'
+
+    Select-NativeComboItem 'Journal severity' 'Errors and above' -Close
+    Wait-LiveLogClose $followTrace $warning
+    $errorChannel = Wait-LiveLogChannel $followTrace 2
+    Wait-Journal 'initial error on follow' 'new warning on follow'
+    [IO.File]::AppendAllText($errorOutput, "new error on follow`n")
+    Wait-Journal 'new error on follow'
+    Confirm-Shell $remote '/severity-filter-shell-active/'
+
+    Set-NativeExpansion 'Journal boots' $true
+    $null = Wait-Until 'boot-list denial leaves live follow running' {
+        (Get-NativeTextLabels | Where-Object { $_ -like '*Permission denied reading the boot list*' }) -and
+            (Find-Element 'Pause follow' $button)
+    }
+    [IO.File]::AppendAllText($errorOutput, "continued error on follow`n")
+    Wait-Journal 'continued error on follow'
+    [IO.File]::WriteAllText($bootMode, 'ok')
+    Click-Journal 'Refresh journal boots'
+    $bootTime = Local-BootTime '2026-07-01T00:05:00Z'
+    Select-NativeComboItem 'Journal boot' "Boot -1${dot}$bootTime" -Close
+    Wait-LiveLogClose $followTrace $errorChannel
+    Wait-Journal 'recent previous boot error' 'continued error on follow'
+    $followButton = Find-Element 'Follow log' $button
+    if (!$followButton -or $followButton.Current.IsEnabled) { throw 'A selected boot can still be followed' }
+
+    [IO.File]::WriteAllText($bootMode, 'rotated')
+    Click-Journal 'Refresh journal boots'
+    $last = Local-BootTime '2026-07-01T00:11:00Z'
+    $null = Wait-Until 'the chosen ID survives a change in its boot index' {
+        Find-Element "Last entry${dot}$last"
+    }
+    Confirm-Shell $remote '/boot-filter-shell-active/'
+
+    Click-Journal ('Time range' + [char]0x2026)
+    Set-Field 'Log range from' '2026-07-01T00:05:00Z'
+    Set-Field 'Log range before' '2026-07-01T00:10:00Z'
+    Click-Journal 'Load range'
+    Wait-Journal 'historical previous boot error' 'historical system login'
+    $null = Wait-Until 'historical capture keeps its scope' {
+        Find-Element "System journal${dot}historical range"
+    }
+    $path = Join-Path $State 'system-journal.txt'
+    Click-Journal ('Save log snapshot' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH log snapshot'
+    $null = Wait-Until 'choose snapshot path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $path) -or
+            [FixtureDialog]::SetFilename($dialog, $path, 'ssh-log-snapshot.txt')
+    }
+    $null = Wait-Until 'save the system journal' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the saved snapshot names its boot and severity' {
+        if (![IO.File]::Exists($path)) { return }
+        $header = [IO.File]::ReadAllText($path)
+        $header -match '(?m)^System journal$' -and $header.Contains("Journal severity${dot}Errors and above") -and
+            $header.Contains("Journal boot${dot}$previousBootId") -and
+            $header.Contains('historical previous boot error') -and !$header.Contains('historical system login')
+    }
+
+    Select-NativeComboItem 'Journal boot' 'All boots' -Close
+    Wait-Journal 'historical system event' 'historical previous boot error'
+    Select-NativeComboItem 'Journal severity' 'All severities' -Close
+    Wait-Journal 'historical system login'
+
+    [IO.File]::WriteAllText((Join-Path $fixture 'services-mode'), 'reject')
+    Click-Journal 'Back to services'
+    $null = Wait-Until 'return reloads the interrupted list and retains access to system logs' {
+        (Find-Element 'The server rejected the SSH exec request for SSH systemd services') -and
+            (Find-Element 'System journal' $button)
+    }
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$path)
+    $null = Wait-Until 'the saved system snapshot is recognized by the offline viewer' {
+        (Find-Element 'Saved SSH log snapshot') -and (Find-Element 'System journal') -and
+            (Find-Element "Journal severity${dot}Errors and above") -and
+            (Find-Element "Journal boot${dot}$previousBootId")
+    }
+    Wait-Journal 'historical previous boot error' 'historical system login'
+    if ((Control @('wait-ssh-connected','--pane',"$remote",'--timeout','3')).connection_generation -ne $login.connection_generation) {
+        throw 'System journal browsing changed the original SSH connection'
+    }
+} catch {
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+} finally {
+    Close-FixtureApp $app
+}

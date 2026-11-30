@@ -37,7 +37,18 @@ fn fixture(after: bool) -> Value {
         "r b si so us sy id wa st\n99 1 42 42 95 4 1 0 0\n3 0 0 8 {cpu} 1 1\n"
     ));
     let utilization = if after { 75 } else { 20 };
-    samples[5]["stdout"]["text"] = json!(format!("Device r/s %util\nsda 3 {utilization}\n"));
+    let latency = if after { "9.99" } else { "9.84" };
+    samples[5]["stdout"]["text"] = json!(format!(
+        "Device r/s await %util\nsda 3 {latency} {utilization}\n"
+    ));
+    let available = if after { 986 } else { 1200 };
+    samples[6]["stdout"]["text"] = json!(format!(
+        "total used free shared buff/cache available\nMem: 2048 650 320 0 120  {available}\n"
+    ));
+    let retransmits = if after { "0.30" } else { "0.10" };
+    samples[8]["stdout"]["text"] = json!(format!(
+        "11:11:12 atmptf/s estres/s retrans/s isegerr/s orsts/s\n11:11:13 0 0 {retransmits} 0 0\n"
+    ));
     json!({
         "version": 1,
         "target": {
@@ -51,17 +62,1119 @@ fn fixture(after: bool) -> Value {
 }
 
 fn compare(directory: &Path, options: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
-        .current_dir(directory)
-        .env_remove("LOCALAPPDATA")
-        .args([
-            "compare-linux-triage",
-            "before report.json",
-            "after report.json",
-        ])
+    triage_cli(directory, "compare-linux-triage", options)
+}
+
+fn triage_cli(directory: &Path, verb: &str, options: &[&str]) -> Output {
+    cli(directory)
+        .args([verb, "before report.json", "after report.json"])
         .args(options)
         .output()
         .unwrap()
+}
+
+fn cli(directory: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_w11term-cli"));
+    command.current_dir(directory).env_remove("LOCALAPPDATA");
+    command
+}
+
+fn save_budget_settings(directory: &Path, options: &[&str]) -> Output {
+    cli(directory)
+        .arg("save-linux-triage-budget-settings")
+        .args(options)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn comparison_bundle_reopens_without_sources_and_keeps_the_saved_scope() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    for (name, after) in [("before report.json", false), ("after report.json", true)] {
+        fs::write(
+            path.join(name),
+            serde_json::to_vec(&fixture(after)).unwrap(),
+        )
+        .unwrap();
+    }
+    let view_options = ["--scope", "disks", "--changes-only", "--query", "busy"];
+    let view = compare(path, &view_options);
+    assert!(view.status.success(), "{view:?}");
+    let displayed: Value = serde_json::from_slice(&view.stdout).unwrap();
+    assert_eq!(displayed["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        displayed["changes"][0]["title"],
+        "sda · Peak device busy time"
+    );
+    let baseline_check = triage_cli(
+        path,
+        "check-linux-triage",
+        &["--max-cpu-busy-increase-pp", "10"],
+    );
+    assert_eq!(baseline_check.status.code(), Some(2), "{baseline_check:?}");
+
+    let name = "saved comparison.w11triage";
+    let saved = compare(
+        path,
+        &[
+            view_options.as_slice(),
+            &["--format", "bundle", "--output-file", name],
+        ]
+        .concat(),
+    );
+    assert!(saved.status.success(), "{saved:?}");
+    for original in ["before report.json", "after report.json"] {
+        fs::remove_file(path.join(original)).unwrap();
+    }
+    let reopened = cli(path)
+        .args(["compare-linux-triage", name])
+        .output()
+        .unwrap();
+    assert!(reopened.status.success(), "{reopened:?}");
+    assert_eq!(reopened.stdout, view.stdout);
+    let overridden = cli(path)
+        .args([
+            "compare-linux-triage",
+            name,
+            "--scope",
+            "summary",
+            "--all-rows",
+            "--query",
+            "",
+        ])
+        .output()
+        .unwrap();
+    assert!(overridden.status.success(), "{overridden:?}");
+    let overridden: Value = serde_json::from_slice(&overridden.stdout).unwrap();
+    assert!(overridden.get("filter").is_none());
+    assert_eq!(overridden["changes"][0]["title"], "dmesg check status");
+    let checked = cli(path)
+        .args([
+            "check-linux-triage",
+            name,
+            "--max-cpu-busy-increase-pp",
+            "10",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(checked.status.code(), baseline_check.status.code());
+    assert_eq!(checked.stdout, baseline_check.stdout);
+
+    let mut contents: Value = serde_json::from_slice(&fs::read(path.join(name)).unwrap()).unwrap();
+    contents["sources"][1]["report"]["collection"]["samples"][2]["id"] = json!("wrong sample");
+    fs::write(
+        path.join("invalid.w11triage"),
+        serde_json::to_vec(&contents).unwrap(),
+    )
+    .unwrap();
+    let rejected = cli(path)
+        .args(["compare-linux-triage", "invalid.w11triage"])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success(), "{rejected:?}");
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("Validating the After triage report")
+    );
+}
+
+#[test]
+fn saved_triage_budget_settings_apply_the_exact_same_limits_as_flags() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let flags = [
+        "--max-tcp-retransmits-increase-per-second",
+        "0.20",
+        "--max-available-memory-drop-mib",
+        "214",
+        "--max-io-latency-increase-ms",
+        "0.15",
+        "--max-cpu-busy-increase-pp",
+        "31.99",
+        "--max-device-busy-increase-pp",
+        "55",
+        "--max-device-busy-increase-pp",
+        "sda=55",
+        "--max-io-latency-increase-ms",
+        "sda=0.15",
+    ];
+    let printed = save_budget_settings(path, &flags);
+    assert!(printed.status.success(), "{printed:?}");
+    let settings: Value = serde_json::from_slice(&printed.stdout).unwrap();
+    assert_eq!(
+        settings,
+        json!({
+            "schema_version": 1,
+            "options": { "limits": [
+                {"metric": "tcp_retransmits", "maximum": "0.20"},
+                {"metric": "available_memory", "maximum": "214.00"},
+                {"metric": "io_latency", "maximum": "0.15"},
+                {"metric": "cpu_busy", "maximum": "31.99"},
+                {"metric": "device_busy", "maximum": "55.00"},
+                {"metric": "device_busy", "device": "sda", "maximum": "55.00"},
+                {"metric": "io_latency", "device": "sda", "maximum": "0.15"}
+            ]}
+        })
+    );
+
+    let saved_name = "reviewed budgets.json";
+    let save = [flags.as_slice(), &["--output-file", saved_name]].concat();
+    let result = save_budget_settings(path, &save);
+    assert!(result.status.success(), "{result:?}");
+    let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(Path::new(receipt["result"]["path"].as_str().unwrap()).ends_with(saved_name));
+    let saved_path = path.join(saved_name);
+    assert_eq!(fs::read(&saved_path).unwrap(), printed.stdout);
+    assert!(!save_budget_settings(path, &save).status.success());
+
+    let mut changed = fixture(false);
+    changed["target"]["probes"][2]["sampling"] = json!("Different CPU interval");
+    let replay = ["--settings-file", saved_name];
+    for (current, exit) in [(fixture(false), 0), (fixture(true), 2), (changed, 1)] {
+        reports(path, current);
+        let inline = triage_cli(path, "check-linux-triage", &flags);
+        let from_file = triage_cli(path, "check-linux-triage", &replay);
+        assert_eq!(inline.status.code(), Some(exit), "{inline:?}");
+        assert_eq!(from_file.status.code(), Some(exit), "{from_file:?}");
+        assert_eq!(from_file.stdout, inline.stdout);
+    }
+    let collision = triage_cli(
+        path,
+        "check-linux-triage",
+        &[replay.as_slice(), &["--output-file", saved_name]].concat(),
+    );
+    assert_eq!(collision.status.code(), Some(1), "{collision:?}");
+    assert_eq!(fs::read(saved_path).unwrap(), printed.stdout);
+}
+
+#[test]
+fn triage_budget_settings_reject_invalid_files_and_ambiguous_inputs() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let file = "policy.json";
+    let settings_path = path.join(file);
+    let replay = [
+        "--settings-file",
+        file,
+        "--output-file",
+        "should-not-exist.json",
+    ];
+    let reject = |args: &[&str], message| {
+        let output = triage_cli(path, "check-linux-triage", args);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+        assert!(!path.join("should-not-exist.json").exists());
+    };
+    reject(
+        &[replay.as_slice(), &["--max-cpu-busy-increase-pp", "1"]].concat(),
+        "in place of",
+    );
+    reject(
+        &[replay.as_slice(), &["--settings-file", "other.json"]].concat(),
+        "only once",
+    );
+    for (version, limits, message) in [
+        (
+            2,
+            json!([]),
+            "Unsupported Linux triage budget settings version",
+        ),
+        (1, json!([]), "at least one"),
+        (
+            1,
+            json!([{"metric": "cpu_busy","maximum": "100.01"}]),
+            "from 0 to 100",
+        ),
+        (
+            1,
+            json!([{"metric": "io_latency","maximum": "0.001"}]),
+            "up to two decimal places",
+        ),
+        (
+            1,
+            json!([{"metric": "cpu_busy","maximum": 10}]),
+            "settings JSON",
+        ),
+        (
+            1,
+            json!([{"metric": "cpu_busy","maximum": "10", "override": true}]),
+            "settings JSON",
+        ),
+        (
+            1,
+            json!([{"metric": "typo","maximum": "10"}]),
+            "settings JSON",
+        ),
+        (
+            1,
+            json!([{"metric": "runnable_tasks","maximum": "10"}]),
+            "Unsupported Linux triage budget metric",
+        ),
+        (
+            1,
+            json!([
+                {"metric": "cpu_busy","maximum": "10"},
+                {"metric": "cpu_busy","maximum": "20"}
+            ]),
+            "only once",
+        ),
+    ] {
+        let contents = json!({"schema_version": version, "options": {"limits": limits}});
+        fs::write(&settings_path, contents.to_string()).unwrap();
+        reject(&replay, message);
+    }
+    fs::write(&settings_path, vec![b' '; 16 * 1024 + 1]).unwrap();
+    reject(&replay, "exceed 16 KiB");
+
+    let bad_save = save_budget_settings(
+        path,
+        &[
+            "--settings-file",
+            file,
+            "--output-file",
+            "should-not-exist.json",
+        ],
+    );
+    assert_eq!(bad_save.status.code(), Some(1), "{bad_save:?}");
+    assert!(!path.join("should-not-exist.json").exists());
+}
+
+fn checked(directory: &Path, options: &[&str], exit: i32) -> Value {
+    let output = triage_cli(directory, "check-linux-triage", options);
+    assert_eq!(output.status.code(), Some(exit), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn named_disk_budgets_keep_their_peaks_when_the_busiest_disk_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][5]["stdout"]["text"] = json!(concat!(
+        "Device r/s r_await w_await %util\n",
+        "sda 3 9.84 2.50 20\n",
+        "sdb 2 1.00 0.50 19\n",
+    ));
+    let mut after = fixture(true);
+    after["collection"]["samples"][5]["stdout"]["text"] = json!(concat!(
+        "Device r/s r_await w_await %util\n",
+        "sda 3 8.90 9.40 22\n",
+        "sdb 2 11.99 9.00 90\n",
+        "sda1 9 20.00 13.00 99\n",
+        "\nDevice: r/s r_await w_await %util\n",
+        "sda 2 9.00 10.00 26\n",
+    ));
+    reports(path, after);
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let report = checked(
+        path,
+        &[
+            "--max-device-busy-increase-pp",
+            "100",
+            "--max-device-busy-increase-pp",
+            "sda=6",
+            "--max-device-busy-increase-pp",
+            "sdb=70",
+            "--max-io-latency-increase-ms",
+            "sda=0.16",
+        ],
+        2,
+    );
+    let limits = report["limits"].as_array().unwrap();
+    assert!(limits[0].get("device").is_none());
+    assert_eq!(limits[0]["reason"], "different_subject");
+    assert_eq!(limits[0]["after"]["subject"], "sda1");
+    assert_eq!(limits[1]["device"], "sda");
+    assert_eq!(limits[1]["observed"], 6.0);
+    assert_eq!(limits[1]["outcome"], "passed");
+    assert_eq!(limits[1]["after"]["stdout_line"], 7);
+    assert_eq!(limits[1]["after"]["text"], "sda 2 9.00 10.00 26");
+    assert_eq!(limits[2]["device"], "sdb");
+    assert_eq!(limits[2]["observed"], 71.0);
+    assert_eq!(limits[2]["outcome"], "exceeded");
+    assert_eq!(limits[3]["observed"], 0.16);
+    assert_eq!(limits[3]["outcome"], "passed");
+}
+
+#[test]
+fn named_disk_budgets_distinguish_missing_devices_and_unavailable_measurements() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let flags = ["--max-io-latency-increase-ms", "sda=0"];
+    for (data, truncated, reason) in [
+        (
+            "Device r/s await %util\nsda1 3 9.99 75\n",
+            false,
+            "device_not_observed",
+        ),
+        (
+            "Device r/s %util\nsda 3 75\n",
+            false,
+            "measurement_unavailable",
+        ),
+        (
+            "Device r/s await %util\nsda 3 9.99 75\n",
+            true,
+            "incomplete_probe",
+        ),
+    ] {
+        let mut after = fixture(true);
+        after["collection"]["samples"][5]["stdout"] =
+            json!({"text": data, "at_byte_limit": truncated});
+        reports(path, after);
+        let report = checked(path, &flags, 1);
+        let limit = &report["limits"][0];
+        assert_eq!(limit["device"], "sda");
+        assert_eq!(limit["before"]["value"], 9.84);
+        assert_eq!(limit["reason"], reason);
+        assert!(limit["observed"].is_null());
+    }
+}
+
+#[test]
+fn interface_budgets_use_independent_peaks_and_replay_saved_settings() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][7]["stdout"]["text"] = json!(concat!(
+        "08:00:00 IFACE rxkB/s txkB/s\n",
+        "08:00:01 eth0 100.03 1.00\n",
+        "08:00:01 eth0.20 30.00 20.00\n",
+        "08:00:02 eth0 8.00 90.25\n",
+        "Average: eth0 990.00 0.00\n",
+    ));
+    let mut after = fixture(false);
+    after["collection"]["samples"][7]["stdout"]["text"] = json!(concat!(
+        "09:00:00 IFACE rxkB/s txkB/s\n",
+        "09:00:01 eth0 110.04 2.00\n",
+        "09:00:01 eth0.20 29.00 20.00\n",
+        "09:00:02 eth0 9.00 95.30\n",
+        "Average: eth0 999.00 999.00\n",
+    ));
+    reports(path, after);
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let receive = "--max-interface-receive-increase-kib-per-second";
+    let transmit = "--max-interface-transmit-increase-kib-per-second";
+    let traffic = "--max-interface-traffic-increase-kib-per-second";
+    let flags = [
+        receive,
+        "eth0=10.01",
+        transmit,
+        "eth0=5.05",
+        traffic,
+        "eth0=11.01",
+        traffic,
+        "eth0.20=0",
+    ];
+    let passed = checked(path, &flags, 0);
+    let rows = passed["limits"].as_array().unwrap();
+    assert_eq!(rows[0]["observed"], 10.01);
+    assert_eq!(rows[1]["observed"], 5.05);
+    assert_eq!(rows[1]["after"]["stdout_line"], 4);
+    let total = &rows[2];
+    assert_eq!(total["metric"], "interface_traffic");
+    assert_eq!(total["interface"], "eth0");
+    assert_eq!(total["probe"], "sar-dev");
+    assert_eq!(total["unit"], "kibibytes_per_second");
+    assert_eq!(total["before"]["value"], 101.03);
+    assert_eq!(total["after"]["value"], 112.04);
+    assert_eq!(total["after"]["text"], "09:00:01 eth0 110.04 2.00");
+    assert_eq!(total["observed"], 11.01);
+    assert_eq!(rows[3]["interface"], "eth0.20");
+    assert_eq!(rows[3]["delta"], -1.0);
+    assert_eq!(rows[3]["observed"], 0.0);
+
+    let saved = save_budget_settings(path, &flags);
+    assert!(saved.status.success(), "{saved:?}");
+    let settings: Value = serde_json::from_slice(&saved.stdout).unwrap();
+    assert_eq!(
+        settings["options"]["limits"][2],
+        json!({"metric":"interface_traffic","interface":"eth0","maximum":"11.01"})
+    );
+    fs::write(path.join("network settings.json"), saved.stdout).unwrap();
+    assert_eq!(
+        checked(path, &["--settings-file", "network settings.json"], 0),
+        passed
+    );
+
+    let failed = checked(path, &[traffic, "eth0=11.00", traffic, "lo=0"], 2);
+    assert_eq!(failed["limits"][0]["outcome"], "exceeded");
+    assert_eq!(failed["limits"][1]["reason"], "interface_not_observed");
+}
+
+#[test]
+fn interface_budgets_explain_unavailable_coverage_and_validate_targets() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let flag = "--max-interface-traffic-increase-kib-per-second";
+    for (options, message) in [
+        (&[flag, "10"][..], "requires INTERFACE=N"),
+        (&[flag, "eth 0=10"][..], "Use a sar interface name"),
+        (
+            &[flag, "eth0=10", flag, "eth0=20"][..],
+            "only once for the same target",
+        ),
+    ] {
+        let output = save_budget_settings(path, options);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+    }
+    let file = "invalid interfaces.json";
+    for (limit, message) in [
+        (
+            json!({"metric":"interface_traffic", "maximum":"0"}),
+            "requires a network interface name",
+        ),
+        (
+            json!({"metric":"device_busy", "interface":"eth0", "maximum":"0"}),
+            "Only interface limits",
+        ),
+    ] {
+        fs::write(
+            path.join(file),
+            json!({"schema_version":1, "options":{"limits":[limit]}}).to_string(),
+        )
+        .unwrap();
+        let output = triage_cli(path, "check-linux-triage", &["--settings-file", file]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+    }
+
+    let mut before = fixture(false);
+    before["collection"]["samples"][7]["stdout"]["text"] =
+        json!("08:00:00 IFACE rxkB/s txkB/s\n08:00:01 eth0 10.0 5.0\n");
+    for (data, truncated, reason) in [
+        (
+            "09:00:00 IFACE rxkB/s txkB/s\n09:00:01 eth0.20 10 6\n",
+            false,
+            "interface_not_observed",
+        ),
+        (
+            "09:00:00 IFACE rxkB/s\n09:00:01 eth0 40\n",
+            false,
+            "measurement_unavailable",
+        ),
+        (
+            "09:00:00 IFACE rxkB/s txkB/s\n09:00:01 eth0 40 60\n",
+            true,
+            "incomplete_probe",
+        ),
+    ] {
+        let mut after = fixture(false);
+        after["collection"]["samples"][7]["stdout"] =
+            json!({"text": data, "at_byte_limit": truncated});
+        reports(path, after);
+        fs::write(path.join("before report.json"), before.to_string()).unwrap();
+        let report = checked(path, &[flag, "eth0=0"], 1);
+        let limit = &report["limits"][0];
+        assert_eq!(limit["before"]["value"], 15.0);
+        assert_eq!(limit["reason"], reason);
+        assert!(limit["observed"].is_null());
+    }
+}
+
+#[test]
+fn process_cpu_budgets_match_the_exact_command_and_uid_across_pid_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][4]["stdout"]["text"] = json!(concat!(
+        "08:00:00 UID PID %CPU Command\n",
+        "08:00:01 1000 42 99.99 render:worker=video job\n",
+        "08:00:01 1000 43 80.00 render:worker=video job\n",
+        "08:00:01 0 44 400.00 render:worker=video job\n",
+        "Average: 1000 42 900.00 render:worker=video job\n",
+    ));
+    let mut after = fixture(false);
+    after["collection"]["samples"][4]["stdout"]["text"] = json!(concat!(
+        "09:00:00 UID PID %CPU Command\n",
+        "09:00:01 1000 77 225.01 render:worker=video job\n",
+        "09:00:01 1000 42 600.00 render:worker=video job 2\n",
+        "09:00:01 0 88 399.50 render:worker=video job\n",
+    ));
+    reports(path, after);
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let flag = "--max-process-cpu-increase-pp";
+    let options = [
+        flag,
+        "01000:render:worker=video job=125.02",
+        flag,
+        "0:render:worker=video job=0",
+    ];
+    let pass = checked(path, &options, 0);
+    let row = &pass["limits"][0];
+    let target = json!({"uid":1000,"command":"render:worker=video job"});
+    assert_eq!(row["process"], target);
+    assert_eq!(row["metric"], "process_cpu");
+    assert_eq!(row["probe"], "pidstat");
+    assert_eq!(row["unit"], "percentage_points");
+    assert_eq!(row["before"]["value"], 99.99);
+    assert_eq!(row["before"]["pid"], 42);
+    assert_eq!(row["after"]["pid"], 77);
+    assert_eq!(
+        row["after"]["text"],
+        "09:00:01 1000 77 225.01 render:worker=video job"
+    );
+    assert_eq!(row["observed"], 125.02);
+    assert_eq!(pass["limits"][1]["delta"], -0.50);
+    assert_eq!(pass["limits"][1]["observed"], 0.0);
+
+    let saved = save_budget_settings(path, &options);
+    assert!(saved.status.success(), "{saved:?}");
+    let settings: Value = serde_json::from_slice(&saved.stdout).unwrap();
+    assert_eq!(
+        settings["options"]["limits"][0],
+        json!({"metric":"process_cpu","process":target,"maximum":"125.02"})
+    );
+    fs::write(path.join("process budgets.json"), saved.stdout).unwrap();
+    assert_eq!(
+        checked(path, &["--settings-file", "process budgets.json"], 0),
+        pass
+    );
+    let failed = checked(path, &[flag, "1000:render:worker=video job=125.01"], 2);
+    assert_eq!(failed["limits"][0]["outcome"], "exceeded");
+}
+
+#[test]
+fn process_cpu_budgets_explain_incomplete_coverage_and_reject_invalid_selectors() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let flag = "--max-process-cpu-increase-pp";
+    for (options, message) in [
+        (&[flag, "1000=1"][..], "requires UID:COMMAND=N"),
+        (&[flag, "4294967296:worker=1"][..], "requires UID:COMMAND=N"),
+        (&[flag, "1000: =1"][..], "nonempty pidstat command"),
+        (
+            &[flag, "01000:worker=1", flag, "1000:worker=2"][..],
+            "only once for the same target",
+        ),
+    ] {
+        let output = save_budget_settings(path, options);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+    }
+    let file = "bad process settings.json";
+    for (limit, message) in [
+        (
+            json!({"metric":"process_cpu","maximum":"0"}),
+            "requires a process UID and command",
+        ),
+        (
+            json!({"metric":"cpu_busy","process":{"uid":1000,"command":"worker"},"maximum":"0"}),
+            "Only process CPU limits",
+        ),
+    ] {
+        fs::write(
+            path.join(file),
+            json!({"schema_version":1,"options":{"limits":[limit]}}).to_string(),
+        )
+        .unwrap();
+        let output = triage_cli(path, "check-linux-triage", &["--settings-file", file]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+    }
+
+    let mut before = fixture(false);
+    before["collection"]["samples"][4]["stdout"]["text"] =
+        json!("08:00:00 UID PID %CPU Command\n08:00:01 1000 42 20 worker\n");
+    for (owner, command, truncated, reason) in [
+        (0, "worker", false, "process_not_observed"),
+        (1000, "Worker", false, "process_not_observed"),
+        (1000, "worker", true, "incomplete_probe"),
+    ] {
+        let mut after = fixture(false);
+        after["collection"]["samples"][4]["stdout"] = json!({
+            "text": format!("09:00:00 UID PID %CPU Command\n09:00:01 {owner} 77 40 {command}\n"),
+            "at_byte_limit": truncated,
+        });
+        reports(path, after);
+        fs::write(path.join("before report.json"), before.to_string()).unwrap();
+        let report = checked(path, &[flag, "1000:worker=0"], 1);
+        let limit = &report["limits"][0];
+        assert_eq!(limit["before"]["pid"], 42);
+        assert_eq!(limit["reason"], reason);
+        assert!(limit["observed"].is_null());
+    }
+}
+
+#[test]
+fn logical_cpu_budgets_enforce_exact_limits_and_replay_saved_settings() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][3]["stdout"]["text"] = json!(concat!(
+        "08:00:00 CPU %idle %iowait %steal\n",
+        "08:00:01 002 54.92 3.00 2.00\n",
+        "08:00:01 0 20.00 0.00 0.00\n",
+        "08:00:01 10 5.00 0.00 0.00\n",
+        "08:00:02 2 80.00 13.12 3.00\n",
+    ));
+    let mut after = fixture(false);
+    after["collection"]["samples"][3]["stdout"]["text"] = json!(concat!(
+        "09:00:00 CPU %idle %iowait %steal\n",
+        "09:00:01 2 20.91 4.00 5.00\n",
+        "09:00:01 0 40.00 0.00 0.00\n",
+        "09:00:01 10 0.00 0.00 0.00\n",
+        "09:00:02 2 79.00 13.13 7.00\n",
+    ));
+    reports(path, after);
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let flags = [
+        "--max-cpu-busy-increase-pp",
+        "0",
+        "--max-logical-cpu-busy-increase-pp",
+        "02=30.01",
+        "--max-logical-cpu-busy-increase-pp",
+        "0=0",
+        "--max-logical-cpu-io-wait-increase-pp",
+        "2=0.01",
+        "--max-logical-cpu-steal-increase-pp",
+        "2=4",
+    ];
+    let passed = checked(path, &flags, 0);
+    let checks = passed["limits"].as_array().unwrap();
+    assert_eq!(checks[0]["probe"], "vmstat");
+    assert_eq!(checks[0]["delta"], 0.0);
+    assert!(checks[0].get("cpu").is_none());
+    assert_eq!(checks[1]["metric"], "logical_cpu_busy");
+    assert_eq!(checks[1]["cpu"], 2);
+    assert_eq!(checks[1]["probe"], "mpstat");
+    assert_eq!(checks[1]["unit"], "percentage_points");
+    assert_eq!(checks[1]["maximum"], 30.01);
+    assert_eq!(checks[1]["observed"], 30.01);
+    assert_eq!(checks[1]["before"]["value"], 40.08);
+    assert_eq!(checks[1]["before"]["text"], "08:00:01 002 54.92 3.00 2.00");
+    assert_eq!(checks[1]["after"]["value"], 70.09);
+    assert_eq!(checks[2]["cpu"], 0);
+    assert_eq!(checks[2]["delta"], -20.0);
+    assert_eq!(checks[2]["observed"], 0.0);
+    assert_eq!(checks[3]["observed"], 0.01);
+    assert_eq!(checks[3]["after"]["stdout_line"], 5);
+    assert_eq!(checks[4]["observed"], 4.0);
+    assert_eq!(checks[4]["after"]["stdout_line"], 5);
+
+    let saved = save_budget_settings(path, &flags);
+    assert!(saved.status.success(), "{saved:?}");
+    let settings: Value = serde_json::from_slice(&saved.stdout).unwrap();
+    assert_eq!(
+        settings["options"]["limits"][1],
+        json!({"metric":"logical_cpu_busy","cpu":2,"maximum":"30.01"})
+    );
+    fs::write(path.join("cpu settings.json"), saved.stdout).unwrap();
+    let replayed = checked(path, &["--settings-file", "cpu settings.json"], 0);
+    assert_eq!(replayed, passed);
+
+    let failed = checked(
+        path,
+        &[
+            "--max-logical-cpu-busy-increase-pp",
+            "2=30.00",
+            "--max-logical-cpu-steal-increase-pp",
+            "99=0",
+        ],
+        2,
+    );
+    assert_eq!(failed["outcome"], "exceeded");
+    assert_eq!(failed["limits"][0]["outcome"], "exceeded");
+    assert_eq!(failed["limits"][1]["reason"], "cpu_not_observed");
+}
+
+#[test]
+fn logical_cpu_budgets_explain_missing_measurements_and_incomplete_probes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][3]["stdout"]["text"] =
+        json!("08:00:00 CPU %idle %iowait %steal\n08:00:01 2 55 3 2\n");
+    let flags = ["--max-logical-cpu-busy-increase-pp", "2=0"];
+    for (data, truncated, reason) in [
+        (
+            "09:00:00 CPU %idle %iowait %steal\n09:00:01 20 25 0 0\n",
+            false,
+            "cpu_not_observed",
+        ),
+        (
+            "09:00:00 CPU %idle %iowait\n09:00:01 2 50 1\n",
+            false,
+            "measurement_unavailable",
+        ),
+        (
+            "09:00:00 CPU %idle %iowait %steal\n09:00:01 2 25 0 0\n",
+            true,
+            "incomplete_probe",
+        ),
+    ] {
+        let mut after = fixture(false);
+        after["collection"]["samples"][3]["stdout"] =
+            json!({"text": data, "at_byte_limit": truncated});
+        reports(path, after);
+        fs::write(path.join("before report.json"), before.to_string()).unwrap();
+        let report = checked(path, &flags, 1);
+        let limit = &report["limits"][0];
+        assert_eq!(limit["cpu"], 2);
+        assert_eq!(limit["before"]["value"], 40.0);
+        assert_eq!(limit["reason"], reason);
+        assert!(limit["delta"].is_null());
+    }
+}
+
+#[test]
+fn logical_cpu_budget_targets_are_validated_in_flags_and_settings() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let flag = "--max-logical-cpu-busy-increase-pp";
+    for (options, message) in [
+        (&[flag, "1"][..], "requires CPU=N"),
+        (&[flag, "-1=0"][..], "requires CPU=N"),
+        (&[flag, "4294967296=0"][..], "requires CPU=N"),
+        (&[flag, "2=100.01"][..], "from 0 to 100"),
+        (
+            &[flag, "2=1", flag, "02=2"][..],
+            "only once for the same target",
+        ),
+    ] {
+        for output in [
+            triage_cli(path, "check-linux-triage", options),
+            save_budget_settings(path, options),
+        ] {
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert!(
+                reply["error"].as_str().unwrap().contains(message),
+                "{reply}"
+            );
+        }
+    }
+    let file = "invalid cpu settings.json";
+    for (limit, message) in [
+        (
+            json!({"metric":"logical_cpu_busy", "maximum":"0"}),
+            "requires a logical CPU number",
+        ),
+        (
+            json!({"metric":"device_busy", "cpu":2, "maximum":"0"}),
+            "Only logical CPU limits support a CPU number",
+        ),
+    ] {
+        fs::write(
+            path.join(file),
+            json!({"schema_version":1, "options":{"limits":[limit]}}).to_string(),
+        )
+        .unwrap();
+        let output = triage_cli(path, "check-linux-triage", &["--settings-file", file]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+    }
+}
+
+#[test]
+fn rejects_invalid_disk_budget_targets_and_bounds_the_saved_settings() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    for (options, message) in [
+        (
+            &["--max-cpu-busy-increase-pp", "sda=1"][..],
+            "support a device",
+        ),
+        (
+            &["--max-device-busy-increase-pp", "=1"][..],
+            "iostat device name",
+        ),
+        (
+            &["--max-io-latency-increase-ms", "bad name=1"][..],
+            "iostat device name",
+        ),
+        (
+            &[
+                "--max-io-latency-increase-ms",
+                "sda=1",
+                "--max-io-latency-increase-ms",
+                "sda=2",
+            ][..],
+            "only once for the same target",
+        ),
+    ] {
+        let output = triage_cli(path, "check-linux-triage", options);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+        let saved = save_budget_settings(path, options);
+        assert_eq!(saved.status.code(), Some(1), "{saved:?}");
+        let reply: Value = serde_json::from_slice(&saved.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+    }
+    let settings_path = path.join("bad budget.json");
+    fs::write(
+        &settings_path,
+        json!({
+            "schema_version": 1,
+            "options": {"limits": [{"metric":"cpu_busy", "device":"sda", "maximum":"1.00"}]},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let output = triage_cli(
+        path,
+        "check-linux-triage",
+        &["--settings-file", "bad budget.json"],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("support a device"),
+        "{reply}"
+    );
+
+    let targets: Vec<_> = (0..200).map(|index| format!("disk{index}=1")).collect();
+    let mut options = vec!["--output-file", "too large.json"];
+    options.extend(
+        targets
+            .iter()
+            .flat_map(|target| ["--max-device-busy-increase-pp", target.as_str()]),
+    );
+    let oversized = save_budget_settings(path, &options);
+    assert_eq!(oversized.status.code(), Some(1), "{oversized:?}");
+    let reply: Value = serde_json::from_slice(&oversized.stderr).unwrap();
+    assert!(
+        reply["error"].as_str().unwrap().contains("exceed 16 KiB"),
+        "{reply}"
+    );
+    assert!(!path.join("too large.json").exists());
+}
+
+#[test]
+fn checks_numeric_triage_limits_and_writes_a_failed_report_without_replacing_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    reports(path, fixture(true));
+    let report = checked(
+        path,
+        &[
+            "--max-cpu-busy-increase-pp",
+            "32",
+            "--max-available-memory-drop-mib",
+            "214",
+            "--max-device-busy-increase-pp",
+            "55",
+            "--max-io-latency-increase-ms",
+            "0.15",
+            "--max-tcp-retransmits-increase-per-second",
+            "0.20",
+        ],
+        0,
+    );
+    assert_eq!(report["kind"], "w11term-linux-triage-check");
+    assert_eq!(report["outcome"], "passed");
+    assert_eq!(report["same_endpoint"], true);
+    assert_eq!(report["before"], "before report.json");
+    let limits = report["limits"].as_array().unwrap();
+    for (limit, expected) in limits.iter().zip([32.0, 214.0, 55.0, 0.15, 0.20]) {
+        assert_eq!(limit["observed"], expected, "{limit}");
+        assert_eq!(limit["outcome"], "passed");
+    }
+    assert_eq!(limits[0]["before"]["value"], 52.0);
+    assert_eq!(limits[0]["after"]["stdout_line"], 3);
+    assert_eq!(limits[0]["after"]["text"], "3 0 0 8 70 14 14 1 1");
+    assert_eq!(limits[1]["direction"], "drop");
+    assert_eq!(limits[1]["delta"], -214.0);
+    assert_eq!(limits[2]["after"]["subject"], "sda");
+    assert_eq!(limits[3]["unit"], "milliseconds");
+    assert_eq!(limits[4]["unit"], "events_per_second");
+
+    let save = [
+        "--max-device-busy-increase-pp",
+        "54.99",
+        "--output-file",
+        "check.json",
+    ];
+    assert_eq!(checked(path, &save, 2)["ok"], true);
+    let bytes = fs::read(path.join("check.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(saved["outcome"], "exceeded");
+    assert_eq!(saved["limits"][0]["observed"], 55.0);
+    let collision = triage_cli(path, "check-linux-triage", &save);
+    assert_eq!(collision.status.code(), Some(1), "{collision:?}");
+    assert_eq!(fs::read(path.join("check.json")).unwrap(), bytes);
+}
+
+#[test]
+fn triage_limits_show_unchanged_values_and_qualify_each_probe_independently() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut after = fixture(false);
+    reports(path, after.clone());
+    let unchanged = checked(path, &["--max-cpu-busy-increase-pp", "0"], 0);
+    assert_eq!(unchanged["limits"][0]["before"]["value"], 52.0);
+    assert_eq!(unchanged["limits"][0]["observed"], 0.0);
+
+    after["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device r/s await %util\nsda 3 9.84 20.01\n");
+    reports(path, after);
+    let below_display_precision = checked(path, &["--max-device-busy-increase-pp", "0"], 2);
+    assert_eq!(below_display_precision["limits"][0]["observed"], 0.01);
+    let comparison: Value = serde_json::from_slice(&compare(path, &[]).stdout).unwrap();
+    assert!(comparison["changes"].as_array().unwrap().is_empty());
+
+    after = fixture(true);
+    after["target"]["probes"][2]["sampling"] = json!("Different sample interval");
+    after["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device r/s await %util\nsdb 3 9.99 75\n");
+    after["collection"]["samples"][6]["stdout"]["text"] = json!("Missing available column");
+    reports(path, after);
+    let flags = [
+        "--max-cpu-busy-increase-pp",
+        "0",
+        "--max-device-busy-increase-pp",
+        "0",
+        "--max-available-memory-drop-mib",
+        "0",
+    ];
+    let report = checked(path, &flags, 1);
+    for (limit, reason) in report["limits"].as_array().unwrap().iter().zip([
+        "changed_recipe",
+        "different_subject",
+        "measurement_unavailable",
+    ]) {
+        assert_eq!(limit["reason"], reason);
+        assert_eq!(limit["outcome"], "inconclusive");
+        assert!(limit["observed"].is_null());
+    }
+    assert_eq!(report["limits"][1]["after"]["subject"], "sdb");
+    let exceeded = checked(
+        path,
+        &[
+            flags.as_slice(),
+            &["--max-tcp-retransmits-increase-per-second", "0.19"],
+        ]
+        .concat(),
+        2,
+    );
+    assert_eq!(exceeded["outcome"], "exceeded");
+    assert_eq!(exceeded["limits"][3]["observed"], 0.2);
+}
+
+#[test]
+fn triage_limits_require_the_same_endpoint_and_complete_selected_capture() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    for (section, key, value, reason) in [
+        (
+            "target",
+            "host_key_fingerprint",
+            json!("SHA256:other-fixture"),
+            "different_endpoint",
+        ),
+        (
+            "collection",
+            "supervisor_status",
+            json!(124),
+            "incomplete_collection",
+        ),
+        (
+            "collection",
+            "stopped_by_user",
+            json!(true),
+            "incomplete_collection",
+        ),
+    ] {
+        let mut after = fixture(true);
+        after[section][key] = value;
+        reports(path, after);
+        let report = checked(path, &["--max-cpu-busy-increase-pp", "0"], 1);
+        assert_eq!(report["limits"][0]["reason"], reason);
+        assert!(report["limits"][0]["delta"].is_null());
+    }
+    for (key, value) in [
+        (
+            "stdout",
+            json!({"text": "r b us sy id\n0 0 1 0 99\n1 0 70 14 16\n", "at_byte_limit": true}),
+        ),
+        ("exit_status", json!(1)),
+    ] {
+        let mut after = fixture(true);
+        after["collection"]["samples"][2][key] = value;
+        reports(path, after);
+        let report = checked(path, &["--max-cpu-busy-increase-pp", "0"], 1);
+        assert_eq!(report["limits"][0]["reason"], "incomplete_probe");
+        assert_eq!(report["limits"][0]["after"]["value"], 84.0);
+    }
+}
+
+#[test]
+fn triage_checks_reject_invalid_limits_before_opening_inputs() {
+    let directory = tempfile::tempdir().unwrap();
+    for (options, message) in [
+        (&[][..], "at least one"),
+        (
+            &["--max-cpu-busy-increase-pp", "100.01"][..],
+            "from 0 to 100",
+        ),
+        (
+            &["--max-tcp-retransmits-increase-per-second", "NaN"][..],
+            "nonnegative decimal",
+        ),
+        (
+            &["--max-io-latency-increase-ms", "1.005"][..],
+            "up to two decimal places",
+        ),
+        (
+            &["--max-available-memory-drop-mib", "-1"][..],
+            "nonnegative decimal",
+        ),
+        (
+            &[
+                "--max-cpu-busy-increase-pp",
+                "0",
+                "--max-cpu-busy-increase-pp",
+                "1",
+            ][..],
+            "only once",
+        ),
+    ] {
+        let output = triage_cli(directory.path(), "check-linux-triage", options);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+    }
 }
 
 fn reports(path: &Path, after: Value) {
@@ -159,6 +1272,468 @@ fn swapping_preserves_identity_of_paired_and_one_sided_observations() {
             before.observation_line(change, 0)
         );
     }
+}
+
+#[test]
+fn disk_comparison_reports_paired_peaks_unchanged_rows_and_one_sided_devices() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][5]["stdout"]["text"] = json!(concat!(
+        "Device r/s await aqu-sz %util\n",
+        "sda 3 9.84 0.50 20\n",
+        "sdb 3 1.00 0.00 18\n",
+    ));
+    let mut after = fixture(true);
+    after["collection"]["samples"][5]["stdout"]["text"] = json!(concat!(
+        "Device r/s await aqu-sz %util\n",
+        "nvme0n1 9 19.00 2.10 99\n",
+        "sda 3 9.99 0.50 26\n",
+        "Device: r/s await aqu-sz %util\n",
+        "sda 3 8.00 0.40 25\n",
+    ));
+    reports(path, after.clone());
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let summary = &compare(path, &[]);
+    assert!(summary.status.success(), "{summary:?}");
+    let summary: Value = serde_json::from_slice(&summary.stdout).unwrap();
+    assert!(summary.get("scope").is_none());
+    assert!(change(&summary, "Peak device busy time")["delta"].is_null());
+
+    let output = compare(path, &["--scope", "disks"]);
+    assert!(output.status.success(), "{output:?}");
+    let disks: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(disks["scope"], "disks");
+    assert_eq!(disks["changes"].as_array().unwrap().len(), 9);
+    assert_eq!(disks["changed_checks"].as_array().unwrap().len(), 1);
+    assert_eq!(disks["changed_checks"][0]["id"], "iostat");
+
+    let busy = change(&disks, "sda · Peak device busy time");
+    assert_eq!(
+        busy["disk"],
+        json!({"device": "sda", "metric": "device_busy", "comparable": true})
+    );
+    assert_eq!(busy["delta"]["amount"], 6.0);
+    assert_eq!(busy["before"]["evidence"]["stdout_line"], 2);
+    assert_eq!(
+        busy["after"]["evidence"],
+        json!({"stdout_line": 3, "text": "sda 3 9.99 0.50 26"})
+    );
+    let same_queue = change(&disks, "sda · Peak average disk queue");
+    assert_eq!(same_queue["disk"]["comparable"], true);
+    assert!(same_queue["delta"].is_null());
+    let missing_after = change(&disks, "sdb · Peak device busy time");
+    assert_eq!(missing_after["disk"]["comparable"], false);
+    assert!(missing_after["after"]["value"].is_null());
+    assert!(missing_after["delta"].is_null());
+    let missing_before = change(&disks, "nvme0n1 · Peak device busy time");
+    assert!(missing_before["before"]["evidence"].is_null());
+    assert_eq!(missing_before["after"]["evidence"]["stdout_line"], 2);
+
+    let text = compare(path, &["--scope", "disks", "--format", "text"]);
+    assert!(text.status.success(), "{text:?}");
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("Disk measurements · 9"));
+    assert!(text.contains("After · 26.0% · iostat stdout line 3"));
+    assert!(text.contains("Delta · +6.0 pp"));
+
+    for mismatch in ["endpoint", "recipe", "truncated"] {
+        let mut after = after.clone();
+        match mismatch {
+            "endpoint" => after["target"]["host_key_fingerprint"] = json!("SHA256:other"),
+            "recipe" => after["target"]["probes"][5]["sampling"] = json!("Different recipe"),
+            _ => after["collection"]["samples"][5]["stdout"]["at_byte_limit"] = json!(true),
+        }
+        fs::write(path.join("after report.json"), after.to_string()).unwrap();
+        let output = compare(path, &["--scope", "disks"]);
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let busy = change(&report, "sda · Peak device busy time");
+        assert_eq!(busy["disk"]["comparable"], false);
+        assert!(busy["delta"].is_null());
+        assert_eq!(busy["after"]["value"], "26.0%");
+    }
+}
+
+#[test]
+fn interface_comparison_pairs_interval_peaks_without_combining_separate_times() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][7]["stdout"]["text"] = json!(concat!(
+        "11:11:12 AM IFACE rxkB/s txkB/s %ifutil\n",
+        "11:11:13 AM eth0 100.00 1.00 1\n",
+        "11:11:14 AM eth0 5.00 90.00 1\n",
+        "11:11:14 AM br0 7.00 2.00 1\n",
+        "11:11:14 AM lo 0.50 0.50 0\n",
+        "Average: eth0 999.00 999.00 99\n",
+    ));
+    let mut after = fixture(true);
+    after["collection"]["samples"][7]["stdout"]["text"] = json!(concat!(
+        "21:11:12 IFACE rxkB/s txkB/s %ifutil\n",
+        "21:11:13 eth0 110.00 2.00 1\n",
+        "21:11:14 eth0 7.00 95.00 1\n",
+        "21:11:14 br1 10.00 1.00 1\n",
+        "21:11:14 lo 0.50 0.50 0\n",
+        "Average: eth0 1000.00 1000.00 99\n",
+    ));
+    for (report, start) in [
+        (&mut before, "2026-01-02T11:11:12Z"),
+        (&mut after, "2026-07-02T21:11:12Z"),
+    ] {
+        let start = chrono::DateTime::parse_from_rfc3339(start)
+            .unwrap()
+            .timestamp_millis();
+        let collection = &mut report["collection"];
+        collection["started_unix_ms"] = json!(start);
+        collection["finished_unix_ms"] = json!(start + 5000);
+        collection["samples"][7]["started_unix_ms"] = json!(start);
+        collection["samples"][7]["finished_unix_ms"] = json!(start + 5000);
+    }
+    reports(path, after.clone());
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let output = compare(path, &["--scope", "interfaces"]);
+    assert!(output.status.success(), "{output:?}");
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["scope"], "interfaces");
+    assert_eq!(result["changes"].as_array().unwrap().len(), 12);
+    assert_eq!(result["changed_checks"].as_array().unwrap().len(), 1);
+    assert_eq!(result["changed_checks"][0]["id"], "sar-dev");
+    let rx = change(&result, "eth0 · Peak receive rate");
+    let tx = change(&result, "eth0 · Peak transmit rate");
+    let total = change(&result, "eth0 · Peak interface traffic");
+    assert_eq!(
+        rx["interface"],
+        json!({"name": "eth0", "metric": "interface_receive", "comparable": true})
+    );
+    assert_eq!(rx["delta"]["amount"], 10.0);
+    assert_eq!(tx["delta"]["amount"], 5.0);
+    assert_eq!(
+        tx["after"]["evidence"],
+        json!({"stdout_line": 3, "text": "21:11:14 eth0 7.00 95.00 1"})
+    );
+    assert_eq!(total["before"]["value"], "101.00 KiB/s");
+    assert_eq!(total["after"]["value"], "112.00 KiB/s");
+    assert_eq!(total["delta"]["amount"], 11.0);
+    assert_eq!(total["after"]["evidence"]["stdout_line"], 2);
+    assert!(total.get("disk").is_none());
+    let unchanged = change(&result, "lo · Peak interface traffic");
+    assert_eq!(unchanged["interface"]["comparable"], true);
+    assert!(unchanged["delta"].is_null());
+    let removed = change(&result, "br0 · Peak receive rate");
+    assert_eq!(removed["interface"]["comparable"], false);
+    assert!(removed["after"]["evidence"].is_null());
+    let added = change(&result, "br1 · Peak transmit rate");
+    assert!(added["before"]["value"].is_null());
+
+    let output = compare(path, &["--scope", "interfaces", "--format", "text"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Interface measurements · 12"));
+    let time = chrono::DateTime::parse_from_rfc3339("2026-07-02T21:11:14Z")
+        .unwrap()
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m-%d %H:%M:%S %:z");
+    assert!(text.contains(&format!(
+        "After · 95.00 KiB/s · sar-dev stdout line 3 · {time}"
+    )));
+    assert!(text.contains("3 | 21:11:14 eth0 7.00 95.00 1"));
+    assert!(text.contains("Delta · +5.00 KiB/s"));
+
+    after["collection"]["samples"][7]["stdout"]["at_byte_limit"] = json!(true);
+    fs::write(path.join("after report.json"), after.to_string()).unwrap();
+    let output = compare(path, &["--scope", "interfaces"]);
+    assert!(output.status.success(), "{output:?}");
+    let partial: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let tx = change(&partial, "eth0 · Peak transmit rate");
+    assert_eq!(tx["interface"]["comparable"], false);
+    assert!(tx["delta"].is_null());
+    assert_eq!(tx["after"]["evidence"]["stdout_line"], 3);
+}
+
+#[test]
+fn logical_cpu_comparison_pairs_independent_peaks_and_keeps_incomparable_evidence() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][3]["stdout"]["text"] = json!(concat!(
+        "11:11:12 AM CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle\n",
+        "11:11:13 AM all 80 0 20 0 0 0 0 0 0 0\n",
+        "11:11:13 AM 10 30 0 10 4 0 0 1 0 0 55\n",
+        "11:11:13 AM 2 20 0 20 3 0 0 2 0 0 55\n",
+        "11:11:14 AM 2 10 0 10 12 0 0 6 0 0 62\n",
+        "11:11:14 AM 3 0 0 0 0.01 0 0 0 0 0 100\n",
+        "Average: 2 80 0 20 0 0 0 0 0 0 0\n",
+    ));
+    let mut after = fixture(true);
+    after["collection"]["samples"][3]["stdout"]["text"] = json!(concat!(
+        "21:11:12 CPU %idle %iowait %steal\n",
+        "21:11:13 2 21 4 5\n",
+        "21:11:13 10 55 4 1\n",
+        "21:11:14 2 65 12 8\n",
+        "21:11:14 4 100 0.03 0\n",
+        "21:11:15 CPU %idle %iowait\n",
+        "21:11:15 5 97 3\n",
+    ));
+    reports(path, after.clone());
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let options = ["--scope", "cpus"];
+    let read = || {
+        let output = compare(path, &options);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let report = read();
+    assert_eq!(report["scope"], "cpus");
+    assert_eq!(report["changed_checks"][0]["id"], "mpstat");
+    let cpu_ids: Vec<_> = report["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["cpu"]["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(cpu_ids, [2, 2, 2, 3, 3, 3, 4, 4, 5, 10, 10, 10]);
+    let busy = change(&report, "CPU 2 · Peak busy time");
+    assert_eq!(
+        busy["cpu"],
+        json!({"id":2,"metric":"logical_cpu_busy","comparable":true})
+    );
+    assert_eq!(
+        busy["delta"],
+        json!({"amount":30.0,"unit":"percentage_points"})
+    );
+    assert_eq!(busy["before"]["value"], "40.0%");
+    assert_eq!(busy["after"]["value"], "70.0%");
+    assert_eq!(
+        busy["before"]["evidence"],
+        json!({"stdout_line":4,"text":"11:11:13 AM 2 20 0 20 3 0 0 2 0 0 55"})
+    );
+    assert_eq!(busy["after"]["evidence"]["stdout_line"], 2);
+    let wait = change(&report, "CPU 2 · Peak I/O wait");
+    assert_eq!(wait["cpu"]["metric"], "logical_cpu_io_wait");
+    assert_eq!(wait["before"]["evidence"]["stdout_line"], 5);
+    assert_eq!(wait["after"]["evidence"]["stdout_line"], 4);
+    assert_eq!(wait["cpu"]["comparable"], true);
+    assert!(wait["delta"].is_null());
+    let steal = change(&report, "CPU 2 · Peak steal time");
+    assert_eq!(steal["delta"]["amount"], 2.0);
+    let offline = change(&report, "CPU 3 · Peak busy time");
+    assert_eq!(offline["before"]["value"], "0.0%");
+    assert_eq!(offline["cpu"]["comparable"], false);
+    assert!(offline["after"]["value"].is_null());
+
+    let output = compare(path, &["--scope", "cpus", "--format", "text"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Logical CPU measurements · 12"));
+    assert!(text.contains("Delta · +30.0 pp"));
+    assert!(text.contains("After · 70.0% · mpstat stdout line 2"));
+
+    let mut truncated = after.clone();
+    truncated["collection"]["samples"][3]["stdout"]["at_byte_limit"] = json!(true);
+    let mut other_host = after.clone();
+    other_host["target"]["host_key_fingerprint"] = json!("SHA256:different-fixture-key");
+    after["target"]["probes"][3]["sampling"] = json!("Different interval");
+    for incomplete in [truncated, other_host, after] {
+        fs::write(path.join("after report.json"), incomplete.to_string()).unwrap();
+        let report = read();
+        let busy = change(&report, "CPU 2 · Peak busy time");
+        assert_eq!(busy["cpu"]["comparable"], false);
+        assert_eq!(busy["after"]["value"], "70.0%");
+        assert!(busy["delta"].is_null());
+    }
+}
+
+#[test]
+fn process_comparison_pairs_command_and_owner_with_each_peaks_pid() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][4]["stdout"]["text"] = json!(concat!(
+        "Linux (8 CPU)\n",
+        "11:59:58 PM UID PID %usr %system %CPU CPU Command\n",
+        "11:59:59 PM 1000 42 90.00 30.50 120.50 2 worker alpha\n",
+        "11:59:59 PM 1000 43 90.00 0.00 90.00 3 worker alpha\n",
+        "11:59:59 PM 0 44 20.00 0.00 20.00 3 worker alpha\n",
+        "12:00:00 AM 1000 45 75.00 0.00 75.00 3 worker  alpha\n",
+        "12:00:00 AM 1000 46 0.00 0.00 0.00 3 sleeper\n",
+        "12:00:01 AM 1000 49 100.00 0.00 100.00 3 worker alpha\n",
+        "Average: 1000 42 500.00 0.00 500.00 - worker alpha\n",
+    ));
+    let mut after = fixture(false);
+    after["collection"]["samples"][4]["stdout"]["text"] = json!(concat!(
+        "17:00:00 UID PID %CPU CPU Command\n",
+        "17:00:01 1000 77 160.50 2 worker alpha\n",
+        "17:00:01 0 78 20.00 3 worker alpha\n",
+        "17:00:02 1000 42 10.00 3 different command\n",
+        "17:00:02 1000 100 12.00 1 sleeper\n",
+        "17:00:02 1000 0 999.00 2 invalid pid\n",
+    ));
+    reports(path, after.clone());
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let read = || {
+        let output = compare(path, &["--scope", "processes"]);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let report = read();
+    assert_eq!(report["scope"], "processes");
+    assert!(report.get("filter").is_none());
+    assert_eq!(report["changed_checks"][0]["id"], "pidstat");
+    let rows = report["changes"].as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(
+        rows[0]["title"],
+        "worker alpha · UID 1000 · Peak process CPU"
+    );
+    assert_eq!(
+        rows[0]["process"],
+        json!({"command":"worker alpha","uid":1000,"comparable":true})
+    );
+    assert_eq!(
+        rows[0]["delta"],
+        json!({"amount":40.0,"unit":"percentage_points"})
+    );
+    assert_eq!(rows[0]["before"]["pid"], 42);
+    assert_eq!(rows[0]["after"]["pid"], 77);
+    assert_eq!(rows[0]["before"]["evidence"]["stdout_line"], 3);
+    let intervals = &rows[0]["before"]["intervals"];
+    assert_eq!(intervals["reported"], 3);
+    assert_eq!(intervals["complete"], true);
+    let observed = intervals["observations"].as_array().unwrap();
+    assert_eq!(observed.len(), 2);
+    assert_eq!(observed[0]["interval"], 1);
+    assert_eq!(observed[0]["recorded_clock"], "23:59:59");
+    assert_eq!(observed[0]["pid"], 42);
+    assert_eq!(observed[0]["cpu_percent"], 120.5);
+    assert_eq!(observed[1]["interval"], 3);
+    assert_eq!(observed[1]["recorded_clock"], "00:00:01");
+    assert_eq!(observed[1]["pid"], 49);
+    assert_eq!(observed[1]["stdout_line"], 8);
+    assert_eq!(
+        rows[0]["after"]["evidence"]["text"],
+        "17:00:01 1000 77 160.50 2 worker alpha"
+    );
+    let one_sided = change(&report, "worker  alpha · UID 1000 · Peak process CPU");
+    assert_eq!(one_sided["before"]["pid"], 45);
+    assert_eq!(one_sided["process"]["comparable"], false);
+    assert!(one_sided["after"]["value"].is_null());
+    assert_eq!(one_sided["after"]["intervals"]["reported"], 2);
+    assert_eq!(one_sided["after"]["intervals"]["observations"], json!([]));
+    assert_eq!(
+        change(&report, "worker alpha · UID 0 · Peak process CPU")["before"]["pid"],
+        44
+    );
+    assert_eq!(
+        change(&report, "sleeper · UID 1000 · Peak process CPU")["delta"]["amount"],
+        12.0
+    );
+    assert!(change(&report, "different command · UID 1000 · Peak process CPU")["delta"].is_null());
+
+    let output = compare(path, &["--scope", "processes", "--format", "text"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Process CPU measurements · 5"));
+    assert!(text.contains("After · 160.5% · PID 77 · pidstat stdout line 2"));
+    assert!(text.contains("Before · Process observed in 2 of 3 reported intervals"));
+    assert!(text.contains("Interval 3 · 00:00:01 · 100.0% · PID 49 · pidstat output line 8"));
+
+    let query = " WORKER pid 77 ";
+    let output = compare(
+        path,
+        &["--scope", "processes", "--changes-only", "--query", query],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let filtered: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        filtered["filter"],
+        json!({"query": query, "changes_only": true})
+    );
+    assert_eq!(filtered["changes"], json!([rows[0]]));
+    assert_eq!(filtered["changed_checks"], report["changed_checks"]);
+
+    let output = compare(path, &["--scope", "processes", "--changes-only"]);
+    assert!(output.status.success(), "{output:?}");
+    let changed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(changed["changes"].as_array().unwrap().len(), 4);
+    assert!(
+        changed["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["process"]["uid"] == 1000)
+    );
+    assert!(
+        changed["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["title"] == "different command · UID 1000 · Peak process CPU")
+    );
+
+    let options = [
+        "--scope",
+        "processes",
+        "--changes-only",
+        "--query",
+        "pid 78",
+    ];
+    let no_match = compare(path, &options);
+    assert!(no_match.status.success(), "{no_match:?}");
+    let no_match: Value = serde_json::from_slice(&no_match.stdout).unwrap();
+    assert_eq!(no_match["changes"], json!([]));
+    assert_eq!(no_match["changed_checks"], json!([]));
+    let text = compare(path, &[options.as_slice(), &["--format", "text"]].concat());
+    assert!(text.status.success(), "{text:?}");
+    assert!(
+        String::from_utf8(text.stdout)
+            .unwrap()
+            .contains("No matching triage comparisons.")
+    );
+
+    let mut incomplete = after.clone();
+    incomplete["collection"]["samples"][4]["stdout"]["at_byte_limit"] = json!(true);
+    incomplete["collection"]["samples"][4]["stdout"]["text"] = json!(format!(
+        "{}17:00:03 1000 77 990.00 2 worker al",
+        after["collection"]["samples"][4]["stdout"]["text"]
+            .as_str()
+            .unwrap()
+    ));
+    let mut stderr_limit = incomplete.clone();
+    stderr_limit["collection"]["samples"][4]["status"] = json!("output-limit");
+    stderr_limit["collection"]["samples"][4]["stdout"]["at_byte_limit"] = json!(false);
+    stderr_limit["collection"]["samples"][4]["stderr"]["at_byte_limit"] = json!(true);
+    after["target"]["probes"][4]["sampling"] = json!("Different sampling");
+    for (index, report) in [incomplete, stderr_limit, after].into_iter().enumerate() {
+        fs::write(path.join("after report.json"), report.to_string()).unwrap();
+        let result = read();
+        let row = change(&result, "worker alpha · UID 1000 · Peak process CPU");
+        assert_eq!(result["changes"].as_array().unwrap().len(), 5);
+        assert_eq!(row["process"]["comparable"], false);
+        assert_eq!(row["after"]["pid"], 77);
+        assert_eq!(row["after"]["intervals"]["complete"], index == 2);
+        assert_eq!(row["after"]["intervals"]["reported"], 2);
+        assert!(row["delta"].is_null());
+    }
+}
+
+#[test]
+fn triage_query_matches_summary_probe_and_status_and_limits_exported_checks() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    reports(path, fixture(true));
+    let output = compare(path, &["--query", "DENIED dmesg", "--changes-only"]);
+    assert!(output.status.success(), "{output:?}");
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let titles: Vec<_> = result["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["dmesg check status", "dmesg coverage"]);
+    assert_eq!(result["changed_checks"].as_array().unwrap().len(), 1);
+    assert_eq!(result["changed_checks"][0]["id"], "dmesg");
 }
 
 #[test]

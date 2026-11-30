@@ -32,6 +32,54 @@ pub(super) struct HistoryPage {
     comparison: Option<compare::Panel>,
 }
 
+impl HistoryPage {
+    pub(super) fn shows_command(&self, pane: u64, link: CommandLink) -> bool {
+        self.pane == pane
+            && self.selected == Some((link.generation, link.id))
+            && self.comparison.is_none()
+    }
+}
+
+#[derive(Clone)]
+struct CommandLogMenu {
+    pane: u64,
+    link: CommandLink,
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for CommandLogMenu {
+    fn eq(&self, other: &Self) -> bool {
+        self.pane == other.pane && self.link == other.link
+    }
+}
+
+struct CommandLogButton;
+
+impl Component for CommandLogButton {
+    type Input = CommandLogMenu;
+    type Message = ();
+
+    fn create(_: &Self::Input, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &Self::Input, _: &mut ViewContext<Self>) -> View {
+        let CommandLogMenu { pane, link, sender } = input.clone();
+        let label = "Logs around command…";
+        Button::new()
+            .style(ButtonStyle::Subtle)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .automation_name(label)
+            .content(label)
+            .menu(health::LogDestination::menu(sender, move |destination| {
+                Message::History(Action::InPane(
+                    pane,
+                    HistoryAction::OpenLogs(link, destination),
+                ))
+            }))
+    }
+}
+
 struct SaveDraft {
     target: (u64, u64),
     name: String,
@@ -67,6 +115,7 @@ pub enum HistoryAction {
     ExportOutput((u64, u64)),
     ShowOutput((u64, u64)),
     OpenDirectory((u64, u64)),
+    OpenLogs(CommandLink, health::LogDestination),
     LookUpManual((u64, u64)),
     Compare(CompareRequest),
     Insert((u64, u64)),
@@ -399,7 +448,11 @@ fn elapsed_label(ms: u64) -> String {
 
 pub(super) fn timestamp_label(ms: u64) -> Option<String> {
     let time = chrono::DateTime::from_timestamp_millis(i64::try_from(ms).ok()?)?;
-    Some(time.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+    Some(
+        time.with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M:%S %:z")
+            .to_string(),
+    )
 }
 
 fn timing_label(entry: &CompletedCommand) -> String {
@@ -984,6 +1037,10 @@ impl TerminalApp {
                 }
                 return;
             }
+            HistoryAction::OpenLogs(link, destination) => {
+                self.open_command_history_logs(id, pane, link, destination, ctx);
+                return;
+            }
             HistoryAction::LookUpManual(target) => {
                 if page.selected == Some(target)
                     && let Some(text) = selected_command(&frame, Some(target))
@@ -1221,6 +1278,21 @@ impl TerminalApp {
                 .text_wrapping(TextWrapping::Wrap)
                 .into()
         });
+        let log_menu = selected
+            .filter(|entry| {
+                w11term::ssh::health::LogRange::cover_command(entry.timing).is_ok()
+                    && self.history_log_session(pane, generation).is_some()
+            })
+            .map_or_else(View::empty, |entry| {
+                View::component::<CommandLogButton>(CommandLogMenu {
+                    pane,
+                    link: CommandLink {
+                        generation,
+                        id: entry.id,
+                    },
+                    sender: ctx.sender(),
+                })
+            });
         let comparison = self.history_reference_view(pane, generation, selected, ctx);
         let save = match (&page.save, save_target) {
             (Some(draft), Some(target)) if draft.target == target => saved_commands::name_form(
@@ -1371,6 +1443,7 @@ impl TerminalApp {
                                     .text(heading)
                                     .text_wrapping(TextWrapping::Wrap),
                                 timing,
+                                log_menu,
                                 directory,
                                 comparison,
                                 Button::new()

@@ -158,6 +158,9 @@ pub enum Authentication {
         certificate: Option<Box<PathBuf>>,
     },
     Password,
+    WindowsVault {
+        credential_ref: crate::credential_vault::CredentialRef,
+    },
     KeyboardInteractive,
 }
 
@@ -1257,6 +1260,10 @@ impl DiagnosticLaunch {
             "Supply absolute paths for a saved diagnostic"
         );
         let kind = before.kind;
+        ensure!(
+            comparison_paths.is_empty() || kind.supports_comparison(),
+            "Open this saved diagnostic individually"
+        );
         let after = (!comparison_paths.is_empty()).then_some(Artifact {
             kind,
             paths: comparison_paths,
@@ -1356,6 +1363,13 @@ impl DiagnosticLaunch {
         matches!(
             self,
             Self::Compare { .. }
+                | Self::Open(Artifact {
+                    kind: DiagnosticKind::TriageComparisonBundle
+                        | DiagnosticKind::HealthComparison
+                        | DiagnosticKind::HealthHistoryComparison
+                        | DiagnosticKind::HealthLogComparison,
+                    ..
+                })
                 | Self::SyscallWithReports { after: Some(_), .. }
                 | Self::CpuWithReports { after: Some(_), .. }
                 | Self::PacketWithReports { after: Some(_), .. }
@@ -1420,6 +1434,14 @@ impl Options {
             let diagnostic_kind = match arg.as_str() {
                 "--open-cpu-profile" => Some(DiagnosticKind::CpuProfile),
                 "--open-triage-report" => Some(DiagnosticKind::TriageReport),
+                "--open-triage-comparison" => Some(DiagnosticKind::TriageComparisonBundle),
+                "--open-health-snapshot" => Some(DiagnosticKind::HealthSnapshot),
+                "--open-health-comparison" => Some(DiagnosticKind::HealthComparison),
+                "--open-health-history" => Some(DiagnosticKind::HealthHistory),
+                "--open-health-history-comparison" => Some(DiagnosticKind::HealthHistoryComparison),
+                "--open-health-handles" => Some(DiagnosticKind::HealthProcessHandles),
+                "--open-health-log" => Some(DiagnosticKind::HealthLog),
+                "--open-health-log-comparison" => Some(DiagnosticKind::HealthLogComparison),
                 "--open-packet-capture" => Some(DiagnosticKind::PacketCapture),
                 "--open-syscall-trace" => Some(DiagnosticKind::SyscallTrace),
                 _ => None,
@@ -1448,7 +1470,7 @@ impl Options {
             match arg.as_str() {
                 "--help" | "-h" => {
                     println!(
-                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
+                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-triage-comparison PATH\n  w11term --open-health-snapshot PATH [--compare-with PATH]\n  w11term --open-health-comparison PATH\n  w11term --open-health-history PATH [--compare-with PATH]\n  w11term --open-health-history-comparison PATH\n  w11term --open-health-handles PATH [--compare-with PATH]\n  w11term --open-health-log PATH [--compare-with PATH]\n  w11term --open-health-log-comparison PATH\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
                     );
                     return Ok(None);
                 }
@@ -1652,6 +1674,7 @@ impl Options {
                             Authentication::AgentCertificate { .. } => "agent-certificate",
                             Authentication::Identity { .. } => "identity",
                             Authentication::Password => "password",
+                            Authentication::WindowsVault { .. } => "windows-vault",
                             Authentication::KeyboardInteractive => "keyboard-interactive",
                         }
                     );
@@ -2281,6 +2304,26 @@ mod tests {
         for (option, kind) in [
             ("--open-cpu-profile", DiagnosticKind::CpuProfile),
             ("--open-triage-report", DiagnosticKind::TriageReport),
+            (
+                "--open-triage-comparison",
+                DiagnosticKind::TriageComparisonBundle,
+            ),
+            ("--open-health-snapshot", DiagnosticKind::HealthSnapshot),
+            (
+                "--open-health-handles",
+                DiagnosticKind::HealthProcessHandles,
+            ),
+            ("--open-health-comparison", DiagnosticKind::HealthComparison),
+            ("--open-health-history", DiagnosticKind::HealthHistory),
+            ("--open-health-log", DiagnosticKind::HealthLog),
+            (
+                "--open-health-log-comparison",
+                DiagnosticKind::HealthLogComparison,
+            ),
+            (
+                "--open-health-history-comparison",
+                DiagnosticKind::HealthHistoryComparison,
+            ),
             ("--open-packet-capture", DiagnosticKind::PacketCapture),
             ("--open-syscall-trace", DiagnosticKind::SyscallTrace),
         ] {
@@ -2288,7 +2331,9 @@ mod tests {
             assert_eq!(launch.initial_profile, None);
             assert_eq!(launch.source, Source::Demo);
             assert!(launch.startup_workspace.is_none());
-            let Some(DiagnosticLaunch::Open(artifact)) = launch.diagnostic else {
+            let diagnostic = launch.diagnostic.expect("saved diagnostic launch");
+            assert_eq!(diagnostic.is_comparison(), !kind.supports_comparison());
+            let DiagnosticLaunch::Open(artifact) = diagnostic else {
                 panic!("Expected to open {kind:?}");
             };
             assert_eq!(artifact.kind, kind);
@@ -2670,9 +2715,30 @@ mod tests {
         assert_eq!(after.kind, before.kind);
         assert_eq!(before.paths, [std::path::absolute("before.pcap").unwrap()]);
         assert_eq!(after.paths, [std::path::absolute("after.pcapng").unwrap()]);
+        for (flag, kind) in [
+            ("--open-health-snapshot", DiagnosticKind::HealthSnapshot),
+            ("--open-health-history", DiagnosticKind::HealthHistory),
+        ] {
+            let health = parse(&[flag, "before.json", compare, "after.json"])
+                .unwrap()
+                .unwrap();
+            let Some(DiagnosticLaunch::Compare { before, after }) = health.diagnostic else {
+                panic!("Expected an SSH Health comparison for {flag}");
+            };
+            assert_eq!(before.kind, kind);
+            assert_eq!(after.kind, before.kind);
+            assert_eq!(before.paths, [std::path::absolute("before.json").unwrap()]);
+            assert_eq!(after.paths, [std::path::absolute("after.json").unwrap()]);
+        }
         for args in [
             &[compare, "after.folded"][..],
             &["--open-cpu-profile", "before.folded", compare],
+            &[
+                "--open-health-comparison",
+                "comparison.json",
+                compare,
+                "after.json",
+            ],
             &[
                 "--open-packet-capture",
                 "before.pcap",

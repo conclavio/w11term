@@ -2,7 +2,7 @@
 use crate::https::{self, Request};
 use crate::sftp::{apply_mark_of_the_web, digest_hex, normalize_sha256};
 use anyhow::{Context, Result, bail, ensure};
-use chrono::DateTime;
+use chrono::{DateTime, Local};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{io::Write, path::Path, time::Duration};
@@ -208,7 +208,8 @@ fn parse_release(json: &[u8]) -> Result<Latest> {
     asset(CHECKSUM)?;
     let published = DateTime::parse_from_rfc3339(&release.published_at)
         .context("Reading the GitHub release date")?
-        .format("%Y-%m-%d")
+        .with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M:%S %:z")
         .to_string();
     Ok(Latest {
         commit,
@@ -264,7 +265,7 @@ mod tests {
         json!({
             "tag_name": "build-09ad0eb3a2c5",
             "target_commitish": "09ad0eb3a2c55c52e84667fdf5add693b8d19fab",
-            "published_at": "2026-11-27T23:41:58Z",
+            "published_at": "2026-11-27T00:05:00Z",
             "draft": false,
             "prerelease": false,
             "html_url": "https://example.test/release",
@@ -279,7 +280,13 @@ mod tests {
     fn discovers_the_uploaded_package_under_the_fixed_repository() {
         let latest = parse_release(&serde_json::to_vec(&release()).unwrap()).unwrap();
         assert_eq!(latest.archive_bytes, 45_038_313);
-        assert_eq!(latest.published, "2026-11-27");
+        let published =
+            DateTime::parse_from_str(&latest.published, "%Y-%m-%d %H:%M:%S %:z").unwrap();
+        let expected = DateTime::parse_from_rfc3339("2026-11-27T00:05:00Z")
+            .unwrap()
+            .with_timezone(&Local);
+        assert_eq!(published, expected);
+        assert_eq!(published.offset(), expected.offset());
         assert_eq!(
             latest.page(),
             "https://github.com/conclavio/w11term/releases/tag/build-09ad0eb3a2c5"

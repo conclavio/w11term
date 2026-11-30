@@ -949,6 +949,19 @@ fn prefix(line: &str, fallback: Option<u32>) -> (Option<u32>, Option<Stamp>, &st
     (pid, None, line)
 }
 
+/// Read the absolute timestamp of one source record, including resumed calls.
+pub fn record_timestamp(line: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let (_, stamp, _) = prefix(line, None);
+    let Stamp {
+        ns,
+        basis: TimeBasis::Epoch,
+    } = stamp?
+    else {
+        return None;
+    };
+    chrono::DateTime::from_timestamp((ns / 1_000_000_000) as i64, (ns % 1_000_000_000) as u32)
+}
+
 fn parse_stamp(token: &str, integral_delta: bool) -> Option<Stamp> {
     if token.contains(':') {
         let (hours, rest) = token.split_once(':')?;

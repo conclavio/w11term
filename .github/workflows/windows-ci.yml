@@ -93,6 +93,9 @@ jobs:
           python -m pip install --only-binary=:all: --target $env:PYTHONPATH paramiko==4.0.0
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked --features ui-smoke --test player_ssh key_second_factor:: -- --ignored --test-threads=1
+      - name: Verify SSH password references with Windows Credential Manager
+        run: |
+          cargo test --locked --features ui-smoke --test player_ssh windows_vault:: -- --ignored --test-threads=1
       - name: Copy Unicode text through the real OSC 52 clipboard path
         run: |
           Set-Clipboard -Value 'w11term clipboard fixture'
@@ -188,6 +191,12 @@ jobs:
       - *checkout
       - name: Verify samples, deadline and cleanup with Linux shell utilities
         run: python3 tests/linux-triage.py
+      - name: Read live Health counters and mounts on Linux
+        run: python3 tests/linux-health.py
+      - name: Verify the Docker container inspector
+        run: python3 tests/linux-docker-inspect.py
+      - name: Verify the systemd service inspector
+        run: python3 tests/linux-systemd-inspect.py
       - name: Verify CPU profile identity, byte limits, deadline and cleanup
         run: python3 tests/linux-cpu-profile.py
       - name: Verify CPU command arguments, exit status and cleanup
@@ -202,6 +211,15 @@ jobs:
           fi
           python3 tests/linux-cpu-profile.py --live
           python3 tests/linux-cpu-launch.py --live
+
+  linux-service-runs:
+    name: Systemd service runs and timers on Ubuntu 26.04
+    runs-on: ubuntu-26.04
+    timeout-minutes: 4
+    steps:
+      - *checkout
+      - name: Verify native systemd invocation listings and timer schedules
+        run: python3 tests/linux-systemd-inspect.py --journal-and-timers-only
 
   linux-packet-capture:
     name: Linux loopback packet capture

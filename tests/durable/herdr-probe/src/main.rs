@@ -2,6 +2,8 @@
 #[allow(dead_code)]
 #[path = "../../../../src/durable/herdr.rs"]
 mod herdr;
+#[path = "../../../../src/linux_boot.rs"]
+mod linux_boot;
 
 use anyhow::{Context, Result, ensure};
 use herdr::{Client, Entry, Target, Viewer};

@@ -1,6 +1,10 @@
 use super::*;
-use crate::app::text_diff::{Difference, Edit};
+use crate::app::{
+    log_text::TimestampFormat,
+    text_diff::{Difference, Edit},
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::fmt::Write as _;
 use w11term::sftp::{FileTail, FileTextMatch, PermissionReview};
@@ -12,6 +16,7 @@ pub enum PreviewKind {
     Text,
     Image,
     Tail,
+    Log,
     Properties,
     Checksum(u64),
 }
@@ -47,6 +52,7 @@ pub(super) struct EntryPreview {
     kind: PreviewKind,
     content: Contents,
     text_match: Option<MatchPreview>,
+    markdown: Option<markdown::Preview>,
     full_text: bool,
     checksum_available: bool,
     permissions: Permissions,
@@ -54,6 +60,7 @@ pub(super) struct EntryPreview {
     opening_link: bool,
     comparison: Option<Comparison>,
     tail: Option<TailView>,
+    log: Option<log_document::Document>,
     status: Option<String>,
     pub(super) cancel: TransferCancel,
     // Terminal output can re-render the window while the user selects text.
@@ -80,6 +87,7 @@ struct TailView {
     read: Option<TailRead>,
     end: ElementRef<Grid>,
     scroll_pending: bool,
+    timestamps: TimestampFormat,
 }
 
 impl TailView {
@@ -92,6 +100,26 @@ impl TailView {
             self.scroll_pending = false;
         }
     }
+}
+
+fn display_tail(tail: &FileTail, timestamps: TimestampFormat) -> Cow<'_, str> {
+    if timestamps == TimestampFormat::Server {
+        return Cow::Borrowed(&tail.text);
+    }
+    let mut display = String::with_capacity(tail.text.len());
+    for (index, line) in tail.text.split_inclusive('\n').enumerate() {
+        if index == 0 && tail.partial_first_line {
+            display.push_str(line);
+        } else {
+            let contents = line
+                .strip_suffix("\r\n")
+                .or_else(|| line.strip_suffix('\n'))
+                .unwrap_or(line);
+            display.push_str(&timestamps.for_line(contents));
+            display.push_str(&line[contents.len()..]);
+        }
+    }
+    Cow::Owned(display)
 }
 
 struct ImagePreview {
@@ -384,10 +412,14 @@ impl EntryPreview {
         &self,
         pane: u64,
         files: &FileDrawer,
+        ssh: &SshOptions,
         named_profile: bool,
         context: &ViewContext<TerminalApp>,
     ) -> View {
         let generation = files.generation;
+        if let Some(log) = &self.log {
+            return log.dialog(pane, generation, self.serial, ssh, context);
+        }
         let revision = files.listing_revision;
         let picking = files.picking.is_some();
         self.view
@@ -400,12 +432,16 @@ impl EntryPreview {
                     .text_match
                     .as_ref()
                     .filter(|hits| text_compare.is_none() && !hits.lines.is_empty());
+                let markdown = self.markdown.as_ref().filter(|_| self.editable());
+                let formatted = markdown.filter(|markdown| markdown.shown);
                 let body = match &self.content {
+                    Contents::Ready(_) if let Some(markdown) = formatted => markdown.view(),
                     Contents::Loading => TextBlock::new()
                         .text(match self.kind {
                             PreviewKind::Text => "Loading preview…",
                             PreviewKind::Image => "Loading image preview…",
                             PreviewKind::Tail => "Reading the end of the file…",
+                            PreviewKind::Log => unreachable!("log documents have their own dialog"),
                             PreviewKind::Properties => "Loading properties…",
                             PreviewKind::Checksum(_) => "Calculating SHA-256 over SFTP…",
                         })
@@ -418,6 +454,7 @@ impl EntryPreview {
                             PreviewKind::Image => {
                                 ("sftp-image-error", "Could not preview this image.")
                             }
+                            PreviewKind::Log => unreachable!("log documents have their own dialog"),
                             PreviewKind::Tail => {
                                 ("sftp-tail-error", "Could not read the file tail.")
                             }
@@ -456,6 +493,10 @@ impl EntryPreview {
                     }
                     Contents::Image(image) => image.view(self.target.name()),
                     Contents::Tail(tail) => {
+                        let timestamps = self
+                            .tail
+                            .as_ref()
+                            .map_or_else(TimestampFormat::default, |view| view.timestamps);
                         let size = format!("File size  {} bytes", tail.file_size);
                         let summary = if tail.omitted_prefix {
                             format!("{size} · Earlier text omitted")
@@ -464,13 +505,15 @@ impl EntryPreview {
                         };
                         StackPanel::new().spacing(6.0).children((
                             TextBlock::new().text(summary),
-                            self.full_text_view(&tail.text),
+                            self.full_text_view(&display_tail(tail, timestamps)),
                         ))
                     }
                 };
                 let serial = self.serial;
                 let body_key = if text_compare.is_some() {
                     "text-comparison".to_owned()
+                } else if formatted.is_some() {
+                    "markdown".to_owned()
                 } else if self.full_text {
                     "full-document".to_owned()
                 } else if let Some(hits) = matches {
@@ -478,7 +521,42 @@ impl EntryPreview {
                 } else {
                     "document".to_owned()
                 };
-                let mut fields = vec![KeyedView::new(body_key, body)];
+                let mut fields = Vec::new();
+                if let Some(markdown) = markdown {
+                    let toggle = |label: &str, formatted, selected| {
+                        Button::new()
+                            .automation_name(format!("Markdown {label}"))
+                            .style(if selected {
+                                ButtonStyle::Accent
+                            } else {
+                                ButtonStyle::Subtle
+                            })
+                            .on_click(context.callback(move |_| {
+                                Message::Files(FileAction::Markdown(
+                                    pane,
+                                    generation,
+                                    serial,
+                                    markdown::Action::Show(formatted),
+                                ))
+                            }))
+                            .content(label)
+                    };
+                    fields.push(KeyedView::new(
+                        "markdown-mode",
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(6.0)
+                            .children((
+                                toggle(
+                                    "Source",
+                                    false,
+                                    !markdown.shown && (matches.is_none() || self.full_text),
+                                ),
+                                toggle("Preview", true, markdown.shown),
+                            )),
+                    ));
+                }
+                fields.push(KeyedView::new(body_key, body));
                 if matches!(self.kind, PreviewKind::Text | PreviewKind::Checksum(_))
                     && matches!(self.content, Contents::Ready(_))
                 {
@@ -515,11 +593,37 @@ impl EntryPreview {
                     let manual = tail.read == Some(TailRead::Manual);
                     let ready = !matches!(self.content, Contents::Loading);
                     fields.push(KeyedView::new(
+                        "tail-timestamps",
+                        CheckBox::new()
+                            .is_enabled(matches!(self.content, Contents::Tail(_)))
+                            .is_checked(tail.timestamps == TimestampFormat::Windows)
+                            .on_is_checked_changed(context.callback(move |enabled| {
+                                Message::Files(FileAction::SetTailLocalTimestamps(
+                                    pane, generation, serial, enabled,
+                                ))
+                            }))
+                            .content("Windows local timestamps"),
+                    ));
+                    fields.push(KeyedView::new(
                         "tail-actions",
                         StackPanel::new()
                             .orientation(Orientation::Horizontal)
                             .spacing(6.0)
                             .children((
+                                Button::new()
+                                    .is_enabled(ready && !manual && !following)
+                                    .on_click(context.callback({
+                                        let target = self.target.clone();
+                                        move |_| {
+                                            Message::Files(FileAction::Preview(
+                                                pane,
+                                                generation,
+                                                target.clone(),
+                                                PreviewKind::Log,
+                                            ))
+                                        }
+                                    }))
+                                    .content("Open full log…"),
                                 Button::new()
                                     .is_enabled(ready && !manual)
                                     .on_click(context.callback(move |_| {
@@ -547,7 +651,7 @@ impl EntryPreview {
                             )),
                     ));
                 }
-                if let Some(hits) = matches {
+                if let Some(hits) = matches.filter(|_| formatted.is_none()) {
                     if !self.full_text && hits.lines.len() > 1 {
                         let nav_button = |label, forward, enabled| {
                             Button::new()
@@ -589,7 +693,8 @@ impl EntryPreview {
                                 "Back to match"
                             }),
                     ));
-                } else if text_compare.is_none() && self.text_match.is_some() {
+                } else if formatted.is_none() && text_compare.is_none() && self.text_match.is_some()
+                {
                     fields.insert(
                         0,
                         KeyedView::new(
@@ -754,6 +859,7 @@ impl EntryPreview {
                     .close_button_text(match self.kind {
                         PreviewKind::Text | PreviewKind::Image => "Close preview",
                         PreviewKind::Tail => "Close tail",
+                        PreviewKind::Log => unreachable!("log documents have their own dialog"),
                         PreviewKind::Properties => "Close properties",
                         PreviewKind::Checksum(_) if matches!(self.content, Contents::Loading) => {
                             "Cancel calculation"
@@ -831,6 +937,7 @@ impl EntryPreview {
         let (name, id) = match self.kind {
             PreviewKind::Text | PreviewKind::Image => ("File contents", "sftp-preview-text"),
             PreviewKind::Tail => ("File tail", "sftp-file-tail"),
+            PreviewKind::Log => unreachable!("log documents have their own renderer"),
             PreviewKind::Properties => ("File properties", "sftp-properties-text"),
             PreviewKind::Checksum(_) => ("SHA-256 digest", "sftp-checksum-text"),
         };
@@ -919,7 +1026,14 @@ impl FileDrawer {
             "Open the file listing before starting a preview"
         );
         let path = self.checked_target_path(&target)?;
+        let mut log = None;
         let operation = match kind {
+            PreviewKind::Log => {
+                ensure!(target.is_regular_file(), "Select a regular file");
+                let (document, operation) = log_document::Document::open(path);
+                log = Some(document);
+                operation
+            }
             PreviewKind::Text | PreviewKind::Image | PreviewKind::Tail => {
                 ensure!(target.is_regular_file(), "Select a regular file to preview");
                 match kind {
@@ -946,12 +1060,15 @@ impl FileDrawer {
         };
         self.end_filter_edit();
         self.dialog_serial = self.dialog_serial.wrapping_add(1);
+        let markdown = (kind == PreviewKind::Text && markdown::file_name(target.name()))
+            .then(markdown::Preview::default);
         self.preview = Some(EntryPreview {
             serial: self.dialog_serial,
             target,
             kind,
             content: Contents::Loading,
             text_match: None,
+            markdown,
             full_text: false,
             checksum_available: false,
             permissions: Permissions::Unavailable,
@@ -959,11 +1076,86 @@ impl FileDrawer {
             opening_link: false,
             comparison: None,
             tail: (kind == PreviewKind::Tail).then(TailView::default),
+            log,
             status: None,
             cancel: TransferCancel::default(),
             view: OnceCell::new(),
         });
         Ok((self.dialog_serial, operation))
+    }
+
+    pub(super) fn poll_log(
+        &mut self,
+        pane: u64,
+        session: &Session,
+        serial: u64,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        if self.pending.is_some() {
+            return;
+        }
+        if let Some(preview) = self
+            .preview
+            .as_mut()
+            .filter(|preview| preview.serial == serial)
+            && let Some(log) = &mut preview.log
+            && let Some(operation) = log.poll()
+            && let Err(error) = self.job(pane, session, operation, Step::Log(serial), context)
+        {
+            self.update_log(pane, serial, Err(format!("{error:#}")), context);
+        }
+    }
+
+    pub(super) fn update_log(
+        &mut self,
+        pane: u64,
+        serial: u64,
+        reply: Result<Value, String>,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        if let Some(preview) = self
+            .preview
+            .as_mut()
+            .filter(|preview| preview.serial == serial)
+            && let Some(log) = &mut preview.log
+        {
+            log.finish_capture(
+                reply,
+                log_document::Request {
+                    pane,
+                    generation: self.generation,
+                    serial,
+                    cancel: preview.cancel.clone(),
+                    context,
+                },
+            );
+        }
+    }
+
+    pub(super) fn log_action(
+        &mut self,
+        pane: u64,
+        serial: u64,
+        action: log_document::Action,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        if let Some(preview) = self
+            .preview
+            .as_mut()
+            .filter(|preview| preview.serial == serial)
+            && let Some(log) = &mut preview.log
+        {
+            log.act(
+                action,
+                log_document::Request {
+                    pane,
+                    generation: self.generation,
+                    serial,
+                    cancel: preview.cancel.clone(),
+                    context,
+                },
+            );
+        }
     }
 
     pub(super) fn finish_preview(&mut self, serial: u64, reply: Result<Value, String>) {
@@ -985,6 +1177,7 @@ impl FileDrawer {
                 _ => Err("Missing text in the SFTP preview reply".into()),
             },
             PreviewKind::Image => ImagePreview::from_reply(&value).map(Contents::Image),
+            PreviewKind::Log => unreachable!("log snapshots use update_log"),
             PreviewKind::Tail => serde_json::from_value(value)
                 .map(Contents::Tail)
                 .map_err(|error| format!("Invalid file tail reply. {error}")),
@@ -1095,6 +1288,23 @@ impl FileDrawer {
             preview.view.take();
         }
         Some(Operation::PreviewTail { path })
+    }
+
+    pub(super) fn set_tail_local_timestamps(&mut self, serial: u64, enabled: bool) {
+        if let Some(preview) = self
+            .preview
+            .as_mut()
+            .filter(|preview| preview.serial == serial)
+            && let Some(tail) = preview.tail.as_mut()
+            && enabled != (tail.timestamps == TimestampFormat::Windows)
+        {
+            tail.timestamps = if enabled {
+                TimestampFormat::Windows
+            } else {
+                TimestampFormat::Server
+            };
+            preview.view.take();
+        }
     }
 
     pub(super) fn set_tail_follow(
@@ -1266,6 +1476,66 @@ impl FileDrawer {
         } else {
             self.status = notice;
         }
+    }
+
+    pub(super) fn markdown_action(
+        &mut self,
+        pane: u64,
+        serial: u64,
+        action: markdown::Action,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        let Some(preview) = self
+            .preview
+            .as_mut()
+            .filter(|preview| preview.serial == serial)
+        else {
+            return;
+        };
+        let (Contents::Ready(text), Some(markdown)) = (&preview.content, &mut preview.markdown)
+        else {
+            return;
+        };
+        match action {
+            markdown::Action::Show(shown) if preview.comparison.is_none() => {
+                markdown.shown = shown;
+                if !shown {
+                    preview.full_text = true;
+                } else if markdown.result.is_none() && !markdown.parsing {
+                    markdown.parsing = true;
+                    let source = text.clone();
+                    let cancel = preview.cancel.clone();
+                    let generation = self.generation;
+                    let parsed = move |result| {
+                        Message::Files(FileAction::Markdown(
+                            pane,
+                            generation,
+                            serial,
+                            markdown::Action::Parsed(result),
+                        ))
+                    };
+                    context.spawn_background_with_rejection(
+                        move |_| {
+                            parsed(
+                                markdown::Document::parse(&source, &cancel)
+                                    .map(Arc::new)
+                                    .map_err(|error| format!("{error:#}")),
+                            )
+                        },
+                        parsed(Err(
+                            "Markdown preview worker unavailable. Reopen the file to try again."
+                                .into(),
+                        )),
+                    );
+                }
+            }
+            markdown::Action::Parsed(result) if markdown.parsing => {
+                markdown.parsing = false;
+                markdown.result = Some(result);
+            }
+            _ => return,
+        }
+        preview.view.take();
     }
 
     pub(super) fn show_full_preview(&mut self, serial: u64, full: bool) {
@@ -1619,7 +1889,12 @@ impl FileDrawer {
         if self.preview.take().is_some() {
             if matches!(
                 self.pending.as_ref().map(|p| &p.step),
-                Some(Step::Preview(_) | Step::CompareReference(..) | Step::OpenLinkTarget(_))
+                Some(
+                    Step::Preview(_)
+                        | Step::Log(_)
+                        | Step::CompareReference(..)
+                        | Step::OpenLinkTarget(_)
+                )
             ) {
                 self.pending.take();
             }

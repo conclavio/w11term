@@ -261,6 +261,7 @@ impl TerminalApp {
                             &draft.identity,
                             &draft.certificate,
                             &draft.agent_fingerprint,
+                            None,
                         )?;
                         options.agent_pipe =
                             ssh_agent_pipe(&options.authentication, &draft.agent_pipe)?;
@@ -400,7 +401,7 @@ pub(super) fn view(
                 TextBlock::new().text("Authentication"),
                 ComboBox::new()
                     .automation_name("Authentication")
-                    .items_source(SSH_AUTH_LABELS)
+                    .items_source(SSH_AUTH_LABELS[..WINDOWS_VAULT_AUTH].iter().copied())
                     .selected_index(draft.authentication)
                     .horizontal_alignment(HorizontalAlignment::Stretch)
                     .on_selection_changed(actions.authentication.clone()),

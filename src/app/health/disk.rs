@@ -1,0 +1,508 @@
+use super::*;
+use std::collections::BTreeMap;
+use w11term::ssh::health::{BlockIoSample, DiskUsage, Mount, RemotePath};
+
+pub enum Action {
+    DeviceMounts {
+        pane: u64,
+        generation: u64,
+        device: Device,
+    },
+    BackToDevices(Arc<()>),
+    Mount {
+        pane: u64,
+        generation: u64,
+        device_number: Option<(u32, u32)>,
+        mount_id: u32,
+        path: RemotePath,
+    },
+    Child(Arc<()>, RemotePath),
+    Up(Arc<()>),
+    Retry(Arc<()>),
+    Stop(Arc<()>),
+    Mounts(Arc<()>),
+    Finished(Arc<()>, Result<Box<DiskUsage>, String>),
+}
+
+pub use w11term::ssh::health::saved::history::DeviceId as Device;
+
+pub(super) struct DeviceMounts {
+    device: Device,
+    visit: Arc<()>,
+}
+
+impl DeviceMounts {
+    pub(super) fn available(&self, snapshot: &Snapshot) -> bool {
+        self.device.exists(snapshot)
+    }
+
+    fn number(&self) -> (u32, u32) {
+        self.device.number
+    }
+
+    pub(super) fn view(&self, health: &Panel, ctx: &ViewContext<TerminalApp>) -> View {
+        let visit = self.visit.clone();
+        let back = Button::new()
+            .style(ButtonStyle::Subtle)
+            .on_click(ctx.callback(move |_| message(Action::BackToDevices(visit.clone()))))
+            .content("Back to Disk I/O");
+        let name = diagnostics::safe_text(&String::from_utf8_lossy(&self.device.name));
+        let (major, minor) = self.number();
+        let body = match health.reading.as_ref() {
+            Some(reading) if self.available(&reading.snapshot) => {
+                if let Some(scan) = &health.disk {
+                    scan.view(ctx)
+                } else if let Some(rows) = reading.mounts.for_device(self.number()) {
+                    ItemsRepeater::new().virtual_source(rows.clone()).into()
+                } else {
+                    caption("No matching mountpoints in the latest sample.").into()
+                }
+            }
+            _ => caption("The selected block device changed or is unavailable.").into(),
+        };
+        StackPanel::new().spacing(5.0).children((
+            back,
+            detail(&name, &format!("Device {major}:{minor}")),
+            body,
+        ))
+    }
+}
+
+#[derive(Clone)]
+struct Location {
+    mount_id: u32,
+    device_number: Option<(u32, u32)>,
+    root: RemotePath,
+    directory: RemotePath,
+}
+
+pub(super) struct Navigation {
+    location: Location,
+    ticket: Arc<()>,
+    revision: u64,
+    phase: Phase,
+}
+
+enum Phase {
+    Scanning {
+        _cancel: oneshot::Sender<()>,
+    },
+    Stopped,
+    Failed(String),
+    Ready {
+        usage: Arc<DiskUsage>,
+        rows: VirtualSource,
+    },
+}
+
+fn message(action: Action) -> Message {
+    Message::Health(super::Action::Disk(action))
+}
+
+fn path_label(path: &str) -> String {
+    diagnostics::safe_text(path).replace('\t', "\\t")
+}
+
+pub(super) struct MountRows {
+    pub(super) all: VirtualSource,
+    devices: BTreeMap<(u32, u32), VirtualSource>,
+}
+
+impl MountRows {
+    pub(super) fn new(
+        mounts: &[Mount],
+        block_io: Option<&BlockIoSample>,
+        previous: Option<&Self>,
+        connection: Connection,
+        sender: LocalSender<Message>,
+    ) -> Self {
+        let all = mount_rows(
+            mounts.iter(),
+            previous.map(|old| &old.all),
+            connection,
+            None,
+            sender.clone(),
+        );
+        let mut grouped: BTreeMap<_, Vec<_>> = block_io
+            .into_iter()
+            .flat_map(|sample| sample.readings(None))
+            .map(|device| (device.identifier, Vec::new()))
+            .collect();
+        for mount in mounts {
+            if let Some(group) = mount
+                .device_number
+                .and_then(|number| grouped.get_mut(&number))
+            {
+                group.push(mount);
+            }
+        }
+        let devices = grouped
+            .into_iter()
+            .filter(|(_, mounts)| !mounts.is_empty())
+            .map(|(number, mounts)| {
+                let source = mount_rows(
+                    mounts.into_iter(),
+                    previous.and_then(|old| old.for_device(number)),
+                    connection,
+                    Some(number),
+                    sender.clone(),
+                );
+                (number, source)
+            })
+            .collect();
+        Self { all, devices }
+    }
+
+    pub(super) fn for_device(&self, number: (u32, u32)) -> Option<&VirtualSource> {
+        self.devices.get(&number)
+    }
+}
+
+fn mount_rows<'a>(
+    mounts: impl Iterator<Item = &'a Mount>,
+    old: Option<&VirtualSource>,
+    connection: Connection,
+    device_number: Option<(u32, u32)>,
+    sender: LocalSender<Message>,
+) -> VirtualSource {
+    let mounts: Vec<_> = mounts
+        .map(|mount| {
+            let label = path_label(&mount.path.display());
+            let filesystem = diagnostics::safe_text(&mount.filesystem);
+            let size = mount.space.as_ref().map_or(filesystem.clone(), |space| {
+                format!(
+                    "{filesystem} · {} free of {}",
+                    bytes(space.available),
+                    bytes(space.total)
+                )
+            });
+            (mount.id, mount.path.clone(), label, size)
+        })
+        .collect();
+    let len = mounts.len();
+    let revision = old.map_or(0, |old| {
+        old.key_revision().wrapping_add(u64::from(old.len() != len))
+    });
+    VirtualSource::new(
+        revision,
+        len,
+        |index| index.to_string(),
+        move |index| {
+            let (id, path, label, size) = &mounts[index];
+            let mount_id = *id;
+            let path = path.clone();
+            disk_row(
+                &format!("Scan disk {label}"),
+                label,
+                size,
+                sender.callback(move |_| {
+                    message(Action::Mount {
+                        pane: connection.pane,
+                        generation: connection.generation,
+                        device_number,
+                        mount_id,
+                        path: path.clone(),
+                    })
+                }),
+            )
+        },
+    )
+}
+
+fn disk_row(name: &str, label: &str, value: &str, action: Callback<()>) -> View {
+    Button::new()
+        .automation_name(name)
+        .style(ButtonStyle::Subtle)
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .horizontal_content_alignment(HorizontalAlignment::Stretch)
+        .padding(Thickness::xy(6.0, 0.0))
+        .on_click(action)
+        .content(detail(label, value))
+}
+
+impl Navigation {
+    pub(super) fn scanning(&self) -> bool {
+        matches!(self.phase, Phase::Scanning { .. })
+    }
+
+    pub(super) fn mount_exists(&self, mounts: &[Mount]) -> bool {
+        mounts.iter().any(|mount| {
+            mount.id == self.location.mount_id
+                && mount.path == self.location.root
+                && self
+                    .location
+                    .device_number
+                    .is_none_or(|number| mount.device_number == Some(number))
+        })
+    }
+
+    fn apply(&mut self, result: Result<Box<DiskUsage>, String>, sender: LocalSender<Message>) {
+        self.phase = match result {
+            Ok(usage) => {
+                let usage: Arc<DiskUsage> = Arc::from(usage);
+                let data = usage.clone();
+                let ticket = self.ticket.clone();
+                let rows = VirtualSource::new(
+                    self.revision,
+                    usage.directories.len(),
+                    |index| index.to_string(),
+                    move |index| {
+                        let directory = &data.directories[index];
+                        let path = directory.path.clone();
+                        let label = path_label(&path.name());
+                        let ticket = ticket.clone();
+                        disk_row(
+                            &format!("Scan directory {label}"),
+                            &label,
+                            &bytes(directory.allocated_bytes),
+                            sender.callback(move |_| {
+                                message(Action::Child(ticket.clone(), path.clone()))
+                            }),
+                        )
+                    },
+                );
+                Phase::Ready { usage, rows }
+            }
+            Err(error) => Phase::Failed(error),
+        };
+    }
+
+    pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        let ticket = self.ticket.clone();
+        let mounts = Button::new()
+            .style(ButtonStyle::Subtle)
+            .on_click(ctx.callback(move |_| message(Action::Mounts(ticket.clone()))))
+            .content("Mounts");
+        let ticket = self.ticket.clone();
+        let up = Button::new()
+            .style(ButtonStyle::Subtle)
+            .is_enabled(self.location.directory != self.location.root)
+            .on_click(ctx.callback(move |_| message(Action::Up(ticket.clone()))))
+            .content("Up");
+        let ticket = self.ticket.clone();
+        let control = if self.scanning() {
+            Button::new()
+                .on_click(ctx.callback(move |_| message(Action::Stop(ticket.clone()))))
+                .content("Stop disk scan")
+        } else {
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .on_click(ctx.callback(move |_| message(Action::Retry(ticket.clone()))))
+                .content("Rescan")
+        };
+        let body: View = match &self.phase {
+            Phase::Scanning { .. } => caption("Scanning allocated disk space…").into(),
+            Phase::Stopped => caption("Disk scan stopped").into(),
+            Phase::Failed(error) => caption(&triage::display_output(error)).into(),
+            Phase::Ready { usage, rows } => {
+                let coverage = if usage.partial {
+                    "Partial disk scan"
+                } else {
+                    "Disk scan complete"
+                };
+                let summary = usage.total.map_or(coverage.to_owned(), |total| {
+                    format!("{coverage} · {} allocated", bytes(total))
+                });
+                let description = if usage.directories.is_empty() {
+                    "No directories reported"
+                } else {
+                    "Largest directories"
+                };
+                StackPanel::new().spacing(3.0).children((
+                    caption(&summary),
+                    TextBlock::new().text(description),
+                    ItemsRepeater::new().virtual_source(rows.clone()),
+                ))
+            }
+        };
+        StackPanel::new().spacing(6.0).children((
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(3.0)
+                .children((mounts, up, control)),
+            TextBlock::new()
+                .text(path_label(&self.location.directory.display()))
+                .text_wrapping(TextWrapping::Wrap),
+            body,
+        ))
+    }
+}
+
+impl TerminalApp {
+    pub(super) fn health_disk_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        let health = &self.health;
+        if !health.open {
+            return;
+        }
+        let Some(connection) = health.connection else {
+            return;
+        };
+        let action = match action {
+            Action::DeviceMounts {
+                pane,
+                generation,
+                device,
+            } => {
+                if health.device_mounts.is_none()
+                    && health.expanded[Resource::BlockIo as usize]
+                    && connection == (Connection { pane, generation })
+                    && self.profile_connection()
+                        == Some(flame_graph::Connection { pane, generation })
+                    && health.reading.as_ref().is_some_and(|reading| {
+                        device.exists(&reading.snapshot)
+                            && reading.mounts.for_device(device.number).is_some()
+                    })
+                {
+                    self.health.disk = None;
+                    self.health.device_mounts = Some(DeviceMounts {
+                        device,
+                        visit: Arc::new(()),
+                    });
+                }
+                return;
+            }
+            Action::BackToDevices(visit) => {
+                if health
+                    .device_mounts
+                    .as_ref()
+                    .is_some_and(|scope| Arc::ptr_eq(&scope.visit, &visit))
+                {
+                    self.health.disk = None;
+                    self.health.device_mounts = None;
+                }
+                return;
+            }
+            action => action,
+        };
+        let scope = if let Some(device) = &health.device_mounts {
+            if !health
+                .reading
+                .as_ref()
+                .is_some_and(|reading| device.available(&reading.snapshot))
+            {
+                return;
+            }
+            Some(device.number())
+        } else if health.expanded[Resource::Disk as usize] {
+            None
+        } else {
+            return;
+        };
+        let location = match action {
+            Action::Mount {
+                pane,
+                generation,
+                device_number,
+                mount_id,
+                path,
+            } if scope == device_number
+                && connection == (Connection { pane, generation })
+                && health.reading.as_ref().is_some_and(|reading| {
+                    reading.snapshot.mounts.iter().any(|mount| {
+                        mount.id == mount_id
+                            && mount.path == path
+                            && scope.is_none_or(|number| mount.device_number == Some(number))
+                    })
+                }) =>
+            {
+                Location {
+                    mount_id,
+                    device_number,
+                    root: path.clone(),
+                    directory: path,
+                }
+            }
+            Action::Mount { .. } => return,
+            action => {
+                let Some(disk) = self.health.disk.as_mut() else {
+                    return;
+                };
+                match action {
+                    Action::Child(ticket, path)
+                        if Arc::ptr_eq(&ticket, &disk.ticket)
+                            && matches!(&disk.phase, Phase::Ready { usage, .. } if usage.directories.iter().any(|entry| entry.path == path)) =>
+                    {
+                        Location {
+                            directory: path,
+                            ..disk.location.clone()
+                        }
+                    }
+                    Action::Up(ticket)
+                        if Arc::ptr_eq(&ticket, &disk.ticket)
+                            && disk.location.directory != disk.location.root =>
+                    {
+                        let Some(parent) = disk.location.directory.parent() else {
+                            return;
+                        };
+                        Location {
+                            directory: parent,
+                            ..disk.location.clone()
+                        }
+                    }
+                    Action::Retry(ticket)
+                        if Arc::ptr_eq(&ticket, &disk.ticket) && !disk.scanning() =>
+                    {
+                        disk.location.clone()
+                    }
+                    Action::Stop(ticket)
+                        if Arc::ptr_eq(&ticket, &disk.ticket) && disk.scanning() =>
+                    {
+                        disk.phase = Phase::Stopped;
+                        return;
+                    }
+                    Action::Mounts(ticket) if Arc::ptr_eq(&ticket, &disk.ticket) => {
+                        self.health.disk = None;
+                        return;
+                    }
+                    Action::Finished(ticket, result)
+                        if Arc::ptr_eq(&ticket, &disk.ticket) && disk.scanning() =>
+                    {
+                        disk.apply(result, ctx.sender());
+                        return;
+                    }
+                    _ => return,
+                }
+            }
+        };
+        let Some(session) = self
+            .triage_session()
+            .filter(|session| session.pane_id == connection.pane)
+        else {
+            return;
+        };
+        let target = session.health_target(connection.generation);
+        let ticket = Arc::new(());
+        let (cancel, canceled) = oneshot::channel();
+        let (mount_id, device_number, directory) = (
+            location.mount_id,
+            location.device_number,
+            location.directory.clone(),
+        );
+        self.health.pending = None;
+        self.health.disk_revision = self.health.disk_revision.wrapping_add(1);
+        self.health.disk = Some(Navigation {
+            location,
+            ticket: ticket.clone(),
+            revision: self.health.disk_revision,
+            phase: Phase::Scanning { _cancel: cancel },
+        });
+        let rejected = message(Action::Finished(
+            ticket.clone(),
+            Err("Disk scan worker is unavailable".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                let result = target
+                    .and_then(|target| match device_number {
+                        Some(number) => target
+                            .disk_usage_on_device_blocking(mount_id, number, directory, canceled),
+                        None => target.disk_usage_blocking(mount_id, directory, canceled),
+                    })
+                    .map(Box::new)
+                    .map_err(|error| format!("{error:#}"));
+                message(Action::Finished(ticket, result))
+            },
+            rejected,
+        );
+    }
+}

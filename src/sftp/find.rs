@@ -1,5 +1,6 @@
 use super::folder_comparison::InventoryBuilder;
 use super::*;
+use chrono::{DateTime, Local, NaiveDate};
 use std::{
     cmp::Ordering,
     collections::{HashSet, VecDeque},
@@ -42,6 +43,9 @@ pub struct ModifiedDateRange {
     pub from: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub through: String,
+    /// Interpret the calendar dates in the client machine's time zone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub local_time: bool,
 }
 
 impl ModifiedDateRange {
@@ -53,25 +57,48 @@ impl ModifiedDateRange {
         self.compile().map(|_| ())
     }
 
-    fn compile(&self) -> Result<Option<RangeInclusive<i64>>> {
+    fn compile(&self) -> Result<Option<CompiledModifiedDates>> {
         if self.is_unrestricted() {
             return Ok(None);
         }
-        let from = parse_utc_day(&self.from)
+        let from = parse_day(&self.from)
             .context("Modified from")?
-            .unwrap_or(i64::MIN);
-        let through = parse_utc_day(&self.through)
+            .unwrap_or(NaiveDate::MIN);
+        let through = parse_day(&self.through)
             .context("Modified through")?
-            .unwrap_or(i64::MAX);
+            .unwrap_or(NaiveDate::MAX);
         ensure!(
             from <= through,
             "Modified from must be on or before Modified through"
         );
-        Ok(Some(from..=through))
+        Ok(Some(CompiledModifiedDates {
+            days: from..=through,
+            local_time: self.local_time,
+        }))
     }
 }
 
-fn parse_utc_day(text: &str) -> Result<Option<i64>> {
+struct CompiledModifiedDates {
+    days: RangeInclusive<NaiveDate>,
+    local_time: bool,
+}
+
+impl CompiledModifiedDates {
+    fn matches(&self, timestamp: Option<u32>) -> bool {
+        timestamp
+            .and_then(|seconds| DateTime::from_timestamp(i64::from(seconds), 0))
+            .is_some_and(|time| {
+                let date = if self.local_time {
+                    time.with_timezone(&Local).date_naive()
+                } else {
+                    time.date_naive()
+                };
+                self.days.contains(&date)
+            })
+    }
+}
+
+fn parse_day(text: &str) -> Result<Option<NaiveDate>> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
@@ -85,14 +112,11 @@ fn parse_utc_day(text: &str) -> Result<Option<i64>> {
                     byte.is_ascii_digit()
                 }
             }),
-        "Use a UTC date in YYYY-MM-DD format"
+        "Use a date in YYYY-MM-DD format"
     );
-    let date = chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
-        .context("Use a valid UTC calendar date")?;
-    Ok(Some(
-        date.signed_duration_since(chrono::DateTime::UNIX_EPOCH.date_naive())
-            .num_days(),
-    ))
+    NaiveDate::parse_from_str(text, "%Y-%m-%d")
+        .map(Some)
+        .context("Use a valid calendar date")
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -378,7 +402,7 @@ struct Search<'a> {
     kind: Option<EntryKind>,
     exclude_dirs: Option<regex::Regex>,
     file_size: FileSizeRange,
-    modified_days: Option<RangeInclusive<i64>>,
+    modified_dates: Option<CompiledModifiedDates>,
     content_pattern: Option<regex::Regex>,
     content_reads: usize,
     content_limit_hit: bool,
@@ -470,7 +494,7 @@ impl<'a> Search<'a> {
             kind: None,
             exclude_dirs: None,
             file_size: FileSizeRange::default(),
-            modified_days: None,
+            modified_dates: None,
             content_pattern: None,
             content_reads: 0,
             content_limit_hit: false,
@@ -744,7 +768,7 @@ impl<'a> Search<'a> {
                         let need_size = !self.file_size.is_unrestricted()
                             && size.is_none()
                             && kind == Some(EntryKind::File);
-                        let need_mtime = self.modified_days.is_some() && attrs.mtime.is_none();
+                        let need_mtime = self.modified_dates.is_some() && attrs.mtime.is_none();
                         if !missing_type && (need_size || need_mtime) {
                             match self.engine.raw.lstat(&child).await {
                                 Ok(reply)
@@ -762,11 +786,10 @@ impl<'a> Search<'a> {
                                 _ => {}
                             }
                         }
-                        let date_matches = self.modified_days.as_ref().is_none_or(|range| {
-                            attrs
-                                .mtime
-                                .is_some_and(|time| range.contains(&(i64::from(time) / 86_400)))
-                        });
+                        let date_matches = self
+                            .modified_dates
+                            .as_ref()
+                            .is_none_or(|dates| dates.matches(attrs.mtime));
                         if date_matches
                             && self.file_size.matches(size)
                             && !self.matched.contains(&child)
@@ -820,7 +843,7 @@ impl Engine {
     ) -> Result<FilenameSearch> {
         let pattern = FilenamePattern::new(query, &filter)?;
         filter.file_size.validate(filter.kind)?;
-        let modified_days = filter.modified_dates.compile()?;
+        let modified_dates = filter.modified_dates.compile()?;
         let exclude_dirs = filter.compile_excluded_dirs()?;
         let content_pattern = filter.compile_content_pattern()?;
         let content_scan = content_pattern.as_ref().map(|_| ContentScan::default());
@@ -835,7 +858,7 @@ impl Engine {
             kind: filter.kind,
             exclude_dirs,
             file_size: filter.file_size,
-            modified_days,
+            modified_dates,
             content_pattern,
             ..Search::new(self, root, cancel, progress)
         };

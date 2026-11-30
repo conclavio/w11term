@@ -1,6 +1,6 @@
 use super::{
-    command_reference, cpu_profile, dotfile_profiles, dotfiles, packet_capture, syscall_capture,
-    tool_bundles, triage, workspace_file,
+    command_reference, cpu_profile, dotfile_profiles, dotfiles, health, logs, packet_capture,
+    syscall_capture, tool_bundles, triage, workspace_file,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -49,6 +49,36 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             syscall_capture::compare_summaries,
         ));
     }
+    if verb == health::CHECK_VERB {
+        return Some(run_command(args, health::CHECK_HELP, health::check_files));
+    }
+    if verb == triage::CHECK_VERB {
+        return Some(run_command(args, triage::CHECK_HELP, triage::check_files));
+    }
+    if verb == logs::CHECK_VERB {
+        return Some(run_command(args, logs::CHECK_HELP, logs::check_files));
+    }
+    if verb == packet_capture::CHECK_VERB {
+        return Some(run_command(
+            args,
+            packet_capture::CHECK_HELP,
+            packet_capture::check_files,
+        ));
+    }
+    if verb == packet_capture::CHECK_EXCERPTS_VERB {
+        return Some(run_command(
+            args,
+            packet_capture::CHECK_EXCERPTS_HELP,
+            packet_capture::check_excerpts,
+        ));
+    }
+    if verb == health::CHECK_HISTORY_VERB {
+        return Some(run_command(
+            args,
+            health::CHECK_HISTORY_HELP,
+            health::check_histories,
+        ));
+    }
     let (help, command): (&str, OfflineCommand) = match verb.as_str() {
         command_reference::VERB => (command_reference::HELP, command_reference::lookup),
         dotfiles::VERB => (dotfiles::HELP, dotfiles::save),
@@ -85,6 +115,11 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             syscall_capture::verify_report,
         ),
         triage::COMPARE_VERB => (triage::COMPARE_HELP, triage::compare_files),
+        triage::SAVE_SETTINGS_VERB => (triage::SAVE_SETTINGS_HELP, triage::save_settings),
+        health::COMPARE_VERB => (health::COMPARE_HELP, health::compare_files),
+        health::COMPARE_HISTORY_VERB => (health::COMPARE_HISTORY_HELP, health::compare_histories),
+        logs::VERB => (logs::HELP, logs::compare_files),
+        logs::UNPACK_VERB => (logs::UNPACK_HELP, logs::unpack),
         packet_capture::INSPECT_VERB => {
             (packet_capture::INSPECT_HELP, packet_capture::inspect_file)
         }
@@ -251,6 +286,32 @@ impl CaptureReportPaths {
     }
 }
 
+pub(super) fn parse_percentage_points(flag: &str, value: &str) -> Result<u16> {
+    let invalid =
+        || anyhow::anyhow!("{flag} requires a number from 0 to 100 with up to two decimal places");
+    let (whole, fraction) = value
+        .split_once('.')
+        .map_or((value, ""), |(whole, fraction)| (whole, fraction));
+    let decimal_places = fraction.len();
+    if whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || decimal_places > 2
+        || (decimal_places == 0 && value.contains('.'))
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err(invalid());
+    }
+    let whole = whole.parse::<u8>().map_err(|_| invalid())?;
+    let hundredths = match decimal_places {
+        0 => 0,
+        1 => fraction.parse::<u16>()? * 10,
+        _ => fraction.parse::<u16>()?,
+    };
+    let hundredths = u16::from(whole) * 100 + hundredths;
+    ensure!(hundredths <= 10_000, invalid());
+    Ok(hundredths)
+}
+
 pub(super) fn write_report(
     stdout: &mut dyn Write,
     output_file: Option<&str>,
@@ -259,12 +320,17 @@ pub(super) fn write_report(
     if let Some(path) = output_file {
         let output_file = path::absolute(path)?;
         transcript::save_with(&output_file, false, |file| write(file))?;
-        let reply = Reply::from_result(Ok(serde_json::json!({"path": output_file})));
-        serde_json::to_writer(&mut *stdout, &reply)?;
-        stdout.write_all(b"\n")?;
-        stdout.flush()?;
+        write_reply(stdout, serde_json::json!({"path": output_file}))?;
     } else {
         write(stdout).context("Writing the offline report")?;
     }
+    Ok(())
+}
+
+pub(super) fn write_reply(stdout: &mut dyn Write, result: impl serde::Serialize) -> Result<()> {
+    let reply = Reply::from_result(Ok(serde_json::to_value(result)?));
+    serde_json::to_writer(&mut *stdout, &reply)?;
+    writeln!(stdout)?;
+    stdout.flush()?;
     Ok(())
 }

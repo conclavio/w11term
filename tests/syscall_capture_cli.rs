@@ -289,6 +289,13 @@ fn checks_comparison_coverage_against_the_actual_trace_bytes() {
             "passed",
             "exceeded",
         ),
+        (
+            "compare-syscall-summaries",
+            &["--max-errno-increase", "openat:EACCES=0"],
+            "budget_check",
+            "passed",
+            "exceeded",
+        ),
     ] {
         let checked = [reports.as_slice(), gate].concat();
         save("working", working.as_bytes(), "command-exited", Some(7));

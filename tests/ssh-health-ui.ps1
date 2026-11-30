@@ -1,0 +1,403 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$trace = Join-Path $fixture 'health-trace'
+$mode = Join-Path $fixture 'health-mode'
+$release = Join-Path $fixture 'health-release'
+$diskMode = Join-Path $fixture 'disk-mode'
+$diskTrace = Join-Path $fixture 'disk-trace'
+$diskRelease = Join-Path $fixture 'disk-release'
+$tick = [char]9
+
+function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced) {
+    $totalUser = if ($Second -or $Cooled) { 1200 } else { 1000 }
+    $totalIdle = if ($Cooled) { 3800 } elseif ($Second) { 3000 } else { 2400 }
+    $lines = @('w11term-health-v1', "uptime${tick}86461.10", "load${tick}0.24${tick}0.40${tick}0.32",
+        "cpu${tick}cpu${tick}${totalUser}${tick}0${tick}0${tick}$totalIdle")
+    foreach ($core in 0..7) {
+        $busy = if (($Second -or $Cooled) -and $core -lt 2) { 150 } else { 50 }
+        $idle = if (($Second -or $Cooled) -and $core -ge 2) { 250 } else { 150 }
+        if ($Cooled) { $idle += 100 }
+        $lines += "cpu${tick}cpu${core}${tick}${busy}${tick}0${tick}0${tick}$idle"
+    }
+    $availableMemory = if ($Second) { 2097152 } else { 5242880 }
+    $swapFreeMemory = if ($Second) { 262144 } else { 786432 }
+    $lines += @(
+        "memory${tick}MemTotal${tick}8388608", "memory${tick}MemAvailable${tick}$availableMemory",
+        "memory${tick}MemFree${tick}2097152", "memory${tick}Buffers${tick}131072",
+        "memory${tick}Cached${tick}2097152", "memory${tick}SwapTotal${tick}1048576",
+        "memory${tick}SwapFree${tick}$swapFreeMemory",
+        "mount${tick}21${tick}/${tick}ext4${tick}8:0", "mount${tick}22${tick}/data\040archive${tick}xfs${tick}259:0",
+        "mount${tick}23${tick}/archive-bind${tick}xfs${tick}259:0", "mount${tick}42${tick}/net${tick}nfs4${tick}0:50",
+        "space${tick}10000000000${tick}2100000000${tick}7900000000${tick}/"
+    )
+    if (($Second -or $Cooled) -and !$Replaced) {
+        $cpuPressure = if ($Cooled) { '1.25' } else { '15.25' }
+        $lines += @(
+            "pressure${tick}cpu${tick}some avg10=$cpuPressure avg60=5.00 avg300=3.00 total=550000",
+            "pressure${tick}cpu${tick}full avg10=99.99 avg60=90.00 avg300=80.00 total=900000",
+            "pressure${tick}memory${tick}some avg10=2.50 avg60=1.20 avg300=0.60 total=51000",
+            "pressure${tick}memory${tick}full avg10=0.00 avg60=0.05 avg300=0.02 total=2500",
+            "pressure${tick}io${tick}some avg10=7.25 avg60=2.00 avg300=0.75 total=123450"
+        )
+    }
+    $sampleTime = if ($Cooled) { '86471.60' } elseif ($Second) { '86466.35' } else { '86461.10' }
+    if (!$Cooled) {
+        $ethRx = if ($Second) { 11776 } else { 1024 }
+        $loRx = if ($Second) { 0 } else { 100 }
+        $vethIndex = if ($Second) { 11 } else { 10 }
+        $vethRx = if ($Second) { 200 } else { 100 }
+        $ethErrors = if ($Second) { 82 } else { 80 }
+        $ethDrops = if ($Second) { 14 } else { 7 }
+        $ethTxDrops = if ($Second) { 33 } else { 30 }
+        $lines += @(
+            "network${tick}eth0${tick}2${tick}${ethRx}${tick}2048${tick}${ethErrors}${tick}${ethDrops}${tick}20${tick}${ethTxDrops}",
+            "network${tick}lo${tick}1${tick}${loRx}${tick}100${tick}3${tick}6${tick}0${tick}0",
+            "network${tick}veth0${tick}${vethIndex}${tick}${vethRx}${tick}100${tick}0${tick}0${tick}0${tick}0",
+            "network${tick}quiet0${tick}4${tick}100${tick}200${tick}10${tick}20${tick}30${tick}40",
+            "network-end${tick}${sampleTime}${tick}complete"
+        )
+    }
+    $readSectors = if ($Second -or $Cooled) { 121 } else { 100 }
+    $writtenSectors = if ($Second -or $Cooled) { 242 } else { 200 }
+    $busyMs = if ($Second -or $Cooled) { 11150 } else { 8000 }
+    $inFlight = if ($Second -or $Cooled) { 2 } else { 7 }
+    $seq = if ($Second -or $Cooled) { 22 } else { 20 }
+    $nvmeSequence = if ($Replaced) { 16 } else { 15 }
+    $lines += @(
+        "block-io${tick}259${tick}0${tick}nvme0n1${tick}${nvmeSequence}${tick}${readSectors}${tick}${writtenSectors}${tick}${busyMs}${tick}${inFlight}",
+        "block-io${tick}8${tick}0${tick}sda${tick}18${tick}0${tick}0${tick}0${tick}0",
+        "block-io${tick}8${tick}16${tick}sdb${tick}${seq}${tick}${readSectors}${tick}${writtenSectors}${tick}${busyMs}${tick}3",
+        "block-io-end${tick}${sampleTime}${tick}complete"
+    )
+    $lines += 'end'
+    [IO.File]::WriteAllText((Join-Path $fixture 'health-sample'), ($lines -join "`n") + "`n")
+}
+
+function Click-Health([string]$Name) {
+    $scroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $element = Find-Element $Name $button
+        if (!$element -or !$element.Current.IsEnabled) { return }
+        if ($element.Current.IsOffscreen) { Move-NativeControlIntoView $element $scroll }
+        else { $element }
+    })
+}
+
+function Get-Probes {
+    @(Get-Content -LiteralPath $trace | Where-Object { $_ -match '^probe ' })
+}
+
+function Get-ProcessProbes {
+    @(Get-Content -LiteralPath $trace | Where-Object { $_ -match '^process-probe ' })
+}
+
+function Assert-LiveShell([int]$Pane, [string]$Marker) {
+    $inputBytes = [Text.Encoding]::ASCII.GetBytes("`r`n$Marker`r`n")
+    $encoded = [Convert]::ToBase64String($inputBytes)
+    $null = Control @('send-text','--pane',"$Pane",'--no-paste','--base64',$encoded)
+    try {
+        $null = Control @('wait-for-text','--pane',"$Pane",'--timeout','3',$Marker)
+    } catch {
+        $screen = Control @('get-text','--pane',"$Pane") | ConvertTo-Json -Depth 5 -Compress
+        throw "$_ Pane screen: $screen"
+    }
+}
+
+function Write-ProcessSnapshot([switch]$Second) {
+    $uptime = if ($Second) { '101.50' } else { '100.50' }
+    $user = if ($Second) { 170 } else { 20 }
+    $system = if ($Second) { 20 } else { 10 }
+    $coverage = if ($Second) { 'partial' } else { 'complete' }
+    $lines = @(
+        "process-units${tick}${uptime}${tick}100${tick}4096",
+        "process${tick}22${tick}7${tick}${user}${tick}${system}${tick}64000${tick}checker busy",
+        "process${tick}33${tick}8${tick}12${tick}1${tick}128000${tick}database",
+        "process-end${tick}$coverage"
+    )
+    [IO.File]::WriteAllText((Join-Path $fixture 'health-process-sample'), ($lines -join "`n") + "`n")
+}
+
+Write-Snapshot
+Write-ProcessSnapshot
+[IO.File]::WriteAllText($mode, 'hold')
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $local = ((Control @('list')).sessions | Where-Object label -eq 'Palette PowerShell').id
+    $remote = (Control @('open','--profile','palette-ssh','--activate')).pane
+    Wait-Focus $remote
+    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
+    $first = Wait-Until 'the Health exec request reaches the fixture before its reply' {
+        Get-Probes | Select-Object -First 1
+    }
+    $shell = @(Get-Content -LiteralPath (Join-Path $fixture 'pty-trace'))[0]
+    if ($first -eq "probe $shell") { throw 'Health reused the shell channel' }
+    Assert-LiveShell $remote 'shell-live-before-health/'
+    if (Find-Element 'CPU') { throw 'The fixture has not replied to the Health probe' }
+
+    [IO.File]::WriteAllText($mode, 'sample')
+    [IO.File]::WriteAllText($release, '')
+    $null = Wait-Until 'the first reading appears without inventing CPU utilization' {
+        (Find-Element 'CPU') -and (Find-Element ('Measuring' + [char]0x2026)) -and
+            (Find-Element '5.0 GiB available of 8.0 GiB') -and
+            (Find-Element 'Pressure data unavailable')
+    }
+    $dot = ' ' + [char]0xb7 + ' '
+    $measuring = 'Measuring traffic' + [char]0x2026
+    $measuringProblems = 'Measuring errors and drops' + [char]0x2026
+    $measuringIo = 'Measuring I/O' + [char]0x2026
+    Set-NativeExpansion 'Disk I/O' $true
+    $null = Wait-Until 'Disk I/O shows the current queue while rates are still measuring' {
+        (Find-Element '3 devices') -and (Find-Element "nvme0n1${dot}$measuringIo${dot}7 in flight")
+    }
+    Set-NativeExpansion 'Disk I/O' $false
+    Set-NativeExpansion 'Network' $true
+    $null = Wait-Until 'first network sample discovers interfaces without inventing rates' {
+        (Find-Element '4 interfaces') -and (Find-Element "eth0${dot}$measuring") -and
+            (Find-Element "eth0${dot}$measuringProblems")
+    }
+    $waitingForTraffic = 'Waiting for comparable traffic samples' + [char]0x2026
+    Click-Health 'Show history for eth0'
+    $null = Wait-Until 'network history waits for comparable rates' { Find-Element $waitingForTraffic }
+    Write-Snapshot -Second
+    Click-Health 'Refresh SSH Health'
+    $null = Wait-Until 'the combined CPU usage uses two snapshots' { Find-Element '25%' }
+    $null = Wait-Until 'per-interface traffic distinguishes zero from reset and replacement' {
+        (Find-Element "eth0${dot}RX 2.0 KiB/s${dot}TX 0 B/s") -and
+            (Find-Element "lo${dot}$measuring") -and (Find-Element "veth0${dot}$measuring")
+    }
+    $null = Wait-Until 'packet counts show interval increases, a quiet link, and a reset link' {
+        (Find-Element "4 interfaces${dot}1 with errors or drops") -and
+            (Find-Element "eth0${dot}RX errors 2, drops 7${dot}TX errors 0, drops 3") -and
+            (Find-Element "quiet0${dot}No errors or drops") -and (Find-Element "lo${dot}$measuringProblems") -and
+            (Find-Element "veth0${dot}$measuringProblems")
+    }
+    $rxHistory = "eth0 RX history${dot}Peak 2.0 KiB/s"
+    $null = Wait-Until 'the open network histories distinguish traffic from known zero' {
+        (Find-Element $rxHistory) -and (Find-Element "eth0 TX history${dot}Peak 0 B/s")
+    }
+    Click-Health 'Show history for veth0'
+    $null = Wait-Until 'the replacement interface opens without inheriting history' {
+        (Find-Element $waitingForTraffic) -and (Find-Element 'Hide history for veth0' $button) -and
+            !(Find-Element $rxHistory)
+    }
+    Set-NativeExpansion 'Network' $false
+    Set-NativeExpansion 'Disk I/O' $true
+    $null = Wait-Until 'Disk I/O shows the busy device, the quiet device, and the replaced device' {
+        (Find-Element "3 devices${dot}Busiest 60%") -and
+            (Find-Element "nvme0n1${dot}60% busy${dot}2 in flight") -and
+            (Find-Element "nvme0n1${dot}Read 2.0 KiB/s${dot}Write 4.0 KiB/s") -and
+            (Find-Element "sda${dot}0% busy${dot}0 in flight") -and
+            (Find-Element "sdb${dot}$measuringIo${dot}3 in flight")
+    }
+    Click-Health 'Show history for nvme0n1'
+    $diskPeak = "nvme0n1 busy history${dot}Peak 60%"
+    $null = Wait-Until 'Disk I/O history plots busy time, reads, and writes' {
+        (Find-Element $diskPeak) -and
+            (Find-Element "nvme0n1 Read history${dot}Peak 2.0 KiB/s") -and
+            (Find-Element "nvme0n1 Write history${dot}Peak 4.0 KiB/s")
+    }
+    Set-NativeExpansion 'Disk I/O' $false
+    $null = Wait-Until 'the pressure summary names all three resources' {
+        Find-Element "10 s${dot}CPU 15.25%${dot}Memory 2.50%${dot}I/O 7.25%"
+    }
+    Set-NativeExpansion 'Pressure stalls' $true
+    $null = Wait-Until 'pressure details preserve windows, zero, and unavailable readings' {
+        (Find-Element "CPU some${dot}10 s${dot}15.25%") -and
+            (Find-Element "CPU some${dot}5 min${dot}3.00%") -and
+            (Find-Element "Memory full${dot}10 s${dot}0.00%") -and
+            (Find-Element "Memory full${dot}1 min${dot}0.05%") -and
+            (Find-Element "I/O full${dot}10 s${dot}unavailable") -and
+            !(Find-Element 'CPU full') -and !(Find-Element '99.99%')
+    }
+    $pressurePeak = "CPU some history${dot}Peak 15.25%"
+    $null = Wait-Until 'pressure history plots measured zero and skips unavailable metrics' {
+        (Find-Element "Last 2 minutes${dot}10 s averages${dot}Scale 0$([char]0x2013)15.25%") -and
+            (Find-Element $pressurePeak) -and (Find-Element "Memory full history${dot}Peak 0.00%") -and
+            (Find-Element "I/O some history${dot}Peak 7.25%") -and
+            !(Find-Element "I/O full history${dot}Peak 0.00%") -and
+            !(Find-Element "CPU full history${dot}Peak 99.99%")
+    }
+    Set-NativeExpansion 'Pressure stalls' $false
+    if (Get-ProcessProbes) { throw 'Health requested process data while CPU and Memory were collapsed' }
+
+    Remove-Item -LiteralPath $release -ErrorAction Stop
+    [IO.File]::WriteAllText($mode, 'hold')
+    Set-NativeExpansion 'CPU' $true
+    $null = Wait-Until 'expanding CPU requests process data' { Get-ProcessProbes | Select-Object -First 1 }
+    Assert-LiveShell $remote 'shell-live-during-process-scan/'
+    $null = Wait-Until 'the quiet aggregate shows its hot and idle logical CPUs' {
+        (Find-Element 'CPU 0') -and (Find-Element 'CPU 7') -and
+            (Find-Element '100%') -and (Find-Element '0%') -and
+            (Find-Element "Total CPU history${dot}Peak 25%" -Visible) -and
+            (Find-Element "CPU 0 history${dot}Peak 100%") -and
+            (Find-Element "CPU 7 history${dot}Peak 0%")
+    }
+    [IO.File]::WriteAllText($mode, 'sample')
+    [IO.File]::WriteAllText($release, '')
+    $null = Wait-Until 'initial process data needs a second CPU counter' {
+        Find-Element ('Waiting for a second process sample' + [char]0x2026)
+    }
+    Write-ProcessSnapshot -Second
+    Write-Snapshot -Cooled
+    Click-Health 'Refresh SSH Health'
+    $null = Wait-Until 'the current CPU cools off while history retains the spike' {
+        (Find-Element '0%') -and !(Find-Element '25%') -and
+            (Find-Element "Total CPU history${dot}Peak 25%" -Visible) -and
+            (Find-Element "CPU 0 history${dot}Peak 100%")
+    }
+    $null = Wait-Until 'ranked CPU can exceed one busy logical CPU and reports partial data' {
+        (Find-Element 'checker busy (PID 22)') -and (Find-Element '160.0% CPU') -and
+            (Find-Element 'Partial process sample')
+    }
+    Set-NativeExpansion 'CPU' $false
+    Set-NativeExpansion 'Memory' $true
+    $null = Wait-Until 'memory and swap charts retain earlier peaks alongside current readings' {
+        (Find-Element 'Free') -and (Find-Element 'Cache and reclaimable memory') -and
+            (Find-Element '5.0 GiB available of 8.0 GiB') -and
+            (Find-Element '256.0 MiB of 1.0 GiB') -and
+            (Find-Element "RAM used history${dot}Peak 75%") -and
+            (Find-Element "Swap used history${dot}Peak 75%")
+    }
+    $null = Wait-Until 'memory ranks by reported RSS while CPU is collapsed' {
+        (Find-Element 'database (PID 33)') -and (Find-Element '500.0 MiB resident') -and
+            (Find-Element 'Resident memory includes shared pages')
+    }
+    Set-NativeExpansion 'Memory' $false
+    Set-NativeExpansion 'Pressure stalls' $true
+    $null = Wait-Until 'pressure history retains the burst as the current reading falls' {
+        (Find-Element "CPU some${dot}10 s${dot}1.25%") -and (Find-Element $pressurePeak)
+    }
+    Set-NativeExpansion 'Pressure stalls' $false
+    $processCount = @(Get-ProcessProbes).Count
+    $probeCount = @(Get-Probes).Count
+    Click-Health 'Refresh SSH Health'
+    $null = Wait-Until 'ordinary sampling continues after closing the process sections' {
+        @(Get-Probes).Count -gt $probeCount
+    }
+    if (@(Get-ProcessProbes).Count -ne $processCount) { throw 'Health continued collecting process details' }
+    Set-NativeExpansion 'Disk' $true
+    $null = Wait-Until 'disk includes local and remote mountpoints' {
+        (Find-Element '/data archive') -and (Find-Element '/net') -and (Find-Element 'nfs4')
+    }
+    Set-NativeExpansion 'Disk' $false
+    Set-NativeExpansion 'Disk I/O' $true
+    $null = Wait-Until 'Disk I/O history retains the previous peak after cooling' {
+        (Find-Element $diskPeak) -and !(Find-Element "nvme0n1${dot}60% busy${dot}2 in flight")
+    }
+    Click-Health 'Browse mountpoints for nvme0n1'
+    $null = Wait-Until 'the device browser shows its bind mounts and excludes other filesystems' {
+        (Find-Element 'Device 259:0') -and (Find-Element 'Scan disk /data archive' $button) -and
+            (Find-Element 'Scan disk /archive-bind' $button) -and !(Find-Element 'Scan disk /net' $button) -and
+            !(Find-Element 'Scan disk /' $button)
+    }
+    if (Get-Content -LiteralPath $diskTrace) { throw 'Disk scanned before selecting a mount' }
+    [IO.File]::WriteAllText($diskMode, 'hold')
+    Click-Health 'Scan disk /data archive'
+    $rootScan = '^scan [0-9]+ 22 /data archive device=259:0$'
+    $null = Wait-Until 'mount ID, device number and path reach the tool-only disk channel' {
+        Get-Content -LiteralPath $diskTrace | Where-Object { $_ -match $rootScan }
+    }
+    Assert-LiveShell $remote 'shell-live-during-disk-scan/'
+    [IO.File]::WriteAllText($diskMode, 'sample')
+    [IO.File]::WriteAllText($diskRelease, '')
+    $null = Wait-Until 'largest directories are sorted by allocated bytes' {
+        $logs = Find-Element 'Scan directory logs' $button -Visible
+        $media = Find-Element 'Scan directory media' $button -Visible
+        $logs -and $media -and $logs.Current.BoundingRectangle.Top -lt $media.Current.BoundingRectangle.Top
+    }
+    Click-Health 'Scan directory logs'
+    $null = Wait-Until 'a partial child scan still shows finished directories' {
+        (Find-Element 'Partial disk scan') -and (Find-Element 'Scan directory old' $button)
+    }
+    Click-Health 'Up'
+    $null = Wait-Until 'Up rescans the parent on the same mount' {
+        (Find-Element 'Scan directory logs' $button) -and
+            @(Get-Content -LiteralPath $diskTrace | Where-Object { $_ -match $rootScan }).Count -eq 2
+    }
+    Remove-Item -LiteralPath $diskRelease -ErrorAction Stop
+    [IO.File]::WriteAllText($diskMode, 'hold')
+    Click-Health 'Rescan'
+    $scan = Wait-Until 'the rescan is held before cancellation' {
+        $requests = @(Get-Content -LiteralPath $diskTrace | Where-Object { $_ -match $rootScan })
+        if ($requests.Count -eq 3) { $requests[-1] }
+    }
+    $scanChannel = $scan.Split(' ')[1]
+    Click-Health 'Stop disk scan'
+    $null = Wait-Until 'Stop closes only the disk scan channel' {
+        (Find-Element 'Disk scan stopped') -and ((Get-Content -LiteralPath $trace) -contains "close $scanChannel")
+    }
+    Click-Health 'Mounts'
+    $null = Wait-Until 'the scoped mount list returns without starting a scan' {
+        (Find-Element 'Scan disk /data archive' $button) -and !(Find-Element 'Scan disk /net' $button)
+    }
+    Write-Snapshot -Cooled -Replaced
+    Click-Health 'Refresh SSH Health'
+    $null = Wait-Until 'a replacement device retires the original mount list' {
+        (Find-Element 'The selected block device changed or is unavailable.') -and
+            !(Find-Element 'Scan disk /data archive' $button)
+    }
+    Click-Health 'Back to Disk I/O'
+    Click-Health 'Show history for nvme0n1'
+    $waitingForDisk = 'Waiting for comparable disk samples' + [char]0x2026
+    $null = Wait-Until 'a replacement disk starts new history' {
+        (Find-Element $waitingForDisk) -and !(Find-Element $diskPeak)
+    }
+    Set-NativeExpansion 'Disk I/O' $false
+    Set-NativeExpansion 'Pressure stalls' $true
+    $null = Wait-Until 'recent pressure history stays available when the current sample omits it' {
+        (Find-Element 'This Linux host did not report pressure stall data.') -and (Find-Element $pressurePeak)
+    }
+    Set-NativeExpansion 'Pressure stalls' $false
+
+    [IO.File]::WriteAllText($mode, 'reject')
+    Click-Health 'Refresh SSH Health'
+    $null = Wait-Until 'a refused probe preserves the last good reading' {
+        (Find-Element 'The server rejected the SSH exec request for SSH Health') -and
+            (Find-Element '5.0 GiB available of 8.0 GiB')
+    }
+    [IO.File]::WriteAllText($mode, 'oversize')
+    Click-Health 'Refresh SSH Health'
+    $null = Wait-Until 'a large reply hits the output cap' {
+        Find-Element 'Remote SSH Health output exceeds its byte limit'
+    }
+
+    Remove-Item -LiteralPath $release -ErrorAction Stop
+    [IO.File]::WriteAllText($mode, 'hold')
+    $beforeClose = @(Get-ProcessProbes).Count
+    Set-NativeExpansion 'Memory' $true
+    $started = Wait-Until 'a later Health process scan is held' {
+        $probes = @(Get-ProcessProbes)
+        if ($probes.Count -gt $beforeClose) { $probes[-1] }
+    }
+    $channel = $started.Substring('process-probe '.Length)
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $null = Wait-Until 'leaving the SSH pane retires its readings and closes the tool channel' {
+        (Find-Element 'Select a connected Linux SSH pane') -and
+            !(Find-Element 'Disk I/O') -and
+            !(Find-Element '5.0 GiB available of 8.0 GiB') -and
+            !(Find-Element "Total CPU history${dot}Peak 25%" -Visible) -and
+            !(Find-Element "RAM used history${dot}Peak 75%") -and
+            ((Get-Content -LiteralPath $trace) -contains "close $channel")
+    }
+    Click-Health 'Close SSH Health'
+    Run-Palette 'SSH Health'
+    $null = Wait-Until 'Health is also reachable from the palette on a local pane' {
+        Find-Element 'Select a connected Linux SSH pane'
+    }
+    Click-Health 'Close SSH Health'
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    $count = @(Get-Probes).Count
+    Assert-LiveShell $remote 'shell-live-after-health/'
+    Start-Sleep -Milliseconds 5500
+    if (@(Get-Probes).Count -ne $count) { throw 'Health kept sampling after closing the sidebar' }
+} finally {
+    Close-FixtureApp $app
+}

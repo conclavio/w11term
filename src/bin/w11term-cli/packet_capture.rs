@@ -8,9 +8,15 @@ use std::{
 };
 use w11term::control::{PacketCaptureOptions, Reply, Request};
 use w11term::ssh::{
-    LocalPacketCapture, PacketCaptureComparison, PacketCaptureExcerptPair,
+    LocalPacketCapture, PacketBudgetTarget, PacketCaptureComparison, PacketCaptureExcerptPair,
     PacketCaptureExcerptPairPlan, PacketCaptureExcerptPlan, PacketConversationEndpoints,
     PacketConversationQuery, open_capture_in_wireshark, verify_packet_capture_report,
+};
+
+#[path = "packet_capture/check.rs"]
+mod check;
+pub(super) use check::{
+    CHECK_EXCERPTS_HELP, CHECK_EXCERPTS_VERB, CHECK_HELP, CHECK_VERB, check_excerpts, check_files,
 };
 
 pub(super) const HELP: &str = concat!(
@@ -147,16 +153,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
     let after = args.next().context("provide the after capture file")?;
     let options = report_options(COMPARE_VERB, args)?;
     write_comparison(options, stdout, |elapsed| {
-        let paths = [path::absolute(before)?, path::absolute(after)?];
-        if let Some(elapsed) = elapsed {
-            return PacketCaptureComparison::compare_elapsed(paths, elapsed);
-        }
-        let [before_path, after_path] = paths;
-        let before = LocalPacketCapture::open(before_path)
-            .with_context(|| format!("Opening before capture {before}"))?;
-        let after = LocalPacketCapture::open(after_path)
-            .with_context(|| format!("Opening after capture {after}"))?;
-        Ok(PacketCaptureComparison::new(&before, &after))
+        open_comparison(before, after, elapsed)
     })
 }
 
@@ -167,11 +164,37 @@ pub(super) fn compare_excerpts(args: &[String], stdout: &mut dyn Write) -> Resul
         .context("provide the packet excerpt folder or ZIP")?;
     let options = report_options(COMPARE_EXCERPTS_VERB, args)?;
     write_comparison(options, stdout, |elapsed| {
-        PacketCaptureExcerptPair::with_source_folder(&path::absolute(source)?, |folder| {
-            PacketCaptureComparison::compare_excerpt_folder(folder, elapsed)
-        })
-        .with_context(|| format!("Comparing packet excerpts in {source}"))
+        open_excerpt_comparison(source, elapsed, None)
     })
+}
+
+fn open_comparison(
+    before: &str,
+    after: &str,
+    elapsed: Option<Range<i128>>,
+) -> Result<PacketCaptureComparison> {
+    let paths = [path::absolute(before)?, path::absolute(after)?];
+    if let Some(elapsed) = elapsed {
+        return PacketCaptureComparison::compare_elapsed(paths, elapsed);
+    }
+    let [before_path, after_path] = paths;
+    let before = LocalPacketCapture::open(before_path)
+        .with_context(|| format!("Opening before capture {before}"))?;
+    let after = LocalPacketCapture::open(after_path)
+        .with_context(|| format!("Opening after capture {after}"))?;
+    Ok(PacketCaptureComparison::new(&before, &after))
+}
+
+fn open_excerpt_comparison(
+    source: &str,
+    elapsed: Option<Range<i128>>,
+    target: Option<PacketBudgetTarget>,
+) -> Result<PacketCaptureComparison> {
+    PacketCaptureExcerptPair::with_source_folder(&path::absolute(source)?, |folder| match target {
+        Some(target) => PacketCaptureComparison::compare_excerpt_selected(folder, elapsed, target),
+        None => PacketCaptureComparison::compare_excerpt_folder(folder, elapsed),
+    })
+    .with_context(|| format!("Comparing packet excerpts in {source}"))
 }
 
 fn write_comparison(
@@ -202,7 +225,7 @@ pub(super) fn clip_file(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     let output = options.output_file.context("provide --output-file PATH")?;
     let source = path::absolute(input)?;
     let plan = if let Some((kind, pair)) = options.pair {
-        PacketCaptureExcerptPlan::conversation(source, parse_clip_pair(kind, pair)?, bounds)?
+        PacketCaptureExcerptPlan::conversation(source, parse_pair(kind, pair)?, bounds)?
     } else {
         PacketCaptureExcerptPlan::elapsed(
             source,
@@ -272,7 +295,7 @@ fn clip_pair(
     let elapsed = options.elapsed_ns.map(parse_elapsed).transpose()?;
     let endpoints = options
         .pair
-        .map(|(kind, value)| parse_clip_pair(kind, value))
+        .map(|(kind, value)| parse_pair(kind, value))
         .transpose()?;
     let pair = save(endpoints, elapsed, &output)?;
     write_excerpt_reply(pair, stdout)
@@ -286,7 +309,7 @@ fn write_excerpt_reply(excerpt: impl serde::Serialize, stdout: &mut dyn Write) -
     Ok(())
 }
 
-fn parse_clip_pair(kind: &str, value: &str) -> Result<PacketConversationEndpoints> {
+fn parse_pair(kind: &str, value: &str) -> Result<PacketConversationEndpoints> {
     let (a, b) = value
         .split_once(',')
         .context("Separate the two endpoints with a comma")?;

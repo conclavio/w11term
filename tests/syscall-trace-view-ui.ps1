@@ -49,8 +49,8 @@ $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-trace-paths.txt'
 501 1740000000.009000 close(7</tmp/reused>) = 0 <0.000001>
 501 1740000000.010000 close(3</tmp/reused>) = 0 <0.000001>
 '@ + [char]10)
-[IO.File]::WriteAllText($first, '1740000010.011000 close(5</tmp/split>) = 0 <0.000002>' + [char]10)
-[IO.File]::WriteAllText($second, '1740000010.001000 open("/tmp/split", O_RDONLY) = 5</tmp/split> <0.000003>' + [char]10)
+[IO.File]::WriteAllText($first, '1793523600.005000 close(5</tmp/split>) = 0 <0.000002>' + [char]10)
+[IO.File]::WriteAllText($second, '1793523599.995000 open("/tmp/split", O_RDONLY) = 5</tmp/split> <0.000003>' + [char]10)
 [IO.File]::WriteAllText($clockBefore, @'
 23:59:59.980000 open("/tmp/clock-split", O_RDONLY) = 5</tmp/clock-split>
 23:59:59.985000 clone(child_stack=NULL, flags=SIGCHLD) = 602
@@ -107,6 +107,12 @@ function Raw-Text($Which = $rawId) {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $raw = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $Which)
     if ($raw) { $raw.Current.Name }
+}
+
+function Format-ClientTime([long]$Milliseconds) {
+    $instant = [DateTimeOffset]::FromUnixTimeMilliseconds($Milliseconds)
+    [TimeZoneInfo]::ConvertTime($instant, [TimeZoneInfo]::Local).ToString(
+        'yyyy-MM-dd HH:mm:ss.fff zzz', [Globalization.CultureInfo]::InvariantCulture)
 }
 
 function Set-TraceField([string]$Name, [string]$Text) {
@@ -281,11 +287,21 @@ try {
     Click 'Back to syscall groups'
 
     Open-Trace ('"' + $first + '" "' + $second + '"')
-    $null = Wait-Until 'per-process files merged by epoch and opened on the earlier record' {
+    $earlierTime = Format-ClientTime 1793523599995
+    $laterTime = Format-ClientTime 1793523600005
+    $later = Wait-Until 'split trace opens on the earlier record with its Windows time' {
         $raw = Raw-Text
-        (Find-Element 'Files merged by epoch timestamp') -and
-        (Find-TraceGroup '*PID 501*close*10.000 ms*') -and
-        $raw -and $raw.Contains('split trace.502')
+        if ((Find-Element 'Files merged by epoch timestamp') -and $raw -and
+            $raw.Contains("split trace.502${dot}Line 1${dot}$earlierTime") -and
+            $raw.Contains('1793523599.995000 open')) {
+            Find-TraceGroup '*PID 501*close*10.000 ms*'
+        }
+    }
+    $later.GetCurrentPattern($select).Select()
+    $null = Wait-Until 'later record uses the Windows offset in effect at that instant' {
+        $raw = Raw-Text
+        $raw -and $raw.Contains("split trace.501${dot}Line 1${dot}$laterTime") -and
+            $raw.Contains('1793523600.005000 close')
     }
 
     Open-Trace ('"' + $clockAfter + '" "' + $clockBefore + '"')
@@ -294,7 +310,8 @@ try {
         (Find-Element 'Files merged by time of day') -and
         (Find-TraceGroup '*PID 602*close*+30.000 ms*') -and
         (Find-TraceGroup '*PID 601*close*+40.000 ms*') -and
-        $raw -and $raw.Contains('clock trace.601') -and $raw.Contains('23:59:59.980000 open')
+        $raw -and $raw.Contains("clock trace.601${dot}Line 1") -and
+        !$raw.Contains("Line 1${dot}") -and $raw.Contains('23:59:59.980000 open')
     }
     Click 'File descriptors'
     $childDescriptor = Wait-Until 'child descriptor inherited across midnight' {
@@ -367,11 +384,13 @@ try {
         throw 'The missing counterpart offered a source jump'
     }
     Click 'Open working evidence'
+    $workingReadTime = Format-ClientTime 1700000000005
+    $workingReadHeader = [regex]::Escape("working diag.strace${dot}Line 6${dot}$workingReadTime")
     $null = Wait-Until 'working source marks the excess read next to the earlier read' {
         $raw = Raw-Text
         (Find-TraceGroup '*PID 21*read*/tmp/data*') -and
             $raw -and $raw.Contains('read(3</tmp/data>, "a"') -and
-            ($raw -match "Comparison evidence\s+working diag.strace${dot}Line 6\s+[^\r\n]+read\(3</tmp/data>, ") -and
+            ($raw -match "Comparison evidence\s+${workingReadHeader}\s+[^\r\n]+read\(3</tmp/data>, ") -and
             $raw.Contains('read(3</tmp/data>, "b"') -and !(Raw-Text $workingId)
     }
     Press-Key 0x79 # F10 closes the source tab.

@@ -1,0 +1,853 @@
+use super::*;
+use chrono::{DateTime, FixedOffset};
+use std::collections::{BTreeSet, VecDeque};
+use w11term::ssh::health::{
+    BlockIoUsage, MAX_BLOCK_DEVICES, MAX_INTERFACES, Memory, PressureStalls,
+    saved::history::HISTORY_VERSION,
+};
+
+const SLOTS: usize = w11term::ssh::health::HISTORY_SLOTS;
+const LONG_INTERVAL: Duration = Duration::from_secs(12);
+const HEIGHTS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
+mod export;
+mod import;
+pub(in crate::app::health) mod saved_view;
+
+#[derive(Default)]
+pub(super) struct History {
+    origin: Option<Instant>,
+    previous: Option<Instant>,
+    uptime: Option<u64>,
+    slot: u64,
+    measured: VecDeque<Arc<Slot>>,
+}
+
+#[derive(Clone)]
+struct Slot {
+    number: u64,
+    last_sampled_at: Option<DateTime<FixedOffset>>,
+    total: Option<u8>,
+    cores: BTreeMap<u32, u8>,
+    memory: MemoryUsage,
+    network: BTreeMap<network::InterfaceId, (u64, u64)>,
+    block: BTreeMap<disk::Device, BlockIoUsage>,
+    pressure: [Option<u16>; pressure::METRICS.len()],
+}
+
+impl Slot {
+    fn add_pressure(&mut self, sample: &PressureStalls) {
+        for (peak, value) in self
+            .pressure
+            .iter_mut()
+            .zip(pressure::ten_second_basis_points(sample))
+        {
+            *peak = (*peak).max(value);
+        }
+    }
+
+    fn add_network<'a>(
+        &mut self,
+        rates: impl Iterator<Item = (&'a network::InterfaceId, (u64, u64))> + Clone,
+    ) {
+        retain_peaks(&mut self.network, rates, MAX_INTERFACES, |peak, rates| {
+            peak.0 = peak.0.max(rates.0);
+            peak.1 = peak.1.max(rates.1);
+        });
+    }
+
+    fn add_block<'a>(
+        &mut self,
+        readings: impl Iterator<Item = (&'a disk::Device, BlockIoUsage)> + Clone,
+    ) {
+        retain_peaks(
+            &mut self.block,
+            readings,
+            MAX_BLOCK_DEVICES,
+            |peak, usage| {
+                peak.busy_percent = peak.busy_percent.max(usage.busy_percent);
+                peak.read_bytes_per_second =
+                    peak.read_bytes_per_second.max(usage.read_bytes_per_second);
+                peak.write_bytes_per_second = peak
+                    .write_bytes_per_second
+                    .max(usage.write_bytes_per_second);
+            },
+        );
+    }
+}
+
+fn retain_peaks<'a, K: Clone + Ord + 'a, V: Copy>(
+    peaks: &mut BTreeMap<K, V>,
+    readings: impl Iterator<Item = (&'a K, V)> + Clone,
+    limit: usize,
+    merge: impl Fn(&mut V, V),
+) {
+    for (id, value) in readings.clone() {
+        peaks
+            .entry(id.clone())
+            .and_modify(|peak| merge(peak, value))
+            .or_insert(value);
+    }
+    // Repeated refreshes can see different devices in the same interval.
+    if peaks.len() > limit {
+        let active: BTreeSet<_> = readings.map(|(id, _)| id).collect();
+        peaks.retain(|id, _| active.contains(id));
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct MemoryUsage {
+    ram: Option<u8>,
+    swap: Option<u8>,
+}
+
+impl MemoryUsage {
+    fn new(memory: &Memory) -> Self {
+        Self {
+            ram: used_percentage(memory.used(), memory.total),
+            swap: used_percentage(
+                memory.swap_total.saturating_sub(memory.swap_free),
+                memory.swap_total,
+            ),
+        }
+    }
+}
+
+fn used_percentage(used: u64, total: u64) -> Option<u8> {
+    let used = u128::from(used.min(total));
+    let total = u128::from(total);
+    (total != 0).then(|| ((used * 100 + total / 2) / total) as u8)
+}
+
+#[derive(Clone)]
+pub(super) struct Window {
+    latest: u64,
+    measured: Arc<[Arc<Slot>]>,
+}
+
+pub(super) struct Sample {
+    pub(super) total: Option<u8>,
+    pub(super) cores: Arc<[(u32, Option<u8>)]>,
+    pub(super) window: Window,
+}
+
+impl History {
+    pub(super) fn interrupt(&mut self) {
+        self.previous = None;
+    }
+
+    fn advance(&mut self, at: Instant, uptime: u64) -> bool {
+        if self.uptime.is_some_and(|old| uptime < old) {
+            *self = Self::default();
+        }
+        self.uptime = Some(uptime);
+        let origin = *self.origin.get_or_insert(at);
+        self.slot = at.saturating_duration_since(origin).as_secs() / POLL.as_secs();
+        let first = self.slot.saturating_sub(SLOTS as u64 - 1);
+        while self
+            .measured
+            .front()
+            .is_some_and(|slot| slot.number < first)
+        {
+            self.measured.pop_front();
+        }
+        self.previous
+            .replace(at)
+            .is_some_and(|previous| at.saturating_duration_since(previous) <= LONG_INTERVAL)
+    }
+
+    fn add(
+        &mut self,
+        total: Option<u8>,
+        cores: impl Iterator<Item = (u32, u8)>,
+        memory: MemoryUsage,
+    ) {
+        let mut cores = cores.peekable();
+        if total.is_none()
+            && cores.peek().is_none()
+            && memory.ram.is_none()
+            && memory.swap.is_none()
+        {
+            return;
+        }
+        if self
+            .measured
+            .back()
+            .is_none_or(|slot| slot.number != self.slot)
+        {
+            self.measured.push_back(Arc::new(Slot {
+                number: self.slot,
+                last_sampled_at: None,
+                total,
+                cores: cores.collect(),
+                memory,
+                network: BTreeMap::new(),
+                block: BTreeMap::new(),
+                pressure: [None; pressure::METRICS.len()],
+            }));
+            return;
+        }
+        let slot = Arc::make_mut(self.measured.back_mut().unwrap());
+        slot.total = slot.total.max(total);
+        slot.memory.ram = slot.memory.ram.max(memory.ram);
+        slot.memory.swap = slot.memory.swap.max(memory.swap);
+        for (id, usage) in cores {
+            slot.cores
+                .entry(id)
+                .and_modify(|peak| *peak = (*peak).max(usage))
+                .or_insert(usage);
+        }
+    }
+
+    fn current_slot(&mut self) -> Option<&mut Slot> {
+        self.measured
+            .back_mut()
+            .filter(|slot| slot.number == self.slot)
+            .map(Arc::make_mut)
+    }
+
+    fn window(&self) -> Window {
+        Window {
+            latest: self.slot,
+            measured: self.measured.iter().cloned().collect(),
+        }
+    }
+
+    pub(super) fn observe<'a>(
+        &mut self,
+        at: Instant,
+        timestamp: DateTime<FixedOffset>,
+        snapshot: &Snapshot,
+        previous: Option<&Snapshot>,
+        network: impl Iterator<Item = (&'a network::InterfaceId, (u64, u64))> + Clone,
+        block: impl Iterator<Item = (&'a disk::Device, BlockIoUsage)> + Clone,
+    ) -> Sample {
+        let consecutive = self.advance(at, snapshot.uptime_seconds);
+        let previous = previous.filter(|_| consecutive);
+        let w11term::ssh::health::CpuUsage { total, cores } = snapshot.cpu_usage(previous);
+        self.add(
+            total,
+            cores
+                .iter()
+                .filter_map(|&(id, usage)| usage.map(|usage| (id, usage))),
+            MemoryUsage::new(&snapshot.memory),
+        );
+        if let Some(slot) = self.current_slot() {
+            slot.last_sampled_at = Some(timestamp);
+            slot.add_pressure(&snapshot.pressure);
+            if consecutive {
+                slot.add_network(network);
+                slot.add_block(block);
+            }
+        }
+        Sample {
+            total,
+            cores,
+            window: self.window(),
+        }
+    }
+}
+
+pub(super) fn from_recording(
+    recording: &w11term::ssh::health::Recording,
+) -> Option<(Window, DateTime<FixedOffset>)> {
+    let mut history = History::default();
+    let mut previous: Option<&Snapshot> = None;
+    let mut latest = None;
+    for (index, sample) in recording.samples.iter().enumerate() {
+        let Some(sample) = sample else {
+            history.interrupt();
+            previous = None;
+            continue;
+        };
+        let snapshot = &sample.snapshot;
+        let network: Vec<_> = snapshot
+            .network
+            .as_ref()
+            .zip(previous.and_then(|before| before.network.as_ref()))
+            .into_iter()
+            .flat_map(|(now, before)| {
+                now.identities().filter_map(move |(name, index)| {
+                    let rates = now.rates(before, name)?;
+                    Some((
+                        network::InterfaceId {
+                            name: name.into(),
+                            index,
+                        },
+                        rates,
+                    ))
+                })
+            })
+            .collect();
+        let block: Vec<_> = snapshot
+            .block_io
+            .as_ref()
+            .zip(previous.and_then(|before| before.block_io.as_ref()))
+            .into_iter()
+            .flat_map(|(now, before)| now.readings(Some(before)))
+            .filter_map(|reading| {
+                let usage = reading.usage?;
+                Some((
+                    disk::Device {
+                        number: reading.identifier,
+                        sequence: reading.sequence,
+                        name: reading.name.to_vec(),
+                    },
+                    usage,
+                ))
+            })
+            .collect();
+        let ready = history.observe(
+            recording.start + POLL * index as u32,
+            sample.timestamp,
+            snapshot,
+            previous,
+            network.iter().map(|(id, rates)| (id, *rates)),
+            block.iter().map(|(id, usage)| (id, *usage)),
+        );
+        latest = Some((ready.window, sample.timestamp));
+        previous = Some(snapshot);
+    }
+    latest
+}
+
+impl Window {
+    fn intervals(&self) -> impl ExactSizeIterator<Item = (u64, Option<&Arc<Slot>>)> {
+        let mut measured = self.measured.iter().peekable();
+        (0..SLOTS).rev().map(move |distance| {
+            let age = distance as u64;
+            let number = self.latest.checked_sub(age);
+            (
+                age * POLL.as_secs(),
+                measured.next_if(|slot| Some(slot.number) == number),
+            )
+        })
+    }
+
+    fn series<T: Copy>(&self, reading: impl Fn(&Slot) -> Option<T>) -> [Option<T>; SLOTS] {
+        let mut series = [None; SLOTS];
+        for slot in &*self.measured {
+            let offset = (self.latest - slot.number) as usize;
+            series[SLOTS - 1 - offset] = reading(slot);
+        }
+        series
+    }
+
+    fn cpu_series(&self, core: Option<u32>) -> [Option<u8>; SLOTS] {
+        self.series(|slot| match core {
+            Some(id) => slot.cores.get(&id).copied(),
+            None => slot.total,
+        })
+    }
+
+    pub(super) fn cpu_overview(&self) -> View {
+        StackPanel::new().spacing(3.0).children((
+            TextBlock::new().text("Recent CPU usage"),
+            caption("Last 2 minutes · Dots mark missing intervals"),
+            self.cpu_chart("Total CPU", None, 13.0),
+        ))
+    }
+
+    fn cpu_chart(&self, name: &str, core: Option<u32>, font_size: f64) -> View {
+        percent_chart(name, self.cpu_series(core), font_size).unwrap_or_else(|| {
+            if core.is_none() {
+                caption("Waiting for CPU history…").into()
+            } else {
+                View::empty()
+            }
+        })
+    }
+
+    pub(super) fn memory_overview(&self) -> View {
+        let row = |name, points| {
+            percent_chart(name, points, 12.0).map_or_else(View::empty, |plot| chart_row(name, plot))
+        };
+        StackPanel::new().spacing(3.0).children((
+            caption("Last 2 minutes · Dots mark missing intervals"),
+            row("RAM used", self.series(|slot| slot.memory.ram)),
+            row("Swap used", self.series(|slot| slot.memory.swap)),
+        ))
+    }
+
+    fn pressure_series(&self, metric: usize) -> [Option<u16>; SLOTS] {
+        self.series(|slot| slot.pressure[metric])
+    }
+
+    pub(super) fn pressure_overview(&self) -> Option<View> {
+        let series: [_; pressure::METRICS.len()] =
+            std::array::from_fn(|metric| self.pressure_series(metric));
+        let scale = u64::from(series.iter().flatten().copied().flatten().max()?).max(100);
+        let rows = pressure::METRICS
+            .into_iter()
+            .zip(series)
+            .filter_map(|(name, points)| {
+                let plot = chart(
+                    name,
+                    points.map(|point| point.map(u64::from)),
+                    scale,
+                    12.0,
+                    pressure_percent,
+                )?;
+                Some(KeyedView::new(name, chart_row(name, plot)))
+            });
+        let caption = caption(&format!(
+            "Last 2 minutes · 10 s averages · Scale 0–{}",
+            pressure_percent(scale)
+        ));
+        Some(
+            StackPanel::new()
+                .spacing(3.0)
+                .keyed_children(std::iter::once(KeyedView::new("scale", caption)).chain(rows)),
+        )
+    }
+
+    fn network_series(&self, id: &network::InterfaceId) -> [Option<(u64, u64)>; SLOTS] {
+        self.series(|slot| slot.network.get(id).copied())
+    }
+
+    pub(super) fn network_overview(&self, id: &network::InterfaceId, name: &str) -> View {
+        let Some([receive, transmit]) = rate_charts(name, ["RX", "TX"], self.network_series(id))
+        else {
+            return caption("Waiting for comparable traffic samples…").into();
+        };
+        StackPanel::new().spacing(3.0).children((
+            caption("Last 2 minutes · Shared RX/TX scale"),
+            receive,
+            transmit,
+        ))
+    }
+
+    fn block_series(&self, id: &disk::Device) -> [Option<BlockIoUsage>; SLOTS] {
+        self.series(|slot| slot.block.get(id).copied())
+    }
+
+    pub(super) fn block_overview(&self, id: &disk::Device, name: &str) -> View {
+        let series = self.block_series(id);
+        let rates = series.map(|point| {
+            point.map(|usage| (usage.read_bytes_per_second, usage.write_bytes_per_second))
+        });
+        let Some([read, write]) = rate_charts(name, ["Read", "Write"], rates) else {
+            return caption("Waiting for comparable disk samples…").into();
+        };
+        let busy = percent_chart(
+            &format!("{name} busy"),
+            series.map(|point| point.map(|usage| usage.busy_percent)),
+            12.0,
+        )
+        .map_or_else(View::empty, |plot| chart_row("Busy", plot));
+        StackPanel::new().spacing(3.0).children((
+            caption("Last 2 minutes · Shared read/write scale"),
+            busy,
+            read,
+            write,
+        ))
+    }
+}
+
+fn pressure_percent(basis_points: u64) -> String {
+    format!("{}%", pressure_decimal(basis_points))
+}
+
+pub(super) fn pressure_decimal(basis_points: u64) -> String {
+    format!("{}.{:02}", basis_points / 100, basis_points % 100)
+}
+
+fn rate_charts(
+    name: &str,
+    labels: [&str; 2],
+    series: [Option<(u64, u64)>; SLOTS],
+) -> Option<[View; 2]> {
+    let scale = series
+        .iter()
+        .flatten()
+        .map(|&(first, second)| first.max(second))
+        .max()?
+        .max(1);
+    let row = |label, points| {
+        chart(&format!("{name} {label}"), points, scale, 12.0, |rate| {
+            format!("{}/s", bytes(rate))
+        })
+        .map_or_else(View::empty, |plot| chart_row(label, plot))
+    };
+    let [first, second] = labels;
+    Some([
+        row(first, series.map(|point| point.map(|(rate, _)| rate))),
+        row(second, series.map(|point| point.map(|(_, rate)| rate))),
+    ])
+}
+
+fn chart_row(name: &str, plot: View) -> View {
+    Grid::new()
+        .columns([GridLength::Star(1.0), GridLength::Auto])
+        .column_spacing(6.0)
+        .children((caption(name), Border::new().grid_column(1).content(plot)))
+}
+
+fn percent_chart(name: &str, points: [Option<u8>; SLOTS], font_size: f64) -> Option<View> {
+    chart(
+        name,
+        points.map(|point| point.map(u64::from)),
+        100,
+        font_size,
+        |usage| format!("{usage}%"),
+    )
+}
+
+pub(super) fn chart(
+    name: &str,
+    points: [Option<u64>; SLOTS],
+    scale: u64,
+    font_size: f64,
+    format_value: impl Fn(u64) -> String,
+) -> Option<View> {
+    let peak = format_value(points.iter().copied().flatten().max()?);
+    let label = format!("{name} history · Peak {peak}");
+    let plot: String = points
+        .into_iter()
+        .map(|point| match point {
+            None => '·',
+            Some(0) => '_',
+            Some(value) => {
+                let level = (u128::from(value) * HEIGHTS.len() as u128).div_ceil(u128::from(scale));
+                HEIGHTS[level as usize - 1]
+            }
+        })
+        .collect();
+    let observed = points.iter().position(Option::is_some).unwrap_or(SLOTS);
+    let samples: Vec<_> = points[observed..]
+        .iter()
+        .map(|point| point.map_or_else(|| "–".into(), &format_value))
+        .collect();
+    Some(
+        RichTextBlock::new()
+            .automation_name(&label)
+            .font_family("Consolas")
+            .font_size(font_size)
+            .text_wrapping(TextWrapping::NoWrap)
+            .vertical_alignment(VerticalAlignment::Center)
+            .paragraphs(RichText::single_paragraph([RichTextInline::Run(
+                RichTextRun {
+                    text: plot,
+                    foreground: Some(Color::rgb(137, 195, 240)),
+                    ..Default::default()
+                },
+            )]))
+            .tooltip_with(title_tools::below(format!(
+                "{label}\nOldest to newest\n{}",
+                samples.join("  ")
+            ))),
+    )
+}
+
+pub(super) fn core_rows(
+    data: Arc<[(u32, Option<u8>)]>,
+    window: Window,
+    previous: Option<&Reading>,
+) -> VirtualSource {
+    let len = data.len();
+    let keys: Rc<[u32]> = data.iter().map(|&(id, _)| id).collect();
+    let revision = previous.map_or(0, |before| {
+        let changed = before
+            .snapshot
+            .cores
+            .keys()
+            .copied()
+            .ne(keys.iter().copied());
+        before.cores.key_revision().wrapping_add(u64::from(changed))
+    });
+    VirtualSource::new(
+        revision,
+        len,
+        move |index| keys[index],
+        move |index| {
+            let (id, value) = data[index];
+            let name = format!("CPU {id}");
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .column_spacing(6.0)
+                .children((
+                    detail(&name, &percent(value)),
+                    Border::new()
+                        .grid_column(1)
+                        .content(window.cpu_chart(&name, Some(id), 11.0)),
+                ))
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retains_peaks_in_each_slot_without_filling_gaps_or_reusing_other_cores() {
+        let start = Instant::now();
+        let mut history = History::default();
+        assert!(!history.advance(start, 500));
+        assert!(history.advance(start + Duration::from_secs(1), 501));
+        history.add(
+            Some(25),
+            [(2, 100), (7, 0)].into_iter(),
+            MemoryUsage::default(),
+        );
+        let frozen = history.window();
+        history.add(
+            Some(12),
+            [(2, 0), (7, 17)].into_iter(),
+            MemoryUsage::default(),
+        );
+        assert_eq!(history.window().cpu_series(None)[SLOTS - 1], Some(25));
+        assert_eq!(history.window().cpu_series(Some(7))[SLOTS - 1], Some(17));
+        assert_eq!(frozen.cpu_series(Some(7))[SLOTS - 1], Some(0));
+
+        history.interrupt();
+        assert!(!history.advance(start + Duration::from_secs(6), 506));
+        assert!(history.advance(start + Duration::from_secs(11), 511));
+        history.add(Some(0), [(7, 0)].into_iter(), MemoryUsage::default());
+        let window = history.window();
+        assert_eq!(
+            &window.cpu_series(None)[SLOTS - 3..],
+            &[Some(25), None, Some(0)]
+        );
+        assert_eq!(
+            &window.cpu_series(Some(2))[SLOTS - 3..],
+            &[Some(100), None, None]
+        );
+        assert_eq!(
+            &window.cpu_series(Some(7))[SLOTS - 3..],
+            &[Some(17), None, Some(0)]
+        );
+    }
+
+    #[test]
+    fn restarts_the_baseline_after_a_long_pause_and_drops_old_or_rebooted_data() {
+        let start = Instant::now();
+        let mut history = History::default();
+        assert!(!history.advance(start, 900));
+        assert!(history.advance(start + Duration::from_secs(5), 905));
+        history.add(Some(80), std::iter::empty(), MemoryUsage::default());
+        assert!(!history.advance(start + Duration::from_secs(25), 925));
+        assert_eq!(history.window().cpu_series(None)[SLOTS - 5], Some(80));
+        assert!(!history.advance(start + Duration::from_secs(125), 1025));
+        assert_eq!(history.window().cpu_series(None), [None; SLOTS]);
+
+        assert!(history.advance(start + Duration::from_secs(130), 1030));
+        history.add(Some(30), std::iter::empty(), MemoryUsage::default());
+        assert!(!history.advance(start + Duration::from_secs(135), 3));
+        assert_eq!(history.window().cpu_series(None), [None; SLOTS]);
+    }
+
+    #[test]
+    fn memory_peaks_survive_cooling_and_distinguish_disabled_swap_from_idle_swap() {
+        let start = Instant::now();
+        let mut history = History::default();
+        let mut memory = Memory {
+            total: 8,
+            available: 5,
+            free: 0,
+            buffers: 0,
+            cache: 0,
+            swap_total: 4,
+            swap_free: 4,
+        };
+        history.advance(start, 10);
+        history.add(None, std::iter::empty(), MemoryUsage::new(&memory));
+        let initial = history.window();
+        assert_eq!(initial.series(|slot| slot.memory.ram)[SLOTS - 1], Some(38));
+        assert_eq!(initial.series(|slot| slot.memory.swap)[SLOTS - 1], Some(0));
+        assert_eq!(initial.cpu_series(None)[SLOTS - 1], None);
+
+        memory.available = 2;
+        memory.swap_free = 1;
+        history.advance(start + Duration::from_secs(1), 11);
+        history.add(None, std::iter::empty(), MemoryUsage::new(&memory));
+        memory.available = 5;
+        memory.swap_total = 0;
+        memory.swap_free = 0;
+        history.advance(start + Duration::from_secs(2), 12);
+        history.add(None, std::iter::empty(), MemoryUsage::new(&memory));
+        history.advance(start + Duration::from_secs(11), 21);
+        history.add(None, std::iter::empty(), MemoryUsage::new(&memory));
+        let cooled = history.window();
+        assert_eq!(
+            &cooled.series(|slot| slot.memory.ram)[SLOTS - 3..],
+            &[Some(75), None, Some(38)]
+        );
+        assert_eq!(
+            &cooled.series(|slot| slot.memory.swap)[SLOTS - 3..],
+            &[Some(75), None, None]
+        );
+
+        history.advance(start + Duration::from_secs(16), 1);
+        assert_eq!(
+            history.window().series(|slot| slot.memory.swap),
+            [None; SLOTS]
+        );
+        assert_eq!(
+            history.window().series(|slot| slot.memory.ram),
+            [None; SLOTS]
+        );
+        assert_eq!(used_percentage(u64::MAX, u64::MAX), Some(100));
+    }
+
+    #[test]
+    fn network_peaks_preserve_zero_gaps_and_interface_replacement() {
+        let start = Instant::now();
+        let mut history = History::default();
+        let original = network::InterfaceId {
+            name: (&b"eth0"[..]).into(),
+            index: 2,
+        };
+        let replacement = network::InterfaceId {
+            index: 3,
+            ..original.clone()
+        };
+        let memory = MemoryUsage {
+            ram: Some(1),
+            swap: None,
+        };
+
+        history.advance(start, 300);
+        history.add(None, std::iter::empty(), memory);
+        history
+            .current_slot()
+            .unwrap()
+            .add_network([(&original, (u64::MAX, 0))].into_iter());
+        let frozen = history.window();
+        history.add(None, std::iter::empty(), memory);
+        history
+            .current_slot()
+            .unwrap()
+            .add_network([(&original, (100, 50))].into_iter());
+
+        history.advance(start + POLL, 305);
+        history.add(None, std::iter::empty(), memory);
+        assert_eq!(history.window().network_series(&replacement), [None; SLOTS]);
+
+        history.advance(start + POLL * 2, 310);
+        history.add(None, std::iter::empty(), memory);
+        history
+            .current_slot()
+            .unwrap()
+            .add_network([(&replacement, (0, 0))].into_iter());
+        let current = history.window();
+        assert_eq!(
+            &current.network_series(&original)[SLOTS - 3..],
+            &[Some((u64::MAX, 50)), None, None]
+        );
+        assert_eq!(
+            &current.network_series(&replacement)[SLOTS - 3..],
+            &[None, None, Some((0, 0))]
+        );
+        assert_eq!(
+            frozen.network_series(&original)[SLOTS - 1],
+            Some((u64::MAX, 0))
+        );
+    }
+
+    #[test]
+    fn pressure_keeps_exact_ten_second_peaks_without_filling_missing_metrics() {
+        use w11term::ssh::health::ResourceStalls;
+
+        let mut history = History::default();
+        let start = Instant::now();
+        let memory = MemoryUsage {
+            ram: Some(1),
+            swap: None,
+        };
+        let mut reading = PressureStalls {
+            cpu_some: Some([0.01, 40.0, 80.0]),
+            memory: ResourceStalls {
+                some: None,
+                full: Some([0.0, 20.0, 30.0]),
+            },
+            ..Default::default()
+        };
+
+        history.advance(start, 300);
+        history.add(None, std::iter::empty(), memory);
+        history.current_slot().unwrap().add_pressure(&reading);
+
+        reading.cpu_some = Some([0.09, 12.0, 35.0]);
+        history.current_slot().unwrap().add_pressure(&reading);
+        history
+            .current_slot()
+            .unwrap()
+            .add_pressure(&PressureStalls::default());
+
+        history.advance(start + POLL, 305);
+        history.add(None, std::iter::empty(), memory);
+        history
+            .current_slot()
+            .unwrap()
+            .add_pressure(&PressureStalls::default());
+
+        history.advance(start + POLL * 2, 310);
+        history.add(None, std::iter::empty(), memory);
+        reading.cpu_some = Some([0.0, 10.0, 10.0]);
+        history.current_slot().unwrap().add_pressure(&reading);
+        let window = history.window();
+        assert_eq!(
+            &window.pressure_series(0)[SLOTS - 3..],
+            &[Some(9), None, Some(0)]
+        );
+        assert_eq!(
+            &window.pressure_series(2)[SLOTS - 3..],
+            &[Some(0), None, Some(0)]
+        );
+        assert_eq!(window.pressure_series(1), [None; SLOTS]);
+        assert_eq!(window.pressure_series(4), [None; SLOTS]);
+
+        history.advance(start + POLL * 3, 1);
+        assert_eq!(history.window().pressure_series(0), [None; SLOTS]);
+    }
+
+    #[test]
+    fn disk_history_keeps_independent_peaks_and_rejects_a_reused_device_number() {
+        let start = Instant::now();
+        let mut history = History::default();
+        let original = disk::Device {
+            number: (8, 0),
+            sequence: 4,
+            name: b"sda".to_vec(),
+        };
+        let replacement = disk::Device {
+            sequence: 5,
+            ..original.clone()
+        };
+        let memory = MemoryUsage {
+            ram: Some(1),
+            swap: None,
+        };
+        let usage = |busy_percent, read_bytes_per_second, write_bytes_per_second| BlockIoUsage {
+            busy_percent,
+            read_bytes_per_second,
+            write_bytes_per_second,
+        };
+
+        history.advance(start, 300);
+        history.add(None, std::iter::empty(), memory);
+        let slot = history.current_slot().unwrap();
+        slot.add_block([(&original, usage(68, 4_096, 0))].into_iter());
+        slot.add_block([(&original, usage(20, 0, 8_192))].into_iter());
+
+        history.advance(start + POLL, 305);
+        history.add(None, std::iter::empty(), memory);
+        history.advance(start + POLL * 2, 310);
+        history.add(None, std::iter::empty(), memory);
+        let idle = usage(0, 0, 0);
+        history
+            .current_slot()
+            .unwrap()
+            .add_block([(&replacement, idle)].into_iter());
+        let window = history.window();
+        assert_eq!(
+            &window.block_series(&original)[SLOTS - 3..],
+            &[Some(usage(68, 4_096, 8_192)), None, None]
+        );
+        assert_eq!(
+            &window.block_series(&replacement)[SLOTS - 3..],
+            &[None, None, Some(idle)]
+        );
+    }
+}

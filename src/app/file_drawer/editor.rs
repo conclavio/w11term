@@ -12,6 +12,8 @@ pub(super) struct Editor {
     // Each opening gets new callbacks; a delayed Closed from the old dialog is inert.
     serial: u64,
     mode: Mode,
+    working_copy: Option<PathBuf>,
+    work_pending: Option<Arc<()>>,
     saving: bool,
     status: String,
     multiline_ready: bool,
@@ -23,6 +25,8 @@ enum Mode {
     Edit,
     SaveAs(String),
     ConfirmDiscard,
+    External,
+    Review(Arc<vscode::Review>),
 }
 
 #[derive(Clone)]
@@ -31,6 +35,10 @@ pub enum Action {
     Text(String),
     Save,
     SaveAs,
+    OpenCode,
+    ReviewCode,
+    UploadCode,
+    UseCodeInEditor,
     Name(String),
     Create,
     Back,
@@ -63,9 +71,22 @@ impl Editor {
 
     pub(super) fn stash(&mut self) {
         self.open = false;
-        self.mode = Mode::Edit;
+        self.mode = if self.working_copy.is_some() {
+            Mode::External
+        } else {
+            Mode::Edit
+        };
         self.multiline_ready = false;
         self.native_text.take();
+        self.input.take();
+    }
+
+    fn return_to_edit(&mut self) {
+        self.mode = Mode::Edit;
+        self.working_copy = None;
+        self.status.clear();
+        self.native_text.take();
+        self.multiline_ready = false;
         self.input.take();
     }
 
@@ -88,12 +109,18 @@ impl Editor {
         );
         let (name, original) = match (&self.mode, new_file, self.original.as_ref()) {
             (Mode::Edit, false, Some(original)) => (&self.name, Some(original)),
+            (Mode::Review(review), false, Some(original)) if review.changed => {
+                (&self.name, Some(original))
+            }
             (Mode::Edit, true, None) => (&self.name, None),
             (Mode::SaveAs(name), true, Some(_)) => (name, None),
             _ => bail!("Choose a save action first"),
         };
         let path = entry_path(&self.parent, name)?;
-        let text = self.draft.contents();
+        let text = match &self.mode {
+            Mode::Review(review) => review.draft.contents(),
+            _ => self.draft.contents(),
+        };
         ensure!(
             text.len() <= w11term::sftp::TEXT_PREVIEW_MAX_BYTES && !text.contains('\0'),
             "Save supports UTF-8 text up to 256 KiB without NUL bytes"
@@ -140,40 +167,66 @@ impl Editor {
         };
         // Reuse the native TextChanged string for the next render. The controlled
         // TextBox then keeps its caret, even when other terminal frames arrive.
-        let input = self.input.get_or_init(|| {
-            // Reactor applies Text before AcceptsReturn when mounting a TextBox.
-            // Mount it empty first so WinUI cannot truncate the seed at line one.
-            if !self.multiline_ready {
-                context.sender().send(message(Action::Mounted));
-            }
-            StackPanel::new().keyed_children([KeyedView::new(
-                "input",
-                TextBox::new()
-                    .automation_name("File text")
-                    .automation_id("sftp-editor-text")
-                    .accepts_return(true)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .min_height(100.0)
-                    .max_height(320.0)
-                    .is_enabled(self.multiline_ready && !self.saving)
-                    .text_optional(self.multiline_ready.then(|| {
-                        self.native_text
-                            .take()
-                            .unwrap_or_else(|| self.draft.visible().replace('\n', "\r"))
-                    }))
-                    .on_text_changed(context.callback(move |s| message(Action::Text(s)))),
-            )])
-        });
-        let writable = self.multiline_ready && self.generation == generation && !self.saving;
-        let mut fields = vec![
+        let input = || {
+            self.input.get_or_init(|| {
+                // Reactor applies Text before AcceptsReturn when mounting a TextBox.
+                // Mount it empty first so WinUI cannot truncate the seed at line one.
+                if !self.multiline_ready {
+                    context.sender().send(message(Action::Mounted));
+                }
+                StackPanel::new().keyed_children([KeyedView::new(
+                    "input",
+                    TextBox::new()
+                        .automation_name("File text")
+                        .automation_id("sftp-editor-text")
+                        .accepts_return(true)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .min_height(100.0)
+                        .max_height(320.0)
+                        .is_enabled(
+                            self.multiline_ready && !self.saving && self.work_pending.is_none(),
+                        )
+                        .text_optional(self.multiline_ready.then(|| {
+                            self.native_text
+                                .take()
+                                .unwrap_or_else(|| self.draft.visible().replace('\n', "\r"))
+                        }))
+                        .on_text_changed(context.callback(move |s| message(Action::Text(s)))),
+                )])
+            })
+        };
+        let available = !self.saving && self.work_pending.is_none();
+        let writable = self.multiline_ready && self.generation == generation && available;
+        let mut fields =
+            vec![
             KeyedView::new(
                 "path",
                 TextBlock::new()
                     .text(&self.parent)
                     .text_wrapping(TextWrapping::Wrap),
             ),
-            KeyedView::new("document", input.clone()),
+            KeyedView::new("document", match &self.mode {
+                Mode::External => TextBlock::new()
+                    .text("Save the working copy in VS Code, then review the saved changes here.")
+                    .text_wrapping(TextWrapping::Wrap).into(),
+                Mode::Review(review) => review.view(),
+                _ => input().clone(),
+            }),
         ];
+        if let Some(path) = self
+            .working_copy
+            .as_ref()
+            .filter(|_| matches!(self.mode, Mode::External | Mode::Review(_)))
+        {
+            fields.push(KeyedView::new(
+                "working-copy",
+                TextBlock::new()
+                    .automation_name("VS Code working copy")
+                    .is_text_selection_enabled(true)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .text(path.to_string_lossy()),
+            ));
+        }
         if !self.status.is_empty() {
             fields.push(KeyedView::new(
                 "status",
@@ -210,7 +263,13 @@ impl Editor {
                 Action::Create,
             )
         };
-        let discard = || button("Discard draft…", !self.saving, Action::ConfirmDiscard);
+        let discard = || button("Discard draft…", available, Action::ConfirmDiscard);
+        if matches!(self.mode, Mode::Edit) && self.original.is_some() {
+            fields.push(KeyedView::new(
+                "vscode",
+                button("Open in VS Code", writable, Action::OpenCode),
+            ));
+        }
         let controls = match &self.mode {
             Mode::Edit if self.original.is_none() => vec![create(&self.name), discard()],
             Mode::Edit => vec![
@@ -221,6 +280,20 @@ impl Editor {
             Mode::SaveAs(name) => vec![
                 create(name),
                 button("Back to editor", !self.saving, Action::Back),
+            ],
+            Mode::External => vec![
+                button("Review saved changes", available, Action::ReviewCode),
+                button("Open in VS Code", available, Action::OpenCode),
+                button("Back to editor", available, Action::Back),
+            ],
+            Mode::Review(review) => vec![
+                button(
+                    "Upload reviewed changes",
+                    available && self.generation == generation && review.changed,
+                    Action::UploadCode,
+                ),
+                button("Use in editor", available, Action::UseCodeInEditor),
+                button("Back", available, Action::Back),
             ],
             Mode::ConfirmDiscard => {
                 fields.push(KeyedView::new(
@@ -326,6 +399,8 @@ impl FileDrawer {
             original,
             open: true,
             mode: Mode::Edit,
+            working_copy: None,
+            work_pending: None,
             saving: false,
             status: String::new(),
             multiline_ready: false,
@@ -357,20 +432,28 @@ impl FileDrawer {
             .filter(|e| e.open && e.serial == serial)?;
         match action {
             Action::Close => editor.stash(),
-            Action::Mounted => {
+            Action::Mounted if !matches!(editor.mode, Mode::External | Mode::Review(_)) => {
                 if !editor.multiline_ready {
                     editor.multiline_ready = true;
                     editor.input.take();
                 }
             }
-            _ if editor.saving => {}
-            Action::Text(text) if editor.multiline_ready => {
+            Action::Mounted => {}
+            _ if editor.saving || editor.work_pending.is_some() => {}
+            Action::Text(text)
+                if editor.multiline_ready
+                    && !matches!(editor.mode, Mode::External | Mode::Review(_)) =>
+            {
                 editor.draft.edit(&text);
                 editor.native_text.set(Some(text));
                 editor.input.take();
             }
             Action::Text(_) => {}
-            Action::SaveAs if editor.original.is_some() && editor.generation == self.generation => {
+            Action::SaveAs
+                if matches!(editor.mode, Mode::Edit)
+                    && editor.original.is_some()
+                    && editor.generation == self.generation =>
+            {
                 editor.mode = Mode::SaveAs(String::new())
             }
             Action::Name(value) => match &mut editor.mode {
@@ -378,10 +461,26 @@ impl FileDrawer {
                 Mode::SaveAs(name) => *name = value,
                 _ => {}
             },
+            Action::Back if matches!(editor.mode, Mode::Review(_)) => {
+                editor.mode = Mode::External;
+                editor.status.clear();
+            }
+            Action::Back if matches!(editor.mode, Mode::External) => editor.return_to_edit(),
             Action::Back => editor.mode = Mode::Edit,
-            Action::ConfirmDiscard => editor.mode = Mode::ConfirmDiscard,
+            Action::UseCodeInEditor => {
+                if let Mode::Review(review) = &editor.mode {
+                    editor.draft = review.draft.clone();
+                    editor.return_to_edit();
+                }
+            }
+            Action::ConfirmDiscard if matches!(editor.mode, Mode::Edit) => {
+                editor.mode = Mode::ConfirmDiscard
+            }
             Action::Discard if matches!(editor.mode, Mode::ConfirmDiscard) => self.editor = None,
-            Action::Save | Action::Create => {
+            Action::Save | Action::Create | Action::UploadCode
+                if matches!(editor.mode, Mode::Review(_))
+                    == matches!(action, Action::UploadCode) =>
+            {
                 if self.pending.is_some() || self.parsing {
                     editor.status = "Wait for the current SFTP request to finish.".into();
                 } else {
@@ -391,9 +490,117 @@ impl FileDrawer {
                     }
                 }
             }
-            Action::Discard | Action::SaveAs => {}
+            Action::Discard
+            | Action::ConfirmDiscard
+            | Action::SaveAs
+            | Action::Save
+            | Action::Create
+            | Action::UploadCode
+            | Action::OpenCode
+            | Action::ReviewCode => {}
         }
         None
+    }
+
+    pub(super) fn start_editor_work(
+        &mut self,
+        pane: u64,
+        serial: u64,
+        action: Action,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        let Some(editor) = self.editor.as_mut().filter(|editor| {
+            editor.open
+                && editor.serial == serial
+                && !editor.saving
+                && editor.work_pending.is_none()
+        }) else {
+            return;
+        };
+        let request = match action {
+            Action::OpenCode
+                if matches!(editor.mode, Mode::Edit | Mode::External)
+                    && editor.original.is_some()
+                    && (editor.working_copy.is_some() || editor.generation == self.generation) =>
+            {
+                let previous = editor.working_copy.clone();
+                let name = editor.name.clone();
+                let text = editor.draft.contents();
+                Box::new(move || vscode::open(previous, &name, &text).map(vscode::Update::Opened))
+                    as Box<dyn FnOnce() -> Result<vscode::Update> + Send>
+            }
+            Action::ReviewCode if matches!(editor.mode, Mode::External) => {
+                let (Some(path), Some(original)) =
+                    (editor.working_copy.clone(), editor.original.clone())
+                else {
+                    return;
+                };
+                let base = editor.draft.clone();
+                Box::new(move || {
+                    vscode::Review::read(&path, base, &original)
+                        .map(|review| vscode::Update::Reviewed(Arc::new(review)))
+                })
+            }
+            _ => return,
+        };
+        let ticket = Arc::new(());
+        let id = editor.id;
+        editor.work_pending = Some(ticket.clone());
+        editor.status = if matches!(action, Action::ReviewCode) {
+            "Reviewing saved changes…"
+        } else {
+            "Opening the local working copy…"
+        }
+        .into();
+        editor.input.take();
+        let rejected = Message::Files(FileAction::EditorWorkReady(
+            pane,
+            id,
+            ticket.clone(),
+            Err("The VS Code working copy worker is unavailable".into()),
+        ));
+        context.spawn_background_with_rejection(
+            move |_| {
+                Message::Files(FileAction::EditorWorkReady(
+                    pane,
+                    id,
+                    ticket,
+                    request().map_err(|error| format!("{error:#}")),
+                ))
+            },
+            rejected,
+        );
+    }
+
+    pub(super) fn finish_editor_work(
+        &mut self,
+        id: u64,
+        ticket: Arc<()>,
+        result: Result<vscode::Update, String>,
+    ) {
+        let Some(editor) = self.editor.as_mut().filter(|editor| {
+            editor.id == id
+                && editor
+                    .work_pending
+                    .as_ref()
+                    .is_some_and(|pending| Arc::ptr_eq(pending, &ticket))
+        }) else {
+            return;
+        };
+        editor.work_pending = None;
+        editor.input.take();
+        match result {
+            Ok(vscode::Update::Opened(path)) => {
+                editor.working_copy = Some(path);
+                editor.mode = Mode::External;
+                editor.status.clear();
+            }
+            Ok(vscode::Update::Reviewed(review)) => {
+                editor.mode = Mode::Review(review);
+                editor.status.clear();
+            }
+            Err(error) => editor.status = error,
+        }
     }
 
     pub(super) fn finish_save(

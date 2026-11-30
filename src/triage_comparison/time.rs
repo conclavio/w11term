@@ -1,0 +1,236 @@
+use crate::ssh::{TriageReport, triage::Sample};
+use chrono::{DateTime, Local, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc};
+use std::borrow::Cow;
+
+pub fn local_window(start: Option<u64>, finish: Option<u64>) -> Option<String> {
+    let format = |value: Option<u64>| {
+        format_stamp(epoch_millis(value?)?, &Local, "%Y-%m-%d %H:%M:%S%.3f %:z")
+    };
+    match (format(start), format(finish)) {
+        (Some(start), Some(finish)) => Some(format!("Started {start} · Finished {finish}")),
+        (Some(start), None) => Some(format!("Started {start}")),
+        (None, Some(finish)) => Some(format!("Finished {finish}")),
+        (None, None) => None,
+    }
+}
+
+pub fn local_sample_output<'a>(report: &TriageReport, probe: usize, text: &'a str) -> Cow<'a, str> {
+    sample_output(&report.collection.samples[probe], text, &Local)
+}
+
+pub(super) fn local_observation_time(sample: &Sample, row: &str) -> Option<String> {
+    let clock = OutputClock::new(sample)?;
+    let (_, _, stamp) = clock.stamp(row)?;
+    format_stamp(stamp, &Local, ROW_FORMAT)
+}
+
+fn sample_output<'a>(sample: &Sample, text: &'a str, zone: &impl TimeZone) -> Cow<'a, str> {
+    let Some(clock) = OutputClock::new(sample) else {
+        return Cow::Borrowed(text);
+    };
+    let mut localized = None;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if let Some((prefix, suffix, stamp)) = clock.stamp(line)
+            && let Some(stamp) = format_stamp(stamp, zone, ROW_FORMAT)
+        {
+            let output = localized.get_or_insert_with(|| text[..offset].to_owned());
+            output.push_str(prefix);
+            output.push_str(&stamp);
+            output.push_str(suffix);
+        } else if let Some(output) = localized.as_mut() {
+            output.push_str(line);
+        }
+        offset += line.len();
+    }
+    localized.map_or(Cow::Borrowed(text), Cow::Owned)
+}
+
+const ROW_FORMAT: &str = "%Y-%m-%d %H:%M:%S %:z";
+
+fn format_stamp(stamp: DateTime<Utc>, zone: &impl TimeZone, format: &str) -> Option<String> {
+    let local = stamp.with_timezone(zone).fixed_offset();
+    local.naive_utc().checked_add_offset(*local.offset())?;
+    Some(local.format(format).to_string())
+}
+
+fn epoch_millis(value: u64) -> Option<DateTime<Utc>> {
+    DateTime::from_timestamp_millis(value.try_into().ok()?)
+}
+
+struct SampleClock {
+    prefix: &'static str,
+    start: DateTime<Utc>,
+    finish: DateTime<Utc>,
+}
+
+enum OutputClock {
+    Window(SampleClock),
+    KernelLog,
+}
+
+impl OutputClock {
+    fn new(sample: &Sample) -> Option<Self> {
+        // The triage supervisor sets TZ=UTC. Interpret only known clock prefixes.
+        let prefix = match sample.id.as_str() {
+            "mpstat" | "pidstat" | "sar-dev" | "sar-tcp" | "uptime" => "",
+            "top" => "top - ",
+            "dmesg" => return Some(Self::KernelLog),
+            _ => return None,
+        };
+        let start = epoch_millis(sample.started_unix_ms?)?;
+        let finish = epoch_millis(sample.finished_unix_ms?)?;
+        // Second-resolution output needs a unique UTC date within the sample window.
+        let duration = finish.timestamp() - start.timestamp();
+        (start <= finish && duration < TimeDelta::days(1).num_seconds()).then_some(Self::Window(
+            SampleClock {
+                prefix,
+                start,
+                finish,
+            },
+        ))
+    }
+
+    fn stamp<'a>(&self, line: &'a str) -> Option<(&'a str, &'a str, DateTime<Utc>)> {
+        match self {
+            Self::Window(clock) => clock.stamp(line),
+            Self::KernelLog => {
+                let body = line.trim_start_matches([' ', '\t']).strip_prefix('[')?;
+                let (date, _) = body.split_once(']')?;
+                let stamp = NaiveDateTime::parse_from_str(date, "%a %b %e %H:%M:%S %Y").ok()?;
+                Some((
+                    &line[..line.len() - body.len()],
+                    &body[date.len()..],
+                    stamp.and_utc(),
+                ))
+            }
+        }
+    }
+}
+
+impl SampleClock {
+    fn stamp<'a>(&self, line: &'a str) -> Option<(&'a str, &'a str, DateTime<Utc>)> {
+        let body = line
+            .trim_start_matches([' ', '\t'])
+            .strip_prefix(self.prefix)?;
+        let (clock, rest) = body.split_at_checked(8)?;
+        if !rest.starts_with(|ch: char| ch.is_ascii_whitespace()) {
+            return None;
+        }
+        let (time, suffix) = match rest.split_ascii_whitespace().next() {
+            Some("AM" | "PM") => {
+                let next = rest.trim_start_matches([' ', '\t']);
+                let time = NaiveTime::parse_from_str(
+                    body.get(..body.len() - next.len() + 2)?,
+                    "%I:%M:%S %p",
+                )
+                .ok()?;
+                (time, &next[2..])
+            }
+            _ => (NaiveTime::parse_from_str(clock, "%H:%M:%S").ok()?, rest),
+        };
+        let mut stamp = self.start.date_naive().and_time(time).and_utc();
+        if stamp.timestamp() < self.start.timestamp() {
+            stamp = stamp.checked_add_signed(TimeDelta::days(1))?;
+        }
+        (stamp <= self.finish).then_some((&line[..line.len() - body.len()], suffix, stamp))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::FixedOffset;
+
+    fn sample(id: &str, start: &str, finish: &str) -> Sample {
+        let millis = |time| {
+            DateTime::parse_from_rfc3339(time)
+                .unwrap()
+                .timestamp_millis()
+        };
+        serde_json::from_value(serde_json::json!({
+            "id": id, "status": "ok", "exit_status": 0,
+            "started_unix_ms": millis(start), "finished_unix_ms": millis(finish),
+            "stdout": {"text": "", "at_byte_limit": false},
+            "stderr": {"text": "", "at_byte_limit": false},
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn resolves_utc_midnight_before_applying_winter_or_summer_offsets() {
+        for (start, finish, west, expected) in [
+            (
+                "2025-12-31T23:59:59.300Z",
+                "2026-01-01T00:00:01.150Z",
+                8,
+                "Linux header\r\n2025-12-31 15:59:59 -08:00 IFACE\r\n  2025-12-31 16:00:00 -08:00 eth0\r\nAverage: eth0",
+            ),
+            (
+                "2026-06-30T23:59:59.300Z",
+                "2026-07-01T00:00:01.150Z",
+                7,
+                "Linux header\r\n2026-06-30 16:59:59 -07:00 IFACE\r\n  2026-06-30 17:00:00 -07:00 eth0\r\nAverage: eth0",
+            ),
+        ] {
+            let sample = sample("sar-dev", start, finish);
+            let zone = FixedOffset::west_opt(west * 3600).unwrap();
+            let input = "Linux header\r\n11:59:59 PM IFACE\r\n  00:00:00 eth0\r\nAverage: eth0";
+            assert_eq!(sample_output(&sample, input, &zone), expected);
+        }
+    }
+
+    #[test]
+    fn uses_the_client_zone_for_each_instant_in_a_capture() {
+        let sample = sample(
+            "mpstat",
+            "2026-11-01T08:59:59.250Z",
+            "2026-11-01T09:00:01.125Z",
+        );
+        let time = |stamp| {
+            DateTime::parse_from_rfc3339(stamp)
+                .unwrap()
+                .with_timezone(&Local)
+                .format(ROW_FORMAT)
+                .to_string()
+        };
+        assert_eq!(
+            sample_output(&sample, "08:59:59 CPU %idle\n09:00:00 0 50.00\n", &Local),
+            format!(
+                "{} CPU %idle\n{} 0 50.00\n",
+                time("2026-11-01T08:59:59Z"),
+                time("2026-11-01T09:00:00Z")
+            )
+        );
+    }
+
+    #[test]
+    fn leaves_unknown_or_out_of_window_clock_text_alone() {
+        let mut top = sample("top", "2026-07-01T08:59:59Z", "2026-07-01T09:00:01Z");
+        let line = "top - 09:00:00 up 1 hour";
+        assert_eq!(
+            sample_output(&top, line, &Utc),
+            "top - 2026-07-01 09:00:00 +00:00 up 1 hour"
+        );
+        for text in [
+            "top - 09:00:02 up 1 hour",
+            "09:00:00 unrelated",
+            "top - 💡💡💡 unrelated",
+        ] {
+            assert!(matches!(sample_output(&top, text, &Utc), Cow::Borrowed(_)));
+        }
+        top.finished_unix_ms = None;
+        assert!(matches!(sample_output(&top, line, &Utc), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn reads_dated_kernel_messages_from_before_the_probe_started() {
+        let sample = sample("dmesg", "2026-11-01T10:00:00Z", "2026-11-01T10:00:01Z");
+        let zone = FixedOffset::west_opt(7 * 3600).unwrap();
+        let input = "[Sun Nov  1 04:01:02 2026] link up\n[123.456] no calendar date";
+        assert_eq!(
+            sample_output(&sample, input, &zone),
+            "[2026-10-31 21:01:02 -07:00] link up\n[123.456] no calendar date",
+        );
+    }
+}

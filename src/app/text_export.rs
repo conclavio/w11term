@@ -63,11 +63,27 @@ pub enum Subject {
     SyscallSummaryComparison,
     CpuComparison,
     TriageComparison,
+    TriageComparisonBundle,
     PacketComparison,
     SftpTransferHistory,
     SshHostList,
     SshGroupDefinition,
     SshLoginReport(u64),
+    SshLogSnapshot,
+    SshLogMatches,
+    SshLogComparison,
+    SshLogComparisonArchive,
+    SshHealthSnapshot,
+    SshProcessHandles {
+        pid: u32,
+        comparison: bool,
+    },
+    SshHealthHistory,
+    SshHealthComparison,
+    SshHealthIntervalComparison,
+    SshHealthComparisonArchive,
+    SshHealthHistoryComparisonArchive,
+    SshHealthHistoryComparisonMarkdown,
 }
 
 impl Subject {
@@ -97,11 +113,31 @@ impl Subject {
             Self::SyscallSummaryComparison => "syscall summary comparison".into(),
             Self::CpuComparison => "CPU profile comparison".into(),
             Self::TriageComparison => "Linux triage comparison".into(),
+            Self::TriageComparisonBundle => "Linux triage comparison bundle".into(),
             Self::PacketComparison => "packet capture comparison".into(),
             Self::SftpTransferHistory => "SFTP transfer history".into(),
             Self::SshHostList => "SSH host list".into(),
             Self::SshGroupDefinition => "SSH group definition".into(),
             Self::SshLoginReport(_) => "SSH login report".into(),
+            Self::SshLogSnapshot => "SSH log snapshot".into(),
+            Self::SshLogMatches => "SSH log matches".into(),
+            Self::SshLogComparison => "SSH log comparison report".into(),
+            Self::SshLogComparisonArchive => "SSH log comparison file".into(),
+            Self::SshHealthSnapshot => "SSH Health snapshot".into(),
+            Self::SshProcessHandles { comparison, .. } => if comparison {
+                "open-handle comparison"
+            } else {
+                "open-handle snapshot"
+            }
+            .into(),
+            Self::SshHealthHistory => "SSH Health history".into(),
+            Self::SshHealthComparison => "SSH Health comparison".into(),
+            Self::SshHealthIntervalComparison => "SSH Health interval comparison".into(),
+            Self::SshHealthComparisonArchive => "SSH Health comparison file".into(),
+            Self::SshHealthHistoryComparisonArchive => "SSH Health history comparison".into(),
+            Self::SshHealthHistoryComparisonMarkdown => {
+                "SSH Health history comparison Markdown".into()
+            }
         }
     }
 
@@ -165,12 +201,32 @@ impl Subject {
             Self::SyscallSummaryComparison => file_picker::Purpose::SyscallSummaryComparison,
             Self::CpuComparison => file_picker::Purpose::CpuComparison,
             Self::TriageComparison => file_picker::Purpose::TriageComparison,
+            Self::TriageComparisonBundle => file_picker::Purpose::TriageComparisonBundle,
             Self::PacketComparison => file_picker::Purpose::PacketComparison,
             Self::SftpTransferHistory => file_picker::Purpose::SftpTransferHistory,
             Self::SshHostList => file_picker::Purpose::SshHostList,
             Self::SshGroupDefinition => file_picker::Purpose::SshGroupDefinition,
             Self::SshLoginReport(sequence) => {
                 file_picker::Purpose::SshLoginReport(format!("ssh-login-results-{sequence}.txt"))
+            }
+            Self::SshLogSnapshot => file_picker::Purpose::SshLogSnapshot,
+            Self::SshLogMatches => file_picker::Purpose::SshLogMatches,
+            Self::SshLogComparison => file_picker::Purpose::SshLogComparison,
+            Self::SshLogComparisonArchive => file_picker::Purpose::SshLogComparisonArchive,
+            Self::SshHealthSnapshot => file_picker::Purpose::SshHealthSnapshot,
+            Self::SshProcessHandles { pid, comparison } => {
+                let kind = if comparison { "comparison" } else { "snapshot" };
+                file_picker::Purpose::SshProcessHandles(format!("ssh-handles-{kind}-{pid}.json"))
+            }
+            Self::SshHealthHistory => file_picker::Purpose::SshHealthHistory,
+            Self::SshHealthComparison => file_picker::Purpose::SshHealthComparison,
+            Self::SshHealthIntervalComparison => file_picker::Purpose::SshHealthIntervalComparison,
+            Self::SshHealthComparisonArchive => file_picker::Purpose::SshHealthComparisonArchive,
+            Self::SshHealthHistoryComparisonArchive => {
+                file_picker::Purpose::SshHealthHistoryComparisonArchive
+            }
+            Self::SshHealthHistoryComparisonMarkdown => {
+                file_picker::Purpose::SshHealthHistoryComparisonMarkdown
             }
         })
     }
@@ -296,6 +352,23 @@ impl TerminalApp {
                 }
             }
             Action::Finished(subject, result) if self.export.pending == Some(subject) => {
+                use w11term::diagnostic_history::Kind;
+                let artifact = match subject {
+                    Subject::SshHealthSnapshot => Some(Kind::HealthSnapshot),
+                    Subject::SshProcessHandles { .. } => Some(Kind::HealthProcessHandles),
+                    Subject::SshHealthComparisonArchive => Some(Kind::HealthComparison),
+                    Subject::SshHealthHistoryComparisonArchive => {
+                        Some(Kind::HealthHistoryComparison)
+                    }
+                    Subject::SshHealthHistory => Some(Kind::HealthHistory),
+                    Subject::SshLogSnapshot => Some(Kind::HealthLog),
+                    Subject::SshLogComparisonArchive => Some(Kind::HealthLogComparison),
+                    Subject::TriageComparisonBundle => Some(Kind::TriageComparisonBundle),
+                    _ => None,
+                };
+                if let (Some(kind), Ok(Some(path))) = (artifact, &result) {
+                    self.remember_diagnostic(kind, [path.clone()], context);
+                }
                 self.export.finish(subject, result);
             }
             Action::Dismiss => {

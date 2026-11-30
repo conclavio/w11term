@@ -66,6 +66,20 @@ pub(super) enum Purpose {
     WindowCommandHistory,
     GroupReport(String),
     SshLoginReport(String),
+    SshLogSnapshot,
+    SshLogMatches,
+    SshLogComparison,
+    SshLogComparisonArchive,
+    SshHealthSnapshot,
+    SshProcessHandles(String),
+    SshHealthHistory,
+    SshHealthComparison,
+    SshHealthIntervalComparison,
+    SshHealthComparisonArchive,
+    SshHealthHistoryComparisonArchive,
+    SshHealthHistoryComparisonMarkdown,
+    OpenHealthBaseline,
+    OpenHealthHistoryBaseline,
     GroupJsonReport(String),
     GroupRunComparison(String),
     FolderComparison,
@@ -113,6 +127,7 @@ pub(super) enum Purpose {
     SyscallSummaryComparison,
     CpuComparison,
     TriageComparison,
+    TriageComparisonBundle,
     PacketComparison,
     FlameGraph {
         path: PathBuf,
@@ -307,6 +322,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::CompareLocalFolder
                 | Purpose::OpenRecording
                 | Purpose::OpenDiagnostic { .. }
+                | Purpose::OpenHealthBaseline
+                | Purpose::OpenHealthHistoryBaseline
                 | Purpose::OpenTriageReport(_)
                 | Purpose::VerifyRawPerfData(_)
                 | Purpose::CompareTriageReport(_)
@@ -353,9 +370,16 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
         );
         let setting_sftp_folder = matches!(purpose, Purpose::SftpStartFolder(_));
-        let comparison_formats = matches!(
-            purpose,
-            Purpose::SyscallComparison | Purpose::TriageComparison | Purpose::PacketComparison
+        let log_comparison = matches!(purpose, Purpose::SshLogComparison);
+        let comparison_formats = log_comparison
+            || matches!(
+                purpose,
+                Purpose::SyscallComparison | Purpose::TriageComparison | Purpose::PacketComparison
+            );
+        #[cfg(feature = "ui-smoke")]
+        let health_fixture_picker = matches!(
+            &purpose,
+            Purpose::OpenDiagnostic { .. } | Purpose::OpenHealthHistoryBaseline
         );
         let cookie = match purpose {
             Purpose::OpenSyscallComparisonSettings(trace_path) => {
@@ -409,10 +433,34 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.folded;*.collapsed"),
                             }),
                         ),
-                        Kind::TriageReport => (
+                        Kind::TriageReport | Kind::TriageComparisonBundle => (
                             w!("Choose after triage report"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("Linux triage reports"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
+                        Kind::HealthSnapshot | Kind::HealthComparison => (
+                            w!("Choose after SSH Health snapshot"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("SSH Health snapshots"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
+                        Kind::HealthHistory | Kind::HealthHistoryComparison => (
+                            w!("Choose after SSH Health history"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("SSH Health histories"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
+                        Kind::HealthLog | Kind::HealthLogComparison => {
+                            (w!("Choose after SSH log snapshot"), None)
+                        }
+                        Kind::HealthProcessHandles => (
+                            w!("Choose after SSH process handles"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("SSH process handle reports"),
                                 pszSpec: w!("*.json"),
                             }),
                         ),
@@ -438,6 +486,27 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 if let Some(folder) = path.parent() {
                     local_folder(&dialog, folder);
                 }
+                None
+            }
+            Purpose::OpenHealthBaseline | Purpose::OpenHealthHistoryBaseline => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                let (title, name) = if matches!(purpose, Purpose::OpenHealthHistoryBaseline) {
+                    (
+                        w!("Choose baseline SSH Health history"),
+                        w!("SSH Health histories"),
+                    )
+                } else {
+                    (
+                        w!("Choose baseline SSH Health snapshot"),
+                        w!("SSH Health snapshots"),
+                    )
+                };
+                dialog.SetTitle(title)?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: name,
+                    pszSpec: w!("*.json"),
+                }])?;
+                options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 None
             }
             Purpose::OpenPacketCapture(ref path) | Purpose::ComparePacketCapture(ref path) => {
@@ -1043,6 +1112,18 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::WindowCommandHistory
             | Purpose::GroupReport(_)
             | Purpose::SshLoginReport(_)
+            | Purpose::SshLogSnapshot
+            | Purpose::SshLogMatches
+            | Purpose::SshLogComparison
+            | Purpose::SshLogComparisonArchive
+            | Purpose::SshHealthSnapshot
+            | Purpose::SshProcessHandles(_)
+            | Purpose::SshHealthHistory
+            | Purpose::SshHealthComparison
+            | Purpose::SshHealthIntervalComparison
+            | Purpose::SshHealthComparisonArchive
+            | Purpose::SshHealthHistoryComparisonArchive
+            | Purpose::SshHealthHistoryComparisonMarkdown
             | Purpose::GroupJsonReport(_)
             | Purpose::GroupRunComparison(_)
             | Purpose::FolderComparison
@@ -1050,6 +1131,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SyscallSummaryComparison
             | Purpose::CpuComparison
             | Purpose::TriageComparison
+            | Purpose::TriageComparisonBundle
             | Purpose::PacketComparison
             | Purpose::SftpTransferHistory
             | Purpose::GroupOutputExcerpt(_)
@@ -1090,6 +1172,69 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshLoginReport(suggestion) => {
                         (w!("Save SSH login report"), suggestion.as_str(), w!("txt"))
                     }
+                    Purpose::SshLogSnapshot => (
+                        w!("Save SSH log snapshot"),
+                        "ssh-log-snapshot.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::SshLogMatches => {
+                        (w!("Save SSH log matches"), "ssh-log-matches.txt", w!("txt"))
+                    }
+                    Purpose::SshLogComparison => (
+                        w!("Export SSH log comparison"),
+                        "ssh-log-comparison.md",
+                        w!("md"),
+                    ),
+                    Purpose::SshLogComparisonArchive => (
+                        w!("Save SSH log comparison"),
+                        "ssh-log-comparison.w11log",
+                        w!("w11log"),
+                    ),
+                    Purpose::TriageComparisonBundle => (
+                        w!("Save Linux triage bundle"),
+                        "linux-triage-comparison.w11triage",
+                        w!("w11triage"),
+                    ),
+                    Purpose::SshHealthSnapshot => (
+                        w!("Save SSH Health snapshot"),
+                        "ssh-health.json",
+                        w!("json"),
+                    ),
+                    Purpose::SshProcessHandles(suggestion) => (
+                        w!("Save SSH process handles"),
+                        suggestion.as_str(),
+                        w!("json"),
+                    ),
+                    Purpose::SshHealthHistory => (
+                        w!("Save SSH Health history"),
+                        "ssh-health-history.json",
+                        w!("json"),
+                    ),
+                    Purpose::SshHealthComparison => (
+                        w!("Export SSH Health comparison as Markdown"),
+                        "ssh-health-comparison.md",
+                        w!("md"),
+                    ),
+                    Purpose::SshHealthIntervalComparison => (
+                        w!("Export SSH Health interval comparison as Markdown"),
+                        "ssh-health-interval-comparison.md",
+                        w!("md"),
+                    ),
+                    Purpose::SshHealthComparisonArchive => (
+                        w!("Save SSH Health comparison"),
+                        "ssh-health-comparison.json",
+                        w!("json"),
+                    ),
+                    Purpose::SshHealthHistoryComparisonArchive => (
+                        w!("Save SSH Health history comparison"),
+                        "ssh-health-history-comparison.json",
+                        w!("json"),
+                    ),
+                    Purpose::SshHealthHistoryComparisonMarkdown => (
+                        w!("Export SSH Health history comparison as Markdown"),
+                        "ssh-health-history-comparison.md",
+                        w!("md"),
+                    ),
                     Purpose::GroupJsonReport(suggestion) => (
                         w!("Save SSH group results as JSON"),
                         suggestion.as_str(),
@@ -1154,20 +1299,48 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     _ => (w!("Save scrollback as text"), "terminal.txt", w!("txt")),
                 };
                 dialog.SetTitle(title)?;
-                if matches!(purpose, Purpose::SavePrivatePageMarkdown(_)) {
+                if matches!(
+                    purpose,
+                    Purpose::SavePrivatePageMarkdown(_)
+                        | Purpose::SshHealthComparison
+                        | Purpose::SshHealthIntervalComparison
+                        | Purpose::SshHealthHistoryComparisonMarkdown
+                ) {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                     dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
                         pszName: w!("Markdown (*.md)"),
                         pszSpec: w!("*.md"),
                     }])?;
                 }
+                if matches!(purpose, Purpose::SshLogComparisonArchive) {
+                    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                    dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                        pszName: w!("SSH log comparison (*.w11log)"),
+                        pszSpec: w!("*.w11log"),
+                    }])?;
+                }
+                if matches!(purpose, Purpose::TriageComparisonBundle) {
+                    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                    dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                        pszName: w!("Linux triage comparison (*.w11triage)"),
+                        pszSpec: w!("*.w11triage"),
+                    }])?;
+                }
                 if comparison_formats {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-                    dialog.SetFileTypes(&[
+                    let text = if log_comparison {
+                        COMDLG_FILTERSPEC {
+                            pszName: w!("Markdown report (*.md)"),
+                            pszSpec: w!("*.md"),
+                        }
+                    } else {
                         COMDLG_FILTERSPEC {
                             pszName: w!("Text report (*.txt)"),
                             pszSpec: w!("*.txt"),
-                        },
+                        }
+                    };
+                    dialog.SetFileTypes(&[
+                        text,
                         COMDLG_FILTERSPEC {
                             pszName: w!("JSON report (*.json)"),
                             pszSpec: w!("*.json"),
@@ -1180,10 +1353,12 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 dialog.SetDefaultExtension(extension)?;
                 // The atomic writer creates its own sibling file and reports any write errors.
                 options |= FOS_NOTESTFILECREATE;
-                if comparison_formats
+                if (comparison_formats && !log_comparison)
                     || matches!(
                         purpose,
-                        Purpose::CpuComparison | Purpose::SyscallSummaryComparison
+                        Purpose::CpuComparison
+                            | Purpose::SyscallSummaryComparison
+                            | Purpose::TriageComparisonBundle
                     )
                 {
                     options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
@@ -1202,6 +1377,10 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         dialog.SetOptions(options)?;
         if let Some(folder) = initial_folder {
             local_folder(&dialog, &folder);
+        }
+        #[cfg(feature = "ui-smoke")]
+        if health_fixture_picker {
+            fixture_picker_folder(&dialog, "W11TERM_HEALTH_PICKER_SMOKE_DIR")?;
         }
         let shown = dialog.Show(Some(HWND(owner as *mut _)));
         if let Some(cookie) = cookie {

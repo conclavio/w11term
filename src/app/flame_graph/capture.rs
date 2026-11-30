@@ -83,13 +83,19 @@ enum TargetInput {
     },
 }
 
+#[derive(Clone, Copy)]
+enum ProcessOrigin {
+    Triage,
+    Health { start_ticks: u64 },
+}
+
 pub(super) struct Form {
     target: TargetInput,
     seconds: String,
     frequency: String,
     mode: CpuCallGraph,
     keep_raw: bool,
-    source: Option<Connection>,
+    source: Option<(Connection, ProcessOrigin)>,
     expected_process: Option<(Connection, u64)>,
     original: Option<ProfileSource>,
     pub review: Option<Review>,
@@ -110,10 +116,10 @@ impl Form {
         }
     }
 
-    pub fn from_triage(source: Connection, pid: NonZeroU32) -> Self {
+    fn from_process(source: Connection, pid: NonZeroU32, origin: ProcessOrigin) -> Self {
         Self {
             target: TargetInput::Process(pid.to_string()),
-            source: Some(source),
+            source: Some((source, origin)),
             ..Self::new()
         }
     }
@@ -254,9 +260,17 @@ impl Form {
         }
     }
 
+    fn health_start_ticks(&self) -> Option<u64> {
+        match self.source {
+            Some((_, ProcessOrigin::Health { start_ticks })) => Some(start_ticks),
+            _ => None,
+        }
+    }
+
     fn available(&self, active: Option<Connection>) -> bool {
         let source = self
             .source
+            .map(|(connection, _)| connection)
             .or(self.expected_process.map(|(connection, _)| connection));
         active.is_some() && (source.is_none() || source == active)
     }
@@ -307,7 +321,11 @@ impl Form {
         }
         let has_target = match &self.target {
             TargetInput::Process(pid) => {
-                fields.push(input("pid", Field::Pid, "Linux process ID", pid));
+                fields.push(if self.health_start_ticks().is_some() {
+                    text("pid", format!("Linux process ID: {pid}"))
+                } else {
+                    input("pid", Field::Pid, "Linux process ID", pid)
+                });
                 !pid.trim().is_empty()
             }
             TargetInput::Command {
@@ -375,7 +393,9 @@ impl Form {
         if !self.available(active) {
             fields.push(text(
                 "connection-needed",
-                if self.source.is_some() {
+                if self.health_start_ticks().is_some() {
+                    "Return to the SSH connection where you selected the process."
+                } else if self.source.is_some() {
                     "Return to the SSH connection that collected this triage report."
                 } else if self.expected_process.is_some() {
                     "Return to the original SSH connection or enter a PID for the selected pane."
@@ -535,13 +555,31 @@ impl TerminalApp {
         connection: Connection,
         pid: NonZeroU32,
     ) {
+        self.show_process_profile(connection, pid, ProcessOrigin::Triage);
+    }
+
+    pub(in crate::app) fn show_health_process_profile(
+        &mut self,
+        connection: Connection,
+        pid: NonZeroU32,
+        start_ticks: u64,
+    ) {
+        self.show_process_profile(connection, pid, ProcessOrigin::Health { start_ticks });
+    }
+
+    fn show_process_profile(
+        &mut self,
+        connection: Connection,
+        pid: NonZeroU32,
+        origin: ProcessOrigin,
+    ) {
         if self.profile_connection() != Some(connection) || self.flame_graph.pending.is_some() {
             return;
         }
         self.command_reference.close();
         self.set_diagnostics_drawer(Some(diagnostics::Drawer::FlameGraph));
         self.flame_graph.status = None;
-        self.flame_graph.capture = Some(Form::from_triage(connection, pid));
+        self.flame_graph.capture = Some(Form::from_process(connection, pid, origin));
     }
 
     pub(super) fn cpu_capture_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
@@ -579,6 +617,9 @@ impl TerminalApp {
             }
             Action::Edit(field, value) => {
                 if let Some(form) = &mut self.flame_graph.capture {
+                    if matches!(field, Field::Pid) && form.health_start_ticks().is_some() {
+                        return;
+                    }
                     let current = match (field, &mut form.target) {
                         (Field::Seconds, _) => &mut form.seconds,
                         (Field::Frequency, _) => &mut form.frequency,
@@ -648,7 +689,8 @@ impl TerminalApp {
         let Some(connection) = connection.filter(|_| form.available(connection)) else {
             return;
         };
-        let expected_start = form.expected_process.map(|(_, ticks)| ticks);
+        let health_start = form.health_start_ticks();
+        let expected_start = health_start.or(form.expected_process.map(|(_, ticks)| ticks));
         let result = form.options().and_then(|options| {
             let target = self
                 .triage_session()
@@ -682,7 +724,12 @@ impl TerminalApp {
                     if let Some(expected) = expected_start {
                         anyhow::ensure!(
                             matches!(&plan, ReviewedTarget::Process(plan) if plan.process_start_ticks == expected),
-                            "The original PID now belongs to a different process. Enter the PID you want to profile."
+                            "{}",
+                            if health_start.is_some() {
+                                "This PID now belongs to a different process. Select a current process in SSH Health."
+                            } else {
+                                "The original PID now belongs to a different process. Enter the PID you want to profile."
+                            }
                         );
                     }
                     Ok(Some(Outcome::Reviewed(Box::new(Review { connection, plan }))))

@@ -1,0 +1,144 @@
+# w11term-health-v1
+set -eu
+LC_ALL=C
+export LC_ALL
+
+printf 'w11term-health-v1\n'
+awk 'function network(    path, line, scan, row, separator, name, counters, index_path, ifindex, status) {
+         path = "/proc/net/dev"
+         for (row = 0; row < 2; row++) {
+             if ((getline line < path) <= 0) { close(path); return }
+         }
+         status = "complete"
+         for (row = 0; (scan = getline line < path) > 0; row++) {
+             if (row >= 512) { status = "partial"; break }
+             separator = index(line, ":")
+             name = substr(line, 1, separator - 1)
+             sub(/^[[:blank:]]+/, "", name)
+             line = substr(line, separator + 1)
+             sub(/^[[:blank:]]+/, "", line)
+             if (separator == 0 || name == "" || name ~ /[\/[:space:]]/ || length(name) > 15 ||
+                 split(line, counters, /[[:blank:]]+/) < 16 ||
+                 counters[1] !~ /^[0-9]+$/ || counters[9] !~ /^[0-9]+$/ ||
+                 counters[3] !~ /^[0-9]+$/ || counters[4] !~ /^[0-9]+$/ ||
+                 counters[11] !~ /^[0-9]+$/ || counters[12] !~ /^[0-9]+$/) {
+                 status = "partial"
+                 continue
+             }
+             index_path = "/sys/class/net/" name "/ifindex"
+             if ((getline ifindex < index_path) <= 0 || ifindex !~ /^[0-9]+$/) ifindex = 0
+             close(index_path)
+             printf "network\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+                 name, ifindex, counters[1], counters[9], counters[3], counters[4], counters[11], counters[12]
+         }
+         close(path)
+         printf "network-end\t%s\t%s\n", uptime, scan < 0 ? "partial" : status
+     }
+     function block_io(    path, line, scan, row, fields, device, seq_path, seq, status) {
+         path = "/proc/diskstats"
+         status = "complete"
+         for (row = 0; (scan = getline line < path) > 0; row++) {
+             if (row >= 512) { status = "partial"; break }
+             sub(/^[[:blank:]]+/, "", line)
+             if (split(line, fields, /[[:blank:]]+/) < 14 ||
+                 fields[1] !~ /^[0-9]+$/ || fields[2] !~ /^[0-9]+$/ ||
+                 fields[3] == "" || length(fields[3]) > 63 ||
+                 fields[6] !~ /^[0-9]+$/ || fields[10] !~ /^[0-9]+$/ ||
+                 fields[12] !~ /^[0-9]+$/ || fields[13] !~ /^[0-9]+$/) {
+                 status = "partial"
+                 continue
+             }
+             device = "/sys/dev/block/" fields[1] ":" fields[2]
+             seq_path = device "/diskseq"
+             if ((getline seq < seq_path) <= 0 || seq !~ /^[0-9]+$/) {
+                 close(seq_path)
+                 seq_path = device "/../diskseq"
+                 if ((getline seq < seq_path) <= 0 || seq !~ /^[0-9]+$/) seq = 0
+             }
+             close(seq_path)
+             printf "block-io\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+                 fields[1], fields[2], fields[3], seq, fields[6], fields[10], fields[13], fields[12]
+         }
+         close(path)
+         if (row > 0 || scan == 0)
+             printf "block-io-end\t%s\t%s\n", uptime, scan < 0 ? "partial" : status
+     }
+     FILENAME == "/proc/uptime" { uptime = $1; printf "uptime\t%s\n", uptime }
+     FILENAME == "/proc/loadavg" { printf "load\t%s\t%s\t%s\n", $1, $2, $3 }
+     FILENAME == "/proc/stat" && $1 ~ /^cpu([0-9]+)?$/ {
+         printf "cpu\t%s", $1
+         for (i = 2; i <= NF && i <= 9; i++) printf "\t%s", $i
+         print ""
+     }
+     FILENAME == "/proc/meminfo" && $1 ~ /^(MemTotal|MemAvailable|MemFree|Buffers|Cached|SReclaimable|Shmem|SwapTotal|SwapFree):$/ {
+         sub(/:$/, "", $1)
+         printf "memory\t%s\t%s\n", $1, $2
+     }
+     FILENAME == "/proc/self/mountinfo" {
+         for (i = 7; i < NF; i++)
+             if ($i == "-") { printf "mount\t%s\t%s\t%s\t%s\n", $1, $5, $(i + 1), $3; break }
+     }
+     END {
+         network()
+         block_io()
+         split("cpu memory io", pressure_resources, " ")
+         for (resource_index = 1; resource_index <= 3; resource_index++) {
+             resource = pressure_resources[resource_index]
+             path = "/proc/pressure/" resource
+             for (row = 0; row < 2 && (getline entry < path) > 0; row++) {
+                 if (entry ~ /^(some|full) /) printf "pressure\t%s\t%s\n", resource, entry
+             }
+             close(path)
+         }
+     }' /proc/uptime /proc/loadavg /proc/stat /proc/meminfo /proc/self/mountinfo
+
+# The inventory above includes remote mounts. Only ask local filesystems for
+# capacity, and keep slow devices or missing GNU implementations optional.
+if command -v timeout >/dev/null 2>&1 && command -v df >/dev/null 2>&1; then
+    if space=$(timeout -k 1 1 df --local --block-size=1 --output=size,used,avail,target 2>/dev/null); then
+        printf '%s\n' "$space" | awk 'NR > 1 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ {
+            total = $1; used = $2; available = $3
+            sub(/^[[:blank:]]*[^[:blank:]]+[[:blank:]]+[^[:blank:]]+[[:blank:]]+[^[:blank:]]+[[:blank:]]+/, "")
+            if ($0 ~ /^\//) printf "space\t%s\t%s\t%s\t%s\n", total, used, available, $0
+        }'
+    fi
+fi
+
+if [ "${1:-}" = processes ]; then
+    if command -v timeout >/dev/null 2>&1 &&
+        ticks=$(getconf CLK_TCK 2>/dev/null) &&
+        page=$(getconf PAGESIZE 2>/dev/null) &&
+        read -r sample_uptime idle < /proc/uptime; then
+        printf 'process-units\t%s\t%s\t%s\n' "$sample_uptime" "$ticks" "$page"
+        if printf '%s\n' /proc/[0-9]*/stat | timeout -k 1 2 awk '
+            BEGIN { OFS = "\t" }
+            NR > 4096 { exit 3 }
+            $0 ~ /^\/proc\/[0-9]+\/stat$/ {
+                path = $0
+                pid = path
+                sub(/^\/proc\//, "", pid)
+                sub(/\/stat$/, "", pid)
+                if ((getline record < path) <= 0) { close(path); next }
+                while ((getline line < path) > 0) record = record "\n" line
+                close(path)
+                if (index(record, pid " (") != 1) next
+                fields = record
+                if (!sub(/^.*\) /, "", fields)) next
+                # The comm field may itself contain closing parens or line breaks.
+                name = substr(record, length(pid) + 3, length(record) - length(fields) - length(pid) - 4)
+                gsub(/[[:cntrl:]]/, "?", name)
+                if (split(fields, f, / +/) < 22 ||
+                    f[2] !~ /^[0-9]+$/ ||
+                    f[12] !~ /^[0-9]+$/ || f[13] !~ /^[0-9]+$/ ||
+                    f[20] !~ /^[0-9]+$/ || f[22] !~ /^[0-9]+$/) next
+                print "process-linked", pid, f[2], f[20], f[12], f[13], f[22], name
+            }'; then
+            printf 'process-end\tcomplete\n'
+        else
+            printf 'process-end\tpartial\n'
+        fi
+    else
+        printf 'process-end\tunavailable\n'
+    fi
+fi
+printf 'end\n'

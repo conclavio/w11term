@@ -62,7 +62,8 @@ fn version_label(version: &RetainedDotfileVersion, active: Option<&str>) -> Stri
         .modified
         .and_then(|time| chrono::DateTime::from_timestamp(i64::from(time), 0))
     {
-        label.push_str(&format!(" · {}", datetime.format("%Y-%m-%d %H:%M UTC")));
+        let local = datetime.with_timezone(&chrono::Local);
+        label.push_str(&format!(" · {}", local.format("%Y-%m-%d %H:%M %:z")));
     }
     label
 }

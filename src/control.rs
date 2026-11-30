@@ -35,6 +35,7 @@ mod command_history;
 mod find;
 mod registry;
 pub(crate) mod security;
+pub use security::is_elevated;
 mod sftp_transfers;
 mod ssh_groups;
 mod triage;
@@ -61,6 +62,39 @@ pub type CapturePng =
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "verb", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Request {
+    SshHealthSnapshot {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<std::num::NonZeroU64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        processes: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_file: Option<PathBuf>,
+    },
+    SshHealthHistory {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<std::num::NonZeroU64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_file: Option<PathBuf>,
+    },
+    SshHealthLog {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<std::num::NonZeroU64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command_id: Option<std::num::NonZeroU64>,
+        options: crate::ssh::health::log_snapshot::capture::Options,
+        output_file: PathBuf,
+    },
+    SshHealthRecord {
+        pane: u64,
+        seconds: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<std::num::NonZeroU64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_file: Option<PathBuf>,
+    },
     LinuxTriage {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -603,6 +637,19 @@ fn default_group_output_limit() -> usize {
 }
 #[derive(Debug)]
 pub enum UiRequest {
+    SshHealthHistory {
+        pane: u64,
+        connection_generation: Option<std::num::NonZeroU64>,
+        output_file: Option<PathBuf>,
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
+    SshHealthRecording {
+        pane: u64,
+        generation: u64,
+        recording: crate::ssh::health::Recording,
+        output_file: Option<PathBuf>,
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
     ListSftpTransfers {
         pane: Option<u64>,
         reply: oneshot::Sender<Result<Vec<SftpTransferStatus>, String>>,
@@ -811,6 +858,8 @@ impl UiRequest {
             | Self::TabOrder { reply, .. }
             | Self::OpenCommandReference { reply, .. }
             | Self::OpenDiagnostic { reply, .. }
+            | Self::SshHealthHistory { reply, .. }
+            | Self::SshHealthRecording { reply, .. }
             | Self::TabAppearance { reply, .. }
             | Self::OpenWorkspace { reply, .. }
             | Self::OpenWorkspaceWindow { reply, .. }
@@ -853,6 +902,8 @@ impl UiRequest {
             | Self::MoveTab { pane, .. }
             | Self::SelectPaneView { pane, .. }
             | Self::GetTabLayout { pane, .. }
+            | Self::SshHealthHistory { pane, .. }
+            | Self::SshHealthRecording { pane, .. }
             | Self::RenamePane { pane, .. }
             | Self::ResizeSplit { pane, .. } => Some(*pane),
             Self::CancelSftpTransfer { transfer_id, .. } => Some(transfer_id.pane),
@@ -869,6 +920,8 @@ impl UiRequest {
             | Self::MoveTab { reply, .. }
             | Self::SelectPaneView { reply, .. }
             | Self::GetTabLayout { reply, .. }
+            | Self::SshHealthHistory { reply, .. }
+            | Self::SshHealthRecording { reply, .. }
             | Self::RenamePane { reply, .. }
             | Self::ResizeSplit { reply, .. }
             | Self::CancelSftpTransfer { reply, .. }
@@ -1530,6 +1583,48 @@ impl Registry {
                         .context("matched text but failed to save its screenshot")?;
                 }
                 Ok(result)
+            }
+            Request::SshHealthSnapshot {
+                pane,
+                connection_generation,
+                processes,
+                output_file,
+            } => {
+                self.ssh_health_snapshot(pane, connection_generation, processes, output_file)
+                    .await
+            }
+            Request::SshHealthHistory {
+                pane,
+                connection_generation,
+                output_file,
+            } => {
+                self.ssh_health_history(pane, connection_generation, output_file)
+                    .await
+            }
+            Request::SshHealthLog {
+                pane,
+                connection_generation,
+                command_id,
+                options,
+                output_file,
+            } => {
+                self.ssh_health_log(
+                    pane,
+                    connection_generation,
+                    command_id,
+                    options,
+                    output_file,
+                )
+                .await
+            }
+            Request::SshHealthRecord {
+                pane,
+                connection_generation,
+                seconds,
+                output_file,
+            } => {
+                self.ssh_health_record(pane, connection_generation, seconds, output_file)
+                    .await
             }
             Request::LinuxTriage {
                 pane,
@@ -2614,7 +2709,11 @@ async fn serve(
             Ok(r) => {
                 let is_wait = matches!(
                     r,
-                    Request::WaitForText { .. }
+                    Request::SshHealthSnapshot { .. }
+                        | Request::SshHealthHistory { .. }
+                        | Request::SshHealthLog { .. }
+                        | Request::SshHealthRecord { .. }
+                        | Request::WaitForText { .. }
                         | Request::WaitCommand { .. }
                         | Request::WaitCommandCapture { .. }
                         | Request::WaitRunningOutput { .. }
@@ -2996,6 +3095,13 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
     tokio::time::timeout(
         Duration::from_secs(match request {
             Request::OpenDiagnostic { .. } => DIAGNOSTIC_OPEN_TIMEOUT.as_secs() + 5,
+            Request::SshHealthSnapshot { .. } | Request::SshHealthHistory { .. } => {
+                TIMEOUT.as_secs() + 20
+            }
+            Request::SshHealthLog { .. } => TIMEOUT.as_secs() + 55,
+            Request::SshHealthRecord { seconds, .. } => {
+                (*seconds).min(crate::ssh::health::RECORD_MAX_SECONDS) + TIMEOUT.as_secs() + 30
+            }
             Request::LinuxTriage { .. } => crate::ssh::triage::DEADLINE.as_secs() + 20,
             Request::CapturePackets { .. } => crate::ssh::triage::packet_capture::CONTROL_SECONDS,
             Request::CaptureSyscalls { .. } => crate::ssh::triage::syscall_capture::CONTROL_SECONDS,

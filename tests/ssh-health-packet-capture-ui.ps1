@@ -1,0 +1,143 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$trace = Join-Path $fixture 'pcap-review-trace'
+$edit = [System.Windows.Automation.ControlType]::Edit
+$combo = [System.Windows.Automation.ControlType]::ComboBox
+$selection = [System.Windows.Automation.SelectionPattern]::Pattern
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$save = 'Capture and save' + [char]0x2026
+$review = 'Review packet capture'
+
+function Click-Capture([string]$Name) {
+    $scroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $item = Find-Element $Name $button
+        if (!$item -or !$item.Current.IsEnabled) { return }
+        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
+        else { $item }
+    })
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $sourcePane = (Control @('list')).sessions[0].id
+    $null = Control @('wait-ssh-connected','--pane',"$sourcePane",'--timeout','15')
+    $other = (Control @('open','--profile','palette-ssh','--activate')).pane
+    $null = Control @('wait-ssh-connected','--pane',"$other",'--timeout','15')
+    $null = Control @('focus-pane','--pane',"$sourcePane")
+    Wait-Focus $sourcePane
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Set-NativeExpansion 'Network' $true
+    $null = Wait-Until 'Network offers capture for literal interface names' {
+        (Find-Element '4 interfaces') -and (Find-Element 'Capture packets on lo' $button) -and
+            (Find-Element 'Capture packets on eth0' $button) -and
+            !(Find-Element 'Capture packets on any' $button) -and
+            !(Find-Element 'Capture packets on 42' $button)
+    }
+    Click-Capture 'Capture packets on lo'
+    $null = Wait-Until 'the selected interface prefills a fresh draft' {
+        $field = Find-Element 'Linux network interface' $edit
+        $reviewButton = Find-Element $review $button
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'lo' -and
+            $reviewButton -and $reviewButton.Current.IsEnabled -and !(Find-Element $save $button)
+    }
+    if ((Get-Item -LiteralPath $trace).Length -ne 0) { throw 'Opening the draft inspected the host' }
+
+    $null = Control @('focus-pane','--pane',"$other")
+    Wait-Focus $other
+    $null = Wait-Until 'a different SSH connection cannot review the prefilled interface' {
+        $reviewButton = Find-Element $review $button
+        $reviewButton -and !$reviewButton.Current.IsEnabled -and
+            (Find-Element 'Return to the SSH pane where you selected this interface, or choose an interface here.')
+    }
+    Click-Capture 'List capture interfaces'
+    $null = Wait-Until 'discovery on another connection leaves its interface picker unselected' {
+        $picker = Find-Element 'Capture interfaces' $combo
+        $reviewButton = Find-Element $review $button
+        $picker -and $picker.GetCurrentPattern($selection).Current.GetSelection().Count -eq 0 -and
+            $reviewButton -and !$reviewButton.Current.IsEnabled
+    }
+    $null = Control @('focus-pane','--pane',"$sourcePane")
+    Wait-Focus $sourcePane
+    Click-Capture $review
+    $null = Wait-Until 'the explicit review permits saving on its source connection' {
+        $saveButton = Find-Element $save $button
+        $saveButton -and $saveButton.Current.IsEnabled
+    }
+
+    $null = Control @('focus-pane','--pane',"$other")
+    Wait-Focus $other
+    $null = Wait-Until 'the other connection cannot use the reviewed plan' {
+        $saveButton = Find-Element $save $button
+        $saveButton -and !$saveButton.Current.IsEnabled
+    }
+    $field = Wait-Until 'editable interface field' { Find-Element 'Linux network interface' $edit }
+    $field.GetCurrentPattern($value).SetValue('eth0')
+    $null = Wait-Until 'deliberately selecting a new interface clears the previous plan' {
+        $reviewButton = Find-Element $review $button
+        $reviewButton -and $reviewButton.Current.IsEnabled -and !(Find-Element $save $button)
+    }
+    Click-Capture $review
+    $null = Wait-Until 'a new plan is reviewed on the current connection' {
+        $saveButton = Find-Element $save $button
+        $saveButton -and $saveButton.Current.IsEnabled
+    }
+    $null = Control @('focus-pane','--pane',"$sourcePane")
+    Wait-Focus $sourcePane
+    $null = Wait-Until 'the first connection cannot save the new reviewed plan' {
+        $saveButton = Find-Element $save $button
+        $saveButton -and !$saveButton.Current.IsEnabled
+    }
+    Click-Capture 'Close packet capture'
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Click-Capture 'Processes'
+    Click-Capture 'Inspect PID 42'
+    Click-Capture 'Open files and handles'
+    $null = Wait-Until 'only a resolved connected socket offers packet capture' {
+        (Find-Element 'Prepare packet capture for FD 7' $button) -and
+            (Find-Element 'socket:[91]') -and !(Find-Element 'Prepare packet capture for FD 8' $button)
+    }
+    $before = (Get-Item -LiteralPath $trace).Length
+    Click-Capture 'Prepare packet capture for FD 7'
+    $expected = 'ip and tcp and ((src host 127.0.0.1 and src port 8080 and dst host 192.0.2.1 and dst port 49153) or (src host 192.0.2.1 and src port 49153 and dst host 127.0.0.1 and dst port 8080))'
+    $null = Wait-Until 'socket prefills an exact bidirectional filter without starting a review' {
+        $filter = Find-Element 'Capture filter (optional)' $edit
+        $device = Find-Element 'Linux network interface' $edit
+        $filter -and $filter.GetCurrentPattern($value).Current.Value -ceq $expected -and
+            $device -and $device.GetCurrentPattern($value).Current.Value -ceq 'any' -and
+            !(Find-Element $save $button)
+    }
+    if ((Get-Item -LiteralPath $trace).Length -ne $before) { throw 'Preparing the socket triggered a review' }
+    $null = Control @('focus-pane','--pane',"$other")
+    Wait-Focus $other
+    $field = Find-Element 'Linux network interface' $edit
+    $field.GetCurrentPattern($value).SetValue('lo')
+    $null = Wait-Until 'editing the interface cannot unpin a socket draft' {
+        $reviewButton = Find-Element $review $button
+        $reviewButton -and !$reviewButton.Current.IsEnabled -and
+            (Find-Element 'Return to the SSH pane where you selected this socket.')
+    }
+    $null = Control @('focus-pane','--pane',"$sourcePane")
+    Wait-Focus $sourcePane
+    Click-Capture $review
+    $null = Wait-Until 'the socket draft must pass explicit review' {
+        $saveButton = Find-Element $save $button
+        $saveButton -and $saveButton.Current.IsEnabled
+    }
+    Click-Capture 'Start a new capture'
+    $null = Wait-Until 'starting a new capture clears the socket draft' {
+        $filter = Find-Element 'Capture filter (optional)' $edit
+        $filter -and $filter.GetCurrentPattern($value).Current.Value -ceq '' -and
+            !(Find-Element $save $button) -and !(Find-Element 'Start a new capture' $button)
+    }
+} catch {
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+} finally {
+    Close-FixtureApp $app
+}

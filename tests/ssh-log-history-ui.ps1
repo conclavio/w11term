@@ -1,0 +1,208 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$mode = Join-Path $fixture 'log-history-mode'
+$trace = Join-Path $fixture 'log-history-trace'
+$valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+$invariant = [Globalization.CultureInfo]::InvariantCulture
+$dot = ' ' + [char]0xb7 + ' '
+$rangeButton = 'Time range' + [char]0x2026
+$dash = [char]0x2013
+
+function Click-History([string]$Name) {
+    $scroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $item = Find-Element $Name $button
+        if (!$item -or !$item.Current.IsEnabled) { return }
+        if ($item.Current.IsOffscreen) {
+            Move-NativeControlIntoView $item $scroll
+        } else { $item }
+    })
+}
+
+function Set-Field([string]$Name, [string]$Text) {
+    $item = Wait-Until "'$Name' text field" { Find-Element $Name }
+    $item.GetCurrentPattern($valuePattern).SetValue($Text)
+}
+
+function Load-LogRange([string]$Start, [string]$End, [string]$Scope, [switch]$PasteLabels) {
+    $from = [DateTimeOffset]::Parse($Start, $invariant).ToLocalTime()
+    $before = [DateTimeOffset]::Parse($End, $invariant).ToLocalTime()
+    $fromLabel = $from.ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+    $beforeLabel = $before.ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+    Click-History $rangeButton
+    if ($PasteLabels) {
+        Set-Field 'Log range from' $fromLabel
+        Set-Field 'Log range before' $beforeLabel
+    } else {
+        Set-Field 'Log range from' ($from.ToString('yyyy-MM-dd HH:mm', $invariant))
+        Set-Field 'Log range before' ($before.ToString('yyyy-MM-dd HH:mm', $invariant))
+    }
+    Click-History 'Load range'
+    $expected = "From $fromLabel${dot}Before $beforeLabel"
+    $null = Wait-Until 'loaded scope reflects both Windows time boundaries' {
+        (Find-Element $Scope) -and (Find-Element $expected)
+    }
+}
+
+function Load-LogPreset([string]$Name, [int]$TraceIndex) {
+    Click-History $rangeButton
+    $openedAt = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    Select-NativeComboItem 'Log range preset' $Name
+    $range = Wait-Until "the '$Name' preset loads a bounded systemd range" {
+        $requests = @(Read-LiveLogTrace $trace)
+        if ($requests.Count -le $TraceIndex -or
+            $requests[$TraceIndex] -notmatch " --since=@(\d+) --until=@(\d+)\.999999 --unit='worker@demo.service'\z") {
+            return
+        }
+        $from = [DateTimeOffset]::FromUnixTimeSeconds([long]$Matches[1])
+        $before = [DateTimeOffset]::FromUnixTimeSeconds([long]$Matches[2] + 1)
+        $fromLabel = $from.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+        $beforeLabel = $before.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+        if ((Find-Element "From $fromLabel${dot}Before $beforeLabel") -and
+            (Read-DisplayedHealthLog $window) -like '*preset journal result*') {
+            [pscustomobject]@{ From = $from; Before = $before }
+        }
+    }
+    $finishedAt = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $exclusive = $range.Before.ToUnixTimeSeconds()
+    if ($exclusive -lt ($openedAt + 1) -or $exclusive -gt ($finishedAt + 1)) {
+        throw "The '$Name' preset did not use the current time"
+    }
+    $range
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $remote = (Control @('list')).sessions[0].id
+    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Click-History 'Docker containers'
+    Click-History 'Logs for web'
+
+    $reversed = @(
+        @{ From = '2025-12-31T16:10:00-08:00'; Before = '2026-01-01T00:05:00Z' }
+        @{ From = '2025-11-02 01:30:00 -08:00'; Before = '2025-11-02 01:30:00 -07:00' }
+    )
+    foreach ($bounds in $reversed) {
+        Click-History $rangeButton
+        Set-Field 'Log range from' $bounds.From
+        Set-Field 'Log range before' $bounds.Before
+        Click-History 'Load range'
+        $null = Wait-Until "reversed instants $($bounds.From) and $($bounds.Before) are rejected" {
+            Find-Element 'From must be earlier than Before'
+        }
+        if (([IO.File]::ReadAllLines($trace)).Count -ne 0) { throw 'An invalid range ran a remote command' }
+        Click-History 'Cancel'
+    }
+
+    Load-LogRange '2026-01-01T00:05:00Z' '2026-01-01T00:10:00Z' "Container logs${dot}historical range"
+    $null = Wait-Until 'latest page of the large range' {
+        (Find-Element "Lines 19972${dash}20003 of 20003") -and
+            (Read-DisplayedHealthLog $window) -like '*historical docker final marker*'
+    }
+    $follow = Find-Element 'Follow log' $button
+    if (!$follow -or $follow.Current.IsEnabled) { throw 'Follow should be disabled in a historical range' }
+    Click-History 'First log page'
+    $null = Wait-Until 'first disk-backed page' {
+        (Find-Element "Lines 1${dash}32 of 20003") -and
+            (Read-DisplayedHealthLog $window) -like '*historical docker stdout*'
+    }
+    Click-History 'Later lines'
+    $null = Wait-Until 'next disk-backed page' { Find-Element "Lines 33${dash}64 of 20003" }
+    Click-History 'Earlier lines'
+    $null = Wait-Until 'previous disk-backed page' { Find-Element "Lines 1${dash}32 of 20003" }
+    Click-History 'Last log page'
+    $null = Wait-Until 'jump back to the latest page' { Find-Element "Lines 19972${dash}20003 of 20003" }
+
+    Set-Field 'Find in container logs' 'historical docker'
+    Click-History 'Find'
+    $null = Wait-Until 'whole-range search counts both ends and stderr' { Find-Element "Match 1 of 3${dot}line 1" }
+    Click-History 'Next match'
+    $null = Wait-Until 'seek stderr in the whole-range results' { Find-Element "Match 2 of 3${dot}line 2" }
+    Click-History 'Next match'
+    $null = Wait-Until 'seek to a match beyond the former response limit' {
+        (Find-Element "Match 3 of 3${dot}line 20003") -and
+            (Read-DisplayedHealthLog $window) -like '*historical docker final marker*'
+    }
+    Click-History 'Previous match'
+    $null = Wait-Until 'search can jump back to the earlier match' {
+        (Find-Element "Match 2 of 3${dot}line 2") -and
+            (Read-DisplayedHealthLog $window) -like '*historical docker stderr*'
+    }
+    Set-Field 'Find in container logs' 'historical docker stderr'
+    Click-History 'Find'
+    $null = Wait-Until 'search finds the older Docker event from stderr' {
+        Find-Element "Match 1 of 1${dot}line 2"
+    }
+
+    [IO.File]::WriteAllText($mode, 'overflow')
+    Click-History 'Refresh container logs'
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','history-shell-still-live')
+    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','4','history-shell-still-live')
+    $null = Wait-Until 'an oversized range reports a limit and retains the last searchable result' {
+        $status = Find-Element "Previous result${dot}Remote SSH Docker log history output exceeds its byte limit"
+        $status -and (Find-Element "Match 1 of 1${dot}line 2")
+    } -TimeoutSeconds 32
+    Set-Field 'Find in container logs' 'historical docker final marker'
+    Click-History 'Find'
+    $null = Wait-Until 'the previous capture is still searchable after overflow' {
+        (Find-Element "Match 1 of 1${dot}line 20003") -and
+            (Read-DisplayedHealthLog $window) -like '*historical docker final marker*'
+    }
+    [IO.File]::WriteAllText($mode, 'ok')
+    Click-History 'Recent logs'
+    $null = Wait-Until 'recent tail and follow are restored' {
+        $item = Find-Element 'Follow log' $button
+        $item -and $item.Current.IsEnabled -and !(Find-Element 'Recent logs' $button)
+    }
+
+    Click-History 'Back to containers'
+    Click-History 'Back to Health'
+    Click-History 'Systemd services'
+    Click-History 'Journal for worker@demo.service'
+    Load-LogRange '2026-07-01T00:05:00Z' '2026-07-01T00:10:00Z' "Service journal${dot}historical range" -PasteLabels
+    Set-Field 'Find in service journal' 'historical journal record'
+    Click-History 'Find'
+    $null = Wait-Until 'search finds the older systemd entry' { Find-Element "Match 1 of 1${dot}line 1" }
+
+    [IO.File]::WriteAllText($mode, 'presets')
+    $recent = Load-LogPreset 'Last 15 minutes' 3
+    if (($recent.Before - $recent.From).TotalSeconds -ne 900) {
+        throw 'The fifteen-minute preset returned a different interval'
+    }
+    $null = Wait-Until 'the Windows clock advances beyond the selected interval' {
+        [DateTimeOffset]::UtcNow -gt $recent.Before
+    }
+    Click-History 'Refresh service journal'
+    $null = Wait-Until 'refresh submits the same preset interval' {
+        @(Read-LiveLogTrace $trace).Count -eq 5
+    }
+
+    $today = Load-LogPreset 'Today' 5
+    $localDay = $today.Before.AddSeconds(-1).ToLocalTime().Date
+    if ($today.From.ToLocalTime().Date -ne $localDay) {
+        throw 'Today used a different calendar date than Windows'
+    }
+    $zone = [TimeZoneInfo]::Local
+    if (!$zone.IsInvalidTime($localDay)) {
+        $offset = if ($zone.IsAmbiguousTime($localDay)) {
+            $zone.GetAmbiguousTimeOffsets($localDay) | Sort-Object -Descending | Select-Object -First 1
+        } else {
+            $zone.GetUtcOffset($localDay)
+        }
+        if ($today.From -ne [DateTimeOffset]::new($localDay, $offset)) {
+            throw 'Today did not begin at Windows local midnight'
+        }
+    }
+} catch {
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+} finally {
+    Close-FixtureApp $app
+}

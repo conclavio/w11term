@@ -1,7 +1,7 @@
 use super::*;
 use w11term::sftp::{
     FileSizeRange, FileTextMatch, FilenameFilter, FilenameSearch, FilenameSort as ResultSort,
-    SearchDownload, valid_filename_query,
+    ModifiedDateRange, SearchDownload, valid_filename_query,
 };
 
 pub mod saved;
@@ -282,12 +282,12 @@ impl Panel {
             (
                 "Modified from",
                 self.filter.modified_dates.from.trim(),
-                " UTC",
+                " local",
             ),
             (
                 "Modified through",
                 self.filter.modified_dates.through.trim(),
-                " UTC",
+                " local",
             ),
         ]
         .into_iter()
@@ -572,13 +572,13 @@ impl Panel {
                 .column_spacing(6.0)
                 .children((
                     option_field(
-                        "Modified from (UTC)",
+                        "Modified from (local date)",
                         "Modified from",
                         &self.filter.modified_dates.from,
                         MatchOption::ModifiedFrom,
                     ),
                     option_field(
-                        "Modified through (UTC)",
+                        "Modified through (local date)",
                         "Modified through",
                         &self.filter.modified_dates.through,
                         MatchOption::ModifiedThrough,
@@ -1133,6 +1133,7 @@ impl Panel {
                         "Preview text"
                     };
                     entry_actions.push(preview("preview", label, PreviewKind::Text));
+                    entry_actions.push(preview("full-log", "Open full log", PreviewKind::Log));
                     entry_actions.push(preview("tail", "Tail text file", PreviewKind::Tail));
                     if let Some(id) = files.reference_id() {
                         let target = FileTarget::Search(serial, hit.clone());
@@ -1531,7 +1532,10 @@ impl FileDrawer {
             kind: filter.kind,
             exclude_dir_regex: filter.exclude_dir_regex,
             file_size: filter.file_size,
-            modified_dates: filter.modified_dates,
+            modified_dates: ModifiedDateRange {
+                local_time: true,
+                ..filter.modified_dates
+            },
             content_query: filter.content_query,
         };
         self.dialog_serial = self.dialog_serial.wrapping_add(1);
@@ -2058,7 +2062,7 @@ mod tests {
         assert_eq!(
             panel.advanced_summary().as_deref(),
             Some(
-                "Exclude folders ^generated/ · Min size 1 KiB · Max size 0 · Modified from 2025-01-01 UTC · Modified through 2025-01-31 UTC"
+                "Exclude folders ^generated/ · Min size 1 KiB · Max size 0 · Modified from 2025-01-01 local · Modified through 2025-01-31 local"
             )
         );
     }

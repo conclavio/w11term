@@ -10,7 +10,7 @@ Terminal emulation is provided by **[wezterm-term](https://github.com/wezterm/we
 
 The ZIP contains the GUI, `w11term-cli.exe` and the Windows App Runtime. Extract the entire ZIP into one folder and launch `w11term.exe`. The latest release page includes the SHA-256 checksum. [Latest release](https://github.com/conclavio/w11term/releases/latest) · [Previous builds](https://github.com/conclavio/w11term/releases)
 
-In the app, open **Settings → Windows release** to see the running build. **Check latest Windows release** fetches the current public release from GitHub and links to its ZIP and checksum page. Run `w11term-cli --version` to see the build revision of the CLI from the same package.
+In the app, open **Settings → Windows release** to see the running build. **Check latest Windows release** fetches the current public release from GitHub, shows when it was published in the client’s Windows time zone, and links to its ZIP and checksum page. Run `w11term-cli --version` to see the build revision of the CLI from the same package.
 
 Choose **Save verified ZIP** to download that build to a new file. w11term checks the ZIP size and the published SHA-256 before saving it. You can cancel the download from the same panel.
 
@@ -529,6 +529,10 @@ Use **More folder actions → Default upload folder** to choose a separate start
 
 Select a regular file and choose **Preview text…** to read it over the pane’s existing SSH connection. You can select and copy text from the preview. It accepts UTF-8 files up to 256 KiB, including empty files. **Close preview** returns to the listing.
 
+Markdown files add **Source** and **Preview**. Both use the same captured file, and **Edit** opens the source text. Preview formats headings, lists, tables, and fenced code. HTTP and HTTPS links are clickable. Image alt text and embedded HTML are displayed as text.
+
+From **Edit**, choose **Open in VS Code** to open a local working copy of an existing remote text file. Save in VS Code, then choose **Review saved changes** to compare the proposed upload with the captured remote text. **Upload reviewed changes** sends that reviewed snapshot after checking for remote edits. **Use in editor** brings the reviewed draft into the built-in editor. Working copies remain under the application data directory in **editor-work** so they can be recovered after closing the editor. The handoff uses the standard Windows VS Code installation locations or a Code.exe on PATH and is available when w11term runs without administrator rights.
+
 Choose **Compare with local file…** from a text preview to see changed lines with their original remote and local line numbers. The comparison includes line endings, final newlines and UTF-8 byte order marks. It compares a local UTF-8 file up to 256 KiB with the remote snapshot already displayed. Choose **Return to preview** to go back to the remote file.
 
 To compare two remote text files, open the first preview and choose **Set as comparison reference**. Browse to the second file and choose **Compare selected with reference…**, or use **Compare with reference…** in the search results. The view shows both paths and uses the captured reference text. The reference belongs to the SSH pane and expires when it reconnects. Use **Clear comparison reference** when you’re done.
@@ -555,9 +559,13 @@ Choose **Preview image…** on a PNG, JPEG or GIF in the SFTP listing or search 
 
 Choose **Tail text file…** in the listing or search results to read up to 200 lines from the last 64 KiB of a regular UTF-8 file. The drawer shows the file size and indicates when it omitted earlier text. **Refresh tail** reads the path again, so it picks up appended output or a log file replaced by rotation. You can select and copy the text.
 
-Choose **Follow tail** to refresh about once a second and keep new output in view. The last snapshot stays visible while the file is temporarily unavailable during rotation. **Pause follow** stops the automatic reads and keeps the snapshot available to select and copy. Closing the tail also stops the reads.
+Choose **Follow tail** to refresh about once a second and keep new output in view. The tail shows leading timestamps with an explicit offset in the client’s Windows time zone. Clear **Windows local timestamps** to see and copy the original text. The last snapshot stays visible while the file is temporarily unavailable during rotation. **Pause follow** stops the automatic reads and keeps the snapshot available to select and copy. Closing the tail also stops the reads.
 
-Choose **Properties…** on a file, folder or symbolic link to read its current metadata. The dialog shows the remote path, entry type, size in bytes, octal permissions, numeric owner and group, and modification and access times in UTC. Unreported fields are marked **Not reported**. For a symbolic link, the dialog shows the link’s own attributes and asks the server for its target path. This also works for a dangling link.
+Choose **Open full log…** from the file actions, search results, or a paused tail. It opens on the newest page with selectable monospace text, aligned line numbers, and color for common timestamps and severity labels. A leading ISO timestamp with an explicit offset is shown in the client’s Windows time zone, using the offset in effect on that date. Clear **Windows local timestamps** to view the original timestamp. **Find** searches the timestamps as displayed and supports regex and case matching. **Previous match** and **Next match** jump between matching lines.
+
+Choose **Follow log** to jump to the end and read appended bytes as the log grows. **Pause follow** keeps your current position while checks for new output continue. Paging or searching also pauses follow. A shorter file or a changed byte sample at the saved boundaries marks a log change. Resuming follow after such a change opens the current file and restarts line numbering. The viewer uses a temporary local file and supports up to 256 MiB. Very long lines are shortened for display, and lines over 64 KiB are skipped during search. The lightweight **Follow tail** view continues to work for larger files.
+
+Choose **Properties…** on a file, folder or symbolic link to read its current metadata. The dialog shows the remote path, entry type, size in bytes, octal permissions, numeric owner and group, and modification and access times in the Windows time zone. Unreported fields are marked **Not reported**. For a symbolic link, the dialog shows the link’s own attributes and asks the server for its target path. This also works for a dangling link.
 
 Choose **Open link target** in a symbolic link’s Properties to let the SFTP server resolve it. A directory opens in the drawer. A regular file is selected in its containing folder. If the server cannot resolve the link or list the destination, the drawer keeps the link’s Properties open and shows the error. If opening the target changes folders, **Back** returns to the source folder. **Back to search results** restores the search if you opened Properties from a result. [SFTP path resolution](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-02#section-6.11)
 
@@ -635,7 +643,7 @@ Open **More filters** to edit folder exclusions, file sizes, and modification da
 
 Use **Min size** or **Max size** to find regular files within inclusive size limits. Enter whole bytes or binary units such as `16 MiB`. Leave either bound blank for an open-ended range. Size filters apply before the result cap, and files whose size the server cannot report are omitted. The CLI offers `--min-size` and `--max-size`, and saved searches retain both limits.
 
-Use **Modified from** or **Modified through** with `YYYY-MM-DD` dates to filter by modification time. Both dates are inclusive UTC days. To search a single day, enter it in both fields. Date filters apply before the result cap, and entries whose modification time the server cannot report are omitted. Use `--modified-from` and `--modified-through` in the CLI. Saved searches retain these dates.
+Use **Modified from** or **Modified through** with `YYYY-MM-DD` dates to filter by modification time. Both dates are inclusive calendar days in the Windows time zone. To search a single day, enter it in both fields. Date filters apply before the result cap, and entries whose modification time the server cannot report are omitted. Saved searches use the Windows calendar dates when you run them. The CLI flags `--modified-from` and `--modified-through` follow the same rule. Pass `--utc-dates` in scripts that need UTC days.
 
 Sort retained results by containing folder, filename, modification time, or file size. Sorting starts on page one, keeps marked downloads, and uses the scan’s existing metadata. Results without a reported modification time or regular file size sort last for that column. **Copy all paths** follows the displayed order across pages.
 
@@ -671,7 +679,7 @@ Choose **Select results…** to mark files and folders from any results page. **
 
 In **Sort files**, choose **Newest first** to find a recent log or capture, or **Largest first** to find the largest regular files. Folders stay first. **Newest first** uses the reported modification time within each group. **Largest first** keeps folders alphabetical and puts files with a reported byte count ahead of other entries. **Sort by name** restores alphabetical order. Changing the sort uses the cached listing and keeps the selected filename in view, including when it moves to another page. Each pane starts with name sorting and keeps its own choice.
 
-The list shows reported regular-file sizes beside their names in bytes or binary units such as KiB and MiB. An empty file shows **0 B**. Rows without a regular-file size have a blank size column. Use **Refresh** to update the listing after a transfer or a change on the server.
+The list shows regular-file size and the server-reported modification time in the Windows time zone, using the offset that applies on the date of the file timestamp. In a narrow drawer, the details move below the name. An empty file shows **0 B**, and a dash marks unavailable metadata. Use **Refresh** to update the cached values after a transfer or a change on the server.
 
 Choose **New folder** and enter a name to create a directory under the displayed remote path. After the server confirms creation, the drawer refreshes and selects the new folder. If the name already exists, the drawer shows the server’s error. **Replace existing files** applies to file transfers.
 
@@ -871,7 +879,9 @@ In w11term Settings, choose **Default cursor style** for a steady or blinking bl
 
 Set **Cursor guide** to **On** for a horizontal rule at the focused pane’s live cursor row. Choose **Follow applications** to let an editor show or hide the rule with iTerm2’s `OSC 1337;HighlightCursorLine` sequence. The guide is off by default. It stays visible while the caret blinks and disappears while browsing scrollback or when the application hides the caret. [iTerm2 cursor guide](https://iterm2.com/documentation-escape-codes.html#cursor-guide)
 
-SSH supports OpenSSH private keys supplied with `--identity`, protected w11term device keys, the Windows OpenSSH agent (the default for `ssh user@host`), `--auth none`, `--auth password`, and `--auth keyboard-interactive`. Password and MFA challenges use native dialogs; hidden answers never enter terminal input, profiles, event logs, or recordings. A successful password remains in memory only for reconnection; one-time codes are requested again. Passphrase-protected OpenSSH key files can be unlocked directly in a masked dialog. The passphrase unlocks the file locally and is cleared after each attempt. Choose **Keep this key unlocked for reconnects** to retain the decrypted key in memory after authentication. The choice applies to that SSH session and key file. The key is released when the pane closes or its SSH worker ends. An independent pane or a changed encrypted file prompts again. Direct unlock supports OpenSSH keys with up to 1024 bcrypt rounds. The SSH agent can also supply a previously unlocked key.
+SSH supports OpenSSH private keys supplied with `--identity`, protected w11term device keys, the Windows OpenSSH agent (the default for `ssh user@host`), `--auth none`, `--auth password`, and `--auth keyboard-interactive`. Password and MFA challenges use native dialogs. Hidden answers never enter terminal input, profiles, event logs, or recordings. The **Password** method keeps a successful password in memory for reconnection. One-time codes are requested again. Passphrase-protected OpenSSH key files can be unlocked directly in a masked dialog. The passphrase unlocks the file locally and is cleared after each attempt. Choose **Keep this key unlocked for reconnects** to retain the decrypted key in memory after authentication. The choice applies to that SSH session and key file. The key is released when the pane closes or its SSH worker ends. An independent pane or a changed encrypted file prompts again. Direct unlock supports OpenSSH keys with up to 1024 bcrypt rounds. The SSH agent can also supply a previously unlocked key.
+
+Choose **Windows vault password** when editing an SSH profile or jump host to save a successful password in Windows Credential Manager for your Windows account on this PC. Future connections look it up after verifying the server key. If the password is missing or rejected, the masked prompt lets you sign in and save the accepted password. The credential is scoped to the SSH host, port, username and verified host key. The profile contains only `"auth": "windows-vault"` and its opaque `credential_ref`. Open **Credential Manager → Windows Credentials → Generic Credentials** to remove the saved entry for the SSH account. [Windows generic credentials](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw)
 
 Choose **Private key file** in Quick Connect or an SSH profile, then use **Browse…** to select the file through the Windows dialog. The picker starts beside the entered path when that folder is available locally, or in your OpenSSH `.ssh` folder when it exists.
 
@@ -911,6 +921,190 @@ address and the alias under which it will save the key.
 The OpenSSH importer reads `HostKeyAlias` independently for the destination
 and each jump. Profiles store it in the optional `host_key_alias` field.
 [OpenSSH HostKeyAlias](https://man.openbsd.org/ssh_config#HostKeyAlias)
+
+## Check recent CPU usage
+
+Open **SSH Health** and expand **CPU** to see recent utilization for the whole host and each logical core. The newest reading is on the right. Each five-second slot keeps its highest measured utilization, with dots for missing samples. Hover over a chart to read its values and peak. History covers two minutes and starts fresh when the selected SSH connection changes.
+
+Expand **Memory** to see RAM used and swap used over the same window. RAM used is total RAM minus Linux's estimate of available memory. Each chart uses the capacity reported with that sample. Swap history appears when the host reports configured swap during the window.
+
+## Find Linux processes
+
+Open **Processes** in SSH Health to browse the latest process sample. Filter by name or enter a PID for an exact match. Sort by CPU usage, resident memory, PID, or name. The view keeps your filter and sort order as samples refresh. A dash means a process still needs two comparable CPU readings. A partial reading can omit processes when the scan reaches its time or output bounds. Use a row's **Profile PID** action to open CPU capture settings for that process. Review checks its PID and start time on the selected SSH connection. Recording starts after you approve the review and choose a destination.
+
+Use a row’s journal icon to open its owning systemd system service’s journal. w11term checks the process start time around the systemd lookup so a reused PID cannot open an unrelated journal. The viewer supports the usual search, history, and live follow. **Back to processes** restores the process filter and sort. The remote system manager must be reachable through `busctl`. [systemd unit lookup](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html)
+
+From process details or a systemd service’s main process, choose **Open files and handles**. Filter the snapshot by descriptor number, path, or type. The view shows paths, pipes, sockets by inode, and available file offsets, octal flags, mount IDs, and inode numbers. It reads up to 256 descriptors visible to the SSH account and marks unreadable targets. **Refresh open files and handles** checks the process’s original start time again and keeps the previous snapshot if the read fails. [Linux descriptor links](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html) · [Linux descriptor metadata](https://man7.org/linux/man-pages/man5/proc_pid_fdinfo.5.html)
+
+For TCP and UDP sockets, the view looks up local and peer addresses in the process’s network namespace. It shows TCP state when available. The same filter accepts addresses, ports, and protocol or state names. Sockets without a matching entry keep their inode. The view reports when a network table scan reaches its limit. [Linux process network tables](https://man7.org/linux/man-pages/man5/proc_pid_net.5.html)
+
+Choose **Prepare packet capture** on a connected socket to fill in the packet capture form with both directions of the observed address and port pair. The draft starts with the Linux `any` interface and is tied to the SSH pane and network namespace where it was prepared. **Review packet capture** checks that scope before you can capture. The shortcut is available when the socket and capture worker use the same network namespace. [Packet filter syntax](https://github.com/the-tcpdump-group/libpcap/blob/master/pcap-filter.manmisc.in)
+
+Choose **Set baseline** before refreshing to compare each later snapshot with that point in time. **Changes only** shows added and removed descriptor numbers and visible target changes. You can search both the old and new targets. A capped snapshot or an unavailable target or endpoint can leave a comparison incomplete. The comparison only covers what was observed at the two sample times, so a descriptor closed and reopened between them can go undetected. [Linux descriptor reuse](https://man7.org/linux/man-pages/man2/dup.2.html)
+
+Open **Save open files and handles** in the sidebar header to save the current snapshot or its comparison with the pinned baseline as JSON. The file includes all sampled descriptors, the SSH endpoint, capture limits, and Windows-local sample times with their offsets. Comparisons include both snapshots and the outcome for each descriptor number. Targets with invalid UTF-8 also include their original bytes in base64.
+
+Reopen either report from **Diagnostics overview → Open saved diagnostic…**, recent diagnostics, or with `w11term --open-health-handles PATH`. You can filter descriptors, page through results, and use **Changes only** on a saved comparison. The viewer works without an SSH connection and shows the sample dates and offsets in the viewing machine’s Windows time zone.
+
+Choose **Compare saved diagnostics…** to compare two separately saved handle snapshots. The viewer checks the recorded SSH endpoint, login, PID, and process start ticks. New snapshots record the Linux boot ID when the host exposes it, and the viewer rejects a known boot mismatch. When a sample lacks a boot ID, the viewer shows that limitation. **Swap Before and After handle snapshots** reverses the comparison. **Save reopenable SSH process handle comparison…** keeps both samples in the displayed order in one JSON file.
+
+Choose a process’s name to see its parent PID, real UID, executable, working directory, and command arguments. The lookup checks the sampled process start time before and after reading `/proc`. Arguments are selectable and limited to complete entries within the first 16 KiB. **Open working directory in Files** opens the captured path on the same SSH connection when it resolves to the process’s directory in the remote shell’s filesystem view. [Linux process files](https://docs.kernel.org/filesystems/proc.html)
+
+Turn on **Process tree** to group sampled children under their parents. The selected sort applies to siblings and the CPU, resident memory, and process actions stay available. Collapse a branch to hide its descendants. Search shows matching processes with their ancestor rows and restores your collapsed branches when cleared. Processes whose parents are missing from the sample appear at the top level. New SSH Health snapshots include `parent_pid` for readings that report it.
+
+## Inspect Linux pressure stalls
+
+Open **Pressure stalls** in SSH Health to see how often workloads waited on CPU, memory, or I/O. The table shows the kernel’s 10-second, 1-minute, and 5-minute averages. **Some** measures time when at least one task stalled. **Full** measures time when all non-idle tasks stalled and is shown for memory and I/O. A dash marks a reading the host did not report. These metrics share the existing Health refresh. [Linux pressure stall information](https://docs.kernel.org/accounting/psi.html)
+
+The charts beneath the table show two minutes of 10-second averages on a shared scale. Each position shows the highest reading in its five-second interval. Dots mark missing readings and underscores mark measured zero pressure. Recent peaks stay visible when a later sample omits pressure readings.
+
+## Inspect Linux network traffic
+
+Open **Network** to see average receive and transmit rates and the number of interface errors and drops since the previous Health sample. The collapsed header shows how many interfaces reported an increase in errors or drops. New interfaces and reset counters need two comparable readings. The probe reports up to 512 interfaces and flags a partial sample. Linux includes receive packets missed by the device in the receive drop counter. [Linux interface statistics](https://docs.kernel.org/6.14/networking/statistics.html)
+
+Choose **Show history** beside an interface to compare its last two minutes of receive and transmit rates on a shared scale. Each position shows the highest rate measured in a five-second interval. Dots mark missing readings and underscores mark measured zero traffic. If Linux replaces an interface with one of the same name and a different index, the new interface starts with fresh history.
+
+Choose **Capture packets on** beside an interface to open a fresh capture draft for it. **Review packet capture** checks the draft against the SSH connection that supplied the interface. To use another connection, choose an interface there and review again. **Capture and save…** starts the reviewed capture after you choose a destination.
+
+Run `w11term-cli check-packet-captures` or `check-packet-excerpts` to enforce CI limits on packet counts and original bytes across saved captures. [Packet comparison limits](CONTROL.md#check-packet-comparison-limits)
+
+## Inspect Linux disk activity
+
+Expand **Disk I/O** in SSH Health to see per-device read and write rates, time spent busy during the sample interval, and requests currently in flight. The list puts the busiest devices first. Device and partition rows can show activity from the same storage stack. A new or reset device needs two comparable readings for rates. The regular **Disk** section shows mount capacity and directory sizes. [Linux block I/O statistics](https://docs.kernel.org/admin-guide/iostats.html)
+
+Choose **Show history** beside a device to see its last two minutes of busy time, read rates, and write rates. Busy time uses a fixed 0–100% scale, and read and write rates share a scale. Each position shows the highest reading from its five-second interval. Dots mark missing readings and underscores mark measured zero activity. A replacement device starts its own history even if Linux reuses the device number.
+
+Use **Browse mountpoints** beside a device to see filesystems with that device number, including bind mounts. Choose a mountpoint to run the usual bounded directory scan. The scan checks the mount ID and device number on the SSH host before reading the directory. [Linux mount information](https://docs.kernel.org/filesystems/proc.html#proc-pid-mountinfo-information-about-mounts)
+
+## Resize SSH Health
+
+Open **SSH Health** from the tab menu. Drag the divider along the sidebar’s left edge, or use **SSH Health sidebar width** in its header to narrow, widen, or reset it with the keyboard. w11term remembers the width between launches and fits it to smaller windows so the terminal stays visible.
+
+**Last sampled** shows the date, time, and offset in the Windows time zone. The date and offset also appear when a sample goes stale.
+
+## Save an SSH Health snapshot
+
+Choose **Save SSH Health snapshot…** in the Health header to export the last sample as JSON. The file holds the SSH endpoint, Windows-local sample time and offset, CPU, memory, pressure, mounts, device activity, network, and any process readings already collected. The snapshot is fixed when the Save dialog opens. It marks stale or partial data and preserves missing values separately from zero. Linux paths and device names that contain invalid UTF-8 also include their original bytes in base64.
+
+Choose **Save SSH Health history…** beside **Last sampled** to export the last two minutes of chart data as JSON. The `w11term-ssh-health-history` report includes the verified SSH endpoint, a stale flag, and 24 five-second buckets ordered oldest to newest. Each bucket identifies its age relative to the latest interval. Sampled buckets include the last accepted timestamp with its Windows offset and the chart peaks for CPU, RAM, swap, pressure, network, and block I/O. A bucket with no sample has `null` peaks. The report freezes when the Save dialog opens.
+
+Use `w11term-cli ssh-health-history --pane ID` to collect the same retained report in a script. Add `--output-file PATH` to save it as a new file. [SSH Health control commands](CONTROL.md#save-retained-ssh-health-history)
+
+Choose **Record SSH Health history** beside **Last sampled**, then pick a duration of 5, 15, 30, 60, or 115 seconds. The recording takes a sample every five seconds from the SSH pane you started on. You can keep typing, switch panes, or close the sidebar. Return to SSH Health to see progress or choose **Save SSH Health recording…** when the recording is ready. **Cancel SSH Health recording** stops collection, and **Dismiss SSH Health recording** clears the result. Losing the original SSH connection ends the recording.
+
+Choose **Inspect SSH Health recording** to view the charts and compare intervals before saving. You can export an interval comparison as Markdown or save the full JSON from the viewer. **Back** returns to live Health and keeps the completed recording available.
+
+From the recording viewer, choose **Compare with saved SSH Health history…** to use an earlier history as Before and the current recording as After. You can export the comparison as Markdown or save a reopenable archive with both inputs. **Back** returns to the same interval in the recording viewer.
+
+Use `w11term-cli ssh-health-record --pane ID --seconds 30 --output-file health.json` to record from a script. [Timed SSH Health recordings](CONTROL.md#record-ssh-health-for-a-fixed-duration)
+
+Use `w11term-cli compare-ssh-health-history before.json after.json --changes-only` to compare peak readings and sample coverage across two saved histories. The offline JSON report includes the Windows time and offset of each peak. Add `--format markdown` for a shareable report. [Compare saved SSH Health histories](CONTROL.md#compare-saved-ssh-health-histories)
+
+Use `w11term-cli check-ssh-health-history before.json after.json --max-cpu-peak-increase-pp 5` to enforce a peak regression budget in a script. Checks can also cover RAM and I/O stalls. [Check saved SSH Health history budgets](CONTROL.md#check-saved-ssh-health-history-budgets)
+
+Reopen a history from **Diagnostics overview → Open saved diagnostic…**, from recent diagnostics, or with `w11term --open-health-history PATH`. The sample heading and interval selector show the date, time, and offset in the viewing machine’s Windows time zone. Expand a resource to inspect its recorded peaks and gaps. If a device was replaced during the recording, its identities appear on separate rows.
+
+In an open recording or a saved history, choose **Logs around sample…** under **Inspect interval** when a matching SSH pane is active. Choose **System journal** for the whole host, or choose **Service journal** or **Docker logs** and select a specific source. The viewer opens a five-minute range centered on the selected sample. The bounds use Windows local time, and **Time range…** lets you adjust them. **Back to interval** restores your selected sample and baseline. Changing panes or losing the SSH connection returns you to the interval.
+
+Choose **Compare saved diagnostics…** and select two histories to see their peak changes and sample coverage in one view. Choose a resource group or filter by name, then select a measurement to see both histories on a shared scale. **Changes only** shows peaks or coverage that changed. The comparison remembers the order you choose in recent diagnostics.
+
+Choose **Save reopenable SSH Health history comparison…** to keep both recordings and their displayed Before and After order in one JSON file. Reopen it from **Open saved diagnostic…**, recent diagnostics, or with `w11term --open-health-history-comparison PATH`. The archive still opens after the original files move.
+
+Choose **Export history comparison as Markdown…** to share the peak values, sample counts, and changes with the currently displayed Before and After order. The report covers every resource group and follows **Changes only**. It includes the source filenames and the Windows-local date, time, and offset of each peak.
+
+Expand **Inspect interval** and choose one of the five-second buckets to see its CPU, RAM, swap, pressure, network, and disk readings together. Each value is that metric’s peak within the bucket. The chooser starts on the latest interval and keeps gaps selectable, so a missing sample stays distinct from an idle interval.
+
+Use **Jump to peak** beside the interval selector to find the highest recorded reading for a metric. The menu includes the busiest logical CPU and the leading interface or disk for each device metric. Equal peaks open the most recent matching interval.
+
+Choose **Use interval as baseline** on a sampled bucket, then choose another bucket to see both readings and the change from the baseline. Percentages use percentage points for the change. Missing readings and replacement devices have no numeric delta. Use **Clear interval baseline** to return to a single interval.
+
+Check **Changes only** to hide unchanged measurements, including unchanged directions on a network interface or disk. A reading that appears or disappears stays visible. The filter stays on while you switch intervals and clears when you remove the baseline.
+
+Choose **Export interval comparison as Markdown…** beside **Changes only** to save the displayed comparison for sharing. The report freezes both intervals and the filter when the Save dialog opens. It includes the SSH endpoint, history filename, and Windows-local sample times.
+
+For a script, run `w11term-cli ssh-health-snapshot --pane ID --output-file PATH` to collect a fresh snapshot over an existing SSH connection. [SSH Health snapshot commands](CONTROL.md#collect-an-ssh-health-snapshot)
+
+Reopen the JSON from **Diagnostics overview → Open saved diagnostic…** or find it through **Find saved diagnostic…**. The read-only view displays sample times in the time zone of the Windows machine viewing the file, with the offset in effect at each sample. To launch directly into a snapshot without opening a terminal session, run `w11term --open-health-snapshot PATH`.
+
+Choose **Compare saved diagnostics…** to open two snapshots together, or run `w11term --open-health-snapshot BEFORE --compare-with AFTER`. The viewer shows both readings and calculates changes where both values are available. It groups processes by command name and shows network errors and drops per sample. Reopen a comparison from recent diagnostics. Use **Export comparison as Markdown…** in the header to save the full comparison, including collapsed sections and the two source filenames, for sharing.
+
+Select **Changes only** to focus on differences in readings or sample coverage. An entry reported by just one snapshot stays visible, even when its utilization or size was unavailable. The Markdown export includes all readings regardless of the filter.
+
+In the live **SSH Health** header, choose **Compare with saved SSH Health snapshot…** to use a saved file as Before and the current reading as After. The After reading is fixed when the file picker opens. Use **Back** to resume the live view for the selected pane.
+
+Use **Save reopenable SSH Health comparison…** to keep both frozen inputs in one JSON file. Reopen it through **Diagnostics overview → Open saved diagnostic…**, recent diagnostics, or `w11term --open-health-comparison PATH`. The file embeds both readings and their source names, so it travels independently of the original snapshot files.
+
+Use `w11term-cli compare-ssh-health BEFORE AFTER` to compare snapshots offline in a script. It writes Markdown by default, with `--changes-only` available to focus on differences. Use `check-ssh-health` to enforce budgets for CPU, memory, and I/O pressure regressions. [SSH Health comparison commands](CONTROL.md#open-ssh-diagnostics)
+
+## Inspect systemd services
+
+Open **SSH Health** from the tab menu, then choose **Systemd services**. The view combines installed service files and loaded units with failed services first. Filter by unit name, state, or description. Choose a service to read up to 200 recent journal entries, then use **Back to services** to return to the same filter.
+
+Use the inspect icon beside a service or **Inspect service** from its journal to see the main PID, last process exit, automatic restarts, resource accounting, and unit file. Start and exit times use the client’s Windows time zone. When a listed name is an alias, the inspector shows the canonical unit. **Refresh service details** checks the selected unit again. **Back** returns to the same list filter or journal search. [systemctl show](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html)
+
+Choose **Open unit file in Files** to preview the reported main unit file over SFTP on the same SSH connection. When the unit has overrides, **Drop-ins** lists them in the order systemd reports. Select any path to preview that file. Close the read-only preview to browse the containing folder with the file selected. [systemd drop-in files](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html)
+
+Choose **Inspect main process** to see the service’s executable, arguments, owner, and working directory. The probe checks the reported PID and service invocation before and after reading the process. If the service changes, return to **Service details** and refresh to inspect its new main process.
+
+Choose **Journal for this invocation** to see entries from the selected service run. Follow, refresh, and time-range queries keep the displayed invocation ID, even if the service starts again. Saved snapshots include the unit and invocation ID. **Back to service details** restores the inspection you opened it from.
+
+Choose **Recent service runs** to open an earlier invocation’s journal. The picker lists up to 20 runs with journal times in the Windows client’s time zone and shows the offset in effect at each timestamp. On hosts without a usable invocation list, it groups the latest 2,048 journal records and labels those times as observations. Select a run to open its journal, then choose **Back to service runs** to return to the picker. [journalctl invocation listing](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)
+
+Choose **Dependencies** to see a service’s directly related units as reported by the running systemd manager. Each row shows how the unit is related, such as `Requires`, `RequiredBy`, or the ordering relationship `After`. Filter by unit or relationship, select a service to inspect it, then choose **Back to dependencies** to return to the same page and filter. [systemd unit relationships](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#Mapping%20of%20unit%20properties%20to%20their%20inverses)
+
+Choose **Timers** beside **System journal** to list the timers loaded by the system manager. The list shows the next scheduled trigger and last reported trigger in the Windows client’s time zone, with the offset in effect at each timestamp. Filter by timer name or activated unit. Select an activated service to open its journal and use **Back to timers** to restore the list and filter. The host’s `systemctl` needs to support JSON timer listings. [systemctl timer listings](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html)
+
+The list and journal run as read-only requests on sibling channels of the pane’s existing SSH connection. Journal access follows the SSH account’s existing permissions. Use the refresh icon to update the current list or journal. **Find in service journal** searches every line of the captured snapshot, including earlier pages. Use **Regex** or **Match case** to refine the search, then **Previous match** and **Next match** to move between matching lines.
+
+Choose **System journal** above the service list to browse host-wide entries from system services and the kernel. You can search, follow, load a time range, and save a snapshot using the same controls. [journalctl system journal](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html#--system)
+
+The system journal defaults to **All severities**. Choose a threshold such as **Warnings and above** to filter by the journal's recorded priority. The filter applies to recent entries, the selected time range, and live follow. Changing it while following restarts the stream with the new threshold. Saved snapshots include the severity of the captured entries. [journalctl priority filters](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html#--priority=)
+
+Expand **Journal boots** to list up to 64 retained boots, newest first. The picker shows the time of each boot's first journal entry in the Windows client's time zone. Select a boot to narrow recent entries or the current time range. You can combine it with a severity filter. The selected boot is identified by its journal ID, which is included in saved snapshots. Choose **All boots** for live follow. [journalctl boot list and filters](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html#--list-boots)
+
+Open a specific service and choose **Start**, **Stop**, or **Restart**. Review the exact SSH account, host, port, unit, and action before confirming. w11term uses the SSH account’s existing systemd permissions and reports access errors from the remote host. The service state refreshes after a submitted command returns. If the server closes the action channel without reporting an exit status, the viewer marks the outcome unconfirmed so you can check the current state before trying again. [systemctl service commands](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html)
+## Inspect Docker containers
+
+Open **SSH Health** from the tab menu and choose **Docker containers**. The list includes stopped containers and shows the image, state, status, and port mappings. Filter by any of these fields, the name, or the ID.
+
+Choose a container to view up to 200 recent timestamped log entries from stdout and stderr. The viewer shows the full ID used for every refresh and supports the same local search as the service journal. Both views show selectable monospace text, snapshot line numbers, and timestamp and severity highlighting. Queries use the Docker CLI and daemon configured for the remote SSH account.
+
+Use the inspect icon beside a container or **Inspect container** in its log view to see runtime state, health, restarts, resource limits, network addresses, published ports, and mounts. Docker timestamps use the client’s Windows time zone. **Refresh container details** checks the same full container ID. Leaving the details view restores the container filter or the displayed logs and search position. [Docker inspect fields and templates](https://docs.docker.com/reference/cli/docker/inspect/)
+
+Choose **Start live usage** in the inspector to read the selected container’s CPU, memory, network and block I/O, and process and thread counts. Each reading shows when it arrived in Windows local time. The next request starts five seconds after the current one finishes. A failed refresh keeps the last reading with its timestamp and shows the error. **Pause live usage** keeps the displayed reading, and leaving the inspector ends sampling. [Docker live container statistics](https://docs.docker.com/reference/cli/docker/container/stats/)
+
+From the selected container, choose **Start**, **Stop**, or **Restart**. Review the SSH endpoint, container name, and full ID before confirming. w11term checks the ID again before submitting the action using the SSH account’s Docker permissions. The container state refreshes after the request returns. If the connection ends without an exit status, check the state before retrying. [Docker start](https://docs.docker.com/reference/cli/docker/container/start/) · [Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) · [Docker restart](https://docs.docker.com/reference/cli/docker/container/restart/)
+
+**Windows local timestamps** is on by default in these viewers. The timestamp at the beginning of each log line uses the offset that Windows applies to that date and keeps any fractional seconds. Turn the option off to view or copy the server's original timestamp. Search uses the timestamps currently displayed.
+
+In these log viewers, choose **Follow log** to see the latest 200 entries and subsequent output on a separate SSH channel. **Pause follow** freezes the displayed text for reading and search. Searching or moving to an earlier page also pauses the stream. Following again loads the current recent tail. Leaving the viewer or switching panes stops the old channel. The live buffer keeps the newest 2,000 lines, up to 256 KiB, and marks when older text has dropped out. [journalctl follow](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html) · [Docker log follow](https://docs.docker.com/reference/cli/docker/container/logs/)
+Choose **Time range…** in a log viewer to query older entries. **From** includes its time and **Before** excludes its time. Enter dates and times in the Windows time zone, or paste a timestamp such as `2026-11-01 01:30:00 -07:00`. Keep the offset when the clock repeats an hour to distinguish the two occurrences. The returned range is stored in a local temporary file and opens on the last page. You can jump to the first or last page and search across the snapshot. Lines over 64 KiB are shortened in the viewer and skipped by search. The text export includes their full contents. A range request has a 30-second deadline and a 128 MiB output limit. Narrow the range if the host returns too much data. An unsuccessful refresh leaves the previous result available. Choose **Recent logs** to return to the tail or resume following. [journalctl time filters](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html) · [Docker log time filters](https://docs.docker.com/reference/cli/docker/container/logs/)
+
+Under **Time range…**, use **Quick range…** to load the last 15 minutes, hour, or 24 hours, or choose **Today** for entries since the start of the current Windows calendar day. Refreshing a preset reloads the same absolute interval. Choose the preset again to include newer entries.
+
+Use the **Save log snapshot** button next to **Time range…** to write a UTF-8 text report with the SSH endpoint, log source, and every line retained when you open the dialog. The report uses the timestamp format selected in the viewer and includes the loaded time range or any limits that affected retained live output. Search and paging leave the export scope unchanged. Live follow continues while the dialog is open.
+
+After **Find** returns results, choose **Save matches…** beside the match count to save only the matching lines from the whole search. The text report includes the source, search options, and the line numbers and timestamp format shown in the viewer. This also works when searching a saved snapshot offline.
+
+Reopen the report from **Diagnostics overview → Open saved diagnostic…**, **Recent files**, or with `w11term --open-health-log PATH`. The read-only viewer indexes the exported text and can search the full snapshot offline. By default it displays timestamps in the viewing machine’s Windows time zone. Clear **Windows local timestamps** to see the exact timestamps saved in the file.
+
+Use **Compare saved diagnostics…** to open two SSH log snapshots as Before and After. The comparison groups identical messages after removing valid leading timestamps and shows new messages, missing messages, and changes in frequency. Choose **All changes** in the category picker to search all three types together. That view labels each result by how it changed. **Filter messages** searches every page in the selected view and defaults to case-insensitive literal matching. Select **Regex** or **Match case**, then choose **Apply**. Clear the field and apply again to see every result. Expand a message and choose **Open Before** or **Open After** to highlight its first occurrence in the original snapshot, with surrounding entries. **Back** restores the same comparison page, category, filter, and expanded message. The capture summaries show the source, time range, and any dropped, shortened, or oversized lines. Diagnostics keeps the pair in recent comparisons. You can also launch `w11term --open-health-log BEFORE --compare-with AFTER`.
+
+Choose **Largest change first** under **Sort** to rank the matching messages by the absolute difference between their Before and After counts. Equal changes are ordered by message text. The sort covers every page, including in **All changes**.
+
+Under **Message grouping**, enter a regex that matches variable parts such as request IDs, then choose **Apply**. w11term replaces each nonempty match with `*` after removing the leading timestamp, then compares the resulting messages. **Open Before** and **Open After** still show the original lines. Clear the regex and apply again to compare messages by their original text. Markdown reports record the applied regex, and reopenable comparisons save it alongside the original snapshots.
+
+Use **Export log comparison** to save Markdown or JSON. **Export all changes** includes every category in message order. **Export current results** includes all pages of the selected category in the chosen sort order and records the applied filter and its options. Both formats include the source order, capture coverage, and time range in the viewing machine’s Windows time zone. Each bound includes its own date and offset, including across a daylight-saving transition. [JSON report fields](CONTROL.md#ssh-log-comparison-json)
+
+Run `w11term-cli compare-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle to produce the same JSON offline. [CLI options and JSON fields](CONTROL.md#ssh-log-comparison-json)
+
+Run `w11term-cli ssh-health-log --pane ID --output-file snapshot.txt` to capture logs from an already connected SSH pane. Use `--last 15m` for an elapsed window or `--today` for the Windows client's local calendar day. Pass `--command-id` and its connection generation to use the time window of a completed shell command. The capture uses a separate SSH channel and leaves the window and sidebar alone. Log entries and range bounds use the Windows client’s time zone by default, with the offset for each date. The output opens in Diagnostics and works with the offline comparison and check commands. [Capture options](CONTROL.md#capture-ssh-log-snapshots)
+
+Use `w11term-cli check-ssh-logs` in CI to limit new or missing messages and increases or decreases in message frequency. [Exit codes and capture coverage](CONTROL.md#check-ssh-log-limits)
+
+Choose **Save reopenable log comparison** from the same menu to save one `.w11log` file with both original snapshots in the displayed Before and After order. From a script, use `w11term-cli compare-ssh-logs BEFORE AFTER --archive --output-file comparison.w11log`. The file includes the full log contents. Open it offline with **Open saved diagnostic…**, from recent diagnostics, or with `w11term --open-health-log-comparison PATH`. You can still open a changed message in its source snapshot. [Bundle options](CONTROL.md#save-an-ssh-log-comparison-bundle)
+
+Use `w11term-cli unpack-ssh-logs comparison.w11log --output-dir recovered` to recover the original Before and After snapshots for other tools. The receipt records which original name belongs to each file and any saved grouping rule. [Bundle options](CONTROL.md#save-an-ssh-log-comparison-bundle)
 
 ## Forward a local port
 
@@ -1109,7 +1303,7 @@ Choose **Show output in pane** to return to the source pane and scroll to where 
 
 When the shell reports a working directory, history shows the path captured at the command’s start. **Open command directory** opens an SSH path in the original pane’s file drawer while its connection is available, or opens a supported local path in File Explorer. A later directory change leaves the saved path intact.
 
-Command history shows the selected capture’s timestamps in UTC and the elapsed time observed between shell markers. Choose **Slowest first** under **Command order** to compare commands with measured durations. Captures without a start marker show their finish time and sort after timed commands.
+Command history shows the selected capture’s timestamps in the Windows time zone and the elapsed time observed between shell markers. Choose **Slowest first** under **Command order** to compare commands with measured durations. Captures without a start marker show their finish time and sort after timed commands.
 
 Choose **Insert command** to return to the source pane and paste the selected command for editing. Press Enter in the shell when you are ready to submit it. The action requires a live, writable shell on the same connection. Commands containing line breaks or tabs require bracketed paste.
 
@@ -1134,6 +1328,8 @@ Turn on **Panes → Notify for long commands** to receive an alert whenever a co
 Both alerts work in direct SSH and local ConPTY sessions with shell integration that emits **OSC 133 C** when execution starts. **OSC 133 D** reports completion and an optional exit code. A fresh prompt can also report completion with an unknown exit code. Local PowerShell profiles can supply these markers with the checkbox above. Disconnecting or resetting the terminal clears the one-shot watch and the current timing. Durable viewers and VT replays can repeat old output and do not offer these actions. [OSC 133 shell integration markers](https://learn.microsoft.com/en-us/windows/terminal/tutorials/shell-integration)
 
 History uses the original command line when the shell reports it as OSC 133 C’s `cmdline_url` field. This preserves multiline input, indentation and quoting even when the prompt reprints the command. Current Fish and the bundled Zsh integration can supply it. If the field is absent, invalid, or exceeds 4,096 UTF-8 bytes, history uses visible text between the B and C markers when available. Output runs from C to D or the next prompt. The pane footer shows an explicit numeric exit status. Each pane retains up to 64 commands and 4 MiB of captured text in memory. A command whose output exceeded 1 MiB or left scrollback before completion shows the reason in its preview. Alternate-screen applications leave shell history intact. A terminal reset or reconnect clears it. [Kitty command-line reporting](https://sw.kovidgoyal.net/kitty/shell-integration/#notes-for-shell-developers)
+
+For a timed command from a connected Linux SSH pane, choose **Logs around command…** in its history preview. Choose **System journal**, **Service journal**, or **Docker logs**. SSH Health opens beside the command output and starts with the seconds covering the command's recorded start and finish, displayed in Windows local time. **Back to command history** closes the sidebar and keeps the selection. Changing commands or tabs, or losing the source connection, closes that log view.
 
 Choose **Find command history…** from More or the command palette to search retained SSH and local shell commands across the current window. Search ignores case and matches the full command line, captured working directory, pane name, profile, or SSH address. Use **Command status** to show failures, successes, or commands with an unknown exit status. Results default to **Newest first**. **Slowest first** shows elapsed times and puts captures without timing last. Check **Include command output** to match literal text in retained output and open the preview near the match. **F7** cycles status, **F8** changes order, and **F9** toggles output search. Use the arrow keys and **Enter** to open a result. **Back to search results** restores your query, filters, and selected capture if it is still retained. **Esc** closes the picker and returns to the tab or pane where you started if it is still open. You can assign a shortcut to open the picker under **Settings → Keyboard**.
 

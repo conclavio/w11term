@@ -355,20 +355,394 @@ async fn native_cpu_flame_graph_reopens_profiles_offline_and_exports_the_zoom() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks native resource trees and cancellation over a tool-only SSH channel"]
+async fn native_ssh_health_samples_without_blocking_the_shell() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    fs::write(root.join("health-trace"), []).unwrap();
+    fs::write(root.join("disk-trace"), []).unwrap();
+    fs::write(root.join("pty-trace"), []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        fs::read_to_string(root.join("pty-trace"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens a bounded capture draft from an SSH Health interface and checks its connection"]
+async fn native_ssh_health_opens_packet_capture_on_the_selected_connection() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("pcap-review-trace", ""),
+        ("process-details-mode", "same-directory"),
+        (
+            "health-process-sample",
+            "process-units\t100.0\t100\t4096\nprocess-linked\t42\t1\t7\t4\t2\t14\tworker\nprocess-end\tcomplete\n",
+        ),
+        (
+            "health-sample",
+            concat!(
+                "w11term-health-v1\nuptime\t100.0\nload\t0.1\t0.2\t0.3\n",
+                "cpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\n",
+                "network\tlo\t1\t100\t200\nnetwork\teth0\t2\t400\t500\n",
+                "network\tany\t3\t100\t200\nnetwork\t42\t4\t200\t300\n",
+                "network-end\t100.0\tcomplete\nend\n"
+            ),
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    fixture_process_handles(root);
+    drive_mixed_gui("ssh-health-packet-capture-ui.ps1", &ssh, state.path());
+    let reviews = fs::read_to_string(root.join("pcap-review-trace")).unwrap();
+    let inspections: Vec<_> = reviews.lines().collect();
+    assert_eq!(inspections.len(), 3, "{reviews}");
+    assert!(inspections[0].starts_with("inspect 'lo' "), "{reviews}");
+    assert!(inspections[1].starts_with("inspect 'eth0' "), "{reviews}");
+    assert!(inspections[2].starts_with("inspect 'lo' "), "{reviews}");
+    assert!(
+        inspections[2].contains("dst host 192.0.2.1 and dst port 49153"),
+        "{reviews}"
+    );
+    assert!(inspections[2].ends_with("w11term-netns-v1 42"), "{reviews}");
+    assert!(!root.join("pcap-started").exists());
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "exports a frozen and a stale SSH Health reading through the native JSON save dialog"]
+async fn native_ssh_health_snapshot_freezes_the_current_measurements() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let start = concat!(
+        "w11term-health-v1\nuptime\t100.25\nload\t1.0\t0.5\t0.1\n",
+        "cpu\tcpu\t50\t0\t0\t150\ncpu\tcpu0\t50\t0\t0\t150\n",
+        "memory\tMemTotal\t8192\nmemory\tMemFree\t4096\nmemory\tMemAvailable\t6144\n",
+        "network\teth0\t2\t1024\t2048\t1\t3\t5\t7\nnetwork-end\t100.25\tcomplete\n",
+        "block-io\t259\t0\tnvme0n1\t15\t100\t200\t8000\t7\nblock-io-end\t100.25\tcomplete\n",
+        "end\n"
+    );
+    let selected = [
+        concat!(
+            "w11term-health-v1\nuptime\t105.50\nload\t1.5\t0.5\t0.1\n",
+            "cpu\tcpu\t100\t0\t0\t200\ncpu\tcpu0\t100\t0\t0\t200\n",
+            "memory\tMemTotal\t8192\nmemory\tMemFree\t4096\nmemory\tMemAvailable\t6144\n",
+            "pressure\tio\tsome avg10=2.50 avg60=1.00 avg300=0.25\n",
+            "mount\t22\t/data\\040archive\txfs\t259:0\n",
+            "mount\t24\t/backup"
+        )
+        .as_bytes(),
+        b"\xff\text4\t8:0\n",
+        concat!(
+            "space\t10240\t5120\t5120\t/data archive\n",
+            "network\teth0\t2\t11776\t2048\t3\t10\t5\t10\nnetwork-end\t105.50\tcomplete\n",
+            "block-io\t259\t0\tnvme0n1\t15\t121\t242\t11150\t2\nblock-io-end\t105.50\tcomplete\n",
+            "end\n"
+        )
+        .as_bytes(),
+    ]
+    .concat();
+    let next = concat!(
+        "w11term-health-v1\nuptime\t110.75\nload\t4.0\t2.0\t0.1\n",
+        "cpu\tcpu\t130\t0\t0\t300\nmemory\tMemTotal\t16384\nmemory\tMemFree\t8192\nend\n"
+    );
+    for (name, data) in [
+        ("health-mode", b"sample".as_slice()),
+        ("health-trace", b"".as_slice()),
+        ("health-sample", start.as_bytes()),
+        ("health-sample-selected", selected.as_slice()),
+        ("health-sample-next", next.as_bytes()),
+        ("health-process-sample", b"process-units\t100.25\t100\t4096\nprocess\t42\t7\t20\t10\t256\tworker\nprocess-end\tcomplete\n"),
+        ("health-process-sample-selected", b"process-units\t105.50\t100\t4096\nprocess\t42\t7\t860\t10\t512\tworker\nprocess-end\tpartial\n"),
+        ("health-process-sample-next", b"process-units\t110.75\t100\t4096\nprocess\t42\t11\t30\t10\t768\treplacement worker\nprocess-end\tcomplete\n"),
+    ] {
+        fs::write(root.join(name), data).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-snapshot-ui.ps1", &ssh, state.path());
+    let read = |file: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(state.path().join(file)).unwrap()).unwrap()
+    };
+    let report = read("selected-health.json");
+    assert_eq!(report["kind"], "w11term-ssh-health");
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["endpoint"]["host"], ssh.host);
+    assert_eq!(report["endpoint"]["port"], ssh.port);
+    assert_eq!(report["endpoint"]["user"], ssh.user);
+    let time =
+        chrono::DateTime::parse_from_rfc3339(report["sampled_at"].as_str().unwrap()).unwrap();
+    assert_eq!(time.offset(), time.with_timezone(&chrono::Local).offset());
+    assert!(report["previous_sampled_at"].as_str().is_some());
+    assert_eq!(report["stale"], false);
+    assert_eq!(report["uptime_seconds"], 105);
+    assert_eq!(report["load_average"]["one_minute"], 1.5);
+    assert_eq!(report["cpu"]["total_percent"], 50);
+    assert_eq!(
+        report["cpu"]["logical_cpus"][0],
+        json!({"id": 0, "percent": 50})
+    );
+    assert_eq!(report["memory"]["total_bytes"], 8 * 1024 * 1024);
+    assert_eq!(
+        report["pressure"]["io_some_percent"],
+        json!([2.5, 1.0, 0.25])
+    );
+    assert_eq!(report["mounts"][0]["path_bytes_base64"], "L2JhY2t1cP8=");
+    assert_eq!(report["mounts"][1]["path"], "/data archive");
+    assert_eq!(report["mounts"][1]["device_number"], "259:0");
+    assert_eq!(report["mounts"][1]["space"]["available_bytes"], 5120);
+    let disk = &report["block_io"]["devices"][0];
+    assert_eq!(disk["in_flight"], 2);
+    assert_eq!(
+        disk["interval"],
+        json!({
+            "read_bytes_per_second": 2048,
+            "write_bytes_per_second": 4096,
+            "busy_percent": 60
+        })
+    );
+    let network = &report["network"]["interfaces"][0];
+    assert_eq!(network["receive_bytes_per_second"], 2048);
+    assert_eq!(network["transmit_bytes_per_second"], 0);
+    assert_eq!(network["packet_problems"]["receive_drops"], 7);
+    assert_eq!(report["processes"]["state"], "partial");
+    assert_eq!(
+        report["processes"]["entries"][0]["cpu_tenths_percent"],
+        1600
+    );
+
+    let stale = read("stale-health.json");
+    assert_eq!(stale["stale"], true);
+    assert_eq!(stale["uptime_seconds"], 110);
+    assert_eq!(stale["block_io"], serde_json::Value::Null);
+    assert_eq!(stale["network"], serde_json::Value::Null);
+    assert_eq!(
+        stale["processes"]["entries"][0]["name"],
+        "replacement worker"
+    );
+    assert_eq!(
+        stale["processes"]["entries"][0]["cpu_tenths_percent"],
+        serde_json::Value::Null
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "browses, refreshes, and reviews a process for CPU profiling from SSH Health"]
+async fn native_ssh_health_processes_filter_rank_and_refresh() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("pty-trace", ""),
+        (
+            "health-sample",
+            "w11term-health-v1\nuptime\t100.5\nload\t0.1\t0.2\t0.3\ncpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\nend\n",
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let helpers: String = (100..125)
+        .map(|pid| {
+            let (parent, started, name) = if pid == 124 {
+                (222, 15, "Late audit task")
+            } else {
+                (0, 10, "helper")
+            };
+            format!("process-linked\t{pid}\t{parent}\t{started}\t1\t0\t2\t{name}\n")
+        })
+        .collect();
+    let baseline = format!(
+        "process-units\t100.50\t100\t4096\n\
+         process-linked\t42\t0\t7\t20\t10\t256\tworker alpha\n\
+         process-linked\t222\t42\t12\t25\t5\t128000\tworker beta\n\
+         process-linked\t444\t0\t40\t10\t0\t1024\told process\n\
+         {helpers}process-end\tcomplete\n"
+    );
+    let second = format!(
+        "process-units\t101.50\t100\t4096\n\
+         process-linked\t42\t0\t7\t170\t20\t256\tworker alpha\n\
+         process-linked\t222\t42\t12\t25\t5\t128000\tworker beta\n\
+         process-linked\t444\t0\t60\t950\t0\t1024\treplacement process\n\
+         {helpers}process-end\tpartial\n"
+    );
+    fs::write(root.join("health-process-sample"), baseline).unwrap();
+    fs::write(root.join("health-process-sample-second"), second).unwrap();
+    fs::write(root.join("profile-start-ticks"), "7").unwrap();
+    fs::write(root.join("process-details-mode"), "same-directory").unwrap();
+    fixture_process_handles(root);
+    fs::write(
+        root.join("process-handles-updated"),
+        concat!(
+            "w11term-health-process-handles-v4\x0090a364b8-a5d7-405f-8d04-920a94650d99\x007\x00socket:[90]\x000:02:7:90",
+            "\x003\x00/var/log/worker.log (deleted)\x0034:0100000:20:23",
+            "\x0011\x00/var/log/session.log\x000:0100001:20:31",
+            "\x008\x00socket:[91]\x000:02:7:91\x00end\x00complete\x00little\x0042",
+            "\x00tcp|90|0100007F:1F90|010200C0:C001|08\x00end\x00complete\x00",
+        ),
+    )
+    .unwrap();
+    fs::create_dir(root.join("work area")).unwrap();
+    fs::write(
+        root.join("work area/working-note.txt"),
+        "process directory fixture",
+    )
+    .unwrap();
+    fs::write(root.join("process-service-current-start"), "7").unwrap();
+    fs::write(root.join("services-mode"), "sample").unwrap();
+    fs::write(root.join("services-trace"), "").unwrap();
+    fs::write(
+        root.join("journal-output"),
+        "Confirmed worker service log\n",
+    )
+    .unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-processes-ui.ps1", &ssh, state.path());
+
+    assert!(!root.join("profile-captured").exists());
+    let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(pty.lines().count(), 1);
+    let trace = fs::read_to_string(root.join("health-trace")).unwrap();
+    let scans: Vec<_> = trace
+        .lines()
+        .filter_map(|line| line.strip_prefix("process-probe "))
+        .collect();
+    assert!(scans.len() >= 2, "{trace}");
+    assert!(scans.into_iter().all(|channel| channel != pty.trim()));
+    let details: Vec<_> = trace
+        .lines()
+        .filter_map(|line| line.strip_prefix("process-details "))
+        .collect();
+    assert_eq!(details.len(), 3, "{trace}");
+    assert!(details.into_iter().all(|channel| channel != pty.trim()));
+    assert_handle_channels(root, pty.trim(), 4);
+    let services = fs::read_to_string(root.join("services-trace")).unwrap();
+    let lookups: Vec<_> = services
+        .lines()
+        .filter_map(|line| line.strip_prefix("process-service "))
+        .collect();
+    assert_eq!(lookups.len(), 2, "{services}");
+    assert!(lookups.iter().all(|lookup| lookup.ends_with(" 42 7")));
+    let journals: Vec<_> = services
+        .lines()
+        .filter_map(|line| line.strip_prefix("journal "))
+        .collect();
+    assert_eq!(journals.len(), 1, "{services}");
+    assert_ne!(journals[0], pty.trim());
+    assert!(services.contains("--unit='worker@demo.service'"));
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "collects a reviewed SSH triage report and reopens it without an SSH pane"]
 async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
     let transports = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, channels, server) =
         fixture_counting_accepts(false, 2, transports.clone()).await
     else {
         unreachable!()
     };
-    let stopped = TRIAGE_RESPONSE.replacen("\t124\n", "\t143\tstopped\n", 1);
+    let uptime = STANDARD.encode("08:59:58 up 2 days, 1 user, load average: 0.00, 0.00, 0.00");
+    let pidstat = STANDARD.encode(concat!(
+        "08:59:58 UID PID %CPU Command\n",
+        "08:59:59 0 77 160.0 root worker\n",
+        "08:59:59 1000 32 40.0 render worker\n",
+        "09:00:01 1000 36 20.0 render worker\n",
+        "09:00:02 0 77 150.0 root worker\n",
+    ));
+    let mpstat = STANDARD.encode(concat!(
+        "08:59:58 CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle\n",
+        "08:59:59 2 20 0 20 3 0 0 2 0 0 55\n",
+        "08:59:59 0 30 0 40 1 0 0 0 0 0 29\n",
+        "09:00:01 2 10 0 10 6 0 0 4 0 0 70\n",
+    ));
+    let iostat = STANDARD.encode(concat!(
+        "Device r/s await aqu-sz %util\n",
+        "sda 3 2.00 0.50 20\n",
+        "sdb 2 1.00 0.10 19\n",
+    ));
+    let interfaces = STANDARD.encode(concat!(
+        "08:59:58 IFACE rxkB/s txkB/s\n",
+        "08:59:59 br0 2.00 3.00\n",
+        "08:59:59 eth0 2.00 20.00\n",
+        "09:00:01 eth0 10.00 3.00\n",
+        "Average: eth0 999.00 999.00\n",
+    ));
+    let stopped = TRIAGE_RESPONSE
+        .replacen("\t124\n", "\t143\tstopped\n", 1)
+        .replacen("dXB0aW1lCg==", &uptime, 1)
+        .replacen(
+            "mpstat\t1000\t1010\t127\t\t\n",
+            &format!("mpstat\t1000\t2000\t0\t{mpstat}\t\n"),
+            1,
+        )
+        .replacen(
+            "pidstat\t1000\t2000\t0\t\t\n",
+            &format!("pidstat\t1000\t2000\t0\t{pidstat}\t\n"),
+            1,
+        )
+        .replacen("top\t1000\t1010\t0\t\t\n", "top\t1000\t1010\t127\t\t\n", 1)
+        .replacen(
+            "iostat\t1000\t2000\t0\t\t\n",
+            &format!("iostat\t1000\t2000\t0\t{iostat}\t\n"),
+            1,
+        )
+        .replacen(
+            "sar-dev\t1000\t2000\t0\t\t\n",
+            &format!("sar-dev\t1000\t2000\t0\t{interfaces}\t\n"),
+            1,
+        )
+        .replace("\t1000\t", "\t1793523598000\t")
+        .replace("\t1010\t", "\t1793523598010\t")
+        .replace("\t2000\t", "\t1793523604000\t");
+    let repeated_vmstat =
+        STANDARD.encode("r b si so us sy id wa st\n23 1 0 0 95 4 1 0 0\n3 0 0 8 70 14 14 1 1\n");
+    let repeated = stopped.replacen("\t143\tstopped\n", "\t0\n", 1).replace(
+        "ciBiIHNpIHNvIHVzIHN5IGlkIHdhIHN0CjIzIDEgMCAwIDk1IDQgMSAwIDAKMyAwIDAgOCA0MCAxMiA0NiAxIDEK",
+        &repeated_vmstat,
+    );
     fs::write(remote.path().join("triage-response"), stopped).unwrap();
     fs::write(remote.path().join("triage-wait-for-stop"), []).unwrap();
     let wire = remote.path().join("keyboard-input.bin");
     fs::write(&wire, []).unwrap();
     let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("triage-repeat-response"), repeated).unwrap();
     let command = remote.path().join("triage-command");
     fs::write(
         state.path().join("triage-command-path"),
@@ -377,8 +751,8 @@ async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
     .unwrap();
     drive_mixed_gui("linux-triage-ui.ps1", &ssh, state.path());
     assert!(command.exists());
-    assert_eq!(transports.load(Ordering::Relaxed), 1);
-    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    assert_eq!(transports.load(Ordering::Relaxed), 2);
+    assert_eq!(channels.load(Ordering::Relaxed), 4);
     assert!(fs::read(wire).unwrap().is_empty());
     server.abort();
 }
@@ -3723,7 +4097,14 @@ async fn native_sftp_tail_opens_from_the_listing_and_search_and_picks_up_rotatio
     let parent = root.join("shell directory");
     fs::create_dir_all(&parent).unwrap();
     let log = parent.join("server 雪.log");
-    fs::write(&log, format!("{}\ninitial line\n", "x".repeat(512 * 1024))).unwrap();
+    fs::write(
+        &log,
+        format!(
+            "{}\n2026-01-01T00:05:00.125Z winter\r\n2026-07-01T00:05:00.125Z summer\ninitial line\n",
+            "x".repeat(512 * 1024)
+        ),
+    )
+    .unwrap();
     let trace = root.join("transfer-trace");
     fs::write(&trace, []).unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -6013,5 +6394,1061 @@ async fn native_mixed_ssh_and_powershell() {
             .any(|p| p[0] > 220 && p[1] < 45 && p[2] < 45),
         "expected the red kitty fixture"
     );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "searches and follows a native SFTP log through append, truncation, and replacement in WinUI"]
+async fn native_sftp_log_document_searches_and_follows() {
+    use std::io::{BufWriter, Write};
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let parent = remote.path().join("shell directory");
+    fs::create_dir_all(&parent).unwrap();
+    let log = parent.join("server.log");
+    let mut output = BufWriter::new(fs::File::create(&log).unwrap());
+    writeln!(
+        output,
+        "2026-01-01T00:05:00.001020300Z ERROR [redacted] early marker"
+    )
+    .unwrap();
+    for i in 2..9_999 {
+        writeln!(output, "2026-11-29T12:00:00Z heartbeat number {i}").unwrap();
+    }
+    writeln!(
+        output,
+        "2026-07-01T00:05:00.001020300Z ERROR [redacted] late marker"
+    )
+    .unwrap();
+    writeln!(output, "end-of-log").unwrap();
+    drop(output);
+    let trace = remote.path().join("transfer-trace");
+    fs::write(&trace, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("fixture-root"),
+        remote.path().to_str().unwrap(),
+    )
+    .unwrap();
+    let initial_size = fs::metadata(&log).unwrap().len();
+    drive_mixed_gui("sftp-log-document-ui.ps1", &ssh, state.path());
+    let requests = fs::read_to_string(trace).unwrap();
+    assert_eq!(
+        requests
+            .lines()
+            .filter(|line| *line == "READ 32768")
+            .count(),
+        1,
+        "following an append should not download another copy of the old log"
+    );
+    let suffix = format!("READ {initial_size}");
+    assert_eq!(
+        requests.lines().filter(|line| *line == suffix).count(),
+        1,
+        "the write to the remote file should be picked up as one suffix read"
+    );
+    assert!(!requests.contains("WRITE"));
+    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "renders Markdown over the native SFTP preview and keeps the original source for editing"]
+async fn native_sftp_markdown_preview_renders_and_preserves_source() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let parent = remote.path().join("shell directory");
+    fs::create_dir_all(&parent).unwrap();
+    let source = concat!(
+        "# Operations guide\n\n",
+        "Check **the host** and [Project docs](https://example.com/guide).\n\n",
+        "7. Verify the build\n8. Install the update\n\n",
+        "| Host | Port |\n|---|---:|\n| edge | 2222 |\n\n",
+        "```sh\n  cargo test\n```\n\n",
+        "![tracker](https://example.invalid/pixel) [unsafe](<javascript:alert(1)>)\n\n",
+        "<img src=\"https://example.invalid/raw\">\n",
+    );
+    let path = parent.join("Deployment.MD");
+    fs::write(&path, source).unwrap();
+    let trace = remote.path().join("transfer-trace");
+    fs::write(&trace, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("markdown-source"), source).unwrap();
+    fs::write(state.path().join("markdown-path"), path.to_str().unwrap()).unwrap();
+    drive_mixed_gui("sftp-markdown-preview-ui.ps1", &ssh, state.path());
+    let wire = fs::read_to_string(trace).unwrap();
+    assert_eq!(
+        wire.matches("OPEN /shell directory/Deployment.MD").count(),
+        1
+    );
+    assert_eq!(wire.lines().filter(|line| *line == "CLOSE").count(), 1);
+    assert!(!wire.contains("WRITE"));
+    assert_eq!(fs::read_to_string(path).unwrap(), "# Server file changed\n");
+    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "uses the read-only SSH systemd service list and selected journal beside the shell"]
+async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let units = root.join("etc/systemd/service units");
+    fs::create_dir(root.join("work area")).unwrap();
+    fs::write(
+        root.join("work area/service note.txt"),
+        "main process directory",
+    )
+    .unwrap();
+    fs::create_dir_all(&units).unwrap();
+    fs::write(
+        units.join("worker's unit.service"),
+        "[Unit]\nDescription=Exact inspected unit file\n[Service]\nExecStart=/bin/true\n",
+    )
+    .unwrap();
+    fs::write(units.join("workers unit.service"), "unrelated service file").unwrap();
+    let drop_ins = units.join("worker overrides.d");
+    fs::create_dir(&drop_ins).unwrap();
+    fs::write(
+        drop_ins.join("10-default settings.conf"),
+        "[Service]\nNice=5\n",
+    )
+    .unwrap();
+    fs::write(
+        drop_ins.join("90-operator's override.conf"),
+        "[Service]\nNice=9\n# Exact selected drop-in\n",
+    )
+    .unwrap();
+    fs::write(root.join("services-mode"), "hold").unwrap();
+    fs::write(root.join("service-details-mode"), "ok").unwrap();
+    fs::write(root.join("service-main-process-mode"), "changed").unwrap();
+    fixture_process_handles(root);
+    fs::write(
+        root.join("service-details-output"),
+        concat!(
+            "Id=worker@canonical.service\nNames=worker@canonical.service worker@demo.service\n",
+            "Description=Background worker\nLoadState=loaded\nActiveState=failed\nSubState=failed\n",
+            "Result=exit-code\nMainPID=42\nInvocationID=0123456789abcdef0123456789abcdef\n",
+            "ExecMainCode=1\nExecMainStatus=17\nNRestarts=3\n",
+            "ExecMainStartTimestamp=Thu 2026-01-01 00:05:00 UTC\n",
+            "ExecMainExitTimestamp=Wed 2026-07-01 00:05:00 UTC\n",
+            "Type=notify\nRestart=on-failure\nUnitFileState=enabled\n",
+            "FragmentPath=/etc/systemd/service units/worker's unit.service\n",
+            "DropInPaths=\"/etc/systemd/service units/worker overrides.d/10-default settings.conf\" ",
+            "\"/etc/systemd/service units/worker overrides.d/90-operator's override.conf\"\n",
+            "ControlGroup=/system.slice/worker.service\n",
+            "MemoryCurrent=33554432\nCPUUsageNSec=1250000000\nTasksCurrent=4\n",
+        ),
+    )
+    .unwrap();
+    fs::write(root.join("services-trace"), []).unwrap();
+    fs::write(root.join("pty-trace"), []).unwrap();
+    fs::write(root.join("live-log-trace"), []).unwrap();
+    fs::write(root.join("systemd-timers-mode"), "ok").unwrap();
+    fs::write(
+        root.join("systemd-timers-output"),
+        json!([
+            {"unit":"cache-refresh.timer","next":1782864300000000_u64,"last":1767225900000000_u64,"activates":"cache.service"},
+            {"unit":"maintenance.timer","next":null,"last":0,"activates":["maintenance.target"]},
+        ]).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("timer-service-journal"),
+        "timer service fixture\n",
+    )
+    .unwrap();
+    let extra_targets = (0..21)
+        .map(|index| format!("backend-{index:02}.target"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    fs::write(
+        root.join("service-dependencies-output"),
+        format!(
+            "Id=worker@canonical.service\nLoadState=loaded\nRequires=cache.service\nAfter=network.target cache.service {extra_targets}\nWantedBy=worker.target\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("related-service-details-output"),
+        "Id=cache.service\nLoadState=loaded\nActiveState=active\nDescription=Fixture cache service\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("invocation-journal-output"),
+        "2026-11-29T04:14:12-0800 worker[42]: pinned invocation ready\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("service-runs-output"),
+        format!(
+            "records\n{}\n{}\n",
+            json!({"__REALTIME_TIMESTAMP":"1782864300000000","_SYSTEMD_INVOCATION_ID":"0123456789abcdef0123456789abcdef"}),
+            json!({"__REALTIME_TIMESTAMP":"1767225900000000","_SYSTEMD_INVOCATION_ID":OLDER_INVOCATION}),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("older-invocation-output"),
+        "older service run fixture\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("live-log-invocation-output"),
+        "pinned invocation follow\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("live-log-output"),
+        "initial journal follow line\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("services-output"),
+        concat!(
+            "w11term-systemd-services-v1\nloaded\n",
+            "worker@demo.service loaded failed failed Worker demo instance\n",
+            "sshd.service loaded active running Remote shell daemon\n",
+            "installed\nworker@demo.service enabled enabled\nworker@.service disabled\n",
+            "sshd.service enabled enabled\nunused.service static\nend\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("journal-output"),
+        format!(
+            "2026-11-29T04:14:12-0800 worker[42]: Worker [ready] first\n{}\
+             2026-11-29T04:14:12-0800 worker[42]: WORKER [READY] last\n\
+             2026-11-29T04:14:12-0800 worker[42]: exact service marker\n",
+            "2026-11-29T04:14:12-0800 worker[42]: periodic message\n".repeat(64)
+        ),
+    )
+    .unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-systemd-services-ui.ps1", &ssh, state.path());
+    let trace = fs::read_to_string(root.join("services-trace")).unwrap();
+    let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
+    let shell = pty.lines().next().unwrap();
+    assert!(
+        trace
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(kind, _)| matches!(
+                *kind,
+                "services"
+                    | "journal"
+                    | "details"
+                    | "main-process"
+                    | "invocation-journal"
+                    | "older-invocation"
+                    | "dependencies"
+                    | "related-details"
+                    | "timers"
+                    | "timer-journal"
+            ))
+            .all(|(_, channel)| channel != shell)
+    );
+    assert!(
+        trace
+            .lines()
+            .any(|line| line.ends_with("--lines=200 --unit='worker@demo.service'"))
+    );
+    assert_eq!(
+        trace
+            .lines()
+            .filter(|line| line.starts_with("journal "))
+            .count(),
+        3
+    );
+    assert_eq!(
+        trace
+            .lines()
+            .filter(|line| line.starts_with("details "))
+            .count(),
+        6
+    );
+    assert_eq!(
+        trace
+            .lines()
+            .filter(|line| line.starts_with("main-process "))
+            .count(),
+        3
+    );
+    assert_eq!(pty.lines().count(), 1);
+    assert_handle_channels(root, shell, 1);
+    assert_eq!(
+        trace
+            .lines()
+            .filter(|line| line.starts_with("invocation-journal "))
+            .count(),
+        2
+    );
+    assert_follow_channels(root, shell, 3);
+    assert_eq!(
+        trace
+            .lines()
+            .filter(|line| line.starts_with("older-invocation "))
+            .count(),
+        1
+    );
+    for (kind, expected) in [
+        ("dependencies ", 1),
+        ("related-details ", 2),
+        ("timers ", 2),
+        ("timer-journal ", 1),
+    ] {
+        assert_eq!(
+            trace.lines().filter(|line| line.starts_with(kind)).count(),
+            expected
+        );
+    }
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+fn fixture_process_handles(root: &Path) {
+    fs::write(root.join("process-handles-mode"), "ok").unwrap();
+    fs::write(root.join("process-handles-trace"), []).unwrap();
+    fs::write(
+        root.join("process-handles-output"),
+        concat!(
+            "w11term-health-process-handles-v4\x0090a364b8-a5d7-405f-8d04-920a94650d99\x007\x00socket:[90]\x000:02:7:90",
+            "\x003\x00/var/log/worker.log (deleted)\x0012:0100000:20:22\x005\x00pipe:[84]\x000:01:16:84",
+            "\x008\x00socket:[91]\x000:02:7:91\x00end\x00complete\x00little\x0042",
+            "\x00tcp|90|0100007F:1F90|010200C0:C001|01\x00end\x00complete\x00",
+        ),
+    )
+    .unwrap();
+}
+
+fn assert_handle_channels(root: &Path, shell: &str, expected: usize) {
+    let trace = fs::read_to_string(root.join("process-handles-trace")).unwrap();
+    assert_eq!(trace.lines().count(), expected);
+    assert!(trace.lines().all(|channel| channel != shell), "{trace}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "browses, filters by boot and severity, follows, and exports the system journal"]
+async fn native_ssh_system_journal_reads_and_follows_without_the_service_list() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("system-journal-mode", "ok"),
+        ("system-journal-trace", ""),
+        (
+            "system-journal-output",
+            "2026-07-01T00:05:01+0000 kernel: recent system event\n2026-07-01T00:05:03+0000 sshd[22]: recent system login\n",
+        ),
+        (
+            "system-journal-warning-output",
+            "2026-07-01T00:05:01+0000 kernel: recent system warning\n",
+        ),
+        (
+            "system-journal-error-output",
+            "2026-07-01T00:05:03+0000 sshd[22]: recent system error\n",
+        ),
+        (
+            "system-journal-previous-error-output",
+            "2026-07-01T00:05:01+0000 kernel: recent previous boot error\n",
+        ),
+        ("journal-boots-mode", "denied"),
+        ("journal-boots-trace", ""),
+        ("log-history-mode", "ok"),
+        ("log-history-trace", ""),
+        ("pty-trace", ""),
+        ("services-mode", "hold"),
+        ("services-trace", ""),
+        (
+            "services-output",
+            "w11term-systemd-services-v1\nloaded\ninstalled\nend\n",
+        ),
+        ("live-log-trace", ""),
+        (
+            "live-log-warning-output",
+            "2026-07-01T00:05:03+0000 sshd[22]: initial warning on follow\n",
+        ),
+        (
+            "live-log-error-output",
+            "2026-07-01T00:05:04+0000 kernel: initial error on follow\n",
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    fs::write(
+        root.join("journal-boots-output"),
+        format!(
+            " -1 {PREVIOUS_JOURNAL_BOOT} Wed 2026-07-01 00:05:00 UTC—Wed 2026-07-01 00:10:00 UTC\n  0 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa Thu 2026-07-02 00:05:00 UTC Thu 2026-07-02 00:10:00 UTC\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("journal-boots-rotated"),
+        format!(
+            " -2 {PREVIOUS_JOURNAL_BOOT} Wed 2026-07-01 00:05:00 UTC Wed 2026-07-01 00:11:00 UTC\n -1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa Thu 2026-07-02 00:05:00 UTC Thu 2026-07-02 00:10:00 UTC\n  0 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb Fri 2026-07-03 00:05:00 UTC Fri 2026-07-03 00:10:00 UTC\n"
+        ),
+    )
+    .unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-system-journal-ui.ps1", &ssh, state.path());
+
+    let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(pty.lines().count(), 1);
+    let shell = pty.trim();
+    let recent = fs::read_to_string(root.join("system-journal-trace")).unwrap();
+    let recent_commands = [
+        "--lines=200 --system".into(),
+        "--lines=200 --system --priority=warning".into(),
+        "--lines=200 --system --priority=warning".into(),
+        "--lines=200 --system --priority=err".into(),
+        format!("--lines=200 --system --priority=err --boot={PREVIOUS_JOURNAL_BOOT}"),
+    ];
+    assert_eq!(recent.lines().count(), recent_commands.len());
+    let history = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    let historical_commands = [
+        format!(
+            "--since=@1782864300 --until=@1782864599.999999 --system --priority=err --boot={PREVIOUS_JOURNAL_BOOT}"
+        ),
+        "--since=@1782864300 --until=@1782864599.999999 --system --priority=err".into(),
+        "--since=@1782864300 --until=@1782864599.999999 --system".into(),
+    ];
+    assert_eq!(history.lines().count(), historical_commands.len());
+    for (line, expected) in recent
+        .lines()
+        .zip(recent_commands)
+        .chain(history.lines().zip(historical_commands))
+    {
+        let (channel, command) = line.split_once(' ').unwrap();
+        assert_ne!(channel, shell);
+        assert_eq!(
+            command,
+            format!(
+                "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso {expected}"
+            )
+        );
+    }
+    let services = fs::read_to_string(root.join("services-trace")).unwrap();
+    assert_eq!(
+        services
+            .lines()
+            .filter(|line| line.starts_with("services "))
+            .count(),
+        2
+    );
+    assert_follow_channels(root, shell, 2);
+    let boot_reads = fs::read_to_string(root.join("journal-boots-trace")).unwrap();
+    assert_eq!(boot_reads.lines().count(), 3);
+    for (line, expected) in boot_reads.lines().zip(["denied", "ok", "rotated"]) {
+        let (channel, mode) = line.split_once(' ').unwrap();
+        assert_ne!(channel, shell);
+        assert_eq!(mode, expected);
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "filters Docker containers and reads both log streams over a bounded sibling SSH channel"]
+async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let selected = format!("{}1", "a".repeat(63));
+    let sibling = format!("{}2", "a".repeat(63));
+    fs::write(root.join("docker-id"), &selected).unwrap();
+    let rows = [
+        json!({"ID":sibling,"Names":"web-shadow","Image":"alpine:latest","State":"exited","Status":"Exited (0)","Ports":""}),
+        json!({"ID":selected,"Names":"web","Image":"nginx:latest","State":"restarting","Status":"Restarting (1)","Ports":"127.0.0.1:8080->80/tcp"}),
+    ];
+    fs::write(
+        root.join("docker-list"),
+        rows.map(|row| row.to_string()).join("\n"),
+    )
+    .unwrap();
+    fs::write(root.join("docker-mode"), "hold").unwrap();
+    fs::write(root.join("docker-inspect-mode"), "ok").unwrap();
+    fs::write(root.join("docker-usage-mode"), "ok").unwrap();
+    fs::write(root.join("health-trace"), []).unwrap();
+    fs::write(
+        root.join("docker-inspect"),
+        json!({
+            "id": selected, "name": "/web", "status": "restarting", "image": "nginx:latest",
+            "image_id": "sha256:fixture-image", "health": "unhealthy", "restarts": 3,
+            "exit_code": 137, "oom_killed": true, "restart_policy": "on-failure",
+            "created": "2026-01-01T00:05:00Z", "started": "2026-07-01T00:05:00Z",
+            "finished": "0001-01-01T00:00:00Z",
+            "memory": 268435456, "nanocpus": 1500000000, "logging_driver": "json-file",
+            "network_mode": "bridge", "networks": [{"name": "bridge", "ipv4": "172.17.0.2"}],
+            "ports": {"80/tcp": [{"HostIp": "::1", "HostPort": "8080"}], "443/tcp": null},
+            "mounts": [{"kind": "bind", "source": "/srv/site files", "destination": "/usr/share/nginx/html", "read_write": false}]
+        }).to_string(),
+    )
+    .unwrap();
+    fs::write(root.join("docker-trace"), []).unwrap();
+    fs::write(root.join("pty-trace"), []).unwrap();
+    fs::write(root.join("live-log-trace"), []).unwrap();
+    fs::write(
+        root.join("live-log-output"),
+        "2026-07-01T00:06:00.000000010Z docker follow stdout\n",
+    )
+    .unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-docker-containers-ui.ps1", &ssh, state.path());
+    let trace = fs::read_to_string(root.join("docker-trace")).unwrap();
+    let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
+    let shell = pty.lines().next().unwrap();
+    assert_eq!(pty.lines().count(), 1);
+    assert!(
+        trace
+            .lines()
+            .all(|line| line.split_once(' ').unwrap().0 != shell)
+    );
+    let logs = format!("--tail=200 -- {selected}");
+    assert_eq!(
+        trace.lines().filter(|line| line.ends_with(&logs)).count(),
+        3
+    );
+    assert_eq!(
+        trace
+            .lines()
+            .filter(|line| line.contains("docker container inspect --format"))
+            .count(),
+        3
+    );
+    assert!(!trace.contains(&sibling));
+    assert!(
+        trace
+            .lines()
+            .filter(|line| line.contains("docker container stats --no-stream "))
+            .count()
+            >= 3
+    );
+    assert_follow_channels(root, shell, 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "saves a frozen SSH log snapshot through the native dialog and preserves source details"]
+async fn native_ssh_health_log_export_freezes_the_displayed_capture() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let id = "a".repeat(64);
+    let container =
+        json!({"ID":id,"Names":"web","Image":"nginx","State":"running","Status":"Up","Ports":""});
+    fs::write(root.join("docker-id"), id).unwrap();
+    fs::write(root.join("docker-list"), container.to_string()).unwrap();
+    let mut live = String::from("2026-07-01T00:06:00.000000010Z frozen first line 雪\n");
+    for line in 2..=68 {
+        use std::fmt::Write as _;
+        writeln!(&mut live, "retained event {line}").unwrap();
+    }
+    fs::write(root.join("live-log-output"), &live).unwrap();
+    for (name, value) in [
+        ("docker-mode", "ok"),
+        ("docker-trace", ""),
+        ("live-log-trace", ""),
+        ("log-history-mode", "ok"),
+        ("log-history-trace", ""),
+        ("services-mode", "ok"),
+        ("services-trace", ""),
+        (
+            "services-output",
+            "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded active running Demo worker\ninstalled\nworker@demo.service enabled enabled\nend\n",
+        ),
+        (
+            "journal-output",
+            "2026-11-28T18:20:00+0000 recent journal record\n",
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-log-export-ui.ps1", &ssh, state.path());
+    let exported = fs::read_to_string(state.path().join("docker-snapshot.txt")).unwrap();
+    assert_eq!(
+        exported.split_once("\n\n").unwrap().1,
+        format!("docker follow stderr\n{live}"),
+    );
+    let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    assert_eq!(trace.lines().count(), 1, "export reused the loaded range");
+    server.abort();
+}
+
+#[test]
+#[ignore = "opens an exported SSH log from the CLI, picker, and recent Diagnostics without a terminal"]
+fn native_saved_ssh_log_snapshot_opens_and_searches_offline() {
+    let state = tempfile::tempdir().unwrap();
+    let path = state.path().join("saved-journal.txt");
+    let mut file = std::io::BufWriter::new(fs::File::create(&path).unwrap());
+    write!(
+        file,
+        "w11term SSH log snapshot\nSSH test@example:2222\nSystemd journal for worker.service\n\
+         From 2026-01-01T00:05:00Z · Before 2026-01-01T00:10:00Z\nOriginal log timestamps\n\n\
+         2026-01-01T00:05:00.123Z INFO first archived event\n"
+    )
+    .unwrap();
+    for _ in 2..=20_000 {
+        writeln!(
+            file,
+            "A captured journal entry which contributes to a snapshot over one MiB."
+        )
+        .unwrap();
+    }
+    writeln!(file, "2026-01-01T00:09:59.123Z WARNING last archived event").unwrap();
+    file.flush().unwrap();
+    drop(file);
+    assert!(fs::metadata(&path).unwrap().len() > 1024 * 1024);
+    fs::write(
+        state.path().join("invalid-log.txt"),
+        b"w11term SSH log snapshot\n",
+    )
+    .unwrap();
+    drive_gui("ssh-health-saved-log-ui.ps1", state.path());
+}
+
+#[test]
+#[ignore = "compares and exports two saved SSH log snapshots in the native Diagnostics viewer"]
+fn native_saved_ssh_logs_compare_offline() {
+    let state = tempfile::tempdir().unwrap();
+    let before = state.path().join("before-log.txt");
+    let after = state.path().join("after-log.txt");
+    fs::write(
+        before,
+        concat!(
+            "w11term SSH log snapshot\nSSH before@example:22\nSystem journal\n",
+            "Retained live output\nOriginal log timestamps\n2 earlier live lines dropped\n\n",
+            "2026-07-01T00:05:00.123Z unchanged event\n",
+            "2026-07-01T00:05:01.123Z missing response\n",
+            "2026-07-01T00:05:02.123Z retry operation\n",
+        ),
+    )
+    .unwrap();
+    let mut file = std::io::BufWriter::new(fs::File::create(&after).unwrap());
+    write!(
+        file,
+        "w11term SSH log snapshot\nSSH after@example:2222\nSystem journal\n\
+         From 2026-11-01T00:05:00Z · Before 2026-11-01T09:30:00Z\nLog timestamps in Windows local time\n\n\
+         2026-10-31T17:05:01-07:00 unchanged event\n\
+         2026-11-01T01:20:00-07:00 retry operation\n\
+         [2026-11-01 01:20:00-0800] retry operation\n"
+    )
+    .unwrap();
+    for number in 0..24 {
+        writeln!(file, "new message {number:02}").unwrap();
+    }
+    writeln!(file, "special final alert").unwrap();
+    for _ in 0..6 {
+        writeln!(file, "new message 23").unwrap();
+    }
+    file.flush().unwrap();
+    drop(file);
+    drive_gui("ssh-health-compare-logs-ui.ps1", state.path());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "drags the native SSH Health sidebar and restores its width after restart"]
+async fn native_ssh_health_sidebar_width_persists_and_fits_the_window() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), _remote, _, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("ssh-health-sidebar-width-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "captures SSH logs through the control CLI and opens the same command window in History"]
+async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let container_id = "a".repeat(64);
+    fs::write(root.join("docker-id"), &container_id).unwrap();
+    let container = json!({"ID":container_id,"Names":"web","Image":"nginx","State":"running","Status":"Up","Ports":""});
+    fs::write(root.join("docker-list"), container.to_string()).unwrap();
+    fs::write(
+        root.join("copy-history.vt"),
+        concat!(
+            "\x1b]133;A\x07$ \x1b]133;B\x07earlier test\r\n\x1b]133;C\x07\x1b]133;D;0\x07\r\n",
+            "\x1b]133;A\x07$ \x1b]133;B\x07fixture deploy\r\n\x1b]133;C\x07fixture-deploy-running\r\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("deferred-output.vt"),
+        b"\x1b]133;D;17\x07\r\nfixture-deploy-finished\r\n",
+    )
+    .unwrap();
+    fs::write(root.join("hold-shell-output"), []).unwrap();
+    for (name, value) in [
+        ("log-history-mode", "repeated-hour"),
+        ("log-history-trace", ""),
+        ("docker-mode", "ok"),
+        ("docker-trace", ""),
+        ("services-mode", "ok"),
+        ("services-trace", ""),
+        (
+            "services-output",
+            "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded active running Demo worker\ninstalled\nworker@demo.service enabled enabled\nend\n",
+        ),
+        ("pty-trace", ""),
+        ("system-journal-mode", "ok"),
+        ("system-journal-trace", ""),
+        (
+            "system-journal-warning-output",
+            concat!(
+                "2026-01-01T00:05:00+0000 winter warning\n",
+                "2026-07-01T00:05:00+0000 summer warning\n",
+                "2026-11-01T08:30:00+0000 first 01:30 Pacific\n",
+                "2026-11-01T09:30:00+0000 second 01:30 Pacific\n",
+            ),
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-log-capture-cli.ps1", &ssh, state.path());
+
+    let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(shell.lines().count(), 1);
+    let journal = fs::read_to_string(root.join("system-journal-trace")).unwrap();
+    let ranges = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    assert_eq!(journal.lines().count(), 1);
+    assert_eq!(ranges.lines().count(), 8);
+    for line in journal.lines().chain(ranges.lines()) {
+        let (channel, _) = line.split_once(' ').unwrap();
+        assert_ne!(channel, shell.trim());
+    }
+    let header = w11term::ssh::health::log_snapshot::Header::read(&mut std::io::BufReader::new(
+        fs::File::open(state.path().join("journal snapshot.txt")).unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(
+        header.severity,
+        w11term::ssh::health::JournalSeverity::Warning
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reads manual and preset historical Docker and systemd log ranges in the Windows time zone"]
+async fn native_ssh_log_history_uses_absolute_ranges_and_bounds_output() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let selected = "a".repeat(64);
+    let container = json!({"ID":selected,"Names":"web","Image":"nginx","State":"running","Status":"Up","Ports":""});
+    fs::write(root.join("docker-id"), selected).unwrap();
+    fs::write(root.join("docker-list"), container.to_string()).unwrap();
+    for (name, value) in [
+        ("log-history-mode", "large"),
+        ("log-history-trace", ""),
+        ("pty-trace", ""),
+        ("services-mode", "ok"),
+        ("services-trace", ""),
+        (
+            "services-output",
+            "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded active running Demo worker\ninstalled\nworker@demo.service enabled enabled\nend\n",
+        ),
+        (
+            "journal-output",
+            "2026-11-28T18:20:00+0000 recent journal record\n",
+        ),
+        ("docker-mode", "ok"),
+        ("docker-trace", ""),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-log-history-ui.ps1", &ssh, state.path());
+
+    let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(shell.lines().count(), 1);
+    let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    let commands: Vec<_> = trace
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            command
+        })
+        .collect();
+    assert_eq!(commands.len(), 6);
+    assert!(commands[0].contains("docker container logs --timestamps --since="));
+    assert_eq!(commands[1], commands[0]);
+    assert!(commands[2].contains("journalctl --no-pager"));
+    assert!(commands[3..].iter().all(|command| {
+        command.contains("journalctl --no-pager")
+            && command.ends_with("--unit='worker@demo.service'")
+    }));
+    assert_eq!(
+        commands[3], commands[4],
+        "refresh keeps the preset's absolute bounds"
+    );
+    assert!(commands.iter().all(|command| !command.contains("--follow")));
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "uses a saved SSH Health interval to browse its Docker and journal logs on the matching pane"]
+async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let selected = "a".repeat(64);
+    let container = json!({"ID":selected,"Names":"web","Image":"nginx","State":"running","Status":"Up","Ports":""});
+    fs::write(root.join("docker-id"), &selected).unwrap();
+    fs::write(root.join("docker-list"), container.to_string()).unwrap();
+    for (name, value) in [
+        ("system-journal-mode", "ok"),
+        ("log-history-mode", "ok"),
+        ("log-history-trace", ""),
+        ("pty-trace", ""),
+        ("docker-mode", "ok"),
+        ("docker-trace", ""),
+        ("services-mode", "ok"),
+        ("services-trace", ""),
+        (
+            "services-output",
+            "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded active running Demo worker\ninstalled\nworker@demo.service enabled enabled\nend\n",
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+
+    let state = tempfile::tempdir().unwrap();
+    let write_history = |name: &str, older: &str, latest: &str, port| {
+        let buckets: Vec<_> = (0..24)
+            .map(|index| {
+                let sample = match index {
+                    21 => Some((older, 47)),
+                    23 => Some((latest, 25)),
+                    _ => None,
+                };
+                json!({
+                    "seconds_before_latest_interval": (23 - index) * 5,
+                    "last_sampled_at": sample.map(|(time, _)| time),
+                    "peaks": sample.map(|(_, ram)| json!({
+                        "cpu": {"total_percent": 50, "logical_cpus": []},
+                        "memory": {"ram_used_percent": ram},
+                        "pressure": {"window_seconds": 10},
+                        "network": {"interfaces": []},
+                        "block_io": {"devices": []}
+                    }))
+                })
+            })
+            .collect();
+        let doc = json!({
+            "kind": "w11term-ssh-health-history", "schema_version": 1,
+            "endpoint": {"host": ssh.host, "user": ssh.user, "port": port},
+            "sampled_at": latest, "stale": false, "bucket_seconds": 5, "buckets": buckets,
+        });
+        fs::write(state.path().join(name), serde_json::to_vec(&doc).unwrap()).unwrap();
+    };
+    write_history(
+        "winter.json",
+        "2026-01-01T00:07:30.700Z",
+        "2026-01-01T00:07:40.700Z",
+        ssh.port,
+    );
+    write_history(
+        "summer.json",
+        "2026-07-01T00:07:20.400Z",
+        "2026-07-01T00:07:30.400Z",
+        ssh.port,
+    );
+    write_history(
+        "other-port.json",
+        "2026-01-01T00:07:30.700Z",
+        "2026-01-01T00:07:40.700Z",
+        ssh.port ^ 1,
+    );
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-interval-logs-ui.ps1", &ssh, state.path());
+
+    let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(shell.lines().count(), 1);
+    let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    let commands: Vec<_> = trace
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            command
+        })
+        .collect();
+    let docker = format!(
+        "LC_ALL=C docker container logs --timestamps --since=2026-01-01T00:05:00Z --until=2026-01-01T00:09:59.999999999Z -- {selected}"
+    );
+    assert_eq!(
+        commands,
+        [
+            docker.as_str(),
+            "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --system",
+            "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service'",
+        ]
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews Docker controls through the native SSH Health sidebar and checks exact targeting"]
+async fn native_ssh_docker_controls_require_review_and_report_remote_outcomes() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let selected = format!("{}1", "a".repeat(63));
+    let sibling = format!("{}2", "a".repeat(63));
+    let shadow = json!({"ID":sibling,"Names":"web-shadow","Image":"alpine:latest","State":"running","Status":"Up initially","Ports":""});
+    let main = json!({"ID":selected,"Names":"web","Image":"nginx:latest","State":"restarting","Status":"Restarting (1)","Ports":""});
+    fs::write(root.join("docker-list"), format!("{shadow}\n{main}")).unwrap();
+    fs::write(root.join("docker-id"), &selected).unwrap();
+    for (name, value) in [
+        ("docker-mode", "ok"),
+        ("docker-trace", ""),
+        ("pty-trace", ""),
+        ("docker-control-mode", "hold"),
+        ("docker-control-trace", ""),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-docker-controls-ui.ps1", &ssh, state.path());
+
+    let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(shell.lines().count(), 1);
+    let trace = fs::read_to_string(root.join("docker-control-trace")).unwrap();
+    let actions: Vec<_> = trace
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            command
+        })
+        .collect();
+    assert_eq!(
+        actions,
+        ["restart", "start", "stop"].map(|verb| format!("{verb} {selected}"))
+    );
+    let inventory = fs::read_to_string(root.join("docker-list")).unwrap();
+    let first: serde_json::Value = serde_json::from_str(inventory.lines().next().unwrap()).unwrap();
+    assert_eq!(first, shadow);
+    server.abort();
+}
+
+fn assert_follow_channels(root: &Path, shell: &str, expected: usize) {
+    let trace = fs::read_to_string(root.join("live-log-trace")).unwrap();
+    let channels: Vec<_> = trace
+        .lines()
+        .filter_map(|line| line.strip_prefix("follow "))
+        .filter_map(|line| line.split_once(' '))
+        .map(|(channel, _)| channel)
+        .collect();
+    assert_eq!(channels.len(), expected);
+    for channel in channels {
+        assert_ne!(channel, shell);
+        assert!(trace.lines().any(|line| line == format!("term {channel}")));
+        assert!(trace.lines().any(|line| line == format!("close {channel}")));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews and executes fixed service actions through the native SSH Health sidebar"]
+async fn native_ssh_systemd_controls_require_review_and_report_remote_outcomes() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("services-mode", "ok"),
+        ("services-trace", ""),
+        ("pty-trace", ""),
+        ("service-control-mode", "hold"),
+        ("service-control-trace", ""),
+        (
+            "services-output",
+            "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded failed failed Demo worker\nsshd.service loaded active running SSH server\ninstalled\nworker@demo.service enabled enabled\nend\n",
+        ),
+        ("journal-output", "fixture service journal\n"),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-systemd-controls-ui.ps1", &ssh, state.path());
+
+    let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(shell.lines().count(), 1);
+    let trace = fs::read_to_string(root.join("service-control-trace")).unwrap();
+    let actions: Vec<_> = trace
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            command
+        })
+        .collect();
+    assert_eq!(
+        actions,
+        ["restart", "start", "stop"].map(|verb| format!(
+            "LC_ALL=C SYSTEMD_COLORS=0 systemctl --system --no-ask-password --no-pager {verb} -- 'worker@demo.service'"
+        ))
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "exercises the VS Code working copy and reviewed SSH upload in the native editor"]
+async fn native_sftp_vscode_uploads_only_the_reviewed_snapshot_and_checks_conflicts() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    fs::write(remote.path().join("posix-rename-version"), "1").unwrap();
+    let parent = remote.path().join("shell directory");
+    fs::create_dir_all(&parent).unwrap();
+    let remote_path = parent.join("deploy [雪].sh");
+    let original = "\u{feff}#!/bin/sh\r\nold command\nlast\r\n";
+    let expected = "\u{feff}#!/bin/sh\r\nreviewed command\nlast\r\n";
+    fs::write(&remote_path, original).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("remote-file"),
+        remote_path.to_str().unwrap(),
+    )
+    .unwrap();
+    fs::write(state.path().join("original-copy"), original).unwrap();
+    drive_mixed_gui("sftp-vscode-ui.ps1", &ssh, state.path());
+    assert_eq!(fs::read(&remote_path).unwrap(), expected.as_bytes());
+    let copy = fs::read_to_string(state.path().join("code-trace")).unwrap();
+    assert_eq!(
+        fs::read(copy).unwrap(),
+        b"#!/bin/sh\nlater unscreened edit\nlast\n"
+    );
+    assert_eq!(channels.load(Ordering::Relaxed), 2);
     server.abort();
 }

@@ -1,11 +1,10 @@
-use super::{ExcerptSelection, LocalCapture};
+use super::{ExcerptSelection, LocalCapture, ScanScope};
 use crate::sftp::{TransferCancel, hash_local_handle, normalize_sha256, open_local_verified};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
     io::{ErrorKind, Read, Write},
-    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -89,15 +88,15 @@ impl Manifest {
     pub(super) fn scan(
         self,
         [before, after]: [PathBuf; 2],
-        offsets: Option<Range<i128>>,
+        scope: ScanScope,
     ) -> Result<[LocalCapture; 2]> {
         let mut before = self
             .before
-            .scan(before, offsets.clone())
+            .scan(before, scope.clone())
             .context("Opening the before capture")?;
         let mut after = self
             .after
-            .scan(after, offsets)
+            .scan(after, scope)
             .context("Opening the after capture")?;
         if !self.clip_history.is_empty() {
             let history = Arc::from(self.clip_history);
@@ -128,9 +127,9 @@ impl CaptureFile {
         })
     }
 
-    fn scan(self, path: PathBuf, offsets: Option<Range<i128>>) -> Result<LocalCapture> {
+    fn scan(self, path: PathBuf, scope: ScanScope) -> Result<LocalCapture> {
         let (file, origin) = self.open(&path)?;
-        LocalCapture::scan_file(path, file, offsets, None, origin)
+        LocalCapture::scan_file(path, file, scope, None, origin)
     }
 
     pub(super) fn open(self, path: &Path) -> Result<(File, Option<i128>)> {

@@ -6,6 +6,7 @@ Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $destination = Join-Path $State 'reviewed capture.pcap'
 $repeated = Join-Path $State 'reused settings.pcap'
 $olderCapture = Join-Path $State 'older capture.pcapng'
+$clockChangeCapture = Join-Path $State 'clock change.pcap'
 $partialCapture = Join-Path $State 'incomplete capture.pcapng'
 $conversationCapture = Join-Path $State 'IP conversations.pcap'
 $slowerCapture = Join-Path $State 'IP conversations spaced out.pcap'
@@ -65,7 +66,8 @@ $sameVersionTunnel[3] = 40
 $sameVersionTunnel[9] = 4
 $sameVersionTunnel[15] = 3
 $sameVersionTunnel[19] = 4
-function Write-CaptureFixture([string]$Path, [uint32]$LinkType, [byte[][]]$Frames, [uint32]$Spacing = 1) {
+function Write-CaptureFixture([string]$Path, [uint32]$LinkType, [byte[][]]$Frames,
+                              [uint32]$Spacing = 1, [uint32]$Start = 0) {
     $writer = [IO.BinaryWriter]::new([IO.File]::Create($Path))
     try {
         $writer.Write([byte[]]@(212,195,178,161, 2,0,4,0, 0,0,0,0, 0,0,0,0, 128,0,0,0))
@@ -73,7 +75,7 @@ function Write-CaptureFixture([string]$Path, [uint32]$LinkType, [byte[][]]$Frame
         $number = 0
         foreach ($frame in $Frames) {
             $number++
-            $writer.Write([uint32]($number * $Spacing))
+            $writer.Write([uint32]($Start + $number * $Spacing))
             $writer.Write([uint32]0)
             $writer.Write([uint32]$frame.Length)
             $writer.Write([uint32]$frame.Length)
@@ -83,6 +85,15 @@ function Write-CaptureFixture([string]$Path, [uint32]$LinkType, [byte[][]]$Frame
         $writer.Dispose()
     }
 }
+
+function Format-PacketTime([long]$UnixTicks) {
+    $format = 'yyyy-MM-dd HH:mm:ss'
+    if ($UnixTicks % 10000 -ne 0) { $format += '.ffffff' }
+    elseif ($UnixTicks % 10000000 -ne 0) { $format += '.fff' }
+    [DateTimeOffset]::FromUnixTimeSeconds(0).AddTicks($UnixTicks).ToLocalTime().ToString(
+        "$format zzz", [cultureinfo]::InvariantCulture)
+}
+
 $conversationFrames = @(
     ,([byte[]]($eth4 + $ipv4))
     ,([byte[]]($eth4 + $reverse))
@@ -94,6 +105,10 @@ $conversationFrames = @(
 )
 Write-CaptureFixture $conversationCapture 1 $conversationFrames
 Write-CaptureFixture $slowerCapture 1 $conversationFrames 2
+# Just before and after clocks fall back in Pacific time. Use the runner's
+# Windows time zone for the expected labels.
+$beforeClockChange = [DateTimeOffset]::Parse('2026-11-01T08:59:59Z').ToUnixTimeSeconds()
+Write-CaptureFixture $clockChangeCapture 1 $conversationFrames[0..1] 2 ($beforeClockChange - 2)
 $protocolFrames = [System.Collections.Generic.List[byte[]]]::new()
 $servicePorts = [byte[]]@(0xc0, 0x00, 0x01, 0xbb)
 foreach ($flags in @(0x02, 0x12, 0x04, 0x11, 0x02)) {
@@ -384,6 +399,12 @@ try {
             (Find-Element 'Select a connected Linux SSH pane to run diagnostics.')
     }
     Click 'Packet capture'
+    Select-Capture $clockChangeCapture
+    $beforeLocal = Format-PacketTime ($beforeClockChange * 10000000)
+    $afterLocal = Format-PacketTime (($beforeClockChange + 2) * 10000000)
+    $null = Wait-Until 'packet timestamps use the Windows offset at each instant' {
+        Find-Element "First packet ${beforeLocal}${dot}Last packet $afterLocal"
+    }
     Select-Capture $olderCapture
     $null = Wait-Until 'an earlier capture opens before any SSH connection' {
         (Find-Element "PCAPNG${dot}292 bytes") -and
@@ -449,7 +470,10 @@ try {
     $expander = Open-PacketSection 'packet-timeline'
     Select-NativeComboItem 'Packet timeline intervals' "+0.499712 s${dot}1 packet"
     $null = Wait-Until 'the timeline has applied the selected interval' {
-        Find-Element "Packet timeline chart${dot}selected +0.499712 s"
+        $localStart = Format-PacketTime 14991360
+        $localEnd = Format-PacketTime 15073280
+        (Find-Element "Packet timeline chart${dot}selected +0.499712 s") -and
+            (Find-Element "Selected interval${dot}$localStart to before $localEnd")
     }
     Click 'Open interval in Wireshark'
     $null = Wait-Until 'the original capture and exact UTC interval reach Wireshark' {
@@ -662,11 +686,17 @@ try {
     }
     $expander = Open-PacketSection 'comparison-packet-timeline'
     $null = Wait-Until 'the two elapsed timelines share a bucket width and selected interval' {
+        $beforeStart = Format-PacketTime 10000000
+        $beforeEnd = Format-PacketTime 12621440
+        $afterStart = Format-PacketTime 20000000
+        $afterEnd = Format-PacketTime 22621440
         (Find-Element 'Before packet timeline chart') -and
         (Find-Element 'After packet timeline chart') -and
         (Find-Element 'Interval width 0.262144 s') -and
         (Find-Element "Before interval${dot}1 packets${dot}34 captured bytes") -and
-        (Find-Element "After interval${dot}1 packets${dot}34 captured bytes")
+            (Find-Element "After interval${dot}1 packets${dot}34 captured bytes") -and
+            (Find-Element "Before local time${dot}$beforeStart to before $beforeEnd") -and
+            (Find-Element "After local time${dot}$afterStart to before $afterEnd")
     }
     Click 'Open Before interval in Wireshark'
     $null = Wait-Until 'the elapsed interval translates to the Before file clock' {

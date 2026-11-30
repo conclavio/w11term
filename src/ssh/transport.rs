@@ -7,6 +7,7 @@ use super::{
     SshKeySource, VerifiedSshAuthentication, agent,
 };
 use crate::{
+    credential_vault,
     events::{
         AttemptGuard, DotfileSyncReport, DotfileSyncStatus, Events, RetryWait, SshAttemptOutcome,
         ToolBundleSyncReport, ToolBundleSyncStatus,
@@ -420,26 +421,66 @@ fn authentication_title(options: &SshOptions, additional: bool) -> String {
     )
 }
 
+enum PasswordSource<'a> {
+    Memory(&'a mut Option<Zeroizing<String>>),
+    Factor,
+    Vault {
+        credential: &'a credential_vault::Credential,
+        output: Option<&'a mpsc::Sender<Event>>,
+    },
+}
+
+fn report_vault_error(error: anyhow::Error, output: Option<&mpsc::Sender<Event>>) {
+    let message = format!("{error:#}");
+    log::warn!("{message}");
+    if let Some(output) = output {
+        let _ = output.try_send(Event::Status(message));
+    }
+}
+
 async fn password_authentication(
     session: &mut client::Handle<Handler>,
     options: &SshOptions,
-    prompts: &Prompts,
-    mut saved: Option<&mut Option<Zeroizing<String>>>,
+    prompts: Option<&Prompts>,
+    mut source: PasswordSource<'_>,
 ) -> Result<client::AuthResult> {
-    let additional = saved.is_none();
+    let additional = matches!(source, PasswordSource::Factor);
+    let (mut first, initial_instruction, no_prompt) = match &mut source {
+        PasswordSource::Vault { credential, output } => {
+            let stored = credential.read().unwrap_or_else(|error| {
+                report_vault_error(error, *output);
+                None
+            });
+            (
+                stored,
+                "After successful sign-in, this password will be stored in Windows Credential Manager for this SSH account and host key.",
+                "Sign in through the w11term GUI to update the Windows vault password",
+            )
+        }
+        PasswordSource::Memory(saved) => (
+            saved.take(),
+            "Password is kept in memory for reconnection, never saved to the profile.",
+            "password authentication requires the GUI",
+        ),
+        PasswordSource::Factor => (
+            None,
+            "The server accepted your SSH key and requires a password to finish signing in.",
+            "additional password authentication requires the GUI",
+        ),
+    };
     let mut attempt = 1;
     loop {
-        let candidate = if let Some(value) = saved.as_deref_mut().and_then(Option::take) {
+        let from_prompt = first.is_none();
+        let candidate = if let Some(value) = first.take() {
             value
         } else {
-            let instructions = match (attempt, additional) {
-                (1, true) => {
-                    "The server accepted your SSH key and requires a password to finish signing in."
-                }
-                (1, false) => {
-                    "Password is kept in memory for reconnection, never saved to the profile."
-                }
-                _ => "Password rejected. Try again.",
+            let prompts = prompts.ok_or_else(|| stop(no_prompt))?;
+            let instructions = if attempt == 1 {
+                initial_instruction
+            } else if matches!(source, PasswordSource::Vault { .. }) {
+                "Password rejected. A successful sign-in will update Windows Credential Manager."
+            } else {
+                "Password rejected. Try again."
             };
             let answer = prompts
                 .ask(Question::Authentication {
@@ -466,10 +507,20 @@ async fn password_authentication(
             .authenticate_password(&options.user, candidate.as_str())
             .await;
         let closed = session.is_closed();
-        if let Some(saved) = saved.as_deref_mut()
-            && (closed || reply.as_ref().map_or(true, client::AuthResult::success))
-        {
-            *saved = Some(candidate);
+        match &mut source {
+            PasswordSource::Memory(saved)
+                if closed || reply.as_ref().map_or(true, client::AuthResult::success) =>
+            {
+                **saved = Some(candidate);
+            }
+            PasswordSource::Vault { credential, output }
+                if from_prompt && reply.as_ref().is_ok_and(client::AuthResult::success) =>
+            {
+                if let Err(error) = credential.write(&candidate) {
+                    report_vault_error(error, *output);
+                }
+            }
+            _ => {}
         }
 
         let result = reply?;
@@ -635,7 +686,8 @@ async fn finish_public_key_authentication(
             )
         } else {
             (
-                password_authentication(session, options, prompts, None).await?,
+                password_authentication(session, options, Some(prompts), PasswordSource::Factor)
+                    .await?,
                 AdditionalSshAuthentication::Password,
                 "additional password authentication rejected",
             )
@@ -686,8 +738,10 @@ async fn open_authentication_agent(agent_pipe: Option<&AgentPipe>) -> Result<age
 pub(super) async fn authenticate(
     session: &mut client::Handle<Handler>,
     options: &SshOptions,
+    verified: &VerifiedHandshake,
     prompts: Option<&Prompts>,
     credentials: &mut EndpointCredentials,
+    output: Option<&mpsc::Sender<Event>>,
 ) -> Result<VerifiedSshAuthentication> {
     use VerifiedSshAuthentication as Verified;
     let authentication = match &options.authentication {
@@ -880,12 +934,39 @@ pub(super) async fn authenticate(
             return Err(stop("SSH agent supplied no accepted identity"));
         }
         Authentication::Password => {
-            let prompts =
-                prompts.ok_or_else(|| stop("password authentication requires the GUI"))?;
             ensure!(
-                password_authentication(session, options, prompts, Some(&mut credentials.password))
-                    .await?
-                    .success(),
+                password_authentication(
+                    session,
+                    options,
+                    prompts,
+                    PasswordSource::Memory(&mut credentials.password)
+                )
+                .await?
+                .success(),
+                Permanent("password authentication rejected".into())
+            );
+            Verified::Password
+        }
+        Authentication::WindowsVault { credential_ref } => {
+            let credential = credential_vault::Credential::for_endpoint(
+                credential_ref,
+                &options.host,
+                &options.user,
+                options.port,
+                &verified.fingerprint,
+            );
+            ensure!(
+                password_authentication(
+                    session,
+                    options,
+                    prompts,
+                    PasswordSource::Vault {
+                        credential: &credential,
+                        output,
+                    }
+                )
+                .await?
+                .success(),
                 Permanent("password authentication rejected".into())
             );
             Verified::Password
@@ -980,9 +1061,16 @@ async fn connect(
         }
         .with_context(|| format!("SSH handshake for {address}"))?;
         report(ConnectionStep::Authenticating).await?;
-        let authentication = authenticate(&mut handle, &endpoint, prompts, credentials)
-            .await
-            .with_context(|| format!("SSH authentication for {address}"))?;
+        let authentication = authenticate(
+            &mut handle,
+            &endpoint,
+            &verified,
+            prompts,
+            credentials,
+            output,
+        )
+        .await
+        .with_context(|| format!("SSH authentication for {address}"))?;
         upstream = Some(ConnectionShare::new(
             handle,
             endpoint,

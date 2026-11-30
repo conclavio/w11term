@@ -86,18 +86,28 @@ impl Registry {
         if let Some(destination) = &output_file {
             destination.validate()?;
         }
+        let entry = self
+            .retained_command(pane, id, connection_generation)
+            .await?;
+        reply_command(pane, connection_generation, entry, output_file).await
+    }
+
+    pub(super) async fn retained_command(
+        &self,
+        pane: u64,
+        id: u64,
+        connection_generation: u64,
+    ) -> Result<Arc<CompletedCommand>> {
         // Resolve the connection and record against the same committed frame.
         let (frame, _) = Self::capture(&self.pane(pane)?).await?;
         check_generation(&frame, pane, connection_generation)?;
-        let entry = frame
+        frame
             .command_for_link(crate::events::CommandLink {
                 generation: connection_generation,
                 id,
             })
-            .with_context(|| format!("command {id} is not retained in pane {pane}"))?
-            .clone();
-        drop(frame);
-        reply_command(pane, connection_generation, entry, output_file).await
+            .cloned()
+            .with_context(|| format!("command {id} is not retained in pane {pane}"))
     }
 
     pub(super) async fn wait_command(

@@ -1,0 +1,328 @@
+//! Header of an exported SSH Health log snapshot.
+
+use super::{JournalBootId, JournalSeverity, LogRange};
+use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, Local};
+use std::{
+    fs::File,
+    io::{self, BufRead, Read, Write},
+    path::Path,
+};
+
+pub mod archive;
+pub mod capture;
+pub mod comparison;
+pub mod file;
+pub mod grouping;
+pub mod text;
+
+pub const MAGIC: &str = "w11term SSH log snapshot";
+pub const SYSTEM_JOURNAL_SOURCE: &str = "System journal";
+pub const JOURNAL_SEVERITY_PREFIX: &str = "Journal severity · ";
+pub const JOURNAL_BOOT_PREFIX: &str = "Journal boot · ";
+const MAX_HEADER_BYTES: usize = 64 * 1024;
+// Display escapes can expand otherwise single-byte control characters sixfold.
+pub const MAX_BYTES: u64 = super::LOG_RANGE_MAX_BYTES as u64 * 6 + MAX_HEADER_BYTES as u64 + 1;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Clock {
+    Windows,
+    Original,
+}
+
+impl Clock {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Windows => "Log timestamps in Windows local time",
+            Self::Original => "Original log timestamps",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Scope {
+    Range(LogRange),
+    Recent,
+    Retained,
+}
+
+#[derive(Clone, Debug)]
+pub struct Header {
+    pub endpoint: String,
+    pub source: String,
+    pub container_id: Option<String>,
+    pub severity: JournalSeverity,
+    pub boot: Option<JournalBootId>,
+    pub scope: Scope,
+    pub clock: Clock,
+    pub dropped: usize,
+    pub shortened: bool,
+    pub body_offset: u64,
+}
+
+fn is_magic(prefix: &[u8]) -> bool {
+    prefix
+        .strip_prefix(MAGIC.as_bytes())
+        .is_some_and(|end| end.starts_with(b"\n") || end.starts_with(b"\r\n"))
+}
+
+pub fn has_magic(path: &Path) -> io::Result<bool> {
+    let mut prefix = Vec::new();
+    File::open(path)?
+        .take((MAGIC.len() + 2) as u64)
+        .read_to_end(&mut prefix)?;
+    Ok(is_magic(&prefix))
+}
+
+impl Header {
+    /// Writes the shared metadata between the document title and its body.
+    pub fn write_metadata(&self, mut output: impl Write, clock_label: &str) -> io::Result<()> {
+        writeln!(output, "SSH {}", self.endpoint)?;
+        writeln!(output, "{}", self.source)?;
+        if let Some(id) = &self.container_id {
+            writeln!(output, "Container ID {id}")?;
+        }
+        if self.severity != JournalSeverity::All {
+            writeln!(output, "{JOURNAL_SEVERITY_PREFIX}{}", self.severity.label())?;
+        }
+        if let Some(boot) = &self.boot {
+            writeln!(output, "{JOURNAL_BOOT_PREFIX}{}", boot.as_str())?;
+        }
+        match self.scope {
+            Scope::Range(range) => {
+                let (from, before) = range.bounds();
+                let format = |time: DateTime<chrono::Utc>| time.with_timezone(&Local).to_rfc3339();
+                writeln!(output, "From {} · Before {}", format(from), format(before))?;
+            }
+            Scope::Retained => writeln!(output, "Retained live output")?,
+            Scope::Recent => writeln!(output, "Recent entries")?,
+        }
+        writeln!(output, "{clock_label}")?;
+        if self.dropped != 0 {
+            writeln!(output, "{} earlier live lines dropped", self.dropped)?;
+        }
+        if self.shortened {
+            writeln!(output, "Some live lines were shortened")?;
+        }
+        Ok(())
+    }
+
+    /// Reads the bounded metadata at the start of a snapshot and leaves the
+    /// input positioned at the first log byte.
+    pub fn read(input: &mut impl BufRead) -> Result<Self> {
+        let mut offset = 0;
+        let mut line = || read_line(input, &mut offset);
+        ensure!(line()? == MAGIC, "Choose an exported SSH log snapshot");
+        let endpoint = line()?;
+        let endpoint = endpoint
+            .strip_prefix("SSH ")
+            .filter(|name| !name.is_empty())
+            .context("Invalid SSH log endpoint")?
+            .to_owned();
+        let source = line()?;
+        ensure!(
+            source == SYSTEM_JOURNAL_SOURCE
+                || source.starts_with("Systemd journal for ")
+                || source.starts_with("Docker logs for "),
+            "Invalid SSH log source"
+        );
+
+        let mut label = line()?;
+        let container_id = if let Some(id) = label.strip_prefix("Container ID ") {
+            ensure!(
+                source.starts_with("Docker logs for "),
+                "Unexpected container ID"
+            );
+            ensure!(
+                id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "Invalid container ID"
+            );
+            let id = id.to_owned();
+            label = line()?;
+            Some(id)
+        } else {
+            None
+        };
+        let severity = if let Some(value) = label.strip_prefix(JOURNAL_SEVERITY_PREFIX) {
+            ensure!(
+                source == SYSTEM_JOURNAL_SOURCE,
+                "Unexpected journal severity"
+            );
+            let severity = JournalSeverity::OPTIONS
+                .into_iter()
+                .find(|severity| severity.label() == value)
+                .context("Invalid journal severity")?;
+            label = line()?;
+            severity
+        } else {
+            JournalSeverity::All
+        };
+        let boot = if let Some(value) = label.strip_prefix(JOURNAL_BOOT_PREFIX) {
+            ensure!(source == SYSTEM_JOURNAL_SOURCE, "Unexpected journal boot");
+            let id = JournalBootId::parse(value)?;
+            label = line()?;
+            Some(id)
+        } else {
+            None
+        };
+        let scope = match label.as_str() {
+            "Retained live output" => Scope::Retained,
+            "Recent entries" => Scope::Recent,
+            label => {
+                let (from, before) = label
+                    .strip_prefix("From ")
+                    .and_then(|value| value.split_once(" · Before "))
+                    .context("Invalid SSH log range")?;
+                Scope::Range(LogRange::new(
+                    DateTime::parse_from_rfc3339(from)
+                        .context("Invalid SSH log range start")?
+                        .to_utc(),
+                    DateTime::parse_from_rfc3339(before)
+                        .context("Invalid SSH log range end")?
+                        .to_utc(),
+                )?)
+            }
+        };
+        let clock = match line()?.as_str() {
+            value if value == Clock::Windows.label() => Clock::Windows,
+            value if value == Clock::Original.label() => Clock::Original,
+            _ => bail!("Invalid SSH log timestamp display"),
+        };
+
+        let mut label = line()?;
+        let mut dropped = 0;
+        if let Some(number) = label.strip_suffix(" earlier live lines dropped") {
+            dropped = number
+                .parse()
+                .context("Invalid dropped SSH log line count")?;
+            label = line()?;
+        }
+        let shortened = label == "Some live lines were shortened";
+        if shortened {
+            label = line()?;
+        }
+        ensure!(label.is_empty(), "Invalid SSH log header terminator");
+
+        Ok(Self {
+            endpoint,
+            source,
+            container_id,
+            severity,
+            boot,
+            scope,
+            clock,
+            dropped,
+            shortened,
+            body_offset: offset as u64,
+        })
+    }
+}
+
+fn read_line(input: &mut impl BufRead, offset: &mut usize) -> Result<String> {
+    let mut bytes = Vec::new();
+    let left = MAX_HEADER_BYTES - *offset;
+    let read = input.take(left as u64).read_until(b'\n', &mut bytes)?;
+    ensure!(
+        read != 0 && bytes.last() == Some(&b'\n'),
+        "Incomplete or oversized SSH log header"
+    );
+    *offset += read;
+    bytes.pop();
+    if bytes.last() == Some(&b'\r') {
+        bytes.pop();
+    }
+    String::from_utf8(bytes).context("Invalid UTF-8 in SSH log header")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_legacy_scope_and_locates_the_first_body_byte() {
+        let text = concat!(
+            "w11term SSH log snapshot\r\nSSH test@example:22\r\n",
+            "Systemd journal for worker.service\r\nRetained live output\r\n",
+            "Original log timestamps\r\n15 earlier live lines dropped\r\n",
+            "Some live lines were shortened\r\n\r\n",
+            "2026-07-01T00:05:00Z    Snow 雪\r\n"
+        );
+        assert!(is_magic(text.as_bytes()));
+        let mut input = text.as_bytes();
+        let parsed = Header::read(&mut input).unwrap();
+        assert_eq!(parsed.endpoint, "test@example:22");
+        assert_eq!(parsed.source, "Systemd journal for worker.service");
+        assert_eq!(parsed.severity, JournalSeverity::All);
+        assert!(parsed.boot.is_none());
+        assert_eq!(parsed.scope, Scope::Retained);
+        assert_eq!(parsed.clock, Clock::Original);
+        assert_eq!(parsed.dropped, 15);
+        assert!(parsed.shortened);
+        assert_eq!(&text.as_bytes()[parsed.body_offset as usize..], input);
+        assert!(input.starts_with(b"2026-07-01"));
+    }
+
+    #[test]
+    fn reads_system_journal_severity_and_rejects_invalid_metadata() {
+        let read = |source: &str, severity: &str| {
+            let text = format!(
+                "{MAGIC}\nSSH test@example:22\n{source}\n{JOURNAL_SEVERITY_PREFIX}{severity}\nRecent entries\n{}\n\nbody",
+                Clock::Original.label(),
+            );
+            Header::read(&mut text.as_bytes())
+        };
+        let parsed = read(SYSTEM_JOURNAL_SOURCE, JournalSeverity::Warning.label()).unwrap();
+        assert_eq!(parsed.severity, JournalSeverity::Warning);
+        assert_eq!(parsed.scope, Scope::Recent);
+        assert!(read(SYSTEM_JOURNAL_SOURCE, "invalid").is_err());
+        assert!(read("Docker logs for web", JournalSeverity::Warning.label()).is_err());
+    }
+
+    #[test]
+    fn reads_the_stable_boot_id_from_filtered_snapshots() {
+        let id = "9bad41f738254cc5b7e928eba53a1615";
+        let read = |source: &str, boot: &str| {
+            let text = format!(
+                "{MAGIC}\nSSH test@example:22\n{source}\n{JOURNAL_SEVERITY_PREFIX}Warnings and above\n{JOURNAL_BOOT_PREFIX}{boot}\nRecent entries\n{}\n\nbody",
+                Clock::Original.label()
+            );
+            Header::read(&mut text.as_bytes())
+        };
+        let header = read(SYSTEM_JOURNAL_SOURCE, id).unwrap();
+        assert_eq!(header.boot.as_ref().map(JournalBootId::as_str), Some(id));
+        assert_eq!(header.severity, JournalSeverity::Warning);
+        assert!(read(SYSTEM_JOURNAL_SOURCE, "previous").is_err());
+    }
+
+    #[test]
+    fn reads_docker_bounds_in_their_recorded_offsets() {
+        let id = "a".repeat(64);
+        let text = format!(
+            "{MAGIC}\nSSH test@example:22\nDocker logs for web\nContainer ID {id}\n\
+             From 2026-11-01T01:55:00-07:00 · Before 2026-11-01T01:05:00-08:00\n\
+             {}\n\ndocker log\n",
+            Clock::Windows.label()
+        );
+        let mut input = text.as_bytes();
+        let parsed = Header::read(&mut input).unwrap();
+        assert_eq!(parsed.container_id.as_deref(), Some(id.as_str()));
+        assert_eq!(parsed.clock, Clock::Windows);
+        let Scope::Range(range) = parsed.scope else {
+            panic!("expected a historical range");
+        };
+        let (from, before) = range.bounds();
+        assert_eq!((before - from).num_minutes(), 10);
+        assert_eq!(input, b"docker log\n");
+    }
+
+    #[test]
+    fn bounds_header_reads_and_requires_a_separator() {
+        assert!(!is_magic(b"w11term SSH log snapshot extra\n"));
+        let text = format!("{MAGIC}\nSSH {}\n\n", "x".repeat(MAX_HEADER_BYTES));
+        let mut input = text.as_bytes();
+        assert!(Header::read(&mut input).is_err());
+        assert_eq!(text.len() - input.len(), MAX_HEADER_BYTES);
+        let missing = b"w11term SSH log snapshot\nSSH example:22\nSystemd journal for demo\nRecent entries\nOriginal log timestamps\n";
+        assert!(Header::read(&mut missing.as_slice()).is_err());
+    }
+}

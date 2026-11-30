@@ -150,6 +150,7 @@ async fn modification_dates_include_the_whole_utc_day_before_the_result_cap() {
         modified_dates: ModifiedDateRange {
             from: from.into(),
             through: through.into(),
+            ..Default::default()
         },
         content_query: String::new(),
     };
@@ -179,6 +180,57 @@ async fn modification_dates_include_the_whole_utc_day_before_the_result_cap() {
     fs::write(root.join("tree-unknown-mtime"), []).unwrap();
     let unknown = guarded_job(&pane, None, scan()).await.unwrap();
     assert!(unknown["matches"].as_array().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_modification_dates_use_each_days_midnight_in_the_client_time_zone() {
+    use chrono::{Days, Local, NaiveDate, TimeZone};
+
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let day_start = |day: NaiveDate| {
+        (0..24 * 60)
+            .find_map(|minute| {
+                Local
+                    .from_local_datetime(&day.and_hms_opt(minute / 60, minute % 60, 0).unwrap())
+                    .earliest()
+            })
+            .unwrap()
+            .timestamp() as u64
+    };
+    // The Pacific clock changes on these dates, so the local days are 23 and 25 hours.
+    for (month, day) in [(3, 9), (11, 2)] {
+        let date = NaiveDate::from_ymd_opt(2025, month, day).unwrap();
+        let start = day_start(date);
+        let end = day_start(date.checked_add_days(Days::new(1)).unwrap());
+        let date = date.to_string();
+        let directory = remote.path().join(&date);
+        fs::create_dir(&directory).unwrap();
+        for (name, timestamp) in [
+            ("before.log", start - 1),
+            ("start.log", start),
+            ("last.log", end - 1),
+            ("after.log", end),
+        ] {
+            let path = directory.join(name);
+            fs::write(&path, b"fixture").unwrap();
+            set_fixture_modified(&path, timestamp);
+        }
+        let mut operation = search(&format!("/{date}"), ".log");
+        let Operation::Find { modified_dates, .. } = &mut operation else {
+            unreachable!();
+        };
+        *modified_dates = ModifiedDateRange {
+            from: date.clone(),
+            through: date,
+            local_time: true,
+        };
+        let found: FilenameSearch =
+            serde_json::from_value(guarded_job(&pane, None, operation).await.unwrap()).unwrap();
+        let mut names: Vec<_> = found.matches.iter().map(|hit| hit.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["last.log", "start.log"]);
+    }
     server.abort();
 }
 

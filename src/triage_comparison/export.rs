@@ -1,17 +1,32 @@
-use super::{Comparison, SIDES, check_status, coverage_summary, display_output};
+use super::{
+    Comparison, Filter, SIDES, Scope, check_status, coverage_summary, display_output, local_window,
+    time::local_observation_time,
+};
 use std::io::{self, BufWriter, Write};
 
 impl Comparison {
     pub fn write_report(&self, output: impl Write) -> io::Result<()> {
+        self.write_filtered_report(&Filter::default(), output)
+    }
+
+    pub fn write_filtered_report(&self, filter: &Filter, output: impl Write) -> io::Result<()> {
         let mut output = BufWriter::new(output);
         writeln!(output, "Linux performance triage comparison")?;
         for (side, label) in SIDES.into_iter().enumerate() {
+            let report = &self.reports[side];
             writeln!(
                 output,
                 "{label} · {} · {}",
                 field(&self.source_name(side)),
-                coverage_summary(&self.reports[side]),
+                coverage_summary(report),
             )?;
+            let collection = &report.collection;
+            if let Some(time) = local_window(
+                Some(collection.started_unix_ms),
+                Some(collection.finished_unix_ms),
+            ) {
+                writeln!(output, "{label} · {time}")?;
+            }
         }
         let endpoint = if self.same_endpoint() {
             "Same recorded SSH endpoint"
@@ -19,33 +34,66 @@ impl Comparison {
             "Different recorded SSH endpoints"
         };
         writeln!(output, "{endpoint}")?;
-        if self.changes.is_empty() {
-            writeln!(
-                output,
-                "\nNo changes in check coverage or reported observations."
-            )?;
+        if !filter.query.trim().is_empty() {
+            writeln!(output, "Filter · {}", field(filter.query.trim()))?;
+        }
+        if filter.changes_only {
+            writeln!(output, "Changes only")?;
+        }
+        let scope = self.scope();
+        let visible = self.matching_rows(filter);
+        if visible.is_empty() {
+            writeln!(output, "\n{}", self.empty_result_message())?;
             return output.flush();
         }
 
-        writeln!(output, "\nChanges · {}", self.changes.len())?;
-        for change in &self.changes {
+        let rows = if scope == Scope::Summary {
+            "Changes"
+        } else {
+            scope.list_label()
+        };
+        writeln!(output, "\n{rows} · {}", visible.len())?;
+        for &index in &visible {
+            let change = &self.changes[index];
             let id = &self.reports[0].target.probes[change.probe].id;
             writeln!(output, "\n{id} · {}", field(&self.title(change)))?;
             for (side, label) in SIDES.into_iter().enumerate() {
                 write!(output, "{label} · {}", field(&self.value(change, side)))?;
-                if let Some((line, _)) = self.observation_line(change, side) {
+                if let Some((line, row)) = self.observation_line(change, side) {
                     write!(output, " · {id} stdout line {line}")?;
+                    let sample = &self.reports[side].collection.samples[change.probe];
+                    if let Some(time) = local_observation_time(sample, row) {
+                        write!(output, " · {time}")?;
+                    }
                 }
                 writeln!(output)?;
             }
             if let Some(delta) = &change.delta {
                 writeln!(output, "Delta · {delta}")?;
             }
+            for (side, label) in SIDES.into_iter().enumerate() {
+                if let Some(intervals) = self.process_intervals(change, side) {
+                    writeln!(output, "{}", intervals.coverage_label(label))?;
+                    for observation in intervals.observations {
+                        writeln!(output, "  {}", observation.label(true))?;
+                    }
+                }
+            }
         }
 
-        writeln!(output, "\nSource output for changed checks")?;
+        let source = match scope {
+            Scope::Summary => "Source output for changed checks",
+            Scope::Disks => "Source output for disk measurements",
+            Scope::Interfaces => "Source output for interface measurements",
+            Scope::Cpus => "Source output for logical CPU measurements",
+            Scope::Processes => "Source output for process CPU measurements",
+        };
+        writeln!(output, "\n{source}")?;
         for probe in 0..self.reports[0].target.probes.len() {
-            if !self.changes.iter().any(|change| change.probe == probe) {
+            if !visible
+                .iter()
+                .any(|&index| self.changes[index].probe == probe)
+            {
                 continue;
             }
             for (report, label) in self.reports.iter().zip(SIDES) {

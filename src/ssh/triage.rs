@@ -8,12 +8,14 @@ use std::{io::Read, path::Path, time::Duration};
 use tokio::sync::watch;
 
 pub(super) mod capture_job;
-mod capture_settings;
+pub(crate) mod capture_settings;
 pub(crate) mod cpu_profile;
 mod findings;
 pub(crate) mod packet_capture;
+pub(super) mod pidstat;
 pub(crate) mod syscall_capture;
-pub use findings::{Delta, Finding, Resource};
+pub(crate) use findings::{CpuRows, DiskRows, InterfaceRows, NamedPeaks, PeakReading, Unit};
+pub use findings::{Delta, Finding, Metric, Resource};
 
 pub(crate) const DEADLINE: Duration = Duration::from_secs(60);
 const STREAM_BYTES: usize = 16 * 1024;
@@ -184,7 +186,7 @@ impl Target {
     }
 }
 
-trait DiagnosticStdout: Send {
+pub(super) trait DiagnosticStdout: Send {
     fn write(&mut self, bytes: &[u8]) -> impl std::future::Future<Output = Result<()>> + Send;
 }
 
@@ -249,7 +251,16 @@ pub struct Plan {
     pub probes: [Probe; PROBES.len()],
 }
 
-#[derive(Serialize, Deserialize)]
+impl Plan {
+    pub fn same_endpoint(&self, other: &Self) -> bool {
+        self.host.eq_ignore_ascii_case(&other.host)
+            && self.user == other.user
+            && self.port == other.port
+            && self.host_key_fingerprint == other.host_key_fingerprint
+    }
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
 pub struct Probe {
     pub id: String,
     pub command: String,
@@ -266,6 +277,16 @@ pub struct Report {
 }
 
 impl Report {
+    pub fn pidstat_rows(&self) -> impl Iterator<Item = pidstat::PidstatRow<'_>> {
+        let output = self
+            .collection
+            .samples
+            .iter()
+            .find(|sample| sample.id == "pidstat")
+            .map_or("", pidstat::complete_stdout);
+        pidstat::parse(output)
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let file = std::fs::File::open(path)?;
         ensure!(
@@ -278,20 +299,21 @@ impl Report {
             bytes.len() as u64 <= REPORT_BYTES,
             "The triage report exceeds 3 MiB"
         );
-        let mut report: Self =
+        let report: Self =
             serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
                 .context("Reading the Linux triage report")?;
+        report.validate_loaded()
+    }
+
+    pub(crate) fn validate_loaded(mut self) -> Result<Self> {
+        ensure!(self.version == 1, "Unsupported Linux triage report version");
         ensure!(
-            report.version == 1,
-            "Unsupported Linux triage report version"
-        );
-        ensure!(
-            report.collection.samples.len() == PROBES.len()
-                && report
+            self.collection.samples.len() == PROBES.len()
+                && self
                     .collection
                     .samples
                     .iter()
-                    .zip(&report.target.probes)
+                    .zip(&self.target.probes)
                     .zip(PROBES)
                     .all(|((sample, probe), (id, _, _))| sample.id == id
                         && probe.id == id
@@ -300,16 +322,16 @@ impl Report {
                         && sample.stdout.text.len() <= STREAM_BYTES * 3
                         && sample.stderr.text.len() <= STREAM_BYTES * 3)
                 && [
-                    &report.target.host,
-                    &report.target.user,
-                    &report.target.host_key_fingerprint
+                    &self.target.host,
+                    &self.target.user,
+                    &self.target.host_key_fingerprint
                 ]
                 .iter()
                 .all(|text| text.len() <= 4096),
             "The Linux triage report has invalid sample metadata or output"
         );
-        report.findings = findings::summarize(&report.collection);
-        Ok(report)
+        self.findings = findings::summarize(&self.collection);
+        Ok(self)
     }
 
     pub(crate) fn check_destination(path: &Path) -> Result<&Path> {
@@ -353,17 +375,29 @@ fn command() -> String {
     )
 }
 
-fn quote(value: &str) -> String {
+pub(super) fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-async fn read_diagnostic(
+pub(super) async fn read_diagnostic(
     link: &ConnectionShare,
     operation: &str,
     command: String,
     stdout_limit: usize,
     stdout: &mut impl DiagnosticStdout,
     stop: Option<&CaptureStop>,
+) -> Result<Vec<u8>> {
+    read_diagnostic_streams(link, operation, command, stdout_limit, stdout, stop, false).await
+}
+
+pub(super) async fn read_diagnostic_streams(
+    link: &ConnectionShare,
+    operation: &str,
+    command: String,
+    stdout_limit: usize,
+    stdout: &mut impl DiagnosticStdout,
+    stop: Option<&CaptureStop>,
+    combined: bool,
 ) -> Result<Vec<u8>> {
     let mut channel = PendingChannel(Some(
         link.handle()
@@ -404,6 +438,19 @@ async fn read_diagnostic(
                     "Remote {operation} output exceeds its byte limit"
                 );
                 stdout.write(&data).await?;
+            }
+            ChannelMsg::ExtendedData { data, .. } if combined => {
+                received += data.len();
+                ensure!(
+                    received <= stdout_limit,
+                    "Remote {operation} output exceeds its byte limit"
+                );
+                stdout.write(&data).await?;
+                // Retain a short diagnostic for failed commands, while successful
+                // Docker logs keep both streams in the order received over SSH.
+                stderr.extend_from_slice(
+                    &data[..data.len().min(STREAM_BYTES.saturating_sub(stderr.len()))],
+                );
             }
             ChannelMsg::ExtendedData { data, .. } => {
                 ensure!(

@@ -200,6 +200,15 @@ impl Comparison {
                     &format!("count-{side}"),
                     format!("{label} interval · {detail}"),
                 ));
+                if let Some(times) = self
+                    .source_interval(side, selected.clone())
+                    .and_then(|range| packet_interval_times(range, &chrono::Local))
+                {
+                    fields.push(text(
+                        &format!("interval-time-{side}"),
+                        format!("{label} local time · {times}"),
+                    ));
+                }
                 fields.push(KeyedView::new(
                     format!("open-{side}"),
                     Button::new()

@@ -1,0 +1,371 @@
+//! A versioned container for two byte-for-byte SSH log snapshots.
+use super::{
+    MAX_BYTES,
+    file::{open_read_only, open_snapshot_file},
+    grouping,
+};
+use crate::sftp::TransferCancel;
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::File,
+    io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write},
+    path::{Path, PathBuf},
+};
+use tempfile::TempDir;
+
+const MAGIC: &[u8] = b"w11term SSH log comparison\n";
+const HEADER_LIMIT: u64 = 8192;
+const NAME_LIMIT: usize = 1024;
+const NAMES: [&str; 2] = ["before.txt", "after.txt"];
+const STAGING_PREFIX: &str = ".w11term-log-comparison-";
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    version: u8,
+    sources: [Source; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grouping: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Source {
+    name: String,
+    bytes: u64,
+}
+
+impl Manifest {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            matches!(
+                (self.version, self.grouping.as_ref()),
+                (1, None) | (2, Some(_))
+            ),
+            "Unsupported SSH log comparison version"
+        );
+        if let Some(pattern) = &self.grouping {
+            grouping::compile(pattern)?;
+        }
+        for source in &self.sources {
+            ensure!(
+                !source.name.is_empty()
+                    && source.name.len() <= NAME_LIMIT
+                    && !matches!(source.name.as_str(), "." | "..")
+                    && !source.name.contains(['/', '\\', ':'])
+                    && !source.name.chars().any(char::is_control),
+                "Invalid SSH log comparison source name"
+            );
+            ensure!(
+                (1..=MAX_BYTES).contains(&source.bytes),
+                "An archived SSH log snapshot exceeds its size limit or is empty"
+            );
+        }
+        Ok(())
+    }
+}
+
+pub struct Contents {
+    pub names: [String; 2],
+    pub files: [PathBuf; 2],
+    pub directory: TempDir,
+    pub grouping: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct UnpackedBundle {
+    path: PathBuf,
+    before: UnpackedSnapshot,
+    after: UnpackedSnapshot,
+    grouping_regex: Option<String>,
+}
+
+#[derive(Serialize)]
+struct UnpackedSnapshot {
+    name: String,
+    path: PathBuf,
+}
+
+/// Publishes both validated snapshots in a new directory on the destination volume.
+pub fn unpack(
+    bundle: &Path,
+    destination: &Path,
+    cancel: &TransferCancel,
+) -> Result<UnpackedBundle> {
+    ensure!(
+        destination.is_absolute() && destination.file_name().is_some(),
+        "Choose an absolute path for a new SSH log snapshot folder"
+    );
+    let parent = destination
+        .parent()
+        .context("The export folder has no parent directory")?;
+    ensure!(
+        parent.is_dir(),
+        "The export folder's parent directory does not exist"
+    );
+    ensure!(
+        !destination.try_exists()?,
+        "The export destination already exists"
+    );
+    let archive = open_read_only(bundle).context("Opening the SSH log comparison file")?;
+    let stage = tempfile::Builder::new()
+        .prefix(STAGING_PREFIX)
+        .tempdir_in(parent)?;
+    let Contents {
+        names,
+        files,
+        directory,
+        grouping,
+    } = extract_into(archive, cancel, stage)?;
+    for (path, side) in files.iter().zip(["Before", "After"]) {
+        open_snapshot_file(path).with_context(|| format!("Validating the {side} log"))?;
+    }
+    ensure!(
+        !cancel.is_cancelled(),
+        "Unpacking the SSH log comparison was canceled"
+    );
+    crate::local_files::publish_new_directory(directory.path(), destination)
+        .with_context(|| format!("Publishing SSH log snapshots in {}", destination.display()))?;
+    // The old staging name is free after the move.
+    let _ = directory.keep();
+    let [before, after] = std::array::from_fn(|side| UnpackedSnapshot {
+        path: destination.join(NAMES[side]),
+        name: names[side].clone(),
+    });
+    Ok(UnpackedBundle {
+        path: destination.to_owned(),
+        before,
+        after,
+        grouping_regex: grouping,
+    })
+}
+
+pub enum PackInput<'a> {
+    Snapshots([&'a Path; 2]),
+    Bundle(&'a Path),
+}
+
+pub enum Grouping<'a> {
+    Keep,
+    Replace(Option<&'a str>),
+}
+
+pub(super) fn snapshot_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Validates and packages the original files without indexing their messages.
+pub fn pack(
+    output: &mut impl Write,
+    source: PackInput<'_>,
+    grouping: Grouping<'_>,
+    swapped: bool,
+    cancel: &TransferCancel,
+) -> Result<()> {
+    let (paths, names, original_grouping, _directory) = match source {
+        PackInput::Snapshots(paths) => (
+            paths.map(Path::to_owned),
+            paths.map(snapshot_name),
+            None,
+            None,
+        ),
+        PackInput::Bundle(path) => {
+            let file = open_read_only(path).context("Opening the SSH log comparison file")?;
+            let contents = extract(file, cancel)?;
+            (
+                contents.files,
+                contents.names,
+                contents.grouping,
+                Some(contents.directory),
+            )
+        }
+    };
+    let [before, after] = paths;
+    let [before_name, after_name] = names;
+    let (before, _) = open_snapshot_file(&before).context("Reading the Before log")?;
+    let (after, _) = open_snapshot_file(&after).context("Reading the After log")?;
+    let mut snapshots = [(before_name, before), (after_name, after)];
+    if swapped {
+        snapshots.swap(0, 1);
+    }
+    let pattern = match grouping {
+        Grouping::Keep => original_grouping.as_deref(),
+        Grouping::Replace(pattern) => pattern,
+    };
+    write(output, snapshots, pattern)
+}
+
+pub fn has_magic(path: &Path) -> io::Result<bool> {
+    let mut prefix = [0; MAGIC.len()];
+    match File::open(path)?.read_exact(&mut prefix) {
+        Ok(()) => Ok(prefix == MAGIC),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Writes the manifest and the two original snapshots in Before/After order.
+pub fn write(
+    output: &mut impl Write,
+    inputs: [(String, File); 2],
+    grouping: Option<&str>,
+) -> Result<()> {
+    let [(before, mut a), (after, mut b)] = inputs;
+    let manifest = Manifest {
+        version: if grouping.is_some() { 2 } else { 1 },
+        sources: [
+            Source {
+                name: before,
+                bytes: a.metadata()?.len(),
+            },
+            Source {
+                name: after,
+                bytes: b.metadata()?.len(),
+            },
+        ],
+        grouping: grouping.map(str::to_owned),
+    };
+    manifest.validate()?;
+    let header = serde_json::to_vec(&manifest)?;
+    ensure!(
+        (header.len() as u64) < HEADER_LIMIT,
+        "SSH log comparison header exceeds its size limit"
+    );
+    output.write_all(MAGIC)?;
+    output.write_all(&header)?;
+    output.write_all(b"\n")?;
+    for (file, source) in [&mut a, &mut b].into_iter().zip(manifest.sources) {
+        file.rewind()?;
+        ensure!(
+            io::copy(&mut file.take(source.bytes), output)? == source.bytes,
+            "An SSH log snapshot ended while writing the comparison"
+        );
+    }
+    output.flush()?;
+    Ok(())
+}
+
+/// Extracts into private temporary files and bounds disk use to two snapshots.
+pub fn extract(file: File, cancel: &TransferCancel) -> Result<Contents> {
+    let directory = tempfile::Builder::new().prefix(STAGING_PREFIX).tempdir()?;
+    extract_into(file, cancel, directory)
+}
+
+fn extract_into(file: File, cancel: &TransferCancel, directory: TempDir) -> Result<Contents> {
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_file(),
+        "Choose a regular SSH log comparison file"
+    );
+    let mut input = BufReader::new(file);
+    let mut prefix = [0; MAGIC.len()];
+    input
+        .read_exact(&mut prefix)
+        .context("Reading the SSH log comparison header")?;
+    ensure!(prefix == MAGIC, "Choose a saved SSH log comparison");
+    let mut header = Vec::new();
+    (&mut input)
+        .take(HEADER_LIMIT)
+        .read_until(b'\n', &mut header)?;
+    ensure!(
+        header.last() == Some(&b'\n'),
+        "Invalid SSH log comparison header"
+    );
+    let manifest: Manifest =
+        serde_json::from_slice(&header).context("Reading the SSH log comparison manifest")?;
+    manifest.validate()?;
+    let total = manifest.sources[0].bytes + manifest.sources[1].bytes;
+    ensure!(
+        metadata.len() == MAGIC.len() as u64 + header.len() as u64 + total,
+        "SSH log comparison length does not match its manifest"
+    );
+
+    let files = NAMES.map(|name| directory.path().join(name));
+    for (path, source) in files.iter().zip(&manifest.sources) {
+        let mut output = BufWriter::new(File::create_new(path)?);
+        let mut remaining = source.bytes;
+        let mut buffer = [0; 64 * 1024];
+        while remaining > 0 {
+            ensure!(
+                !cancel.is_cancelled(),
+                "Opening the SSH log comparison was canceled"
+            );
+            let size = remaining.min(buffer.len() as u64) as usize;
+            input.read_exact(&mut buffer[..size])?;
+            output.write_all(&buffer[..size])?;
+            remaining -= size as u64;
+        }
+        output.flush()?;
+    }
+    Ok(Contents {
+        names: manifest.sources.map(|source| source.name),
+        files,
+        directory,
+        grouping: manifest.grouping,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn preserves_order_labels_and_original_bytes() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let inputs = ["old.txt", "new.txt"].map(|name| fixture.path().join(name));
+        let bytes: [&[u8]; 2] = [b"old\n", b"new\r\n\xff\n"];
+        for (p, bytes) in inputs.iter().zip(bytes) {
+            fs::write(p, bytes)?;
+        }
+        let path = fixture.path().join("compare.w11log");
+        write(
+            &mut File::create(&path)?,
+            [
+                ("new.txt".into(), File::open(&inputs[1])?),
+                ("old.txt".into(), File::open(&inputs[0])?),
+            ],
+            Some("[0-9]+"),
+        )?;
+        assert!(has_magic(&path)?);
+        let opened = extract(File::open(&path)?, &TransferCancel::default())?;
+        assert_eq!(opened.names, ["new.txt", "old.txt"]);
+        assert_eq!(opened.grouping.as_deref(), Some("[0-9]+"));
+        assert_eq!(fs::read(&opened.files[0])?, bytes[1]);
+        assert_eq!(fs::read(&opened.files[1])?, bytes[0]);
+
+        let cancel = TransferCancel::default();
+        cancel.cancel();
+        assert!(extract(File::open(&path)?, &cancel).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_unsupported_versions_unsafe_names_and_inexact_lengths() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("invalid.w11log");
+        let source = |name: &str, bytes| serde_json::json!({"name": name, "bytes": bytes});
+        for (version, first, data) in [
+            (2, source("old.txt", 1), "ab"),
+            (1, source("../old.txt", 1), "ab"),
+            (1, source("old.txt", MAX_BYTES + 1), "ab"),
+            (1, source("old.txt", 1), "a"),
+            (1, source("old.txt", 1), "abc"),
+        ] {
+            let manifest = serde_json::json!({
+                "version": version, "sources": [first, source("new.txt", 1)]
+            });
+            let mut file = File::create(&path)?;
+            file.write_all(MAGIC)?;
+            writeln!(file, "{manifest}")?;
+            file.write_all(data.as_bytes())?;
+            drop(file);
+            assert!(extract(File::open(&path)?, &TransferCancel::default()).is_err());
+        }
+        Ok(())
+    }
+}

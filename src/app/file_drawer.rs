@@ -29,6 +29,9 @@ pub(super) mod folder_picker;
 mod folder_report;
 mod history;
 mod link_target;
+mod listing;
+mod log_document;
+mod markdown;
 mod options;
 mod preview;
 mod properties;
@@ -38,6 +41,7 @@ mod text_draft;
 mod toolbar;
 mod transfer_queue;
 mod uploads;
+mod vscode;
 
 use folder_batch::{Kind as FolderBatchKind, Origin as FolderBatchOrigin};
 use folder_picker::FolderSource;
@@ -119,6 +123,7 @@ pub enum FileAction {
     FocusSearch(u64, u64, u64, u8),
     Follow(u64, u64, bool),
     Reveal(u64, u64, String, Option<String>),
+    RevealText(u64, u64, String, String),
     Close(u64),
     CancelTransfer(TransferId),
     Browse(u64, u64, String),
@@ -149,7 +154,10 @@ pub enum FileAction {
     Preview(u64, u64, FileTarget, PreviewKind),
     RefreshTail(u64, u64, u64),
     SetTailFollow(u64, u64, u64, bool),
+    SetTailLocalTimestamps(u64, u64, u64, bool),
     PollTail(u64, u64, u64),
+    Log(u64, u64, u64, log_document::Action),
+    Markdown(u64, u64, u64, markdown::Action),
     ClosePreview(u64, u64, u64),
     OpenLinkTarget(u64, u64, u64),
     LinkTargetListed(u64, u64, u64, Result<link_target::Listing, String>),
@@ -171,6 +179,7 @@ pub enum FileAction {
     StartTextEditor(u64, u64, u64),
     ResumeTextEditor(u64, u64),
     TextEditor(u64, u64, editor::Action),
+    EditorWorkReady(u64, u64, Arc<()>, Result<vscode::Update, String>),
     Rename(u64, u64, ListedEntry),
     RenameMarkedText(u64, u64, u64, rename_batch::Field, String),
     ConfirmRenameMarked(u64, u64, u64),
@@ -425,12 +434,13 @@ impl TransferPicker {
 
 enum RevealTarget {
     Existing(String),
+    PreviewText(String),
     Changed(EntryChange),
 }
 impl RevealTarget {
     fn name(&self) -> &str {
         match self {
-            Self::Existing(name) => name,
+            Self::Existing(name) | Self::PreviewText(name) => name,
             Self::Changed(change) => change.name(),
         }
     }
@@ -663,6 +673,7 @@ enum Step {
     Listing(String, Option<HistoryDirection>),
     IdentifyDelete(ListedEntry),
     Preview(u64),
+    Log(u64),
     CompareReference(u64, u64),
     OpenLinkTarget(u64),
     FolderReport(u64),
@@ -1734,7 +1745,7 @@ impl FileDrawer {
             return Some(editor.dialog(pane, self.generation, context));
         }
         if let Some(preview) = &self.preview {
-            return Some(preview.dialog(pane, self, named_profile, context));
+            return Some(preview.dialog(pane, self, ssh, named_profile, context));
         }
         if let Some(space) = &self.folder_report {
             let progress = self
@@ -2652,6 +2663,7 @@ impl FileDrawer {
                     )),
             );
         }
+        let details = listing::Details::for_listing(layout, self.marked_downloads.is_some());
         let list: Vec<_> = self
             .page_entries()
             .map(|entry| {
@@ -2663,30 +2675,7 @@ impl FileDrawer {
                 };
                 let active = self.selected.as_ref() == Some(&name);
                 let entry_action = Choose(pane, generation, listed(Some(entry)));
-                let filename = TextBlock::new()
-                    .text(&label)
-                    .text_wrapping(TextWrapping::Wrap);
-                let content: View = if let Some(bytes) = entry.size {
-                    let spoken_size = if bytes == 1 {
-                        "Size 1 byte".to_owned()
-                    } else {
-                        format!("Size {bytes} bytes")
-                    };
-                    Grid::new()
-                        .columns([GridLength::Star(1.0), GridLength::Auto])
-                        .column_spacing(8.0)
-                        .children((
-                            filename,
-                            TextBlock::new()
-                                .grid_column(1)
-                                .vertical_alignment(VerticalAlignment::Center)
-                                .automation_id("sftp-entry-size")
-                                .automation_name(spoken_size)
-                                .text(listing_size_label(bytes)),
-                        ))
-                } else {
-                    filename.into()
-                };
+                let content = details.row(entry, &label);
                 if let Some(marked) = &self.marked_downloads {
                     let entry_action = listed(Some(entry));
                     return KeyedView::new(
@@ -2719,6 +2708,7 @@ impl FileDrawer {
                         })
                         .horizontal_alignment(HorizontalAlignment::Stretch)
                         .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                        .padding(listing::Details::row_padding())
                         .on_click(context.callback(move |_| Message::Files(entry_action.clone())))
                         .content(content),
                 )
@@ -2791,6 +2781,20 @@ impl FileDrawer {
         let footer = StackPanel::new()
             .spacing(6.0)
             .keyed_children(std::iter::once(KeyedView::new("actions", actions)).chain(feedback));
+        let header = (count != 0).then(|| details.header()).flatten();
+        let scroll = ScrollViewer::new()
+            .grid_row(i32::from(header.is_some()))
+            .automation_name("SFTP entries")
+            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+            .content(StackPanel::new().keyed_children(list));
+        let entry_area = Grid::new().grid_row(1);
+        let entry_area = if let Some(header) = header {
+            entry_area
+                .rows([GridLength::Auto, GridLength::STAR])
+                .children((header, scroll))
+        } else {
+            entry_area.children((scroll,))
+        };
         let panel = Border::new()
             .padding(PANEL_PADDING)
             .background(Color::rgb(31, 32, 35))
@@ -2807,11 +2811,7 @@ impl FileDrawer {
                     .row_spacing(6.0)
                     .children((
                         toolbar,
-                        ScrollViewer::new()
-                            .grid_row(1)
-                            .automation_name("SFTP entries")
-                            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                            .content(StackPanel::new().keyed_children(list)),
+                        entry_area,
                         Border::new().grid_row(2).content(footer),
                     )),
             );
@@ -2868,7 +2868,10 @@ impl FileDrawer {
                 progress: tx_progress,
                 cancel: if matches!(
                     step,
-                    Step::Preview(_) | Step::CompareReference(..) | Step::OpenLinkTarget(_)
+                    Step::Preview(_)
+                        | Step::Log(_)
+                        | Step::CompareReference(..)
+                        | Step::OpenLinkTarget(_)
                 ) {
                     self.preview.as_ref().map(|p| p.cancel.clone())
                 } else if let Step::RenamePreflight(batch) = &step {
@@ -3034,6 +3037,7 @@ impl FileDrawer {
         self.cached.borrow_mut().take();
         match (self.pending.take().unwrap().step, result) {
             (Step::Preview(serial), reply) => self.finish_preview(serial, reply),
+            (Step::Log(serial), reply) => self.update_log(id, serial, reply, context),
             (Step::CompareReference(serial, reference), reply) => {
                 self.finish_preview(serial, reply);
                 if may_open_dialog {
@@ -3523,6 +3527,7 @@ impl TerminalApp {
             | FocusSearch(id, ..)
             | Follow(id, ..)
             | Reveal(id, ..)
+            | RevealText(id, ..)
             | Browse(id, ..)
             | History(id, ..)
             | GoToFolder(id, ..)
@@ -3545,7 +3550,10 @@ impl TerminalApp {
             | Preview(id, ..)
             | RefreshTail(id, ..)
             | SetTailFollow(id, ..)
+            | SetTailLocalTimestamps(id, ..)
             | PollTail(id, ..)
+            | Log(id, ..)
+            | Markdown(id, ..)
             | ClosePreview(id, ..)
             | OpenLinkTarget(id, ..)
             | LinkTargetListed(id, ..)
@@ -3561,6 +3569,7 @@ impl TerminalApp {
             | StartTextEditor(id, ..)
             | ResumeTextEditor(id, ..)
             | TextEditor(id, ..)
+            | EditorWorkReady(id, ..)
             | Rename(id, ..)
             | RenameMarkedText(id, ..)
             | ConfirmRenameMarked(id, ..)
@@ -3608,6 +3617,7 @@ impl TerminalApp {
         };
         if visible
             && (self.command_reference.open
+                || self.health.open
                 || self.diagnostics_open
                 || self.triage.open
                 || self.packet_capture.open)
@@ -3617,6 +3627,7 @@ impl TerminalApp {
             )
         {
             self.command_reference.close();
+            self.health.close(&mut self.diagnostic_control);
             self.diagnostics_open = false;
             self.triage.open = false;
             self.packet_capture.open = false;
@@ -3657,6 +3668,16 @@ impl TerminalApp {
             Tick(_)
                 | Picked(..)
                 | ComparisonReady(..)
+                | EditorWorkReady(..)
+                | Markdown(_, _, _, markdown::Action::Parsed(_))
+                | Log(
+                    _,
+                    _,
+                    _,
+                    log_document::Action::Loaded(_)
+                        | log_document::Action::Read(_)
+                        | log_document::Action::Jumped(_)
+                )
                 | Listed(..)
                 | LinkTargetListed(..)
                 | Drop(..)
@@ -3666,7 +3687,7 @@ impl TerminalApp {
         {
             return;
         }
-        if matches!(&action, Preview(_, g, ..) | ClosePreview(_, g, ..) | OpenLinkTarget(_, g, ..) | LinkTargetListed(_, g, ..) | ShowFullPreview(_, g, ..) | MovePreviewMatch(_, g, ..) | CopyChecksum(_, g, ..) | VerifyChecksum(_, g, ..) | ComparisonReady(_, g, ..) | Permissions(_, g, ..) | NewFolder(_, g, ..) | NewTextFile(_, g, ..) | Choose(_, g, ..) | SelectDownloads(_, g, ..) | MarkDownload(_, g, ..) | BulkListingMarks(_, g, ..) | Rename(_, g, ..) | RenameMarkedText(_, g, ..) | ConfirmRenameMarked(_, g, ..) | MoveEntry(_, g, ..) | CopyEntry(_, g, ..) | StartFolderBatch(_, g, ..) | StopFolderBatch(_, g, ..) | MoveDestination(_, g, ..) | VerifyDownload(_, g, ..) | Delete(_, g, ..) | EditName(_, g, ..) | ResumeDownload(_, g, ..) | FinishEdit(_, g, ..) | Follow(_, g, ..) | Reveal(_, g, ..) | Browse(_, g, ..) | GoToFolder(_, g, ..) | ShowFolderReport(_, g, ..) | FolderReport(_, g, ..) | OpenEntry(_, g, ..) | Replace(_, g, ..) | PreserveMtime(_, g, ..) | AtomicUploads(_, g, ..) | PreserveUploadTimes(_, g, ..) | Pick(_, g, ..) | Picked(_, g, ..) | Listed(_, g, ..) | Filter(_, g, ..) | ClearFilter(_, g, ..) | FocusFilter(_, g, ..) | EditFilter(_, g, ..) | Page(_, g, ..) | Sort(_, g, ..) if *g != files.generation)
+        if matches!(&action, Preview(_, g, ..) | ClosePreview(_, g, ..) | OpenLinkTarget(_, g, ..) | LinkTargetListed(_, g, ..) | ShowFullPreview(_, g, ..) | MovePreviewMatch(_, g, ..) | CopyChecksum(_, g, ..) | VerifyChecksum(_, g, ..) | ComparisonReady(_, g, ..) | Permissions(_, g, ..) | NewFolder(_, g, ..) | NewTextFile(_, g, ..) | Choose(_, g, ..) | SelectDownloads(_, g, ..) | MarkDownload(_, g, ..) | BulkListingMarks(_, g, ..) | Rename(_, g, ..) | RenameMarkedText(_, g, ..) | ConfirmRenameMarked(_, g, ..) | MoveEntry(_, g, ..) | CopyEntry(_, g, ..) | StartFolderBatch(_, g, ..) | StopFolderBatch(_, g, ..) | MoveDestination(_, g, ..) | VerifyDownload(_, g, ..) | Delete(_, g, ..) | EditName(_, g, ..) | ResumeDownload(_, g, ..) | FinishEdit(_, g, ..) | Follow(_, g, ..) | Reveal(_, g, ..) | RevealText(_, g, ..) | Browse(_, g, ..) | GoToFolder(_, g, ..) | ShowFolderReport(_, g, ..) | FolderReport(_, g, ..) | OpenEntry(_, g, ..) | Replace(_, g, ..) | PreserveMtime(_, g, ..) | AtomicUploads(_, g, ..) | PreserveUploadTimes(_, g, ..) | Pick(_, g, ..) | Picked(_, g, ..) | Listed(_, g, ..) | Filter(_, g, ..) | ClearFilter(_, g, ..) | FocusFilter(_, g, ..) | EditFilter(_, g, ..) | Page(_, g, ..) | Sort(_, g, ..) if *g != files.generation)
         {
             if visible
                 && (dialog_was_open != files.entry_dialog_open()
@@ -3719,6 +3740,9 @@ impl TerminalApp {
                     | FocusSearch(..)
                     | Sort(..)
                     | OptionsExpanded(..)
+                    | Log(..)
+                    | SetTailLocalTimestamps(..)
+                    | Markdown(..)
                     | ShowTransfer(..)
             );
         if !editor_typing
@@ -3726,6 +3750,7 @@ impl TerminalApp {
                 action,
                 Tick(_)
                     | PollTail(..)
+                    | Log(_, _, _, log_document::Action::Poll)
                     | EditName(..)
                     | FocusFilter(..)
                     | FocusSearch(..)
@@ -3884,6 +3909,21 @@ impl TerminalApp {
                     outcome = TransferOutcome::Cancelled;
                 }
                 ClosePreview(_, _, serial) => files.close_preview(serial),
+                Log(_, generation, serial, action) if generation == files.generation => {
+                    if matches!(action, log_document::Action::Poll) {
+                        if visible && may_open_dialog {
+                            files.poll_log(pane, session, serial, context);
+                        }
+                    } else {
+                        files.log_action(pane, serial, action, context);
+                    }
+                }
+                Log(..) => {}
+                Markdown(_, generation, serial, action) => {
+                    if generation == files.generation {
+                        files.markdown_action(pane, serial, action, context);
+                    }
+                }
                 TextReference(_, generation, action) => {
                     if may_open_dialog && generation == files.generation {
                         files.reference_action(pane, action, session, context)?;
@@ -4026,6 +4066,18 @@ impl TerminalApp {
                         files.resume_editor(serial);
                     }
                 }
+                EditorWorkReady(_, id, ticket, result) => {
+                    files.finish_editor_work(id, ticket, result)
+                }
+                TextEditor(
+                    _,
+                    serial,
+                    action @ (editor::Action::OpenCode | editor::Action::ReviewCode),
+                ) => {
+                    if may_open_dialog {
+                        files.start_editor_work(pane, serial, action, context);
+                    }
+                }
                 TextEditor(_, serial, action) => {
                     if may_open_dialog
                         && let Some((save, operation)) = files.editor_action(serial, action)
@@ -4042,7 +4094,16 @@ impl TerminalApp {
                         files.last_report = None;
                     }
                 }
-                Reveal(_, _, directory, name) => {
+                action @ (Reveal(..) | RevealText(..)) => {
+                    let (directory, reveal) = match action {
+                        Reveal(_, _, directory, name) => {
+                            (directory, name.map(RevealTarget::Existing))
+                        }
+                        RevealText(_, _, directory, name) if may_open_dialog => {
+                            (directory, Some(RevealTarget::PreviewText(name)))
+                        }
+                        _ => return Ok(()),
+                    };
                     if !files.busy() {
                         files.bookmarks = None;
                         files.open = true;
@@ -4050,7 +4111,7 @@ impl TerminalApp {
                         self.initial_grid.set(None);
                         crate::input::clear_grid();
                         files.browse(pane, session, directory, None, context)?;
-                        files.reveal = name.map(RevealTarget::Existing);
+                        files.reveal = reveal;
                     }
                 }
                 Tick(_) => files.tick(pane, session, may_open_dialog, context, &mut outcome)?,
@@ -4069,7 +4130,36 @@ impl TerminalApp {
                 }
                 Listed(_, _, path, direction, result) if files.parsing => {
                     files.parsing = false;
+                    let preview = matches!(files.reveal, Some(RevealTarget::PreviewText(_)))
+                        && may_open_dialog
+                        && files.open;
                     files.accept_listing(direction, path, result.map_err(|e| anyhow!("{e}"))?);
+                    if preview {
+                        let entry = files
+                            .page_entries()
+                            .find(|entry| Some(&entry.name) == files.selected.as_ref())
+                            .map(|entry| (entry.name.clone(), entry.kind));
+                        if let Some((name, kind)) = entry
+                            && let Some(parent) = &files.directory
+                        {
+                            if kind == ListedKind::Known(EntryKind::File) {
+                                let target = FileTarget::Listed(ListedEntry {
+                                    parent: parent.clone(),
+                                    revision: files.listing_revision,
+                                    name,
+                                    kind,
+                                });
+                                context.sender().send(Message::Files(Preview(
+                                    pane,
+                                    files.generation,
+                                    target,
+                                    PreviewKind::Text,
+                                )));
+                            } else {
+                                files.status = "Select a regular file to preview".into();
+                            }
+                        }
+                    }
                 }
                 PreparedDrop(target, token, result) => {
                     if files.finish_drop(&target, token) && drop_allowed {
@@ -4427,16 +4517,29 @@ impl TerminalApp {
                         && (!files.busy() || matches!(kind, PreviewKind::Checksum(_)))
                     {
                         let (serial, operation) = files.begin_preview(target, kind)?;
-                        if let Err(error) =
-                            files.job(pane, session, operation, Step::Preview(serial), context)
-                        {
-                            files.finish_preview(serial, Err(format!("{error:#}")));
+                        let step = if kind == PreviewKind::Log {
+                            Step::Log(serial)
+                        } else {
+                            Step::Preview(serial)
+                        };
+                        if let Err(error) = files.job(pane, session, operation, step, context) {
+                            let reply = Err(format!("{error:#}"));
+                            if kind == PreviewKind::Log {
+                                files.update_log(pane, serial, reply, context);
+                            } else {
+                                files.finish_preview(serial, reply);
+                            }
                         }
                     }
                 }
                 SetTailFollow(_, generation, serial, enabled) => {
                     if may_open_dialog && generation == files.generation {
                         files.set_tail_follow(pane, serial, enabled, context);
+                    }
+                }
+                SetTailLocalTimestamps(_, generation, serial, enabled) => {
+                    if may_open_dialog && generation == files.generation {
+                        files.set_tail_local_timestamps(serial, enabled);
                     }
                 }
                 action @ (RefreshTail(_, generation, serial) | PollTail(_, generation, serial)) => {
