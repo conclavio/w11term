@@ -631,6 +631,8 @@ async fn native_ssh_health_processes_filter_rank_and_refresh() {
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-health-processes-ui.ps1", &ssh, state.path());
+    let toolbar_dpi = fs::read_to_string(state.path().join("process-toolbar-dpi")).unwrap();
+    eprintln!("Narrow process toolbar verified at {toolbar_dpi} DPI");
 
     assert!(!root.join("profile-captured").exists());
     let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
@@ -648,7 +650,7 @@ async fn native_ssh_health_processes_filter_rank_and_refresh() {
         .collect();
     assert_eq!(details.len(), 4, "{trace}");
     assert!(details.into_iter().all(|channel| channel != pty.trim()));
-    assert_handle_channels(root, pty.trim(), 5);
+    assert_handle_channels(root, pty.trim(), 6);
     let watch = fs::read_to_string(root.join("descriptor-watch-trace")).unwrap();
     assert!(watch.lines().count() >= 2, "{watch}");
     assert!(

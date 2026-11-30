@@ -6,6 +6,9 @@ use w11term::ssh::health::{
     saved::{Archive, Budget, Document, Metric, Outcome, history},
 };
 
+#[path = "health/descriptor.rs"]
+pub(super) mod descriptor;
+
 pub(super) const COMPARE_VERB: &str = "compare-ssh-health";
 pub(super) const COMPARE_HELP: &str = "w11term-cli compare-ssh-health (BEFORE AFTER | COMPARISON) [--format markdown|json] [--changes-only] [--output-file PATH]";
 pub(super) const COMPARE_HISTORY_VERB: &str = "compare-ssh-health-history";

@@ -2249,6 +2249,20 @@ Each checked metric needs at least two measured intervals in both histories. Use
 
 The command exits **0** when all checks pass, **2** when a qualified increase exceeds a limit, and **1** when the result is inconclusive or an error occurs. A qualified failure still returns **2** if another metric is inconclusive. The versioned JSON report includes the basis-point limits and increases, peak intervals and local timestamps, sample counts, and reasons for inconclusive measurements. Use `--output-file PATH` to save the report to a new file, including a report that records a failed or inconclusive budget.
 
+### Check saved SSH descriptor peaks
+
+Run `w11term-cli ssh-descriptor-record --pane ID --connection-generation N --process-pid PID --process-start-ticks TICKS --seconds 30 --output-file before.json` to record a fresh descriptor history with the sidebar closed. Get the connection generation from a successful `ssh-health-snapshot --pane ID --processes` reply and the PID and `start_ticks` from its process list.
+
+Use a multiple of five seconds from 5 through 115. Sampling starts immediately on a sibling SSH channel. The final reading also captures the handle details. A changed connection, PID or known Linux boot aborts the recording. Each transport supports one timed Health or descriptor recording at a time. With `--output-file`, the destination must be new and the reply contains `report_path`. Without it, the reply contains the report under `report`. A successful recording opens as an SSH process handle report.
+
+The direct request uses `verb: "ssh-descriptor-record"` with `pane`, `connection_generation`, `process_pid`, `process_start_ticks`, `seconds`, and an optional absolute `output_file`.
+
+Run `w11term-cli check-ssh-descriptor-history BEFORE AFTER --max-peak-increase N` or give it one saved handle comparison in place of the two files. Use reports from the same SSH endpoint, account, PID, process start time, and Linux boot. The command compares the highest counts recorded in the descriptor watch windows. A lower After peak counts as zero increase.
+
+Both histories need two complete samples by default. Set `--min-samples N` to require 1 through 24 complete samples per side. Empty buckets are reported as gaps. A partial Before sample makes the result inconclusive. A partial After sample can establish an exceedance if its lower bound, or another observed count, already puts the increase above the limit. An After history with partial samples cannot pass.
+
+Exit **0** passes, **2** exceeds the limit, and **1** is inconclusive or an error. The JSON includes sample coverage, peak counts and times, and the minimum observed increase when the available samples establish one. Use `--output-file PATH` to save it to a new file for any of the three outcomes. The command works offline.
+
 ### Collect Linux performance triage
 
 In the Windows app, open **More → Diagnostics → Linux performance triage** or find it in the command palette. Select a connected SSH pane to review the endpoint and checks, then choose **Run triage**. Choose a resource under **Findings by resource**, then select a finding to see its source sample and output line when available. **Save report** writes a new JSON file. **Open report** reopens that format from the app, including reports collected by the CLI.

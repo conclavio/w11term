@@ -10,10 +10,13 @@ use std::{
 use tokio::sync::oneshot;
 
 mod compare;
+mod history;
+mod record;
 mod reveal;
 pub mod saved;
 mod sockets;
 pub use compare::{HandleChange, HandleRow};
+pub use history::{DescriptorHistory, DescriptorObservation};
 pub use reveal::HandleLocation;
 pub use sockets::SocketDetails;
 
@@ -26,6 +29,8 @@ const MAX_HANDLES: usize = 256;
 const MAX_DESCRIPTOR_SCAN: u32 = 65_536;
 const MAX_TARGET: usize = 4096;
 const MAX_RESPONSE: usize = MAX_HANDLES * (MAX_TARGET + 224) + 192;
+const COUNT_MAX_RESPONSE: usize = 1024;
+const DEADLINE: Duration = Duration::from_secs(7);
 
 pub struct ProcessHandles {
     pub entries: Vec<ProcessHandle>,
@@ -57,10 +62,16 @@ pub enum OpenFileLimit {
 }
 
 impl DescriptorUsage {
-    fn validate(self, entries: usize, limited: bool) -> Result<()> {
+    fn validate_count(self) -> Result<()> {
         let maximum = MAX_DESCRIPTOR_SCAN + u32::from(!self.complete);
+        ensure!(self.count <= maximum, "Invalid open descriptor count");
+        Ok(())
+    }
+
+    fn validate(self, entries: usize, limited: bool) -> Result<()> {
+        self.validate_count()?;
         ensure!(
-            self.count <= maximum && self.count as usize >= entries,
+            self.count as usize >= entries,
             "Invalid open descriptor count"
         );
         ensure!(
@@ -106,7 +117,7 @@ impl Target {
         started: u64,
         cancel: oneshot::Receiver<()>,
     ) -> Result<DescriptorSample> {
-        let result = self.read_process_handles(pid, started, 0, 1024, cancel)?;
+        let result = self.read_process_handles(pid, started, 0, COUNT_MAX_RESPONSE, cancel)?;
         ensure!(
             result.entries.is_empty(),
             "Unexpected process handle details in count response"
@@ -127,16 +138,20 @@ impl Target {
     ) -> Result<ProcessHandles> {
         let response = self.read_blocking(
             "SSH process handles",
-            format!(
-                "/bin/sh -c {} w11term-health-process-handles {pid} {started} {detail_rows} {MAX_DESCRIPTOR_SCAN}",
-                triage::quote(PROBE),
-            ),
-            Duration::from_secs(7),
+            handle_command(pid, started, detail_rows),
+            DEADLINE,
             response_limit,
             cancel,
         )?;
         parse(&response)
     }
+}
+
+fn handle_command(pid: NonZeroU32, started: u64, detail_rows: usize) -> String {
+    format!(
+        "/bin/sh -c {} w11term-health-process-handles {pid} {started} {detail_rows} {MAX_DESCRIPTOR_SCAN}",
+        triage::quote(PROBE),
+    )
 }
 
 fn parse(output: &[u8]) -> Result<ProcessHandles> {

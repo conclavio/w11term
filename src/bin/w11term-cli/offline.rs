@@ -79,6 +79,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             health::check_histories,
         ));
     }
+    if verb == health::descriptor::VERB {
+        return Some(run_command(
+            args,
+            health::descriptor::HELP,
+            health::descriptor::check_files,
+        ));
+    }
     let (help, command): (&str, OfflineCommand) = match verb.as_str() {
         command_reference::VERB => (command_reference::HELP, command_reference::lookup),
         dotfiles::VERB => (dotfiles::HELP, dotfiles::save),

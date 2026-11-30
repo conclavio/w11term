@@ -1,4 +1,4 @@
-use super::{bytes_per_second, comparable_interval};
+use super::{comparable_interval, units_per_second};
 use std::{collections::BTreeMap, time::Duration};
 
 pub const MAX_INTERFACES: usize = 512;
@@ -61,7 +61,7 @@ impl NetworkSample {
         let (elapsed, current, before) = self.comparable(previous, name)?;
         let rate = |current: u64, before| {
             let delta = u128::from(current.checked_sub(before)?);
-            bytes_per_second(delta, elapsed)
+            units_per_second(delta, elapsed)
         };
         Some((
             rate(current.received, before.received)?,

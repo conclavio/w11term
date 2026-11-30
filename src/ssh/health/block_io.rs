@@ -1,4 +1,4 @@
-use super::{bytes_per_second, comparable_interval};
+use super::{comparable_interval, units_per_second};
 use std::{collections::BTreeMap, str::FromStr, time::Duration};
 
 pub const MAX_DEVICES: usize = 512;
@@ -66,7 +66,7 @@ impl Device {
         }
         let rate = |after: u64, before| {
             let sectors = u128::from(after.checked_sub(before)?);
-            bytes_per_second(sectors * SECTOR_BYTES, elapsed)
+            units_per_second(sectors * SECTOR_BYTES, elapsed)
         };
         let busy_nanos = u128::from(self.busy_ms.checked_sub(before.busy_ms)?) * 1_000_000;
         let elapsed_nanos = elapsed.as_nanos();

@@ -5,6 +5,9 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 $env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
+$appearance = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
+$appearance | Add-Member -NotePropertyName ssh_health_width -NotePropertyValue 272
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($appearance | ConvertTo-Json -Depth 8))
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $first = Join-Path $fixture 'health-process-sample'
@@ -57,12 +60,70 @@ function Assert-WindowsSampleTime([string]$Timestamp) {
     }
 }
 
+function Assert-DescriptorHistory($History, [int]$Count) {
+    if ($History.bucket_seconds -ne 5 -or $History.boot_id -cne $bootId -or
+        $History.buckets.Count -ne 24 -or $History.buckets[-1].usage.count -ne $Count -or
+        !$History.buckets[-1].usage.complete) {
+        throw "Expected a two-minute descriptor history ending at $Count"
+    }
+    Assert-WindowsSampleTime $History.buckets[-1].sampled_at
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $remote = (Control @('list')).sessions[0].id
-    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    $generation = (Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')).connection_generation
+    $recordPath = Join-Path $State 'recorded-descriptors.json'
+    $watchFixture = Join-Path $fixture 'descriptor-watch-count'
+    [IO.File]::WriteAllText($watchFixture, '3')
+    $start = [Diagnostics.ProcessStartInfo]::new($Cli)
+    $start.Arguments = @(
+        '--pid', "$($app.Id)", 'ssh-descriptor-record', '--pane', "$remote",
+        '--connection-generation', "$generation", '--process-pid', '42', '--process-start-ticks', '7',
+        '--seconds', '5', '--output-file', ('"' + $recordPath + '"')
+    ) -join ' '
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $record = [Diagnostics.Process]::Start($start)
+    try {
+        $recordResponse = $record.StandardOutput.ReadToEndAsync()
+        $recordError = $record.StandardError.ReadToEndAsync()
+        $null = Wait-Until 'control descriptor recording starts with the Health sidebar closed' {
+            [IO.File]::Exists((Join-Path $fixture 'descriptor-watch-trace'))
+        }
+        $busy = & $Cli --pid $app.Id ssh-health-record --pane $remote --seconds 5 | ConvertFrom-Json
+        if ($LASTEXITCODE -eq 0 -or $busy.ok -or $busy.error -notmatch 'already recording') {
+            throw 'A concurrent recording started on the same transport'
+        }
+        $null = Control @('send-text','--pane',"$remote",'--no-paste','descriptor-recording-ssh-still-live')
+        $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3','descriptor-recording-ssh-still-live')
+        $null = Wait-Until 'descriptor recording finishes' {
+            $record.HasExited -and $recordResponse.IsCompleted -and $recordError.IsCompleted
+        }
+        $replyText = $recordResponse.GetAwaiter().GetResult()
+        $recordedReply = $replyText | ConvertFrom-Json
+        if ($record.ExitCode -ne 0 -or !$recordedReply.ok -or $recordedReply.result.connection_generation -ne $generation -or
+            !$recordedReply.result.report_path) {
+            throw "Unexpected descriptor recording receipt (exit $($record.ExitCode), generation $generation): $replyText $($recordError.GetAwaiter().GetResult())"
+        }
+        $recorded = [IO.File]::ReadAllText($recordPath) | ConvertFrom-Json
+        Assert-DescriptorHistory $recorded.current.descriptor_history 4
+        if ($recorded.process.start_time_ticks -ne 7 -or
+            $recorded.current.descriptor_history.buckets[-2].usage.count -ne 3 -or
+            $recorded.current.handles.Count -ne 4) {
+            throw "Unexpected PID ticks, first descriptor count, or final row count: $($recorded.process.start_time_ticks), $($recorded.current.descriptor_history.buckets[-2].usage.count), $($recorded.current.handles.Count)"
+        }
+        if (Find-Element 'SSH Health panel') { throw 'The control recording opened the sidebar' }
+    } finally {
+        if (!$record.HasExited) { $record.Kill(); $record.WaitForExit() }
+        $record.Dispose()
+    }
+    $wrong = & $Cli --pid $app.Id ssh-descriptor-record --pane $remote --connection-generation ($generation + 1) --process-pid 42 --process-start-ticks 7 --seconds 5 | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $wrong.ok) { throw 'Descriptor recording used a different SSH generation' }
     Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
     Click-ProcessView 'Processes'
     $null = Wait-Until 'the first full process sample appears' {
@@ -195,6 +256,75 @@ try {
             (Find-Element '/usr/bin/worker') -and (Find-Element '/work area') -and
             (Find-Element '["worker", "--label", "two words", ""]')
     }
+    [IO.File]::WriteAllText((Join-Path $State 'process-toolbar-dpi'), [string](Assert-ProcessToolRow))
+    $memoryMode = Join-Path $fixture 'process-memory-mode'
+    [IO.File]::WriteAllText($memoryMode, 'full')
+    Click-ProcessView 'Inspect process memory'
+    $null = Wait-Until 'process memory shows distinct resident and proportional counters' {
+        (Find-Element 'Resident (RSS)') -and (Find-Element '4.0 MiB') -and
+            (Find-Element 'Anonymous RSS') -and (Find-Element 'File-backed RSS') -and
+            (Find-Element 'Shared-memory RSS') -and (Find-Element 'Proportional resident (PSS)') -and
+            (Find-Element '1.5 MiB') -and (Find-Element 'Private anonymous swap') -and (Find-Element '0 B')
+    }
+    [IO.File]::WriteAllText($memoryMode, 'resident')
+    Click-ProcessView 'Refresh process memory'
+    $null = Wait-Until 'resident counters remain usable when the proportional rollup is unavailable' {
+        (Find-Element '8.0 MiB') -and (Find-Element 'Proportional memory unavailable') -and
+            !(Find-Element 'Proportional resident (PSS)')
+    }
+    [IO.File]::WriteAllText($memoryMode, 'changed')
+    Click-ProcessView 'Refresh process memory'
+    $null = Wait-Until 'a reused PID leaves the previous memory reading visible' {
+        (Find-Element '8.0 MiB') -and
+            (Get-NativeTextLabels | Where-Object { $_.StartsWith("Previous reading${dot}") -and $_.Contains('belongs to a different process') })
+    }
+    Click-ProcessView 'Back to process details'
+    [IO.File]::WriteAllText((Join-Path $fixture 'process-threads-mode'), 'sample')
+    Click-ProcessView 'Inspect process threads'
+    $threadFilter = Wait-Until 'thread view ranks comparable CPU and leaves a reused TID unmeasured' {
+        $hot = Find-Element "hot worker${dot}TID 43"
+        $leader = Find-Element "worker${dot}TID 42"
+        if ($hot -and $leader -and $hot.Current.BoundingRectangle.Top -lt $leader.Current.BoundingRectangle.Top -and
+            (Find-Element "CPU 60.0%${dot}Running${dot}Last CPU 2") -and
+            (Find-Element "CPU 0.0%${dot}Sleeping${dot}Last CPU 3") -and
+            (Find-Element "CPU unavailable${dot}Sleeping${dot}Last CPU 1") -and
+            (Find-Element "Thread scan was partial${dot}At most 256 threads sampled")) {
+            Find-Element 'Filter process threads' $editType
+        }
+    }
+    $threadFilter.GetCurrentPattern($value).SetValue('44')
+    $null = Wait-Until 'thread filtering by TID excludes the other rows' {
+        (Find-Element '1 of 3 threads') -and (Find-Element "reused after${dot}TID 44") -and
+            !(Find-Element "hot worker${dot}TID 43")
+    }
+    Click-ProcessView 'Refresh process threads'
+    $null = Wait-Until 'refresh preserves the TID filter' {
+        (Find-Element '1 of 3 threads') -and (Find-Element "reused after${dot}TID 44") -and
+            !(Find-Element ('Measuring thread CPU usage' + [char]0x2026))
+    }
+    Click-ProcessView 'Back to process details'
+    $ioMode = Join-Path $fixture 'process-io-mode'
+    [IO.File]::WriteAllText($ioMode, 'full')
+    Click-ProcessView 'Inspect process I/O'
+    $null = Wait-Until 'process I/O shows independently measured storage and call rates' {
+        (Find-Element 'I/O rates over 1.00 s') -and (Find-Element 'Storage reads') -and
+            (Find-Element "4.0 KiB/s${dot}8.0 KiB total") -and
+            (Find-Element 'Storage writes accounted') -and (Find-Element "16.0 KiB/s${dot}24.0 KiB total") -and
+            (Find-Element 'Cancelled writeback') -and (Find-Element "32.0 KiB/s${dot}32.0 KiB total") -and
+            (Find-Element "64.0 KiB/s${dot}128.0 KiB total") -and (Find-Element "2.0 calls/s${dot}12 calls total")
+    }
+    [IO.File]::WriteAllText($ioMode, 'rollback')
+    Click-ProcessView 'Refresh process I/O'
+    $null = Wait-Until 'a decreasing counter keeps the total and suppresses only its rate' {
+        (Find-Element "Rate unavailable${dot}100 B total") -and (Find-Element "16.0 KiB/s${dot}24.0 KiB total")
+    }
+    [IO.File]::WriteAllText($ioMode, 'denied')
+    Click-ProcessView 'Refresh process I/O'
+    $null = Wait-Until 'a denied I/O refresh preserves the last reading' {
+        (Find-Element "Rate unavailable${dot}100 B total") -and
+            (Get-NativeTextLabels | Where-Object { $_.StartsWith("Previous reading${dot}") -and $_.Contains('I/O counters are unavailable') })
+    }
+    Click-ProcessView 'Back to process details'
     Click-ProcessView 'Open files and handles'
     $handles = Wait-Until 'file descriptor paths, kernel objects and metadata' {
         if ((Find-Element '4 of 4 handles') -and (Find-Element "Open descriptors${dot}4") -and
@@ -207,7 +337,6 @@ try {
             Find-Element 'Filter open files and handles' $editType
         }
     }
-    $watchFixture = Join-Path $fixture 'descriptor-watch-count'
     [IO.File]::WriteAllText($watchFixture, '4')
     Click-ProcessView 'Watch descriptor count'
     $null = Wait-Until 'first count from the watch channel' { Find-Element "Latest watched count${dot}4" }
@@ -227,6 +356,11 @@ try {
     }
     $snapshot = Save-HandleReport 'snapshot'
     Assert-WindowsSampleTime $snapshot.current.sampled_at
+    Assert-DescriptorHistory $snapshot.current.descriptor_history 7
+    $check = & $Cli check-ssh-descriptor-history $recordPath (Join-Path $State 'snapshot.json') --max-peak-increase 3 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $check.outcome -ne 'passed' -or $check.minimum_observed_peak_increase -ne 3) {
+        throw 'The CLI could not compare the background recording to a saved snapshot'
+    }
     if ($snapshot.kind -cne 'w11term-ssh-process-handles' -or $snapshot.schema_version -ne 1 -or
         $snapshot.process.pid -ne 42 -or $snapshot.process.start_time_ticks -ne 7 -or
         $snapshot.current.descriptor_limit_reached -or $snapshot.current.socket_scan_limit_reached -or
@@ -245,6 +379,10 @@ try {
     $null = Wait-Until 'the baseline starts with zero observed changes' {
         Find-Element "0 added${dot}0 removed${dot}0 changed target"
     }
+    [IO.File]::WriteAllText($watchFixture, '9')
+    Click-ProcessView 'Resume descriptor history'
+    $null = Wait-Until 'the live watch moves past the pinned baseline' { Find-Element "Latest watched count${dot}9" }
+    Click-ProcessView 'Pause descriptor history'
     (Wait-CheckBox 'Changes only' Off).Toggle()
     [IO.File]::Copy((Join-Path $fixture 'process-handles-updated'), (Join-Path $fixture 'process-handles-output'), $true)
     Click-ProcessView 'Refresh open files and handles'
@@ -259,6 +397,7 @@ try {
             !(Find-Element 'socket:[90]')
     }
     $afterSnapshot = Save-HandleReport 'snapshot' 'after-handles.json'
+    Assert-DescriptorHistory $afterSnapshot.current.descriptor_history 9
     if ($afterSnapshot.current.handles[0].inode -ne 23 -or $null -ne $afterSnapshot.comparison) {
         throw 'The second standalone snapshot did not capture the refreshed descriptors'
     }
@@ -276,6 +415,8 @@ try {
     }
     $comparison = Save-HandleReport 'comparison'
     Assert-WindowsSampleTime $comparison.current.sampled_at
+    Assert-DescriptorHistory $comparison.current.descriptor_history 9
+    Assert-DescriptorHistory $comparison.comparison.baseline.descriptor_history 7
     $changes = @($comparison.comparison.descriptors | ForEach-Object { "$($_.number)=$($_.change)" }) -join ','
     if ($comparison.comparison.baseline.sampled_at -cne $snapshot.current.sampled_at -or
         [DateTimeOffset]::Parse($comparison.current.sampled_at) -le [DateTimeOffset]::Parse($snapshot.current.sampled_at) -or
@@ -374,15 +515,19 @@ try {
         !(Sessions | Where-Object id -eq $remote)
     }
     Wait-Focus $local
-    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Diagnostics overview' -Submenu 'Diagnostics')
+    Run-Palette 'Diagnostics overview'
     Click-ProcessView ('Open saved diagnostic' + [char]0x2026)
     $openReport = Wait-OwnedDialog 'Open saved diagnostic'
     Enter-OpenDialogPath $openReport (Join-Path $State 'comparison.json')
     $null = Wait-Until 'open the saved process handle comparison' { [FixtureDialog]::ClickButton($openReport, 1) }
     $beforeTime = [DateTimeOffset]::Parse($comparison.comparison.baseline.sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
     $afterTime = [DateTimeOffset]::Parse($comparison.current.sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
-    $null = Wait-Until 'the offline comparison shows both local times and retained socket observations' {
+    $watchTime = [DateTimeOffset]::Parse($comparison.current.descriptor_history.buckets[-1].sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
+    $null = Wait-Until 'the offline comparison shows both histories, times, and retained socket observations' {
         (Find-Element 'Saved SSH process handle comparison') -and (Find-Element '5 of 5 descriptor numbers') -and
+            (Find-Element "Before descriptor count history${dot}Peak 7") -and
+            (Find-Element "After descriptor count history${dot}Peak 9") -and
+            (Find-Element "Latest watched count${dot}9${dot}$watchTime") -and
             (Find-Element "Open descriptors${dot}Before 4${dot}After 4${dot}Change +0") -and
             (Find-Element "Open-file limits${dot}Soft 128${dot}Hard Unlimited") -and
             (Find-Element "Baseline${dot}$beforeTime") -and (Find-Element "Sampled${dot}$afterTime") -and
@@ -407,6 +552,7 @@ try {
     }
     $null = Wait-Until 'the control request reopens the saved snapshot in the same window' {
         (Find-Element 'Saved SSH process handles') -and (Find-Element '4 of 4 handles') -and
+            (Find-Element "Descriptor count history${dot}Peak 7") -and !(Find-Element 'Watch descriptor count' $button) -and
             (Find-Element 'pipe:[84]') -and !(Find-Element 'Changes only')
     }
     Click-ProcessView 'Return to diagnostics overview'
@@ -423,9 +569,13 @@ try {
     }
     Click-ProcessView 'Swap Before and After handle snapshots'
     $null = Wait-Until 'swapping the files reverses added and removed descriptors' {
-        (Find-Element "FD 5${dot}Added") -and (Find-Element "FD 11${dot}Removed")
+        (Find-Element "FD 5${dot}Added") -and (Find-Element "FD 11${dot}Removed") -and
+            (Find-Element "Before descriptor count history${dot}Peak 9") -and
+            (Find-Element "After descriptor count history${dot}Peak 7")
     }
     $paired = Save-HandleReport 'comparison' 'paired-handles.json' -FromPair
+    Assert-DescriptorHistory $paired.comparison.baseline.descriptor_history 9
+    Assert-DescriptorHistory $paired.current.descriptor_history 7
     if ($paired.comparison.baseline.sampled_at -cne $afterSnapshot.current.sampled_at -or
         $paired.current.sampled_at -cne $snapshot.current.sampled_at) {
         throw 'The bundled comparison did not preserve the swapped order'
@@ -437,6 +587,7 @@ try {
     }
     $otherBoot = Join-Path $State 'after-different-boot.json'
     $afterSnapshot.current.boot_id = $rebootedId
+    $afterSnapshot.current.descriptor_history.boot_id = $rebootedId
     [IO.File]::WriteAllText($otherBoot, (ConvertTo-Json -InputObject $afterSnapshot -Depth 16))
     $differentBoot = & $Cli --pid $app.Id open-diagnostic --window $windowId --kind health-process-handles --file (Join-Path $State 'snapshot.json') --compare-with $otherBoot | ConvertFrom-Json
     if ($LASTEXITCODE -eq 0 -or $differentBoot.ok -or $differentBoot.error -notmatch 'different Linux boots') {
@@ -444,6 +595,7 @@ try {
     }
     $legacyFile = Join-Path $State 'after-legacy.json'
     $afterSnapshot.current.PSObject.Properties.Remove('boot_id')
+    $afterSnapshot.current.PSObject.Properties.Remove('descriptor_history')
     [IO.File]::WriteAllText($legacyFile, (ConvertTo-Json -InputObject $afterSnapshot -Depth 16))
     $null = Control ($openHandles + @((Join-Path $State 'snapshot.json'),'--compare-with',$legacyFile))
     $null = Wait-Until 'older snapshots still compare with boot coverage visible' {
@@ -456,7 +608,9 @@ try {
     $null = Control ($openHandles + (Join-Path $State 'paired-handles.json'))
     $null = Wait-Until 'the bundled comparison reopens after both original snapshots move' {
         (Find-Element 'Saved SSH process handle comparison') -and (Find-Element "FD 5${dot}Added") -and
-            (Find-Element "FD 11${dot}Removed")
+            (Find-Element "FD 11${dot}Removed") -and
+            (Find-Element "Before descriptor count history${dot}Peak 9") -and
+            (Find-Element "After descriptor count history${dot}Peak 7")
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

@@ -1018,6 +1018,73 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-process-io-v1")
+            && command.ends_with(b" w11term-health-process-io 42 7")
+            && let Ok(mode) = fs::read_to_string(self.root.join("process-io-mode"))
+        {
+            s.channel_success(c)?;
+            if mode == "denied" {
+                s.extended_data(
+                    c,
+                    1,
+                    b"Process I/O counters are unavailable to this SSH account.\n".to_vec(),
+                )?;
+                s.exit_status_request(c, 1)?;
+            } else {
+                let read = if mode == "rollback" { 100 } else { 8192 };
+                s.data(c, format!(
+                    "w11term-health-process-io-v1\nsample\tbefore\t17.5\nread_bytes\t4096\nwrite_bytes\t8192\n\
+                     cancelled_write_bytes\t0\nrchar\t65536\nsyscr\t10\nsample-end\nsample\tafter\t18.5\n\
+                     read_bytes\t{read}\nwrite_bytes\t24576\ncancelled_write_bytes\t32768\nrchar\t131072\nsyscr\t12\nsample-end\nend\n"
+                ).into_bytes())?;
+                s.exit_status_request(c, 0)?;
+            }
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-process-threads-v1")
+            && command.ends_with(b" w11term-health-process-threads 42 7 256")
+            && fs::read_to_string(self.root.join("process-threads-mode")).is_ok()
+        {
+            s.channel_success(c)?;
+            s.data(c, concat!(
+                "w11term-health-process-threads-v1\t100\nsample\tbefore\t17.50\n",
+                "thread\t42\t7\t50\t4\tS\t3\tworker\nthread\t43\t8\t8\t12\tR\t2\thot worker\n",
+                "thread\t44\t8\t4\t8\tS\t1\treused before\ncoverage\tcomplete\n",
+                "sample\tafter\t18.50\nthread\t42\t7\t50\t4\tS\t3\tworker\n",
+                "thread\t43\t8\t62\t18\tR\t2\thot worker\nthread\t44\t18\t10\t1\tS\t1\treused after\n",
+                "coverage\tpartial\nend\n"
+            ).as_bytes().to_vec())?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-process-memory-v1")
+            && command.ends_with(b" w11term-health-process-memory 42 7")
+            && let Ok(mode) = fs::read_to_string(self.root.join("process-memory-mode"))
+        {
+            s.channel_success(c)?;
+            if mode == "changed" {
+                s.extended_data(c, 1, b"This PID now belongs to a different process. Select a current process in SSH Health.\n".to_vec())?;
+                s.exit_status_request(c, 1)?;
+            } else {
+                let response = if mode == "full" {
+                    "w11term-health-process-memory-v1\nVmRSS\t4096\nRssAnon\t2048\nRssFile\t1024\nRssShmem\t1024\nVmSwap\t0\nPss\t1536\nPss_Anon\t768\nPrivate_Dirty\t512\nend\n"
+                } else {
+                    "w11term-health-process-memory-v1\nVmRSS\t8192\nRssAnon\t4096\nend\n"
+                };
+                s.data(c, response.as_bytes().to_vec())?;
+                s.exit_status_request(c, 0)?;
+            }
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if command.starts_with(b"/bin/sh -c '# w11term-health-process-handles-v5")
             && command.ends_with(b" w11term-health-process-handles 42 7 0 65536")
             && let Ok(count) = fs::read_to_string(self.root.join("descriptor-watch-count"))

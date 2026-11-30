@@ -1,21 +1,41 @@
 use super::{
-    DescriptorUsage, MAX_HANDLES, MAX_TARGET, ProcessHandle, ProcessHandles, SocketDetails,
-    sockets, validate_boot_id,
+    DescriptorHistory, DescriptorUsage, MAX_HANDLES, MAX_TARGET, ProcessHandle, ProcessHandles,
+    SocketDetails, sockets, validate_boot_id,
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, FixedOffset};
 use serde::Deserialize;
-use std::{net::SocketAddr, num::NonZeroU32, path::Path};
+use std::{net::SocketAddr, num::NonZeroU32, path::Path, sync::Arc};
+
+mod export;
+pub use export::document;
 
 pub const KIND: &str = "w11term-ssh-process-handles";
 pub const VERSION: u32 = 1;
 const FILE_LIMIT: u64 = 16 * 1024 * 1024;
 const MAX_ENDPOINT_FIELD: usize = 4096;
 
+#[derive(Clone)]
 pub struct Snapshot {
     pub observed_at: DateTime<FixedOffset>,
-    pub handles: ProcessHandles,
+    pub handles: Arc<ProcessHandles>,
+    pub descriptor_history: Option<Arc<DescriptorHistory>>,
+}
+
+impl Snapshot {
+    pub fn boot_id(&self) -> Option<&str> {
+        self.handles
+            .boot_id
+            .as_deref()
+            .or_else(|| self.descriptor_history.as_ref()?.boot_id.as_deref())
+    }
+
+    fn different_boot(&self, other: &Self) -> bool {
+        self.boot_id()
+            .zip(other.boot_id())
+            .is_some_and(|(left, right)| left != right)
+    }
 }
 
 pub struct Report {
@@ -63,6 +83,7 @@ struct FileSnapshot {
     sampled_at: String,
     boot_id: Option<String>,
     descriptor_usage: Option<DescriptorUsage>,
+    descriptor_history: Option<DescriptorHistory>,
     descriptor_limit_reached: bool,
     socket_scan_limit_reached: bool,
     handles: Vec<FileHandle>,
@@ -89,6 +110,15 @@ struct FileSocket {
 }
 
 impl Report {
+    pub(crate) fn document(&self) -> serde_json::Value {
+        document(
+            (&self.endpoint.host, &self.endpoint.user, self.endpoint.port),
+            (self.pid, self.start_time_ticks),
+            &self.current,
+            self.baseline.as_ref(),
+        )
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         let data = super::super::saved::read_bounded(
             path,
@@ -114,10 +144,7 @@ impl Report {
             "Choose handle snapshots with the same PID and process start time"
         );
         ensure!(
-            !before
-                .current
-                .handles
-                .different_boot(&after.current.handles),
+            !before.current.different_boot(&after.current),
             "The two handle snapshots are from different Linux boots"
         );
         after.baseline = Some(before.current);
@@ -157,7 +184,7 @@ impl Report {
             .transpose()?;
         if let Some(baseline) = &baseline {
             ensure!(
-                !baseline.handles.different_boot(&current.handles),
+                !baseline.different_boot(&current),
                 "The handle report contains samples from different Linux boots"
             );
         }
@@ -196,17 +223,21 @@ impl FileSnapshot {
         if let Some(usage) = self.descriptor_usage {
             usage.validate(entries.len(), self.descriptor_limit_reached)?;
         }
+        if let Some(history) = &self.descriptor_history {
+            history.validate(self.boot_id.as_deref())?;
+        }
         Ok(Snapshot {
             observed_at: DateTime::parse_from_rfc3339(&self.sampled_at)
                 .context("Invalid sample time in the handle report")?,
-            handles: ProcessHandles {
+            descriptor_history: self.descriptor_history.map(Arc::new),
+            handles: Arc::new(ProcessHandles {
                 entries,
                 boot_id: self.boot_id,
                 usage: self.descriptor_usage,
                 limited: self.descriptor_limit_reached,
                 sockets_limited: self.socket_scan_limit_reached,
                 capture_namespace: None,
-            },
+            }),
         })
     }
 }

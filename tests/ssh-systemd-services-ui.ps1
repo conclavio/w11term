@@ -138,7 +138,28 @@ try {
             (Find-Element '["service-worker", "--label", "two words"]') -and
             (Find-Element 'Open working directory in Files' $button)
     }
+    $null = Assert-ProcessToolRow
     Assert-LiveShell 'shell-during-main-process-inspection/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'process-memory-mode'), 'full')
+    Click-Service 'Inspect process memory'
+    $null = Wait-Until 'systemd main process opens the same memory breakdown' {
+        (Find-Element 'Resident (RSS)') -and (Find-Element '4.0 MiB') -and
+            (Find-Element 'Proportional resident (PSS)') -and (Find-Element '1.5 MiB')
+    }
+    Click-Service 'Back to process details'
+    [IO.File]::WriteAllText((Join-Path $fixture 'process-threads-mode'), 'sample')
+    Click-Service 'Inspect process threads'
+    $null = Wait-Until 'systemd main process opens the same thread ranking' {
+        (Find-Element "hot worker${dot}TID 43") -and (Find-Element "CPU 60.0%${dot}Running${dot}Last CPU 2")
+    }
+    Click-Service 'Back to process details'
+    [IO.File]::WriteAllText((Join-Path $fixture 'process-io-mode'), 'full')
+    Click-Service 'Inspect process I/O'
+    $null = Wait-Until 'systemd main process opens the same I/O counters' {
+        (Find-Element 'Storage reads') -and (Find-Element "4.0 KiB/s${dot}8.0 KiB total") -and
+            (Find-Element "2.0 calls/s${dot}12 calls total")
+    }
+    Click-Service 'Back to process details'
     Click-Service 'Open files and handles'
     $null = Wait-Until 'systemd main process opens its captured PID and start time' {
         (Find-Element '4 of 4 handles') -and (Find-Element 'socket:[90]') -and
