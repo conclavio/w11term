@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use w11term::{diagnostic_history::Kind, ssh::health::saved::display};
 
 mod interval;
+mod peaks;
 
 pub(in crate::app::health) const TITLE: &str = "Saved SSH Health history";
 const SECTIONS: [&str; 6] = [
@@ -20,6 +21,7 @@ pub struct Loaded {
     cores: Arc<[u32]>,
     links: Arc<[network::InterfaceId]>,
     disks: Arc<[disk::Device]>,
+    peaks: Arc<[peaks::Jump]>,
 }
 
 impl Loaded {
@@ -29,12 +31,14 @@ impl Loaded {
         let cores = unique(slots.clone().flat_map(|slot| slot.cores.keys()));
         let links = unique(slots.clone().flat_map(|slot| slot.network.keys()));
         let disks = unique(slots.flat_map(|slot| slot.block.keys()));
+        let peaks = peaks::catalog(&doc.window);
         Ok(Box::new(Self {
             path,
             doc,
             cores,
             links,
             disks,
+            peaks,
         }))
     }
 
@@ -76,9 +80,13 @@ impl Loaded {
                 .map(|(index, (name, open))| {
                     let content = match (*open, index) {
                         (false, _) => View::empty(),
-                        (true, 0) => {
-                            interval::view(&self.doc.window, selected_interval, visit, ctx)
-                        }
+                        (true, 0) => interval::view(
+                            &self.doc.window,
+                            selected_interval,
+                            &self.peaks,
+                            visit,
+                            ctx,
+                        ),
                         (true, index) => self.section(index - 1),
                     };
                     let visit = visit.clone();

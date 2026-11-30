@@ -318,6 +318,11 @@ try {
     $null = Wait-Until 'a missing interval clears earlier metrics' {
         (Find-Element 'No readings were recorded in this interval.') -and !(Find-Element "RAM used${dot}74%")
     }
+    Invoke-Button (Get-NativeMenuAction 'Jump to peak' "RAM used${dot}74%")
+    $null = Wait-Until 'jumping to a peak restores its recorded interval and other readings' {
+        (Find-Element "Last sample in interval${dot}$olderStamp") -and
+            (Find-Element "RAM used${dot}74%") -and (Find-Element "I/O some${dot}9.75%")
+    }
     Click-HealthSnapshot 'Return to diagnostics overview'
     Click-HealthSnapshot "Reopen $historyName"
     $null = Wait-Until 'recent diagnostics reopens the history' { Find-Element "Last sampled $savedTime" }

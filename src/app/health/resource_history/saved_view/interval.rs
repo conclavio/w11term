@@ -5,6 +5,7 @@ const SELECTOR: &str = "SSH Health history interval";
 pub(super) fn view(
     window: &Window,
     selected: usize,
+    peaks: &Arc<[peaks::Jump]>,
     visit: &Arc<()>,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
@@ -20,18 +21,22 @@ pub(super) fn view(
             || caption("No readings were recorded in this interval.").into(),
             |slot| measurements(slot),
         );
-    let visit = visit.clone();
+    let interval_visit = visit.clone();
+    let selector = ComboBox::new()
+        .automation_name(SELECTOR)
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .items_source(labels)
+        .selected_index(Some(selected))
+        .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+            index.map_or(Message::ControlIdle, |index| {
+                Message::Health(Action::SavedHistoryInterval(interval_visit.clone(), index))
+            })
+        }));
     StackPanel::new().spacing(5.0).children((
-        ComboBox::new()
-            .automation_name(SELECTOR)
-            .horizontal_alignment(HorizontalAlignment::Stretch)
-            .items_source(labels)
-            .selected_index(Some(selected))
-            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                index.map_or(Message::ControlIdle, |index| {
-                    Message::Health(Action::SavedHistoryInterval(visit.clone(), index))
-                })
-            })),
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(5.0)
+            .children((selector, peaks::button(peaks, visit, ctx))),
         content,
     ))
 }
