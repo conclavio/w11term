@@ -905,6 +905,99 @@ fn interface_comparison_pairs_interval_peaks_without_combining_separate_times() 
 }
 
 #[test]
+fn logical_cpu_comparison_pairs_independent_peaks_and_keeps_incomparable_evidence() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][3]["stdout"]["text"] = json!(concat!(
+        "11:11:12 AM CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle\n",
+        "11:11:13 AM all 80 0 20 0 0 0 0 0 0 0\n",
+        "11:11:13 AM 10 30 0 10 4 0 0 1 0 0 55\n",
+        "11:11:13 AM 2 20 0 20 3 0 0 2 0 0 55\n",
+        "11:11:14 AM 2 10 0 10 12 0 0 6 0 0 62\n",
+        "11:11:14 AM 3 0 0 0 0.01 0 0 0 0 0 100\n",
+        "Average: 2 80 0 20 0 0 0 0 0 0 0\n",
+    ));
+    let mut after = fixture(true);
+    after["collection"]["samples"][3]["stdout"]["text"] = json!(concat!(
+        "21:11:12 CPU %idle %iowait %steal\n",
+        "21:11:13 2 21 4 5\n",
+        "21:11:13 10 55 4 1\n",
+        "21:11:14 2 65 12 8\n",
+        "21:11:14 4 100 0.03 0\n",
+        "21:11:15 CPU %idle %iowait\n",
+        "21:11:15 5 97 3\n",
+    ));
+    reports(path, after.clone());
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let options = ["--scope", "cpus"];
+    let read = || {
+        let output = compare(path, &options);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let report = read();
+    assert_eq!(report["scope"], "cpus");
+    assert_eq!(report["changed_checks"][0]["id"], "mpstat");
+    let cpu_ids: Vec<_> = report["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["cpu"]["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(cpu_ids, [2, 2, 2, 3, 3, 3, 4, 4, 5, 10, 10, 10]);
+    let busy = change(&report, "CPU 2 · Peak busy time");
+    assert_eq!(
+        busy["cpu"],
+        json!({"id":2,"metric":"logical_cpu_busy","comparable":true})
+    );
+    assert_eq!(
+        busy["delta"],
+        json!({"amount":30.0,"unit":"percentage_points"})
+    );
+    assert_eq!(busy["before"]["value"], "40.0%");
+    assert_eq!(busy["after"]["value"], "70.0%");
+    assert_eq!(
+        busy["before"]["evidence"],
+        json!({"stdout_line":4,"text":"11:11:13 AM 2 20 0 20 3 0 0 2 0 0 55"})
+    );
+    assert_eq!(busy["after"]["evidence"]["stdout_line"], 2);
+    let wait = change(&report, "CPU 2 · Peak I/O wait");
+    assert_eq!(wait["cpu"]["metric"], "logical_cpu_io_wait");
+    assert_eq!(wait["before"]["evidence"]["stdout_line"], 5);
+    assert_eq!(wait["after"]["evidence"]["stdout_line"], 4);
+    assert_eq!(wait["cpu"]["comparable"], true);
+    assert!(wait["delta"].is_null());
+    let steal = change(&report, "CPU 2 · Peak steal time");
+    assert_eq!(steal["delta"]["amount"], 2.0);
+    let offline = change(&report, "CPU 3 · Peak busy time");
+    assert_eq!(offline["before"]["value"], "0.0%");
+    assert_eq!(offline["cpu"]["comparable"], false);
+    assert!(offline["after"]["value"].is_null());
+
+    let output = compare(path, &["--scope", "cpus", "--format", "text"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Logical CPU measurements · 12"));
+    assert!(text.contains("Delta · +30.0 pp"));
+    assert!(text.contains("After · 70.0% · mpstat stdout line 2"));
+
+    let mut truncated = after.clone();
+    truncated["collection"]["samples"][3]["stdout"]["at_byte_limit"] = json!(true);
+    let mut other_host = after.clone();
+    other_host["target"]["host_key_fingerprint"] = json!("SHA256:different-fixture-key");
+    after["target"]["probes"][3]["sampling"] = json!("Different interval");
+    for incomplete in [truncated, other_host, after] {
+        fs::write(path.join("after report.json"), incomplete.to_string()).unwrap();
+        let report = read();
+        let busy = change(&report, "CPU 2 · Peak busy time");
+        assert_eq!(busy["cpu"]["comparable"], false);
+        assert_eq!(busy["after"]["value"], "70.0%");
+        assert!(busy["delta"].is_null());
+    }
+}
+
+#[test]
 fn withholds_incomparable_deltas_and_never_replaces_a_report() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

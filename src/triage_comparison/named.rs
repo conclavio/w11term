@@ -1,7 +1,7 @@
 use super::{Change, Kind, Scope, check_complete, same_recipe};
 use crate::ssh::{
     TriageDelta, TriageReport,
-    triage::{DiskRows, Metric, PeakReading, interface_peaks},
+    triage::{DiskRows, Metric, NamedPeaks, PeakReading, Sample, cpu_peaks, interface_peaks},
 };
 use std::collections::BTreeSet;
 
@@ -16,7 +16,10 @@ impl NamedChange {
     pub fn value(&self, side: usize) -> Option<String> {
         let value = self.readings[side]?.value;
         Some(match self.metric {
-            Metric::DeviceBusy => format!("{value:.1}%"),
+            Metric::DeviceBusy
+            | Metric::LogicalCpuBusy
+            | Metric::LogicalCpuIoWait
+            | Metric::LogicalCpuSteal => format!("{value:.1}%"),
             Metric::IoLatency => format!("{value:.2} ms"),
             Metric::InterfaceReceive | Metric::InterfaceTransmit | Metric::InterfaceTraffic => {
                 format!("{value:.2} KiB/s")
@@ -31,9 +34,11 @@ impl NamedChange {
 }
 
 pub(super) fn changes(reports: [&TriageReport; 2], same_target: bool, scope: Scope) -> Vec<Change> {
-    let (probe_id, disks) = match scope {
-        Scope::Disks => ("iostat", true),
-        Scope::Interfaces => ("sar-dev", false),
+    type ReadPeaks = for<'a> fn(&'a Sample) -> NamedPeaks<'a>;
+    let (probe_id, read): (&str, ReadPeaks) = match scope {
+        Scope::Disks => ("iostat", |sample| DiskRows::new(sample).peaks_by_device()),
+        Scope::Interfaces => ("sar-dev", interface_peaks),
+        Scope::Cpus => ("mpstat", cpu_peaks),
         Scope::Summary => return Vec::new(),
     };
     let probe = reports[0]
@@ -47,18 +52,15 @@ pub(super) fn changes(reports: [&TriageReport; 2], same_target: bool, scope: Sco
         && reports.iter().all(|report| {
             check_complete(report, probe) && report.collection.samples[probe].exit_status == Some(0)
         });
-    let tables = reports.map(|report| {
-        let sample = &report.collection.samples[probe];
-        if disks {
-            DiskRows::new(sample).peaks_by_device()
-        } else {
-            interface_peaks(sample)
-        }
-    });
+    let tables = reports.map(|report| read(&report.collection.samples[probe]));
     let keys: BTreeSet<_> = tables
         .iter()
         .flat_map(|table| table.keys().copied())
         .collect();
+    let mut keys: Vec<_> = keys.into_iter().collect();
+    if scope == Scope::Cpus {
+        keys.sort_by_key(|&(name, metric)| (cpu_id(name), name, metric));
+    }
     keys.into_iter()
         .map(|key @ (name, metric)| {
             let [before, after] = tables.each_ref().map(|table| table.get(&key).copied());
@@ -81,4 +83,8 @@ pub(super) fn changes(reports: [&TriageReport; 2], same_target: bool, scope: Sco
             }
         })
         .collect()
+}
+
+pub(super) fn cpu_id(name: &str) -> u32 {
+    name.parse().expect("mpstat rows contain numeric CPU IDs")
 }

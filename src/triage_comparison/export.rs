@@ -65,6 +65,7 @@ impl Comparison {
             Scope::Summary => "Source output for changed checks",
             Scope::Disks => "Source output for disk measurements",
             Scope::Interfaces => "Source output for interface measurements",
+            Scope::Cpus => "Source output for logical CPU measurements",
         };
         writeln!(output, "\n{source}")?;
         for probe in 0..self.reports[0].target.probes.len() {

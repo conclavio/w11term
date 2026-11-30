@@ -61,6 +61,9 @@ pub enum Metric {
     InterfaceTraffic,
     TcpRetransmits,
     TcpInputErrors,
+    LogicalCpuBusy,
+    LogicalCpuIoWait,
+    LogicalCpuSteal,
 }
 
 impl Metric {
@@ -79,6 +82,9 @@ impl Metric {
             Self::InterfaceTraffic => "Peak interface traffic",
             Self::TcpRetransmits => "Peak TCP retransmits",
             Self::TcpInputErrors => "Peak TCP input errors",
+            Self::LogicalCpuBusy => "Peak busy time",
+            Self::LogicalCpuIoWait => "Peak I/O wait",
+            Self::LogicalCpuSteal => "Peak steal time",
         }
     }
 
@@ -89,12 +95,17 @@ impl Metric {
             Self::DeviceBusy | Self::DiskQueue | Self::IoLatency => "iostat",
             Self::InterfaceReceive | Self::InterfaceTransmit | Self::InterfaceTraffic => "sar-dev",
             Self::TcpRetransmits | Self::TcpInputErrors => "sar-tcp",
+            Self::LogicalCpuBusy | Self::LogicalCpuIoWait | Self::LogicalCpuSteal => "mpstat",
         }
     }
 
     pub(crate) fn unit(self) -> Unit {
         match self {
-            Self::CpuBusy | Self::DeviceBusy => Unit::Percent,
+            Self::CpuBusy
+            | Self::DeviceBusy
+            | Self::LogicalCpuBusy
+            | Self::LogicalCpuIoWait
+            | Self::LogicalCpuSteal => Unit::Percent,
             Self::RunnableTasks => Unit::Tasks,
             Self::SwapIn
             | Self::SwapOut
@@ -319,6 +330,7 @@ enum Table {
     Device,
     Interface,
     Tcp,
+    LogicalCpu,
 }
 
 struct Row<'a> {
@@ -360,7 +372,7 @@ fn rows(sample: &Sample, table: Table) -> Vec<Row<'_>> {
     let mut result = Vec::new();
     for (line, text) in lines(sample) {
         let words: Vec<_> = text.split_ascii_whitespace().collect();
-        let cells = if matches!(table, Table::Interface | Table::Tcp) {
+        let cells = if matches!(table, Table::Interface | Table::Tcp | Table::LogicalCpu) {
             let Some(cells) = clock_prefix(&words) else {
                 continue;
             };
@@ -376,6 +388,7 @@ fn rows(sample: &Sample, table: Table) -> Vec<Row<'_>> {
             Table::Device => matches!(*first, "Device" | "Device:"),
             Table::Interface => *first == "IFACE",
             Table::Tcp => cells.contains(&"retrans/s"),
+            Table::LogicalCpu => *first == "CPU",
         };
         if is_header {
             header = Some(Rc::from(cells));
@@ -388,13 +401,16 @@ fn rows(sample: &Sample, table: Table) -> Vec<Row<'_>> {
         let Some(columns) = header.as_ref() else {
             continue;
         };
-        let numeric_cells = if matches!(table, Table::Device | Table::Interface) {
-            if numeric(first).is_some() {
-                continue;
+        let numeric_cells = match table {
+            Table::Device | Table::Interface if numeric(first).is_none() => rest,
+            Table::LogicalCpu
+                if first.bytes().all(|byte| byte.is_ascii_digit())
+                    && first.parse::<u32>().is_ok() =>
+            {
+                rest
             }
-            rest
-        } else {
-            cells
+            Table::Vmstat | Table::Tcp => cells,
+            _ => continue,
         };
         if columns.len() == cells.len() && numeric_cells.iter().all(|cell| numeric(cell).is_some())
         {
@@ -680,6 +696,32 @@ pub(crate) fn interface_peaks(sample: &Sample) -> NamedPeaks<'_> {
         &INTERFACE_METRICS,
         interface_value,
     )
+}
+
+pub(crate) fn cpu_peaks(sample: &Sample) -> NamedPeaks<'_> {
+    named_peaks(
+        &rows(sample, Table::LogicalCpu),
+        &[
+            Metric::LogicalCpuBusy,
+            Metric::LogicalCpuIoWait,
+            Metric::LogicalCpuSteal,
+        ],
+        cpu_value,
+    )
+}
+
+fn cpu_value(row: &Row<'_>, metric: Metric) -> Option<f64> {
+    let percent = |column| row.value(column).filter(|&value| value <= 100.0);
+    match metric {
+        Metric::LogicalCpuBusy => {
+            let non_busy = percent("%idle")? + percent("%iowait")? + percent("%steal")?;
+            // Each term is independently rounded to hundredths by mpstat.
+            (non_busy <= 100.015).then_some((100.0 - non_busy).max(0.0))
+        }
+        Metric::LogicalCpuIoWait => percent("%iowait"),
+        Metric::LogicalCpuSteal => percent("%steal"),
+        _ => None,
+    }
 }
 
 fn interface_value(row: &Row<'_>, metric: Metric) -> Option<f64> {

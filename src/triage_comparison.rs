@@ -26,13 +26,15 @@ pub enum Scope {
     Summary,
     Disks,
     Interfaces,
+    Cpus,
 }
 
 impl Scope {
-    pub const CHOICES: [(&'static str, Self); 3] = [
+    pub const CHOICES: [(&'static str, Self); 4] = [
         ("Summary changes", Self::Summary),
         ("Disk devices", Self::Disks),
         ("Network interfaces", Self::Interfaces),
+        ("Logical CPUs", Self::Cpus),
     ];
 
     pub fn list_label(self) -> &'static str {
@@ -40,6 +42,7 @@ impl Scope {
             Self::Summary => "Triage report changes",
             Self::Disks => "Disk measurements",
             Self::Interfaces => "Interface measurements",
+            Self::Cpus => "Logical CPU measurements",
         }
     }
 
@@ -48,6 +51,7 @@ impl Scope {
             Self::Summary => "No changes in check coverage or reported observations.",
             Self::Disks => "No iostat device measurements were recognized.",
             Self::Interfaces => "No sar interface measurements were recognized.",
+            Self::Cpus => "No mpstat logical CPU measurements were recognized.",
         }
     }
 
@@ -230,6 +234,13 @@ impl Comparison {
                 .zip(indices)
                 .find_map(|(report, index)| index.map(|index| &report.findings[index]))
                 .map_or_else(|| probe.id.clone(), |finding| finding.label.clone()),
+            Kind::Named(reading) if self.scope == Scope::Cpus => {
+                format!(
+                    "CPU {} · {}",
+                    named::cpu_id(&reading.name),
+                    reading.metric.label()
+                )
+            }
             Kind::Named(reading) => {
                 format!(
                     "{} · {}",

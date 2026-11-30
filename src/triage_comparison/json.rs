@@ -13,13 +13,14 @@ impl Comparison {
             .iter()
             .map(|change| {
                 let [before, after] = [0, 1].map(|side| self.change_side(change, side));
-                let (disk, interface) = match (&change.kind, self.scope) {
+                let (disk, interface, cpu) = match (&change.kind, self.scope) {
                     (Kind::Named(reading), Scope::Disks) => (
                         Some(DiskDetails {
                             device: &reading.name,
                             metric: reading.metric,
                             comparable: reading.comparable,
                         }),
+                        None,
                         None,
                     ),
                     (Kind::Named(reading), Scope::Interfaces) => (
@@ -29,8 +30,18 @@ impl Comparison {
                             metric: reading.metric,
                             comparable: reading.comparable,
                         }),
+                        None,
                     ),
-                    _ => (None, None),
+                    (Kind::Named(reading), Scope::Cpus) => (
+                        None,
+                        None,
+                        Some(CpuDetails {
+                            id: super::named::cpu_id(&reading.name),
+                            metric: reading.metric,
+                            comparable: reading.comparable,
+                        }),
+                    ),
+                    _ => (None, None, None),
                 };
                 ChangeReport {
                     probe_id: &self.reports[0].target.probes[change.probe].id,
@@ -40,6 +51,7 @@ impl Comparison {
                     },
                     disk,
                     interface,
+                    cpu,
                     title: self.title(change),
                     before,
                     after,
@@ -127,6 +139,8 @@ struct ChangeReport<'a> {
     disk: Option<DiskDetails<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     interface: Option<InterfaceDetails<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cpu: Option<CpuDetails>,
     title: String,
     before: ChangeSide<'a>,
     after: ChangeSide<'a>,
@@ -143,6 +157,13 @@ struct DiskDetails<'a> {
 #[derive(Serialize)]
 struct InterfaceDetails<'a> {
     name: &'a str,
+    metric: Metric,
+    comparable: bool,
+}
+
+#[derive(Serialize)]
+struct CpuDetails {
+    id: u32,
     metric: Metric,
     comparable: bool,
 }

@@ -14,7 +14,7 @@ mod findings;
 pub(crate) mod packet_capture;
 pub(crate) mod syscall_capture;
 pub use findings::{Delta, Finding, Metric, Resource};
-pub(crate) use findings::{DiskRows, PeakReading, Unit, interface_peaks};
+pub(crate) use findings::{DiskRows, NamedPeaks, PeakReading, Unit, cpu_peaks, interface_peaks};
 
 pub(crate) const DEADLINE: Duration = Duration::from_secs(60);
 const STREAM_BYTES: usize = 16 * 1024;

@@ -619,6 +619,12 @@ async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
         unreachable!()
     };
     let uptime = STANDARD.encode("08:59:58 up 2 days, 1 user, load average: 0.00, 0.00, 0.00");
+    let mpstat = STANDARD.encode(concat!(
+        "08:59:58 CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle\n",
+        "08:59:59 2 20 0 20 3 0 0 2 0 0 55\n",
+        "08:59:59 0 30 0 40 1 0 0 0 0 0 29\n",
+        "09:00:01 2 10 0 10 6 0 0 4 0 0 70\n",
+    ));
     let iostat = STANDARD.encode(concat!(
         "Device r/s await aqu-sz %util\n",
         "sda 3 2.00 0.50 20\n",
@@ -634,6 +640,16 @@ async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
     let stopped = TRIAGE_RESPONSE
         .replacen("\t124\n", "\t143\tstopped\n", 1)
         .replacen("dXB0aW1lCg==", &uptime, 1)
+        .replacen(
+            "mpstat\t1000\t1010\t127\t\t\n",
+            &format!("mpstat\t1000\t2000\t0\t{mpstat}\t\n"),
+            1,
+        )
+        .replacen(
+            "pidstat\t1000\t2000\t0\t\t\n",
+            "pidstat\t1000\t1010\t127\t\t\n",
+            1,
+        )
         .replacen(
             "iostat\t1000\t2000\t0\t\t\n",
             &format!("iostat\t1000\t2000\t0\t{iostat}\t\n"),

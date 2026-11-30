@@ -161,7 +161,9 @@ try {
     $iostat.stdout.text = $iostat.stdout.text.Replace('sdb 2 1.00 0.10 19', 'sdb 2 9.00 0.50 85')
     $interfaces = $saved.collection.samples | Where-Object id -eq 'sar-dev'
     $interfaces.stdout.text = $interfaces.stdout.text.Replace('09:00:01 eth0 10.00 3.00', '09:00:01 eth0 10.00 29.00')
-    ($saved.target.probes | Where-Object id -eq 'mpstat').sampling = 'Updated interval sampling'
+    $mpstat = $saved.collection.samples | Where-Object id -eq 'mpstat'
+    $mpstat.stdout.text = $mpstat.stdout.text.Replace('09:00:01 2 10 0 10 6 0 0 4 0 0 70', '09:00:01 2 40 0 30 4 0 0 5 0 0 21')
+    ($saved.target.probes | Where-Object id -eq 'pidstat').sampling = 'Updated interval sampling'
     [IO.File]::WriteAllText($afterReport, ($saved | ConvertTo-Json -Depth 16))
     Click 'Compare reports'
     $open = Wait-Until 'owned after report dialog' { Find-OwnedDialog 'Choose after triage report' }
@@ -174,7 +176,7 @@ try {
         (Find-Element "After${dot}OK${dot}Exit 0") -and
         (Find-Element 'Operation not permitted')
     }
-    Select-TriageChange 'mpstat check or sampling changed'
+    Select-TriageChange 'pidstat check or sampling changed'
     $null = Wait-Until 'sampling changes are visible with the probe commands' {
         (Find-Element 'Updated interval sampling') -and (Find-Element "After${dot}Utility missing${dot}Exit 127")
     }
@@ -326,6 +328,20 @@ try {
     }
     Click 'Swap reports'
     $null = Wait-Until 'original report order restored in interface view' { Find-Element "Before${dot}20.00 KiB/s" }
+    Select-TriageView 'Logical CPUs' 'Logical CPU measurements'
+    Select-TriageChange "CPU 2${dot}Peak busy time${dot}+30.0 pp"
+    $null = Wait-Until 'logical CPU comparison shows each peak interval' {
+        (Find-Element "Before${dot}40.0%") -and (Find-Element "After${dot}70.0%") -and
+        (Find-Element "$beforeTime 2 20 0 20 3 0 0 2 0 0 55") -and
+        (Find-Element "$afterTime 2 40 0 30 4 0 0 5 0 0 21")
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'logical CPU comparison retains the selected CPU after swapping' {
+        (Find-Element "CPU 2${dot}Peak busy time${dot}-30.0 pp") -and
+        (Find-Element "Before${dot}70.0%") -and (Find-Element "After${dot}40.0%")
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'original report order restored in CPU view' { Find-Element "Before${dot}40.0%" }
     Select-TriageView 'Summary changes' 'Triage report changes'
     Select-TriageChange "Peak CPU busy${dot}+32.0 pp"
     Click ('Review comparison with OpenRouter' + [char]0x2026)
