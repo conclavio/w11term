@@ -44,7 +44,7 @@ impl Report {
                 "Source history was stale when saved",
             ),
             Source::Recording(_) => (
-                "Timed recording".into(),
+                TIMED_RECORDING_NAME.into(),
                 "Recording missed its final sample",
             ),
         };

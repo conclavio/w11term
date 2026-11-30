@@ -1,4 +1,5 @@
 use super::*;
+use super::{report::RecordedHistory, resource_history::saved_view};
 use std::path::{Path, PathBuf};
 use w11term::{
     diagnostic_history::Kind,
@@ -16,11 +17,15 @@ pub(super) const TITLE: &str = "SSH Health history comparison";
 const SWAP: &str = "Swap Before and After histories";
 const SAVE: &str = "Save reopenable SSH Health history comparison…";
 const MARKDOWN: &str = "Export history comparison as Markdown…";
+pub(super) const COMPARE_RECORDING: &str = "Compare with saved SSH Health history…";
 const PAGE_SIZE: usize = 20;
 const SIDES: [&str; 2] = ["Before", "After"];
 
 pub enum Action {
     Loaded(Arc<()>, Result<Option<Box<Browser>>, String>),
+    ChooseRecordingBaseline(Arc<()>),
+    RecordingCompared(Arc<()>, Result<Option<Box<Browser>>, String>),
+    ReturnToRecording(Arc<()>),
     Change(Arc<()>, Change),
     Save(Arc<()>, Export),
 }
@@ -55,10 +60,18 @@ impl State {
     }
 
     pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        let mut back = None;
         let (body, action) = match self {
             Self::Loading(_) => (caption("Opening SSH Health histories…").into(), None),
             Self::Failed(error) => (caption(&display(error)).into(), None),
             Self::Ready(browser) => {
+                if browser.return_recording.is_some() {
+                    let visit = browser.visit.clone();
+                    back = Some((
+                        "Return to SSH Health recording",
+                        ctx.callback(move |_| message(Action::ReturnToRecording(visit.clone()))),
+                    ));
+                }
                 let visit = browser.visit.clone();
                 let archive = visit.clone();
                 let actions = StackPanel::new()
@@ -100,7 +113,7 @@ impl State {
                         "Close SSH Health history comparison",
                         ctx.callback(|_| Message::Health(super::Action::Close)),
                         action,
-                        None,
+                        back,
                         ctx,
                     )),
                 Border::new()
@@ -120,12 +133,17 @@ struct Row {
 enum Source {
     Histories([PathBuf; 2]),
     Archive(PathBuf),
+    Recording {
+        baseline: PathBuf,
+        report: Arc<RecordedHistory>,
+    },
 }
 
 pub struct Browser {
     visit: Arc<()>,
     model: Arc<Comparison>,
     source: Source,
+    return_recording: Option<Box<saved_view::State>>,
     headers: [HistoryHeader; 2],
     rows: Vec<Row>,
     visible: Vec<usize>,
@@ -143,6 +161,11 @@ impl Browser {
         let model = match &source {
             Source::Histories([before, after]) => Comparison::open(before, after)?,
             Source::Archive(path) => Comparison::open_archive(path)?,
+            Source::Recording { baseline, report } => {
+                let mut data = Vec::new();
+                report.write(&mut data)?;
+                Comparison::open_recording(baseline, data)?
+            }
         };
         let headers = model.headers();
         let rows: Vec<_> = model.measurements().into_iter().map(Row::new).collect();
@@ -150,6 +173,7 @@ impl Browser {
             visit,
             model: Arc::new(model),
             source,
+            return_recording: None,
             headers,
             group: rows.first().map_or(0, |row| row.group),
             rows,
@@ -250,6 +274,7 @@ impl Browser {
                 caption(&display(&path.to_string_lossy())).into(),
                 [None, None],
             ),
+            Source::Recording { baseline, .. } => (View::empty(), [Some(baseline.as_path()), None]),
         };
         StackPanel::new().spacing(9.0).children((
             archive,
@@ -504,7 +529,7 @@ fn metadata(
         ))
 }
 
-fn message(action: Action) -> Message {
+pub(super) fn message(action: Action) -> Message {
     Message::Health(super::Action::HistoryComparison(action))
 }
 
@@ -557,6 +582,69 @@ impl TerminalApp {
         );
     }
 
+    fn choose_recording_baseline(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
+        let Some(owner) = self
+            .keyboard
+            .hwnd()
+            .filter(|_| self.export.pending.is_none())
+        else {
+            return;
+        };
+        let Some(saved::ViewState::History(saved_view::State::Ready {
+            visit: current,
+            loaded,
+            baseline_picker,
+            baseline_error,
+            ..
+        })) = &mut self.health.saved
+        else {
+            return;
+        };
+        let Some(report) = loaded
+            .recording()
+            .filter(|_| Arc::ptr_eq(current, visit) && baseline_picker.is_none())
+            .cloned()
+        else {
+            return;
+        };
+        let owner = owner.0 as usize;
+        let ticket = Arc::new(());
+        *baseline_picker = Some(ticket.clone());
+        *baseline_error = None;
+        let rejected = message(Action::RecordingCompared(
+            ticket.clone(),
+            Err("SSH Health history comparison worker unavailable".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |scope| {
+                let load = || -> anyhow::Result<_> {
+                    if scope.is_cancelled() {
+                        return Ok(None);
+                    }
+                    let Some(selection) =
+                        file_picker::pick(owner, file_picker::Purpose::OpenHealthHistoryBaseline)?
+                    else {
+                        return Ok(None);
+                    };
+                    if scope.is_cancelled() {
+                        return Ok(None);
+                    }
+                    Browser::open(
+                        ticket.clone(),
+                        Source::Recording {
+                            baseline: selection.path,
+                            report,
+                        },
+                    )
+                    .map(Some)
+                };
+                let result = load().map_err(|error| format!("{error:#}"));
+                message(Action::RecordingCompared(ticket, result))
+            },
+            rejected,
+        );
+    }
+
     pub(super) fn health_history_comparison_action(
         &mut self,
         action: Action,
@@ -591,6 +679,7 @@ impl TerminalApp {
                                     ctx,
                                 );
                             }
+                            Source::Recording { .. } => {}
                         }
                         State::Ready(browser)
                     }
@@ -600,6 +689,50 @@ impl TerminalApp {
                     Err(error) => State::Failed(error),
                 };
                 self.health.saved = Some(saved::ViewState::HistoryComparison(state));
+            }
+            Action::ChooseRecordingBaseline(visit) => self.choose_recording_baseline(&visit, ctx),
+            Action::RecordingCompared(ticket, result) => {
+                let Some(saved::ViewState::History(saved_view::State::Ready {
+                    baseline_picker,
+                    baseline_error,
+                    ..
+                })) = &mut self.health.saved
+                else {
+                    return;
+                };
+                if !baseline_picker
+                    .as_ref()
+                    .is_some_and(|pending| Arc::ptr_eq(pending, &ticket))
+                {
+                    return;
+                }
+                *baseline_picker = None;
+                match result {
+                    Ok(Some(mut browser)) => {
+                        if let Some(saved::ViewState::History(recording)) = self.health.saved.take()
+                        {
+                            browser.return_recording = Some(Box::new(recording));
+                            self.health.saved =
+                                Some(saved::ViewState::HistoryComparison(State::Ready(browser)));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        *baseline_error = Some(format!(
+                            "Could not compare SSH Health histories · {}",
+                            display(&error)
+                        ));
+                    }
+                }
+            }
+            Action::ReturnToRecording(visit) => {
+                if let Some(saved::ViewState::HistoryComparison(State::Ready(browser))) =
+                    &mut self.health.saved
+                    && Arc::ptr_eq(&visit, &browser.visit)
+                    && let Some(recording) = browser.return_recording.take()
+                {
+                    self.health.saved = Some(saved::ViewState::History(*recording));
+                }
             }
             Action::Change(visit, change) => {
                 let Some(saved::ViewState::HistoryComparison(State::Ready(browser))) =

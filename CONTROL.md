@@ -2127,6 +2127,8 @@ The SSH Health sidebar offers **Record SSH Health history** beside the sample ti
 
 **Inspect SSH Health recording** opens the completed recording in the history viewer. You can compare its intervals, export an interval comparison, or save the recording as a history file from there.
 
+Use **Compare with saved SSH Health history…** to compare a completed recording against a saved baseline before writing a history file. The comparison can save both inputs in a single archive.
+
 Run `w11term-cli ssh-health-record --pane ID --seconds SECONDS [--connection-generation N] [--output-file PATH]` to collect a fresh history from an authenticated Linux SSH pane. Choose a multiple of five seconds from 5 through 115. The first sample starts immediately and a sample starts every five seconds through the requested duration. The command uses sibling SSH channels and works with the sidebar closed. You can keep typing in the pane, or use another tab. Each SSH transport supports one recording at a time.
 
 The reply contains the same history and Windows-offset timestamps as the retained report, plus `successful_samples` and `missed_samples`. With `--output-file`, the CLI saves a new history file and returns `history_path`. Reopen it from Diagnostics or with `w11term --open-health-history PATH`. An unsuccessful first probe or a disconnected or replaced SSH connection ends the request with an error. Later probe failures leave gaps between successful samples, and a missed final sample marks the last retained reading stale. Closing the CLI during collection cancels the recording.

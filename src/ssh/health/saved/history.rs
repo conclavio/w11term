@@ -14,8 +14,8 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 mod archive;
 mod compare;
-pub use archive::ComparisonArchive;
 pub(super) use archive::{ARCHIVE_FILE_LIMIT, ARCHIVE_KIND};
+pub use archive::{ComparisonArchive, TIMED_RECORDING_NAME};
 pub use compare::{
     CheckReport, Comparison, DEFAULT_MIN_SAMPLES, HistoryHeader, Measurement, Metric, PeakBudget,
     PeakMetric, PeakReport, RESOURCE_GROUPS, Resource, Side, Unit, format_sample_time,

@@ -272,6 +272,7 @@ impl TerminalApp {
                 if let Some(saved::ViewState::History(saved_view::State::Ready {
                     visit: current,
                     loaded,
+                    baseline_picker: None,
                     ..
                 })) = &self.health.saved
                     && Arc::ptr_eq(current, &visit)

@@ -240,6 +240,60 @@ try {
         !$inspectionReport.Contains("Before 25%" + $dot + "After Unavailable") -or $inspectionReport.Contains($State)) {
         throw 'The interval report did not identify the unsaved recording and retain its gap'
     }
+    $compareRecording = 'Compare with saved SSH Health history' + [char]0x2026
+    $chooseRecordingBaseline = 'Choose baseline SSH Health history'
+    Click-HealthSnapshot $compareRecording
+    $baselineDialog = Wait-OwnedDialog $chooseRecordingBaseline
+    $null = Wait-Until 'cancel selecting a recording baseline' { [FixtureDialog]::ClickButton($baselineDialog, 2) }
+    $null = Wait-Until 'the original interval is still on screen after cancel' {
+        !(Find-OwnedDialog $chooseRecordingBaseline) -and
+            (Find-Element 'No readings were recorded in this interval.')
+    }
+    Click-HealthSnapshot $compareRecording
+    $baselineDialog = Wait-OwnedDialog $chooseRecordingBaseline
+    Select-DialogItem $baselineDialog ([IO.Path]::GetFileName($controlSnapshot))
+    $null = Wait-Until 'submit a snapshot in the history picker' { [FixtureDialog]::ClickButton($baselineDialog, 1) }
+    $null = Wait-Until 'reject an incompatible baseline while keeping the recording visible' {
+        (Find-Element 'No readings were recorded in this interval.') -and
+            (Get-NativeTextLabels | Where-Object { $_.StartsWith('Could not compare SSH Health histories') })
+    }
+    $recordingBaselineName = 'recording-baseline.json'
+    $recordingBaselinePath = Join-Path $State $recordingBaselineName
+    $recordingBaseline = [IO.File]::ReadAllText($recordedPath) | ConvertFrom-Json
+    $recordingBaseline.buckets[-1].peaks.memory.ram_used_percent = 43
+    [IO.File]::WriteAllText($recordingBaselinePath, (ConvertTo-Json -InputObject $recordingBaseline -Depth 16))
+    Click-HealthSnapshot $compareRecording
+    $baselineDialog = Wait-OwnedDialog $chooseRecordingBaseline
+    Select-DialogItem $baselineDialog $recordingBaselineName
+    $null = Wait-Until 'open the saved baseline for the unsaved recording' {
+        [FixtureDialog]::ClickButton($baselineDialog, 1)
+    }
+    $null = Wait-Until 'the baseline is Before and the recording is After' {
+        (Find-Element 'SSH Health history comparison') -and
+            (Find-Element ('Before' + $dot + $recordingBaselineName)) -and
+            (Find-Element ('After' + $dot + 'Timed recording'))
+    }
+    Select-NativeComboItem 'History resource group' 'Memory' -Close
+    $null = Wait-Until 'the history comparison shows the recorded RAM change' {
+        Find-Element ("Before 43%" + $dot + "After 25%" + $dot + "Change $([char]0x2212)18 pp")
+    }
+    [IO.File]::Move($recordingBaselinePath, "$recordingBaselinePath.moved")
+    $recordingPairName = 'unsaved-recording-pair.json'
+    $recordingPairPath = Join-Path $State $recordingPairName
+    Click-HealthSnapshot ('Save reopenable SSH Health history comparison' + [char]0x2026)
+    Save-Json (Wait-OwnedDialog 'Save SSH Health history comparison') $recordingPairName 'ssh-health-history-comparison.json'
+    $recordingPair = [IO.File]::ReadAllText($recordingPairPath) | ConvertFrom-Json
+    $recordingDifferences = & $Cli compare-ssh-health-history $recordingPairPath --changes-only | ConvertFrom-Json
+    $ramDelta = $recordingDifferences.measurements | Where-Object { $_.metric -ceq 'ram_used' }
+    if ($LASTEXITCODE -ne 0 -or $recordingPair.before.name -cne $recordingBaselineName -or
+        $recordingPair.after.name -cne 'Timed recording' -or $ramDelta.delta -cne '-18') {
+        throw 'The archive could not reproduce the baseline and the unsaved recording without the source file'
+    }
+    Click-HealthSnapshot 'Return to SSH Health recording'
+    $null = Wait-Until 'return restores the chosen interval and its baseline' {
+        (Find-Element 'SSH Health recording') -and (Find-Element 'No readings were recorded in this interval.') -and
+            (Find-Element ("RAM used" + $dot + "Before 25%" + $dot + "After Unavailable"))
+    }
     Click-HealthSnapshot $saveRecording
     $sidebarRecordingName = 'sidebar-recorded-health.json'
     Save-Json (Wait-OwnedDialog 'Save SSH Health history') $sidebarRecordingName 'ssh-health-history.json'

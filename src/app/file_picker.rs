@@ -75,6 +75,7 @@ pub(super) enum Purpose {
     SshHealthHistoryComparisonArchive,
     SshHealthHistoryComparisonMarkdown,
     OpenHealthBaseline,
+    OpenHealthHistoryBaseline,
     GroupJsonReport(String),
     GroupRunComparison(String),
     FolderComparison,
@@ -317,6 +318,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::OpenRecording
                 | Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenHealthBaseline
+                | Purpose::OpenHealthHistoryBaseline
                 | Purpose::OpenTriageReport(_)
                 | Purpose::VerifyRawPerfData(_)
                 | Purpose::CompareTriageReport(_)
@@ -474,11 +476,24 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 None
             }
-            Purpose::OpenHealthBaseline => {
+            Purpose::OpenHealthBaseline | Purpose::OpenHealthHistoryBaseline => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-                dialog.SetTitle(w!("Choose baseline SSH Health snapshot"))?;
+                let (title, name) = if matches!(purpose, Purpose::OpenHealthHistoryBaseline) {
+                    #[cfg(feature = "ui-smoke")]
+                    fixture_picker_folder(&dialog, "W11TERM_HEALTH_PICKER_SMOKE_DIR")?;
+                    (
+                        w!("Choose baseline SSH Health history"),
+                        w!("SSH Health histories"),
+                    )
+                } else {
+                    (
+                        w!("Choose baseline SSH Health snapshot"),
+                        w!("SSH Health snapshots"),
+                    )
+                };
+                dialog.SetTitle(title)?;
                 dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-                    pszName: w!("SSH Health snapshots"),
+                    pszName: name,
                     pszSpec: w!("*.json"),
                 }])?;
                 options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;

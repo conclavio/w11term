@@ -1,7 +1,10 @@
 use super::{import::Opened, *};
 use crate::app::health::{recording, report::RecordedHistory};
 use std::path::PathBuf;
-use w11term::{diagnostic_history::Kind, ssh::health::saved::display};
+use w11term::{
+    diagnostic_history::Kind,
+    ssh::health::saved::{display, history::TIMED_RECORDING_NAME},
+};
 
 mod interval;
 mod peaks;
@@ -94,7 +97,7 @@ impl Loaded {
                     POLL.as_secs()
                 ),
             ),
-            Source::Recording(report) => ("Timed recording".into(), report.sample_summary()),
+            Source::Recording(report) => (TIMED_RECORDING_NAME.into(), report.sample_summary()),
         };
         let info = [
             KeyedView::new("endpoint", caption(&self.doc.endpoint)),
@@ -227,6 +230,8 @@ pub(in crate::app::health) enum State {
         loaded: Box<Loaded>,
         expanded: [bool; SECTIONS.len()],
         inspection: Inspection,
+        baseline_picker: Option<Arc<()>>,
+        baseline_error: Option<String>,
     },
     Failed {
         visit: Arc<()>,
@@ -237,10 +242,12 @@ pub(in crate::app::health) enum State {
 
 impl State {
     pub(in crate::app::health) fn pending(&self) -> Option<Arc<()>> {
-        if let Self::Loading { visit, .. } = self {
-            Some(visit.clone())
-        } else {
-            None
+        match self {
+            Self::Loading { visit, .. } => Some(visit.clone()),
+            Self::Ready {
+                baseline_picker, ..
+            } => baseline_picker.clone(),
+            Self::Failed { .. } => None,
         }
     }
 
@@ -284,19 +291,49 @@ impl State {
                 loaded,
                 expanded,
                 inspection,
+                baseline_picker,
+                baseline_error,
             } => {
+                let enabled = export_idle && baseline_picker.is_none();
+                let body = loaded.view(visit, expanded, *inspection, enabled, ctx);
                 if loaded.recording().is_some() {
-                    let visit = visit.clone();
-                    action = Some(saved::comparison_button(
-                        recording::SAVE,
-                        "\u{e74e}",
-                        export_idle,
-                        ctx.callback(move |_| {
-                            recording::message(recording::Action::SaveInspection(visit.clone()))
-                        }),
-                    ));
+                    let compare = visit.clone();
+                    let save = visit.clone();
+                    action = Some(
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .children((
+                                saved::comparison_button(
+                                    history_comparison::COMPARE_RECORDING,
+                                    "\u{e8ab}",
+                                    enabled,
+                                    ctx.callback(move |_| {
+                                        history_comparison::message(
+                                            history_comparison::Action::ChooseRecordingBaseline(
+                                                compare.clone(),
+                                            ),
+                                        )
+                                    }),
+                                ),
+                                saved::comparison_button(
+                                    recording::SAVE,
+                                    "\u{e74e}",
+                                    enabled,
+                                    ctx.callback(move |_| {
+                                        recording::message(recording::Action::SaveInspection(
+                                            save.clone(),
+                                        ))
+                                    }),
+                                ),
+                            )),
+                    );
                 }
-                loaded.view(visit, expanded, *inspection, export_idle, ctx)
+                StackPanel::new().spacing(5.0).keyed_children(
+                    baseline_error
+                        .iter()
+                        .map(|error| KeyedView::new("baseline-error", caption(error)))
+                        .chain([KeyedView::new("history", body)]),
+                )
             }
             Self::Failed { error, .. } => caption(&display(error)).into(),
         };
@@ -411,6 +448,8 @@ impl TerminalApp {
                         baseline: None,
                         changes_only: false,
                     },
+                    baseline_picker: None,
+                    baseline_error: None,
                 }
             }
             Ok(None) => State::Failed {

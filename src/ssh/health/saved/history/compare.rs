@@ -248,6 +248,10 @@ impl Comparison {
         Self::from_archive(ComparisonArchive::open(path)?)
     }
 
+    pub fn open_recording(baseline: &Path, recording: Vec<u8>) -> Result<Self> {
+        Self::from_archive(ComparisonArchive::from_recording(baseline, recording)?)
+    }
+
     fn from_archive(archive: ComparisonArchive) -> Result<Self> {
         let [before, after] = archive.histories()?;
         Ok(Self {

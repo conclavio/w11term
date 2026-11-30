@@ -972,6 +972,8 @@ Choose **Record SSH Health history** beside **Last sampled**, then pick a durati
 
 Choose **Inspect SSH Health recording** to view the charts and compare intervals before saving. You can export an interval comparison as Markdown or save the full JSON from the viewer. **Back** returns to live Health and keeps the completed recording available.
 
+From the recording viewer, choose **Compare with saved SSH Health history…** to use an earlier history as Before and the current recording as After. You can export the comparison as Markdown or save a reopenable archive with both inputs. **Back** returns to the same interval in the recording viewer.
+
 Use `w11term-cli ssh-health-record --pane ID --seconds 30 --output-file health.json` to record from a script. [Timed SSH Health recordings](CONTROL.md#record-ssh-health-for-a-fixed-duration)
 
 Use `w11term-cli compare-ssh-health-history before.json after.json --changes-only` to compare peak readings and sample coverage across two saved histories. The offline JSON report includes the Windows time and offset of each peak. Add `--format markdown` for a shareable report. [Compare saved SSH Health histories](CONTROL.md#compare-saved-ssh-health-histories)
