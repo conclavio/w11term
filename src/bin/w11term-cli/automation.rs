@@ -46,6 +46,7 @@ pub(super) fn parse(
     let mut overwrite = false;
     let mut output_path = None;
     let mut processes = false;
+    let mut recording_seconds = None;
     let mut exit_token = None;
     let mut attempt_token = None;
     let mut retry_token = None;
@@ -113,6 +114,7 @@ pub(super) fn parse(
                             | "interrupt-command"
                             | "ssh-health-snapshot"
                             | "ssh-health-history"
+                            | "ssh-health-record"
                     ) =>
             {
                 ensure!(pane.is_none(), "specify --pane only once");
@@ -402,11 +404,22 @@ pub(super) fn parse(
                 ensure!(!processes, "specify --processes only once");
                 processes = true;
             }
+            "--seconds" if verb == "ssh-health-record" => {
+                ensure!(recording_seconds.is_none(), "specify --seconds only once");
+                let seconds = value(&mut args)?
+                    .parse()
+                    .context("--seconds requires an integer duration")?;
+                w11term::ssh::health::validate_record_duration(seconds)?;
+                recording_seconds = Some(seconds);
+            }
             "--output-file"
                 if command_detail
                     || matches!(
                         verb,
-                        "linux-triage" | "ssh-health-snapshot" | "ssh-health-history"
+                        "linux-triage"
+                            | "ssh-health-snapshot"
+                            | "ssh-health-history"
+                            | "ssh-health-record"
                     ) =>
             {
                 ensure!(output_path.is_none(), "specify --output-file only once");
@@ -464,6 +477,7 @@ pub(super) fn parse(
                         | "linux-triage"
                         | "ssh-health-snapshot"
                         | "ssh-health-history"
+                        | "ssh-health-record"
                 ) =>
             {
                 ensure!(
@@ -878,6 +892,17 @@ pub(super) fn parse(
             pane: pane
                 .filter(|pane| *pane > 0)
                 .context("provide a positive --pane ID")?,
+            connection_generation: connection_generation
+                .map(std::num::NonZeroU64::try_from)
+                .transpose()
+                .context("--connection-generation requires a positive integer")?,
+            output_file: output_file.map(|file| file.path),
+        },
+        "ssh-health-record" => Request::SshHealthRecord {
+            pane: pane
+                .filter(|pane| *pane > 0)
+                .context("provide a positive --pane ID")?,
+            seconds: recording_seconds.context("--seconds is required")?,
             connection_generation: connection_generation
                 .map(std::num::NonZeroU64::try_from)
                 .transpose()
@@ -1381,6 +1406,48 @@ mod tests {
             &["--pane", "7", "--output-file", "--processes"],
             &["--pane", "7", "--processes"],
             &["--pane", "7", "--overwrite"],
+        ] {
+            assert!(invoke(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn parses_timed_health_recording_and_rejects_invalid_intervals() {
+        let invoke = |args: &[&str]| {
+            parse(
+                "ssh-health-record",
+                args.iter().map(|a| a.to_string()),
+                None,
+                None,
+            )
+            .map(|invocation| invocation.request)
+        };
+        let request = invoke(&["--pane", "7", "--seconds", "115"]).unwrap();
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({"verb":"ssh-health-record","pane":7,"seconds":115})
+        );
+        assert!(matches!(
+            invoke(&["--pane", "7", "--seconds", "5", "--connection-generation", "2", "--output-file", "history.json"]).unwrap(),
+            Request::SshHealthRecord { pane: 7, seconds: 5, connection_generation: Some(generation), output_file: Some(path) }
+                if generation.get() == 2 && path.is_absolute()
+        ));
+        for args in [
+            &["--pane", "7"][..],
+            &["--seconds", "5"],
+            &["--pane", "7", "--seconds", "0"],
+            &["--pane", "7", "--seconds", "6"],
+            &["--pane", "7", "--seconds", "120"],
+            &["--pane", "7", "--seconds", "5", "--seconds", "10"],
+            &[
+                "--pane",
+                "7",
+                "--seconds",
+                "5",
+                "--connection-generation",
+                "0",
+            ],
+            &["--pane", "7", "--seconds", "5", "--processes"],
         ] {
             assert!(invoke(args).is_err(), "{args:?}");
         }

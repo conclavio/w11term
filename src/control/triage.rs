@@ -1,6 +1,7 @@
 use super::*;
 use crate::ssh::{
     CaptureStop, TriageReport, TriageTarget,
+    health::{Target as HealthTarget, validate_record_duration},
     triage::{cpu_profile::Recording, diagnostic_destination},
 };
 use std::num::NonZeroU64;
@@ -119,16 +120,7 @@ impl Registry {
         if let Some(path) = &output_file {
             diagnostic_destination(path, "SSH Health snapshot")?;
         }
-        let (reply, response) = oneshot::channel();
-        self.pane(pane)?
-            .input
-            .send(Command::SshHealthTarget { generation, reply })
-            .context("The selected pane is closed")?;
-        let target = tokio::time::timeout(TIMEOUT, response)
-            .await
-            .context("The pane did not respond to the SSH Health request")?
-            .context("The selected pane is closed")?
-            .map_err(anyhow::Error::msg)?;
+        let target = self.ssh_health_target(pane, generation).await?;
         let connection_generation = target.connection_generation();
         let report = target.collect_report(processes).await?;
         if let Some(path) = output_file {
@@ -145,6 +137,56 @@ impl Registry {
                 json!({ "pane": pane, "connection_generation": connection_generation, "snapshot": report.document() }),
             )
         }
+    }
+
+    pub(super) async fn ssh_health_record(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+        seconds: u64,
+        output_file: Option<PathBuf>,
+    ) -> Result<Value> {
+        validate_record_duration(seconds)?;
+        if let Some(path) = &output_file {
+            diagnostic_destination(path, "SSH Health history")?;
+        }
+        let target = self.ssh_health_target(pane, generation).await?;
+        let generation = target.connection_generation();
+        let recording = target.record(seconds).await?;
+        let (reply, response) = oneshot::channel();
+        self.post_pane_request(
+            pane,
+            UiRequest::SshHealthRecording {
+                pane,
+                generation,
+                recording,
+                output_file,
+                reply,
+            },
+        );
+        tokio::time::timeout(TIMEOUT + Duration::from_secs(10), response)
+            .await
+            .context("Writing the SSH Health recording timed out")?
+            .context("GUI is closed")?
+            .map_err(anyhow::Error::msg)
+    }
+
+    async fn ssh_health_target(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+    ) -> Result<HealthTarget> {
+        ensure!(pane > 0, "provide a positive pane ID");
+        let (reply, response) = oneshot::channel();
+        self.pane(pane)?
+            .input
+            .send(Command::SshHealthTarget { generation, reply })
+            .context("The selected pane is closed")?;
+        tokio::time::timeout(TIMEOUT, response)
+            .await
+            .context("The pane did not respond to the SSH Health request")?
+            .context("The selected pane is closed")?
+            .map_err(anyhow::Error::msg)
     }
 
     pub(super) async fn linux_triage(

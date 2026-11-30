@@ -22,11 +22,15 @@ pub use log_range::LogRange;
 pub use network::{MAX_INTERFACES, NetworkSample, PacketProblemReading, PacketProblems};
 mod pressure;
 mod processes;
+mod record;
 mod report;
 pub mod saved;
 mod services;
 pub use pressure::{PressureStalls, ResourceStalls};
 pub use processes::{Process, ProcessSample, Processes};
+pub use record::{
+    HISTORY_INTERVAL, HISTORY_SLOTS, RECORD_MAX_SECONDS, Recording, validate_record_duration,
+};
 pub use report::{Report, ReportSample};
 pub use services::{JOURNAL_LINES, Service, ServiceUnit};
 

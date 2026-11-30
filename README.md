@@ -968,6 +968,8 @@ Choose **Save SSH Health history…** beside **Last sampled** to export the last
 
 Use `w11term-cli ssh-health-history --pane ID` to collect the same retained report in a script. Add `--output-file PATH` to save it as a new file. [SSH Health control commands](CONTROL.md#save-retained-ssh-health-history)
 
+Use `w11term-cli ssh-health-record --pane ID --seconds 30 --output-file health.json` to start a fresh recording while the sidebar is closed. The terminal stays usable while recordings take a sample every five seconds. [Timed SSH Health recordings](CONTROL.md#record-ssh-health-for-a-fixed-duration)
+
 Reopen a history from **Diagnostics overview → Open saved diagnostic…**, from recent diagnostics, or with `w11term --open-health-history PATH`. The offline viewer uses the viewing machine’s Windows time zone for the sample time. Expand a resource to inspect its recorded peaks and gaps. If a device was replaced during the recording, its identities appear on separate rows.
 
 Expand **Inspect interval** and choose one of the five-second buckets to see its CPU, RAM, swap, pressure, network, and disk readings together. Each value is that metric’s peak within the bucket. The chooser starts on the latest interval and keeps gaps selectable, so a missing sample stays distinct from an idle interval.

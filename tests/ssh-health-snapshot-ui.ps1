@@ -26,6 +26,16 @@ function Set-Reading([string]$Name) {
     }
 }
 
+function Start-HealthCapture([string[]]$Arguments) {
+    $start = [Diagnostics.ProcessStartInfo]::new($Cli)
+    $start.Arguments = (@('--pid', "$($app.Id)") + $Arguments) -join ' '
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    [Diagnostics.Process]::Start($start)
+}
+
 function Save-Json([IntPtr]$Dialog, [string]$Name, [string]$DefaultName = 'ssh-health.json') {
     $path = Join-Path $State $Name
     $null = Wait-Until 'select JSON snapshot location' { [FixtureDialog]::SetFilename($Dialog, $path, $DefaultName) }
@@ -48,16 +58,10 @@ try {
     }
     try {
         [IO.File]::WriteAllText($mode, 'hold')
-        $start = [Diagnostics.ProcessStartInfo]::new($Cli)
-        $start.Arguments = @(
-            '--pid',"$($app.Id)",'ssh-health-snapshot','--pane',"$remote",'--connection-generation',"$generation",
+        $capture = Start-HealthCapture @(
+            'ssh-health-snapshot','--pane',"$remote",'--connection-generation',"$generation",
             '--processes','--output-file',('"' + $controlSnapshot + '"')
-        ) -join ' '
-        $start.UseShellExecute = $false
-        $start.CreateNoWindow = $true
-        $start.RedirectStandardOutput = $true
-        $start.RedirectStandardError = $true
-        $capture = [Diagnostics.Process]::Start($start)
+        )
         $snapshotResponse = $capture.StandardOutput.ReadToEndAsync()
         $snapshotError = $capture.StandardError.ReadToEndAsync()
         $null = Wait-Until 'the first control snapshot sample is held remotely' {
@@ -111,6 +115,78 @@ try {
     if ($LASTEXITCODE -eq 0 -or $unavailableHistory.ok -or $unavailableHistory.error -notmatch 'Open SSH Health' -or
         (Find-Element 'SSH Health panel')) {
         throw 'Control history capture should require a retained reading without opening the sidebar'
+    }
+    $recordedPath = Join-Path $State 'recorded-health.json'
+    $record = $null
+    $held = Join-Path $fixture 'health-ready'
+    $release = Join-Path $fixture 'health-release'
+    foreach ($path in $held, $release) {
+        if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
+    }
+    try {
+        [IO.File]::WriteAllText($mode, 'hold')
+        $recordingClock = [Diagnostics.Stopwatch]::StartNew()
+        $record = Start-HealthCapture @(
+            'ssh-health-record','--pane',"$remote",'--seconds','5','--connection-generation',"$generation",
+            '--output-file',('"' + $recordedPath + '"')
+        )
+        $recordResponse = $record.StandardOutput.ReadToEndAsync()
+        $recordError = $record.StandardError.ReadToEndAsync()
+        $null = Wait-Until 'timed capture requests a sample while the sidebar is closed' { [IO.File]::Exists($held) }
+        $concurrent = & $Cli --pid $app.Id ssh-health-record --pane $remote --seconds 5 | ConvertFrom-Json
+        if ($LASTEXITCODE -eq 0 -or $concurrent.ok -or $concurrent.error -notmatch 'already recording') {
+            throw 'A concurrent recording was allowed on the same SSH transport'
+        }
+        $null = Control @('send-text','--pane',"$remote",'--no-paste','health-recording-shell-still-live')
+        $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3','health-recording-shell-still-live')
+        Set-Reading 'selected'
+        [IO.File]::WriteAllText($mode, 'sample')
+        [IO.File]::WriteAllText($release, '')
+        $null = Wait-Until 'the timed Health capture completes' {
+            $record.HasExited -and $recordResponse.IsCompleted -and $recordError.IsCompleted
+        }
+        $replyText = $recordResponse.GetAwaiter().GetResult()
+        $recordReply = $replyText | ConvertFrom-Json
+        if ($record.ExitCode -ne 0 -or !$recordReply.ok) {
+            throw "Timed SSH Health capture failed: $replyText $($recordError.GetAwaiter().GetResult())"
+        }
+        $receipt = $recordReply.result
+        $reportBytes = [IO.File]::ReadAllText($recordedPath)
+        $history = $reportBytes | ConvertFrom-Json
+        $first = $history.buckets[-2]
+        $second = $history.buckets[-1]
+        if ($recordingClock.Elapsed.TotalSeconds -lt 5 -or
+            $receipt.connection_generation -ne $generation -or $receipt.successful_samples -ne 2 -or
+            $receipt.missed_samples -ne 0 -or $receipt.stale -or
+            !( [FixtureDialog]::SameFile($receipt.history_path, $recordedPath) ) -or
+            $history.kind -cne 'w11term-ssh-health-history' -or $history.buckets.Count -ne 24 -or
+            $history.buckets[-3].peaks -ne $null -or $first.seconds_before_latest_interval -ne 5 -or
+            $first.peaks.cpu.total_percent -ne $null -or $first.peaks.memory.ram_used_percent -ne 25 -or
+            $second.last_sampled_at -cne $receipt.sampled_at -or $second.peaks.cpu.total_percent -ne 50 -or
+            $second.peaks.pressure.io_some_percent -ne 2.5 -or
+            $second.peaks.network.interfaces[0].receive_bytes_per_second -ne 2048 -or
+            $second.peaks.block_io.devices[0].busy_percent -ne 60 -or (Find-Element 'SSH Health panel')) {
+            throw 'Timed Health capture did not preserve adjacent intervals, resource rates, or the background pane'
+        }
+        $existing = & $Cli --pid $app.Id ssh-health-record --pane $remote --seconds 5 --output-file $recordedPath |
+            ConvertFrom-Json
+        if ($LASTEXITCODE -eq 0 -or $existing.ok -or [IO.File]::ReadAllText($recordedPath) -cne $reportBytes) {
+            throw 'Timed Health capture overwrote an existing report'
+        }
+        $wrongGeneration = & $Cli --pid $app.Id ssh-health-record --pane $remote --seconds 5 --connection-generation ($generation + 1) |
+            ConvertFrom-Json
+        if ($LASTEXITCODE -eq 0 -or $wrongGeneration.ok) {
+            throw 'Timed Health capture accepted a different connection generation'
+        }
+    } finally {
+        if ($record) {
+            if (-not $record.HasExited) { $record.Kill() }
+            $record.Dispose()
+        }
+        [IO.File]::WriteAllText($mode, 'sample')
+        foreach ($name in $initial.Keys) {
+            [IO.File]::WriteAllBytes((Join-Path $fixture $name), $initial[$name])
+        }
     }
     Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
     Click-HealthSnapshot 'Processes'
@@ -292,6 +368,13 @@ try {
     $null = Wait-Until 'offline launch opens the snapshot' { Find-Element '6.0 MiB available of 8.0 MiB' }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening a saved snapshot started a terminal session' }
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',$recordedPath)
+    $null = Wait-Until 'the timed recording opens as a saved history' { Find-Element 'Saved SSH Health history' }
+    Set-NativeExpansion 'CPU' $true
+    $null = Wait-Until 'the timed recording reopens offline with its CPU peak' {
+        Find-Element "Total CPU history${dot}Peak 50%"
+    }
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Reopening the timed recording started a shell' }
     $invalidHistoryPath = Join-Path $State 'malformed-health-history.json'
     $history.buckets[-1].peaks.memory.ram_used_percent = 101
     [IO.File]::WriteAllText($invalidHistoryPath, (ConvertTo-Json -InputObject $history -Depth 16))

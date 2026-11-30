@@ -41,6 +41,7 @@ struct Link {
     dotfiles_sync: tokio::sync::Mutex<()>,
     diagnostic: tokio::sync::Mutex<()>,
     health: tokio::sync::Mutex<()>,
+    health_recording: tokio::sync::Mutex<()>,
     capture_jobs: super::triage::capture_job::ActiveJobs,
 }
 
@@ -112,6 +113,7 @@ impl ConnectionShare {
             dotfiles_sync: tokio::sync::Mutex::new(()),
             diagnostic: tokio::sync::Mutex::new(()),
             health: tokio::sync::Mutex::new(()),
+            health_recording: tokio::sync::Mutex::new(()),
             capture_jobs: Default::default(),
         }))
     }
@@ -152,6 +154,13 @@ impl ConnectionShare {
 
     pub(super) async fn lock_health(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.0.health.lock().await
+    }
+
+    pub(super) fn try_lock_health_recording(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+        self.0
+            .health_recording
+            .try_lock()
+            .context("SSH Health is already recording on this SSH transport")
     }
 
     pub(super) fn capture_jobs(&self) -> &super::triage::capture_job::ActiveJobs {

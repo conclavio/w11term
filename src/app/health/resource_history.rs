@@ -5,7 +5,7 @@ use w11term::ssh::health::{
     BlockIoUsage, MAX_BLOCK_DEVICES, MAX_INTERFACES, Memory, PressureStalls,
 };
 
-const SLOTS: usize = 24;
+const SLOTS: usize = w11term::ssh::health::HISTORY_SLOTS;
 const REPORT_VERSION: u8 = 1;
 const LONG_INTERVAL: Duration = Duration::from_secs(12);
 const HEIGHTS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
@@ -213,14 +213,14 @@ impl History {
         }
     }
 
-    pub(super) fn observe(
+    pub(super) fn observe<'a>(
         &mut self,
         at: Instant,
         timestamp: DateTime<FixedOffset>,
         snapshot: &Snapshot,
         previous: Option<&Snapshot>,
-        network: Option<&network::Rows>,
-        block: Option<&block_io::Rows>,
+        network: impl Iterator<Item = (&'a network::InterfaceId, (u64, u64))> + Clone,
+        block: impl Iterator<Item = (&'a disk::Device, BlockIoUsage)> + Clone,
     ) -> Sample {
         let consecutive = self.advance(at, snapshot.uptime_seconds);
         let previous = previous.filter(|_| consecutive);
@@ -236,12 +236,8 @@ impl History {
             slot.last_sampled_at = Some(timestamp);
             slot.add_pressure(&snapshot.pressure);
             if consecutive {
-                if let Some(network) = network {
-                    slot.add_network(network.measurements());
-                }
-                if let Some(block) = block {
-                    slot.add_block(block.measurements());
-                }
+                slot.add_network(network);
+                slot.add_block(block);
             }
         }
         Sample {
@@ -250,6 +246,69 @@ impl History {
             window: self.window(),
         }
     }
+}
+
+pub(super) fn from_recording(
+    recording: &w11term::ssh::health::Recording,
+) -> Option<(Window, DateTime<FixedOffset>)> {
+    let mut history = History::default();
+    let mut previous: Option<&Snapshot> = None;
+    let mut latest = None;
+    for (index, sample) in recording.samples.iter().enumerate() {
+        let Some(sample) = sample else {
+            history.interrupt();
+            previous = None;
+            continue;
+        };
+        let snapshot = &sample.snapshot;
+        let network: Vec<_> = snapshot
+            .network
+            .as_ref()
+            .zip(previous.and_then(|before| before.network.as_ref()))
+            .into_iter()
+            .flat_map(|(now, before)| {
+                now.identities().filter_map(move |(name, index)| {
+                    let rates = now.rates(before, name)?;
+                    Some((
+                        network::InterfaceId {
+                            name: name.into(),
+                            index,
+                        },
+                        rates,
+                    ))
+                })
+            })
+            .collect();
+        let block: Vec<_> = snapshot
+            .block_io
+            .as_ref()
+            .zip(previous.and_then(|before| before.block_io.as_ref()))
+            .into_iter()
+            .flat_map(|(now, before)| now.readings(Some(before)))
+            .filter_map(|reading| {
+                let usage = reading.usage?;
+                Some((
+                    disk::Device {
+                        number: reading.identifier,
+                        sequence: reading.sequence,
+                        name: reading.name.to_vec(),
+                    },
+                    usage,
+                ))
+            })
+            .collect();
+        let ready = history.observe(
+            recording.start + POLL * index as u32,
+            sample.timestamp,
+            snapshot,
+            previous,
+            network.iter().map(|(id, rates)| (id, *rates)),
+            block.iter().map(|(id, usage)| (id, *usage)),
+        );
+        latest = Some((ready.window, sample.timestamp));
+        previous = Some(snapshot);
+    }
+    latest
 }
 
 impl Window {

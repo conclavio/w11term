@@ -17,7 +17,7 @@ mod width;
 pub(super) use saved::artifact_kind as saved_artifact_kind;
 
 pub(super) const LABEL: &str = "SSH Health";
-const POLL: Duration = Duration::from_secs(5);
+const POLL: Duration = w11term::ssh::health::HISTORY_INTERVAL;
 const RETRY: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -384,8 +384,8 @@ impl Reading {
             timestamp,
             &snapshot,
             before.map(Arc::as_ref),
-            network.as_ref(),
-            block_io.as_ref(),
+            network.iter().flat_map(network::Rows::measurements),
+            block_io.iter().flat_map(block_io::Rows::measurements),
         );
         let cores =
             resource_history::core_rows(sample.cores.clone(), sample.window.clone(), previous);

@@ -2117,6 +2117,14 @@ The reply includes `pane`, `connection_generation`, `sampled_at`, and `stale`. I
 
 The direct request uses `verb: "ssh-health-history"` with `pane`, optional `connection_generation`, and optional absolute `output_file`.
 
+### Record SSH Health for a fixed duration
+
+Run `w11term-cli ssh-health-record --pane ID --seconds SECONDS [--connection-generation N] [--output-file PATH]` to collect a fresh history from an authenticated Linux SSH pane. Choose a multiple of five seconds from 5 through 115. The first sample starts immediately and a sample starts every five seconds through the requested duration. The command uses sibling SSH channels and works with the sidebar closed. You can keep typing in the pane, or use another tab. Each SSH transport supports one recording at a time.
+
+The reply contains the same history and Windows-offset timestamps as the retained report, plus `successful_samples` and `missed_samples`. With `--output-file`, the CLI saves a new history file and returns `history_path`. Reopen it from Diagnostics or with `w11term --open-health-history PATH`. An unsuccessful first probe or a disconnected or replaced SSH connection ends the request with an error. Later probe failures leave gaps between successful samples, and a missed final sample marks the last retained reading stale. Closing the CLI during collection cancels the recording.
+
+The direct request uses `verb: "ssh-health-record"` with `pane`, `seconds`, optional `connection_generation`, and optional absolute `output_file`.
+
 ### Collect Linux performance triage
 
 In the Windows app, open **More → Diagnostics → Linux performance triage** or find it in the command palette. Select a connected SSH pane to review the endpoint and checks, then choose **Run triage**. Choose a resource under **Findings by resource**, then select a finding to see its source sample and output line when available. **Save report** writes a new JSON file. **Open report** reopens that format from the app, including reports collected by the CLI.

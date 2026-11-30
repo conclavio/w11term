@@ -8,7 +8,7 @@ use std::{
 pub(super) use w11term::ssh::health::Report;
 use w11term::ssh::{
     ConnectionShare,
-    health::{CpuUsage, ReportSample},
+    health::{CpuUsage, Recording, ReportSample},
 };
 
 const SAVE: &str = "Save SSH Health snapshot…";
@@ -200,6 +200,48 @@ impl TerminalApp {
                         .map_err(|error| format!("{error:#}"));
                     let _ = reply.send(result);
                 }
+                Message::ControlIdle
+            },
+            Message::ControlIdle,
+        );
+    }
+
+    pub(in crate::app) fn control_ssh_health_recording(
+        &self,
+        source: flame_graph::Connection,
+        recording: Recording,
+        output_file: Option<PathBuf>,
+        reply: oneshot::Sender<Result<Value, String>>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if reply.is_closed() {
+            return;
+        }
+        ctx.spawn_background_with_rejection(
+            move |cancel| {
+                let result = || -> anyhow::Result<Value> {
+                    let (history, timestamp) = resource_history::from_recording(&recording)
+                        .context("No SSH Health samples were collected")?;
+                    let successful_samples = recording.samples.iter().flatten().count();
+                    let missed_samples = recording.samples.len() - successful_samples;
+                    let report = HistoryReport {
+                        host: recording.host,
+                        user: recording.user,
+                        port: recording.port,
+                        history,
+                        timestamp,
+                        stale: recording.samples.last().is_some_and(Option::is_none),
+                    };
+                    anyhow::ensure!(
+                        !cancel.is_cancelled() && !reply.is_closed(),
+                        "SSH Health recording was canceled"
+                    );
+                    let mut receipt = report.control_result(source, output_file)?;
+                    receipt["successful_samples"] = json!(successful_samples);
+                    receipt["missed_samples"] = json!(missed_samples);
+                    Ok(receipt)
+                }();
+                let _ = reply.send(result.map_err(|error| format!("{error:#}")));
                 Message::ControlIdle
             },
             Message::ControlIdle,

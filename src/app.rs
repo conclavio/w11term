@@ -6822,6 +6822,19 @@ impl Component for TerminalApp {
                 reply,
                 context,
             ),
+            Message::Control(w11term::control::UiRequest::SshHealthRecording {
+                pane,
+                generation,
+                recording,
+                output_file,
+                reply,
+            }) => self.control_ssh_health_recording(
+                flame_graph::Connection { pane, generation },
+                recording,
+                output_file,
+                reply,
+                context,
+            ),
             Message::Control(w11term::control::UiRequest::ListSftpTransfers { pane, reply }) => {
                 if !reply.is_closed() {
                     let _ = reply.send(Ok(self.control_sftp_transfers(pane)));

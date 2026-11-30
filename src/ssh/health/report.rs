@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+#[derive(Debug)]
 pub struct ReportSample {
     pub snapshot: Arc<Snapshot>,
     pub timestamp: DateTime<FixedOffset>,
