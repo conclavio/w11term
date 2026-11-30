@@ -21,15 +21,27 @@ function Watch-Requests {
     @([IO.File]::ReadAllLines($trace)).Count
 }
 
-function Click-Inspector([string]$Name) {
-    $scroll = @{ scroll = $null }
-    Invoke-Button (Wait-Until "available '$Name'" {
-        $control = Find-Element $Name $button
-        if ($control -and $control.Current.IsEnabled) {
-            if (!$control.Current.IsOffscreen) { return $control }
-            Move-NativeControlIntoView $control $scroll
+function Click-Inspector([string]$Name, [string]$Next) {
+    $search = @{ scroll = $null; retryAt = [DateTime]::MinValue }
+    $description = if ($Next) { "'$Name' changes to '$Next'" } else { "available '$Name'" }
+    $null = Wait-Until $description {
+        try {
+            if ($Next -and (Find-Element $Next $button)) { return $true }
+            if ([DateTime]::UtcNow -lt $search.retryAt) { return }
+            $control = Find-Element $Name $button
+            if (!$control -or !$control.Current.IsEnabled) { return }
+            if ($control.Current.IsOffscreen) {
+                Move-NativeControlIntoView $control $search
+                return
+            }
+            Invoke-Button $control
+            if (!$Next) { return $true }
+            # A Health refresh can replace the toolbar before a queued UI Automation click.
+            $search.retryAt = [DateTime]::UtcNow.AddMilliseconds(750)
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
         }
-    })
+    }
 }
 
 Write-Counters 100 4096 8192
@@ -47,8 +59,12 @@ try {
     $null = Wait-Until 'the manual I/O snapshot is visible' { Find-Element $manual }
     if ((Watch-Requests) -ne 0) { throw 'The inspector started sampling before Watch was selected' }
 
-    Click-Inspector 'Watch storage I/O'
-    $null = Wait-Until 'the first watch sample provides a baseline' { (Watch-Requests) -ge 1 }
+    Click-Inspector 'Watch storage I/O' 'Pause storage history'
+    $null = Wait-Until 'the active watch sends its first SSH sample request' {
+        if ((Watch-Requests) -ge 1) { return $true }
+        $failure = Get-NativeTextLabels | Where-Object { $_.StartsWith("Storage history stopped${dot}") }
+        if ($failure) { throw "Watch stopped before its first SSH request: $failure" }
+    }
     Write-Counters 105 9216 18432
     $crlf = [string][char]13 + [char]10
     $marker = 'shell-live-while-watching-storage/'
@@ -62,14 +78,14 @@ try {
     }
     if (!(Find-Element $manual)) { throw 'The live charts replaced the manual snapshot' }
 
-    Click-Inspector 'Pause storage history'
+    Click-Inspector 'Pause storage history' 'Resume storage history'
     $paused = Watch-Requests
     Write-Counters 115 409600 819200
     Start-Sleep -Seconds 6
     if ((Watch-Requests) -ne $paused -or !(Find-Element $readPeak)) {
         throw 'Pause continued sampling or discarded the recent rates'
     }
-    Click-Inspector 'Resume storage history'
+    Click-Inspector 'Resume storage history' 'Pause storage history'
     $null = Wait-Until 'resume reads a fresh baseline' { (Watch-Requests) -gt $paused }
     Write-Counters 120 409600 834560
     $writePeak = "Storage write rate history${dot}Peak 3.0 KiB/s"
