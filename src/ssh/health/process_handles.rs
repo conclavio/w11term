@@ -1,5 +1,6 @@
 use super::{Target, triage};
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     num::{NonZeroU32, NonZeroU64},
@@ -17,20 +18,52 @@ pub use reveal::HandleLocation;
 pub use sockets::SocketDetails;
 
 const PROBE: &str = concat!(
-    "# w11term-health-process-handles-v4\n",
+    "# w11term-health-process-handles-v5\n",
     include_str!("../health-process-identity.sh"),
     include_str!("../health-process-handles.sh"),
 );
 const MAX_HANDLES: usize = 256;
+const MAX_DESCRIPTOR_SCAN: u32 = 65_536;
 const MAX_TARGET: usize = 4096;
 const MAX_RESPONSE: usize = MAX_HANDLES * (MAX_TARGET + 224) + 192;
 
 pub struct ProcessHandles {
     pub entries: Vec<ProcessHandle>,
     pub boot_id: Option<String>,
+    pub usage: Option<DescriptorUsage>,
     pub limited: bool,
     pub sockets_limited: bool,
     pub capture_namespace: Option<NonZeroU64>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+pub struct DescriptorUsage {
+    pub count: u32,
+    pub complete: bool,
+    pub soft_limit: Option<OpenFileLimit>,
+    pub hard_limit: Option<OpenFileLimit>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum OpenFileLimit {
+    Finite(u64),
+    Unlimited,
+}
+
+impl DescriptorUsage {
+    fn validate(self, entries: usize, limited: bool) -> Result<()> {
+        let maximum = MAX_DESCRIPTOR_SCAN + u32::from(!self.complete);
+        ensure!(
+            self.count <= maximum && self.count as usize >= entries,
+            "Invalid open descriptor count"
+        );
+        ensure!(
+            limited == (!self.complete || self.count as usize > entries),
+            "Descriptor list and count coverage disagree"
+        );
+        Ok(())
+    }
 }
 
 impl ProcessHandles {
@@ -62,7 +95,7 @@ impl Target {
         let response = self.read_blocking(
             "SSH process handles",
             format!(
-                "/bin/sh -c {} w11term-health-process-handles {pid} {started} {MAX_HANDLES}",
+                "/bin/sh -c {} w11term-health-process-handles {pid} {started} {MAX_HANDLES} {MAX_DESCRIPTOR_SCAN}",
                 triage::quote(PROBE),
             ),
             Duration::from_secs(7),
@@ -78,8 +111,9 @@ fn parse(output: &[u8]) -> Result<ProcessHandles> {
         .strip_suffix(&[0])
         .context("Incomplete process handle snapshot")?;
     let mut fields = output.split(|&byte| byte == 0);
-    let boot_id = match fields.next() {
-        Some(b"w11term-health-process-handles-v4") => {
+    let header = fields.next();
+    let boot_id = match header {
+        Some(b"w11term-health-process-handles-v4" | b"w11term-health-process-handles-v5") => {
             let value = fields.next().context("Missing boot identity field")?;
             if value.is_empty() {
                 None
@@ -91,6 +125,24 @@ fn parse(output: &[u8]) -> Result<ProcessHandles> {
         }
         Some(b"w11term-health-process-handles-v3") => None,
         _ => anyhow::bail!("Invalid process handle header"),
+    };
+    let usage = if header == Some(b"w11term-health-process-handles-v5") {
+        let count = str::from_utf8(fields.next().context("Missing open descriptor count")?)?
+            .parse()
+            .context("Invalid open descriptor count")?;
+        let complete = match fields.next() {
+            Some(b"complete") => true,
+            Some(b"partial") => false,
+            _ => anyhow::bail!("Invalid descriptor count coverage"),
+        };
+        Some(DescriptorUsage {
+            count,
+            complete,
+            soft_limit: parse_limit(fields.next())?,
+            hard_limit: parse_limit(fields.next())?,
+        })
+    } else {
+        None
     };
     let mut entries = Vec::new();
     let mut seen = HashSet::new();
@@ -127,13 +179,29 @@ fn parse(output: &[u8]) -> Result<ProcessHandles> {
         });
     };
     let (sockets_limited, capture_namespace) = sockets::attach(fields, &mut entries)?;
+    if let Some(usage) = usage {
+        usage.validate(entries.len(), limited)?;
+    }
     entries.sort_unstable_by_key(|handle| handle.number);
     Ok(ProcessHandles {
         entries,
         boot_id,
+        usage,
         limited,
         sockets_limited,
         capture_namespace,
+    })
+}
+
+fn parse_limit(value: Option<&[u8]>) -> Result<Option<OpenFileLimit>> {
+    Ok(match value.context("Missing open-file limit")? {
+        b"" => None,
+        b"unlimited" => Some(OpenFileLimit::Unlimited),
+        value => Some(OpenFileLimit::Finite(
+            str::from_utf8(value)?
+                .parse()
+                .context("Invalid open-file limit")?,
+        )),
     })
 }
 
@@ -176,6 +244,7 @@ mod tests {
         ].concat();
         let snapshot = parse(&payload)?;
         assert!(snapshot.boot_id.is_none());
+        assert!(snapshot.usage.is_none());
         assert!(snapshot.limited);
         assert!(snapshot.sockets_limited);
         assert_eq!(snapshot.capture_namespace.unwrap().get(), 42);
@@ -234,5 +303,30 @@ mod tests {
                 parse(format!("w11term-health-process-handles-v3\0{payload}").as_bytes()).is_err()
             );
         }
+    }
+
+    #[test]
+    fn descriptor_usage_distinguishes_scan_coverage_from_detail_coverage() -> Result<()> {
+        let reply = |count, coverage, details| {
+            parse(format!("w11term-health-process-handles-v5\x00\x00{count}\x00{coverage}\x0064\x00unlimited\x003\x00/path\x00:::\x00end\x00{details}\x00none\x00\x00end\x00complete\x00").as_bytes())
+        };
+        let sample = reply(300, "complete", "limited")?;
+        let usage = sample.usage.unwrap();
+        assert_eq!(sample.entries.len(), 1);
+        assert!(usage.complete);
+        assert!(matches!(usage.soft_limit, Some(OpenFileLimit::Finite(64))));
+        assert!(matches!(usage.hard_limit, Some(OpenFileLimit::Unlimited)));
+        assert_eq!(usage.count, 300);
+
+        let bounded = reply(MAX_DESCRIPTOR_SCAN + 1, "partial", "limited")?
+            .usage
+            .unwrap();
+        assert!(!bounded.complete);
+        assert_eq!(bounded.count, MAX_DESCRIPTOR_SCAN + 1);
+        assert!(reply(MAX_DESCRIPTOR_SCAN + 1, "complete", "limited").is_err());
+        assert!(reply(0, "partial", "limited").is_err());
+        assert!(reply(1, "partial", "complete").is_err());
+        assert!(reply(300, "complete", "complete").is_err());
+        Ok(())
     }
 }

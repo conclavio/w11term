@@ -8,6 +8,7 @@ use w11term::ssh::health::{HandleChange, HandleRow, ProcessHandle, ProcessHandle
 mod export;
 mod reveal;
 pub(super) mod review;
+mod usage;
 
 const PAGE: usize = 20;
 pub(super) const TITLE: &str = "Open files and handles";
@@ -217,7 +218,10 @@ impl Browser {
         if baseline.handles.limited {
             controls.push(KeyedView::new(
                 "baseline-limit",
-                caption("Baseline capped at 256 handles"),
+                caption(&format!(
+                    "Baseline details · {} sampled",
+                    baseline.handles.entries.len()
+                )),
             ));
         }
         if baseline.handles.sockets_limited {
@@ -295,6 +299,7 @@ impl Browser {
         };
         let result = &snapshot.handles;
         let rows = self.rows(result);
+        body.extend(usage::rows(result, self.baseline.as_deref()));
         body.extend(self.comparison_controls(result, &rows, ctx));
         let total = rows.len();
         let matches = self.matches(rows);
@@ -310,7 +315,10 @@ impl Browser {
         if result.limited {
             body.push(KeyedView::new(
                 "limit",
-                caption("Snapshot capped at 256 handles"),
+                caption(&format!(
+                    "Current descriptor details · {} sampled",
+                    result.entries.len()
+                )),
             ));
         }
         if result.sockets_limited {

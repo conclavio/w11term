@@ -1,23 +1,39 @@
 limit=$3
+scan_limit=$4
 check_process
 [ -r "$process/fd" ] && [ -x "$process/fd" ] ||
     fail 'Open files are unavailable to this SSH account.'
 command -v find >/dev/null || fail 'The host needs find to list open files.'
 
-# These paths come from procfs and contain only the fixed prefix and descriptor number.
-links=$(find "$process/fd" -mindepth 1 -maxdepth 1 -name '[0-9]*' -print 2>/dev/null |
-    head -n "$((limit + 1))")
+# The trailing marker proves find reached the end. Keep only the first detail rows.
+scan=$(
+    { if find "$process/fd" -mindepth 1 -maxdepth 1 -name '[0-9]*' -print 2>/dev/null; then printf 'end\n'; fi; } |
+    head -n "$((scan_limit + 1))" |
+    awk -v limit="$limit" '
+        $0 == "end" { complete = 1; next }
+        /\/[0-9]+$/ { if (++count <= limit) paths[count] = $0 }
+        END {
+            print count + 0
+            print complete ? "complete" : "partial"
+            for (i = 1; i <= count && i <= limit; i++) print paths[i]
+        }
+    '
+)
+# The only paths in the scan are fixed procfs prefixes and decimal descriptor numbers.
+set -- $scan
+count=$1
+coverage=$2
+shift 2
+limits=$(awk '$1 == "Max" && $2 == "open" && $3 == "files" { print $4 ":" $5; exit }' "$process/limits" 2>/dev/null) || limits=
 read_target() { readlink -n "$1" 2>/dev/null && printf '.'; }
 boot_id=$(head -c 37 /proc/sys/kernel/random/boot_id 2>/dev/null) || boot_id=
-printf '%s\0' 'w11term-health-process-handles-v4' "$boot_id"
-seen=0
+printf '%s\0' 'w11term-health-process-handles-v5' "$boot_id" "$count" "$coverage" "${limits%%:*}" "${limits#*:}"
 scope=complete
+if [ "$count" -gt "$limit" ] || [ "$coverage" = partial ]; then scope=limited; fi
 sockets=
-for link in $links; do
+for link do
     number=${link##*/}
     case "$number" in ''|*[!0-9]*) continue ;; esac
-    if [ "$seen" -ge "$limit" ]; then scope=limited; break; fi
-    seen=$((seen + 1))
     target=$(read_target "$link") || target=
     metadata=:::
     if [ -n "$target" ]; then

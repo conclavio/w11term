@@ -606,7 +606,7 @@ async fn native_ssh_health_processes_filter_rank_and_refresh() {
     fs::write(
         root.join("process-handles-updated"),
         concat!(
-            "w11term-health-process-handles-v4\x0090a364b8-a5d7-405f-8d04-920a94650d99\x007\x00socket:[90]\x000:02:7:90",
+            "w11term-health-process-handles-v5\x0090a364b8-a5d7-405f-8d04-920a94650d99\x004\x00complete\x00128\x00unlimited\x007\x00socket:[90]\x000:02:7:90",
             "\x003\x00/var/log/worker.log (deleted)\x0034:0100000:20:23",
             "\x0011\x00/var/log/session.log\x000:0100001:20:31",
             "\x008\x00socket:[91]\x000:02:7:91\x00end\x00complete\x00little\x0042",
@@ -6723,7 +6723,7 @@ fn fixture_process_handles(root: &Path) {
     fs::write(
         root.join("process-handles-output"),
         concat!(
-            "w11term-health-process-handles-v4\x0090a364b8-a5d7-405f-8d04-920a94650d99\x007\x00socket:[90]\x000:02:7:90",
+            "w11term-health-process-handles-v5\x0090a364b8-a5d7-405f-8d04-920a94650d99\x004\x00complete\x0064\x00unlimited\x007\x00socket:[90]\x000:02:7:90",
             "\x003\x00/var/log/worker.log (deleted)\x0012:0100000:20:22\x005\x00pipe:[84]\x000:01:16:84",
             "\x008\x00socket:[91]\x000:02:7:91\x00end\x00complete\x00little\x0042",
             "\x00tcp|90|0100007F:1F90|010200C0:C001|01\x00end\x00complete\x00",

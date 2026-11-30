@@ -197,7 +197,8 @@ try {
     }
     Click-ProcessView 'Open files and handles'
     $handles = Wait-Until 'file descriptor paths, kernel objects and metadata' {
-        if ((Find-Element '4 of 4 handles') -and (Find-Element "FD 3${dot}Path") -and
+        if ((Find-Element '4 of 4 handles') -and (Find-Element "Open descriptors${dot}4") -and
+            (Find-Element "Open-file limits${dot}Soft 64${dot}Hard Unlimited") -and (Find-Element "FD 3${dot}Path") -and
             (Find-Element '/var/log/worker.log (deleted)') -and (Find-Element 'pipe:[84]') -and
             (Find-Element "FD 7${dot}TCP${dot}Established") -and
             (Find-Element "Local 127.0.0.1:8080${dot}Peer 192.0.2.1:49153") -and
@@ -216,6 +217,9 @@ try {
         $snapshot.process.pid -ne 42 -or $snapshot.process.start_time_ticks -ne 7 -or
         $snapshot.current.descriptor_limit_reached -or $snapshot.current.socket_scan_limit_reached -or
         $snapshot.current.handles.Count -ne 4 -or $null -ne $snapshot.comparison -or $snapshot.current.boot_id -cne $bootId -or
+        $snapshot.current.descriptor_usage.count -ne 4 -or !$snapshot.current.descriptor_usage.complete -or
+        $snapshot.current.descriptor_usage.soft_limit.value -ne 64 -or
+        $snapshot.current.descriptor_usage.hard_limit.kind -cne 'unlimited' -or
         $snapshot.current.handles[0].flags_octal -cne '0100000' -or
         $snapshot.current.handles[2].socket.peer -cne '192.0.2.1:49153' -or
         $snapshot.current.handles[2].socket.state -cne 'Established') {
@@ -232,6 +236,8 @@ try {
     Click-ProcessView 'Refresh open files and handles'
     $null = Wait-Until 'comparison distinguishes one added, removed, and replaced target' {
         (Find-Element "1 added${dot}1 removed${dot}1 changed target") -and
+            (Find-Element "Open descriptors${dot}Before 4${dot}After 4${dot}Change +0") -and
+            (Find-Element "Open-file limits${dot}Soft 128${dot}Hard Unlimited") -and
             (Find-Element '3 of 5 descriptor numbers') -and
             (Find-Element "FD 3${dot}Changed target") -and
             (Find-Element "Before${dot}/var/log/worker.log (deleted)${dot}Mount ID 20${dot}Inode 22") -and
@@ -260,6 +266,8 @@ try {
     if ($comparison.comparison.baseline.sampled_at -cne $snapshot.current.sampled_at -or
         [DateTimeOffset]::Parse($comparison.current.sampled_at) -le [DateTimeOffset]::Parse($snapshot.current.sampled_at) -or
         $comparison.comparison.baseline.handles.Count -ne 4 -or $comparison.current.handles.Count -ne 4 -or
+        $comparison.comparison.baseline.descriptor_usage.soft_limit.value -ne 64 -or
+        $comparison.current.descriptor_usage.soft_limit.value -ne 128 -or
         $comparison.current.handles[0].inode -ne 23 -or
         $changes -cne '3=target_changed,5=removed,7=unchanged,8=unchanged,11=added') {
         throw 'The comparison did not retain all observations after a filtered, unsuccessful refresh'
@@ -361,6 +369,8 @@ try {
     $afterTime = [DateTimeOffset]::Parse($comparison.current.sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
     $null = Wait-Until 'the offline comparison shows both local times and retained socket observations' {
         (Find-Element 'Saved SSH process handle comparison') -and (Find-Element '5 of 5 descriptor numbers') -and
+            (Find-Element "Open descriptors${dot}Before 4${dot}After 4${dot}Change +0") -and
+            (Find-Element "Open-file limits${dot}Soft 128${dot}Hard Unlimited") -and
             (Find-Element "Baseline${dot}$beforeTime") -and (Find-Element "Sampled${dot}$afterTime") -and
             (Find-Element "Local 127.0.0.1:8080${dot}Peer 192.0.2.1:49153") -and
             !(Find-Element 'Prepare packet capture for FD 7' $button) -and !(Find-Element 'Replace baseline' $button) -and

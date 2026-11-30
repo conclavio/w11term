@@ -1,6 +1,6 @@
 use super::{
-    MAX_HANDLES, MAX_TARGET, ProcessHandle, ProcessHandles, SocketDetails, sockets,
-    validate_boot_id,
+    DescriptorUsage, MAX_HANDLES, MAX_TARGET, ProcessHandle, ProcessHandles, SocketDetails,
+    sockets, validate_boot_id,
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -62,6 +62,7 @@ struct Comparison {
 struct FileSnapshot {
     sampled_at: String,
     boot_id: Option<String>,
+    descriptor_usage: Option<DescriptorUsage>,
     descriptor_limit_reached: bool,
     socket_scan_limit_reached: bool,
     handles: Vec<FileHandle>,
@@ -192,12 +193,16 @@ impl FileSnapshot {
                 .all(|pair| pair[0].number != pair[1].number),
             "Duplicate descriptor number in the handle report"
         );
+        if let Some(usage) = self.descriptor_usage {
+            usage.validate(entries.len(), self.descriptor_limit_reached)?;
+        }
         Ok(Snapshot {
             observed_at: DateTime::parse_from_rfc3339(&self.sampled_at)
                 .context("Invalid sample time in the handle report")?,
             handles: ProcessHandles {
                 entries,
                 boot_id: self.boot_id,
+                usage: self.descriptor_usage,
                 limited: self.descriptor_limit_reached,
                 sockets_limited: self.socket_scan_limit_reached,
                 capture_namespace: None,
