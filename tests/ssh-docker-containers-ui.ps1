@@ -56,6 +56,10 @@ function Has-BothStreams {
     return $first -ge 0 -and $middle -gt $first -and $last -gt $middle
 }
 
+function Get-UsageRequests {
+    Get-Content -LiteralPath $trace | Where-Object { $_ -like '*docker container stats *' }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -108,6 +112,36 @@ try {
             (Get-NativeTextLabels | Where-Object { $_.Contains('Docker no longer reports the selected container ID') })
     }
     [IO.File]::WriteAllText($inspectMode, 'ok')
+    if (@(Get-UsageRequests).Count -ne 0) { throw 'Docker usage sampling started before opt-in' }
+    Click-Docker 'Start live usage'
+    $null = Wait-Until 'live Docker CPU, memory, I/O and tasks for the selected ID' {
+        $usage = Get-DockerDetails 'usage'
+        $offset = [DateTimeOffset]::Now.ToString('zzz', [Globalization.CultureInfo]::InvariantCulture)
+        $usage -and $usage.Contains("Last sampled${dot}") -and $usage.Contains(" $offset") -and
+            $usage.Contains("CPU${dot}23.75%") -and $usage.Contains('32MiB / 256MiB (12.50%)') -and
+            $usage.Contains('20kB / 5kB') -and $usage.Contains('9kB / 3kB') -and
+            $usage.Contains("Processes and threads${dot}7")
+    }
+    $usageMode = Join-Path $fixture 'docker-usage-mode'
+    [IO.File]::WriteAllText($usageMode, 'hold')
+    $held = Wait-Until 'automatic Docker usage refresh' {
+        $requests = @(Get-UsageRequests)
+        if ($requests.Count -ge 2) { $requests[1].Split(' ')[0] }
+    }
+    Assert-LiveShell 'shell-during-docker-stats/'
+    Click-Docker 'Pause live usage'
+    $null = Wait-Until 'pause closes the running stats request and keeps the last reading' {
+        $usage = Get-DockerDetails 'usage'
+        $usage -and $usage.Contains("Paused${dot}") -and $usage.Contains('23.75%') -and
+            (Get-Content -LiteralPath (Join-Path $fixture 'health-trace') | Where-Object { $_ -ceq "close $held" })
+    }
+    [IO.File]::WriteAllText($usageMode, 'replaced')
+    Click-Docker 'Resume live usage'
+    $null = Wait-Until 'usage refresh of a different Docker ID preserves the last verified reading' {
+        $usage = Get-DockerDetails 'usage'
+        $usage -and $usage.Contains('Docker no longer reports the selected container ID') -and
+            $usage.Contains('23.75%')
+    }
     Click-Docker 'Back to containers'
     $null = Wait-Until 'return from inspection keeps the container filter' {
         $filter = Find-Element 'Filter Docker containers'

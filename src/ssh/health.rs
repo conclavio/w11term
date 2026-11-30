@@ -18,7 +18,7 @@ pub use block_io::{
 };
 pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
 pub use disk::{RemotePath, Usage as DiskUsage};
-pub use docker::{CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerId};
+pub use docker::{CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerId, ContainerUsage};
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use journal_boots::{JournalBoot, JournalBootId};
 pub use log_range::{LOG_RANGE_MAX_BYTES, LogRange, parse_time as parse_log_time};

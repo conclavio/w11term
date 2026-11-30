@@ -5,7 +5,9 @@ use std::{collections::HashSet, time::Duration};
 use tokio::sync::oneshot;
 
 mod inspect;
+mod usage;
 pub use inspect::ContainerDetails;
+pub use usage::ContainerUsage;
 
 const DEADLINE: Duration = Duration::from_secs(7);
 const MAX_CONTAINERS: usize = 4096;

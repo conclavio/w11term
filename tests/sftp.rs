@@ -774,6 +774,45 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-usage-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("LC_ALL=C docker container stats ")
+        {
+            let selected = fs::read_to_string(self.root.join("docker-id"))?;
+            if command
+                != format!(
+                    "LC_ALL=C docker container stats --no-stream --no-trunc --format '{{{{json .}}}}' -- {selected}"
+                )
+            {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-trace"))?,
+                "{c} {command}"
+            )?;
+            s.channel_success(c)?;
+            if mode == "hold" {
+                return Ok(());
+            }
+            let id = if mode == "replaced" {
+                format!("{}2", "a".repeat(63))
+            } else {
+                selected
+            };
+            let usage = json!({
+                "ID": id, "CPUPerc": "23.75%", "MemUsage": "32MiB / 256MiB", "MemPerc": "12.50%",
+                "NetIO": "20kB / 5kB", "BlockIO": "9kB / 3kB", "PIDs": "7"
+            });
+            s.data(c, serde_json::to_vec(&usage)?)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("docker-inspect-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("LC_ALL=C docker container inspect --format ")

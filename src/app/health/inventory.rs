@@ -1,9 +1,9 @@
 use super::*;
 use std::num::NonZeroU32;
 use w11term::ssh::health::{
-    CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerId, JOURNAL_LINES, Journal,
-    JournalBoot, JournalBootId, JournalFilter, JournalSeverity, LogFollow, LogRange, Service,
-    ServiceUnit, Target,
+    CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerId, ContainerUsage, JOURNAL_LINES,
+    Journal, JournalBoot, JournalBootId, JournalFilter, JournalSeverity, LogFollow, LogRange,
+    Service, ServiceUnit, Target,
 };
 
 mod boots;
@@ -191,6 +191,7 @@ pub enum Action {
     Page(usize),
     Log(Arc<()>, InventoryTarget),
     InspectContainer(Arc<()>, ContainerId),
+    MonitorContainerUsage(Arc<()>, bool),
     SystemJournal(Arc<()>),
     JournalSeverity(Arc<()>, JournalSeverity),
     JournalBoots(Arc<()>, boots::Action),
@@ -205,6 +206,7 @@ pub enum Data {
     JournalBoots(Vec<JournalBoot>),
     ProcessService(ServiceUnit),
     ContainerDetails(Box<ContainerDetails>),
+    ContainerUsage(Option<Box<ContainerUsage>>),
 }
 
 pub struct Row {
@@ -227,6 +229,7 @@ enum Request {
     JournalBoots,
     ProcessService(NonZeroU32, u64),
     ContainerDetails(ContainerId),
+    ContainerUsage(ContainerId),
 }
 
 impl Request {
@@ -252,6 +255,9 @@ impl Request {
             Self::ContainerDetails(id) => target
                 .container_details_blocking(id, canceled)
                 .map(|details| Data::ContainerDetails(Box::new(details))),
+            Self::ContainerUsage(id) => target
+                .container_usage_blocking(id, canceled)
+                .map(|usage| Data::ContainerUsage(usage.map(Box::new))),
         }
     }
 }
@@ -447,8 +453,7 @@ impl Browser {
             return None;
         }
         if let Some(inspection) = &mut self.inspection {
-            return std::mem::take(&mut inspection.requested)
-                .then(|| Request::ContainerDetails(inspection.id.clone()));
+            return inspection.next_request();
         }
         if !self.started || self.refresh_state {
             let request = if !self.started
@@ -654,7 +659,8 @@ impl Browser {
             return body;
         }
         if let Some(inspection) = &self.inspection {
-            body.extend(inspection.fields(self.pending()));
+            let pending = self.pending.as_ref().map(|pending| &pending.request);
+            body.extend(inspection.fields(pending, ctx));
             return body;
         }
         if let Some((pid, _)) = self.process {
@@ -749,7 +755,7 @@ impl Browser {
                 Request::Log(..) => Some(log_labels.loading),
                 Request::JournalBoots => None,
                 Request::ProcessService(..) => Some("Finding the systemd service…"),
-                Request::ContainerDetails(_) => None,
+                Request::ContainerDetails(_) | Request::ContainerUsage(_) => None,
             };
             if let Some(status) = status {
                 body.push(KeyedView::new("pending", caption(status)));
@@ -1096,6 +1102,17 @@ impl TerminalApp {
                         Some(container_details::Inspection::new(id, name.to_owned()));
                 }
             }
+            Action::MonitorContainerUsage(visit, enabled)
+                if let Some(inspection) = &mut browser.inspection
+                    && Arc::ptr_eq(&inspection.visit, &visit) =>
+            {
+                inspection.monitor_usage(enabled);
+                if !enabled
+                    && matches!(&browser.pending, Some(pending) if matches!(pending.request, Request::ContainerUsage(_)))
+                {
+                    browser.pending = None;
+                }
+            }
             Action::SystemJournal(visit)
                 if Arc::ptr_eq(&visit, &browser.visit)
                     && browser.listing()
@@ -1152,26 +1169,18 @@ impl TerminalApp {
                     log.update(&visit, action, ctx);
                 }
             }
-            Action::Finished(ticket, result)
-                if browser
+            Action::Finished(ticket, result) => {
+                let Some(pending) = browser
                     .pending
-                    .as_ref()
-                    .is_some_and(|current| Arc::ptr_eq(&current.ticket, &ticket)) =>
-            {
-                let loading_boots = browser.requesting_boots();
-                browser.pending = None;
+                    .take_if(|current| Arc::ptr_eq(&current.ticket, &ticket))
+                else {
+                    return;
+                };
                 if let Some(inspection) = &mut browser.inspection {
-                    match result {
-                        Ok(Data::ContainerDetails(details)) => {
-                            inspection.details = Some(details);
-                            inspection.error = None;
-                        }
-                        Err(error) => inspection.error = Some(error),
-                        _ => {}
-                    }
+                    inspection.finish(&pending.request, result);
                     return;
                 }
-                if loading_boots {
+                if matches!(pending.request, Request::JournalBoots) {
                     match result {
                         Ok(Data::JournalBoots(boots)) => browser.boots.replace(boots),
                         Err(error) => browser.boots.error = Some(error),
@@ -1205,7 +1214,9 @@ impl TerminalApp {
                         browser.select_log(LogSource::Target(InventoryTarget::Service(unit)), name);
                     }
                     Err(error) => browser.error = Some(error),
-                    Ok(Data::JournalBoots(_) | Data::ContainerDetails(_)) => {}
+                    Ok(
+                        Data::JournalBoots(_) | Data::ContainerDetails(_) | Data::ContainerUsage(_),
+                    ) => {}
                 }
             }
             _ => {}
@@ -1268,7 +1279,7 @@ impl TerminalApp {
             Ok(target) => target,
             Err(error) => {
                 if let Some(inspection) = &mut browser.inspection {
-                    inspection.error = Some(error.to_string());
+                    inspection.finish(&request, Err(error.to_string()));
                 } else if loading_boots {
                     browser.boots.error = Some(error.to_string());
                 } else {

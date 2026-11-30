@@ -13,21 +13,46 @@ def docker(*args, data=None):
     ).stdout.decode().strip()
 
 
+def fixture_image(directory):
+    binary = Path(directory) / "fixture"
+    subprocess.run(
+        ["cc", "-static", "-x", "c", "-", "-o", str(binary)],
+        input=b"#include <unistd.h>\nint main(void) { for (;;) pause(); }\n",
+        check=True,
+        timeout=20,
+    )
+    contents = io.BytesIO()
+    with tarfile.open(fileobj=contents, mode="w") as archive:
+        archive.add(binary, arcname="fixture")
+    return contents.getvalue()
+
+
+def check_usage(container):
+    args = ("container", "stats", "--no-stream", "--no-trunc", "--format", "{{json .}}",
+            "--", container)
+    docker("container", "start", container)
+    running = json.loads(docker(*args))
+    assert running["ID"] == container, running
+    assert running["CPUPerc"].endswith("%"), running
+    assert running["MemUsage"].endswith(" / 64MiB"), running
+    assert running["PIDs"] == "1", running
+    assert all(" / " in running[field] for field in ("NetIO", "BlockIO")), running
+    docker("container", "stop", "--timeout=0", container)
+    stopped = json.loads(docker(*args))
+    assert stopped["ID"] == container, stopped
+    assert stopped["MemUsage"] == "0B / 0B", stopped
+
+
 def main():
     template = (
         Path(__file__).resolve().parents[1] / "src/ssh/health/docker/inspect.gotmpl"
     )
     projection = "".join(line.strip() for line in template.read_text().splitlines())
-    contents = io.BytesIO()
-    with tarfile.open(fileobj=contents, mode="w") as archive:
-        entry = tarfile.TarInfo("fixture")
-        entry.size = 7
-        archive.addfile(entry, io.BytesIO(b"fixture"))
     tag = f"w11term-inspect-test:{uuid.uuid4().hex}"
     secret = "w11term-unrequested-environment-value"
-    docker("image", "import", "-", tag, data=contents.getvalue())
-    try:
-        with tempfile.TemporaryDirectory(prefix="w11term Docker mount ") as directory:
+    with tempfile.TemporaryDirectory(prefix="w11term Docker mount ") as directory:
+        docker("image", "import", "-", tag, data=fixture_image(directory))
+        try:
             container = docker(
                 "container", "create", "--memory=64m", "--cpus=1.5",
                 "--restart=on-failure", "--log-driver=json-file",
@@ -53,10 +78,11 @@ def main():
                 assert isinstance(details["networks"], list), details
                 assert details["ports"] is None or isinstance(details["ports"], dict), details
                 assert secret not in output and "W11TERM_INSPECT_SECRET" not in output
+                check_usage(container)
             finally:
-                docker("container", "rm", container)
-    finally:
-        docker("image", "rm", tag)
+                docker("container", "rm", "--force", container)
+        finally:
+            docker("image", "rm", tag)
 
 
 if __name__ == "__main__":

@@ -1,26 +1,75 @@
 use super::*;
 use chrono::{DateTime, Local};
+use w11term::ssh::health::HISTORY_INTERVAL;
 
 pub(super) struct Inspection {
-    pub id: ContainerId,
+    id: ContainerId,
+    pub visit: Arc<()>,
     pub requested: bool,
-    pub details: Option<Box<ContainerDetails>>,
-    pub error: Option<String>,
+    details: Option<Box<ContainerDetails>>,
+    error: Option<String>,
     name: String,
+    usage: Usage,
+}
+
+#[derive(Default)]
+struct Usage {
+    next: Option<Instant>,
+    sample: Option<(DateTime<Local>, Option<Box<ContainerUsage>>)>,
+    error: Option<String>,
 }
 
 impl Inspection {
     pub fn new(id: ContainerId, name: String) -> Self {
         Self {
             id,
+            visit: Arc::new(()),
             requested: true,
             details: None,
             error: None,
             name,
+            usage: Usage::default(),
         }
     }
 
-    pub fn fields(&self, pending: bool) -> Vec<KeyedView> {
+    pub fn next_request(&mut self) -> Option<Request> {
+        if std::mem::take(&mut self.requested) {
+            return Some(Request::ContainerDetails(self.id.clone()));
+        }
+        self.usage
+            .next
+            .filter(|&next| Instant::now() >= next)
+            .map(|_| Request::ContainerUsage(self.id.clone()))
+    }
+
+    pub fn monitor_usage(&mut self, enabled: bool) {
+        self.usage.next = enabled.then(Instant::now);
+    }
+
+    pub fn finish(&mut self, request: &Request, result: Result<Data, String>) {
+        match (request, result) {
+            (Request::ContainerDetails(_), Ok(Data::ContainerDetails(details))) => {
+                self.details = Some(details);
+                self.error = None;
+            }
+            (Request::ContainerDetails(_), Err(error)) => self.error = Some(error),
+            (Request::ContainerUsage(_), Ok(Data::ContainerUsage(usage))) => {
+                self.usage.sample = Some((Local::now(), usage));
+                self.usage.error = None;
+            }
+            (Request::ContainerUsage(_), Err(error)) => self.usage.error = Some(error),
+            _ => return,
+        }
+        if matches!(request, Request::ContainerUsage(_)) && self.usage.next.is_some() {
+            self.usage.next = Some(Instant::now() + HISTORY_INTERVAL);
+        }
+    }
+
+    pub fn fields(
+        &self,
+        pending: Option<&Request>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
         let details = self.details.as_deref();
         let name = details
             .map(|details| details.name.trim_start_matches('/'))
@@ -33,7 +82,7 @@ impl Inspection {
                 &format!("ID {}", self.id.full()),
             ),
         )];
-        if pending || self.requested {
+        if matches!(pending, Some(Request::ContainerDetails(_))) || self.requested {
             fields.push(KeyedView::new(
                 "loading",
                 caption("Reading container details…"),
@@ -49,9 +98,62 @@ impl Inspection {
             fields.push(KeyedView::new("error", caption(&text)));
         }
         if let Some(details) = details {
+            self.usage.fields(&mut fields, &self.visit, ctx);
             fields.extend(container_fields(details));
         }
         fields
+    }
+}
+
+impl Usage {
+    fn fields(&self, fields: &mut Vec<KeyedView>, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) {
+        let enabled = self.next.is_some();
+        let visit = visit.clone();
+        fields.push(KeyedView::new(
+            "monitor-usage",
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .content(if enabled {
+                    "Pause live usage"
+                } else if self.sample.is_some() || self.error.is_some() {
+                    "Resume live usage"
+                } else {
+                    "Start live usage"
+                })
+                .on_click(ctx.callback(move |_| {
+                    message(Action::MonitorContainerUsage(visit.clone(), !enabled))
+                })),
+        ));
+        let mut lines = Vec::new();
+        if let Some(error) = &self.error {
+            lines.push(format!("Sampling failed · {error}"));
+        }
+        if let Some((sampled_at, sample)) = &self.sample {
+            let label = if enabled { "Last sampled" } else { "Paused" };
+            let time = sampled_at.format("%Y-%m-%d %H:%M:%S %:z");
+            lines.push(format!("{label} · {time}"));
+            if let Some(usage) = sample {
+                let memory = match usage.memory_percent.as_str() {
+                    "--" => usage.memory.clone(),
+                    percent => format!("{} ({percent})", usage.memory),
+                };
+                lines.extend([
+                    format!("CPU · {}", usage.cpu),
+                    format!("Memory · {memory}"),
+                    format!("Network received / sent · {}", usage.network),
+                    format!("Block I/O read / written · {}", usage.block_io),
+                    format!("Processes and threads · {}", usage.pids),
+                ]);
+            } else {
+                lines.push("No usage reported for this container".into());
+            }
+        } else if enabled && self.error.is_none() {
+            lines.push("Reading container usage…".into());
+        }
+        if !lines.is_empty() {
+            fields.push(group("Usage", lines, ""));
+        }
     }
 }
 

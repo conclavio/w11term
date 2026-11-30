@@ -6674,6 +6674,8 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     .unwrap();
     fs::write(root.join("docker-mode"), "hold").unwrap();
     fs::write(root.join("docker-inspect-mode"), "ok").unwrap();
+    fs::write(root.join("docker-usage-mode"), "ok").unwrap();
+    fs::write(root.join("health-trace"), []).unwrap();
     fs::write(
         root.join("docker-inspect"),
         json!({
@@ -6722,6 +6724,13 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         3
     );
     assert!(!trace.contains(&sibling));
+    assert!(
+        trace
+            .lines()
+            .filter(|line| line.contains("docker container stats --no-stream "))
+            .count()
+            >= 3
+    );
     assert_follow_channels(root, shell, 1);
     server.abort();
 }
