@@ -52,13 +52,21 @@ try {
     Click-History 'Docker containers'
     Click-History 'Logs for web'
 
-    Click-History $rangeButton
-    Set-Field 'Log range from' '2025-12-31T16:10:00-08:00'
-    Set-Field 'Log range before' '2026-01-01T00:05:00Z'
-    Click-History 'Load range'
-    $null = Wait-Until 'reversed instants are rejected' { Find-Element 'From must be earlier than Before' }
-    if (([IO.File]::ReadAllLines($trace)).Count -ne 0) { throw 'An invalid range ran a remote command' }
-    Click-History 'Cancel'
+    $reversed = @(
+        @{ From = '2025-12-31T16:10:00-08:00'; Before = '2026-01-01T00:05:00Z' }
+        @{ From = '2025-11-02T01:30:00-08:00'; Before = '2025-11-02T01:30:00-07:00' }
+    )
+    foreach ($bounds in $reversed) {
+        Click-History $rangeButton
+        Set-Field 'Log range from' $bounds.From
+        Set-Field 'Log range before' $bounds.Before
+        Click-History 'Load range'
+        $null = Wait-Until "reversed instants $($bounds.From) and $($bounds.Before) are rejected" {
+            Find-Element 'From must be earlier than Before'
+        }
+        if (([IO.File]::ReadAllLines($trace)).Count -ne 0) { throw 'An invalid range ran a remote command' }
+        Click-History 'Cancel'
+    }
 
     Load-LogRange '2026-01-01T00:05:00Z' '2026-01-01T00:10:00Z' "Container logs${dot}historical range"
     $follow = Find-Element 'Follow log' $button

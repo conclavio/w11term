@@ -1,5 +1,6 @@
 use super::*;
 use chrono::{DateTime, Local, LocalResult, NaiveDateTime, SecondsFormat, TimeZone, Utc};
+use std::{cell::RefCell, rc::Rc};
 
 const INPUT_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
@@ -7,8 +8,6 @@ const INPUT_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 pub enum Action {
     Open,
     Cancel,
-    From(String),
-    Before(String),
     Load,
     Recent,
 }
@@ -50,23 +49,34 @@ impl Draft {
         }
     }
 
-    fn view(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
-        let from = visit.clone();
-        let before = visit.clone();
+    fn view(draft: &Rc<RefCell<Self>>, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+        let from = draft.clone();
+        let before = draft.clone();
+        let draft = draft.borrow();
         let hint = "Use Windows time in YYYY-MM-DD HH:MM format. Include the UTC offset if the clock repeats an hour.";
+        // Apply native edits before Reactor renders another message or submits the range.
         StackPanel::new().spacing(5.0).children((
             caption(hint),
             caption("From"),
             TextBox::new()
                 .automation_name("Log range from")
-                .text(&self.from)
-                .on_text_changed(ctx.callback(move |value| send(&from, Action::From(value)))),
+                .text(&draft.from)
+                .on_text_changed(move |value| {
+                    let mut draft = from.borrow_mut();
+                    draft.from = value;
+                    draft.error = None;
+                }),
             caption("Before"),
             TextBox::new()
                 .automation_name("Log range before")
-                .text(&self.before)
-                .on_text_changed(ctx.callback(move |value| send(&before, Action::Before(value)))),
-            self.error
+                .text(&draft.before)
+                .on_text_changed(move |value| {
+                    let mut draft = before.borrow_mut();
+                    draft.before = value;
+                    draft.error = None;
+                }),
+            draft
+                .error
                 .as_deref()
                 .map_or_else(View::empty, |text| caption(text).into()),
             StackPanel::new()
@@ -82,7 +92,7 @@ impl Draft {
 
 #[derive(Default)]
 pub(super) struct History {
-    draft: Option<Draft>,
+    draft: Option<Rc<RefCell<Draft>>>,
     pub(super) requested: Option<LogRange>,
     pub(super) loaded: Option<LogRange>,
 }
@@ -99,23 +109,17 @@ impl History {
     pub(super) fn update(&mut self, action: Action) -> bool {
         match action {
             Action::Open if self.draft.is_none() => {
-                self.draft = Some(Draft::new(self.requested.or(self.loaded)));
+                self.draft = Some(Rc::new(RefCell::new(Draft::new(
+                    self.requested.or(self.loaded),
+                ))));
             }
             Action::Cancel => self.draft = None,
-            Action::From(value) => {
-                if let Some(draft) = &mut self.draft {
-                    draft.from = value;
-                    draft.error = None;
-                }
-            }
-            Action::Before(value) => {
-                if let Some(draft) = &mut self.draft {
-                    draft.before = value;
-                    draft.error = None;
-                }
-            }
             Action::Load => {
-                if let Some(range) = self.draft.as_mut().and_then(Draft::load) {
+                if let Some(range) = self
+                    .draft
+                    .as_ref()
+                    .and_then(|draft| draft.borrow_mut().load())
+                {
                     self.requested = Some(range);
                     self.draft = None;
                     return true;
@@ -139,7 +143,7 @@ impl History {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         if let Some(draft) = &self.draft {
-            return draft.view(visit, ctx);
+            return Draft::view(draft, visit, ctx);
         }
         StackPanel::new().spacing(5.0).children((
             self.loaded.map_or_else(View::empty, |range| {

@@ -5043,8 +5043,11 @@ pub fn subscribe_event(
         })
         .map_err(native_error),
         (Handle::TextBox(value), EventId::TextBoxTextChanged) => {
-            let event_source = (*value).clone();
-            value.TextChanged({
+            let object = value.cast::<DependencyObject>().map_err(native_error)?;
+            let property = bindings::TextBox::TextProperty().map_err(native_error)?;
+            // WinUI's deferred TextChanged can arrive after a form's submit event.
+            let callback = DependencyPropertyChangedCallback::new({
+                let event_source = (*value).clone();
                 move |_, _| match event_source.Text() {
                     Ok(value) => sink.enqueue(
                         node,
@@ -5059,13 +5062,16 @@ pub fn subscribe_event(
                         native_error(error),
                     ),
                 }
+            });
+            let token = object
+                .RegisterPropertyChangedCallback(&property, &callback)
+                .map_err(native_error)?;
+            Ok(NativeSubscription::Property {
+                object,
+                property,
+                token,
             })
         }
-        .map(|revoker| NativeSubscription::Event {
-            _revoker: revoker,
-            revision,
-        })
-        .map_err(native_error),
         (Handle::AutoSuggestBox(value), EventId::AutoSuggestBoxTextChanged) => {
             let event_source = (*value).clone();
             value.TextChanged({

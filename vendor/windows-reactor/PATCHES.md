@@ -30,6 +30,9 @@ the window.
 The TextBox reconciler applies AcceptsReturn before the initial text value
 so WinUI preserves multiline previews.
 
+The TextBox runtime queues changes from the Text dependency property so a
+form submission can consume the latest value before WinUI raises TextChanged.
+
 RichTextBlock supports a font family and per-run foreground colors. The
 native projection uses the FontFamily factory and text element setters from
 the Windows App SDK 2.4.0 WinMD.
