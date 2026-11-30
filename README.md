@@ -970,6 +970,8 @@ Use `w11term-cli ssh-health-history --pane ID` to collect the same retained repo
 
 Choose **Record SSH Health history** beside **Last sampled**, then pick a duration of 5, 15, 30, 60, or 115 seconds. The recording takes a sample every five seconds from the SSH pane you started on. You can keep typing, switch panes, or close the sidebar. Return to SSH Health to see progress or choose **Save SSH Health recording…** when the recording is ready. **Cancel SSH Health recording** stops collection, and **Dismiss SSH Health recording** clears the result. Losing the original SSH connection ends the recording.
 
+Choose **Inspect SSH Health recording** to view the charts and compare intervals before saving. You can export an interval comparison as Markdown or save the full JSON from the viewer. **Back** returns to live Health and keeps the completed recording available.
+
 Use `w11term-cli ssh-health-record --pane ID --seconds 30 --output-file health.json` to record from a script. [Timed SSH Health recordings](CONTROL.md#record-ssh-health-for-a-fixed-duration)
 
 Use `w11term-cli compare-ssh-health-history before.json after.json --changes-only` to compare peak readings and sample coverage across two saved histories. The offline JSON report includes the Windows time and offset of each peak. Add `--format markdown` for a shareable report. [Compare saved SSH Health histories](CONTROL.md#compare-saved-ssh-health-histories)

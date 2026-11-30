@@ -1,11 +1,13 @@
 use super::{import::Opened, *};
+use crate::app::health::{recording, report::RecordedHistory};
 use std::path::PathBuf;
 use w11term::{diagnostic_history::Kind, ssh::health::saved::display};
 
 mod interval;
 mod peaks;
 
-pub(in crate::app::health) const TITLE: &str = "Saved SSH Health history";
+const TITLE: &str = "Saved SSH Health history";
+const RECORDING_TITLE: &str = "SSH Health recording";
 const SECTIONS: [&str; 6] = [
     "Inspect interval",
     "CPU",
@@ -16,7 +18,7 @@ const SECTIONS: [&str; 6] = [
 ];
 
 pub struct Loaded {
-    path: PathBuf,
+    source: Source,
     doc: Opened,
     cores: Arc<[u32]>,
     links: Arc<[network::InterfaceId]>,
@@ -24,22 +26,45 @@ pub struct Loaded {
     peaks: Arc<[peaks::Jump]>,
 }
 
+enum Source {
+    File(PathBuf),
+    Recording(Arc<RecordedHistory>),
+}
+
 impl Loaded {
-    fn open(path: PathBuf) -> anyhow::Result<Box<Self>> {
-        let doc = Opened::open(&path)?;
+    fn open(source: Source) -> anyhow::Result<Box<Self>> {
+        let doc = match &source {
+            Source::File(path) => Opened::open(path)?,
+            Source::Recording(report) => {
+                let (window, sampled_at, stale) = report.chart();
+                Opened {
+                    endpoint: report.endpoint(),
+                    sampled_at,
+                    stale,
+                    window,
+                }
+            }
+        };
         let slots = doc.window.measured.iter();
         let cores = unique(slots.clone().flat_map(|slot| slot.cores.keys()));
         let links = unique(slots.clone().flat_map(|slot| slot.network.keys()));
         let disks = unique(slots.flat_map(|slot| slot.block.keys()));
         let peaks = peaks::catalog(&doc.window);
         Ok(Box::new(Self {
-            path,
+            source,
             doc,
             cores,
             links,
             disks,
             peaks,
         }))
+    }
+
+    pub(in crate::app::health) fn recording(&self) -> Option<&Arc<RecordedHistory>> {
+        match &self.source {
+            Source::Recording(report) => Some(report),
+            Source::File(_) => None,
+        }
     }
 
     fn view(
@@ -60,18 +85,22 @@ impl Loaded {
         } else {
             "Last sampled"
         };
-        let info = [
-            KeyedView::new("endpoint", caption(&self.doc.endpoint)),
-            KeyedView::new("file", caption(&display(&self.path.to_string_lossy()))),
-            KeyedView::new("sample", caption(&format!("{stamp} {time}"))),
-            KeyedView::new(
-                "coverage",
-                caption(&format!(
+        let (source, coverage) = match &self.source {
+            Source::File(path) => (
+                display(&path.to_string_lossy()),
+                format!(
                     "{} of {SLOTS} sampled intervals · {} seconds each",
                     self.doc.window.measured.len(),
                     POLL.as_secs()
-                )),
+                ),
             ),
+            Source::Recording(report) => ("Timed recording".into(), report.sample_summary()),
+        };
+        let info = [
+            KeyedView::new("endpoint", caption(&self.doc.endpoint)),
+            KeyedView::new("source", caption(&source)),
+            KeyedView::new("sample", caption(&format!("{stamp} {time}"))),
+            KeyedView::new("coverage", caption(&coverage)),
         ];
         let sections =
             SECTIONS
@@ -189,22 +218,53 @@ pub(in crate::app::health) struct Inspection {
 }
 
 pub(in crate::app::health) enum State {
-    Loading(Arc<()>),
+    Loading {
+        visit: Arc<()>,
+        recording: bool,
+    },
     Ready {
         visit: Arc<()>,
         loaded: Box<Loaded>,
         expanded: [bool; SECTIONS.len()],
         inspection: Inspection,
     },
-    Failed(String),
+    Failed {
+        visit: Arc<()>,
+        recording: bool,
+        error: String,
+    },
 }
 
 impl State {
     pub(in crate::app::health) fn pending(&self) -> Option<Arc<()>> {
-        if let Self::Loading(ticket) = self {
-            Some(ticket.clone())
+        if let Self::Loading { visit, .. } = self {
+            Some(visit.clone())
         } else {
             None
+        }
+    }
+
+    pub(in crate::app::health) fn recording_visit(&self) -> Option<&Arc<()>> {
+        match self {
+            Self::Loading {
+                visit,
+                recording: true,
+            }
+            | Self::Failed {
+                visit,
+                recording: true,
+                ..
+            } => Some(visit),
+            Self::Ready { visit, loaded, .. } if loaded.recording().is_some() => Some(visit),
+            _ => None,
+        }
+    }
+
+    pub(in crate::app::health) fn title(&self) -> &'static str {
+        if self.recording_visit().is_some() {
+            RECORDING_TITLE
+        } else {
+            TITLE
         }
     }
 
@@ -213,15 +273,46 @@ impl State {
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let mut action = None;
         let content = match self {
-            Self::Loading(_) => caption("Opening saved SSH Health history…").into(),
+            Self::Loading {
+                recording: true, ..
+            } => caption("Opening SSH Health recording…").into(),
+            Self::Loading { .. } => caption("Opening saved SSH Health history…").into(),
             Self::Ready {
                 visit,
                 loaded,
                 expanded,
                 inspection,
-            } => loaded.view(visit, expanded, *inspection, export_idle, ctx),
-            Self::Failed(error) => caption(&display(error)).into(),
+            } => {
+                if loaded.recording().is_some() {
+                    let visit = visit.clone();
+                    action = Some(saved::comparison_button(
+                        recording::SAVE,
+                        "\u{e74e}",
+                        export_idle,
+                        ctx.callback(move |_| {
+                            recording::message(recording::Action::SaveInspection(visit.clone()))
+                        }),
+                    ));
+                }
+                loaded.view(visit, expanded, *inspection, export_idle, ctx)
+            }
+            Self::Failed { error, .. } => caption(&display(error)).into(),
+        };
+        let back = self.recording_visit().map(|visit| {
+            let visit = visit.clone();
+            (
+                "Return to SSH Health",
+                ctx.callback(move |_| {
+                    recording::message(recording::Action::ReturnFromInspection(visit.clone()))
+                }),
+            )
+        });
+        let close = if back.is_some() {
+            "Close SSH Health recording"
+        } else {
+            "Close saved SSH Health history"
         };
         Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
@@ -229,11 +320,11 @@ impl State {
                 Border::new()
                     .margin(10.0)
                     .content(diagnostics::header_with_action(
-                        TITLE,
-                        "Close saved SSH Health history",
+                        self.title(),
+                        close,
                         ctx.callback(|_| Message::Health(Action::Close)),
-                        None,
-                        None,
+                        action,
+                        back,
                         ctx,
                     )),
                 Border::new()
@@ -253,9 +344,24 @@ impl TerminalApp {
         self.close_health();
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
+        self.load_health_history(Source::File(path), ctx);
+    }
+
+    pub(in crate::app::health) fn open_recorded_health_history(
+        &mut self,
+        report: Arc<RecordedHistory>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.load_health_history(Source::Recording(report), ctx);
+    }
+
+    fn load_health_history(&mut self, source: Source, ctx: &ComponentContext<Self>) {
         let ticket = Arc::new(());
         self.health.open = true;
-        self.health.saved = Some(saved::ViewState::History(State::Loading(ticket.clone())));
+        self.health.saved = Some(saved::ViewState::History(State::Loading {
+            visit: ticket.clone(),
+            recording: matches!(source, Source::Recording(_)),
+        }));
         let rejected = Message::Health(Action::SavedHistoryLoaded(
             ticket.clone(),
             Err("SSH Health history worker unavailable".into()),
@@ -265,7 +371,7 @@ impl TerminalApp {
                 let result = if scope.is_cancelled() {
                     Ok(None)
                 } else {
-                    Loaded::open(path)
+                    Loaded::open(source)
                         .map(Some)
                         .map_err(|error| format!("{error:#}"))
                 };
@@ -282,13 +388,20 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         self.diagnostic_control.finish(&ticket, &result);
-        if !matches!(&self.health.saved, Some(saved::ViewState::History(State::Loading(pending))) if Arc::ptr_eq(pending, &ticket))
-        {
+        let Some(saved::ViewState::History(State::Loading { visit, recording })) =
+            &self.health.saved
+        else {
+            return;
+        };
+        if !Arc::ptr_eq(visit, &ticket) {
             return;
         }
+        let recording = *recording;
         let state = match result {
             Ok(Some(loaded)) => {
-                self.remember_diagnostic(Kind::HealthHistory, [loaded.path.clone()], ctx);
+                if let Source::File(path) = &loaded.source {
+                    self.remember_diagnostic(Kind::HealthHistory, [path.clone()], ctx);
+                }
                 State::Ready {
                     visit: ticket,
                     loaded,
@@ -300,8 +413,21 @@ impl TerminalApp {
                     },
                 }
             }
-            Ok(None) => State::Failed("Opening saved SSH Health history was canceled.".into()),
-            Err(error) => State::Failed(error),
+            Ok(None) => State::Failed {
+                visit: ticket,
+                recording,
+                error: if recording {
+                    "Opening SSH Health recording was canceled."
+                } else {
+                    "Opening saved SSH Health history was canceled."
+                }
+                .into(),
+            },
+            Err(error) => State::Failed {
+                visit: ticket,
+                recording,
+                error,
+            },
         };
         self.health.saved = Some(saved::ViewState::History(state));
     }

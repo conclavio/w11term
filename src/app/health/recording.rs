@@ -1,8 +1,9 @@
-use super::{report::RecordedHistory, *};
+use super::{report::RecordedHistory, resource_history::saved_view, *};
 
 const START: &str = "Record SSH Health history";
 const CANCEL: &str = "Cancel SSH Health recording";
-const SAVE: &str = "Save SSH Health recording…";
+const INSPECT: &str = "Inspect SSH Health recording";
+pub(super) const SAVE: &str = "Save SSH Health recording…";
 const DISMISS: &str = "Dismiss SSH Health recording";
 const DURATIONS: [(u64, &str); 5] = [
     (5, "Record for 5 seconds"),
@@ -16,6 +17,9 @@ pub enum Action {
     Start(flame_graph::Connection, u64),
     Cancel(Arc<()>),
     Finish(Arc<()>, Result<Arc<RecordedHistory>, String>),
+    Inspect(Arc<()>),
+    ReturnFromInspection(Arc<()>),
+    SaveInspection(Arc<()>),
     Save(Arc<()>),
     Dismiss(Arc<()>),
 }
@@ -40,6 +44,16 @@ pub(super) enum State {
 impl State {
     fn can_start(&self) -> bool {
         matches!(self, Self::Idle | Self::Finished { result: Err(_), .. })
+    }
+
+    fn completed(&self, ticket: &Arc<()>) -> Option<Arc<RecordedHistory>> {
+        match self {
+            Self::Finished {
+                ticket: current,
+                result: Ok(report),
+            } if Arc::ptr_eq(current, ticket) => Some(report.clone()),
+            _ => None,
+        }
     }
 
     pub(super) fn button(
@@ -109,31 +123,20 @@ impl State {
             Self::Finished {
                 ticket,
                 result: Ok(report),
-            } => {
-                let status = format!(
-                    "{} of {} samples collected{}",
-                    report.successful_samples,
-                    report.successful_samples + report.missed_samples,
-                    if report.stale() {
-                        " · Final sample missed"
-                    } else {
-                        ""
-                    }
-                );
-                row(
-                    StackPanel::new().spacing(3.0).children((
-                        TextBlock::new()
-                            .text("SSH Health recording ready")
-                            .text_wrapping(TextWrapping::Wrap),
-                        caption(&report.endpoint()),
-                        caption(&status),
-                    )),
-                    [
-                        action(SAVE, "\u{e74e}", export_idle, ticket, Action::Save),
-                        action(DISMISS, "\u{e8bb}", export_idle, ticket, Action::Dismiss),
-                    ],
-                )
-            }
+            } => row(
+                StackPanel::new().spacing(3.0).children((
+                    TextBlock::new()
+                        .text("SSH Health recording ready")
+                        .text_wrapping(TextWrapping::Wrap),
+                    caption(&report.endpoint()),
+                    caption(&report.sample_summary()),
+                )),
+                [
+                    action(INSPECT, "\u{e9d9}", true, ticket, Action::Inspect),
+                    action(SAVE, "\u{e74e}", export_idle, ticket, Action::Save),
+                    action(DISMISS, "\u{e8bb}", export_idle, ticket, Action::Dismiss),
+                ],
+            ),
             Self::Finished {
                 ticket,
                 result: Err(error),
@@ -247,19 +250,39 @@ impl TerminalApp {
                     self.health.recording = State::Finished { ticket, result };
                 }
             }
-            Action::Save(ticket) => {
-                if let State::Finished {
-                    ticket: current,
-                    result: Ok(report),
-                } = &self.health.recording
-                    && Arc::ptr_eq(current, &ticket)
+            Action::Inspect(ticket) => {
+                if self.health.open
+                    && self.health.saved.is_none()
+                    && let Some(report) = self.health.recording.completed(&ticket)
                 {
-                    let report = report.clone();
-                    self.begin_text_export(
-                        text_export::Subject::SshHealthHistory,
-                        move |file| report.write(file),
-                        ctx,
-                    );
+                    self.open_recorded_health_history(report, ctx);
+                }
+            }
+            Action::ReturnFromInspection(visit) => {
+                if let Some(saved::ViewState::History(state)) = &self.health.saved
+                    && state
+                        .recording_visit()
+                        .is_some_and(|current| Arc::ptr_eq(current, &visit))
+                {
+                    self.health.saved = None;
+                    self.health.next_sample = None;
+                }
+            }
+            Action::SaveInspection(visit) => {
+                if let Some(saved::ViewState::History(saved_view::State::Ready {
+                    visit: current,
+                    loaded,
+                    ..
+                })) = &self.health.saved
+                    && Arc::ptr_eq(current, &visit)
+                    && let Some(report) = loaded.recording().cloned()
+                {
+                    self.save_recorded_health_history(report, ctx);
+                }
+            }
+            Action::Save(ticket) => {
+                if let Some(report) = self.health.recording.completed(&ticket) {
+                    self.save_recorded_health_history(report, ctx);
                 }
             }
             Action::Dismiss(ticket) => {
@@ -269,6 +292,18 @@ impl TerminalApp {
                 }
             }
         }
+    }
+
+    fn save_recorded_health_history(
+        &mut self,
+        report: Arc<RecordedHistory>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_text_export(
+            text_export::Subject::SshHealthHistory,
+            move |file| report.write(file),
+            ctx,
+        );
     }
 
     fn begin_health_recording(
@@ -331,6 +366,6 @@ impl TerminalApp {
     }
 }
 
-fn message(action: Action) -> Message {
+pub(super) fn message(action: Action) -> Message {
     Message::Health(super::Action::Recording(action))
 }

@@ -27,8 +27,8 @@ struct HistoryReport {
 
 pub struct RecordedHistory {
     report: HistoryReport,
-    pub(super) successful_samples: usize,
-    pub(super) missed_samples: usize,
+    successful_samples: usize,
+    missed_samples: usize,
 }
 
 impl RecordedHistory {
@@ -57,8 +57,31 @@ impl RecordedHistory {
         diagnostics::ssh_endpoint(user, host, port)
     }
 
-    pub(super) fn stale(&self) -> bool {
-        self.report.stale
+    pub(super) fn chart(
+        &self,
+    ) -> (
+        resource_history::Window,
+        chrono::DateTime<chrono::FixedOffset>,
+        bool,
+    ) {
+        (
+            self.report.history.clone(),
+            self.report.timestamp,
+            self.report.stale,
+        )
+    }
+
+    pub(super) fn sample_summary(&self) -> String {
+        format!(
+            "{} of {} samples collected{}",
+            self.successful_samples,
+            self.successful_samples + self.missed_samples,
+            if self.report.stale {
+                " · Final sample missed"
+            } else {
+                ""
+            }
+        )
     }
 
     pub(super) fn write(&self, output: impl Write) -> io::Result<()> {

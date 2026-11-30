@@ -80,7 +80,7 @@ impl ViewState {
 
     pub(super) fn title(&self) -> &'static str {
         let comparison = match self {
-            Self::History(_) => return saved_view::TITLE,
+            Self::History(state) => return state.title(),
             Self::HistoryComparison(_) => return history_comparison::TITLE,
             Self::Loading { comparison, .. } | Self::Failed { comparison, .. } => *comparison,
             Self::Ready { loaded, .. } => loaded.document.after.is_some(),

@@ -210,6 +210,36 @@ try {
         (Find-Element 'SSH Health recording ready') -and (Find-Element '2 of 2 samples collected')
     }
     if (Find-OwnedDialog 'Save SSH Health history') { throw 'A timed recording opened a save dialog automatically' }
+    Click-HealthSnapshot 'Inspect SSH Health recording'
+    $null = Wait-Until 'the in-memory inspection shows the recording coverage' {
+        (Find-Element 'SSH Health recording') -and (Find-Element 'Timed recording') -and
+            (Find-Element '2 of 2 samples collected') -and (Find-Element 'Inspect interval')
+    }
+    if (Find-OwnedDialog 'Save SSH Health history') { throw 'Inspecting a recording opened a save dialog' }
+    Set-NativeExpansion 'Memory' $true
+    $null = Wait-Until 'the recording shows its RAM peak' {
+        Find-Element ("RAM used history" + $dot + "Peak 25%")
+    }
+    Set-NativeExpansion 'Inspect interval' $true
+    $null = Wait-Until 'the latest interval has its recorded RAM reading' {
+        Find-Element ("RAM used" + $dot + "25%")
+    }
+    Click-HealthSnapshot 'Use interval as baseline'
+    Select-NativeComboItem 'SSH Health history interval' ("10 s before latest" + $dot + "No sample") -Close
+    $null = Wait-Until 'an unmeasured bucket remains distinct from the recorded baseline' {
+        (Find-Element 'No readings were recorded in this interval.') -and
+            (Find-Element ("RAM used" + $dot + "Before 25%" + $dot + "After Unavailable"))
+    }
+    $inspectionReportName = 'unsaved-recording-interval.md'
+    Click-HealthSnapshot ('Export interval comparison as Markdown' + [char]0x2026)
+    $inspectionDialog = Wait-OwnedDialog 'Export SSH Health interval comparison as Markdown'
+    Save-Json $inspectionDialog $inspectionReportName 'ssh-health-interval-comparison.md'
+    $inspectionReport = [IO.File]::ReadAllText((Join-Path $State $inspectionReportName))
+    $sourceLabel = 'History ' + [char]96 + ' Timed recording ' + [char]96
+    if (!$inspectionReport.Contains($sourceLabel) -or
+        !$inspectionReport.Contains("Before 25%" + $dot + "After Unavailable") -or $inspectionReport.Contains($State)) {
+        throw 'The interval report did not identify the unsaved recording and retain its gap'
+    }
     Click-HealthSnapshot $saveRecording
     $sidebarRecordingName = 'sidebar-recorded-health.json'
     Save-Json (Wait-OwnedDialog 'Save SSH Health history') $sidebarRecordingName 'ssh-health-history.json'
@@ -222,6 +252,10 @@ try {
         $latest.Offset -ne $latest.ToLocalTime().Offset -or
         (Control @('wait-ssh-connected','--pane',"$remote",'--timeout','3')).connection_generation -ne $generation) {
         throw 'The sidebar recording did not preserve the two samples and original SSH connection'
+    }
+    Click-HealthSnapshot 'Return to SSH Health'
+    $null = Wait-Until 'return restores the live sidebar and the completed recording' {
+        (Find-Element 'SSH Health panel') -and (Find-Element 'SSH Health recording ready')
     }
     Click-HealthSnapshot 'Dismiss SSH Health recording'
     $null = Wait-Until 'dismiss clears the saved recording' { !(Find-Element 'SSH Health recording ready') }

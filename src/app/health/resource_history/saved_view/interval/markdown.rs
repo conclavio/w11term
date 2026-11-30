@@ -4,8 +4,8 @@ use w11term::diagnostic_text::markdown_literal;
 
 pub(in crate::app::health) struct Report {
     endpoint: String,
-    filename: String,
-    stale: bool,
+    source: String,
+    stale_notice: Option<&'static str>,
     changes_only: bool,
     before: Interval,
     after: Interval,
@@ -38,11 +38,20 @@ impl Report {
         let before = loaded.doc.window.intervals().nth(inspection.baseline?)?;
         before.1?;
         let after = loaded.doc.window.intervals().nth(inspection.selected)?;
-        let filename = loaded.path.file_name()?.to_string_lossy();
+        let (source, stale_notice) = match &loaded.source {
+            Source::File(path) => (
+                display(&path.file_name()?.to_string_lossy()),
+                "Source history was stale when saved",
+            ),
+            Source::Recording(_) => (
+                "Timed recording".into(),
+                "Recording missed its final sample",
+            ),
+        };
         Some(Self {
             endpoint: loaded.doc.endpoint.clone(),
-            filename: display(&filename),
-            stale: loaded.doc.stale,
+            source,
+            stale_notice: loaded.doc.stale.then_some(stale_notice),
             changes_only: inspection.changes_only,
             before: Interval::new(before),
             after: Interval::new(after),
@@ -60,9 +69,9 @@ impl Report {
             "- SSH endpoint {}",
             markdown_literal(&self.endpoint)
         )?;
-        writeln!(output, "- History {}", markdown_literal(&self.filename))?;
-        if self.stale {
-            writeln!(output, "- Source history was stale when saved")?;
+        writeln!(output, "- History {}", markdown_literal(&self.source))?;
+        if let Some(notice) = self.stale_notice {
+            writeln!(output, "- {notice}")?;
         }
         let scope = if self.changes_only {
             "Changes only"
@@ -164,8 +173,8 @@ mod tests {
         let filename = "health `` ![x](https://example.invalid) <b>.json";
         let mut report = Report {
             endpoint: "ops@example.test:22".into(),
-            filename: filename.into(),
-            stale: true,
+            source: filename.into(),
+            stale_notice: Some("Source history was stale when saved"),
             changes_only: true,
             before,
             after: Interval::new((5, None)),
