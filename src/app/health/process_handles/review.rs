@@ -118,7 +118,7 @@ impl State {
                         )),
                     ));
                 }
-                rows.extend(browser.view(false, ctx));
+                rows.extend(browser.view(false, false, ctx));
                 StackPanel::new().spacing(7.0).keyed_children(rows)
             }
         };
@@ -252,6 +252,8 @@ impl TerminalApp {
                         baseline: baseline.map(Arc::new),
                         changes_only: false,
                         error: None,
+                        reveal: reveal::State::default(),
+                        watch: watch::State::default(),
                         query: String::new(),
                         page: 0,
                     },

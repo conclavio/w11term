@@ -1,8 +1,11 @@
 """Exercise the actual health probe against a Linux runner's /proc."""
 
 from pathlib import Path
+from contextlib import ExitStack
 import os
+import resource
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -171,7 +174,7 @@ class HealthProbe(unittest.TestCase):
         probe = (ssh / "health-process-identity.sh").read_bytes() + (ssh / "health-process-handles.sh").read_bytes()
         boot_file = Path("/proc/sys/kernel/random/boot_id")
         start = Path("/proc/self/stat").read_bytes().rsplit(b") ", 1)[1].split()[19]
-        args = ["/bin/sh", "-s", "--", str(os.getpid()), start.decode("ascii"), "256"]
+        args = ["/bin/sh", "-s", "--", str(os.getpid()), start.decode("ascii"), "256", "65536"]
         with tempfile.NamedTemporaryFile(prefix="w11term-handle-") as handle:
             number = str(handle.fileno()).encode()
             for script, expected_id in [
@@ -180,10 +183,39 @@ class HealthProbe(unittest.TestCase):
             ]:
                 result = subprocess.run(args, input=script, capture_output=True, check=True, timeout=7)
                 fields = result.stdout.split(b"\0")
-                self.assertEqual(fields[:2], [b"w11term-health-process-handles-v4", expected_id])
-                end = fields.index(b"end", 2)
-                targets = dict(zip(fields[2:end:3], fields[3:end:3]))
+                self.assertEqual(fields[:2], [b"w11term-health-process-handles-v5", expected_id])
+                end = fields.index(b"end", 6)
+                targets = dict(zip(fields[6:end:3], fields[7:end:3]))
                 self.assertEqual(targets[number], os.fsencode(handle.name))
+
+    def test_handle_probe_counts_past_the_detail_cap_and_marks_a_bounded_scan(self):
+        ssh = ROOT / "src/ssh"
+        probe = (ssh / "health-process-identity.sh").read_bytes() + (ssh / "health-process-handles.sh").read_bytes()
+        limits = [b"unlimited" if n == resource.RLIM_INFINITY else str(n).encode()
+                  for n in resource.getrlimit(resource.RLIMIT_NOFILE)]
+        with ExitStack() as descriptors:
+            fds = [descriptors.enter_context(open("/dev/null", "rb")).fileno() for _ in range(300)]
+            # Keep the sampled process idle while the probe's own pipes are opened and closed.
+            with subprocess.Popen(
+                [sys.executable, "-c", "import sys; print('ready', flush=True); sys.stdin.read()"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=fds,
+            ) as child:
+                self.assertEqual(child.stdout.readline(), b"ready\n")
+                process = Path(f"/proc/{child.pid}")
+                start = (process / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19]
+                args = ["/bin/sh", "-s", "--", str(child.pid), start.decode("ascii"), "256"]
+                full = subprocess.run([*args, "65536"], input=probe, capture_output=True, check=True, timeout=7).stdout.split(b"\0")
+                self.assertEqual(int(full[2]), len(fds) + 3)
+                self.assertEqual(full[3:6], [b"complete", *limits])
+                end = full.index(b"end", 6)
+                self.assertEqual(end, 6 + 256 * 3)
+                self.assertEqual(full[end + 1], b"limited")
+                count_only = subprocess.run([*args[:-1], "0", "65536"], input=probe, capture_output=True,
+                                            check=True, timeout=7).stdout.split(b"\0")
+                self.assertEqual(count_only, full[:6] + [b"end", b"limited", b"none", b"", b"end", b"complete", b""])
+                bounded = subprocess.run([*args, "3"], input=probe, capture_output=True, check=True, timeout=7).stdout.split(b"\0")
+                self.assertEqual(bounded[2:4], [b"4", b"partial"])
+                self.assertEqual(bounded.index(b"end", 6), 6 + 4 * 3)
 
     def disk_probe(self, path, mount_id=None, device=None):
         if mount_id is None:

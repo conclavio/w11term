@@ -223,6 +223,7 @@ fn sample(snapshot: &Snapshot) -> Value {
     json!({
         "sampled_at": snapshot.observed_at.to_rfc3339_opts(SecondsFormat::Millis, false),
         "boot_id": handles.boot_id,
+        "descriptor_usage": handles.usage,
         "descriptor_limit_reached": handles.limited,
         "socket_scan_limit_reached": handles.sockets_limited,
         "handles": entries,
@@ -252,6 +253,7 @@ mod tests {
                     .collect(),
                 limited,
                 boot_id: None,
+                usage: None,
                 sockets_limited: false,
                 capture_namespace: None,
             },

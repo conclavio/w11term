@@ -2,10 +2,14 @@ use super::*;
 use chrono::Local;
 use std::num::NonZeroU32;
 use w11term::ssh::health::process_handles::saved::{Report, Snapshot};
+use w11term::ssh::health::process_handles::{DescriptorSample, HandleLocation};
 use w11term::ssh::health::{HandleChange, HandleRow, ProcessHandle, ProcessHandles, SocketDetails};
 
 mod export;
+mod reveal;
 pub(super) mod review;
+mod usage;
+mod watch;
 
 const PAGE: usize = 20;
 pub(super) const TITLE: &str = "Open files and handles";
@@ -21,7 +25,11 @@ pub enum Action {
     ChangesOnly(Arc<()>, bool),
     Save(Arc<()>, bool),
     PrepareCapture(Arc<()>, u32, SocketDetails),
+    RevealPath(Arc<Snapshot>, u32),
+    PathRead(Arc<()>, Result<HandleLocation, String>),
     Loaded(Arc<()>, Result<ProcessHandles, String>),
+    WatchCount(Arc<()>, bool),
+    CountSample(Arc<()>, Result<DescriptorSample, String>),
     SavedLoaded(Arc<()>, review::Source, Result<Option<Box<Report>>, String>),
     SwapSavedPair(Arc<()>),
     SaveSavedPair(Arc<()>),
@@ -36,6 +44,8 @@ pub(super) struct Browser {
     baseline: Option<Arc<Snapshot>>,
     changes_only: bool,
     error: Option<String>,
+    reveal: reveal::State,
+    watch: watch::State,
     query: String,
     page: usize,
 }
@@ -71,7 +81,7 @@ impl Browser {
     }
 
     pub fn pending(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.reveal.is_pending()
     }
 
     fn rows<'a>(&'a self, result: &'a ProcessHandles) -> Vec<HandleRow<'a>> {
@@ -212,7 +222,10 @@ impl Browser {
         if baseline.handles.limited {
             controls.push(KeyedView::new(
                 "baseline-limit",
-                caption("Baseline capped at 256 handles"),
+                caption(&format!(
+                    "Baseline details · {} sampled",
+                    baseline.handles.entries.len()
+                )),
             ));
         }
         if baseline.handles.sockets_limited {
@@ -238,6 +251,7 @@ impl Browser {
     pub fn view(
         &self,
         can_prepare_capture: bool,
+        can_reveal_path: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let visit = self.visit.clone();
@@ -266,11 +280,14 @@ impl Browser {
                     ),
             ),
         ]);
-        if self.pending() {
+        if self.pending.is_some() {
             body.push(KeyedView::new(
                 "loading",
                 caption("Reading open files and handles…"),
             ));
+        }
+        if let Some(status) = self.reveal.status() {
+            body.push(KeyedView::new("reveal-status", caption(&status)));
         }
         if let Some(error) = &self.error {
             let error = diagnostics::safe_text(error);
@@ -286,6 +303,10 @@ impl Browser {
         };
         let result = &snapshot.handles;
         let rows = self.rows(result);
+        body.extend(usage::rows(result, self.baseline.as_deref()));
+        if self.live.is_some() {
+            body.extend(self.watch.view(&self.visit, ctx));
+        }
         body.extend(self.comparison_controls(result, &rows, ctx));
         let total = rows.len();
         let matches = self.matches(rows);
@@ -301,7 +322,10 @@ impl Browser {
         if result.limited {
             body.push(KeyedView::new(
                 "limit",
-                caption("Snapshot capped at 256 handles"),
+                caption(&format!(
+                    "Current descriptor details · {} sampled",
+                    result.entries.len()
+                )),
             ));
         }
         if result.sockets_limited {
@@ -402,10 +426,16 @@ impl Browser {
                             .is_text_selection_enabled(true)
                             .into()
                     });
+                    let header = Grid::new()
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .children((
+                            TextBlock::new().text(label),
+                            self.reveal_button(row.current, snapshot, can_reveal_path, ctx),
+                        ));
                     KeyedView::new(
                         format!("fd:{}", handle.number),
                         StackPanel::new().spacing(2.0).children((
-                            TextBlock::new().text(label),
+                            header,
                             status,
                             TextBlock::new()
                                 .text(target)
@@ -541,6 +571,8 @@ impl TerminalApp {
                     baseline: None,
                     changes_only: false,
                     error: None,
+                    reveal: reveal::State::default(),
+                    watch: watch::State::default(),
                     query: String::new(),
                     page: 0,
                 });
@@ -550,6 +582,14 @@ impl TerminalApp {
         }
         if let Action::Save(visit, comparison) = action {
             self.save_process_handles(visit, comparison, ctx);
+            return;
+        }
+        if let Action::RevealPath(snapshot, number) = action {
+            self.reveal_process_handle(snapshot, number, ctx);
+            return;
+        }
+        if let Action::PathRead(ticket, result) = action {
+            self.process_handle_path_read(&ticket, result, ctx);
             return;
         }
         if let Action::PrepareCapture(visit, number, expected) = action {
@@ -585,6 +625,16 @@ impl TerminalApp {
             Action::Refresh(visit) if Arc::ptr_eq(&browser.visit, &visit) && !browser.pending() => {
                 self.load_process_handles(ctx)
             }
+            Action::WatchCount(visit, watch) if Arc::ptr_eq(&browser.visit, &visit) => {
+                if watch {
+                    if let Some(snapshot) = &browser.result {
+                        browser.watch.start(snapshot.handles.boot_id.as_deref());
+                    }
+                } else {
+                    browser.watch.pause();
+                }
+            }
+            Action::CountSample(ticket, result) => browser.watch.finish(&ticket, result),
             Action::Baseline(visit, true)
                 if Arc::ptr_eq(&browser.visit, &visit) && !browser.pending() =>
             {
@@ -622,6 +672,7 @@ impl TerminalApp {
                             handles: result,
                         }));
                         browser.error = None;
+                        browser.reveal = reveal::State::default();
                         browser.set_page(browser.page);
                     }
                     Err(error) => browser.error = Some(error),

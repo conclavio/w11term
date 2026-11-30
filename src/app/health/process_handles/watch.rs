@@ -1,0 +1,242 @@
+use super::*;
+use w11term::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS, process_handles::DescriptorUsage};
+
+#[derive(Default)]
+pub(super) struct State {
+    next: Option<Instant>,
+    origin: Option<Instant>,
+    pending: Option<(Pending, u64)>,
+    boot_id: Option<String>,
+    last_slot: u64,
+    samples: [Option<u32>; HISTORY_SLOTS],
+    latest: Option<DescriptorUsage>,
+    error: Option<String>,
+}
+
+impl State {
+    pub(super) fn start(&mut self, boot_id: Option<&str>) {
+        if self.next.is_none() {
+            if self.boot_id.is_none() {
+                self.boot_id = boot_id.map(str::to_owned);
+            }
+            self.error = None;
+            self.next = Some(Instant::now());
+        }
+    }
+
+    pub(super) fn pause(&mut self) {
+        self.next = None;
+        self.pending = None;
+    }
+
+    fn fail(&mut self, error: String) {
+        self.pause();
+        self.error = Some(error);
+    }
+
+    fn record(&mut self, slot: u64, sample: DescriptorSample) {
+        if self.boot_id.is_some() && self.boot_id != sample.boot_id {
+            self.fail("The Linux boot identity changed or is unavailable. Select a current process in SSH Health.".into());
+            return;
+        }
+        self.boot_id = sample.boot_id;
+        let skipped = slot
+            .saturating_sub(self.last_slot)
+            .min(HISTORY_SLOTS as u64) as usize;
+        self.samples.copy_within(skipped.., 0);
+        self.samples[HISTORY_SLOTS - skipped..].fill(None);
+        self.samples[HISTORY_SLOTS - 1] = sample.usage.complete.then_some(sample.usage.count);
+        self.latest = Some(sample.usage);
+        self.last_slot = slot;
+    }
+
+    pub(super) fn finish(&mut self, ticket: &Arc<()>, result: Result<DescriptorSample, String>) {
+        if let Some((_, slot)) = self
+            .pending
+            .take_if(|(pending, _)| Arc::ptr_eq(&pending.ticket, ticket))
+        {
+            match result {
+                Ok(sample) => self.record(slot, sample),
+                Err(error) => self.fail(error),
+            }
+        }
+    }
+
+    fn points(&self) -> [Option<u64>; HISTORY_SLOTS] {
+        self.samples.map(|sample| sample.map(u64::from))
+    }
+
+    pub(super) fn view(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+        let running = self.next.is_some();
+        let button = if running {
+            "Pause descriptor history"
+        } else if self.origin.is_some() || self.error.is_some() {
+            "Resume descriptor history"
+        } else {
+            "Watch descriptor count"
+        };
+        let visit = visit.clone();
+        let mut views = vec![KeyedView::new(
+            "watch-count",
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .on_click(
+                    ctx.callback(move |_| dispatch(Action::WatchCount(visit.clone(), !running))),
+                )
+                .content(button),
+        )];
+        if let Some(latest) = self.latest {
+            views.push(KeyedView::new(
+                "watched-count",
+                caption(&format!("Latest watched count · {}", usage::count(latest))),
+            ));
+            let points = self.points();
+            let scale = points.iter().copied().flatten().max().unwrap_or(1).max(1);
+            if let Some(plot) =
+                resource_history::chart("Descriptor count", points, scale, 12.0, |count| {
+                    count.to_string()
+                })
+            {
+                views.push(KeyedView::new(
+                    "watch-period",
+                    caption("Descriptor history · 5-second samples"),
+                ));
+                views.push(KeyedView::new("watch-plot", plot));
+            }
+        } else if running {
+            views.push(KeyedView::new(
+                "watch-loading",
+                caption("Reading descriptor count…"),
+            ));
+        }
+        if let Some(error) = &self.error {
+            views.push(KeyedView::new(
+                "watch-error",
+                caption(&format!(
+                    "Descriptor history stopped · {}",
+                    diagnostics::safe_text(error)
+                )),
+            ));
+        }
+        views
+    }
+}
+
+impl TerminalApp {
+    pub(in crate::app::health) fn poll_descriptor_watch(&mut self, ctx: &ComponentContext<Self>) {
+        let now = Instant::now();
+        let Some(browser) = &self.health.handles else {
+            return;
+        };
+        let Some(live) = &browser.live else { return };
+        if browser.pending()
+            || browser.watch.pending.is_some()
+            || browser.watch.next.is_none_or(|next| now < next)
+        {
+            return;
+        }
+        let (pid, started) = browser.identity;
+        let source = live.source;
+        let target = self
+            .health_log_session()
+            .filter(|session| session.pane_id == source.pane)
+            .context("The selected SSH pane changed")
+            .and_then(|session| session.health_target(source.generation));
+        let watch = &mut self.health.handles.as_mut().unwrap().watch;
+        let target = match target {
+            Ok(target) => target,
+            Err(error) => {
+                watch.fail(error.to_string());
+                return;
+            }
+        };
+        let origin = *watch.origin.get_or_insert(now);
+        let interval = HISTORY_INTERVAL.as_secs();
+        let slot = now.duration_since(origin).as_secs() / interval;
+        let (cancel, canceled) = oneshot::channel();
+        let ticket = Arc::new(());
+        watch.pending = Some((
+            Pending {
+                ticket: ticket.clone(),
+                _cancel: cancel,
+            },
+            slot,
+        ));
+        watch.next = Some(origin + Duration::from_secs((slot + 1) * interval));
+        let rejected = dispatch(Action::CountSample(
+            ticket.clone(),
+            Err("Descriptor count worker is unavailable".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                dispatch(Action::CountSample(
+                    ticket,
+                    target
+                        .process_descriptor_count_blocking(pid, started, canceled)
+                        .map_err(|error| format!("{error:#}")),
+                ))
+            },
+            rejected,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(count: u32, complete: bool, boot: &str) -> DescriptorSample {
+        DescriptorSample {
+            boot_id: Some(boot.into()),
+            usage: DescriptorUsage {
+                count,
+                complete,
+                soft_limit: None,
+                hard_limit: None,
+            },
+        }
+    }
+
+    #[test]
+    fn watch_keeps_missing_and_partial_buckets_distinct_from_zero() {
+        let mut watch = State::default();
+        watch.record(0, sample(0, true, "boot"));
+        watch.record(2, sample(65_537, false, "boot"));
+        watch.record(3, sample(20, true, "boot"));
+        assert_eq!(
+            &watch.points()[HISTORY_SLOTS - 4..],
+            &[Some(0), None, None, Some(20)]
+        );
+        watch.record(28, sample(21, true, "boot"));
+        assert_eq!(
+            watch.points().into_iter().flatten().collect::<Vec<_>>(),
+            [21]
+        );
+    }
+
+    #[test]
+    fn watch_stops_on_boot_change_and_discards_a_canceled_reply() {
+        let mut watch = State::default();
+        watch.record(0, sample(13, true, "before"));
+        watch.start(None);
+        watch.record(1, sample(99, true, "after"));
+        assert!(watch.next.is_none());
+        assert!(watch.error.is_some());
+        assert_eq!(watch.points()[HISTORY_SLOTS - 1], Some(13));
+
+        watch.start(None);
+        let (_cancel, _canceled) = oneshot::channel();
+        let ticket = Arc::new(());
+        watch.pending = Some((
+            Pending {
+                ticket: ticket.clone(),
+                _cancel,
+            },
+            1,
+        ));
+        watch.pause();
+        watch.finish(&ticket, Ok(sample(14, true, "before")));
+        assert_eq!(watch.points()[HISTORY_SLOTS - 1], Some(13));
+    }
+}

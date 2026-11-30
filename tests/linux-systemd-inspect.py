@@ -99,20 +99,22 @@ def check_process_handles():
             file.seek(4)
             read_end, write_end = os.pipe()
             try:
-                raw = subprocess.check_output([*command, started, "256"], timeout=12)
+                raw = subprocess.check_output([*command, started, "256", "65536"], timeout=12)
                 fields = raw.split(b"\0")
                 boot_id = Path("/proc/sys/kernel/random/boot_id").read_bytes().strip()
-                assert fields[:2] == [b"w11term-health-process-handles-v4", boot_id], fields[:2]
-                fd_end = fields.index(b"end", 2)
-                assert fields[fd_end + 1:fd_end + 3] == [b"complete", sys.byteorder.encode()]
+                assert fields[:2] == [b"w11term-health-process-handles-v5", boot_id], fields[:2]
+                fd_end = fields.index(b"end", 6)
+                expected_scope = b"complete" if fields[3] == b"complete" else b"limited"
+                assert fields[fd_end + 1:fd_end + 3] == [expected_scope, sys.byteorder.encode()]
                 assert fields[fd_end + 3] == os.readlink(f"/proc/{pid}/ns/net")[5:-1].encode()
                 assert fields[-3:] == [b"end", b"complete", b""], fields[-3:]
                 records = {
                     int(number): (target, metadata.split(b":"))
                     for number, target, metadata in zip(
-                        fields[2:fd_end:3], fields[3:fd_end:3], fields[4:fd_end:3], strict=True
+                        fields[6:fd_end:3], fields[7:fd_end:3], fields[8:fd_end:3], strict=True
                     )
                 }
+                assert int(fields[2]) == len(records) and fields[3] in (b"complete", b"partial"), fields[2:4]
                 target, metadata = records[file.fileno()]
                 assert target == name, target
                 assert metadata[0] == b"4" and int(metadata[1], 8) & os.O_ACCMODE == os.O_RDWR
@@ -139,15 +141,57 @@ def check_process_handles():
                 assert os.fstat(local.fileno()).st_ino not in endpoints
                 captured = {target for target, _ in records.values()}
                 assert all(f"socket:[{inode}]".encode() in captured for inode in endpoints)
-                partial = subprocess.check_output([*command, started, "1"], timeout=12)
+                partial = subprocess.check_output([*command, started, "1", "65536"], timeout=12)
                 partial_fields = partial.split(b"\0")
-                assert partial_fields[partial_fields.index(b"end") + 1] == b"limited"
+                assert int(partial_fields[2]) > 1
+                assert partial_fields[partial_fields.index(b"end", 6) + 1] == b"limited"
             finally:
                 os.close(read_end)
                 os.close(write_end)
-    stale = subprocess.run([*command, str(int(started) + 1), "256"], capture_output=True, timeout=12)
+    stale = subprocess.run([*command, str(int(started) + 1), "256", "65536"], capture_output=True, timeout=12)
     assert stale.returncode != 0 and not stale.stdout
     assert b"This PID now belongs to a different process" in stale.stderr
+
+
+def check_process_handle_path():
+    probe = "".join(
+        PROBE.with_name(name).read_text()
+        for name in ("health-process-identity.sh", "health-process-handle-path.sh")
+    )
+    process = Path(f"/proc/{os.getpid()}")
+    started = (process / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19].decode("ascii")
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+    def location(fd, path, boot_id=boot, inode=None):
+        info = dict(line.split(":", 1) for line in (process / "fdinfo" / str(fd)).read_text().splitlines())
+        return subprocess.run(
+            ["/bin/sh", "-c", probe, "w11term-health-process-handle-path", str(os.getpid()), started,
+             str(fd), os.fspath(path), boot_id, info["mnt_id"].strip(),
+             str(inode) if inode is not None else info.get("ino", "").strip()],
+            capture_output=True, timeout=7,
+        )
+
+    with tempfile.TemporaryDirectory(prefix="w11term-handle-path-") as scratch:
+        directory = Path(scratch)
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            result = location(fd, directory)
+            assert result.returncode == 0 and result.stdout == b"directory\n", result
+        finally:
+            os.close(fd)
+
+        file = directory / "worker's note (deleted)"
+        with file.open("wb") as handle:
+            result = location(handle.fileno(), file)
+            assert result.returncode == 0 and result.stdout == b"file\n", result
+            result = location(handle.fileno(), file, boot_id="00000000-0000-0000-0000-000000000000")
+            assert result.returncode != 0 and not result.stdout and b"boot identity changed" in result.stderr, result
+            result = location(handle.fileno(), file, inode=os.fstat(handle.fileno()).st_ino + 1)
+            assert result.returncode != 0 and not result.stdout and b"different file or directory" in result.stderr, result
+            file.rename(directory / "renamed")
+            file.touch()
+            result = location(handle.fileno(), file)
+            assert result.returncode != 0 and not result.stdout and b"captured path" in result.stderr, result
 
 
 def check_dependencies():
@@ -307,5 +351,6 @@ if __name__ == "__main__":
         check_drop_ins()
         check_dependencies()
         check_process_handles()
+        check_process_handle_path()
     check_invocation_journal()
     check_timers()

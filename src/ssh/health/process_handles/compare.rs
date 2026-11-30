@@ -107,6 +107,7 @@ mod tests {
         ProcessHandles {
             entries,
             boot_id: None,
+            usage: None,
             limited,
             sockets_limited: false,
             capture_namespace: None,
