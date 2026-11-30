@@ -1,7 +1,6 @@
 use super::*;
 use chrono::Local;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
 use w11term::ssh::health::process_handles::saved::{Report, Snapshot};
 use w11term::ssh::health::{HandleChange, HandleRow, ProcessHandle, ProcessHandles, SocketDetails};
 
@@ -23,7 +22,9 @@ pub enum Action {
     Save(Arc<()>, bool),
     PrepareCapture(Arc<()>, u32, SocketDetails),
     Loaded(Arc<()>, Result<ProcessHandles, String>),
-    SavedLoaded(Arc<()>, PathBuf, Result<Option<Box<Report>>, String>),
+    SavedLoaded(Arc<()>, review::Source, Result<Option<Box<Report>>, String>),
+    SwapSavedPair(Arc<()>),
+    SaveSavedPair(Arc<()>),
 }
 
 pub(super) struct Browser {
@@ -503,6 +504,14 @@ impl TerminalApp {
     pub(super) fn process_handles_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         if let Action::SavedLoaded(ticket, path, result) = action {
             self.saved_process_handles_loaded(ticket, path, result, ctx);
+            return;
+        }
+        if let Action::SwapSavedPair(visit) = action {
+            self.swap_saved_handle_pair(&visit, ctx);
+            return;
+        }
+        if let Action::SaveSavedPair(visit) = action {
+            self.save_saved_handle_pair(&visit, ctx);
             return;
         }
         if let Some(saved) = &mut self.health.saved {

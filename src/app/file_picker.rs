@@ -457,7 +457,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         Kind::HealthLog | Kind::HealthLogComparison => {
                             (w!("Choose after SSH log snapshot"), None)
                         }
-                        Kind::HealthProcessHandles => (w!("Open saved diagnostic"), None),
+                        Kind::HealthProcessHandles => (
+                            w!("Choose after SSH process handles"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("SSH process handle reports"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
                         Kind::SyscallTrace => (w!("Choose failing syscall trace"), None),
                         Kind::PacketCapture => (
                             w!("Choose after packet capture"),

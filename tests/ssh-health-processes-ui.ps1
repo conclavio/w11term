@@ -28,10 +28,14 @@ function Filter-Processes([string]$Query) {
     $field.GetCurrentPattern($value).SetValue($Query)
 }
 
-function Save-HandleReport([string]$Kind) {
-    Invoke-NativeMenuAction 'Save open files and handles' ("Save $Kind" + [char]0x2026)
+function Save-HandleReport([string]$Kind, [string]$Name = "$Kind.json", [switch]$FromPair) {
+    if ($FromPair) {
+        Click-ProcessView ('Save reopenable SSH process handle comparison' + [char]0x2026)
+    } else {
+        Invoke-NativeMenuAction 'Save open files and handles' ("Save $Kind" + [char]0x2026)
+    }
     $dialog = Wait-OwnedDialog 'Save SSH process handles'
-    $path = Join-Path $State "$Kind.json"
+    $path = Join-Path $State $Name
     $null = Wait-Until "enter the $Kind destination" {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $path) -or
             [FixtureDialog]::SetFilename($dialog, $path, "ssh-handles-$Kind-42.json")
@@ -232,6 +236,10 @@ try {
             (Find-Element "FD 5${dot}Removed") -and (Find-Element "FD 11${dot}Added") -and
             !(Find-Element 'socket:[90]')
     }
+    $afterSnapshot = Save-HandleReport 'snapshot' 'after-handles.json'
+    if ($afterSnapshot.current.handles[0].inode -ne 23 -or $null -ne $afterSnapshot.comparison) {
+        throw 'The second standalone snapshot did not capture the refreshed descriptors'
+    }
     $handles = Find-Element 'Filter open files and handles' $editType
     $handles.GetCurrentPattern($value).SetValue('pipe:[84]')
     $null = Wait-Until 'filter finds a removed handle from the baseline' {
@@ -345,6 +353,41 @@ try {
     $null = Wait-Until 'the control request reopens the saved snapshot in the same window' {
         (Find-Element 'Saved SSH process handles') -and (Find-Element '4 of 4 handles') -and
             (Find-Element 'pipe:[84]') -and !(Find-Element 'Changes only')
+    }
+    Click-ProcessView 'Return to diagnostics overview'
+    Invoke-NativeMenuAction 'More diagnostic file actions' ('Compare saved diagnostics' + [char]0x2026)
+    foreach ($source in @(@{Title='Choose baseline diagnostic'; Name='snapshot.json'},
+                          @{Title='Choose after SSH process handles'; Name='after-handles.json'})) {
+        $picker = Wait-OwnedDialog $source.Title
+        Select-DialogItem $picker $source.Name -IncludeOffscreen
+        $null = Wait-Until "submit $($source.Name)" { [FixtureDialog]::ClickButton($picker, 1) }
+    }
+    $null = Wait-Until 'two standalone reports compare offline in the requested order' {
+        (Find-Element 'Saved SSH process handle comparison') -and (Find-Element "FD 5${dot}Removed") -and
+            (Find-Element "FD 11${dot}Added") -and (Find-Element 'Swap Before and After handle snapshots' $button)
+    }
+    Click-ProcessView 'Swap Before and After handle snapshots'
+    $null = Wait-Until 'swapping the files reverses added and removed descriptors' {
+        (Find-Element "FD 5${dot}Added") -and (Find-Element "FD 11${dot}Removed")
+    }
+    $paired = Save-HandleReport 'comparison' 'paired-handles.json' -FromPair
+    if ($paired.comparison.baseline.sampled_at -cne $afterSnapshot.current.sampled_at -or
+        $paired.current.sampled_at -cne $snapshot.current.sampled_at) {
+        throw 'The bundled comparison did not preserve the swapped order'
+    }
+    $openedPair = Control ($openHandles + @((Join-Path $State 'snapshot.json'),'--compare-with',(Join-Path $State 'after-handles.json')))
+    if (!$openedPair.comparison) { throw 'The control reply did not identify the two-file comparison' }
+    $null = Wait-Until 'the control pair uses the specified Before and After order' {
+        (Find-Element "FD 5${dot}Removed") -and (Find-Element "FD 11${dot}Added")
+    }
+    foreach ($name in @('snapshot.json','after-handles.json')) {
+        $original = Join-Path $State $name
+        [IO.File]::Move($original, "$original.moved")
+    }
+    $null = Control ($openHandles + (Join-Path $State 'paired-handles.json'))
+    $null = Wait-Until 'the bundled comparison reopens after both original snapshots move' {
+        (Find-Element 'Saved SSH process handle comparison') -and (Find-Element "FD 5${dot}Added") -and
+            (Find-Element "FD 11${dot}Removed")
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

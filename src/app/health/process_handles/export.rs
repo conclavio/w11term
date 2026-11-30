@@ -3,7 +3,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::SecondsFormat;
 use serde_json::{Value, json};
 use std::io::{self, BufWriter, Write};
-use w11term::ssh::health::process_handles::saved::{KIND, VERSION};
+use w11term::ssh::health::process_handles::saved::{Endpoint, KIND, VERSION};
 
 const SAVE: &str = "Save open files and handles";
 const SNAPSHOT: &str = "Save snapshot…";
@@ -113,16 +113,35 @@ impl TerminalApp {
             return;
         };
         let (host, user, port, _) = connection.verified_endpoint();
-        let (host, user) = (host.to_owned(), user.to_owned());
-        let identity = browser.identity;
+        self.save_process_handle_report(
+            Endpoint {
+                host: host.to_owned(),
+                user: user.to_owned(),
+                port,
+            },
+            browser.identity,
+            current,
+            baseline,
+            ctx,
+        );
+    }
+
+    pub(super) fn save_process_handle_report(
+        &mut self,
+        endpoint: Endpoint,
+        identity: (NonZeroU32, u64),
+        current: Arc<Snapshot>,
+        baseline: Option<Arc<Snapshot>>,
+        ctx: &ComponentContext<Self>,
+    ) {
         self.begin_text_export(
             text_export::Subject::SshProcessHandles {
                 pid: identity.0.get(),
-                comparison,
+                comparison: baseline.is_some(),
             },
             move |file| {
                 let report = document(
-                    (&host, &user, port),
+                    (&endpoint.host, &endpoint.user, endpoint.port),
                     identity,
                     &current,
                     baseline.as_deref(),
@@ -235,6 +254,53 @@ mod tests {
                 capture_namespace: None,
             },
         }
+    }
+
+    #[test]
+    fn pairing_uses_the_requested_order_and_rejects_reused_pids_or_embedded_baselines() {
+        let folder = tempfile::tempdir().unwrap();
+        let [before_path, after_path] =
+            ["before.json", "after.json"].map(|name| folder.path().join(name));
+        let before = snapshot("2026-11-01T01:55:00-07:00", &[(3, b"/tmp/old")], false);
+        let after = snapshot("2026-11-01T01:05:00-08:00", &[(5, b"/tmp/new")], false);
+        let endpoint = ("example.test", "player", 2200);
+        let pid = NonZeroU32::new(42).unwrap();
+        let first = document(endpoint, (pid, 7), &before, None);
+        let mut second = document(endpoint, (pid, 7), &after, None);
+        std::fs::write(&before_path, serde_json::to_vec(&first).unwrap()).unwrap();
+        let pair = |candidate: &Value| {
+            std::fs::write(&after_path, serde_json::to_vec(candidate).unwrap()).unwrap();
+            Report::compare([&before_path, &after_path])
+        };
+        let comparison = pair(&second).unwrap();
+        assert_eq!(comparison.current.observed_at, after.observed_at);
+        assert_eq!(comparison.baseline.unwrap().observed_at, before.observed_at);
+
+        second["process"]["start_time_ticks"] = 8.into();
+        assert!(
+            pair(&second)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("same PID and process start time")
+        );
+        second["process"]["start_time_ticks"] = 7.into();
+        second["endpoint"]["user"] = "root".into();
+        assert!(
+            pair(&second)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("same SSH endpoint and user")
+        );
+        let bundle = document(endpoint, (pid, 7), &after, Some(&before));
+        assert!(
+            pair(&bundle)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("two individual handle snapshots")
+        );
     }
 
     #[test]

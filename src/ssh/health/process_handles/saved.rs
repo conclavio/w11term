@@ -23,7 +23,7 @@ pub struct Report {
     pub baseline: Option<Snapshot>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 pub struct Endpoint {
     pub host: String,
     pub user: String,
@@ -91,6 +91,25 @@ impl Report {
             "SSH process handle report exceeds 16 MiB",
         )?;
         Self::parse(&data)
+    }
+
+    pub fn compare([before, after]: [&Path; 2]) -> Result<Self> {
+        let before = Self::open(before).context("Opening the Before handle snapshot")?;
+        let mut after = Self::open(after).context("Opening the After handle snapshot")?;
+        ensure!(
+            before.baseline.is_none() && after.baseline.is_none(),
+            "Choose two individual handle snapshots. Open a report with an embedded baseline on its own."
+        );
+        ensure!(
+            before.endpoint == after.endpoint,
+            "Choose handle snapshots from the same SSH endpoint and user"
+        );
+        ensure!(
+            before.pid == after.pid && before.start_time_ticks == after.start_time_ticks,
+            "Choose handle snapshots with the same PID and process start time"
+        );
+        after.baseline = Some(before.current);
+        Ok(after)
     }
 
     pub fn parse(data: &[u8]) -> Result<Self> {

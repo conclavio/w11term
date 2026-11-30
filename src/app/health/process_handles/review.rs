@@ -1,8 +1,18 @@
 use super::*;
+use std::path::PathBuf;
 use w11term::diagnostic_history::Kind;
+use w11term::ssh::health::process_handles::saved::Endpoint;
 
 const TITLE: &str = "Saved SSH process handles";
 const COMPARISON_TITLE: &str = "Saved SSH process handle comparison";
+const SWAP: &str = "Swap Before and After handle snapshots";
+const SAVE: &str = "Save reopenable SSH process handle comparison…";
+
+#[derive(Clone)]
+pub enum Source {
+    File(PathBuf),
+    Pair([PathBuf; 2]),
+}
 
 pub(in crate::app::health) enum State {
     Loading(Arc<()>),
@@ -12,8 +22,36 @@ pub(in crate::app::health) enum State {
 
 pub(in crate::app::health) struct Review {
     pub(super) browser: Browser,
-    path: PathBuf,
-    endpoint: String,
+    source: Source,
+    endpoint: Endpoint,
+}
+
+impl Review {
+    fn actions(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> Option<View> {
+        if !matches!(self.source, Source::Pair(_)) {
+            return None;
+        }
+        let visit = self.browser.visit.clone();
+        let save = visit.clone();
+        Some(
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .children((
+                    saved::comparison_button(
+                        SWAP,
+                        "\u{e8ab}",
+                        true,
+                        ctx.callback(move |_| dispatch(Action::SwapSavedPair(visit.clone()))),
+                    ),
+                    saved::comparison_button(
+                        SAVE,
+                        "\u{e74e}",
+                        export_idle,
+                        ctx.callback(move |_| dispatch(Action::SaveSavedPair(save.clone()))),
+                    ),
+                )),
+        )
+    }
 }
 
 impl State {
@@ -32,22 +70,42 @@ impl State {
         }
     }
 
-    pub(in crate::app::health) fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(in crate::app::health) fn view(
+        &self,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let mut actions = None;
         let body = match self {
             Self::Loading(_) => caption("Opening saved SSH process handles…").into(),
             Self::Failed(error) => caption(&diagnostics::safe_text(error)).into(),
             Self::Ready(review) => {
+                actions = review.actions(export_idle, ctx);
                 let browser = &review.browser;
-                let mut rows = vec![
-                    KeyedView::new(
+                let mut rows = match &review.source {
+                    Source::File(path) => vec![KeyedView::new(
                         "report-path",
-                        caption(&diagnostics::safe_text(&review.path.to_string_lossy())),
-                    ),
-                    KeyedView::new(
-                        "endpoint",
-                        caption(&diagnostics::safe_text(&review.endpoint)),
-                    ),
-                ];
+                        caption(&diagnostics::safe_text(&path.to_string_lossy())),
+                    )],
+                    Source::Pair([before, after]) => [("Before", before), ("After", after)]
+                        .into_iter()
+                        .map(|(label, path)| {
+                            KeyedView::new(
+                                label,
+                                caption(&format!(
+                                    "{label} · {}",
+                                    diagnostics::safe_text(&path.to_string_lossy())
+                                )),
+                            )
+                        })
+                        .collect(),
+                };
+                let Endpoint { host, user, port } = &review.endpoint;
+                let endpoint = diagnostics::ssh_endpoint(user, host, *port);
+                rows.push(KeyedView::new(
+                    "endpoint",
+                    caption(&diagnostics::safe_text(&endpoint)),
+                ));
                 if let Some(current) = &browser.result {
                     rows.push(KeyedView::new(
                         "sample-time",
@@ -67,12 +125,16 @@ impl State {
         Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
             .children((
-                Border::new().margin(10.0).content(diagnostics::header(
-                    self.title(),
-                    "Close saved SSH process handles",
-                    ctx.callback(|_| Message::Health(super::super::Action::Close)),
-                    ctx,
-                )),
+                Border::new()
+                    .margin(10.0)
+                    .content(diagnostics::header_with_action(
+                        self.title(),
+                        "Close saved SSH process handles",
+                        ctx.callback(|_| Message::Health(super::super::Action::Close)),
+                        actions,
+                        None,
+                        ctx,
+                    )),
                 Border::new()
                     .grid_row(1)
                     .padding(Thickness::new(10.0, 0.0, 10.0, 10.0))
@@ -87,6 +149,22 @@ impl TerminalApp {
         path: PathBuf,
         ctx: &ComponentContext<Self>,
     ) {
+        self.begin_saved_health_handles(Source::File(path), ctx);
+    }
+
+    pub(in crate::app) fn compare_saved_health_handles(
+        &mut self,
+        paths: [PathBuf; 2],
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        if self.health.snapshot_ticket().is_some() {
+            return false;
+        }
+        self.begin_saved_health_handles(Source::Pair(paths), ctx);
+        true
+    }
+
+    fn begin_saved_health_handles(&mut self, source: Source, ctx: &ComponentContext<Self>) {
         self.close_health();
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
@@ -95,7 +173,7 @@ impl TerminalApp {
         self.health.saved = Some(saved::ViewState::Handles(State::Loading(ticket.clone())));
         let rejected = dispatch(Action::SavedLoaded(
             ticket.clone(),
-            path.clone(),
+            source.clone(),
             Err("SSH process handle report worker unavailable".into()),
         ));
         ctx.spawn_background_with_rejection(
@@ -103,11 +181,16 @@ impl TerminalApp {
                 let report = if scope.is_cancelled() {
                     Ok(None)
                 } else {
-                    Report::open(&path)
-                        .map(|report| Some(Box::new(report)))
-                        .map_err(|error| format!("{error:#}"))
+                    match &source {
+                        Source::File(path) => Report::open(path),
+                        Source::Pair(paths) => {
+                            Report::compare(paths.each_ref().map(PathBuf::as_path))
+                        }
+                    }
+                    .map(|report| Some(Box::new(report)))
+                    .map_err(|error| format!("{error:#}"))
                 };
-                dispatch(Action::SavedLoaded(ticket, path, report))
+                dispatch(Action::SavedLoaded(ticket, source, report))
             },
             rejected,
         );
@@ -116,7 +199,7 @@ impl TerminalApp {
     pub(super) fn saved_process_handles_loaded(
         &mut self,
         ticket: Arc<()>,
-        path: PathBuf,
+        source: Source,
         result: Result<Option<Box<Report>>, String>,
         ctx: &ComponentContext<Self>,
     ) {
@@ -131,7 +214,25 @@ impl TerminalApp {
         }
         let state = match result {
             Ok(Some(report)) => {
-                self.remember_diagnostic(Kind::HealthProcessHandles, [path.clone()], ctx);
+                match &source {
+                    Source::File(path) => {
+                        self.remember_diagnostic(Kind::HealthProcessHandles, [path.clone()], ctx)
+                    }
+                    Source::Pair(paths) => {
+                        for path in paths {
+                            self.remember_diagnostic(
+                                Kind::HealthProcessHandles,
+                                [path.clone()],
+                                ctx,
+                            );
+                        }
+                        self.remember_diagnostic_comparison(
+                            Kind::HealthProcessHandles,
+                            paths.clone().map(|path| vec![path]),
+                            ctx,
+                        );
+                    }
+                }
                 let Report {
                     endpoint,
                     pid,
@@ -140,12 +241,8 @@ impl TerminalApp {
                     baseline,
                 } = *report;
                 State::Ready(Box::new(Review {
-                    path,
-                    endpoint: diagnostics::ssh_endpoint(
-                        &endpoint.user,
-                        &endpoint.host,
-                        endpoint.port,
-                    ),
+                    source,
+                    endpoint,
                     browser: Browser {
                         visit: ticket,
                         live: None,
@@ -164,5 +261,36 @@ impl TerminalApp {
             Err(error) => State::Failed(error),
         };
         self.health.saved = Some(saved::ViewState::Handles(state));
+    }
+
+    pub(super) fn swap_saved_handle_pair(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
+        if let Some(saved::ViewState::Handles(State::Ready(review))) = &mut self.health.saved
+            && Arc::ptr_eq(&review.browser.visit, visit)
+            && let Source::Pair(paths) = &mut review.source
+        {
+            paths.swap(0, 1);
+            let browser = &mut review.browser;
+            std::mem::swap(&mut browser.result, &mut browser.baseline);
+            browser.page = 0;
+            let sides = paths.clone().map(|path| vec![path]);
+            self.remember_diagnostic_comparison(Kind::HealthProcessHandles, sides, ctx);
+        }
+    }
+
+    pub(super) fn save_saved_handle_pair(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
+        if let Some(saved::ViewState::Handles(State::Ready(review))) = &self.health.saved
+            && Arc::ptr_eq(&review.browser.visit, visit)
+            && matches!(review.source, Source::Pair(_))
+            && let Some(current) = &review.browser.result
+            && let Some(baseline) = &review.browser.baseline
+        {
+            self.save_process_handle_report(
+                review.endpoint.clone(),
+                review.browser.identity,
+                current.clone(),
+                Some(baseline.clone()),
+                ctx,
+            );
+        }
     }
 }

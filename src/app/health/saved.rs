@@ -104,7 +104,7 @@ impl ViewState {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         if let Self::Handles(state) = self {
-            return state.view(ctx);
+            return state.view(export_idle, ctx);
         }
         if let Self::History(state) = self {
             return state.view(export_idle, session, ctx);
