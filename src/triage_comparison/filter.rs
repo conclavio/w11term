@@ -1,7 +1,7 @@
 use super::{Change, Comparison, Kind};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Default, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Filter {
     pub query: String,
     pub changes_only: bool,

@@ -50,6 +50,7 @@ fn artifact(paths: Vec<PathBuf>) -> Result<Artifact> {
             match extension.as_deref() {
                 Some("folded" | "collapsed") => Kind::CpuProfile,
                 Some("json") => health::saved_artifact_kind(path).unwrap_or(Kind::TriageReport),
+                Some("w11triage") => Kind::TriageComparisonBundle,
                 Some("pcap" | "pcapng" | "cap") => Kind::PacketCapture,
                 Some("strace") => Kind::SyscallTrace,
                 Some("w11log") => Kind::HealthLogComparison,
@@ -439,6 +440,7 @@ mod tests {
             ("cpu.FOLDED", Kind::CpuProfile),
             ("cpu.collapsed", Kind::CpuProfile),
             ("triage.json", Kind::TriageReport),
+            ("comparison.W11TRIAGE", Kind::TriageComparisonBundle),
             ("network.PCAPNG", Kind::PacketCapture),
             ("network.cap", Kind::PacketCapture),
             ("trace.strace", Kind::SyscallTrace),

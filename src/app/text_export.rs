@@ -63,6 +63,7 @@ pub enum Subject {
     SyscallSummaryComparison,
     CpuComparison,
     TriageComparison,
+    TriageComparisonBundle,
     PacketComparison,
     SftpTransferHistory,
     SshHostList,
@@ -108,6 +109,7 @@ impl Subject {
             Self::SyscallSummaryComparison => "syscall summary comparison".into(),
             Self::CpuComparison => "CPU profile comparison".into(),
             Self::TriageComparison => "Linux triage comparison".into(),
+            Self::TriageComparisonBundle => "Linux triage comparison bundle".into(),
             Self::PacketComparison => "packet capture comparison".into(),
             Self::SftpTransferHistory => "SFTP transfer history".into(),
             Self::SshHostList => "SSH host list".into(),
@@ -189,6 +191,7 @@ impl Subject {
             Self::SyscallSummaryComparison => file_picker::Purpose::SyscallSummaryComparison,
             Self::CpuComparison => file_picker::Purpose::CpuComparison,
             Self::TriageComparison => file_picker::Purpose::TriageComparison,
+            Self::TriageComparisonBundle => file_picker::Purpose::TriageComparisonBundle,
             Self::PacketComparison => file_picker::Purpose::PacketComparison,
             Self::SftpTransferHistory => file_picker::Purpose::SftpTransferHistory,
             Self::SshHostList => file_picker::Purpose::SshHostList,
@@ -345,6 +348,7 @@ impl TerminalApp {
                     Subject::SshHealthHistory => Some(Kind::HealthHistory),
                     Subject::SshLogSnapshot => Some(Kind::HealthLog),
                     Subject::SshLogComparisonArchive => Some(Kind::HealthLogComparison),
+                    Subject::TriageComparisonBundle => Some(Kind::TriageComparisonBundle),
                     _ => None,
                 };
                 if let (Some(kind), Ok(Some(path))) = (artifact, &result) {

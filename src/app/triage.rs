@@ -21,11 +21,13 @@ pub enum Action {
     Progress(Arc<()>, usize, usize),
     Stop(Arc<()>),
     OpenReport(Option<PathBuf>),
+    OpenBundle(PathBuf),
     SaveReport,
     CompareReport,
     SwapComparison(Arc<TriageComparison>),
     BackFromComparison,
     ExportComparison,
+    SaveComparisonBundle,
     ComparisonChange(Arc<[usize]>, usize),
     ComparisonFilter(Arc<()>, compare::EditFilter),
     ComparisonIntervalsExpanded(Arc<()>, bool),
@@ -51,6 +53,10 @@ pub enum Outcome {
     Compared {
         comparison: Box<compare::Comparison>,
         install_baseline: bool,
+    },
+    OpenedBundle {
+        comparison: Box<compare::Comparison>,
+        path: PathBuf,
     },
 }
 
@@ -782,6 +788,17 @@ impl TerminalApp {
                     );
                 }
             }
+            Action::SaveComparisonBundle if panel.pending.is_none() => {
+                if let Some(view) = panel.comparison.as_ref() {
+                    let comparison = view.model.clone();
+                    let filter = view.filter.clone();
+                    self.begin_text_export(
+                        text_export::Subject::TriageComparisonBundle,
+                        move |output| comparison.write_bundle(&filter, output),
+                        ctx,
+                    );
+                }
+            }
             Action::ComparisonChange(marker, index) if panel.pending.is_none() => {
                 if let Some(comparison) = &mut panel.comparison {
                     comparison.select(&marker, index);
@@ -807,11 +824,15 @@ impl TerminalApp {
                     comparison.set_scope(&marker, scope);
                 }
             }
-            Action::OpenReport(_) | Action::SaveReport | Action::CompareReport
+            Action::OpenReport(_)
+            | Action::OpenBundle(_)
+            | Action::SaveReport
+            | Action::CompareReport
                 if panel.pending.is_none() =>
             {
                 let recent = match &action {
                     Action::OpenReport(path) => path.clone(),
+                    Action::OpenBundle(path) => Some(path.clone()),
                     _ => None,
                 };
                 if panel.comparison.is_some() && recent.is_none() {
@@ -822,6 +843,7 @@ impl TerminalApp {
                 };
                 let compare = matches!(action, Action::CompareReport);
                 let save = matches!(action, Action::SaveReport);
+                let bundle = matches!(action, Action::OpenBundle(_));
                 let report = if save || compare {
                     let Some(Content::Report { report, path }) = &panel.content else {
                         return;
@@ -841,7 +863,9 @@ impl TerminalApp {
                 } else {
                     file_picker::Purpose::OpenTriageReport(path)
                 };
-                let ticket = panel.begin(if recent.is_some() {
+                let ticket = panel.begin(if bundle {
+                    "Opening Linux triage comparison…"
+                } else if recent.is_some() {
                     "Opening Linux triage report…"
                 } else {
                     "Choosing a triage report file…"
@@ -878,6 +902,15 @@ impl TerminalApp {
                                 Some((report, _)) => {
                                     report.save(&file)?;
                                     Outcome::Saved(file)
+                                }
+                                None if bundle => {
+                                    let (model, filter) = TriageComparison::load_bundle(&file)?;
+                                    Outcome::OpenedBundle {
+                                        comparison: Box::new(compare::Comparison::restore(
+                                            model, filter,
+                                        )),
+                                        path: file,
+                                    }
                                 }
                                 None => Outcome::Report {
                                     report: Arc::new(TriageReport::load(&file)?),
@@ -964,6 +997,13 @@ impl TerminalApp {
                                 ctx,
                             );
                         }
+                    }
+                    Ok(Some(Outcome::OpenedBundle { comparison, path })) => {
+                        let (report, _) = comparison.model.before_source();
+                        panel.load_report(report, None, None);
+                        panel.last_path = Some(path.clone());
+                        panel.comparison = Some(*comparison);
+                        self.remember_diagnostic(ArtifactKind::TriageComparisonBundle, [path], ctx);
                     }
                     Ok(None) => (),
                     Err(error) => panel.status = Some(error),

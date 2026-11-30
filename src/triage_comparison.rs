@@ -1,13 +1,14 @@
 //! Shared offline comparison of saved Linux triage reports.
 
 use crate::ssh::{TriageDelta, TriageFinding, TriagePlan, TriageReport, TriageSampleStatus};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
+mod archive;
 mod budget_settings;
 mod budgets;
 pub use budgets::{Budget, BudgetMetric, ProcessTarget};
@@ -23,7 +24,7 @@ pub use time::{local_sample_output, local_window};
 
 pub const SIDES: [&str; 2] = ["Before", "After"];
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
     #[default]
@@ -102,6 +103,7 @@ impl Change {
 pub struct Comparison {
     reports: [Arc<TriageReport>; 2],
     paths: [Option<PathBuf>; 2],
+    archive_names: [Option<String>; 2],
     scope: Scope,
     changes: Vec<Change>,
 }
@@ -123,6 +125,7 @@ impl Comparison {
             return Self {
                 reports,
                 paths,
+                archive_names: [None, None],
                 scope,
                 changes,
             };
@@ -180,6 +183,7 @@ impl Comparison {
         Self {
             reports,
             paths,
+            archive_names: [None, None],
             scope,
             changes,
         }
@@ -192,15 +196,19 @@ impl Comparison {
     pub fn swapped(&self) -> Self {
         let [before, after] = &self.reports;
         let [before_path, after_path] = &self.paths;
-        Self::build(
+        let mut comparison = Self::build(
             [after.clone(), before.clone()],
             [after_path.clone(), before_path.clone()],
             self.scope,
-        )
+        );
+        comparison.archive_names = [self.archive_names[1].clone(), self.archive_names[0].clone()];
+        comparison
     }
 
     pub fn with_scope(&self, scope: Scope) -> Self {
-        Self::build(self.reports.clone(), self.paths.clone(), scope)
+        let mut comparison = Self::build(self.reports.clone(), self.paths.clone(), scope);
+        comparison.archive_names = self.archive_names.clone();
+        comparison
     }
 
     pub fn scope(&self) -> Scope {
@@ -282,10 +290,15 @@ impl Comparison {
     }
 
     fn file_name(&self, side: usize) -> Option<Cow<'_, str>> {
-        self.paths[side]
-            .as_ref()
-            .and_then(|path| path.file_name())
-            .map(|name| name.to_string_lossy())
+        self.archive_names[side]
+            .as_deref()
+            .map(Cow::Borrowed)
+            .or_else(|| {
+                self.paths[side]
+                    .as_ref()
+                    .and_then(|path| path.file_name())
+                    .map(|name| name.to_string_lossy())
+            })
     }
 
     pub fn observation_line(&self, change: &Change, side: usize) -> Option<(usize, &str)> {

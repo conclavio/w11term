@@ -21,6 +21,7 @@ const LABEL: &str = "recent diagnostics files";
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
     TriageReport,
+    TriageComparisonBundle,
     HealthSnapshot,
     HealthComparison,
     HealthHistory,
@@ -36,7 +37,10 @@ impl Kind {
     pub fn supports_comparison(self) -> bool {
         !matches!(
             self,
-            Self::HealthComparison | Self::HealthHistoryComparison | Self::HealthLogComparison
+            Self::TriageComparisonBundle
+                | Self::HealthComparison
+                | Self::HealthHistoryComparison
+                | Self::HealthLogComparison
         )
     }
 

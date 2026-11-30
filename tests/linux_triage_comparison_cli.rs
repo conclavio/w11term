@@ -88,6 +88,97 @@ fn save_budget_settings(directory: &Path, options: &[&str]) -> Output {
 }
 
 #[test]
+fn comparison_bundle_reopens_without_sources_and_keeps_the_saved_scope() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    for (name, after) in [("before report.json", false), ("after report.json", true)] {
+        fs::write(
+            path.join(name),
+            serde_json::to_vec(&fixture(after)).unwrap(),
+        )
+        .unwrap();
+    }
+    let view_options = ["--scope", "disks", "--changes-only", "--query", "busy"];
+    let view = compare(path, &view_options);
+    assert!(view.status.success(), "{view:?}");
+    let displayed: Value = serde_json::from_slice(&view.stdout).unwrap();
+    assert_eq!(displayed["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        displayed["changes"][0]["title"],
+        "sda · Peak device busy time"
+    );
+    let baseline_check = triage_cli(
+        path,
+        "check-linux-triage",
+        &["--max-cpu-busy-increase-pp", "10"],
+    );
+    assert_eq!(baseline_check.status.code(), Some(2), "{baseline_check:?}");
+
+    let name = "saved comparison.w11triage";
+    let saved = compare(
+        path,
+        &[
+            view_options.as_slice(),
+            &["--format", "bundle", "--output-file", name],
+        ]
+        .concat(),
+    );
+    assert!(saved.status.success(), "{saved:?}");
+    for original in ["before report.json", "after report.json"] {
+        fs::remove_file(path.join(original)).unwrap();
+    }
+    let reopened = cli(path)
+        .args(["compare-linux-triage", name])
+        .output()
+        .unwrap();
+    assert!(reopened.status.success(), "{reopened:?}");
+    assert_eq!(reopened.stdout, view.stdout);
+    let overridden = cli(path)
+        .args([
+            "compare-linux-triage",
+            name,
+            "--scope",
+            "summary",
+            "--all-rows",
+            "--query",
+            "",
+        ])
+        .output()
+        .unwrap();
+    assert!(overridden.status.success(), "{overridden:?}");
+    let overridden: Value = serde_json::from_slice(&overridden.stdout).unwrap();
+    assert!(overridden.get("filter").is_none());
+    assert_eq!(overridden["changes"][0]["title"], "dmesg check status");
+    let checked = cli(path)
+        .args([
+            "check-linux-triage",
+            name,
+            "--max-cpu-busy-increase-pp",
+            "10",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(checked.status.code(), baseline_check.status.code());
+    assert_eq!(checked.stdout, baseline_check.stdout);
+
+    let mut contents: Value = serde_json::from_slice(&fs::read(path.join(name)).unwrap()).unwrap();
+    contents["sources"][1]["report"]["collection"]["samples"][2]["id"] = json!("wrong sample");
+    fs::write(
+        path.join("invalid.w11triage"),
+        serde_json::to_vec(&contents).unwrap(),
+    )
+    .unwrap();
+    let rejected = cli(path)
+        .args(["compare-linux-triage", "invalid.w11triage"])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success(), "{rejected:?}");
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("Validating the After triage report")
+    );
+}
+
+#[test]
 fn saved_triage_budget_settings_apply_the_exact_same_limits_as_flags() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

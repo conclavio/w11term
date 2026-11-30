@@ -12,7 +12,7 @@ use w11term::{
 };
 
 pub(super) const COMPARE_VERB: &str = "compare-linux-triage";
-pub(super) const COMPARE_HELP: &str = "w11term-cli compare-linux-triage BEFORE AFTER [--scope summary|disks|interfaces|cpus|processes] [--query TEXT] [--changes-only] [--format json|text] [--output-file PATH]";
+pub(super) const COMPARE_HELP: &str = "w11term-cli compare-linux-triage BEFORE AFTER | BUNDLE\n  [--scope summary|disks|interfaces|cpus|processes] [--query TEXT] [--changes-only | --all-rows] [--format json|text|bundle] [--output-file PATH]";
 pub(super) const CHECK_VERB: &str = "check-linux-triage";
 pub(super) const SAVE_SETTINGS_VERB: &str = "save-linux-triage-budget-settings";
 macro_rules! budget_help {
@@ -34,7 +34,7 @@ macro_rules! budget_help {
     };
 }
 pub(super) const CHECK_HELP: &str = budget_help!(
-    "w11term-cli check-linux-triage BEFORE AFTER [--settings-file PATH] [--output-file PATH]",
+    "w11term-cli check-linux-triage BEFORE AFTER | BUNDLE [--settings-file PATH] [--output-file PATH]",
     "Supply a settings file or at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
 );
 pub(super) const SAVE_SETTINGS_HELP: &str = budget_help!(
@@ -43,18 +43,19 @@ pub(super) const SAVE_SETTINGS_HELP: &str = budget_help!(
 );
 
 pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
-    let mut args = args.iter();
-    let before = args.next().context("provide the BEFORE triage report")?;
-    let after = args.next().context("provide the AFTER triage report")?;
+    let (input, options) = CompareInput::split(args)?;
+    let mut args = options.iter();
     let mut format = None;
     let mut scope = None;
     let mut query = None;
-    let mut changes_only = false;
+    let mut changes_only = None;
     let mut output_file = None;
     while let Some(flag) = args.next() {
-        if flag == "--changes-only" {
-            ensure!(!changes_only, "specify {flag} only once");
-            changes_only = true;
+        if matches!(flag.as_str(), "--changes-only" | "--all-rows") {
+            ensure!(
+                changes_only.replace(flag == "--changes-only").is_none(),
+                "Specify --changes-only or --all-rows once"
+            );
             continue;
         }
         let target = match flag.as_str() {
@@ -71,46 +72,38 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
                 .as_str(),
         );
     }
-    let text = match format {
-        None | Some("json") => false,
-        Some("text") => true,
-        Some(_) => bail!("--format requires json or text"),
-    };
+    ensure!(
+        matches!(format, None | Some("json" | "text" | "bundle")),
+        "--format requires json, text, or bundle"
+    );
     let scope = match scope {
-        None | Some("summary") => Scope::Summary,
-        Some("disks") => Scope::Disks,
-        Some("interfaces") => Scope::Interfaces,
-        Some("cpus") => Scope::Cpus,
-        Some("processes") => Scope::Processes,
+        None => None,
+        Some("summary") => Some(Scope::Summary),
+        Some("disks") => Some(Scope::Disks),
+        Some("interfaces") => Some(Scope::Interfaces),
+        Some("cpus") => Some(Scope::Cpus),
+        Some("processes") => Some(Scope::Processes),
         Some(_) => bail!("--scope requires summary, disks, interfaces, cpus, or processes"),
     };
-    let mut comparison = load_comparison(before, after)?;
-    if scope != comparison.scope() {
+    let (mut comparison, mut filter) = input.load()?;
+    if let Some(scope) = scope.filter(|scope| *scope != comparison.scope()) {
         comparison = comparison.with_scope(scope);
     }
-    let filter = Filter {
-        query: query.unwrap_or_default().to_owned(),
-        changes_only,
-    };
-    offline::write_report(stdout, output_file, |dest| {
-        if text {
-            comparison.write_filtered_report(&filter, dest)
-        } else {
-            comparison.write_filtered_json(&filter, dest)
-        }
+    if let Some(query) = query {
+        filter.query = query.to_owned();
+    }
+    if let Some(changes_only) = changes_only {
+        filter.changes_only = changes_only;
+    }
+    offline::write_report(stdout, output_file, |dest| match format {
+        Some("text") => comparison.write_filtered_report(&filter, dest),
+        Some("bundle") => comparison.write_bundle(&filter, dest),
+        _ => comparison.write_filtered_json(&filter, dest),
     })
 }
 
 pub(super) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
-    let [before, after, options @ ..] = args else {
-        bail!("Provide the Before and After triage reports");
-    };
-    ensure!(
-        [before, after]
-            .into_iter()
-            .all(|path| !path.is_empty() && !path.starts_with("--")),
-        "Provide the Before and After triage reports"
-    );
+    let (input, options) = CompareInput::split(args)?;
     let options = BudgetOptions::parse(options)?;
     let budgets = if let Some(file) = options.settings_file {
         ensure!(
@@ -122,7 +115,7 @@ pub(super) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
         Budget::validate_limits(&options.budgets)?;
         options.budgets
     };
-    let comparison = load_comparison(before, after)?;
+    let (comparison, _) = input.load()?;
     let report = comparison.check(&budgets);
     offline::write_report(stdout, options.output_file, |dest| report.write(dest))?;
     Ok(check_exit_code(report.outcome))
@@ -167,6 +160,40 @@ impl<'a> BudgetOptions<'a> {
             ensure!(target.replace(value).is_none(), "Specify {flag} only once");
         }
         Ok(parsed)
+    }
+}
+
+enum CompareInput<'a> {
+    Reports(&'a str, &'a str),
+    Bundle(&'a Path),
+}
+
+impl<'a> CompareInput<'a> {
+    fn split(args: &'a [String]) -> Result<(Self, &'a [String])> {
+        let [first, rest @ ..] = args else {
+            bail!("Provide the Before and After triage reports or one comparison bundle");
+        };
+        ensure!(
+            !first.is_empty() && !first.starts_with("--"),
+            "Provide the Before and After triage reports or one comparison bundle"
+        );
+        match rest {
+            [after, options @ ..] if !after.starts_with("--") => {
+                ensure!(!after.is_empty(), "Provide the After triage report");
+                Ok((Self::Reports(first, after), options))
+            }
+            _ => Ok((Self::Bundle(Path::new(first)), rest)),
+        }
+    }
+
+    fn load(self) -> Result<(Comparison, Filter)> {
+        match self {
+            Self::Reports(before, after) => {
+                Ok((load_comparison(before, after)?, Filter::default()))
+            }
+            Self::Bundle(path) => Comparison::load_bundle(path)
+                .with_context(|| format!("Opening comparison bundle {}", path.display())),
+        }
     }
 }
 

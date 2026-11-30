@@ -126,6 +126,7 @@ pub(super) enum Purpose {
     SyscallSummaryComparison,
     CpuComparison,
     TriageComparison,
+    TriageComparisonBundle,
     PacketComparison,
     FlameGraph {
         path: PathBuf,
@@ -431,7 +432,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.folded;*.collapsed"),
                             }),
                         ),
-                        Kind::TriageReport => (
+                        Kind::TriageReport | Kind::TriageComparisonBundle => (
                             w!("Choose after triage report"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("Linux triage reports"),
@@ -1121,6 +1122,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SyscallSummaryComparison
             | Purpose::CpuComparison
             | Purpose::TriageComparison
+            | Purpose::TriageComparisonBundle
             | Purpose::PacketComparison
             | Purpose::SftpTransferHistory
             | Purpose::GroupOutputExcerpt(_)
@@ -1178,6 +1180,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Save SSH log comparison"),
                         "ssh-log-comparison.w11log",
                         w!("w11log"),
+                    ),
+                    Purpose::TriageComparisonBundle => (
+                        w!("Save Linux triage bundle"),
+                        "linux-triage-comparison.w11triage",
+                        w!("w11triage"),
                     ),
                     Purpose::SshHealthSnapshot => (
                         w!("Save SSH Health snapshot"),
@@ -1298,6 +1305,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         pszSpec: w!("*.w11log"),
                     }])?;
                 }
+                if matches!(purpose, Purpose::TriageComparisonBundle) {
+                    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                    dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                        pszName: w!("Linux triage comparison (*.w11triage)"),
+                        pszSpec: w!("*.w11triage"),
+                    }])?;
+                }
                 if comparison_formats {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                     let text = if log_comparison {
@@ -1328,7 +1342,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 if (comparison_formats && !log_comparison)
                     || matches!(
                         purpose,
-                        Purpose::CpuComparison | Purpose::SyscallSummaryComparison
+                        Purpose::CpuComparison
+                            | Purpose::SyscallSummaryComparison
+                            | Purpose::TriageComparisonBundle
                     )
                 {
                     options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;

@@ -290,20 +290,21 @@ impl Report {
             bytes.len() as u64 <= REPORT_BYTES,
             "The triage report exceeds 3 MiB"
         );
-        let mut report: Self =
+        let report: Self =
             serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
                 .context("Reading the Linux triage report")?;
+        report.validate_loaded()
+    }
+
+    pub(crate) fn validate_loaded(mut self) -> Result<Self> {
+        ensure!(self.version == 1, "Unsupported Linux triage report version");
         ensure!(
-            report.version == 1,
-            "Unsupported Linux triage report version"
-        );
-        ensure!(
-            report.collection.samples.len() == PROBES.len()
-                && report
+            self.collection.samples.len() == PROBES.len()
+                && self
                     .collection
                     .samples
                     .iter()
-                    .zip(&report.target.probes)
+                    .zip(&self.target.probes)
                     .zip(PROBES)
                     .all(|((sample, probe), (id, _, _))| sample.id == id
                         && probe.id == id
@@ -312,16 +313,16 @@ impl Report {
                         && sample.stdout.text.len() <= STREAM_BYTES * 3
                         && sample.stderr.text.len() <= STREAM_BYTES * 3)
                 && [
-                    &report.target.host,
-                    &report.target.user,
-                    &report.target.host_key_fingerprint
+                    &self.target.host,
+                    &self.target.user,
+                    &self.target.host_key_fingerprint
                 ]
                 .iter()
                 .all(|text| text.len() <= 4096),
             "The Linux triage report has invalid sample metadata or output"
         );
-        report.findings = findings::summarize(&report.collection);
-        Ok(report)
+        self.findings = findings::summarize(&self.collection);
+        Ok(self)
     }
 
     pub(crate) fn check_destination(path: &Path) -> Result<&Path> {

@@ -28,8 +28,11 @@ pub struct Comparison {
 
 impl Comparison {
     pub fn new(reports: [Arc<TriageReport>; 2], paths: [Option<PathBuf>; 2]) -> Self {
-        let model = Arc::new(TriageComparison::new(reports, paths));
-        let filter = Filter::default();
+        Self::restore(TriageComparison::new(reports, paths), Filter::default())
+    }
+
+    pub(super) fn restore(model: TriageComparison, filter: Filter) -> Self {
+        let model = Arc::new(model);
         let visible: Arc<[_]> = model.matching_rows(&filter).into();
         let selected = visible.first().copied();
         Self {
@@ -309,10 +312,19 @@ impl Comparison {
             ),
             KeyedView::new(
                 "compare-export",
-                Button::new()
-                    .is_enabled(idle && export_idle)
-                    .on_click(ctx.callback(|_| message(Action::ExportComparison)))
-                    .content("Export comparison…"),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(4.0)
+                    .children((
+                        Button::new()
+                            .is_enabled(idle && export_idle)
+                            .on_click(ctx.callback(|_| message(Action::ExportComparison)))
+                            .content("Export comparison…"),
+                        Button::new()
+                            .is_enabled(idle && export_idle)
+                            .on_click(ctx.callback(|_| message(Action::SaveComparisonBundle)))
+                            .content("Save bundle…"),
+                    )),
             ),
             KeyedView::new(
                 "compare-openrouter",

@@ -451,6 +451,23 @@ try {
     if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText($filteredPath) -cne [IO.File]::ReadAllText($offlineFilter)) {
         throw 'The Windows filtered export differs from the same CLI query'
     }
+    Click 'Swap reports'
+    $null = Wait-Until 'swapped process comparison is ready for saving' {
+        (Find-Element "Before${dot}after triage.json") -and (Find-Element "Before${dot}105.0%${dot}PID 88")
+    }
+    $bundlePath = Join-Path $State 'paired triage.w11triage'
+    Click ('Save bundle' + [char]0x2026)
+    $save = Wait-Until 'owned Linux triage bundle dialog' { Find-OwnedDialog 'Save Linux triage bundle' }
+    $null = Wait-Until 'enter the triage bundle path' {
+        [FixtureDialog]::SetFilename($save, $bundlePath, 'linux-triage-comparison.w11triage') -or
+            [FixtureDialog]::SetCommonDialogFilename($save, $bundlePath)
+    }
+    $null = Wait-Until 'save the triage bundle' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'the triage bundle is published' { [IO.File]::Exists($bundlePath) }
+    Click 'Swap reports'
+    $null = Wait-Until 'original report order is restored after saving the bundle' {
+        Find-Element "Before${dot}40.0%${dot}PID 32"
+    }
     (Find-Element 'Filter triage comparisons' $edit).GetCurrentPattern($valuePattern).SetValue('')
     (Wait-CheckBox 'Changes only' On).Toggle()
     $null = Wait-Until 'clearing the filters restores the unchanged process' { Find-Element "root worker${dot}UID 0${dot}Peak process CPU" }
@@ -510,6 +527,17 @@ try {
     $null = Wait-Until 'triage returns to the new baseline report' {
         (Find-Element '8 of 10 checks complete') -and !(Find-Element 'Triage report changes')
     }
+    Click 'Return to diagnostics overview'
+    Click 'Reopen paired triage.w11triage'
+    $null = Wait-Until 'the bundle restores its source order, process scope and filters' {
+        $field = Find-Element 'Filter triage comparisons' $edit
+        $field -and
+            $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'RENDER PID 88' -and
+            (Find-Element 'Process CPU measurements') -and (Find-Element 'Showing 1 of 2 rows') -and
+            (Find-Element "render worker${dot}UID 1000${dot}Peak process CPU${dot}-65.0 pp") -and
+            (Find-Element "Before${dot}after triage.json") -and (Find-Element "After${dot}captured.json")
+    }
+    $null = Wait-CheckBox 'Changes only' On
 } finally {
     Close-FixtureApp $app
 }

@@ -449,6 +449,7 @@ fn display_filename(path: &Path) -> String {
 fn artifact_kind(artifact: &Artifact) -> &'static str {
     match artifact.kind {
         Kind::TriageReport => "Linux triage report",
+        Kind::TriageComparisonBundle => "Linux triage comparison",
         Kind::HealthSnapshot => "SSH Health snapshot",
         Kind::HealthComparison => "SSH Health comparison",
         Kind::HealthHistory => "SSH Health history",
@@ -635,7 +636,7 @@ impl TerminalApp {
     fn diagnostic_ticket(&self, kind: Kind) -> Option<Arc<()>> {
         match kind {
             Kind::CpuProfile => self.flame_graph.pending.clone(),
-            Kind::TriageReport => self.triage.pending.clone(),
+            Kind::TriageReport | Kind::TriageComparisonBundle => self.triage.pending.clone(),
             Kind::HealthSnapshot
             | Kind::HealthComparison
             | Kind::HealthHistory
@@ -885,7 +886,10 @@ impl TerminalApp {
                 self.compare_saved_diagnostics(&before.artifact, &after.artifact, ctx);
                 return;
             }
-            Kind::HealthComparison | Kind::HealthHistoryComparison | Kind::HealthLogComparison => {
+            Kind::TriageComparisonBundle
+            | Kind::HealthComparison
+            | Kind::HealthHistoryComparison
+            | Kind::HealthLogComparison => {
                 return;
             }
         };
@@ -975,6 +979,10 @@ impl TerminalApp {
             (Kind::TriageReport, [path]) => {
                 self.set_diagnostics_drawer(Some(Drawer::Triage));
                 self.triage_action(triage::Action::OpenReport(Some(path.clone())), ctx);
+            }
+            (Kind::TriageComparisonBundle, [path]) => {
+                self.set_diagnostics_drawer(Some(Drawer::Triage));
+                self.triage_action(triage::Action::OpenBundle(path.clone()), ctx);
             }
             (Kind::CpuProfile, [path]) => {
                 self.open_saved_cpu_profile(path.clone().into(), ctx);
@@ -1265,6 +1273,7 @@ impl TerminalApp {
             let comparison = &row.comparison;
             let kind = match comparison.kind {
                 Kind::TriageReport => "Linux triage reports",
+                Kind::TriageComparisonBundle => "Linux triage comparisons",
                 Kind::HealthSnapshot => "SSH Health snapshots",
                 Kind::HealthComparison => "SSH Health comparisons",
                 Kind::HealthHistory => "SSH Health histories",
