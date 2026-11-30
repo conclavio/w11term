@@ -173,8 +173,9 @@ jobs:
           fish_sha=8f643d10ad1abb0ef7072764c01ceb5cf61b2d373fda400cf60f0bad69b7e095
           fish_dir=$(mktemp -d "$RUNNER_TEMP/w11term-fish4.XXXXXX")
           archive="fish-${fish_version}-linux-x86_64.tar.xz"
-          curl -fsSL --retry 3 --connect-timeout 10 --max-time 45 \
-            "https://github.com/fish-shell/fish-shell/releases/download/$fish_version/$archive" \
+          # Give each attempt a fresh URL so a cached release redirect cannot expire.
+          curl -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --max-time 45 \
+            "https://github.com/fish-shell/fish-shell/releases/download/$fish_version/$archive?run=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
             --output "$fish_dir/$archive"
           printf '%s  %s\n' "$fish_sha" "$fish_dir/$archive" | sha256sum --check --strict
           tar -xJf "$fish_dir/$archive" -C "$fish_dir" fish
