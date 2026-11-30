@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use tokio::sync::oneshot;
 
 const MAX_OUTPUT: usize = 128 * 1024;
+// Docker uses strict field lookups. The template uses index for fields it can omit.
 const FORMAT: &str = include_str!("inspect.gotmpl");
 
 #[derive(Debug, Deserialize)]
@@ -123,12 +124,7 @@ mod tests {
         assert!(!command.contains('\n'));
         assert!(command.starts_with("LC_ALL=C docker container inspect --format "));
         assert!(command.ends_with(&format!(" -- {}", id.full())));
-        for field in [
-            ".Config.Env",
-            ".Config.Labels",
-            ".State.Health.Log",
-            ".DriverOpts",
-        ] {
+        for field in ["Env", "Labels", "Health.Log", "DriverOpts"] {
             assert!(!command.contains(field));
         }
         Ok(())

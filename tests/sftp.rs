@@ -779,10 +779,7 @@ impl server::Handler for Peer {
             && command.starts_with("LC_ALL=C docker container inspect --format ")
         {
             let selected = fs::read_to_string(self.root.join("docker-id"))?;
-            if !command.ends_with(&format!(" -- {selected}"))
-                || command.contains(".Config.Env")
-                || command.contains(".HostConfig.LogConfig.Config")
-            {
+            if !command.ends_with(&format!(" -- {selected}")) || command.contains("Env") {
                 s.channel_failure(c)?;
                 return Ok(());
             }
