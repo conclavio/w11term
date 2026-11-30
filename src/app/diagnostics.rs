@@ -452,6 +452,7 @@ fn artifact_kind(artifact: &Artifact) -> &'static str {
         Kind::HealthSnapshot => "SSH Health snapshot",
         Kind::HealthComparison => "SSH Health comparison",
         Kind::HealthHistory => "SSH Health history",
+        Kind::HealthLog => "SSH log snapshot",
         Kind::HealthHistoryComparison => "SSH Health history comparison",
         Kind::CpuProfile => "Folded CPU profile",
         Kind::PacketCapture if artifact.packet_excerpt_pair().is_some() => "Packet excerpts",
@@ -637,6 +638,7 @@ impl TerminalApp {
             Kind::HealthSnapshot
             | Kind::HealthComparison
             | Kind::HealthHistory
+            | Kind::HealthLog
             | Kind::HealthHistoryComparison => self.health.snapshot_ticket(),
             Kind::PacketCapture => self.packet_capture.pending.clone(),
             Kind::SyscallTrace => match &self.tabs.active()?.page {
@@ -881,7 +883,7 @@ impl TerminalApp {
                 self.compare_saved_diagnostics(&before.artifact, &after.artifact, ctx);
                 return;
             }
-            Kind::HealthComparison | Kind::HealthHistoryComparison => return,
+            Kind::HealthComparison | Kind::HealthHistoryComparison | Kind::HealthLog => return,
         };
         self.note_comparison_busy(started);
     }
@@ -956,6 +958,7 @@ impl TerminalApp {
         match (artifact.kind, artifact.paths.as_slice()) {
             (Kind::HealthSnapshot, [path]) => self.open_saved_health_snapshot(path.clone(), ctx),
             (Kind::HealthHistory, [path]) => self.open_saved_health_history(path.clone(), ctx),
+            (Kind::HealthLog, [path]) => self.open_saved_health_log(path.clone(), ctx),
             (Kind::HealthHistoryComparison, [path]) => {
                 self.open_archived_health_history_comparison(path.clone(), ctx)
             }
@@ -1255,6 +1258,7 @@ impl TerminalApp {
                 Kind::HealthSnapshot => "SSH Health snapshots",
                 Kind::HealthComparison => "SSH Health comparisons",
                 Kind::HealthHistory => "SSH Health histories",
+                Kind::HealthLog => "SSH log snapshots",
                 Kind::HealthHistoryComparison => "SSH Health history comparisons",
                 Kind::CpuProfile => "CPU profiles",
                 Kind::PacketCapture => "Packet captures",

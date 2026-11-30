@@ -334,6 +334,7 @@ impl TerminalApp {
                         Some(Kind::HealthHistoryComparison)
                     }
                     Subject::SshHealthHistory => Some(Kind::HealthHistory),
+                    Subject::SshLogSnapshot => Some(Kind::HealthLog),
                     _ => None,
                 };
                 if let (Some(kind), Ok(Some(path))) = (artifact, &result) {

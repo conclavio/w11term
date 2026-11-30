@@ -6,6 +6,7 @@ use w11term::ssh::health::{
 
 mod history;
 mod log;
+pub(super) use log::offline as saved_log;
 
 const PAGE: usize = 20;
 
@@ -433,7 +434,7 @@ impl Browser {
                 ));
             }
             if let Some(log) = &self.log {
-                body.extend(log.view(labels, ctx));
+                body.extend(log.view(labels.log_name, labels.no_log, ctx));
             }
         } else {
             self.listing_view(&mut body, labels, ctx);
@@ -566,6 +567,12 @@ impl TerminalApp {
 
     pub(super) fn health_inventory_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         if !self.health.open {
+            return;
+        }
+        if let Some(saved::ViewState::Log(snapshot)) = &mut self.health.saved {
+            if let Action::Document(visit, action) = action {
+                snapshot.update(&visit, action, ctx);
+            }
             return;
         }
         if let Action::Open(kind) = action {

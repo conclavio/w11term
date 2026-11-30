@@ -85,25 +85,34 @@ fn check_cancel(cancel: &TransferCancel) -> Result<()> {
 
 impl Index {
     pub(super) fn build(source: Arc<File>, cancel: &TransferCancel) -> Result<Self> {
-        Self::build_checked(source, true, || check_cancel(cancel))
+        Self::build_checked(source, 0, true, || check_cancel(cancel))
     }
 
     pub(super) fn build_log_range(
         source: Arc<File>,
+        start: u64,
         check: impl FnMut() -> Result<()>,
     ) -> Result<Self> {
-        Self::build_checked(source, false, check)
+        Self::build_checked(source, start, false, check)
     }
 
     fn build_checked(
         source: Arc<File>,
+        start: u64,
         reject_nul: bool,
         mut check: impl FnMut() -> Result<()>,
     ) -> Result<Self> {
+        let end = source.metadata()?.len();
+        ensure!(start <= end, "The log header extends beyond the file");
         let mut reader = BufReader::with_capacity(64 * 1024, source.try_clone()?);
-        reader.seek(SeekFrom::Start(0))?;
-        let mut offsets = vec![0];
-        let mut scan = Scan::default();
+        reader.seek(SeekFrom::Start(start))?;
+        let mut reader = reader.take(end - start);
+        let mut offsets = vec![start];
+        let mut scan = Scan {
+            bytes: start,
+            line_start: start,
+            ..Scan::default()
+        };
         loop {
             check()?;
             let bytes = reader.fill_buf()?;
@@ -114,6 +123,7 @@ impl Index {
             let consumed = bytes.len();
             reader.consume(consumed);
         }
+        ensure!(scan.bytes == end, "The log became shorter while indexing");
         Ok(Self {
             source,
             offsets,
@@ -180,9 +190,10 @@ impl Index {
     }
 
     pub(super) fn reader(&self) -> Result<impl BufRead> {
+        let start = self.offsets[0];
         let mut file = self.source.try_clone()?;
-        file.seek(SeekFrom::Start(0))?;
-        Ok(BufReader::with_capacity(64 * 1024, file).take(self.scan.bytes))
+        file.seek(SeekFrom::Start(start))?;
+        Ok(BufReader::with_capacity(64 * 1024, file).take(self.scan.bytes - start))
     }
 
     fn reader_at(&self, line: usize, cancel: &TransferCancel) -> Result<LogReader> {
@@ -343,6 +354,26 @@ fn read_line(
 mod tests {
     use super::*;
     use std::io::{BufWriter, Write};
+
+    #[test]
+    fn snapshot_index_excludes_the_header_from_pages_and_reads() -> Result<()> {
+        let header = b"saved log header\n\n";
+        let body = b"first record\r\nsecond record\n";
+        let mut file = tempfile::tempfile()?;
+        file.write_all(header)?;
+        file.write_all(body)?;
+        let index = Index::build_log_range(Arc::new(file), header.len() as u64, || Ok(()))?;
+        let cancel = TransferCancel::default();
+        assert_eq!(index.stats().lines, 2);
+        assert_eq!(
+            index.page(0, None, &cancel)?.lines,
+            ["first record", "second record"]
+        );
+        let mut contents = Vec::new();
+        index.reader()?.read_to_end(&mut contents)?;
+        assert_eq!(contents, body);
+        Ok(())
+    }
 
     #[test]
     fn indexes_a_million_lines_and_searches_outside_the_last_page() -> Result<()> {

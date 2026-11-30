@@ -1,5 +1,6 @@
 use super::*;
 use std::io::{self, BufWriter, Write};
+use w11term::ssh::health::log_snapshot::{Clock, MAGIC};
 
 const SAVE: &str = "Save log snapshot…";
 
@@ -14,7 +15,7 @@ struct Capture {
 
 impl Capture {
     fn write(&self, mut output: impl Write) -> io::Result<()> {
-        writeln!(output, "w11term SSH log snapshot")?;
+        writeln!(output, "{MAGIC}")?;
         writeln!(output, "SSH {}", self.endpoint)?;
         writeln!(output, "{}", self.source)?;
         if let Some(id) = &self.container_id {
@@ -35,9 +36,10 @@ impl Capture {
             output,
             "{}",
             match self.timestamps {
-                TimestampFormat::Windows => "Log timestamps in Windows local time",
-                TimestampFormat::Server => "Original log timestamps",
+                TimestampFormat::Windows => Clock::Windows,
+                TimestampFormat::Server => Clock::Original,
             }
+            .label()
         )?;
         if self.snapshot.first != 0 {
             writeln!(output, "{} earlier live lines dropped", self.snapshot.first)?;

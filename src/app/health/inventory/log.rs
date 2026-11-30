@@ -6,6 +6,7 @@ use w11term::ssh::health::LogFollowState;
 
 mod disk;
 mod export;
+pub(in crate::app::health) mod offline;
 
 const PAGE_LINES: usize = 32;
 const DISPLAY_COLUMNS: usize = 2048;
@@ -534,7 +535,12 @@ impl Document {
             )
     }
 
-    pub(super) fn view(&self, labels: &Labels, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+    pub(super) fn view(
+        &self,
+        name: &str,
+        empty: &str,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
         let dispatch = || {
             let visit = self.visit.clone();
             move |action| message(super::Action::Document(visit.clone(), action))
@@ -574,7 +580,7 @@ impl Document {
             ));
         }
         if !self.can_search() {
-            body.push(KeyedView::new("log-empty", caption(labels.no_log)));
+            body.push(KeyedView::new("log-empty", caption(empty)));
             return body;
         }
         if let Some(index) = self.snapshot.index()
@@ -592,7 +598,7 @@ impl Document {
         let edit_regex = dispatch();
         let edit_case = dispatch();
         let edit_timestamp_format = dispatch();
-        let search_name = format!("Find in {}", labels.log_name.to_lowercase());
+        let search_name = format!("Find in {}", name.to_lowercase());
         let last = (self.first + PAGE_LINES).min(self.snapshot.len());
         body.extend([
             KeyedView::new(
@@ -717,7 +723,7 @@ impl Document {
                         .content(
                             StackPanel::new().children((
                                 log_text::view(
-                                    labels.log_name,
+                                    name,
                                     "ssh-inventory-log",
                                     self.snapshot.first + self.first,
                                     displayed,

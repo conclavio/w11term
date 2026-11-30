@@ -69,6 +69,10 @@ pub enum Action {
     SavedHistoryExpanded(Arc<()>, usize, bool),
     SavedHistoryInterval(Arc<()>, usize),
     SavedIntervalLogs(resource_history::saved_view::LogRequest),
+    SavedLogLoaded(
+        Arc<()>,
+        Result<Option<Box<inventory::saved_log::Loaded>>, String>,
+    ),
     ToggleSavedHistoryBaseline(Arc<()>),
     SavedHistoryChangesOnly(Arc<()>, bool),
     ExportSavedHistoryIntervals(Arc<()>),
@@ -141,13 +145,14 @@ impl Panel {
             Some(saved::ViewState::HistoryComparison(
                 history_comparison::State::Ready(_)
             ))
-        ) || (self.saved.is_none()
-            && self.connection.is_some()
-            && (self.processes.is_some()
-                || self
-                    .inventory
-                    .as_ref()
-                    .is_some_and(inventory::Browser::has_search_field)))
+        ) || matches!(&self.saved, Some(saved::ViewState::Log(state)) if state.can_search())
+            || (self.saved.is_none()
+                && self.connection.is_some()
+                && (self.processes.is_some()
+                    || self
+                        .inventory
+                        .as_ref()
+                        .is_some_and(inventory::Browser::has_search_field)))
     }
 
     pub(super) fn showing_snapshot(&self) -> bool {
@@ -645,6 +650,9 @@ impl TerminalApp {
                 self.select_saved_health_interval(&visit, interval)
             }
             Action::SavedIntervalLogs(request) => self.open_health_interval_logs(request),
+            Action::SavedLogLoaded(ticket, result) => {
+                self.saved_health_log_loaded(ticket, result, ctx)
+            }
             Action::ToggleSavedHistoryBaseline(visit) => self.toggle_saved_health_baseline(&visit),
             Action::SavedHistoryChangesOnly(visit, enabled) => {
                 self.filter_saved_health_intervals(&visit, enabled)

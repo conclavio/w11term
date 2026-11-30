@@ -32,11 +32,27 @@ impl Snapshot {
             Err(oneshot::error::TryRecvError::Empty) => Ok(()),
             _ => bail!("SSH log range was canceled"),
         };
-        let index = Index::build_log_range(Arc::new(file), &mut check)?;
+        let index = Index::build_log_range(Arc::new(file), 0, &mut check)?;
+        let snapshot = Self::prepare(index, &TransferCancel::default())?;
+        check()?;
+        Ok(snapshot)
+    }
+
+    pub(super) fn reopen(file: File, start: u64, cancel: &TransferCancel) -> Result<Self> {
+        let index = Index::build_log_range(Arc::new(file), start, || {
+            anyhow::ensure!(
+                !cancel.is_cancelled(),
+                "Opening the log snapshot was canceled"
+            );
+            Ok(())
+        })?;
+        Self::prepare(index, cancel)
+    }
+
+    fn prepare(index: Index, cancel: &TransferCancel) -> Result<Self> {
         let stats = index.stats();
         let first = stats.lines.saturating_sub(PAGE_LINES);
-        let initial = read_page(&index, first, &TransferCancel::default())?;
-        check()?;
+        let initial = read_page(&index, first, cancel)?;
         Ok(Self {
             index: Mutex::new(index),
             len: stats.lines,

@@ -6529,6 +6529,38 @@ async fn native_ssh_health_log_export_freezes_the_displayed_capture() {
     server.abort();
 }
 
+#[test]
+#[ignore = "opens an exported SSH log from the CLI, picker, and recent Diagnostics without a terminal"]
+fn native_saved_ssh_log_snapshot_opens_and_searches_offline() {
+    let state = tempfile::tempdir().unwrap();
+    let path = state.path().join("saved-journal.txt");
+    let mut file = std::io::BufWriter::new(fs::File::create(&path).unwrap());
+    write!(
+        file,
+        "w11term SSH log snapshot\nSSH test@example:2222\nSystemd journal for worker.service\n\
+         From 2026-01-01T00:05:00Z · Before 2026-01-01T00:10:00Z\nOriginal log timestamps\n\n\
+         2026-01-01T00:05:00.123Z INFO first archived event\n"
+    )
+    .unwrap();
+    for _ in 2..=20_000 {
+        writeln!(
+            file,
+            "A captured journal entry which contributes to a snapshot over one MiB."
+        )
+        .unwrap();
+    }
+    writeln!(file, "2026-01-01T00:09:59.123Z WARNING last archived event").unwrap();
+    file.flush().unwrap();
+    drop(file);
+    assert!(fs::metadata(&path).unwrap().len() > 1024 * 1024);
+    fs::write(
+        state.path().join("invalid-log.txt"),
+        b"w11term SSH log snapshot\n",
+    )
+    .unwrap();
+    drive_gui("ssh-health-saved-log-ui.ps1", state.path());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "drags the native SSH Health sidebar and restores its width after restart"]
 async fn native_ssh_health_sidebar_width_persists_and_fits_the_window() {

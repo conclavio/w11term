@@ -10,6 +10,7 @@ mod disk;
 mod docker;
 mod follow;
 mod log_range;
+pub mod log_snapshot;
 mod network;
 pub use block_io::{
     BlockDeviceReading, BlockIoSample, BlockIoUsage, MAX_DEVICES as MAX_BLOCK_DEVICES,

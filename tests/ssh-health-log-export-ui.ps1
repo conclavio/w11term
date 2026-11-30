@@ -111,6 +111,18 @@ try {
         if (!$journal.Contains($expected)) { throw "Journal snapshot omitted '$expected'" }
     }
     if ($journal.Contains('recent journal record')) { throw 'Historical export included a previous snapshot' }
+
+    Close-FixtureApp $app
+    $dockerPath = Join-Path $State 'docker-snapshot.txt'
+    $app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log',('"' + $dockerPath + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'saved-log-gui.log')
+    $window = Wait-InputWindow
+    $null = Wait-Until 'offline control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $null = Wait-Until 'exported Docker snapshot reopens with its retained scope' {
+        (Find-Element 'Saved SSH log snapshot') -and (Find-Element 'Retained live output') -and
+            (Find-Element 'Docker logs for web') -and (Find-Element "ID $containerId") -and
+            (Read-DisplayedHealthLog $window) -like '*retained event 68*'
+    }
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Reading the Docker export opened a terminal session' }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

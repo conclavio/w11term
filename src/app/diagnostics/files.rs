@@ -52,9 +52,12 @@ fn artifact(paths: Vec<PathBuf>) -> Result<Artifact> {
                 Some("json") => health::saved_artifact_kind(path).unwrap_or(Kind::TriageReport),
                 Some("pcap" | "pcapng" | "cap") => Kind::PacketCapture,
                 Some("strace") => Kind::SyscallTrace,
+                _ if w11term::ssh::health::log_snapshot::has_magic(path).unwrap_or(false) => {
+                    Kind::HealthLog
+                }
                 _ if w11term::syscall_trace::file_pids(&paths)?[0].is_some() => Kind::SyscallTrace,
                 _ => bail!(
-                    "Choose folded stacks, a Linux triage report, a packet capture, or a syscall trace"
+                    "Choose a saved diagnostic, such as an SSH log snapshot, folded stacks, a Linux triage report, a packet capture, or a syscall trace"
                 ),
             }
         }
@@ -75,7 +78,7 @@ fn picked_artifact(paths: Vec<PathBuf>, stage: DiagnosticStage) -> Result<Option
     let artifact = artifact(paths)?;
     ensure!(
         matches!(stage, DiagnosticStage::Open) || artifact.kind.supports_comparison(),
-        "Open this SSH Health file individually from Open saved diagnostic"
+        "Open this file individually from Open saved diagnostic"
     );
     if let DiagnosticStage::Candidate(kind) = stage {
         ensure!(
@@ -406,6 +409,17 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exported_log_snapshots_open_individually_by_their_header() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let path = state.path().join("renamed.log");
+        std::fs::write(&path, b"w11term SSH log snapshot\n")?;
+        let artifact = picked_artifact(vec![path.clone()], DiagnosticStage::Open)?.unwrap();
+        assert_eq!(artifact.kind, Kind::HealthLog);
+        assert!(picked_artifact(vec![path], DiagnosticStage::Baseline).is_err());
+        Ok(())
+    }
 
     #[test]
     fn routes_file_types_and_validated_split_groups_to_their_viewers() {
