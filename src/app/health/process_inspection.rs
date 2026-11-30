@@ -55,6 +55,7 @@ pub enum Action {
     Filter(Arc<()>, String),
     Page(Arc<()>, usize),
     WatchStorage(Arc<()>, bool),
+    SaveStorageHistory(Arc<()>),
     StorageSample(Arc<()>, Result<StorageSample, String>),
     Loaded(Arc<()>, Result<Box<Reading>, String>),
 }
@@ -146,9 +147,9 @@ impl Browser {
         self.pending.is_none() && !self.watch.pending()
     }
 
-    pub(super) fn watch_button(&self, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn watch_buttons(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         if matches!(self.kind, Kind::Io) {
-            self.watch.button(&self.visit, ctx)
+            self.watch.buttons(&self.visit, export_idle, ctx)
         } else {
             View::empty()
         }
@@ -295,6 +296,9 @@ impl TerminalApp {
                     && Arc::ptr_eq(&inspection.visit, &visit) =>
             {
                 inspection.watch.set_running(enabled);
+            }
+            Action::SaveStorageHistory(visit) if Arc::ptr_eq(&inspection.visit, &visit) => {
+                self.save_process_storage_history(ctx);
             }
             Action::StorageSample(ticket, result) => inspection.watch.finish(&ticket, result),
             Action::Loaded(ticket, result)

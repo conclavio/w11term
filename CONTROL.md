@@ -1787,6 +1787,8 @@ To open a self-contained comparison, use `open-diagnostic --window ID --kind hea
 
 Use `open-diagnostic --window ID --kind health-process-handles --file REPORT` or launch `w11term --open-health-handles REPORT` to inspect a saved open-handle snapshot or a report with an embedded baseline.
 
+Use `open-diagnostic --window ID --kind health-process-storage-history --file REPORT` or launch `w11term --open-health-process-storage-history REPORT` to reopen a **Save storage history…** report. It contains the verified SSH endpoint, PID and Linux start time, and 24 five-second buckets. Each observed bucket records the Windows-local sample timestamp, actual elapsed Linux seconds, and separate read and write rates in bytes per second. JSON `null` preserves gaps and unavailable rates. The viewer restores both charts and displays the sample times using the viewing machine’s Windows time zone.
+
 Add `--compare-with AFTER` to either command to compare two independently saved snapshots offline, with `REPORT` as Before. The recorded SSH endpoint, user, PID, and process start ticks must match. When both samples record a `boot_id`, it must match too. Missing boot IDs are accepted and flagged in the comparison view.
 
 For a text report from **Save log snapshot**, use `open-diagnostic --window ID --kind health-log --file PATH` or launch `w11term --open-health-log PATH`. The read-only viewer restores the saved scope, pages through the captured log offline, and supports literal or regex search.

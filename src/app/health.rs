@@ -1,4 +1,5 @@
 use super::*;
+use std::path::PathBuf;
 use tokio::sync::oneshot;
 use w11term::diagnostic_text::bytes;
 use w11term::ssh::health::{Process, ProcessScope, Processes, Snapshot};
@@ -15,6 +16,7 @@ mod pressure;
 mod process_handles;
 mod process_inspection;
 mod process_list;
+mod process_storage_history;
 mod process_tools;
 mod recording;
 mod report;
@@ -56,6 +58,11 @@ pub enum Action {
     Processes(process_list::Action),
     ProcessHandles(process_handles::Action),
     ProcessInspection(process_inspection::Action),
+    SavedProcessStorageLoaded(
+        Arc<()>,
+        PathBuf,
+        Result<Option<Box<w11term::ssh::health::process_io::history::Report>>, String>,
+    ),
     CaptureInterface(flame_graph::Connection, String),
     ToggleNetworkHistory(flame_graph::Connection, network::InterfaceId),
     ToggleDiskHistory(flame_graph::Connection, disk::Device),
@@ -722,6 +729,9 @@ impl TerminalApp {
             {
                 self.process_inspection_action(action, ctx);
             }
+            Action::SavedProcessStorageLoaded(ticket, path, result) => {
+                self.saved_process_storage_history_loaded(ticket, path, result, ctx);
+            }
             Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
             Action::ToggleNetworkHistory(source, id) => self.toggle_network_history(source, id),
             Action::ToggleDiskHistory(source, id) => self.toggle_disk_history(source, id),
@@ -1082,7 +1092,7 @@ impl TerminalApp {
                         if let Some(handles) = handles {
                             handles.export_menu(can_export, ctx)
                         } else if let Some(tool) = process_tool {
-                            tool.watch_button(ctx)
+                            tool.watch_buttons(can_export, ctx)
                         } else {
                             inventory.map_or_else(
                                 || {

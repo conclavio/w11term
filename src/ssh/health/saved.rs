@@ -275,6 +275,9 @@ pub fn artifact_kind(path: &Path) -> Option<Kind> {
         Some(HISTORY_KIND) if size <= HISTORY_BYTES => Some(Kind::HealthHistory),
         Some(history::ARCHIVE_KIND) => Some(Kind::HealthHistoryComparison),
         Some(super::process_handles::saved::KIND) => Some(Kind::HealthProcessHandles),
+        Some(super::process_io::history::KIND) if size <= super::process_io::history::MAX_BYTES => {
+            Some(Kind::HealthProcessStorageHistory)
+        }
         _ => None,
     }
 }

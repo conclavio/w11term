@@ -3,6 +3,8 @@ use anyhow::{Context, Result, ensure};
 use std::{num::NonZeroU32, time::Duration};
 use tokio::sync::oneshot;
 
+pub mod history;
+
 const PROBE: &str = concat!(
     "# w11term-health-process-io-v1\n",
     include_str!("../health-process-identity.sh"),

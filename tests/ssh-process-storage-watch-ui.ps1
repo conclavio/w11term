@@ -2,6 +2,8 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $counters = Join-Path $fixture 'process-storage-watch'
@@ -82,9 +84,48 @@ try {
                 $_.StartsWith("Storage history stopped${dot}") -and $_.Contains('different process')
             })
     }
+    $reportFile = Join-Path $State 'saved-process-storage.json'
+    Click-Inspector ('Save storage history' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save process storage I/O history'
+    $null = Wait-Until 'enter the storage history destination' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $reportFile) -or
+            [FixtureDialog]::SetFilename($dialog, $reportFile, 'ssh-process-storage-42.json')
+    }
+    $null = Wait-Until 'save the history' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the history file is published' { [IO.File]::Exists($reportFile) }
+    $report = [IO.File]::ReadAllText($reportFile) | ConvertFrom-Json
+    $last = $report.buckets[-1]
+    $samples = @($report.buckets | Where-Object { $null -ne $_ })
+    $when = [DateTimeOffset]::Parse($last.sampled_at, [Globalization.CultureInfo]::InvariantCulture)
+    if ($report.kind -cne 'w11term-ssh-process-storage-history' -or $report.schema_version -ne 1 -or
+        $report.process.pid -ne 42 -or $report.process.start_time_ticks -ne 7 -or $report.status -cne 'stopped' -or
+        $report.bucket_seconds -ne 5 -or $report.buckets.Count -ne 24 -or $samples.Count -lt 2 -or
+        $samples[0].read_bytes_per_second -ne 1024 -or $report.buckets[-2] -ne $null -or
+        $null -eq $last.read_bytes_per_second -or $last.read_bytes_per_second -ne 0 -or
+        $last.write_bytes_per_second -ne 3072 -or $last.interval_seconds -ne 5 -or
+        $when.Offset -ne [TimeZoneInfo]::Local.GetUtcOffset($when.UtcDateTime)) {
+        throw 'The history file did not preserve its identity, rates, pause gap and local offset'
+    }
+
     Click-Inspector 'Back to process details'
     $null = Wait-Until 'leaving the inspector removes the watch' {
         (Find-Element 'Inspect process I/O' $button) -and !(Find-Element $writePeak)
+    }
+    $null = Control @('open','--profile','Palette PowerShell','--activate')
+    $null = Control @('close-pane','--pane',"$remote")
+    $null = Wait-Until 'the source pane is closed' { !(Sessions | Where-Object id -eq $remote) }
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-storage-history','--file',$reportFile)
+    if ($opened.kind -cne 'health-process-storage-history') { throw 'Control did not open the storage history' }
+    $localSampleTime = $when.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
+    $null = Wait-Until 'the offline viewer restores the history and exact sample rows' {
+        (Find-Element 'Saved process storage I/O history') -and
+            (Find-Element "PID 42${dot}Start time 7 ticks") -and
+            (Find-Element 'Stopped when saved') -and (Find-Element $readPeak) -and (Find-Element $writePeak) -and
+            (Find-Element 'No measured interval') -and
+            (Get-NativeTextLabels | Where-Object {
+                $_.Contains($localSampleTime) -and $_.Contains("Read 0 B/s${dot}Write 3.0 KiB/s over 5.00 s")
+            })
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

@@ -1,5 +1,10 @@
 use super::*;
-use w11term::ssh::health::{HISTORY_SLOTS, process_io::StorageInterval};
+use w11term::ssh::health::{
+    HISTORY_SLOTS,
+    process_io::history::{Observation, Report, Status},
+};
+
+const SAVE: &str = "Save storage history…";
 
 #[derive(Default)]
 pub(super) struct State {
@@ -14,11 +19,11 @@ pub(super) struct State {
 #[derive(Default)]
 struct History {
     last: Option<u64>,
-    points: [Option<StorageInterval>; HISTORY_SLOTS],
+    points: [Option<Observation>; HISTORY_SLOTS],
 }
 
 impl History {
-    fn observe(&mut self, slot: u64, rates: Option<StorageInterval>) {
+    fn observe(&mut self, slot: u64, rates: Option<Observation>) {
         let advance = self.last.map_or(1, |last| slot.saturating_sub(last));
         if advance == 0 {
             return;
@@ -49,6 +54,22 @@ impl State {
         self.pending.is_some()
     }
 
+    fn can_save(&self) -> bool {
+        self.history.points.iter().flatten().any(|point| {
+            point.read_bytes_per_second.is_some() || point.write_bytes_per_second.is_some()
+        })
+    }
+
+    fn status(&self) -> Status {
+        if self.next.is_some() {
+            Status::Running
+        } else if self.error.is_some() {
+            Status::Stopped
+        } else {
+            Status::Paused
+        }
+    }
+
     fn fail(&mut self, error: String) {
         self.set_running(false);
         self.error = Some(error);
@@ -67,7 +88,8 @@ impl State {
                     .baseline
                     .as_ref()
                     .filter(|(before, _)| before.checked_add(1) == Some(slot))
-                    .and_then(|(_, before)| sample.rates_since(before));
+                    .and_then(|(_, before)| sample.rates_since(before))
+                    .map(|rates| Observation::new(Local::now().fixed_offset(), rates));
                 self.history.observe(slot, rates);
                 self.baseline = Some((slot, sample));
             }
@@ -75,7 +97,12 @@ impl State {
         }
     }
 
-    pub(super) fn button(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn buttons(
+        &self,
+        visit: &Arc<()>,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let running = self.next.is_some();
         let (label, glyph) = if running {
             ("Pause storage history", "\u{e769}")
@@ -84,17 +111,36 @@ impl State {
         } else {
             ("Watch storage I/O", "\u{e9d2}")
         };
-        let visit = visit.clone();
-        title_tools::button(label)
+        let toggle_visit = visit.clone();
+        let toggle =
+            title_tools::button(label)
+                .on_click(ctx.callback(move |_| {
+                    dispatch(Action::WatchStorage(toggle_visit.clone(), !running))
+                }))
+                .content(
+                    FontIcon::new()
+                        .glyph(glyph)
+                        .tooltip_with(title_tools::below(label)),
+                );
+        let save = if self.can_save() {
+            let visit = visit.clone();
+            title_tools::button(SAVE)
+                .is_enabled(export_idle)
+                .on_click(
+                    ctx.callback(move |_| dispatch(Action::SaveStorageHistory(visit.clone()))),
+                )
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e74e}")
+                        .tooltip_with(title_tools::below(SAVE)),
+                )
+        } else {
+            View::empty()
+        };
+        StackPanel::new()
             .grid_column(1)
-            .on_click(
-                ctx.callback(move |_| dispatch(Action::WatchStorage(visit.clone(), !running))),
-            )
-            .content(
-                FontIcon::new()
-                    .glyph(glyph)
-                    .tooltip_with(title_tools::below(label)),
-            )
+            .orientation(Orientation::Horizontal)
+            .children((toggle, save))
     }
 
     pub(super) fn view(&self) -> Vec<KeyedView> {
@@ -105,16 +151,12 @@ impl State {
             "watch-heading",
             caption("Storage history · 5-second samples"),
         )];
-        if let Some(reading) = self.history.points.last().copied().flatten() {
-            let display =
-                |rate: Option<u64>| rate.map_or_else(|| "unavailable".into(), format_rate);
+        if let Some(reading) = self.history.points.last().and_then(Option::as_ref) {
             views.push(KeyedView::new(
                 "watch-latest",
                 caption(&format!(
-                    "Latest · Read {} · Write {} over {:.2} s",
-                    display(reading.read),
-                    display(reading.write),
-                    reading.elapsed.as_secs_f64(),
+                    "Latest · {}",
+                    process_storage_history::rate_summary(reading)
                 )),
             ));
         } else if self.next.is_some() {
@@ -123,35 +165,7 @@ impl State {
                 caption("Waiting for comparable storage readings…"),
             ));
         }
-        let read = self
-            .history
-            .points
-            .map(|reading| reading.and_then(|reading| reading.read));
-        let write = self
-            .history
-            .points
-            .map(|reading| reading.and_then(|reading| reading.write));
-        let scale = read
-            .iter()
-            .chain(&write)
-            .flatten()
-            .copied()
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        for (key, label, points) in [
-            ("watch-read", "Storage read rate", read),
-            ("watch-write", "Storage write rate", write),
-        ] {
-            if let Some(plot) = resource_history::chart(label, points, scale, 12.0, format_rate) {
-                views.push(KeyedView::new(
-                    key,
-                    StackPanel::new()
-                        .spacing(2.0)
-                        .children((caption(label), plot)),
-                ));
-            }
-        }
+        views.extend(process_storage_history::charts(&self.history.points));
         if let Some(error) = &self.error {
             views.push(KeyedView::new(
                 "watch-error",
@@ -165,11 +179,42 @@ impl State {
     }
 }
 
-fn format_rate(rate: u64) -> String {
-    format!("{}/s", bytes(rate))
-}
-
 impl TerminalApp {
+    pub(super) fn save_process_storage_history(&mut self, ctx: &ComponentContext<Self>) {
+        if self.export.pending.is_some() {
+            return;
+        }
+        let Some(inspection) = self
+            .health
+            .process_inspection
+            .as_ref()
+            .filter(|view| view.watch.can_save() && view.matches_live(&self.health))
+        else {
+            return;
+        };
+        let source = inspection.source;
+        let Some(link) = self
+            .health_log_session()
+            .filter(|session| session.pane_id == source.pane)
+            .and_then(|session| session.ssh_connection_at(source.generation))
+        else {
+            return;
+        };
+        let (host, user, port, _) = link.verified_endpoint();
+        let report = Report::new(
+            (host, user, port),
+            inspection.identity,
+            Local::now().fixed_offset(),
+            inspection.watch.status(),
+            inspection.watch.history.points.clone(),
+        );
+        self.begin_text_export(
+            text_export::Subject::SshProcessStorageHistory(inspection.identity.0.get()),
+            move |file| report.write(file),
+            ctx,
+        );
+    }
+
     pub(in crate::app::health) fn poll_process_storage_watch(
         &mut self,
         ctx: &ComponentContext<Self>,
@@ -233,24 +278,38 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use w11term::ssh::health::process_io::StorageInterval;
 
     #[test]
     fn leaves_gaps_and_ages_out_old_measurements_as_slots_advance() {
-        let rates = |read, write| StorageInterval {
-            elapsed: POLL,
-            read,
-            write,
+        let rates = |read, write| {
+            Observation::new(
+                Local::now().fixed_offset(),
+                StorageInterval {
+                    elapsed: POLL,
+                    read,
+                    write,
+                },
+            )
         };
         let mut history = History::default();
         history.observe(0, None);
         history.observe(1, Some(rates(Some(0), Some(10))));
         history.observe(1, None);
-        assert_eq!(history.points[HISTORY_SLOTS - 1].unwrap().write, Some(10));
+        assert_eq!(
+            history.points[HISTORY_SLOTS - 1]
+                .as_ref()
+                .unwrap()
+                .write_bytes_per_second,
+            Some(10)
+        );
         history.observe(4, Some(rates(None, Some(20))));
         assert_eq!(
             history.points[HISTORY_SLOTS - 4..]
                 .iter()
-                .map(|point| point.and_then(|point| point.write))
+                .map(|point| point
+                    .as_ref()
+                    .and_then(|point| point.write_bytes_per_second))
                 .collect::<Vec<_>>(),
             [Some(10), None, None, Some(20)]
         );

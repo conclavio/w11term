@@ -72,6 +72,7 @@ pub(super) enum Purpose {
     SshLogComparisonArchive,
     SshHealthSnapshot,
     SshProcessHandles(String),
+    SshProcessStorageHistory(String),
     SshHealthHistory,
     SshHealthComparison,
     SshHealthIntervalComparison,
@@ -461,6 +462,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             w!("Choose after SSH process handles"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("SSH process handle reports"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
+                        Kind::HealthProcessStorageHistory => (
+                            w!("Open process storage I/O history"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("SSH process storage I/O histories"),
                                 pszSpec: w!("*.json"),
                             }),
                         ),
@@ -1118,6 +1126,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLogComparisonArchive
             | Purpose::SshHealthSnapshot
             | Purpose::SshProcessHandles(_)
+            | Purpose::SshProcessStorageHistory(_)
             | Purpose::SshHealthHistory
             | Purpose::SshHealthComparison
             | Purpose::SshHealthIntervalComparison
@@ -1202,6 +1211,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     ),
                     Purpose::SshProcessHandles(suggestion) => (
                         w!("Save SSH process handles"),
+                        suggestion.as_str(),
+                        w!("json"),
+                    ),
+                    Purpose::SshProcessStorageHistory(suggestion) => (
+                        w!("Save process storage I/O history"),
                         suggestion.as_str(),
                         w!("json"),
                     ),
