@@ -29,8 +29,13 @@ function Click-ProcessView([string]$Name) {
 }
 
 function Filter-Processes([string]$Query) {
-    $field = Wait-Until 'process filter' { Find-Element 'Filter processes' }
-    $field.GetCurrentPattern($value).SetValue($Query)
+    $null = Wait-Until "process filter accepts '$Query'" {
+        $field = Find-Element 'Filter processes' $editType
+        if (!$field) { return }
+        $entry = $field.GetCurrentPattern($value)
+        if ($entry.Current.Value -ceq $Query) { return $true }
+        $entry.SetValue($Query)
+    }
 }
 
 function Save-HandleReport([string]$Kind, [string]$Name = "$Kind.json", [switch]$FromPair) {
@@ -214,6 +219,9 @@ try {
 
     $null = Control @('focus-pane','--pane',"$remote")
     Wait-Focus $remote
+    $null = Wait-Until 'the process sample is back on the focused SSH pane' {
+        (Find-Element '28 of 28 processes') -and (Find-Element 'Filter processes' $editType)
+    }
     Filter-Processes '42'
     Select-NativeComboItem 'Process order' 'Resident memory' -Close
     Click-ProcessView 'Service journal for PID 42'
@@ -464,7 +472,7 @@ try {
     [IO.File]::WriteAllText($handleFixture, [IO.File]::ReadAllText($handleFixture).Replace($rebootedId, $bootId).Replace('/var/log/worker.log (deleted)', '/work area/working-note.txt'))
     $pathMode = Join-Path $fixture 'process-handle-path-mode'
     [IO.File]::WriteAllText($pathMode, 'stale')
-    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Run-Palette 'SSH Health'
     Click-ProcessView 'Processes'
     Filter-Processes '42'
     Click-ProcessView 'Inspect PID 42'
@@ -481,7 +489,7 @@ try {
         (Find-Element '/work area') -and (Find-Element 'working-note.txt') -and
             $actions -and $actions.Current.IsEnabled -and !(Find-Element 'Back to process details' $button)
     }
-    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Run-Palette 'SSH Health'
     Click-ProcessView 'Processes'
     Filter-Processes '42'
     Click-ProcessView 'Profile PID 42'
