@@ -87,6 +87,10 @@ impl Inspection {
             "handles",
             process_handles::button(self.visit.clone(), ctx),
         ));
+        body.push(KeyedView::new(
+            "memory",
+            process_memory::button(self.visit.clone(), ctx),
+        ));
         body.extend(ready_fields(
             details,
             Button::new()

@@ -14,6 +14,7 @@ mod network;
 mod pressure;
 mod process_handles;
 mod process_list;
+mod process_memory;
 mod recording;
 mod report;
 mod resource_history;
@@ -53,6 +54,7 @@ pub enum Action {
     Control(inventory_control::Action),
     Processes(process_list::Action),
     ProcessHandles(process_handles::Action),
+    ProcessMemory(process_memory::Action),
     CaptureInterface(flame_graph::Connection, String),
     ToggleNetworkHistory(flame_graph::Connection, network::InterfaceId),
     ToggleDiskHistory(flame_graph::Connection, disk::Device),
@@ -142,6 +144,7 @@ pub(super) struct Panel {
     inventory: Option<inventory::Browser>,
     processes: Option<process_list::Browser>,
     handles: Option<process_handles::Browser>,
+    process_memory: Option<process_memory::Browser>,
     inventory_control: inventory_control::Operations,
     resize: width::Resize,
 }
@@ -210,6 +213,7 @@ impl Panel {
     fn select(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
         self.connection = connection;
         self.handles = None;
+        self.process_memory = None;
         if self
             .inventory
             .as_ref()
@@ -667,6 +671,9 @@ impl TerminalApp {
             Action::ProcessHandles(action) if self.health.open => {
                 self.process_handles_action(action, ctx);
             }
+            Action::ProcessMemory(action) if self.health.open && self.health.saved.is_none() => {
+                self.process_memory_action(action, ctx);
+            }
             Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
             Action::ToggleNetworkHistory(source, id) => self.toggle_network_history(source, id),
             Action::ToggleDiskHistory(source, id) => self.toggle_disk_history(source, id),
@@ -768,6 +775,14 @@ impl TerminalApp {
             .is_some_and(|handles| !handles.matches_live(&self.health))
         {
             self.health.handles = None;
+        }
+        if self
+            .health
+            .process_memory
+            .as_ref()
+            .is_some_and(|memory| !memory.matches_live(&self.health))
+        {
+            self.health.process_memory = None;
         }
         if let Some(logs) = self.health.command_logs {
             if self.health_log_session().is_some() {
@@ -873,8 +888,11 @@ impl TerminalApp {
         let processes = health.processes.as_ref();
         let inspection = processes.and_then(process_list::Browser::inspection);
         let handles = health.handles.as_ref();
+        let memory = health.process_memory.as_ref();
         let (title, refresh) = if handles.is_some() {
             (process_handles::TITLE, process_handles::REFRESH)
+        } else if memory.is_some() {
+            (process_memory::TITLE, process_memory::REFRESH)
         } else if let Some(inventory) = inventory {
             (inventory.title(), inventory.refresh_label())
         } else if inspection.is_some() {
@@ -903,6 +921,8 @@ impl TerminalApp {
                 handles.can_reveal_path(self),
                 ctx,
             ));
+        } else if let Some(memory) = memory {
+            body.extend(memory.view(ctx));
         } else if let Some(inventory) = inventory {
             body.extend(
                 inventory.view(
@@ -1010,6 +1030,8 @@ impl TerminalApp {
                         )),
                         if let Some(handles) = handles {
                             handles.export_menu(can_export, ctx)
+                        } else if memory.is_some() {
+                            View::empty()
                         } else {
                             inventory.map_or_else(
                                 || {
@@ -1022,7 +1044,9 @@ impl TerminalApp {
                                 |view| view.follow_button(ctx),
                             )
                         },
-                        if inspection.is_some() && handles.is_none() {
+                        if let Some(memory) = memory {
+                            memory.refresh_button(ctx)
+                        } else if inspection.is_some() && handles.is_none() {
                             View::empty()
                         } else {
                             title_tools::button(refresh)

@@ -139,6 +139,13 @@ try {
             (Find-Element 'Open working directory in Files' $button)
     }
     Assert-LiveShell 'shell-during-main-process-inspection/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'process-memory-mode'), 'full')
+    Click-Service 'Inspect process memory'
+    $null = Wait-Until 'systemd main process opens the same memory breakdown' {
+        (Find-Element 'Resident (RSS)') -and (Find-Element '4.0 MiB') -and
+            (Find-Element 'Proportional resident (PSS)') -and (Find-Element '1.5 MiB')
+    }
+    Click-Service 'Back to process details'
     Click-Service 'Open files and handles'
     $null = Wait-Until 'systemd main process opens its captured PID and start time' {
         (Find-Element '4 of 4 handles') -and (Find-Element 'socket:[90]') -and

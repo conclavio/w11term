@@ -4,6 +4,7 @@ from pathlib import Path
 from contextlib import ExitStack
 import os
 import resource
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -145,6 +146,40 @@ class HealthProbe(unittest.TestCase):
         self.assertIn(b"block-io-end\t" + uptime + b"\tcomplete", lines)
         self.assertEqual(missing[-1], b"end")
         self.assertFalse(any(line.startswith(b"block-io") for line in missing))
+
+    def test_process_memory_reads_resident_and_available_proportional_counters(self):
+        ssh = ROOT / "src/ssh"
+        probe = (ssh / "health-process-identity.sh").read_bytes() + (ssh / "health-process-memory.sh").read_bytes()
+        allocate = (
+            "import sys\n"
+            "payload = bytearray(8 * 1024 * 1024)\n"
+            "for page in range(0, len(payload), 4096): payload[page] = 1\n"
+            "print('ready', flush=True)\n"
+            "sys.stdin.buffer.read()\n"
+        )
+        with subprocess.Popen(
+            [sys.executable, "-c", allocate], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        ) as child:
+            self.assertEqual(child.stdout.readline(), b"ready\n")
+            process = Path(f"/proc/{child.pid}")
+            started = int((process / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19])
+            args = ["/bin/sh", "-s", "--", str(child.pid)]
+            result = subprocess.run([*args, str(started)], input=probe, capture_output=True, check=True, timeout=7)
+            lines = result.stdout.splitlines()
+            self.assertEqual((lines[0], lines[-1]), (b"w11term-health-process-memory-v1", b"end"))
+            counters = dict(line.split(b"\t") for line in lines[1:-1] if line)
+            self.assertGreaterEqual(int(counters[b"VmRSS"]), 8192)
+            self.assertGreater(int(counters[b"RssAnon"]), 0)
+            try:
+                rollup = (process / "smaps_rollup").read_bytes()
+            except OSError:
+                rollup = b""
+            if b"\nPss:" in rollup and shutil.which("timeout"):
+                self.assertGreaterEqual(int(counters[b"Pss"]), 8192)
+            changed = subprocess.run([*args, str(started + 1)], input=probe, capture_output=True, timeout=7)
+            self.assertNotEqual(changed.returncode, 0)
+            self.assertIn(b"different process", changed.stderr)
+            self.assertEqual(changed.stdout, b"")
 
     def test_process_rows_preserve_identity_and_sanitize_the_linux_comm_field(self):
         comm_path = Path("/proc/self/comm")

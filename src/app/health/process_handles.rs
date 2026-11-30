@@ -86,8 +86,8 @@ impl Browser {
 
     pub(super) fn matches_live(&self, panel: &Panel) -> bool {
         self.live.as_ref().is_some_and(|live| {
-            panel.handles_source() == Some(live.source)
-                && panel.handle_identity(&live.owner) == Some(self.identity)
+            panel.process_inspection_source() == Some(live.source)
+                && panel.process_inspection_identity(&live.owner) == Some(self.identity)
         })
     }
 
@@ -532,7 +532,7 @@ fn display_target(target: &[u8]) -> String {
 }
 
 impl Panel {
-    pub(super) fn handle_identity(&self, owner: &Arc<()>) -> Option<(NonZeroU32, u64)> {
+    pub(super) fn process_inspection_identity(&self, owner: &Arc<()>) -> Option<(NonZeroU32, u64)> {
         if let Some(inventory) = &self.inventory {
             inventory.handle_identity(owner)
         } else {
@@ -543,7 +543,7 @@ impl Panel {
         }
     }
 
-    pub(super) fn handles_source(&self) -> Option<Connection> {
+    pub(super) fn process_inspection_source(&self) -> Option<Connection> {
         self.command_logs
             .map(|context| context.source)
             .or(self.connection)
@@ -572,8 +572,9 @@ impl TerminalApp {
         }
         if let Action::Open(owner) = action {
             if self.health.handles.is_none()
-                && let Some(identity) = self.health.handle_identity(&owner)
-                && let Some(source) = self.health.handles_source()
+                && self.health.process_memory.is_none()
+                && let Some(identity) = self.health.process_inspection_identity(&owner)
+                && let Some(source) = self.health.process_inspection_source()
             {
                 self.health.handles = Some(Browser {
                     visit: Arc::new(()),

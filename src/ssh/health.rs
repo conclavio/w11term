@@ -26,6 +26,7 @@ pub use network::{MAX_INTERFACES, NetworkSample, PacketProblemReading, PacketPro
 mod pressure;
 mod process_details;
 pub mod process_handles;
+pub mod process_memory;
 mod processes;
 mod record;
 mod report;

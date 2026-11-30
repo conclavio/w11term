@@ -253,6 +253,28 @@ try {
             (Find-Element '/usr/bin/worker') -and (Find-Element '/work area') -and
             (Find-Element '["worker", "--label", "two words", ""]')
     }
+    $memoryMode = Join-Path $fixture 'process-memory-mode'
+    [IO.File]::WriteAllText($memoryMode, 'full')
+    Click-ProcessView 'Inspect process memory'
+    $null = Wait-Until 'process memory shows distinct resident and proportional counters' {
+        (Find-Element 'Resident (RSS)') -and (Find-Element '4.0 MiB') -and
+            (Find-Element 'Anonymous RSS') -and (Find-Element 'File-backed RSS') -and
+            (Find-Element 'Shared-memory RSS') -and (Find-Element 'Proportional resident (PSS)') -and
+            (Find-Element '1.5 MiB') -and (Find-Element 'Private anonymous swap') -and (Find-Element '0 B')
+    }
+    [IO.File]::WriteAllText($memoryMode, 'resident')
+    Click-ProcessView 'Refresh process memory'
+    $null = Wait-Until 'resident counters remain usable when the proportional rollup is unavailable' {
+        (Find-Element '8.0 MiB') -and (Find-Element 'Proportional memory unavailable') -and
+            !(Find-Element 'Proportional resident (PSS)')
+    }
+    [IO.File]::WriteAllText($memoryMode, 'changed')
+    Click-ProcessView 'Refresh process memory'
+    $null = Wait-Until 'a reused PID leaves the previous memory reading visible' {
+        (Find-Element '8.0 MiB') -and
+            (Get-NativeTextLabels | Where-Object { $_.StartsWith("Previous reading${dot}") -and $_.Contains('belongs to a different process') })
+    }
+    Click-ProcessView 'Back to process details'
     Click-ProcessView 'Open files and handles'
     $handles = Wait-Until 'file descriptor paths, kernel objects and metadata' {
         if ((Find-Element '4 of 4 handles') -and (Find-Element "Open descriptors${dot}4") -and
