@@ -298,6 +298,26 @@ try {
     $null = Wait-Until 'Files opens the literal working directory on the same SSH pane' {
         (Find-Element 'working-note.txt') -and !(Find-Element 'Back to processes' $button)
     }
+    [IO.File]::WriteAllText($handleFixture, [IO.File]::ReadAllText($handleFixture).Replace($rebootedId, $bootId).Replace('/var/log/worker.log (deleted)', '/work area/working-note.txt'))
+    $pathMode = Join-Path $fixture 'process-handle-path-mode'
+    [IO.File]::WriteAllText($pathMode, 'stale')
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Click-ProcessView 'Processes'
+    Filter-Processes '42'
+    Click-ProcessView 'Inspect PID 42'
+    Click-ProcessView 'Open files and handles'
+    Click-ProcessView 'Show FD 3 in SSH Files'
+    $null = Wait-Until 'a stale descriptor leaves the Health snapshot visible' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains('Could not show FD 3 in SSH Files') -and $_.Contains('no longer resolves to the captured path') }) -and
+            (Find-Element '4 of 4 handles')
+    }
+    [IO.File]::WriteAllText($pathMode, 'valid')
+    Click-ProcessView 'Show FD 3 in SSH Files'
+    $null = Wait-Until 'a verified descriptor selects the captured file in its directory' {
+        $actions = Find-Element 'Selected entry actions' $button
+        (Find-Element '/work area') -and (Find-Element 'working-note.txt') -and
+            $actions -and $actions.Current.IsEnabled -and !(Find-Element 'Back to process details' $button)
+    }
     Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
     Click-ProcessView 'Processes'
     Filter-Processes '42'
@@ -343,7 +363,8 @@ try {
         (Find-Element 'Saved SSH process handle comparison') -and (Find-Element '5 of 5 descriptor numbers') -and
             (Find-Element "Baseline${dot}$beforeTime") -and (Find-Element "Sampled${dot}$afterTime") -and
             (Find-Element "Local 127.0.0.1:8080${dot}Peer 192.0.2.1:49153") -and
-            !(Find-Element 'Prepare packet capture for FD 7' $button) -and !(Find-Element 'Replace baseline' $button)
+            !(Find-Element 'Prepare packet capture for FD 7' $button) -and !(Find-Element 'Replace baseline' $button) -and
+            !(Find-Element 'Show FD 3 in SSH Files' $button)
     }
     (Wait-CheckBox 'Changes only' Off).Toggle()
     $offlineFilter = Find-Element 'Filter open files and handles' $editType

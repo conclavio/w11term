@@ -9,9 +9,11 @@ use std::{
 use tokio::sync::oneshot;
 
 mod compare;
+mod reveal;
 pub mod saved;
 mod sockets;
 pub use compare::{HandleChange, HandleRow};
+pub use reveal::HandleLocation;
 pub use sockets::SocketDetails;
 
 const PROBE: &str = concat!(

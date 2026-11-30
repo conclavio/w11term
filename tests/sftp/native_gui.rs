@@ -646,9 +646,12 @@ async fn native_ssh_health_processes_filter_rank_and_refresh() {
         .lines()
         .filter_map(|line| line.strip_prefix("process-details "))
         .collect();
-    assert_eq!(details.len(), 3, "{trace}");
+    assert_eq!(details.len(), 4, "{trace}");
     assert!(details.into_iter().all(|channel| channel != pty.trim()));
-    assert_handle_channels(root, pty.trim(), 4);
+    assert_handle_channels(root, pty.trim(), 5);
+    let locations = fs::read_to_string(root.join("process-handle-path-trace")).unwrap();
+    assert_eq!(locations.lines().count(), 2, "{locations}");
+    assert!(locations.lines().all(|channel| channel != pty.trim()));
     let services = fs::read_to_string(root.join("services-trace")).unwrap();
     let lookups: Vec<_> = services
         .lines()

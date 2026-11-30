@@ -150,6 +150,47 @@ def check_process_handles():
     assert b"This PID now belongs to a different process" in stale.stderr
 
 
+def check_process_handle_path():
+    probe = "".join(
+        PROBE.with_name(name).read_text()
+        for name in ("health-process-identity.sh", "health-process-handle-path.sh")
+    )
+    process = Path(f"/proc/{os.getpid()}")
+    started = (process / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19].decode("ascii")
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+    def location(fd, path, boot_id=boot, inode=None):
+        info = dict(line.split(":", 1) for line in (process / "fdinfo" / str(fd)).read_text().splitlines())
+        return subprocess.run(
+            ["/bin/sh", "-c", probe, "w11term-health-process-handle-path", str(os.getpid()), started,
+             str(fd), os.fspath(path), boot_id, info["mnt_id"].strip(),
+             str(inode) if inode is not None else info.get("ino", "").strip()],
+            capture_output=True, timeout=7,
+        )
+
+    with tempfile.TemporaryDirectory(prefix="w11term-handle-path-") as scratch:
+        directory = Path(scratch)
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            result = location(fd, directory)
+            assert result.returncode == 0 and result.stdout == b"directory\n", result
+        finally:
+            os.close(fd)
+
+        file = directory / "worker's note (deleted)"
+        with file.open("wb") as handle:
+            result = location(handle.fileno(), file)
+            assert result.returncode == 0 and result.stdout == b"file\n", result
+            result = location(handle.fileno(), file, boot_id="00000000-0000-0000-0000-000000000000")
+            assert result.returncode != 0 and not result.stdout and b"boot identity changed" in result.stderr, result
+            result = location(handle.fileno(), file, inode=os.fstat(handle.fileno()).st_ino + 1)
+            assert result.returncode != 0 and not result.stdout and b"different file or directory" in result.stderr, result
+            file.rename(directory / "renamed")
+            file.touch()
+            result = location(handle.fileno(), file)
+            assert result.returncode != 0 and not result.stdout and b"captured path" in result.stderr, result
+
+
 def check_dependencies():
     prefix = f"w11term-dependencies-{uuid.uuid4().hex}"
     cache = rf"{prefix}@cache\x2d1.service"
@@ -307,5 +348,6 @@ if __name__ == "__main__":
         check_drop_ins()
         check_dependencies()
         check_process_handles()
+        check_process_handle_path()
     check_invocation_journal()
     check_timers()
