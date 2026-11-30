@@ -87,12 +87,34 @@ try {
     Click-Comparison 'Open After log entry'
     $null = Wait-Until 'the After snapshot opens near the exact line on page two' {
         (Find-Element 'Saved SSH log snapshot') -and (Find-Element 'Opened at line 28') -and
-            (Find-Element "Lines 25${dash}28 of 28") -and
+            (Find-Element "Lines 25${dash}34 of 34") -and
             (Read-DisplayedHealthLog $window) -like '*special final alert*'
     }
     Click-Comparison 'Return to SSH log comparison'
     $null = Wait-Until 'the comparison restores its page and expanded message' {
         (Find-Element "Messages 21${dash}25 of 25") -and (Find-Element 'Open After log entry' $button)
+    }
+    Select-NativeComboItem 'Log message sort order' 'Largest change first' -Close
+    $null = Wait-Until 'the biggest count change moves from page two onto page one' {
+        (Find-Element "Messages 1${dash}20 of 25") -and (Find-Element 'new message 23') -and
+            (Find-Element "Before 0${dot}After 7${dot}Change +7")
+    }
+    Set-MessageFilter 'new message'
+    Click-Comparison 'Apply message filter'
+    $null = Wait-Until 'the current filter keeps the count-change ranking' {
+        (Find-Element "Messages 1${dash}20 of 24") -and (Find-Element 'new message 23')
+    }
+    $ranked = Export-Comparison 'Export current results' 'comparison-ranked.md'
+    $topRow = $ranked.IndexOf('new message 23', [StringComparison]::Ordinal)
+    $alphabeticalRow = $ranked.IndexOf('new message 00', [StringComparison]::Ordinal)
+    if ($topRow -lt 0 -or $alphabeticalRow -lt 0 -or $topRow -ge $alphabeticalRow -or
+        !$ranked.Contains("Sort${dot}Largest change first") -or $ranked.Contains('special final alert')) {
+        throw 'The filtered Markdown report lost the count-change sort order'
+    }
+    Select-NativeComboItem 'Log message sort order' 'Message text' -Close
+    $null = Wait-Until 'message-text sorting restores the alphabetical first page' {
+        (Find-Element "Messages 1${dash}20 of 24") -and (Find-Element 'new message 00') -and
+            !(Find-Element 'new message 23')
     }
     Set-MessageFilter 'FINAL ALERT'
     Click-Comparison 'Apply message filter'

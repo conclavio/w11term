@@ -87,6 +87,7 @@ enum ReportRows {
     Current {
         category: Category,
         filter: Query,
+        sort: Sort,
         table: Arc<Table>,
     },
 }
@@ -105,6 +106,7 @@ impl Report {
             Export::Current => ReportRows::Current {
                 category: page.selection.category,
                 filter: page.selection.filter.clone(),
+                sort: page.selection.sort,
                 table: page.table.clone(),
             },
         };
@@ -133,13 +135,17 @@ impl Report {
         match &self.rows {
             ReportRows::All => writeln!(output, "- Export scope · All changed messages")?,
             ReportRows::Current {
-                category, filter, ..
+                category,
+                filter,
+                sort,
+                ..
             } => {
                 writeln!(
                     output,
                     "- Export scope · Current results · {}",
                     category.label()
                 )?;
+                writeln!(output, "- Sort · {}", sort.label())?;
                 if !filter.text.is_empty() {
                     writeln!(output, "- Applied filter {}", literal(&filter.text))?;
                     writeln!(
@@ -333,6 +339,7 @@ mod tests {
                 regex: true,
                 match_case: true,
             },
+            sort: Sort::Largest,
             swapped: true,
         };
         let base = selection.table(&browser.model).clone();
@@ -347,6 +354,7 @@ mod tests {
         assert!(output.contains("## After\n\n- File ` before.txt `"));
         assert!(output.contains("Applied filter ` ^warning `"));
         assert!(output.contains("Filter options · Regex · Match case"));
+        assert!(output.contains("Sort · Largest change first"));
         assert!(output.contains("## Missing messages"));
         assert!(output.contains(
             "Before 1 · After 0 · Change −1 · First entry · Before line 1 · After line —"

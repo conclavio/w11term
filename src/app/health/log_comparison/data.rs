@@ -24,6 +24,32 @@ const SORT_GROUPS: usize = 32_768;
 const MERGE_FILES: usize = 16;
 const INDEX_STRIDE: usize = 128;
 
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub(super) enum Sort {
+    #[default]
+    Message,
+    Largest,
+}
+
+impl Sort {
+    pub(super) const ALL: [Self; 2] = [Self::Message, Self::Largest];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Message => "Message text",
+            Self::Largest => "Largest change first",
+        }
+    }
+
+    fn priority(self, counts: &Counts) -> Reverse<usize> {
+        let [before, after] = counts.count;
+        Reverse(match self {
+            Self::Message => 0,
+            Self::Largest => before.abs_diff(after),
+        })
+    }
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Category {
     New,
@@ -301,30 +327,96 @@ impl Sorter {
             return Ok(());
         }
         self.spill()?;
-        let mut runs = self.runs;
-        // Merge groups in passes so even logs with many distinct lines use a
-        // bounded number of open files and keep at most one row per run in memory.
-        while runs.len() > MERGE_FILES {
-            let mut remaining = runs.into_iter();
-            runs = Vec::new();
-            loop {
-                let group: Vec<_> = remaining.by_ref().take(MERGE_FILES).collect();
-                if group.is_empty() {
-                    break;
-                }
-                let mut output = BufWriter::new(NamedTempFile::new()?);
-                merge(&group, cancel, |row| {
-                    write_row(&mut output, &row).map(|_| ())
-                })?;
-                runs.push(finish_file(output)?);
-            }
-        }
-        merge(&runs, cancel, emit)
+        merge_runs(self.runs, Sort::Message, cancel, emit)
     }
+}
+
+#[derive(Default)]
+struct RankedRows {
+    rows: Vec<Row>,
+    bytes: usize,
+    runs: Vec<TempPath>,
+}
+
+impl RankedRows {
+    fn push(&mut self, row: Row, groups: usize) -> Result<()> {
+        self.bytes += row.message.len();
+        self.rows.push(row);
+        if self.rows.len() >= groups || self.bytes >= SORT_BYTES {
+            self.spill()?;
+        }
+        Ok(())
+    }
+
+    fn sort(&mut self) {
+        self.rows.sort_unstable_by(|a, b| {
+            Sort::Largest
+                .priority(&a.occurrences)
+                .cmp(&Sort::Largest.priority(&b.occurrences))
+                .then_with(|| a.message.cmp(&b.message))
+        });
+    }
+
+    fn spill(&mut self) -> Result<()> {
+        if self.rows.is_empty() {
+            return Ok(());
+        }
+        self.sort();
+        let mut output = BufWriter::new(NamedTempFile::new()?);
+        for row in self.rows.drain(..) {
+            write_row(&mut output, &row)?;
+        }
+        self.runs.push(finish_file(output)?);
+        self.bytes = 0;
+        Ok(())
+    }
+
+    fn finish(
+        mut self,
+        cancel: &TransferCancel,
+        mut emit: impl FnMut(Row) -> Result<()>,
+    ) -> Result<()> {
+        if self.runs.is_empty() {
+            self.sort();
+            for row in self.rows {
+                check_cancel(cancel)?;
+                emit(row)?;
+            }
+            return Ok(());
+        }
+        self.spill()?;
+        merge_runs(self.runs, Sort::Largest, cancel, emit)
+    }
+}
+
+fn merge_runs(
+    mut runs: Vec<TempPath>,
+    sort: Sort,
+    cancel: &TransferCancel,
+    emit: impl FnMut(Row) -> Result<()>,
+) -> Result<()> {
+    // Merge groups in passes to limit open files and hold one row per run.
+    while runs.len() > MERGE_FILES {
+        let mut remaining = runs.into_iter();
+        runs = Vec::new();
+        loop {
+            let group: Vec<_> = remaining.by_ref().take(MERGE_FILES).collect();
+            if group.is_empty() {
+                break;
+            }
+            let mut output = BufWriter::new(NamedTempFile::new()?);
+            merge(&group, sort, cancel, |row| {
+                write_row(&mut output, &row).map(|_| ())
+            })?;
+            runs.push(finish_file(output)?);
+        }
+    }
+    merge(&runs, sort, cancel, emit)
 }
 
 fn merge(
     runs: &[TempPath],
+    sort: Sort,
     cancel: &TransferCancel,
     mut emit: impl FnMut(Row) -> Result<()>,
 ) -> Result<()> {
@@ -334,16 +426,26 @@ fn merge(
         .collect::<std::io::Result<_>>()?;
     let mut head = BinaryHeap::new();
     let mut buffer = String::new();
+    let entry = |index, row: Row| {
+        Reverse((
+            sort.priority(&row.occurrences),
+            row.message,
+            index,
+            row.occurrences,
+        ))
+    };
     for (index, input) in inputs.iter_mut().enumerate() {
         if let Some(row) = read_row(input, &mut buffer)? {
-            head.push(Reverse((row.message, index, row.occurrences)));
+            head.push(entry(index, row));
         }
     }
     let mut group: Option<Row> = None;
-    while let Some(Reverse((message, index, counts))) = head.pop() {
+    while let Some(Reverse((_, message, index, counts))) = head.pop() {
         check_cancel(cancel)?;
         match &mut group {
-            Some(row) if row.message == message => row.occurrences.merge(counts),
+            Some(row) if sort == Sort::Message && row.message == message => {
+                row.occurrences.merge(counts)
+            }
             _ => {
                 if let Some(row) = group.replace(Row {
                     message,
@@ -354,7 +456,7 @@ fn merge(
             }
         }
         if let Some(row) = read_row(&mut inputs[index], &mut buffer)? {
-            head.push(Reverse((row.message, index, row.occurrences)));
+            head.push(entry(index, row));
         }
     }
     if let Some(row) = group {
@@ -401,6 +503,23 @@ impl Table {
             }
             Ok(())
         })?;
+        result.finish()
+    }
+
+    pub(super) fn rank(
+        &self,
+        pattern: Option<&regex::Regex>,
+        cancel: &TransferCancel,
+    ) -> Result<Self> {
+        let mut ranked = RankedRows::default();
+        self.visit(cancel, |row| {
+            if pattern.is_none_or(|pattern| pattern.is_match(&row.message)) {
+                ranked.push(row, SORT_GROUPS)?;
+            }
+            Ok(())
+        })?;
+        let mut result = TableWriter::new()?;
+        ranked.finish(cancel, |row| result.push(&row))?;
         result.finish()
     }
 
@@ -541,12 +660,61 @@ mod tests {
         let filtered = new.filter(&pattern, &cancel)?;
         assert_eq!(filtered.len, 2);
         assert_eq!(filtered.page(1, 1, &cancel)?[0].message, "new message 149");
+        let ranked = new.rank(Some(&pattern), &cancel)?;
+        assert_eq!(ranked.len, 2);
+        assert_eq!(ranked.page(0, 1, &cancel)?[0].message, "new message 148");
         let literal = regex::Regex::new("(?i)MESSAGE 149")?;
         let filtered = new.filter(&literal, &cancel)?;
         assert_eq!(filtered.len, 1);
         assert_eq!(filtered.page(0, 1, &cancel)?[0].message, "new message 149");
         cancel.cancel();
         assert!(new.page(0, 1, &cancel).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn ranks_absolute_changes_across_spills_with_message_ties() -> Result<()> {
+        let cancel = TransferCancel::default();
+        let mut ranking = RankedRows::default();
+        for index in (0..173).rev() {
+            let occurrences = [1, 2 + index % 11];
+            ranking.push(
+                Row {
+                    message: format!("message {index:03}"),
+                    occurrences: Counts {
+                        count: if index % 2 == 0 {
+                            occurrences
+                        } else {
+                            [occurrences[1], occurrences[0]]
+                        },
+                        first: [index + 1, index + 2],
+                    },
+                },
+                4,
+            )?;
+        }
+        assert!(ranking.runs.len() > MERGE_FILES);
+        let mut result = TableWriter::new()?;
+        ranking.finish(&cancel, |row| result.push(&row))?;
+        let result = result.finish()?;
+        let mut expected: Vec<_> = (0..173).collect();
+        expected.sort_by_key(|index| (Reverse(index % 11), *index));
+        assert_eq!(result.len, expected.len());
+        let mut index = 0;
+        result.visit(&cancel, |row| {
+            assert_eq!(row.message, format!("message {:03}", expected[index]));
+            assert_eq!(
+                row.occurrences.first,
+                [expected[index] + 1, expected[index] + 2]
+            );
+            index += 1;
+            Ok(())
+        })?;
+        let page = result.page(INDEX_STRIDE + 1, 2, &cancel)?;
+        assert_eq!(
+            page[0].message,
+            format!("message {:03}", expected[INDEX_STRIDE + 1])
+        );
         Ok(())
     }
 }

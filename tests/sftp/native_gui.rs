@@ -6713,6 +6713,9 @@ fn native_saved_ssh_logs_compare_offline() {
         writeln!(file, "new message {number:02}").unwrap();
     }
     writeln!(file, "special final alert").unwrap();
+    for _ in 0..6 {
+        writeln!(file, "new message 23").unwrap();
+    }
     file.flush().unwrap();
     drop(file);
     drive_gui("ssh-health-compare-logs-ui.ps1", state.path());

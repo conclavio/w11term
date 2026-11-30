@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::log_text::Query;
 use anyhow::Context;
-use data::{Capture, Category, Comparison, Row, Table};
+use data::{Capture, Category, Comparison, Row, Sort, Table};
 use std::path::PathBuf;
 use w11term::{
     diagnostic_history::Kind,
@@ -30,6 +30,7 @@ pub enum Action {
 #[derive(Clone)]
 pub enum Change {
     Category(usize),
+    Sort(usize),
     EditFilter(String),
     FilterRegex(bool),
     FilterCase(bool),
@@ -128,6 +129,7 @@ impl State {
 struct Selection {
     category: Category,
     filter: Query,
+    sort: Sort,
     swapped: bool,
 }
 
@@ -160,14 +162,17 @@ impl Page {
         reuse: bool,
         cancel: &TransferCancel,
     ) -> anyhow::Result<Self> {
-        let table = if reuse || selection.filter.text.is_empty() {
+        let table = if reuse {
             base
         } else {
-            let pattern = selection
-                .filter
-                .compile()
-                .context("Invalid message filter")?;
-            Arc::new(base.filter(&pattern, cancel)?)
+            let pattern = (!selection.filter.text.is_empty())
+                .then(|| selection.filter.compile().context("Invalid message filter"))
+                .transpose()?;
+            match (selection.sort, pattern.as_ref()) {
+                (Sort::Message, None) => base,
+                (Sort::Message, Some(pattern)) => Arc::new(base.filter(pattern, cancel)?),
+                (Sort::Largest, pattern) => Arc::new(base.rank(pattern, cancel)?),
+            }
         };
         let rows = table.page(first, PAGE_SIZE, cancel)?;
         Ok(Self {
@@ -202,6 +207,7 @@ impl Browser {
         let selection = Selection {
             category,
             filter: Query::default(),
+            sort: Sort::default(),
             swapped: false,
         };
         let page = Page::load(selection, model.table(category).clone(), 0, true, cancel)?;
@@ -310,6 +316,7 @@ impl Browser {
         });
         let idle = self.pending.is_none();
         let category_visit = self.visit.clone();
+        let sort_visit = self.visit.clone();
         let mut rows = vec![
             KeyedView::new(
                 "before",
@@ -343,6 +350,35 @@ impl Browser {
                             ))
                         })
                     })),
+            ),
+            KeyedView::new(
+                "sort",
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::Star(1.0)])
+                    .column_spacing(8.0)
+                    .children((
+                        caption("Sort").vertical_alignment(VerticalAlignment::Center),
+                        ComboBox::new()
+                            .grid_column(1)
+                            .min_width(0.0)
+                            .automation_name("Log message sort order")
+                            .horizontal_alignment(HorizontalAlignment::Stretch)
+                            .is_enabled(idle)
+                            .items_source(Sort::ALL.map(Sort::label))
+                            .selected_index(
+                                Sort::ALL
+                                    .iter()
+                                    .position(|&sort| sort == page.selection.sort),
+                            )
+                            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                                index.map_or(Message::ControlIdle, |index| {
+                                    message(Action::Navigate(
+                                        sort_visit.clone(),
+                                        Change::Sort(index),
+                                    ))
+                                })
+                            })),
+                    )),
             ),
             KeyedView::new("filter", self.filter_controls(idle, ctx)),
         ];
@@ -552,6 +588,16 @@ impl Browser {
                     return;
                 }
                 selection.category = category;
+                false
+            }
+            Change::Sort(index) => {
+                let Some(&sort) = Sort::ALL.get(index) else {
+                    return;
+                };
+                if sort == selection.sort {
+                    return;
+                }
+                selection.sort = sort;
                 false
             }
             Change::ApplyFilter if self.filter_changed() => {
