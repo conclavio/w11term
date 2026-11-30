@@ -1,10 +1,10 @@
-use super::{Comparison, check_complete, same_recipe};
+use super::{Comparison, check_complete, processes, same_recipe};
 use crate::ssh::{
     TriageReport,
     health::saved::Outcome,
     triage::{CpuRows, DiskRows, InterfaceRows, Unit},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
     io::{self, Write},
@@ -18,6 +18,14 @@ pub struct Budget {
     pub device: Option<String>,
     pub cpu: Option<u32>,
     pub interface: Option<String>,
+    pub process: Option<ProcessTarget>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessTarget {
+    pub uid: u32,
+    pub command: String,
 }
 
 #[derive(Serialize)]
@@ -40,6 +48,8 @@ struct Limit<'a> {
     cpu: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     interface: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    process: Option<&'a ProcessTarget>,
     probe: &'static str,
     unit: Unit,
     direction: Direction,
@@ -69,6 +79,7 @@ enum CoverageIssue {
     DeviceNotObserved,
     CpuNotObserved,
     InterfaceNotObserved,
+    ProcessNotObserved,
     MeasurementUnavailable,
     DifferentSubject,
 }
@@ -79,6 +90,8 @@ struct Reading<'a> {
     subject: Option<&'a str>,
     stdout_line: usize,
     text: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pid: Option<u32>,
     #[serde(skip)]
     hundredths: u64,
 }
@@ -87,6 +100,7 @@ struct ProbeRows<'a> {
     disks: Option<DiskRows<'a>>,
     cpus: Option<CpuRows<'a>>,
     interfaces: Option<InterfaceRows<'a>>,
+    processes: Option<processes::Peaks<'a>>,
 }
 
 impl Comparison {
@@ -96,6 +110,7 @@ impl Comparison {
         let needs_disks = budgets.iter().any(|budget| budget.device.is_some());
         let needs_cpus = budgets.iter().any(|budget| budget.cpu.is_some());
         let needs_interfaces = budgets.iter().any(|budget| budget.interface.is_some());
+        let needs_processes = budgets.iter().any(|budget| budget.process.is_some());
         let rows = reports.map(|report| {
             let sample = |id| {
                 report
@@ -114,6 +129,7 @@ impl Comparison {
                 interfaces: needs_interfaces
                     .then(|| sample("sar-dev").map(InterfaceRows::new))
                     .flatten(),
+                processes: needs_processes.then(|| processes::peaks(report)),
             }
         });
         let limits: Vec<_> = budgets
@@ -169,6 +185,14 @@ impl<'a> Limit<'a> {
         let device = budget.device.as_deref();
         let cpu = budget.cpu.map(|cpu| cpu.to_string());
         let interface = budget.interface.as_deref();
+        let process = budget.process.as_ref();
+        let process_peaks = rows.map(|rows| {
+            let target = process?;
+            rows.processes
+                .as_ref()?
+                .get(&(target.command.as_str(), target.uid))
+                .copied()
+        });
         let [before, after] = std::array::from_fn(|side| {
             if let Some(device) = device {
                 let peak = rows[side].disks.as_ref()?.peak(metric, Some(device))?;
@@ -185,6 +209,18 @@ impl<'a> Limit<'a> {
             } else if let Some(interface) = interface {
                 let peak = rows[side].interfaces.as_ref()?.peak(metric, interface)?;
                 reading_at(reports[side], probe, peak.line, peak.value, Some(interface))
+            } else if let Some(process) = process {
+                let peak = process_peaks[side]?;
+                Some(Reading {
+                    pid: Some(peak.pid),
+                    ..reading_at(
+                        reports[side],
+                        probe,
+                        peak.line,
+                        peak.cpu,
+                        Some(process.command.as_str()),
+                    )?
+                })
             } else {
                 reading(reports[side], probe, metric)
             }
@@ -209,6 +245,8 @@ impl<'a> Limit<'a> {
                         .is_none_or(|rows| !rows.has_interface(interface))
                 })
                 .then_some(CoverageIssue::InterfaceNotObserved)
+        } else if process.is_some() && process_peaks.iter().any(Option::is_none) {
+            Some(CoverageIssue::ProcessNotObserved)
         } else {
             None
         };
@@ -250,6 +288,7 @@ impl<'a> Limit<'a> {
             device,
             cpu: budget.cpu,
             interface,
+            process,
             probe: metric.probe(),
             unit: metric.unit(),
             direction,
@@ -337,6 +376,7 @@ fn reading_at<'a>(
         subject,
         stdout_line,
         text: text.trim(),
+        pid: None,
         hundredths,
     })
 }

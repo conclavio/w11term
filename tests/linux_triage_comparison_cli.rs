@@ -497,6 +497,138 @@ fn interface_budgets_explain_unavailable_coverage_and_validate_targets() {
 }
 
 #[test]
+fn process_cpu_budgets_match_the_exact_command_and_uid_across_pid_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][4]["stdout"]["text"] = json!(concat!(
+        "08:00:00 UID PID %CPU Command\n",
+        "08:00:01 1000 42 99.99 render:worker=video job\n",
+        "08:00:01 1000 43 80.00 render:worker=video job\n",
+        "08:00:01 0 44 400.00 render:worker=video job\n",
+        "Average: 1000 42 900.00 render:worker=video job\n",
+    ));
+    let mut after = fixture(false);
+    after["collection"]["samples"][4]["stdout"]["text"] = json!(concat!(
+        "09:00:00 UID PID %CPU Command\n",
+        "09:00:01 1000 77 225.01 render:worker=video job\n",
+        "09:00:01 1000 42 600.00 render:worker=video job 2\n",
+        "09:00:01 0 88 399.50 render:worker=video job\n",
+    ));
+    reports(path, after);
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let flag = "--max-process-cpu-increase-pp";
+    let options = [
+        flag,
+        "01000:render:worker=video job=125.02",
+        flag,
+        "0:render:worker=video job=0",
+    ];
+    let pass = checked(path, &options, 0);
+    let row = &pass["limits"][0];
+    let target = json!({"uid":1000,"command":"render:worker=video job"});
+    assert_eq!(row["process"], target);
+    assert_eq!(row["metric"], "process_cpu");
+    assert_eq!(row["probe"], "pidstat");
+    assert_eq!(row["unit"], "percentage_points");
+    assert_eq!(row["before"]["value"], 99.99);
+    assert_eq!(row["before"]["pid"], 42);
+    assert_eq!(row["after"]["pid"], 77);
+    assert_eq!(
+        row["after"]["text"],
+        "09:00:01 1000 77 225.01 render:worker=video job"
+    );
+    assert_eq!(row["observed"], 125.02);
+    assert_eq!(pass["limits"][1]["delta"], -0.50);
+    assert_eq!(pass["limits"][1]["observed"], 0.0);
+
+    let saved = save_budget_settings(path, &options);
+    assert!(saved.status.success(), "{saved:?}");
+    let settings: Value = serde_json::from_slice(&saved.stdout).unwrap();
+    assert_eq!(
+        settings["options"]["limits"][0],
+        json!({"metric":"process_cpu","process":target,"maximum":"125.02"})
+    );
+    fs::write(path.join("process budgets.json"), saved.stdout).unwrap();
+    assert_eq!(
+        checked(path, &["--settings-file", "process budgets.json"], 0),
+        pass
+    );
+    let failed = checked(path, &[flag, "1000:render:worker=video job=125.01"], 2);
+    assert_eq!(failed["limits"][0]["outcome"], "exceeded");
+}
+
+#[test]
+fn process_cpu_budgets_explain_incomplete_coverage_and_reject_invalid_selectors() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let flag = "--max-process-cpu-increase-pp";
+    for (options, message) in [
+        (&[flag, "1000=1"][..], "requires UID:COMMAND=N"),
+        (&[flag, "4294967296:worker=1"][..], "requires UID:COMMAND=N"),
+        (&[flag, "1000: =1"][..], "nonempty pidstat command"),
+        (
+            &[flag, "01000:worker=1", flag, "1000:worker=2"][..],
+            "only once for the same target",
+        ),
+    ] {
+        let output = save_budget_settings(path, options);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+    }
+    let file = "bad process settings.json";
+    for (limit, message) in [
+        (
+            json!({"metric":"process_cpu","maximum":"0"}),
+            "requires a process UID and command",
+        ),
+        (
+            json!({"metric":"cpu_busy","process":{"uid":1000,"command":"worker"},"maximum":"0"}),
+            "Only process CPU limits",
+        ),
+    ] {
+        fs::write(
+            path.join(file),
+            json!({"schema_version":1,"options":{"limits":[limit]}}).to_string(),
+        )
+        .unwrap();
+        let output = triage_cli(path, "check-linux-triage", &["--settings-file", file]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+    }
+
+    let mut before = fixture(false);
+    before["collection"]["samples"][4]["stdout"]["text"] =
+        json!("08:00:00 UID PID %CPU Command\n08:00:01 1000 42 20 worker\n");
+    for (owner, command, truncated, reason) in [
+        (0, "worker", false, "process_not_observed"),
+        (1000, "Worker", false, "process_not_observed"),
+        (1000, "worker", true, "incomplete_probe"),
+    ] {
+        let mut after = fixture(false);
+        after["collection"]["samples"][4]["stdout"] = json!({
+            "text": format!("09:00:00 UID PID %CPU Command\n09:00:01 {owner} 77 40 {command}\n"),
+            "at_byte_limit": truncated,
+        });
+        reports(path, after);
+        fs::write(path.join("before report.json"), before.to_string()).unwrap();
+        let report = checked(path, &[flag, "1000:worker=0"], 1);
+        let limit = &report["limits"][0];
+        assert_eq!(limit["before"]["pid"], 42);
+        assert_eq!(limit["reason"], reason);
+        assert!(limit["observed"].is_null());
+    }
+}
+
+#[test]
 fn logical_cpu_budgets_enforce_exact_limits_and_replay_saved_settings() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

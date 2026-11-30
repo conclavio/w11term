@@ -1,11 +1,17 @@
-use super::{Budget, BudgetMetric};
+use super::{Budget, BudgetMetric, ProcessTarget};
 use crate::ssh::triage::capture_settings;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, path::Path};
 
-const LIMITS: [(&str, BudgetMetric, bool); 11] = [
+const LIMITS: [(&str, BudgetMetric, bool); 12] = [
     ("--max-cpu-busy-increase-pp", BudgetMetric::CpuBusy, true),
+    // An individual process can use more than one CPU in the same interval.
+    (
+        "--max-process-cpu-increase-pp",
+        BudgetMetric::ProcessCpu,
+        false,
+    ),
     (
         "--max-logical-cpu-busy-increase-pp",
         BudgetMetric::LogicalCpuBusy,
@@ -76,6 +82,8 @@ struct SavedLimit {
     cpu: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     interface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    process: Option<ProcessTarget>,
     maximum: String,
 }
 
@@ -85,22 +93,33 @@ impl Budget {
             .into_iter()
             .find(|(name, _, _)| *name == flag)
             .with_context(|| format!("Unknown Linux triage budget option {flag}"))?;
-        let (target, value) = value
-            .split_once('=')
-            .map_or((None, value), |(name, limit)| (Some(name), limit));
-        let (device, cpu, interface) = if needs_cpu(metric) {
-            let cpu = target
-                .filter(|id| id.bytes().all(|byte| byte.is_ascii_digit()))
-                .and_then(|id| id.parse::<u32>().ok())
-                .with_context(|| {
-                    format!("{flag} requires CPU=N with a nonnegative logical CPU number")
-                })?;
-            (None, Some(cpu), None)
+        let split = if metric == BudgetMetric::ProcessCpu {
+            value.rsplit_once('=')
+        } else {
+            value.split_once('=')
+        };
+        let (target, value) = split.map_or((None, value), |(name, limit)| (Some(name), limit));
+        let (device, cpu, interface, process) = if metric == BudgetMetric::ProcessCpu {
+            let process = target
+                .and_then(|target| target.split_once(':'))
+                .and_then(|(uid, command)| {
+                    numeric_id(uid).map(|uid| ProcessTarget {
+                        uid,
+                        command: command.to_owned(),
+                    })
+                })
+                .with_context(|| format!("{flag} requires UID:COMMAND=N with a nonnegative UID"))?;
+            (None, None, None, Some(process))
+        } else if needs_cpu(metric) {
+            let cpu = target.and_then(numeric_id).with_context(|| {
+                format!("{flag} requires CPU=N with a nonnegative logical CPU number")
+            })?;
+            (None, Some(cpu), None, None)
         } else if needs_interface(metric) {
             ensure!(target.is_some(), "{flag} requires INTERFACE=N");
-            (None, None, target.map(str::to_owned))
+            (None, None, target.map(str::to_owned), None)
         } else {
-            (target.map(str::to_owned), None, None)
+            (target.map(str::to_owned), None, None, None)
         };
         Ok(Self {
             metric,
@@ -108,6 +127,7 @@ impl Budget {
             device,
             cpu,
             interface,
+            process,
         })
     }
 
@@ -125,6 +145,7 @@ impl Budget {
                     device: limit.device,
                     cpu: limit.cpu,
                     interface: limit.interface,
+                    process: limit.process,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -142,6 +163,7 @@ impl Budget {
                     device: budget.device.clone(),
                     cpu: budget.cpu,
                     interface: budget.interface.clone(),
+                    process: budget.process.clone(),
                     maximum: format!(
                         "{}.{:02}",
                         budget.maximum_hundredths / 100,
@@ -200,12 +222,30 @@ impl Budget {
                     "Only interface limits support a network interface name"
                 );
             }
+            let process = budget.process.as_ref();
+            if budget.metric == BudgetMetric::ProcessCpu {
+                let process = process
+                    .with_context(|| format!("{flag} requires a process UID and command"))?;
+                let command = process.command.as_str();
+                ensure!(
+                    !command.is_empty()
+                        && command.trim_ascii() == command
+                        && !command.contains(['\r', '\n', '\0']),
+                    "Use a nonempty pidstat command name on one line without surrounding whitespace"
+                );
+            } else {
+                ensure!(
+                    process.is_none(),
+                    "Only process CPU limits support a process target"
+                );
+            }
             ensure!(
                 seen.insert((
                     budget.metric,
                     budget.device.as_deref(),
                     budget.cpu,
-                    interface
+                    interface,
+                    process,
                 )),
                 "Specify {flag} only once for the same target"
             );
@@ -216,6 +256,14 @@ impl Budget {
             );
         }
         Ok(())
+    }
+}
+
+fn numeric_id(id: &str) -> Option<u32> {
+    if id.bytes().all(|byte| byte.is_ascii_digit()) {
+        id.parse().ok()
+    } else {
+        None
     }
 }
 

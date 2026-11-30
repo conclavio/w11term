@@ -10,7 +10,7 @@ use std::{
 
 mod budget_settings;
 mod budgets;
-pub use budgets::{Budget, BudgetMetric};
+pub use budgets::{Budget, BudgetMetric, ProcessTarget};
 mod export;
 mod filter;
 pub use filter::Filter;
