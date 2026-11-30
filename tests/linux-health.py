@@ -189,6 +189,19 @@ sys.stdin.buffer.read()
             started = int((process / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19])
             _, storage_before = storage_counters(child.pid)
             argv = ["/bin/sh", "-s", "--", str(child.pid)]
+            watch = [*argv, str(started), "watch"]
+
+            def watched_storage():
+                result = subprocess.run(watch, input=probe, capture_output=True, timeout=5, check=True)
+                header, stamp, *rows, sample_end, end = result.stdout.splitlines()
+                self.assertEqual((header, sample_end, end),
+                    (b"w11term-health-process-io-v1", b"sample-end", b"end"))
+                self.assertTrue(stamp.startswith(b"sample\twatch\t"))
+                result = dict(row.split(b"\t") for row in rows)
+                self.assertEqual(set(result), {b"read_bytes", b"write_bytes"})
+                return int(result[b"write_bytes"])
+
+            self.assertEqual(watched_storage(), storage_before)
             with subprocess.Popen([*argv, str(started)], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as capture:
                 capture.stdin.write(probe)
                 capture.stdin.close()
@@ -208,7 +221,8 @@ sys.stdin.buffer.read()
             self.assertIn(b"write_bytes", after)
             _, storage_after = storage_counters(child.pid)
             self.assertGreaterEqual(storage_after - storage_before, 65536)
-            changed = subprocess.run([*argv, str(started + 1)], input=probe, capture_output=True, timeout=7)
+            self.assertEqual(watched_storage(), storage_after)
+            changed = subprocess.run([*argv, str(started + 1), "watch"], input=probe, capture_output=True, timeout=7)
             self.assertNotEqual(changed.returncode, 0)
             self.assertIn(b"different process", changed.stderr)
 

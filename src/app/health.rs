@@ -835,6 +835,7 @@ impl TerminalApp {
         if let Some(logs) = self.health.command_logs {
             if self.health_log_session().is_some() {
                 self.poll_descriptor_watch(ctx);
+                self.poll_process_storage_watch(ctx);
                 self.reconcile_inventory(logs.source, ctx);
             } else {
                 self.close_health();
@@ -864,6 +865,7 @@ impl TerminalApp {
         }
         let Some(connection) = connection else { return };
         self.poll_descriptor_watch(ctx);
+        self.poll_process_storage_watch(ctx);
         if self.health.inventory.is_some() {
             self.reconcile_inventory(connection, ctx);
             return;
@@ -1079,8 +1081,8 @@ impl TerminalApp {
                         )),
                         if let Some(handles) = handles {
                             handles.export_menu(can_export, ctx)
-                        } else if process_tool.is_some() {
-                            View::empty()
+                        } else if let Some(tool) = process_tool {
+                            tool.watch_button(ctx)
                         } else {
                             inventory.map_or_else(
                                 || {

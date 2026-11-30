@@ -382,6 +382,51 @@ async fn native_ssh_health_samples_without_blocking_the_shell() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "watches verified process storage rates over a sibling SSH channel"]
+async fn native_ssh_process_storage_history_pauses_resumes_and_stops_on_reuse() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("pty-trace", ""),
+        ("process-storage-watch-trace", ""),
+        ("process-details-mode", "same-directory"),
+        ("process-io-mode", "ok"),
+        (
+            "health-sample",
+            concat!(
+                "w11term-health-v1\nuptime\t100.00\nload\t0.1\t0.2\t0.3\n",
+                "cpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\nend\n",
+            ),
+        ),
+        (
+            "health-process-sample",
+            "process-units\t100.00\t100\t4096\nprocess-linked\t42\t1\t7\t4\t2\t14\tworker\nprocess-end\tcomplete\n",
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-process-storage-watch-ui.ps1", &ssh, state.path());
+
+    let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(pty.lines().count(), 1);
+    let shell = pty.trim();
+    let trace = fs::read_to_string(root.join("process-storage-watch-trace")).unwrap();
+    assert!(trace.lines().count() >= 5, "{trace}");
+    assert!(trace.lines().all(|channel| channel != shell), "{trace}");
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "drives the native disk and process views with two Linux storage I/O samples"]
 async fn native_ssh_health_ranks_process_storage_io_on_the_active_connection() {
     let accepted = Arc::new(AtomicUsize::new(0));

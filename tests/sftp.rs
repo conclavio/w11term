@@ -1019,6 +1019,29 @@ impl server::Handler for Peer {
         }
         #[cfg(feature = "ui-smoke")]
         if command.starts_with(b"/bin/sh -c '# w11term-health-process-io-v1")
+            && command.ends_with(b" w11term-health-process-io 42 7 watch")
+            && let Ok(response) = fs::read(self.root.join("process-storage-watch"))
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("process-storage-watch-trace"))?,
+                "{c}"
+            )?;
+            s.channel_success(c)?;
+            if response == b"changed" {
+                s.extended_data(c, 1, b"This PID now belongs to a different process. Select a current process in SSH Health.\n".to_vec())?;
+                s.exit_status_request(c, 1)?;
+            } else {
+                s.data(c, response)?;
+                s.exit_status_request(c, 0)?;
+            }
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-process-io-v1")
             && command.ends_with(b" w11term-health-process-io 42 7")
             && let Ok(mode) = fs::read_to_string(self.root.join("process-io-mode"))
         {
