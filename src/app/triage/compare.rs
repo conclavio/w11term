@@ -26,6 +26,14 @@ impl Comparison {
         }
     }
 
+    pub(super) fn set_scope(&mut self, revision: &Arc<TriageComparison>, scope: Scope) {
+        if Arc::ptr_eq(&self.model, revision) && self.model.scope() != scope {
+            let model = self.model.with_scope(scope);
+            self.selected = (!model.changes().is_empty()).then_some(0);
+            self.model = Arc::new(model);
+        }
+    }
+
     pub(super) fn swap(&mut self, revision: &Arc<TriageComparison>) {
         if !Arc::ptr_eq(&self.model, revision) {
             return;
@@ -157,9 +165,12 @@ impl Comparison {
                 }
             }
         }
-        preview.push_str("\nChanges in check coverage and observations\n");
+        preview.push_str(match self.model.scope() {
+            Scope::Summary => "\nChanges in check coverage and observations\n",
+            Scope::Disks => "\nDisk measurements\n",
+        });
         if self.model.changes().is_empty() {
-            preview.push_str("No changes in check coverage or reported observations.\n");
+            let _ = writeln!(preview, "{}", self.empty_message());
         }
         for change in self.model.changes() {
             let probe = &self.model.reports()[0].target.probes[change.probe];
@@ -177,6 +188,13 @@ impl Comparison {
             );
         }
         preview
+    }
+
+    fn empty_message(&self) -> &'static str {
+        match self.model.scope() {
+            Scope::Summary => "No changes in check coverage or reported observations.",
+            Scope::Disks => "No iostat device measurements were recognized.",
+        }
     }
 
     pub fn fields(
@@ -218,18 +236,40 @@ impl Comparison {
             ),
             KeyedView::new("compare-sources", columns(self.source(0), self.source(1))),
         ];
+        let scope_revision = self.model.clone();
+        fields.push(KeyedView::new(
+            "compare-scope",
+            ComboBox::new()
+                .automation_name("Triage comparison view")
+                .is_enabled(idle)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .items_source(Scope::CHOICES.map(|(label, _)| label))
+                .selected_index(
+                    Scope::CHOICES
+                        .iter()
+                        .position(|(_, scope)| *scope == self.model.scope()),
+                )
+                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                    index.and_then(|index| Scope::CHOICES.get(index)).map_or(
+                        Message::ControlIdle,
+                        |(_, scope)| {
+                            message(Action::ComparisonScope(scope_revision.clone(), *scope))
+                        },
+                    )
+                })),
+        ));
         if self.model.changes().is_empty() {
-            fields.push(detail(
-                "compare-empty",
-                "No changes in check coverage or reported observations.",
-            ));
+            fields.push(detail("compare-empty", self.empty_message()));
             return fields;
         }
         let marker = self.model.clone();
         fields.push(KeyedView::new(
             "compare-changes",
             ListView::new()
-                .automation_name("Triage report changes")
+                .automation_name(match self.model.scope() {
+                    Scope::Summary => "Triage report changes",
+                    Scope::Disks => "Disk measurements",
+                })
                 .max_height(240.0)
                 .selected_index(self.selected)
                 .on_selection_changed(ctx.callback(move |index: Option<usize>| {

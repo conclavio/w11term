@@ -1,5 +1,5 @@
-use super::{Change, Comparison, Kind, check_complete, complete_checks};
-use crate::ssh::{TriageDelta, TriageReport, TriageSampleStatus};
+use super::{Change, Comparison, Kind, Scope, check_complete, complete_checks};
+use crate::ssh::{TriageDelta, TriageReport, TriageSampleStatus, triage::Metric};
 use serde::Serialize;
 use std::{
     borrow::Cow,
@@ -15,9 +15,17 @@ impl Comparison {
                 let [before, after] = [0, 1].map(|side| self.change_side(change, side));
                 ChangeReport {
                     probe_id: &self.reports[0].target.probes[change.probe].id,
-                    kind: match change.kind {
+                    kind: match &change.kind {
                         Kind::Check => "check",
-                        Kind::Finding(_) => "observation",
+                        Kind::Finding(_) | Kind::Disk(_) => "observation",
+                    },
+                    disk: match &change.kind {
+                        Kind::Disk(disk) => Some(DiskDetails {
+                            device: &disk.device,
+                            metric: disk.metric,
+                            comparable: disk.comparable,
+                        }),
+                        _ => None,
                     },
                     title: self.title(change),
                     before,
@@ -48,6 +56,7 @@ impl Comparison {
         });
         let report = Report {
             schema_version: 1,
+            scope: self.scope,
             before,
             after,
             same_endpoint: self.same_endpoint(),
@@ -61,10 +70,11 @@ impl Comparison {
     }
 
     fn change_side(&self, change: &Change, side: usize) -> ChangeSide<'_> {
-        let value = match change.kind {
+        let value = match &change.kind {
             Kind::Check => Some(Cow::Owned(self.value(change, side))),
             Kind::Finding(indices) => indices[side]
                 .map(|index| Cow::Borrowed(self.reports[side].findings[index].value.as_str())),
+            Kind::Disk(disk) => disk.value(side).map(Cow::Owned),
         };
         let evidence = self
             .observation_line(change, side)
@@ -76,6 +86,8 @@ impl Comparison {
 #[derive(Serialize)]
 struct Report<'a> {
     schema_version: u8,
+    #[serde(skip_serializing_if = "Scope::is_summary")]
+    scope: Scope,
     before: Source<'a>,
     after: Source<'a>,
     same_endpoint: bool,
@@ -98,10 +110,19 @@ struct Source<'a> {
 struct ChangeReport<'a> {
     probe_id: &'a str,
     kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disk: Option<DiskDetails<'a>>,
     title: String,
     before: ChangeSide<'a>,
     after: ChangeSide<'a>,
     delta: Option<TriageDelta>,
+}
+
+#[derive(Serialize)]
+struct DiskDetails<'a> {
+    device: &'a str,
+    metric: Metric,
+    comparable: bool,
 }
 
 #[derive(Serialize)]

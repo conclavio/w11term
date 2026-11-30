@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use w11term::diagnostic_history::Kind as ArtifactKind;
 use w11term::ssh::{CaptureStop, TriagePlan, TriageReport, TriageResource, TriageSampleStatus};
 pub(super) use w11term::triage_comparison::display_output;
-use w11term::triage_comparison::{Comparison as TriageComparison, status_label};
+use w11term::triage_comparison::{Comparison as TriageComparison, Scope, status_label};
 
 pub(super) const LABEL: &str = "Linux performance triage";
 mod compare;
@@ -25,6 +25,7 @@ pub enum Action {
     BackFromComparison,
     ExportComparison,
     ComparisonChange(Arc<TriageComparison>, usize),
+    ComparisonScope(Arc<TriageComparison>, Scope),
     Sample(usize),
     Resource(usize),
     Finding(usize),
@@ -731,6 +732,11 @@ impl TerminalApp {
             Action::ComparisonChange(marker, index) if panel.pending.is_none() => {
                 if let Some(comparison) = &mut panel.comparison {
                     comparison.select(&marker, index);
+                }
+            }
+            Action::ComparisonScope(marker, scope) if panel.pending.is_none() => {
+                if let Some(comparison) = &mut panel.comparison {
+                    comparison.set_scope(&marker, scope);
                 }
             }
             Action::OpenReport(_) | Action::SaveReport | Action::CompareReport

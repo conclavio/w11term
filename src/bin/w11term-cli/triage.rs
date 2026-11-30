@@ -8,12 +8,11 @@ use std::{
 };
 use w11term::{
     ssh::TriageReport,
-    triage_comparison::{Budget, Comparison},
+    triage_comparison::{Budget, Comparison, Scope},
 };
 
 pub(super) const COMPARE_VERB: &str = "compare-linux-triage";
-pub(super) const COMPARE_HELP: &str =
-    "w11term-cli compare-linux-triage BEFORE AFTER [--format json|text] [--output-file PATH]";
+pub(super) const COMPARE_HELP: &str = "w11term-cli compare-linux-triage BEFORE AFTER [--scope summary|disks] [--format json|text] [--output-file PATH]";
 pub(super) const CHECK_VERB: &str = "check-linux-triage";
 pub(super) const SAVE_SETTINGS_VERB: &str = "save-linux-triage-budget-settings";
 macro_rules! budget_help {
@@ -42,10 +41,12 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
     let before = args.next().context("provide the BEFORE triage report")?;
     let after = args.next().context("provide the AFTER triage report")?;
     let mut format = None;
+    let mut scope = None;
     let mut output_file = None;
     while let Some(flag) = args.next() {
         let target = match flag.as_str() {
             "--format" => &mut format,
+            "--scope" => &mut scope,
             "--output-file" => &mut output_file,
             _ => bail!("unknown option {flag} for {COMPARE_VERB}"),
         };
@@ -61,7 +62,15 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
         Some("text") => true,
         Some(_) => bail!("--format requires json or text"),
     };
-    let comparison = load_comparison(before, after)?;
+    let scope = match scope {
+        None | Some("summary") => Scope::Summary,
+        Some("disks") => Scope::Disks,
+        Some(_) => bail!("--scope requires summary or disks"),
+    };
+    let mut comparison = load_comparison(before, after)?;
+    if scope != comparison.scope() {
+        comparison = comparison.with_scope(scope);
+    }
     offline::write_report(stdout, output_file, |dest| {
         if text {
             comparison.write_report(dest)

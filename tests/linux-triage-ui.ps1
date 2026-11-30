@@ -57,6 +57,26 @@ function Select-TriageChange([string]$Name) {
     $change.GetCurrentPattern($selectPattern).Select()
 }
 
+function Select-TriageView([string]$Name, [string]$ExpectedList) {
+    $null = Wait-Until "triage comparison view '$Name'" {
+        if (Find-Element $ExpectedList) { return $true }
+        $scope = Find-Element 'Triage comparison view' $combo
+        if (!$scope) { return }
+        try {
+            $popup = $scope.GetCurrentPattern($expandPattern)
+            if ($popup.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) {
+                $scope.SetFocus()
+                $popup.Expand()
+            } else {
+                $choice = Find-Element $Name ([System.Windows.Automation.ControlType]::ListItem)
+                if ($choice) { $choice.GetCurrentPattern($selectPattern).Select() }
+            }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            # Reacquire elements after the comparison view replaces its rows.
+        }
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -128,6 +148,9 @@ try {
     $saved.collection.samples[1].stderr.text = ''
     $vmstat = $saved.collection.samples | Where-Object id -eq 'vmstat'
     $vmstat.stdout.text = $vmstat.stdout.text.Replace('3 0 0 8 40 12 46 1 1','3 0 0 8 70 14 14 1 1')
+    $iostat = $saved.collection.samples | Where-Object id -eq 'iostat'
+    $iostat.stdout.text = $iostat.stdout.text.Replace('sda 3 2.00 0.50 20', 'sda 3 3.00 0.60 26')
+    $iostat.stdout.text = $iostat.stdout.text.Replace('sdb 2 1.00 0.10 19', 'sdb 2 9.00 0.50 85')
     ($saved.target.probes | Where-Object id -eq 'mpstat').sampling = 'Updated interval sampling'
     [IO.File]::WriteAllText($afterReport, ($saved | ConvertTo-Json -Depth 16))
     Click 'Compare reports'
@@ -224,6 +247,39 @@ try {
     $null = Wait-Until 'swapping again restores the original selected evidence' {
         (Find-Element "Before${dot}52% user + system") -and (Find-Element "After${dot}84% user + system")
     }
+    Select-TriageView 'Disk devices' 'Disk measurements'
+    Select-TriageChange "sda${dot}Peak device busy time${dot}+6.0 pp"
+    $null = Wait-Until 'selected disk keeps its own paired source rows' {
+        (Find-Element "Before${dot}20.0%") -and (Find-Element "After${dot}26.0%") -and
+        (Find-Element 'sda 3 2.00 0.50 20') -and (Find-Element 'sda 3 3.00 0.60 26')
+    }
+    Select-TriageChange "sdb${dot}Peak device busy time${dot}+66.0 pp"
+    $null = Wait-Until 'second disk shows independent evidence' {
+        (Find-Element "Before${dot}19.0%") -and (Find-Element "After${dot}85.0%")
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'disk selection follows the swapped reports' {
+        (Find-Element "sdb${dot}Peak device busy time${dot}-66.0 pp") -and
+        (Find-Element "Before${dot}85.0%") -and (Find-Element "After${dot}19.0%")
+    }
+    $savedDisks = Join-Path $State 'disk comparison.txt'
+    Click ('Export comparison' + [char]0x2026)
+    $save = Wait-Until 'owned disk comparison export dialog' { Find-OwnedDialog 'Save Linux triage comparison' }
+    $null = Wait-Until 'enter the disk comparison export path' {
+        [FixtureDialog]::SetFilename($save, $savedDisks, 'linux-triage-comparison.txt') -or
+            [FixtureDialog]::SetCommonDialogFilename($save, $savedDisks)
+    }
+    $null = Wait-Until 'save the disk comparison' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'disk comparison report is published' { [IO.File]::Exists($savedDisks) }
+    $cliDisks = Join-Path $State 'offline disk comparison.txt'
+    $null = & $Cli compare-linux-triage $afterReport $report --scope disks --format text --output-file $cliDisks
+    if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText($savedDisks) -cne [IO.File]::ReadAllText($cliDisks)) {
+        throw 'The Windows disk comparison export differs from the equivalent CLI report'
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'original report order restored in disk view' { Find-Element "Before${dot}19.0%" }
+    Select-TriageView 'Summary changes' 'Triage report changes'
+    Select-TriageChange "Peak CPU busy${dot}+32.0 pp"
     Click ('Review comparison with OpenRouter' + [char]0x2026)
     $null = Wait-Until 'comparison remains open beside the paired review preview' {
         $field = Find-Element 'OpenRouter request preview' ([System.Windows.Automation.ControlType]::Edit)

@@ -1,4 +1,4 @@
-use super::{Comparison, SIDES, check_status, coverage_summary, display_output};
+use super::{Comparison, SIDES, Scope, check_status, coverage_summary, display_output};
 use std::io::{self, BufWriter, Write};
 
 impl Comparison {
@@ -19,15 +19,23 @@ impl Comparison {
             "Different recorded SSH endpoints"
         };
         writeln!(output, "{endpoint}")?;
+        let disk_scope = self.scope() == Scope::Disks;
         if self.changes.is_empty() {
-            writeln!(
-                output,
-                "\nNo changes in check coverage or reported observations."
-            )?;
+            let empty = if disk_scope {
+                "No iostat device measurements were recognized."
+            } else {
+                "No changes in check coverage or reported observations."
+            };
+            writeln!(output, "\n{empty}")?;
             return output.flush();
         }
 
-        writeln!(output, "\nChanges · {}", self.changes.len())?;
+        let rows = if disk_scope {
+            "Disk measurements"
+        } else {
+            "Changes"
+        };
+        writeln!(output, "\n{rows} · {}", self.changes.len())?;
         for change in &self.changes {
             let id = &self.reports[0].target.probes[change.probe].id;
             writeln!(output, "\n{id} · {}", field(&self.title(change)))?;
@@ -43,7 +51,12 @@ impl Comparison {
             }
         }
 
-        writeln!(output, "\nSource output for changed checks")?;
+        let source = if disk_scope {
+            "Source output for disk measurements"
+        } else {
+            "Source output for changed checks"
+        };
+        writeln!(output, "\n{source}")?;
         for probe in 0..self.reports[0].target.probes.len() {
             if !self.changes.iter().any(|change| change.probe == probe) {
                 continue;

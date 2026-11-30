@@ -728,6 +728,87 @@ fn swapping_preserves_identity_of_paired_and_one_sided_observations() {
 }
 
 #[test]
+fn disk_comparison_reports_paired_peaks_unchanged_rows_and_one_sided_devices() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][5]["stdout"]["text"] = json!(concat!(
+        "Device r/s await aqu-sz %util\n",
+        "sda 3 9.84 0.50 20\n",
+        "sdb 3 1.00 0.00 18\n",
+    ));
+    let mut after = fixture(true);
+    after["collection"]["samples"][5]["stdout"]["text"] = json!(concat!(
+        "Device r/s await aqu-sz %util\n",
+        "nvme0n1 9 19.00 2.10 99\n",
+        "sda 3 9.99 0.50 26\n",
+        "Device: r/s await aqu-sz %util\n",
+        "sda 3 8.00 0.40 25\n",
+    ));
+    reports(path, after.clone());
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let summary = &compare(path, &[]);
+    assert!(summary.status.success(), "{summary:?}");
+    let summary: Value = serde_json::from_slice(&summary.stdout).unwrap();
+    assert!(summary.get("scope").is_none());
+    assert!(change(&summary, "Peak device busy time")["delta"].is_null());
+
+    let output = compare(path, &["--scope", "disks"]);
+    assert!(output.status.success(), "{output:?}");
+    let disks: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(disks["scope"], "disks");
+    assert_eq!(disks["changes"].as_array().unwrap().len(), 9);
+    assert_eq!(disks["changed_checks"].as_array().unwrap().len(), 1);
+    assert_eq!(disks["changed_checks"][0]["id"], "iostat");
+
+    let busy = change(&disks, "sda · Peak device busy time");
+    assert_eq!(
+        busy["disk"],
+        json!({"device": "sda", "metric": "device_busy", "comparable": true})
+    );
+    assert_eq!(busy["delta"]["amount"], 6.0);
+    assert_eq!(busy["before"]["evidence"]["stdout_line"], 2);
+    assert_eq!(
+        busy["after"]["evidence"],
+        json!({"stdout_line": 3, "text": "sda 3 9.99 0.50 26"})
+    );
+    let same_queue = change(&disks, "sda · Peak average disk queue");
+    assert_eq!(same_queue["disk"]["comparable"], true);
+    assert!(same_queue["delta"].is_null());
+    let missing_after = change(&disks, "sdb · Peak device busy time");
+    assert_eq!(missing_after["disk"]["comparable"], false);
+    assert!(missing_after["after"]["value"].is_null());
+    assert!(missing_after["delta"].is_null());
+    let missing_before = change(&disks, "nvme0n1 · Peak device busy time");
+    assert!(missing_before["before"]["evidence"].is_null());
+    assert_eq!(missing_before["after"]["evidence"]["stdout_line"], 2);
+
+    let text = compare(path, &["--scope", "disks", "--format", "text"]);
+    assert!(text.status.success(), "{text:?}");
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("Disk measurements · 9"));
+    assert!(text.contains("After · 26.0% · iostat stdout line 3"));
+    assert!(text.contains("Delta · +6.0 pp"));
+
+    for mismatch in ["endpoint", "recipe", "truncated"] {
+        let mut after = after.clone();
+        match mismatch {
+            "endpoint" => after["target"]["host_key_fingerprint"] = json!("SHA256:other"),
+            "recipe" => after["target"]["probes"][5]["sampling"] = json!("Different recipe"),
+            _ => after["collection"]["samples"][5]["stdout"]["at_byte_limit"] = json!(true),
+        }
+        fs::write(path.join("after report.json"), after.to_string()).unwrap();
+        let output = compare(path, &["--scope", "disks"]);
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let busy = change(&report, "sda · Peak device busy time");
+        assert_eq!(busy["disk"]["comparable"], false);
+        assert!(busy["delta"].is_null());
+        assert_eq!(busy["after"]["value"], "26.0%");
+    }
+}
+
+#[test]
 fn withholds_incomparable_deltas_and_never_replaces_a_report() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

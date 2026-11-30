@@ -1,6 +1,6 @@
 use super::{Collection, Sample, SampleStatus};
 use serde::{Deserialize, Serialize};
-use std::{fmt, rc::Rc};
+use std::{collections::BTreeMap, fmt, rc::Rc};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -62,7 +62,7 @@ pub enum Metric {
 }
 
 impl Metric {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::CpuBusy => "Peak CPU busy",
             Self::RunnableTasks => "Peak runnable tasks",
@@ -134,6 +134,16 @@ pub struct Delta {
     unit: Unit,
 }
 
+impl Delta {
+    pub(crate) fn from_measurements(before: f64, after: f64, metric: Metric) -> Option<Self> {
+        let amount = after - before;
+        let unit = metric.unit();
+        let (_, precision) = unit.delta_format();
+        let threshold = 0.5 * 10_f64.powi(-(precision as i32));
+        (amount.is_finite() && amount.abs() >= threshold).then_some(Self { amount, unit })
+    }
+}
+
 impl fmt::Display for Delta {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (suffix, precision) = self.unit.delta_format();
@@ -187,11 +197,7 @@ impl Finding {
         {
             return None;
         }
-        let amount = after.amount - before.amount;
-        let unit = after.metric.unit();
-        let (_, precision) = unit.delta_format();
-        let threshold = 0.5 * 10_f64.powi(-(precision as i32));
-        (amount.is_finite() && amount.abs() >= threshold).then_some(Delta { amount, unit })
+        Delta::from_measurements(before.amount, after.amount, after.metric)
     }
 }
 
@@ -490,6 +496,10 @@ fn memory(sample: &Sample, summary: &mut Vec<Finding>) {
 
 pub(crate) struct DiskRows<'a>(Vec<Row<'a>>);
 
+pub(crate) const DISK_METRICS: [Metric; 3] =
+    [Metric::DeviceBusy, Metric::DiskQueue, Metric::IoLatency];
+
+#[derive(Clone, Copy)]
 pub(crate) struct DiskPeak<'a> {
     pub line: usize,
     pub value: f64,
@@ -510,21 +520,45 @@ impl<'a> DiskRows<'a> {
             if device.is_some_and(|device| device != row.cells[0]) {
                 return None;
             }
-            match metric {
-                Metric::DeviceBusy => row.value("%util"),
-                Metric::DiskQueue => row.value("aqu-sz").or_else(|| row.value("avgqu-sz")),
-                Metric::IoLatency => ["await", "r_await", "w_await"]
-                    .into_iter()
-                    .filter_map(|name| row.value(name))
-                    .reduce(f64::max),
-                _ => None,
-            }
+            disk_value(row, metric)
         })?;
         Some(DiskPeak {
             line: row.line,
             value,
             device: row.cells[0],
         })
+    }
+
+    pub fn peaks_by_device(&self) -> BTreeMap<&'a str, [Option<DiskPeak<'a>>; DISK_METRICS.len()]> {
+        let mut devices: BTreeMap<_, [Option<DiskPeak<'a>>; DISK_METRICS.len()]> = BTreeMap::new();
+        for row in &self.0 {
+            let device = row.cells[0];
+            let peaks = devices.entry(device).or_default();
+            for (metric, peak) in DISK_METRICS.into_iter().zip(peaks) {
+                if let Some(value) = disk_value(row, metric)
+                    && peak.is_none_or(|previous| value >= previous.value)
+                {
+                    *peak = Some(DiskPeak {
+                        line: row.line,
+                        value,
+                        device,
+                    });
+                }
+            }
+        }
+        devices
+    }
+}
+
+fn disk_value(row: &Row<'_>, metric: Metric) -> Option<f64> {
+    match metric {
+        Metric::DeviceBusy => row.value("%util"),
+        Metric::DiskQueue => row.value("aqu-sz").or_else(|| row.value("avgqu-sz")),
+        Metric::IoLatency => ["await", "r_await", "w_await"]
+            .into_iter()
+            .filter_map(|name| row.value(name))
+            .reduce(f64::max),
+        _ => None,
     }
 }
 

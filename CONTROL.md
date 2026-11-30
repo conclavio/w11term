@@ -2253,6 +2253,8 @@ Choose **Compare reports** to use the displayed report as **Before** and open a 
 
 Choose **Swap reports** to reverse Before and After and recalculate the differences. The selected change and its source evidence stay in view. With the order reversed, **Back to report** opens the new Before report.
 
+Choose **Disk devices** in the comparison view selector to see peak busy time, average queue depth, and average latency for each device with recorded `iostat` measurements. Select a measurement to see its paired source rows. The view includes unchanged readings and devices observed on one side only. Numeric deltas require a matching device name, endpoint, sampling recipe, and complete probes. Exports use the active view. Use `compare-linux-triage BEFORE AFTER --scope disks` to produce the same text or JSON offline. JSON adds `scope: "disks"` and each row names its device, metric, and whether the readings could be compared.
+
 Choose **Export comparison…**, then choose Text or JSON under **Save as type**. Both formats include all changes, both source names and coverage summaries, and the stored stdout and stderr text for each changed check. Output keeps its source line numbers so you can trace an observation back to either report. The file records whether the SSH endpoints match and uses only the report filenames from disk. JSON uses the same schema as the CLI.
 
 Run `compare-linux-triage` with the before and after report paths to compare offline from a script. The default schema-version-1 JSON includes coverage, check and observation changes, signed numeric deltas with units when the inputs support them, and both source outputs for each changed check. Use `--format text` for the same report the viewer exports.

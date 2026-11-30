@@ -1,6 +1,7 @@
 //! Shared offline comparison of saved Linux triage reports.
 
 use crate::ssh::{TriageDelta, TriageFinding, TriagePlan, TriageReport, TriageSampleStatus};
+use serde::Serialize;
 use std::{
     borrow::Cow,
     path::{Path, PathBuf},
@@ -10,15 +11,35 @@ use std::{
 mod budget_settings;
 mod budgets;
 pub use budgets::{Budget, BudgetMetric};
+mod disk;
 mod export;
 mod json;
 
 pub const SIDES: [&str; 2] = ["Before", "After"];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    #[default]
+    Summary,
+    Disks,
+}
+
+impl Scope {
+    pub const CHOICES: [(&'static str, Self); 2] = [
+        ("Summary changes", Self::Summary),
+        ("Disk devices", Self::Disks),
+    ];
+
+    fn is_summary(&self) -> bool {
+        *self == Self::Summary
+    }
+}
+
 enum Kind {
     Check,
     Finding([Option<usize>; 2]),
+    Disk(disk::DiskChange),
 }
 
 pub struct Change {
@@ -30,24 +51,42 @@ pub struct Change {
 impl Change {
     /// Match the same check or observations after reversing their report roles.
     pub fn matches_swapped(&self, original: &Self) -> bool {
-        let kind = match original.kind {
-            Kind::Check => Kind::Check,
-            Kind::Finding([before, after]) => Kind::Finding([after, before]),
-        };
-        self.probe == original.probe && self.kind == kind
+        self.probe == original.probe
+            && match (&self.kind, &original.kind) {
+                (Kind::Check, Kind::Check) => true,
+                (Kind::Finding(new), Kind::Finding([before, after])) => new == &[*after, *before],
+                (Kind::Disk(new), Kind::Disk(old)) => {
+                    new.device == old.device && new.metric == old.metric
+                }
+                _ => false,
+            }
     }
 }
 
 pub struct Comparison {
     reports: [Arc<TriageReport>; 2],
     paths: [Option<PathBuf>; 2],
+    scope: Scope,
     changes: Vec<Change>,
 }
 
 impl Comparison {
     pub fn new(reports: [Arc<TriageReport>; 2], paths: [Option<PathBuf>; 2]) -> Self {
+        Self::build(reports, paths, Scope::Summary)
+    }
+
+    fn build(reports: [Arc<TriageReport>; 2], paths: [Option<PathBuf>; 2], scope: Scope) -> Self {
         let [before, after] = &reports;
         let same_target = same_target(&before.target, &after.target);
+        if scope == Scope::Disks {
+            let changes = disk::changes([before, after], same_target);
+            return Self {
+                reports,
+                paths,
+                scope,
+                changes,
+            };
+        }
         let mut changes = Vec::new();
         for probe in 0..before.target.probes.len() {
             let recipe_changed = !same_recipe([before, after], probe);
@@ -101,6 +140,7 @@ impl Comparison {
         Self {
             reports,
             paths,
+            scope,
             changes,
         }
     }
@@ -112,10 +152,19 @@ impl Comparison {
     pub fn swapped(&self) -> Self {
         let [before, after] = &self.reports;
         let [before_path, after_path] = &self.paths;
-        Self::new(
+        Self::build(
             [after.clone(), before.clone()],
             [after_path.clone(), before_path.clone()],
+            self.scope,
         )
+    }
+
+    pub fn with_scope(&self, scope: Scope) -> Self {
+        Self::build(self.reports.clone(), self.paths.clone(), scope)
+    }
+
+    pub fn scope(&self) -> Scope {
+        self.scope
     }
 
     pub fn changes(&self) -> &[Change] {
@@ -136,18 +185,21 @@ impl Comparison {
 
     pub fn value(&self, change: &Change, side: usize) -> String {
         let report = &self.reports[side];
-        match change.kind {
+        match &change.kind {
             Kind::Check => check_status(report, change.probe),
             Kind::Finding(indices) => indices[side].map_or_else(
                 || "Observation unavailable".into(),
                 |index| display_output(&report.findings[index].value),
             ),
+            Kind::Disk(disk) => disk
+                .value(side)
+                .unwrap_or_else(|| "Observation unavailable".into()),
         }
     }
 
     pub fn title(&self, change: &Change) -> String {
         let probe = &self.reports[0].target.probes[change.probe];
-        match change.kind {
+        match &change.kind {
             Kind::Check if !same_recipe(self.reports.each_ref().map(Arc::as_ref), change.probe) => {
                 format!("{} check or sampling changed", probe.id)
             }
@@ -158,6 +210,9 @@ impl Comparison {
                 .zip(indices)
                 .find_map(|(report, index)| index.map(|index| &report.findings[index]))
                 .map_or_else(|| probe.id.clone(), |finding| finding.label.clone()),
+            Kind::Disk(disk) => {
+                format!("{} · {}", display_output(&disk.device), disk.metric.label())
+            }
         }
     }
 
@@ -175,10 +230,11 @@ impl Comparison {
 
     pub fn observation_line(&self, change: &Change, side: usize) -> Option<(usize, &str)> {
         let report = &self.reports[side];
-        let Kind::Finding(indices) = change.kind else {
-            return None;
+        let line = match &change.kind {
+            Kind::Check => return None,
+            Kind::Finding(indices) => report.findings[indices[side]?].stdout_line?,
+            Kind::Disk(disk) => disk.line(side)?,
         };
-        let line = report.findings[indices[side]?].stdout_line?;
         let sample = &report.collection.samples[change.probe];
         let text = sample.stdout.text.lines().nth(line.checked_sub(1)?)?;
         Some((line, text.trim()))

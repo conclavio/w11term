@@ -610,13 +610,26 @@ async fn native_ssh_health_processes_filter_rank_and_refresh() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "collects a reviewed SSH triage report and reopens it without an SSH pane"]
 async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
     let transports = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, channels, server) =
         fixture_counting_accepts(false, 2, transports.clone()).await
     else {
         unreachable!()
     };
-    let stopped = TRIAGE_RESPONSE.replacen("\t124\n", "\t143\tstopped\n", 1);
+    let iostat = STANDARD.encode(concat!(
+        "Device r/s await aqu-sz %util\n",
+        "sda 3 2.00 0.50 20\n",
+        "sdb 2 1.00 0.10 19\n",
+    ));
+    let stopped = TRIAGE_RESPONSE
+        .replacen("\t124\n", "\t143\tstopped\n", 1)
+        .replacen(
+            "iostat\t1000\t2000\t0\t\t\n",
+            &format!("iostat\t1000\t2000\t0\t{iostat}\t\n"),
+            1,
+        );
     fs::write(remote.path().join("triage-response"), stopped).unwrap();
     fs::write(remote.path().join("triage-wait-for-stop"), []).unwrap();
     let wire = remote.path().join("keyboard-input.bin");
