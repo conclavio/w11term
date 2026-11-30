@@ -156,9 +156,14 @@ class HealthProbe(unittest.TestCase):
         self.assertEqual(int(units[2]), os.sysconf("SC_CLK_TCK"))
         self.assertEqual(int(units[3]), os.sysconf("SC_PAGE_SIZE"))
         pid = str(os.getpid()).encode()
-        entry = next(line.split(b"\t") for line in lines if line.startswith(b"process\t" + pid + b"\t"))
-        self.assertEqual(entry[2], own[19])
-        self.assertEqual(entry[6], b"wk) x?end?z")
+        entry = next(
+            line.split(b"\t")
+            for line in lines
+            if line.startswith(b"process-linked\t" + pid + b"\t")
+        )
+        self.assertEqual(entry[2], own[1])
+        self.assertEqual(entry[3], own[19])
+        self.assertEqual(entry[7], b"wk) x?end?z")
         self.assertIn(b"process-end\tcomplete", lines)
 
     def disk_probe(self, path, mount_id=None, device=None):
