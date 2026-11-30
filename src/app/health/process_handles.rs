@@ -12,6 +12,7 @@ pub enum Action {
     Refresh(Arc<()>),
     Filter(Arc<()>, String),
     Page(Arc<()>, usize),
+    PrepareCapture(Arc<()>, u32, SocketDetails),
     Loaded(Arc<()>, Result<ProcessHandles, String>),
 }
 
@@ -79,7 +80,11 @@ impl Browser {
         self.page = page.min(self.matches().len().saturating_sub(1) / PAGE);
     }
 
-    pub fn view(&self, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+    pub fn view(
+        &self,
+        can_prepare_capture: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
         let visit = self.visit.clone();
         let filter = visit.clone();
         let mut body = vec![
@@ -189,6 +194,24 @@ impl Browser {
                     .flatten()
                     .collect::<Vec<_>>()
                     .join(" · ");
+                    let capture = handle
+                        .socket
+                        .filter(|socket| {
+                            result.capture_namespace.is_some() && socket.packet_filter().is_some()
+                        })
+                        .map_or_else(View::empty, |socket| {
+                            let number = handle.number;
+                            let visit = self.visit.clone();
+                            Button::new()
+                                .style(ButtonStyle::Subtle)
+                                .horizontal_alignment(HorizontalAlignment::Left)
+                                .automation_name(format!("Prepare packet capture for FD {number}"))
+                                .is_enabled(can_prepare_capture && !self.pending())
+                                .on_click(ctx.callback(move |_| {
+                                    dispatch(Action::PrepareCapture(visit.clone(), number, socket))
+                                }))
+                                .content("Prepare packet capture")
+                        });
                     KeyedView::new(
                         format!("fd:{}", handle.number),
                         StackPanel::new().spacing(2.0).children((
@@ -207,6 +230,7 @@ impl Browser {
                             } else {
                                 caption(&metadata).into()
                             },
+                            capture,
                         )),
                     )
                 }),
@@ -280,6 +304,27 @@ impl TerminalApp {
                     page: 0,
                 });
                 self.load_process_handles(ctx);
+            }
+            return;
+        }
+        if let Action::PrepareCapture(visit, number, expected) = action {
+            if let Some(browser) = self.health.handles.as_ref()
+                && Arc::ptr_eq(&browser.visit, &visit)
+                && !browser.pending()
+                && let Some(result) = &browser.result
+                && let Some(namespace) = result.capture_namespace
+                && result
+                    .entries
+                    .iter()
+                    .any(|entry| entry.number == number && entry.socket == Some(expected))
+                && let Some(filter) = expected.packet_filter()
+            {
+                let Connection { pane, generation } = browser.source;
+                self.open_health_socket_capture(
+                    flame_graph::Connection { pane, generation },
+                    filter,
+                    namespace,
+                );
             }
             return;
         }

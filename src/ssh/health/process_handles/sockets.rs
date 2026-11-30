@@ -3,15 +3,55 @@ use anyhow::{Context, Result, ensure};
 use std::{
     collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
+    num::NonZeroU64,
     str,
 };
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SocketDetails {
     pub protocol: &'static str,
     pub local: SocketAddr,
     pub peer: Option<SocketAddr>,
     pub state: Option<&'static str>,
+}
+
+impl SocketDetails {
+    pub fn packet_filter(self) -> Option<String> {
+        let protocol = match self.protocol {
+            "TCP" => "tcp",
+            "UDP" => "udp",
+            _ => return None,
+        };
+        let local = unmapped(self.local);
+        let peer = unmapped(self.peer?);
+        if local.is_ipv6() != peer.is_ipv6()
+            || local.ip().is_unspecified()
+            || peer.ip().is_unspecified()
+            || local.port() == 0
+            || peer.port() == 0
+        {
+            return None;
+        }
+        let family = if local.is_ipv6() { "ip6" } else { "ip" };
+        let direction = |source: SocketAddr, destination: SocketAddr| {
+            format!(
+                "src host {} and src port {} and dst host {} and dst port {}",
+                source.ip(),
+                source.port(),
+                destination.ip(),
+                destination.port()
+            )
+        };
+        Some(format!(
+            "{family} and {protocol} and (({}) or ({}))",
+            direction(local, peer),
+            direction(peer, local),
+        ))
+    }
+}
+
+fn unmapped(address: SocketAddr) -> SocketAddr {
+    SocketAddr::new(address.ip().to_canonical(), address.port())
 }
 
 #[derive(Clone, Copy)]
@@ -23,12 +63,26 @@ enum ByteOrder {
 pub(super) fn attach<'a>(
     mut fields: impl Iterator<Item = &'a [u8]>,
     entries: &mut [ProcessHandle],
-) -> Result<bool> {
+) -> Result<(bool, Option<NonZeroU64>)> {
     let order = match fields.next() {
         Some(b"little") => Some(ByteOrder::Little),
         Some(b"big") => Some(ByteOrder::Big),
         Some(b"none") => None,
         _ => anyhow::bail!("Invalid socket address byte order"),
+    };
+    let namespace = match fields.next().context("Missing capture network namespace")? {
+        b"" => None,
+        value => {
+            ensure!(
+                order.is_some(),
+                "Capture namespace requires socket address data"
+            );
+            Some(
+                str::from_utf8(value)?
+                    .parse()
+                    .context("Invalid capture network namespace")?,
+            )
+        }
     };
     let known: HashSet<_> = entries.iter().filter_map(socket_inode).collect();
     let mut sockets = HashMap::new();
@@ -56,7 +110,7 @@ pub(super) fn attach<'a>(
     for entry in entries {
         entry.socket = socket_inode(entry).and_then(|inode| sockets.get(&inode).copied());
     }
-    Ok(limited)
+    Ok((limited, namespace))
 }
 
 fn socket_inode(handle: &ProcessHandle) -> Option<u64> {
@@ -173,5 +227,46 @@ mod tests {
         assert!(udp.state.is_none());
         assert!(parse_row("tcp|1|00:03|00000000:0|01", ByteOrder::Big).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn filters_pin_the_two_endpoint_pairs_and_normalize_mapped_ipv4() {
+        let socket = SocketDetails {
+            protocol: "TCP",
+            local: "[::ffff:127.0.0.1]:8080".parse().unwrap(),
+            peer: Some("[::ffff:192.0.2.1]:49153".parse().unwrap()),
+            state: Some("Established"),
+        };
+        assert_eq!(
+            socket.packet_filter().unwrap(),
+            "ip and tcp and ((src host 127.0.0.1 and src port 8080 and dst host 192.0.2.1 and dst port 49153) or (src host 192.0.2.1 and src port 49153 and dst host 127.0.0.1 and dst port 8080))"
+        );
+        let udp = SocketDetails {
+            protocol: "UDP",
+            local: "[::1]:53".parse().unwrap(),
+            peer: Some("[2001:db8::1]:4000".parse().unwrap()),
+            state: None,
+        };
+        assert!(
+            udp.packet_filter()
+                .unwrap()
+                .starts_with("ip6 and udp and ((src host ::1")
+        );
+        assert!(
+            SocketDetails {
+                peer: None,
+                ..socket
+            }
+            .packet_filter()
+            .is_none()
+        );
+        assert!(
+            SocketDetails {
+                local: "0.0.0.0:8080".parse().unwrap(),
+                ..socket
+            }
+            .packet_filter()
+            .is_none()
+        );
     }
 }

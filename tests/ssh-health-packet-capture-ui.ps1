@@ -94,6 +94,48 @@ try {
         $saveButton = Find-Element $save $button
         $saveButton -and !$saveButton.Current.IsEnabled
     }
+    Click-Capture 'Close packet capture'
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Click-Capture 'Processes'
+    Click-Capture 'Inspect PID 42'
+    Click-Capture 'Open files and handles'
+    $null = Wait-Until 'only a resolved connected socket offers packet capture' {
+        (Find-Element 'Prepare packet capture for FD 7' $button) -and
+            (Find-Element 'socket:[91]') -and !(Find-Element 'Prepare packet capture for FD 8' $button)
+    }
+    $before = (Get-Item -LiteralPath $trace).Length
+    Click-Capture 'Prepare packet capture for FD 7'
+    $expected = 'ip and tcp and ((src host 127.0.0.1 and src port 8080 and dst host 192.0.2.1 and dst port 49153) or (src host 192.0.2.1 and src port 49153 and dst host 127.0.0.1 and dst port 8080))'
+    $null = Wait-Until 'socket prefills an exact bidirectional filter without starting a review' {
+        $filter = Find-Element 'Capture filter (optional)' $edit
+        $device = Find-Element 'Linux network interface' $edit
+        $filter -and $filter.GetCurrentPattern($value).Current.Value -ceq $expected -and
+            $device -and $device.GetCurrentPattern($value).Current.Value -ceq 'any' -and
+            !(Find-Element $save $button)
+    }
+    if ((Get-Item -LiteralPath $trace).Length -ne $before) { throw 'Preparing the socket triggered a review' }
+    $null = Control @('focus-pane','--pane',"$other")
+    Wait-Focus $other
+    $field = Find-Element 'Linux network interface' $edit
+    $field.GetCurrentPattern($value).SetValue('lo')
+    $null = Wait-Until 'editing the interface cannot unpin a socket draft' {
+        $reviewButton = Find-Element $review $button
+        $reviewButton -and !$reviewButton.Current.IsEnabled -and
+            (Find-Element 'Return to the SSH pane where you selected this socket.')
+    }
+    $null = Control @('focus-pane','--pane',"$sourcePane")
+    Wait-Focus $sourcePane
+    Click-Capture $review
+    $null = Wait-Until 'the socket draft must pass explicit review' {
+        $saveButton = Find-Element $save $button
+        $saveButton -and $saveButton.Current.IsEnabled
+    }
+    Click-Capture 'Start a new capture'
+    $null = Wait-Until 'starting a new capture clears the socket draft' {
+        $filter = Find-Element 'Capture filter (optional)' $edit
+        $filter -and $filter.GetCurrentPattern($value).Current.Value -ceq '' -and
+            !(Find-Element $save $button) -and !(Find-Element 'Start a new capture' $button)
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

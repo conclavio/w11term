@@ -8,7 +8,7 @@ command -v find >/dev/null || fail 'The host needs find to list open files.'
 links=$(find "$process/fd" -mindepth 1 -maxdepth 1 -name '[0-9]*' -print 2>/dev/null |
     head -n "$((limit + 1))")
 read_target() { readlink -n "$1" 2>/dev/null && printf '.'; }
-printf '%s\0' 'w11term-health-process-handles-v2'
+printf '%s\0' 'w11term-health-process-handles-v3'
 seen=0
 scope=complete
 sockets=
@@ -103,7 +103,12 @@ write_socket_endpoints() {
                 fi ;;
         esac
     done
-    printf '%s\0' "$endian"
+    capture_namespace=
+    if [ "$(readlink /proc/self/ns/net 2>/dev/null)" = "$namespace" ]; then
+        capture_namespace=${namespace#net:[}
+        capture_namespace=${capture_namespace%]}
+    fi
+    printf '%s\0' "$endian" "$capture_namespace"
     for row in $network; do
         case "$row" in
             complete|limited) socket_scope=$row ;;
@@ -115,6 +120,6 @@ write_socket_endpoints() {
     done
 }
 socket_scope=complete
-write_socket_endpoints || printf '%s\0' none
+write_socket_endpoints || printf '%s\0' none ''
 check_process
 printf '%s\0' end "$socket_scope"

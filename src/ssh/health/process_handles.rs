@@ -1,13 +1,18 @@
 use super::{Target, triage};
 use anyhow::{Context, Result, ensure};
-use std::{collections::HashSet, num::NonZeroU32, str, time::Duration};
+use std::{
+    collections::HashSet,
+    num::{NonZeroU32, NonZeroU64},
+    str,
+    time::Duration,
+};
 use tokio::sync::oneshot;
 
 mod sockets;
 pub use sockets::SocketDetails;
 
 const PROBE: &str = concat!(
-    "# w11term-health-process-handles-v2\n",
+    "# w11term-health-process-handles-v3\n",
     include_str!("../health-process-identity.sh"),
     include_str!("../health-process-handles.sh"),
 );
@@ -19,6 +24,7 @@ pub struct ProcessHandles {
     pub entries: Vec<ProcessHandle>,
     pub limited: bool,
     pub sockets_limited: bool,
+    pub capture_namespace: Option<NonZeroU64>,
 }
 
 pub struct ProcessHandle {
@@ -58,7 +64,7 @@ fn parse(output: &[u8]) -> Result<ProcessHandles> {
         .context("Incomplete process handle snapshot")?;
     let mut fields = output.split(|&byte| byte == 0);
     ensure!(
-        fields.next() == Some(b"w11term-health-process-handles-v2"),
+        fields.next() == Some(b"w11term-health-process-handles-v3"),
         "Invalid process handle header"
     );
     let mut entries = Vec::new();
@@ -95,12 +101,13 @@ fn parse(output: &[u8]) -> Result<ProcessHandles> {
             socket: None,
         });
     };
-    let sockets_limited = sockets::attach(fields, &mut entries)?;
+    let (sockets_limited, capture_namespace) = sockets::attach(fields, &mut entries)?;
     entries.sort_unstable_by_key(|handle| handle.number);
     Ok(ProcessHandles {
         entries,
         limited,
         sockets_limited,
+        capture_namespace,
     })
 }
 
@@ -128,13 +135,14 @@ mod tests {
     #[test]
     fn preserves_literal_targets_and_optional_metadata() -> Result<()> {
         let payload = [
-            b"w11term-health-process-handles-v2\x0012\x00socket:[90]\x000:02:7:90".as_slice(),
+            b"w11term-health-process-handles-v3\x0012\x00socket:[90]\x000:02:7:90".as_slice(),
             b"\x003\x00/tmp/file-\xff\n\x0012:0100000:20:22\x002\x00\x00:::",
-            b"\x00end\x00limited\x00little\x00tcp|90|0100007F:0016|00000000:0000|0A\x00end\x00limited\x00",
+            b"\x00end\x00limited\x00little\x0042\x00tcp|90|0100007F:0016|00000000:0000|0A\x00end\x00limited\x00",
         ].concat();
         let snapshot = parse(&payload)?;
         assert!(snapshot.limited);
         assert!(snapshot.sockets_limited);
+        assert_eq!(snapshot.capture_namespace.unwrap().get(), 42);
         assert_eq!(
             snapshot
                 .entries
@@ -167,11 +175,11 @@ mod tests {
             "2\0/path\0:::\x002\0/path\0:::\0end\0complete\0none\0end\0complete\0",
             "2\0/path\0:019::\0end\0complete\0none\0end\0complete\0",
             "end\0complete\0extra\0",
-            "end\0complete\0little\0tcp|9|0100007F:0016|00000000:0000|0A\0end\0complete\0",
-            "2\0socket:[9]\0:::10\0end\0complete\0little\0tcp|9|0100007F:0016|00000000:0000|0A\0end\0complete\0",
+            "end\0complete\0little\0\0tcp|9|0100007F:0016|00000000:0000|0A\0end\0complete\0",
+            "2\0socket:[9]\0:::10\0end\0complete\0little\0\0tcp|9|0100007F:0016|00000000:0000|0A\0end\0complete\0",
         ] {
             assert!(
-                parse(format!("w11term-health-process-handles-v2\0{payload}").as_bytes()).is_err()
+                parse(format!("w11term-health-process-handles-v3\0{payload}").as_bytes()).is_err()
             );
         }
     }

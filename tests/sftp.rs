@@ -991,7 +991,7 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
-        if command.starts_with(b"/bin/sh -c '# w11term-health-process-handles-v2")
+        if command.starts_with(b"/bin/sh -c '# w11term-health-process-handles-v3")
             && command.ends_with(b" w11term-health-process-handles 42 7 256")
             && let Ok(mode) = fs::read_to_string(self.root.join("process-handles-mode"))
         {
@@ -1392,6 +1392,9 @@ impl server::Handler for Peer {
                 let ring = args.rsplit_once(" w11term-ring-v1 ");
                 let job = ring
                     .map_or(args, |(prefix, _)| prefix)
+                    .split(" w11term-netns-v1 ")
+                    .next()
+                    .unwrap()
                     .rsplit_once(' ')
                     .unwrap()
                     .1

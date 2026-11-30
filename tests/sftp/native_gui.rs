@@ -395,6 +395,11 @@ async fn native_ssh_health_opens_packet_capture_on_the_selected_connection() {
         ("health-mode", "sample"),
         ("health-trace", ""),
         ("pcap-review-trace", ""),
+        ("process-details-mode", "same-directory"),
+        (
+            "health-process-sample",
+            "process-units\t100.0\t100\t4096\nprocess-linked\t42\t1\t7\t4\t2\t14\tworker\nprocess-end\tcomplete\n",
+        ),
         (
             "health-sample",
             concat!(
@@ -410,12 +415,19 @@ async fn native_ssh_health_opens_packet_capture_on_the_selected_connection() {
     }
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    fixture_process_handles(root);
     drive_mixed_gui("ssh-health-packet-capture-ui.ps1", &ssh, state.path());
     let reviews = fs::read_to_string(root.join("pcap-review-trace")).unwrap();
     let inspections: Vec<_> = reviews.lines().collect();
-    assert_eq!(inspections.len(), 2, "{reviews}");
+    assert_eq!(inspections.len(), 3, "{reviews}");
     assert!(inspections[0].starts_with("inspect 'lo' "), "{reviews}");
     assert!(inspections[1].starts_with("inspect 'eth0' "), "{reviews}");
+    assert!(inspections[2].starts_with("inspect 'lo' "), "{reviews}");
+    assert!(
+        inspections[2].contains("dst host 192.0.2.1 and dst port 49153"),
+        "{reviews}"
+    );
+    assert!(inspections[2].ends_with("w11term-netns-v1 42"), "{reviews}");
     assert!(!root.join("pcap-started").exists());
     assert_eq!(accepted.load(Ordering::Relaxed), 2);
     server.abort();
@@ -6697,9 +6709,9 @@ fn fixture_process_handles(root: &Path) {
     fs::write(
         root.join("process-handles-output"),
         concat!(
-            "w11term-health-process-handles-v2\x007\x00socket:[90]\x000:02:7:90",
+            "w11term-health-process-handles-v3\x007\x00socket:[90]\x000:02:7:90",
             "\x003\x00/var/log/worker.log (deleted)\x0012:0100000:20:22\x005\x00pipe:[84]\x000:01:16:84",
-            "\x008\x00socket:[91]\x000:02:7:91\x00end\x00complete\x00little",
+            "\x008\x00socket:[91]\x000:02:7:91\x00end\x00complete\x00little\x0042",
             "\x00tcp|90|0100007F:1F90|010200C0:C001|01\x00end\x00complete\x00",
         ),
     )

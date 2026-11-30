@@ -10,6 +10,7 @@ use std::{
     collections::HashSet,
     io::{BufReader, Read, Seek},
     net::{IpAddr, SocketAddr},
+    num::NonZeroU64,
     ops::Range,
     path::{Path, PathBuf},
     time::Duration,
@@ -237,6 +238,8 @@ pub struct Plan {
     pub scratch_filesystem: String,
     #[serde(skip)]
     scratch_id: String,
+    #[serde(skip)]
+    network_namespace: Option<NonZeroU64>,
     pub effective_packet_limit: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rotation: Option<Rotation>,
@@ -299,11 +302,16 @@ impl Target {
         Ok(parse_interfaces(&stdout))
     }
 
-    pub fn preview_packet_capture_blocking(
+    pub fn preview_packet_capture_blocking(self, options: PacketCaptureOptions) -> Result<Plan> {
+        self.preview_scoped_packet_capture_blocking(options, None)
+    }
+
+    pub fn preview_scoped_packet_capture_blocking(
         mut self,
         options: PacketCaptureOptions,
+        network_namespace: Option<NonZeroU64>,
     ) -> Result<Plan> {
-        crate::ssh::NETWORK.block_on(self.preview_packet_capture(options))
+        crate::ssh::NETWORK.block_on(self.preview_packet_capture(options, network_namespace))
     }
 
     pub fn save_packet_capture_blocking(self, plan: Plan, path: PathBuf) -> Result<Capture> {
@@ -325,7 +333,7 @@ impl Target {
         crate::ssh::NETWORK.block_on(self.capture_packets(
             pane,
             plan.options,
-            &plan.review_id,
+            (&plan.review_id, plan.network_namespace),
             &job,
             path,
             stop,
@@ -335,12 +343,20 @@ impl Target {
     pub(crate) async fn preview_packet_capture(
         &mut self,
         options: PacketCaptureOptions,
+        network_namespace: Option<NonZeroU64>,
     ) -> Result<Plan> {
         let options = options.validate()?;
         let (wire, _) = self
             .run_diagnostic(
                 "packet capture review",
-                command(&options, "inspect", &options.scratch_directory, "", ""),
+                command(
+                    &options,
+                    "inspect",
+                    &options.scratch_directory,
+                    "",
+                    "",
+                    network_namespace,
+                ),
                 Duration::from_secs(8),
                 METADATA_BYTES,
             )
@@ -379,6 +395,7 @@ impl Target {
             scratch_directory: (*directory).into(),
             scratch_filesystem: (*filesystem).into(),
             scratch_id: (*id).into(),
+            network_namespace,
             effective_packet_limit: options.effective_packets(),
             rotation: options.rotation(),
             tcpdump_arguments: options.tcpdump_arguments(),
@@ -388,6 +405,10 @@ impl Target {
         let mut hash = Sha256::new();
         hash.update(serde_json::to_vec(&plan)?);
         hash.update(plan.scratch_id.as_bytes());
+        if let Some(namespace) = plan.network_namespace {
+            hash.update(b"\0netns\0");
+            hash.update(namespace.get().to_be_bytes());
+        }
         plan.review_id = crate::sftp::digest_hex(hash);
         Ok(plan)
     }
@@ -396,7 +417,7 @@ impl Target {
         mut self,
         pane: u64,
         options: PacketCaptureOptions,
-        review_id: &str,
+        review: (&str, Option<NonZeroU64>),
         job: &str,
         path: PathBuf,
         stop: CaptureStop,
@@ -404,8 +425,11 @@ impl Target {
         check_before_launch(&stop)?;
         let job = validate_job(job)?;
         let parent = diagnostic_destination(&path, "packet capture")?.to_owned();
+        let (review_id, network_namespace) = review;
         let review_id = crate::sftp::normalize_sha256(review_id)?;
-        let plan = self.preview_packet_capture(options).await?;
+        let plan = self
+            .preview_packet_capture(options, network_namespace)
+            .await?;
         ensure!(
             plan.review_id == review_id,
             "The packet capture settings or scratch directory changed. Review again."
@@ -678,7 +702,9 @@ fn command(
     scratch: &str,
     id: &str,
     job: &str,
+    network_namespace: Option<NonZeroU64>,
 ) -> String {
+    use std::fmt::Write;
     let mut command = format!(
         "/bin/bash -c {} w11term-packet-capture {mode} {} {} {} {} {} {} {} {} {} {}",
         quote(SCRIPT),
@@ -693,8 +719,10 @@ fn command(
         quote(id),
         quote(job),
     );
+    if let Some(namespace) = network_namespace {
+        write!(command, " w11term-netns-v1 {namespace}").unwrap();
+    }
     if let Some(files) = options.rotate_files {
-        use std::fmt::Write;
         write!(command, " w11term-ring-v1 {files} {}", quote(RING_WORKER)).unwrap();
     }
     command
@@ -734,6 +762,7 @@ async fn capture_and_download(
                 &plan.scratch_directory,
                 &plan.scratch_id,
                 job,
+                plan.network_namespace,
             ),
         )
         .await?;

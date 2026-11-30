@@ -888,7 +888,7 @@ impl TerminalApp {
             body.push(KeyedView::new("control-outcome", caption(&status)));
         }
         if let Some(handles) = handles {
-            body.extend(handles.view(ctx));
+            body.extend(handles.view(self.packet_capture.pending.is_none(), ctx));
         } else if let Some(inventory) = inventory {
             body.extend(
                 inventory.view(

@@ -101,9 +101,10 @@ def check_process_handles():
             try:
                 raw = subprocess.check_output([*command, started, "256"], timeout=12)
                 fields = raw.split(b"\0")
-                assert fields[0] == b"w11term-health-process-handles-v2", fields[0]
+                assert fields[0] == b"w11term-health-process-handles-v3", fields[0]
                 fd_end = fields.index(b"end")
                 assert fields[fd_end + 1:fd_end + 3] == [b"complete", sys.byteorder.encode()]
+                assert fields[fd_end + 3] == os.readlink(f"/proc/{pid}/ns/net")[5:-1].encode()
                 assert fields[-3:] == [b"end", b"complete", b""], fields[-3:]
                 records = {
                     int(number): (target, metadata.split(b":"))
@@ -120,7 +121,7 @@ def check_process_handles():
                 endpoints = {
                     int(inode): (family, source, peer, state)
                     for family, inode, source, peer, state in
-                    (row.split(b"|") for row in fields[fd_end + 3:-3])
+                    (row.split(b"|") for row in fields[fd_end + 4:-3])
                 }
                 for sock, family, peer, state in (
                     (listener, b"tcp", ("0.0.0.0", 0), b"0A"),

@@ -393,7 +393,7 @@ impl Registry {
         options: PacketCaptureOptions,
     ) -> Result<Value> {
         let mut target = self.diagnostic_target(pane, None).await?;
-        Ok(json!({ "pane": pane, "plan": target.preview_packet_capture(options).await? }))
+        Ok(json!({ "pane": pane, "plan": target.preview_packet_capture(options, None).await? }))
     }
 
     pub(super) async fn list_packet_interfaces(&self, pane: u64) -> Result<Value> {
@@ -470,7 +470,7 @@ impl Registry {
             .capture_packets(
                 pane,
                 options,
-                review_id,
+                (review_id, None),
                 &job_id,
                 paths.capture,
                 CaptureStop::default(),

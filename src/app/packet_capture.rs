@@ -1,6 +1,7 @@
 use super::*;
 use chrono::{DateTime, Local, TimeZone};
 use std::{
+    num::NonZeroU64,
     ops::{Range, RangeInclusive},
     path::{Path, PathBuf},
 };
@@ -27,6 +28,7 @@ use report::OpenedCapture;
 pub(super) const LABEL: &str = "Packet capture";
 const HEALTH_INTERFACE_PANE_HINT: &str =
     "Return to the SSH pane where you selected this interface, or choose an interface here.";
+const HEALTH_SOCKET_PANE_HINT: &str = "Return to the SSH pane where you selected this socket.";
 
 #[derive(Clone, Copy)]
 pub enum Field {
@@ -43,6 +45,7 @@ pub enum Field {
 pub enum Action {
     Open,
     Close,
+    NewCapture,
     Edit(Field, String),
     ListInterfaces,
     SelectInterface(flame_graph::Connection, String),
@@ -312,7 +315,7 @@ pub(super) struct Panel {
     pub(super) open: bool,
     pub(super) activity: Option<diagnostics::Activity>,
     inputs: Inputs,
-    interface_source: Option<flame_graph::Connection>,
+    health_source: Option<HealthSource>,
     interface_input: ElementRef<TextBox>,
     settings_expanded: bool,
     interfaces: Option<(flame_graph::Connection, PacketCaptureInterfaces)>,
@@ -333,6 +336,12 @@ pub(super) struct Panel {
     pub(super) pending: Option<Arc<()>>,
     stop: Option<CaptureStop>,
     status: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+struct HealthSource {
+    connection: flame_graph::Connection,
+    network_namespace: Option<NonZeroU64>,
 }
 
 fn message(action: Action) -> Message {
@@ -504,7 +513,7 @@ impl Panel {
                     sha256: sha256.to_owned(),
                 });
                 self.inputs = options.into();
-                self.interface_source = None;
+                self.health_source = None;
                 self.review = None;
                 self.status = Some(
                     "Capture settings restored. Review the selected SSH pane before capturing."
@@ -522,8 +531,21 @@ impl Panel {
     fn can_review_from(&self, active: Option<flame_graph::Connection>) -> bool {
         active.is_some()
             && self
-                .interface_source
-                .is_none_or(|source| active == Some(source))
+                .health_source
+                .is_none_or(|source| active == Some(source.connection))
+    }
+
+    fn network_namespace(&self) -> Option<NonZeroU64> {
+        self.health_source
+            .and_then(|source| source.network_namespace)
+    }
+
+    fn source_hint(&self) -> &'static str {
+        if self.network_namespace().is_some() {
+            HEALTH_SOCKET_PANE_HINT
+        } else {
+            HEALTH_INTERFACE_PANE_HINT
+        }
     }
 
     fn conversation_interval_checkbox(
@@ -752,7 +774,13 @@ impl Panel {
         if active.is_none() {
             fields.push(text("choose-pane", "Select a connected Linux SSH pane."));
         } else if !self.can_review_from(active) {
-            fields.push(text("choose-pane", HEALTH_INTERFACE_PANE_HINT));
+            fields.push(text("choose-pane", self.source_hint()));
+        }
+        if self.network_namespace().is_some() {
+            fields.push(KeyedView::new(
+                "new-capture",
+                button("Start a new capture", idle, || Action::NewCapture),
+            ));
         }
         if let Some(review) = &self.review {
             let plan = &review.plan;
@@ -795,7 +823,7 @@ impl Panel {
                     rotation.files, rotation.bytes_per_file
                 )));
             }
-            if !ready && self.interface_source.is_none() {
+            if !ready && self.health_source.is_none() {
                 fields.push(text(
                     "stale",
                     "Return to the reviewed SSH connection or review the selected pane.",
@@ -1390,6 +1418,25 @@ impl TerminalApp {
         source: flame_graph::Connection,
         name: String,
     ) {
+        self.open_health_capture(source, name, String::new(), None);
+    }
+
+    pub(super) fn open_health_socket_capture(
+        &mut self,
+        source: flame_graph::Connection,
+        filter: String,
+        namespace: NonZeroU64,
+    ) {
+        self.open_health_capture(source, "any".into(), filter, Some(namespace));
+    }
+
+    fn open_health_capture(
+        &mut self,
+        source: flame_graph::Connection,
+        name: String,
+        filter: String,
+        network_namespace: Option<NonZeroU64>,
+    ) {
         if self.profile_connection() != Some(source) || self.packet_capture.pending.is_some() {
             return;
         }
@@ -1398,9 +1445,13 @@ impl TerminalApp {
         let panel = &mut self.packet_capture;
         panel.inputs = Inputs {
             interface: name,
+            filter,
             ..Inputs::default()
         };
-        panel.interface_source = Some(source);
+        panel.health_source = Some(HealthSource {
+            connection: source,
+            network_namespace,
+        });
         panel.interfaces = None;
         panel.review = None;
         panel.repeat_draft = None;
@@ -1461,6 +1512,12 @@ impl TerminalApp {
         let active = self.profile_connection();
         let panel = &mut self.packet_capture;
         match action {
+            Action::NewCapture if panel.network_namespace().is_some() => {
+                panel.inputs = Inputs::default();
+                panel.health_source = None;
+                panel.review = None;
+                panel.status = None;
+            }
             Action::Edit(field, value) => {
                 let current = match field {
                     Field::Interface => &mut panel.inputs.interface,
@@ -1474,8 +1531,8 @@ impl TerminalApp {
                 };
                 if *current != value {
                     *current = value;
-                    if matches!(field, Field::Interface) {
-                        panel.interface_source = None;
+                    if matches!(field, Field::Interface) && panel.network_namespace().is_none() {
+                        panel.health_source = None;
                     }
                     panel.review = None;
                     panel.status = None;
@@ -1494,7 +1551,9 @@ impl TerminalApp {
                     })
                 {
                     panel.inputs.interface = name;
-                    panel.interface_source = None;
+                    if panel.network_namespace().is_none() {
+                        panel.health_source = None;
+                    }
                     panel.review = None;
                     panel.status = None;
                 }
@@ -1874,7 +1933,8 @@ impl TerminalApp {
                         pane: session.pane_id,
                         generation: target.connection_generation(),
                     })),
-                "{HEALTH_INTERFACE_PANE_HINT}"
+                "{}",
+                self.packet_capture.source_hint()
             );
             Ok((session.pane_id, target, options))
         });
@@ -1888,9 +1948,10 @@ impl TerminalApp {
             }
         };
         let ticket = panel.begin("Reviewing the packet capture…");
+        let namespace = panel.network_namespace();
         work(ctx, ticket, move || {
             target
-                .preview_packet_capture_blocking(options)
+                .preview_scoped_packet_capture_blocking(options, namespace)
                 .map(|plan| Some(Outcome::Reviewed(pane, Box::new(plan))))
         });
     }
@@ -2187,7 +2248,7 @@ impl TerminalApp {
             }
             Ok(Some(Outcome::SettingsLoaded(path, settings))) => {
                 panel.inputs = settings.into();
-                panel.interface_source = None;
+                panel.health_source = None;
                 panel.review = None;
                 panel.repeat_draft = None;
                 panel.status = Some(format!(
