@@ -590,6 +590,7 @@ async fn native_ssh_health_processes_filter_rank_and_refresh() {
     fs::write(root.join("health-process-sample-second"), second).unwrap();
     fs::write(root.join("profile-start-ticks"), "7").unwrap();
     fs::write(root.join("process-details-mode"), "same-directory").unwrap();
+    fixture_process_handles(root);
     fs::create_dir(root.join("work area")).unwrap();
     fs::write(
         root.join("work area/working-note.txt"),
@@ -624,6 +625,7 @@ async fn native_ssh_health_processes_filter_rank_and_refresh() {
         .collect();
     assert_eq!(details.len(), 3, "{trace}");
     assert!(details.into_iter().all(|channel| channel != pty.trim()));
+    assert_handle_channels(root, pty.trim(), 2);
     let services = fs::read_to_string(root.join("services-trace")).unwrap();
     let lookups: Vec<_> = services
         .lines()
@@ -6504,6 +6506,7 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     fs::write(root.join("services-mode"), "hold").unwrap();
     fs::write(root.join("service-details-mode"), "ok").unwrap();
     fs::write(root.join("service-main-process-mode"), "changed").unwrap();
+    fixture_process_handles(root);
     fs::write(
         root.join("service-details-output"),
         concat!(
@@ -6657,6 +6660,7 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         3
     );
     assert_eq!(pty.lines().count(), 1);
+    assert_handle_channels(root, shell, 1);
     assert_eq!(
         trace
             .lines()
@@ -6685,6 +6689,22 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     }
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
     server.abort();
+}
+
+fn fixture_process_handles(root: &Path) {
+    fs::write(root.join("process-handles-mode"), "ok").unwrap();
+    fs::write(root.join("process-handles-trace"), []).unwrap();
+    fs::write(
+        root.join("process-handles-output"),
+        b"w11term-health-process-handles-v1\x007\x00socket:[90]\x000:02:7:90\x003\x00/var/log/worker.log (deleted)\x0012:0100000:20:22\x005\x00pipe:[84]\x000:01:16:84\x00end\x00complete\x00",
+    )
+    .unwrap();
+}
+
+fn assert_handle_channels(root: &Path, shell: &str, expected: usize) {
+    let trace = fs::read_to_string(root.join("process-handles-trace")).unwrap();
+    assert_eq!(trace.lines().count(), expected);
+    assert!(trace.lines().all(|channel| channel != shell), "{trace}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

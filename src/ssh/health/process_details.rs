@@ -4,7 +4,7 @@ use std::{num::NonZeroU32, str, time::Duration};
 use tokio::sync::oneshot;
 
 const PROBE: &str = concat!(
-    "# w11term-health-process-details-v1\n",
+    "# w11term-health-process-details-v2\n",
     include_str!("../health-process-identity.sh"),
     include_str!("../health-process-details.sh"),
 );
@@ -21,6 +21,7 @@ const OUTPUT_LIMIT: usize = COMMAND_LIMIT + 1 + 2 * PATH_LIMIT + 128;
 
 #[derive(Debug)]
 pub struct ProcessDetails {
+    pub started: u64,
     pub parent_pid: u32,
     pub uid: Option<u32>,
     pub executable: Vec<u8>,
@@ -100,15 +101,17 @@ impl Target {
             OUTPUT_LIMIT,
             cancel,
         )?;
-        parse(&bytes)
+        let details = parse(&bytes)?;
+        ensure!(details.started == started, "Unexpected process start time");
+        Ok(details)
     }
 }
 
 fn parse(bytes: &[u8]) -> Result<ProcessDetails> {
-    let mut fields = bytes.splitn(8, |&byte| byte == 0);
+    let mut fields = bytes.splitn(9, |&byte| byte == 0);
     let mut next = || fields.next().context("Incomplete SSH process details");
     ensure!(
-        next()? == b"w11term-health-process-details-v1",
+        next()? == b"w11term-health-process-details-v2",
         "Invalid SSH process details header"
     );
     let parent_pid = str::from_utf8(next()?)?
@@ -133,6 +136,9 @@ fn parse(bytes: &[u8]) -> Result<ProcessDetails> {
         b"1" => true,
         _ => anyhow::bail!("Invalid process directory status"),
     };
+    let started = str::from_utf8(next()?)?
+        .parse()
+        .context("Invalid process start time")?;
     let command_status = next()?;
     let raw = next()?;
     ensure!(
@@ -146,6 +152,7 @@ fn parse(bytes: &[u8]) -> Result<ProcessDetails> {
         _ => anyhow::bail!("Invalid process command line status"),
     };
     Ok(ProcessDetails {
+        started,
         parent_pid,
         uid,
         executable: executable.to_vec(),
@@ -176,13 +183,14 @@ mod tests {
     use super::*;
 
     fn reply(cwd: &[u8], reachable: bool, status: &[u8], raw: &[u8]) -> Vec<u8> {
-        let mut output = b"w11term-health-process-details-v1\0".to_vec();
+        let mut output = b"w11term-health-process-details-v2\0".to_vec();
         for field in [
             b"12".as_slice(),
             b"1000",
             b"/usr/bin/worker",
             cwd,
             if reachable { b"1" } else { b"0" },
+            b"7",
             status,
         ] {
             output.extend_from_slice(field);
@@ -213,6 +221,7 @@ mod tests {
     fn preserves_empty_arguments_and_uses_only_safe_literal_directories() {
         let raw = b"worker\0--label\0two words\0\0";
         let details = parse(&reply(b"/srv/working dir", true, b"1", raw)).unwrap();
+        assert_eq!(details.started, 7);
         assert_eq!((details.parent_pid, details.uid), (12, Some(1000)));
         assert_eq!(details.executable, b"/usr/bin/worker");
         assert_eq!(details.files_directory(), Some("/srv/working dir"));

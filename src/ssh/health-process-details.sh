@@ -12,7 +12,7 @@ reachable=0
 case "$cwd" in
     /*) if [ "$process/cwd" -ef "$cwd" ]; then reachable=1; fi ;;
 esac
-printf '%s\0' 'w11term-health-process-details-v1' "$parent" "$uid" "$exe" "$cwd" "$reachable"
+printf '%s\0' 'w11term-health-process-details-v2' "$parent" "$uid" "$exe" "$cwd" "$reachable" "$started"
 if [ -r "$process/cmdline" ]; then
     printf '1\0'
     head -c "$3" "$process/cmdline"

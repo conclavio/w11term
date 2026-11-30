@@ -12,6 +12,7 @@ mod inventory_control;
 mod log_comparison;
 mod network;
 mod pressure;
+mod process_handles;
 mod process_list;
 mod recording;
 mod report;
@@ -51,6 +52,7 @@ pub enum Action {
     Inventory(inventory::Action),
     Control(inventory_control::Action),
     Processes(process_list::Action),
+    ProcessHandles(process_handles::Action),
     CaptureInterface(flame_graph::Connection, String),
     ToggleNetworkHistory(flame_graph::Connection, network::InterfaceId),
     ToggleDiskHistory(flame_graph::Connection, disk::Device),
@@ -139,6 +141,7 @@ pub(super) struct Panel {
     disk_revision: u64,
     inventory: Option<inventory::Browser>,
     processes: Option<process_list::Browser>,
+    handles: Option<process_handles::Browser>,
     inventory_control: inventory_control::Operations,
     resize: width::Resize,
 }
@@ -159,12 +162,13 @@ impl Panel {
             )
             || (self.saved.is_none()
                 && self.connection.is_some()
-                && self.inventory.as_ref().map_or(
-                    self.processes
-                        .as_ref()
-                        .is_some_and(|browser| browser.inspection().is_none()),
-                    inventory::Browser::has_search_field,
-                ))
+                && (self.handles.is_some()
+                    || self.inventory.as_ref().map_or(
+                        self.processes
+                            .as_ref()
+                            .is_some_and(|browser| browser.inspection().is_none()),
+                        inventory::Browser::has_search_field,
+                    )))
     }
 
     pub(super) fn showing_snapshot(&self) -> bool {
@@ -199,6 +203,7 @@ impl Panel {
 
     fn select(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
         self.connection = connection;
+        self.handles = None;
         if self
             .inventory
             .as_ref()
@@ -653,6 +658,9 @@ impl TerminalApp {
             Action::Processes(action) if self.health.open && self.health.inventory.is_none() => {
                 self.health.process_action(action)
             }
+            Action::ProcessHandles(action) if self.health.open && self.health.saved.is_none() => {
+                self.process_handles_action(action, ctx);
+            }
             Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
             Action::ToggleNetworkHistory(source, id) => self.toggle_network_history(source, id),
             Action::ToggleDiskHistory(source, id) => self.toggle_disk_history(source, id),
@@ -746,6 +754,12 @@ impl TerminalApp {
         }
         if self.health.saved.is_some() {
             return;
+        }
+        if self.health.handles.as_ref().is_some_and(|handles| {
+            self.health.handles_source() != Some(handles.source)
+                || self.health.handle_identity(&handles.owner) != Some(handles.identity)
+        }) {
+            self.health.handles = None;
         }
         if let Some(logs) = self.health.command_logs {
             if self.health_log_session().is_some() {
@@ -848,7 +862,10 @@ impl TerminalApp {
         let inventory = health.inventory.as_ref();
         let processes = health.processes.as_ref();
         let inspection = processes.and_then(process_list::Browser::inspection);
-        let (title, refresh) = if let Some(inventory) = inventory {
+        let handles = health.handles.as_ref();
+        let (title, refresh) = if handles.is_some() {
+            (process_handles::TITLE, process_handles::REFRESH)
+        } else if let Some(inventory) = inventory {
             (inventory.title(), inventory.refresh_label())
         } else if inspection.is_some() {
             ("Process details", process_list::REFRESH)
@@ -870,7 +887,9 @@ impl TerminalApp {
         if let Some(status) = health.inventory_control.status() {
             body.push(KeyedView::new("control-outcome", caption(&status)));
         }
-        if let Some(inventory) = inventory {
+        if let Some(handles) = handles {
+            body.extend(handles.view(ctx));
+        } else if let Some(inventory) = inventory {
             body.extend(
                 inventory.view(
                     health.connection.is_some(),
@@ -940,7 +959,8 @@ impl TerminalApp {
                 ));
             }
         }
-        if inventory.is_none()
+        if handles.is_none()
+            && inventory.is_none()
             && let Some(error) = &health.error
         {
             body.insert(
@@ -948,7 +968,8 @@ impl TerminalApp {
                 KeyedView::new("health-error", caption(&triage::display_output(error))),
             );
         }
-        if inventory.is_none()
+        if handles.is_none()
+            && inventory.is_none()
             && let Some(error) = &health.baseline_error
         {
             body.insert(0, KeyedView::new("baseline-error", caption(error)));
@@ -973,26 +994,44 @@ impl TerminalApp {
                                 .font_size(18.0),
                             caption(&triage::display_output(endpoint)),
                         )),
-                        inventory.map_or_else(
-                            || report::snapshot_buttons(health, self.export.pending.is_none(), ctx),
-                            |view| view.follow_button(ctx),
-                        ),
-                        if inspection.is_some() {
+                        if handles.is_some() {
+                            View::empty()
+                        } else {
+                            inventory.map_or_else(
+                                || {
+                                    report::snapshot_buttons(
+                                        health,
+                                        self.export.pending.is_none(),
+                                        ctx,
+                                    )
+                                },
+                                |view| view.follow_button(ctx),
+                            )
+                        },
+                        if inspection.is_some() && handles.is_none() {
                             View::empty()
                         } else {
                             title_tools::button(refresh)
                                 .grid_column(2)
-                                .is_enabled(
-                                    health.connection.is_some()
-                                        && inventory.map_or_else(
-                                            || health.pending.is_none(),
-                                            inventory::Browser::can_refresh,
-                                        ),
-                                )
+                                .is_enabled(handles.map_or_else(
+                                    || {
+                                        health.connection.is_some()
+                                            && inventory.map_or_else(
+                                                || health.pending.is_none(),
+                                                inventory::Browser::can_refresh,
+                                            )
+                                    },
+                                    |handles| !handles.pending(),
+                                ))
                                 .on_click(ctx.callback({
                                     let inventory = inventory.is_some();
+                                    let handles = handles.map(|browser| browser.visit.clone());
                                     move |_| {
-                                        Message::Health(if inventory {
+                                        Message::Health(if let Some(visit) = &handles {
+                                            Action::ProcessHandles(
+                                                process_handles::Action::Refresh(visit.clone()),
+                                            )
+                                        } else if inventory {
                                             Action::Inventory(inventory::Action::Refresh)
                                         } else {
                                             Action::Refresh

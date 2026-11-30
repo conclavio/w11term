@@ -35,6 +35,18 @@ impl Inspection {
         matches!(self.state, State::Loading { .. })
     }
 
+    pub(in crate::app::health) fn handle_identity(
+        &self,
+        owner: &Arc<()>,
+    ) -> Option<(NonZeroU32, u64)> {
+        match &self.state {
+            State::Ready(details) if Arc::ptr_eq(&self.visit, owner) => {
+                Some((self.pid, details.started))
+            }
+            _ => None,
+        }
+    }
+
     pub(in crate::app::health) fn view(
         &self,
         can_browse: bool,
@@ -71,6 +83,10 @@ impl Inspection {
             return body;
         };
         let visit = self.visit.clone();
+        body.push(KeyedView::new(
+            "handles",
+            process_handles::button(self.visit.clone(), ctx),
+        ));
         body.extend(ready_fields(
             details,
             Button::new()

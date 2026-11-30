@@ -159,6 +159,16 @@ impl Inspection {
         process.result.as_ref()?.as_ref().ok()?.files_directory()
     }
 
+    pub(super) fn handle_identity(&self, owner: &Arc<()>) -> Option<(NonZeroU32, u64)> {
+        if let Section::Process(process) = &self.view
+            && Arc::ptr_eq(&process.visit, owner)
+        {
+            let details = process.result.as_ref()?.as_ref().ok()?;
+            return Some((process.target.pid, details.started));
+        }
+        None
+    }
+
     pub fn next_request(&mut self) -> Option<Request> {
         match &mut self.view {
             Section::Details => {}
@@ -423,6 +433,10 @@ impl MainProcess {
         )];
         match &self.result {
             Some(Ok(details)) => {
+                fields.push(KeyedView::new(
+                    "handles",
+                    process_handles::button(self.visit.clone(), ctx),
+                ));
                 let visit = self.visit.clone();
                 let browse = Button::new()
                     .is_enabled(files_allowed)

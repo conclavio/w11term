@@ -991,8 +991,34 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-process-handles-v1")
+            && command.ends_with(b" w11term-health-process-handles 42 7 256")
+            && let Ok(mode) = fs::read_to_string(self.root.join("process-handles-mode"))
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("process-handles-trace"))?,
+                "{c}"
+            )?;
+            s.channel_success(c)?;
+            if mode == "changed" {
+                s.extended_data(
+                    c, 1,
+                    b"This PID now belongs to a different process. Select a current process in SSH Health.\n".to_vec(),
+                )?;
+                s.exit_status_request(c, 1)?;
+            } else {
+                s.data(c, fs::read(self.root.join("process-handles-output"))?)?;
+                s.exit_status_request(c, 0)?;
+            }
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(command) = std::str::from_utf8(command)
-            && command.starts_with("/bin/sh -c '# w11term-health-process-details-v1")
+            && command.starts_with("/bin/sh -c '# w11term-health-process-details-v2")
             && let Ok(mode) = fs::read_to_string(self.root.join("process-details-mode"))
         {
             if !command.ends_with(" w11term-health-process-details 42 7 16385") {
@@ -1007,12 +1033,13 @@ impl server::Handler for Peer {
             )?;
             s.channel_success(c)?;
             let fields = [
-                "w11term-health-process-details-v1",
+                "w11term-health-process-details-v2",
                 "10",
                 "1000",
                 "/usr/bin/worker",
                 "/work area",
                 if mode == "same-directory" { "1" } else { "0" },
+                "7",
                 "1",
                 "worker",
                 "--label",
@@ -1077,12 +1104,13 @@ impl server::Handler for Peer {
                 s.exit_status_request(c, 1)?;
             } else {
                 let fields = [
-                    "w11term-health-process-details-v1",
+                    "w11term-health-process-details-v2",
                     "10",
                     "1000",
                     "/usr/bin/service-worker",
                     "/work area",
                     "1",
+                    "7",
                     "1",
                     "service-worker",
                     "--label",

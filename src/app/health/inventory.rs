@@ -658,6 +658,10 @@ impl Browser {
         self.pending.is_some()
     }
 
+    pub(super) fn handle_identity(&self, owner: &Arc<()>) -> Option<(NonZeroU32, u64)> {
+        self.inspection.as_ref()?.handle_identity(owner)
+    }
+
     pub(super) fn can_refresh(&self) -> bool {
         !self.pending() && !self.history.editing()
     }

@@ -1,7 +1,9 @@
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
@@ -42,11 +44,12 @@ def check_main_process(unit, pid, invocation):
     result = subprocess.run(
         [*command, invocation], capture_output=True, check=True, timeout=12
     )
-    fields = result.stdout.split(b"\0", 7)
-    assert fields[0] == b"w11term-health-process-details-v1", fields
+    fields = result.stdout.split(b"\0", 8)
+    assert fields[0] == b"w11term-health-process-details-v2", fields
     assert int(fields[1]) > 0, fields
     assert b"systemd-journald" in fields[3], fields
-    assert fields[6] == b"1", fields
+    assert fields[6].isdigit(), fields
+    assert fields[7] == b"1", fields
     other = "b" * 32 if invocation != "b" * 32 else "a" * 32
     result = subprocess.run([*command, other], capture_output=True, timeout=12)
     assert result.returncode != 0 and not result.stdout, result
@@ -55,6 +58,50 @@ def check_main_process(unit, pid, invocation):
 
 def root(*args):
     subprocess.run(["sudo", "-n", *args], check=True, timeout=12)
+
+
+def check_process_handles():
+    probe = "".join(
+        PROBE.with_name(name).read_text()
+        for name in ("health-process-identity.sh", "health-process-handles.sh")
+    )
+    pid = str(os.getpid())
+    stat = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
+    started = stat[19].decode("ascii")
+    command = ["sh", "-c", probe, "w11term-health-process-handles", pid]
+
+    with tempfile.TemporaryDirectory() as scratch, socket.socket() as sock:
+        name = os.fsencode(scratch) + b"/file-\xff\n"
+        with open(name, "w+b", buffering=0) as file:
+            file.write(b"123456")
+            file.seek(4)
+            read_end, write_end = os.pipe()
+            try:
+                raw = subprocess.check_output([*command, started, "256"], timeout=12)
+                fields = raw.split(b"\0")
+                assert fields[0] == b"w11term-health-process-handles-v1", fields[0]
+                assert fields[-3:] == [b"end", b"complete", b""], fields[-3:]
+                records = {
+                    int(number): (target, metadata.split(b":"))
+                    for number, target, metadata in zip(
+                        fields[1:-3:3], fields[2:-3:3], fields[3:-3:3], strict=True
+                    )
+                }
+                target, metadata = records[file.fileno()]
+                assert target == name, target
+                assert metadata[0] == b"4" and int(metadata[1], 8) & os.O_ACCMODE == os.O_RDWR
+                assert int(metadata[3]) == os.fstat(file.fileno()).st_ino
+                assert records[sock.fileno()][0] == f"socket:[{os.fstat(sock.fileno()).st_ino}]".encode()
+                assert records[write_end][0] == records[read_end][0]
+                assert records[read_end][0].startswith(b"pipe:[")
+                partial = subprocess.check_output([*command, started, "1"], timeout=12)
+                assert partial.split(b"\0")[-3:] == [b"end", b"limited", b""]
+            finally:
+                os.close(read_end)
+                os.close(write_end)
+    stale = subprocess.run([*command, str(int(started) + 1), "256"], capture_output=True, timeout=12)
+    assert stale.returncode != 0 and not stale.stdout
+    assert b"This PID now belongs to a different process" in stale.stderr
 
 
 def check_dependencies():
@@ -213,5 +260,6 @@ if __name__ == "__main__":
         check_live_service()
         check_drop_ins()
         check_dependencies()
+        check_process_handles()
     check_invocation_journal()
     check_timers()

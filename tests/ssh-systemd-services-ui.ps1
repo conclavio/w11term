@@ -139,6 +139,13 @@ try {
             (Find-Element 'Open working directory in Files' $button)
     }
     Assert-LiveShell 'shell-during-main-process-inspection/'
+    Click-Service 'Open files and handles'
+    $null = Wait-Until 'systemd main process opens its captured PID and start time' {
+        (Find-Element '3 of 3 handles') -and (Find-Element 'socket:[90]') -and
+            (Find-Element '/var/log/worker.log (deleted)')
+    }
+    Assert-LiveShell 'shell-during-main-process-handles/'
+    Click-Service 'Back to process details'
     Click-Service 'Back to service details'
     $null = Wait-Until 'back from the main process restores the selected service' {
         (Find-Element "Canonical unit${dot}worker@canonical.service") -and

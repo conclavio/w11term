@@ -163,6 +163,26 @@ try {
             (Find-Element '/usr/bin/worker') -and (Find-Element '/work area') -and
             (Find-Element '["worker", "--label", "two words", ""]')
     }
+    Click-ProcessView 'Open files and handles'
+    $handles = Wait-Until 'file descriptor paths, kernel objects and metadata' {
+        if ((Find-Element '3 of 3 handles') -and (Find-Element "FD 3${dot}Path") -and
+            (Find-Element '/var/log/worker.log (deleted)') -and (Find-Element 'pipe:[84]') -and
+            (Find-Element "Offset 12${dot}Flags 0100000${dot}Mount ID 20${dot}Inode 22")) {
+            Find-Element 'Filter open files and handles' $editType
+        }
+    }
+    $handles.GetCurrentPattern($value).SetValue('socket')
+    $null = Wait-Until 'filter by handle type' {
+        (Find-Element '1 of 3 handles') -and (Find-Element 'socket:[90]') -and !(Find-Element 'pipe:[84]')
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'process-handles-mode'), 'changed')
+    Click-ProcessView 'Refresh open files and handles'
+    $null = Wait-Until 'refresh refuses a changed PID and identifies the previous result' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains("Previous result${dot}") -and $_.Contains('This PID now belongs to a different process.') }) -and
+            (Find-Element '1 of 3 handles') -and (Find-Element 'socket:[90]')
+    }
+    Click-ProcessView 'Back to process details'
+    $null = Wait-Until 'Back restores the selected process details' { Find-Element '/usr/bin/worker' }
     Click-ProcessView 'Back to processes'
     $null = Wait-Until 'closing process details restores the PID filter' {
         $field = Find-Element 'Filter processes' $editType
