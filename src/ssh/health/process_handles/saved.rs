@@ -1,4 +1,7 @@
-use super::{MAX_HANDLES, MAX_TARGET, ProcessHandle, ProcessHandles, SocketDetails, sockets};
+use super::{
+    MAX_HANDLES, MAX_TARGET, ProcessHandle, ProcessHandles, SocketDetails, sockets,
+    validate_boot_id,
+};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, FixedOffset};
@@ -58,6 +61,7 @@ struct Comparison {
 #[derive(Deserialize)]
 struct FileSnapshot {
     sampled_at: String,
+    boot_id: Option<String>,
     descriptor_limit_reached: bool,
     socket_scan_limit_reached: bool,
     handles: Vec<FileHandle>,
@@ -108,6 +112,13 @@ impl Report {
             before.pid == after.pid && before.start_time_ticks == after.start_time_ticks,
             "Choose handle snapshots with the same PID and process start time"
         );
+        ensure!(
+            !before
+                .current
+                .handles
+                .different_boot(&after.current.handles),
+            "The two handle snapshots are from different Linux boots"
+        );
         after.baseline = Some(before.current);
         Ok(after)
     }
@@ -138,22 +149,33 @@ impl Report {
                 && report.endpoint.user.len() <= MAX_ENDPOINT_FIELD,
             "Invalid SSH endpoint in the handle report"
         );
+        let current = report.current.into_snapshot()?;
+        let baseline = report
+            .comparison
+            .map(|comparison| comparison.baseline.into_snapshot())
+            .transpose()?;
+        if let Some(baseline) = &baseline {
+            ensure!(
+                !baseline.handles.different_boot(&current.handles),
+                "The handle report contains samples from different Linux boots"
+            );
+        }
         Ok(Self {
             endpoint: report.endpoint,
             pid: report.process.pid,
             start_time_ticks: report.process.start_time_ticks,
-            current: report.current.into_snapshot()?,
+            current,
             // The baseline and current observations are authoritative. Recompute the labels.
-            baseline: report
-                .comparison
-                .map(|comparison| comparison.baseline.into_snapshot())
-                .transpose()?,
+            baseline,
         })
     }
 }
 
 impl FileSnapshot {
     fn into_snapshot(self) -> Result<Snapshot> {
+        if let Some(boot_id) = &self.boot_id {
+            validate_boot_id(boot_id)?;
+        }
         ensure!(
             self.handles.len() <= MAX_HANDLES,
             "Too many descriptors in the handle report"
@@ -175,6 +197,7 @@ impl FileSnapshot {
                 .context("Invalid sample time in the handle report")?,
             handles: ProcessHandles {
                 entries,
+                boot_id: self.boot_id,
                 limited: self.descriptor_limit_reached,
                 sockets_limited: self.socket_scan_limit_reached,
                 capture_namespace: None,

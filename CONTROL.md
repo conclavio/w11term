@@ -1787,7 +1787,7 @@ To open a self-contained comparison, use `open-diagnostic --window ID --kind hea
 
 Use `open-diagnostic --window ID --kind health-process-handles --file REPORT` or launch `w11term --open-health-handles REPORT` to inspect a saved open-handle snapshot or a report with an embedded baseline.
 
-Add `--compare-with AFTER` to either command to compare two independently saved snapshots offline, with `REPORT` as Before. The recorded SSH endpoint, user, PID, and process start ticks must match. The report format records process start ticks relative to a boot, so choose samples from the same boot.
+Add `--compare-with AFTER` to either command to compare two independently saved snapshots offline, with `REPORT` as Before. The recorded SSH endpoint, user, PID, and process start ticks must match. When both samples record a `boot_id`, it must match too. Missing boot IDs are accepted and flagged in the comparison view.
 
 For a text report from **Save log snapshot**, use `open-diagnostic --window ID --kind health-log --file PATH` or launch `w11term --open-health-log PATH`. The read-only viewer restores the saved scope, pages through the captured log offline, and supports literal or regex search.
 

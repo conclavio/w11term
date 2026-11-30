@@ -166,6 +166,25 @@ class HealthProbe(unittest.TestCase):
         self.assertEqual(entry[7], b"wk) x?end?z")
         self.assertIn(b"process-end\tcomplete", lines)
 
+    def test_handle_probe_reads_the_kernel_boot_id_and_accepts_an_unavailable_id(self):
+        ssh = ROOT / "src/ssh"
+        probe = (ssh / "health-process-identity.sh").read_bytes() + (ssh / "health-process-handles.sh").read_bytes()
+        boot_file = Path("/proc/sys/kernel/random/boot_id")
+        start = Path("/proc/self/stat").read_bytes().rsplit(b") ", 1)[1].split()[19]
+        args = ["/bin/sh", "-s", "--", str(os.getpid()), start.decode("ascii"), "256"]
+        with tempfile.NamedTemporaryFile(prefix="w11term-handle-") as handle:
+            number = str(handle.fileno()).encode()
+            for script, expected_id in [
+                (probe, boot_file.read_bytes().strip()),
+                (probe.replace(os.fsencode(boot_file), os.fsencode(handle.name + ".missing")), b""),
+            ]:
+                result = subprocess.run(args, input=script, capture_output=True, check=True, timeout=7)
+                fields = result.stdout.split(b"\0")
+                self.assertEqual(fields[:2], [b"w11term-health-process-handles-v4", expected_id])
+                end = fields.index(b"end", 2)
+                targets = dict(zip(fields[2:end:3], fields[3:end:3]))
+                self.assertEqual(targets[number], os.fsencode(handle.name))
+
     def disk_probe(self, path, mount_id=None, device=None):
         if mount_id is None:
             mount_id = subprocess.check_output(

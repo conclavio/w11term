@@ -12,6 +12,8 @@ $second = Join-Path $fixture 'health-process-sample-second'
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $editType = [System.Windows.Automation.ControlType]::Edit
 $dot = ' ' + [char]0xb7 + ' '
+$bootId = '90a364b8-a5d7-405f-8d04-920a94650d99'
+$rebootedId = 'b742b517-2a66-4036-8456-55dbe60a2bed'
 
 function Click-ProcessView([string]$Name) {
     $scroll = @{ scroll = $null }
@@ -213,7 +215,7 @@ try {
     if ($snapshot.kind -cne 'w11term-ssh-process-handles' -or $snapshot.schema_version -ne 1 -or
         $snapshot.process.pid -ne 42 -or $snapshot.process.start_time_ticks -ne 7 -or
         $snapshot.current.descriptor_limit_reached -or $snapshot.current.socket_scan_limit_reached -or
-        $snapshot.current.handles.Count -ne 4 -or $null -ne $snapshot.comparison -or
+        $snapshot.current.handles.Count -ne 4 -or $null -ne $snapshot.comparison -or $snapshot.current.boot_id -cne $bootId -or
         $snapshot.current.handles[0].flags_octal -cne '0100000' -or
         $snapshot.current.handles[2].socket.peer -cne '192.0.2.1:49153' -or
         $snapshot.current.handles[2].socket.state -cne 'Established') {
@@ -261,6 +263,14 @@ try {
         $comparison.current.handles[0].inode -ne 23 -or
         $changes -cne '3=target_changed,5=removed,7=unchanged,8=unchanged,11=added') {
         throw 'The comparison did not retain all observations after a filtered, unsuccessful refresh'
+    }
+    $handleFixture = Join-Path $fixture 'process-handles-output'
+    [IO.File]::WriteAllText($handleFixture, [IO.File]::ReadAllText($handleFixture).Replace($bootId, $rebootedId))
+    [IO.File]::WriteAllText((Join-Path $fixture 'process-handles-mode'), 'ok')
+    Click-ProcessView 'Refresh open files and handles'
+    $null = Wait-Until 'a boot ID change keeps the last successful live comparison visible' {
+        (Find-Element "Previous result${dot}The host boot changed. Select a current process in SSH Health.") -and
+            (Find-Element "1 added${dot}1 removed${dot}1 changed target")
     }
     Click-ProcessView 'Clear baseline'
     $null = Wait-Until 'clearing the baseline returns to the current snapshot' {
@@ -379,6 +389,20 @@ try {
     if (!$openedPair.comparison) { throw 'The control reply did not identify the two-file comparison' }
     $null = Wait-Until 'the control pair uses the specified Before and After order' {
         (Find-Element "FD 5${dot}Removed") -and (Find-Element "FD 11${dot}Added")
+    }
+    $otherBoot = Join-Path $State 'after-different-boot.json'
+    $afterSnapshot.current.boot_id = $rebootedId
+    [IO.File]::WriteAllText($otherBoot, (ConvertTo-Json -InputObject $afterSnapshot -Depth 16))
+    $differentBoot = & $Cli --pid $app.Id open-diagnostic --window $windowId --kind health-process-handles --file (Join-Path $State 'snapshot.json') --compare-with $otherBoot | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $differentBoot.ok -or $differentBoot.error -notmatch 'different Linux boots') {
+        throw 'The control comparison accepted snapshots from different boots'
+    }
+    $legacyFile = Join-Path $State 'after-legacy.json'
+    $afterSnapshot.current.PSObject.Properties.Remove('boot_id')
+    [IO.File]::WriteAllText($legacyFile, (ConvertTo-Json -InputObject $afterSnapshot -Depth 16))
+    $null = Control ($openHandles + @((Join-Path $State 'snapshot.json'),'--compare-with',$legacyFile))
+    $null = Wait-Until 'older snapshots still compare with boot coverage visible' {
+        (Find-Element 'Linux boot identity unavailable for one or both samples') -and (Find-Element "FD 11${dot}Added")
     }
     foreach ($name in @('snapshot.json','after-handles.json')) {
         $original = Join-Path $State $name

@@ -134,6 +134,7 @@ impl Browser {
 
     fn comparison_controls(
         &self,
+        current: &ProcessHandles,
         rows: &[HandleRow<'_>],
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
@@ -200,6 +201,12 @@ impl Browser {
             controls.push(KeyedView::new(
                 "comparison-incomplete",
                 caption(&format!("Incomplete comparisons · {incomplete}")),
+            ));
+        }
+        if baseline.handles.boot_id.is_none() || current.boot_id.is_none() {
+            controls.push(KeyedView::new(
+                "boot-identity-unavailable",
+                caption("Linux boot identity unavailable for one or both samples"),
             ));
         }
         if baseline.handles.limited {
@@ -279,7 +286,7 @@ impl Browser {
         };
         let result = &snapshot.handles;
         let rows = self.rows(result);
-        body.extend(self.comparison_controls(&rows, ctx));
+        body.extend(self.comparison_controls(result, &rows, ctx));
         let total = rows.len();
         let matches = self.matches(rows);
         let noun = if self.baseline.is_some() {
@@ -598,6 +605,17 @@ impl TerminalApp {
                     .is_some() =>
             {
                 match result {
+                    Ok(result)
+                        if browser
+                            .result
+                            .iter()
+                            .chain(&browser.baseline)
+                            .any(|snapshot| snapshot.handles.different_boot(&result)) =>
+                    {
+                        browser.error = Some(
+                            "The host boot changed. Select a current process in SSH Health.".into(),
+                        );
+                    }
                     Ok(result) => {
                         browser.result = Some(Arc::new(Snapshot {
                             observed_at: Local::now().fixed_offset(),

@@ -15,19 +15,29 @@ pub use compare::{HandleChange, HandleRow};
 pub use sockets::SocketDetails;
 
 const PROBE: &str = concat!(
-    "# w11term-health-process-handles-v3\n",
+    "# w11term-health-process-handles-v4\n",
     include_str!("../health-process-identity.sh"),
     include_str!("../health-process-handles.sh"),
 );
 const MAX_HANDLES: usize = 256;
 const MAX_TARGET: usize = 4096;
-const MAX_RESPONSE: usize = MAX_HANDLES * (MAX_TARGET + 224) + 128;
+const MAX_RESPONSE: usize = MAX_HANDLES * (MAX_TARGET + 224) + 192;
 
 pub struct ProcessHandles {
     pub entries: Vec<ProcessHandle>,
+    pub boot_id: Option<String>,
     pub limited: bool,
     pub sockets_limited: bool,
     pub capture_namespace: Option<NonZeroU64>,
+}
+
+impl ProcessHandles {
+    pub fn different_boot(&self, other: &Self) -> bool {
+        self.boot_id
+            .as_deref()
+            .zip(other.boot_id.as_deref())
+            .is_some_and(|(left, right)| left != right)
+    }
 }
 
 pub struct ProcessHandle {
@@ -66,10 +76,20 @@ fn parse(output: &[u8]) -> Result<ProcessHandles> {
         .strip_suffix(&[0])
         .context("Incomplete process handle snapshot")?;
     let mut fields = output.split(|&byte| byte == 0);
-    ensure!(
-        fields.next() == Some(b"w11term-health-process-handles-v3"),
-        "Invalid process handle header"
-    );
+    let boot_id = match fields.next() {
+        Some(b"w11term-health-process-handles-v4") => {
+            let value = fields.next().context("Missing boot identity field")?;
+            if value.is_empty() {
+                None
+            } else {
+                let value = str::from_utf8(value).context("Invalid Linux boot ID")?;
+                validate_boot_id(value)?;
+                Some(value.to_owned())
+            }
+        }
+        Some(b"w11term-health-process-handles-v3") => None,
+        _ => anyhow::bail!("Invalid process handle header"),
+    };
     let mut entries = Vec::new();
     let mut seen = HashSet::new();
     let limited = loop {
@@ -108,10 +128,20 @@ fn parse(output: &[u8]) -> Result<ProcessHandles> {
     entries.sort_unstable_by_key(|handle| handle.number);
     Ok(ProcessHandles {
         entries,
+        boot_id,
         limited,
         sockets_limited,
         capture_namespace,
     })
+}
+
+fn validate_boot_id(value: &str) -> Result<()> {
+    ensure!(
+        crate::linux_boot::valid_kernel_id(value)
+            && value.bytes().any(|byte| byte != b'0' && byte != b'-'),
+        "Invalid Linux boot ID"
+    );
+    Ok(())
 }
 
 fn scope(field: Option<&[u8]>) -> Result<bool> {
@@ -143,6 +173,7 @@ mod tests {
             b"\x00end\x00limited\x00little\x0042\x00tcp|90|0100007F:0016|00000000:0000|0A\x00end\x00limited\x00",
         ].concat();
         let snapshot = parse(&payload)?;
+        assert!(snapshot.boot_id.is_none());
         assert!(snapshot.limited);
         assert!(snapshot.sockets_limited);
         assert_eq!(snapshot.capture_namespace.unwrap().get(), 42);
@@ -167,6 +198,22 @@ mod tests {
             "127.0.0.1:22"
         );
         assert_eq!(snapshot.entries[2].socket.unwrap().state, Some("Listening"));
+        Ok(())
+    }
+
+    #[test]
+    fn reads_the_optional_boot_id_and_rejects_a_malformed_one() -> Result<()> {
+        let capture = |boot| {
+            let response = format!(
+                "w11term-health-process-handles-v4\0{boot}\0end\0complete\0none\0\0end\0complete\0"
+            );
+            parse(response.as_bytes())
+        };
+        let boot = "90a364b8-a5d7-405f-8d04-920a94650d99";
+        assert_eq!(capture(boot)?.boot_id.as_deref(), Some(boot));
+        assert!(capture("")?.boot_id.is_none());
+        assert!(capture("invalid").is_err());
+        assert!(capture("00000000-0000-0000-0000-000000000000").is_err());
         Ok(())
     }
 

@@ -8,7 +8,8 @@ command -v find >/dev/null || fail 'The host needs find to list open files.'
 links=$(find "$process/fd" -mindepth 1 -maxdepth 1 -name '[0-9]*' -print 2>/dev/null |
     head -n "$((limit + 1))")
 read_target() { readlink -n "$1" 2>/dev/null && printf '.'; }
-printf '%s\0' 'w11term-health-process-handles-v3'
+boot_id=$(head -c 37 /proc/sys/kernel/random/boot_id 2>/dev/null) || boot_id=
+printf '%s\0' 'w11term-health-process-handles-v4' "$boot_id"
 seen=0
 scope=complete
 sockets=

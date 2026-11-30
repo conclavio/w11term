@@ -106,6 +106,7 @@ mod tests {
     fn snapshot(entries: Vec<ProcessHandle>, limited: bool) -> ProcessHandles {
         ProcessHandles {
             entries,
+            boot_id: None,
             limited,
             sockets_limited: false,
             capture_namespace: None,

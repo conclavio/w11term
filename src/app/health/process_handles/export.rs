@@ -222,6 +222,7 @@ fn sample(snapshot: &Snapshot) -> Value {
         .collect();
     json!({
         "sampled_at": snapshot.observed_at.to_rfc3339_opts(SecondsFormat::Millis, false),
+        "boot_id": handles.boot_id,
         "descriptor_limit_reached": handles.limited,
         "socket_scan_limit_reached": handles.sockets_limited,
         "handles": entries,
@@ -250,6 +251,7 @@ mod tests {
                     })
                     .collect(),
                 limited,
+                boot_id: None,
                 sockets_limited: false,
                 capture_namespace: None,
             },
@@ -261,8 +263,12 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let [before_path, after_path] =
             ["before.json", "after.json"].map(|name| folder.path().join(name));
-        let before = snapshot("2026-11-01T01:55:00-07:00", &[(3, b"/tmp/old")], false);
-        let after = snapshot("2026-11-01T01:05:00-08:00", &[(5, b"/tmp/new")], false);
+        let mut before = snapshot("2026-11-01T01:55:00-07:00", &[(3, b"/tmp/old")], false);
+        let mut after = snapshot("2026-11-01T01:05:00-08:00", &[(5, b"/tmp/new")], false);
+        let boot = "90a364b8-a5d7-405f-8d04-920a94650d99";
+        let next_boot = "b742b517-2a66-4036-8456-55dbe60a2bed";
+        before.handles.boot_id = Some(boot.into());
+        after.handles.boot_id = Some(boot.into());
         let endpoint = ("example.test", "player", 2200);
         let pid = NonZeroU32::new(42).unwrap();
         let first = document(endpoint, (pid, 7), &before, None);
@@ -274,7 +280,19 @@ mod tests {
         };
         let comparison = pair(&second).unwrap();
         assert_eq!(comparison.current.observed_at, after.observed_at);
+        assert_eq!(comparison.current.handles.boot_id.as_deref(), Some(boot));
         assert_eq!(comparison.baseline.unwrap().observed_at, before.observed_at);
+
+        second["current"]["boot_id"] = next_boot.into();
+        assert!(
+            pair(&second)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("different Linux boots")
+        );
+        second["current"].as_object_mut().unwrap().remove("boot_id");
+        assert!(pair(&second).unwrap().current.handles.boot_id.is_none());
 
         second["process"]["start_time_ticks"] = 8.into();
         assert!(
@@ -301,6 +319,12 @@ mod tests {
                 .to_string()
                 .contains("two individual handle snapshots")
         );
+        let mut bundle = bundle;
+        bundle["current"]["boot_id"] = next_boot.into();
+        let failure = Report::parse(&serde_json::to_vec(&bundle).unwrap())
+            .err()
+            .unwrap();
+        assert!(failure.to_string().contains("different Linux boots"));
     }
 
     #[test]
