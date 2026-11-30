@@ -1,4 +1,6 @@
-use super::{Change, Comparison, Filter, Kind, Scope, check_complete, complete_checks};
+use super::{
+    Change, Comparison, Filter, Kind, ProcessIntervals, Scope, check_complete, complete_checks,
+};
 use crate::ssh::{TriageDelta, TriageReport, TriageSampleStatus, triage::Metric};
 use serde::Serialize;
 use std::{
@@ -132,6 +134,7 @@ impl Comparison {
             value,
             evidence,
             pid,
+            intervals: self.process_intervals(change, side),
         }
     }
 }
@@ -213,6 +216,8 @@ struct ChangeSide<'a> {
     evidence: Option<Observation<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    intervals: Option<ProcessIntervals<'a>>,
 }
 
 #[derive(Serialize)]

@@ -624,6 +624,7 @@ async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
         "08:59:59 0 77 160.0 root worker\n",
         "08:59:59 1000 32 40.0 render worker\n",
         "09:00:01 1000 36 20.0 render worker\n",
+        "09:00:02 0 77 150.0 root worker\n",
     ));
     let mpstat = STANDARD.encode(concat!(
         "08:59:58 CPU %usr %nice %sys %iowait %irq %soft %steal %guest %gnice %idle\n",

@@ -1460,12 +1460,13 @@ fn process_comparison_pairs_command_and_owner_with_each_peaks_pid() {
     let mut before = fixture(false);
     before["collection"]["samples"][4]["stdout"]["text"] = json!(concat!(
         "Linux (8 CPU)\n",
-        "08:00:00 AM UID PID %usr %system %CPU CPU Command\n",
-        "08:00:01 AM 1000 42 90.00 30.50 120.50 2 worker alpha\n",
-        "08:00:01 AM 1000 43 90.00 0.00 90.00 3 worker alpha\n",
-        "08:00:01 AM 0 44 20.00 0.00 20.00 3 worker alpha\n",
-        "08:00:02 AM 1000 45 75.00 0.00 75.00 3 worker  alpha\n",
-        "08:00:02 AM 1000 46 0.00 0.00 0.00 3 sleeper\n",
+        "11:59:58 PM UID PID %usr %system %CPU CPU Command\n",
+        "11:59:59 PM 1000 42 90.00 30.50 120.50 2 worker alpha\n",
+        "11:59:59 PM 1000 43 90.00 0.00 90.00 3 worker alpha\n",
+        "11:59:59 PM 0 44 20.00 0.00 20.00 3 worker alpha\n",
+        "12:00:00 AM 1000 45 75.00 0.00 75.00 3 worker  alpha\n",
+        "12:00:00 AM 1000 46 0.00 0.00 0.00 3 sleeper\n",
+        "12:00:01 AM 1000 49 100.00 0.00 100.00 3 worker alpha\n",
         "Average: 1000 42 500.00 0.00 500.00 - worker alpha\n",
     ));
     let mut after = fixture(false);
@@ -1505,6 +1506,19 @@ fn process_comparison_pairs_command_and_owner_with_each_peaks_pid() {
     assert_eq!(rows[0]["before"]["pid"], 42);
     assert_eq!(rows[0]["after"]["pid"], 77);
     assert_eq!(rows[0]["before"]["evidence"]["stdout_line"], 3);
+    let intervals = &rows[0]["before"]["intervals"];
+    assert_eq!(intervals["reported"], 3);
+    assert_eq!(intervals["complete"], true);
+    let observed = intervals["observations"].as_array().unwrap();
+    assert_eq!(observed.len(), 2);
+    assert_eq!(observed[0]["interval"], 1);
+    assert_eq!(observed[0]["recorded_clock"], "23:59:59");
+    assert_eq!(observed[0]["pid"], 42);
+    assert_eq!(observed[0]["cpu_percent"], 120.5);
+    assert_eq!(observed[1]["interval"], 3);
+    assert_eq!(observed[1]["recorded_clock"], "00:00:01");
+    assert_eq!(observed[1]["pid"], 49);
+    assert_eq!(observed[1]["stdout_line"], 8);
     assert_eq!(
         rows[0]["after"]["evidence"]["text"],
         "17:00:01 1000 77 160.50 2 worker alpha"
@@ -1513,6 +1527,8 @@ fn process_comparison_pairs_command_and_owner_with_each_peaks_pid() {
     assert_eq!(one_sided["before"]["pid"], 45);
     assert_eq!(one_sided["process"]["comparable"], false);
     assert!(one_sided["after"]["value"].is_null());
+    assert_eq!(one_sided["after"]["intervals"]["reported"], 2);
+    assert_eq!(one_sided["after"]["intervals"]["observations"], json!([]));
     assert_eq!(
         change(&report, "worker alpha · UID 0 · Peak process CPU")["before"]["pid"],
         44
@@ -1528,6 +1544,8 @@ fn process_comparison_pairs_command_and_owner_with_each_peaks_pid() {
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("Process CPU measurements · 5"));
     assert!(text.contains("After · 160.5% · PID 77 · pidstat stdout line 2"));
+    assert!(text.contains("Before · Process observed in 2 of 3 reported intervals"));
+    assert!(text.contains("Interval 3 · 00:00:01 · 100.0% · PID 49 · pidstat output line 8"));
 
     let query = " WORKER pid 77 ";
     let output = compare(
@@ -1595,13 +1613,15 @@ fn process_comparison_pairs_command_and_owner_with_each_peaks_pid() {
     stderr_limit["collection"]["samples"][4]["stdout"]["at_byte_limit"] = json!(false);
     stderr_limit["collection"]["samples"][4]["stderr"]["at_byte_limit"] = json!(true);
     after["target"]["probes"][4]["sampling"] = json!("Different sampling");
-    for report in [incomplete, stderr_limit, after] {
+    for (index, report) in [incomplete, stderr_limit, after].into_iter().enumerate() {
         fs::write(path.join("after report.json"), report.to_string()).unwrap();
         let result = read();
         let row = change(&result, "worker alpha · UID 1000 · Peak process CPU");
         assert_eq!(result["changes"].as_array().unwrap().len(), 5);
         assert_eq!(row["process"]["comparable"], false);
         assert_eq!(row["after"]["pid"], 77);
+        assert_eq!(row["after"]["intervals"]["complete"], index == 2);
+        assert_eq!(row["after"]["intervals"]["reported"], 2);
         assert!(row["delta"].is_null());
     }
 }

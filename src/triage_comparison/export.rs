@@ -71,6 +71,14 @@ impl Comparison {
             if let Some(delta) = &change.delta {
                 writeln!(output, "Delta · {delta}")?;
             }
+            for (side, label) in SIDES.into_iter().enumerate() {
+                if let Some(intervals) = self.process_intervals(change, side) {
+                    writeln!(output, "{}", intervals.coverage_label(label))?;
+                    for observation in intervals.observations {
+                        writeln!(output, "  {}", observation.label(true))?;
+                    }
+                }
+            }
         }
 
         let source = match scope {

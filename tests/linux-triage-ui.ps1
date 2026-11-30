@@ -350,6 +350,15 @@ try {
         (Find-Element "Before${dot}40.0%${dot}PID 32") -and (Find-Element "After${dot}105.0%${dot}PID 88") -and
         (Find-Element "$beforeTime 1000 32 40.0 render worker") -and (Find-Element "$afterTime 1000 88 105.0 render worker")
     }
+    Set-NativeExpansion 'Process CPU by interval' $true
+    $null = Wait-Until 'process drill-down shows the gap and both interval readings' {
+        (Find-Element "Before${dot}Process observed in 2 of 3 reported intervals") -and
+        (Find-Element "After${dot}Process observed in 2 of 3 reported intervals") -and
+        (Find-Element "Interval 1${dot}$beforeTime${dot}40.0%${dot}PID 32${dot}pidstat output line 3") -and
+        (Find-Element "Interval 2${dot}$afterTime${dot}20.0%${dot}PID 36${dot}pidstat output line 4") -and
+        (Find-Element "Interval 2${dot}$afterTime${dot}105.0%${dot}PID 88${dot}pidstat output line 4")
+    }
+    Set-NativeExpansion 'Process CPU by interval' $false
     $edit = [System.Windows.Automation.ControlType]::Edit
     $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
     $filter = Wait-Until 'triage comparison filter' { Find-Element 'Filter triage comparisons' $edit }

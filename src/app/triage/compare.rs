@@ -2,7 +2,7 @@ use super::*;
 use crate::app::openrouter_assistance::clip;
 use std::fmt::Write as _;
 use w11term::triage_comparison::{
-    Change, Filter, SIDES, check_complete, check_status, coverage_summary,
+    Change, Filter, ProcessIntervals, SIDES, check_complete, check_status, coverage_summary,
 };
 
 pub enum EditFilter {
@@ -409,8 +409,53 @@ impl Comparison {
                     self.evidence(change, 1, local_timestamps),
                 ),
             ));
+            if let [Some(before), Some(after)] =
+                [0, 1].map(|side| self.model.process_intervals(change, side))
+            {
+                fields.push(KeyedView::new(
+                    "compare-process-intervals",
+                    Expander::new()
+                        .automation_name("Process CPU by interval")
+                        .slots([
+                            SlotView::new(
+                                ExpanderSlot::Header,
+                                TextBlock::new().text("Process CPU by interval"),
+                            ),
+                            SlotView::new(
+                                ExpanderSlot::Content,
+                                columns(
+                                    self.interval_column(change, before, 0, local_timestamps),
+                                    self.interval_column(change, after, 1, local_timestamps),
+                                ),
+                            ),
+                        ]),
+                ));
+            }
         }
         fields
+    }
+
+    fn interval_column(
+        &self,
+        change: &Change,
+        intervals: ProcessIntervals<'_>,
+        side: usize,
+        local_timestamps: bool,
+    ) -> View {
+        let mut fields = vec![detail("coverage", intervals.coverage_label(SIDES[side]))];
+        for row in intervals.observations {
+            fields.push(detail(
+                format!("interval-{}", row.interval),
+                row.label(local_timestamps),
+            ));
+            let evidence = if local_timestamps {
+                local_sample_output(&self.model.reports()[side], change.probe, row.text)
+            } else {
+                row.text.into()
+            };
+            fields.push(selectable(&format!("source-{}", row.interval), &evidence));
+        }
+        StackPanel::new().spacing(4.0).keyed_children(fields)
     }
 }
 

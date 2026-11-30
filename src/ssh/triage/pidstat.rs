@@ -1,4 +1,5 @@
 use super::{Sample, SampleStatus, findings::clock_prefix};
+use chrono::NaiveTime;
 use std::num::NonZeroU32;
 
 pub struct PidstatRow<'a> {
@@ -7,6 +8,7 @@ pub struct PidstatRow<'a> {
     pub command: &'a str,
     pub cpu: f64,
     pub line: usize,
+    pub clock: NaiveTime,
 }
 
 pub fn parse(output: &str) -> impl Iterator<Item = PidstatRow<'_>> {
@@ -32,6 +34,12 @@ pub fn parse(output: &str) -> impl Iterator<Item = PidstatRow<'_>> {
         fields.get(command)?;
         // Strip only fixed columns so spaces inside the recorded command name survive.
         let prefix = words.len() - fields.len() + command;
+        let clock = if words.len() - fields.len() == 2 {
+            NaiveTime::parse_from_str(&format!("{} {}", words[0], words[1]), "%I:%M:%S %p")
+        } else {
+            NaiveTime::parse_from_str(words[0], "%H:%M:%S")
+        }
+        .ok()?;
         let command = words[..prefix]
             .iter()
             .try_fold(text, |rest, &word| {
@@ -44,6 +52,7 @@ pub fn parse(output: &str) -> impl Iterator<Item = PidstatRow<'_>> {
             command,
             cpu,
             line: line + 1,
+            clock,
         })
     })
 }

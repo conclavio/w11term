@@ -17,6 +17,7 @@ pub use filter::Filter;
 mod json;
 mod named;
 mod processes;
+pub use processes::{ProcessInterval, ProcessIntervals};
 mod time;
 pub use time::{local_sample_output, local_window};
 
