@@ -698,16 +698,46 @@ pub(crate) fn interface_peaks(sample: &Sample) -> NamedPeaks<'_> {
     )
 }
 
-pub(crate) fn cpu_peaks(sample: &Sample) -> NamedPeaks<'_> {
-    named_peaks(
-        &rows(sample, Table::LogicalCpu),
-        &[
-            Metric::LogicalCpuBusy,
-            Metric::LogicalCpuIoWait,
-            Metric::LogicalCpuSteal,
-        ],
-        cpu_value,
-    )
+pub(crate) struct CpuRows<'a>(Vec<Row<'a>>);
+
+impl<'a> CpuRows<'a> {
+    pub fn new(sample: &'a Sample) -> Self {
+        let mut rows = rows(sample, Table::LogicalCpu);
+        for row in &mut rows {
+            let id = row.cells[0].trim_start_matches('0');
+            row.cells[0] = if id.is_empty() { "0" } else { id };
+        }
+        Self(rows)
+    }
+
+    pub fn has_cpu(&self, id: &str) -> bool {
+        self.0.iter().any(|row| row.cells[0] == id)
+    }
+
+    pub fn peak(&self, metric: Metric, id: &str) -> Option<PeakReading> {
+        let (row, value) = peak(&self.0, |row| {
+            if row.cells[0] != id {
+                return None;
+            }
+            cpu_value(row, metric)
+        })?;
+        Some(PeakReading {
+            line: row.line,
+            value,
+        })
+    }
+
+    pub fn peaks_by_cpu(&self) -> NamedPeaks<'a> {
+        named_peaks(
+            &self.0,
+            &[
+                Metric::LogicalCpuBusy,
+                Metric::LogicalCpuIoWait,
+                Metric::LogicalCpuSteal,
+            ],
+            cpu_value,
+        )
+    }
 }
 
 fn cpu_value(row: &Row<'_>, metric: Metric) -> Option<f64> {

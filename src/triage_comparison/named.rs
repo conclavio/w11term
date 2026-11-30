@@ -1,7 +1,7 @@
 use super::{Change, Kind, Scope, check_complete, same_recipe};
 use crate::ssh::{
     TriageDelta, TriageReport,
-    triage::{DiskRows, Metric, NamedPeaks, PeakReading, Sample, cpu_peaks, interface_peaks},
+    triage::{CpuRows, DiskRows, Metric, NamedPeaks, PeakReading, Sample, interface_peaks},
 };
 use std::collections::BTreeSet;
 
@@ -38,7 +38,7 @@ pub(super) fn changes(reports: [&TriageReport; 2], same_target: bool, scope: Sco
     let (probe_id, read): (&str, ReadPeaks) = match scope {
         Scope::Disks => ("iostat", |sample| DiskRows::new(sample).peaks_by_device()),
         Scope::Interfaces => ("sar-dev", interface_peaks),
-        Scope::Cpus => ("mpstat", cpu_peaks),
+        Scope::Cpus => ("mpstat", |sample| CpuRows::new(sample).peaks_by_cpu()),
         Scope::Summary => return Vec::new(),
     };
     let probe = reports[0]

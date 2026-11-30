@@ -347,6 +347,180 @@ fn named_disk_budgets_distinguish_missing_devices_and_unavailable_measurements()
 }
 
 #[test]
+fn logical_cpu_budgets_enforce_exact_limits_and_replay_saved_settings() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][3]["stdout"]["text"] = json!(concat!(
+        "08:00:00 CPU %idle %iowait %steal\n",
+        "08:00:01 002 54.92 3.00 2.00\n",
+        "08:00:01 0 20.00 0.00 0.00\n",
+        "08:00:01 10 5.00 0.00 0.00\n",
+        "08:00:02 2 80.00 13.12 3.00\n",
+    ));
+    let mut after = fixture(false);
+    after["collection"]["samples"][3]["stdout"]["text"] = json!(concat!(
+        "09:00:00 CPU %idle %iowait %steal\n",
+        "09:00:01 2 20.91 4.00 5.00\n",
+        "09:00:01 0 40.00 0.00 0.00\n",
+        "09:00:01 10 0.00 0.00 0.00\n",
+        "09:00:02 2 79.00 13.13 7.00\n",
+    ));
+    reports(path, after);
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let flags = [
+        "--max-cpu-busy-increase-pp",
+        "0",
+        "--max-logical-cpu-busy-increase-pp",
+        "02=30.01",
+        "--max-logical-cpu-busy-increase-pp",
+        "0=0",
+        "--max-logical-cpu-io-wait-increase-pp",
+        "2=0.01",
+        "--max-logical-cpu-steal-increase-pp",
+        "2=4",
+    ];
+    let passed = checked(path, &flags, 0);
+    let checks = passed["limits"].as_array().unwrap();
+    assert_eq!(checks[0]["probe"], "vmstat");
+    assert_eq!(checks[0]["delta"], 0.0);
+    assert!(checks[0].get("cpu").is_none());
+    assert_eq!(checks[1]["metric"], "logical_cpu_busy");
+    assert_eq!(checks[1]["cpu"], 2);
+    assert_eq!(checks[1]["probe"], "mpstat");
+    assert_eq!(checks[1]["unit"], "percentage_points");
+    assert_eq!(checks[1]["maximum"], 30.01);
+    assert_eq!(checks[1]["observed"], 30.01);
+    assert_eq!(checks[1]["before"]["value"], 40.08);
+    assert_eq!(checks[1]["before"]["text"], "08:00:01 002 54.92 3.00 2.00");
+    assert_eq!(checks[1]["after"]["value"], 70.09);
+    assert_eq!(checks[2]["cpu"], 0);
+    assert_eq!(checks[2]["delta"], -20.0);
+    assert_eq!(checks[2]["observed"], 0.0);
+    assert_eq!(checks[3]["observed"], 0.01);
+    assert_eq!(checks[3]["after"]["stdout_line"], 5);
+    assert_eq!(checks[4]["observed"], 4.0);
+    assert_eq!(checks[4]["after"]["stdout_line"], 5);
+
+    let saved = save_budget_settings(path, &flags);
+    assert!(saved.status.success(), "{saved:?}");
+    let settings: Value = serde_json::from_slice(&saved.stdout).unwrap();
+    assert_eq!(
+        settings["options"]["limits"][1],
+        json!({"metric":"logical_cpu_busy","cpu":2,"maximum":"30.01"})
+    );
+    fs::write(path.join("cpu settings.json"), saved.stdout).unwrap();
+    let replayed = checked(path, &["--settings-file", "cpu settings.json"], 0);
+    assert_eq!(replayed, passed);
+
+    let failed = checked(
+        path,
+        &[
+            "--max-logical-cpu-busy-increase-pp",
+            "2=30.00",
+            "--max-logical-cpu-steal-increase-pp",
+            "99=0",
+        ],
+        2,
+    );
+    assert_eq!(failed["outcome"], "exceeded");
+    assert_eq!(failed["limits"][0]["outcome"], "exceeded");
+    assert_eq!(failed["limits"][1]["reason"], "cpu_not_observed");
+}
+
+#[test]
+fn logical_cpu_budgets_explain_missing_measurements_and_incomplete_probes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][3]["stdout"]["text"] =
+        json!("08:00:00 CPU %idle %iowait %steal\n08:00:01 2 55 3 2\n");
+    let flags = ["--max-logical-cpu-busy-increase-pp", "2=0"];
+    for (data, truncated, reason) in [
+        (
+            "09:00:00 CPU %idle %iowait %steal\n09:00:01 20 25 0 0\n",
+            false,
+            "cpu_not_observed",
+        ),
+        (
+            "09:00:00 CPU %idle %iowait\n09:00:01 2 50 1\n",
+            false,
+            "measurement_unavailable",
+        ),
+        (
+            "09:00:00 CPU %idle %iowait %steal\n09:00:01 2 25 0 0\n",
+            true,
+            "incomplete_probe",
+        ),
+    ] {
+        let mut after = fixture(false);
+        after["collection"]["samples"][3]["stdout"] =
+            json!({"text": data, "at_byte_limit": truncated});
+        reports(path, after);
+        fs::write(path.join("before report.json"), before.to_string()).unwrap();
+        let report = checked(path, &flags, 1);
+        let limit = &report["limits"][0];
+        assert_eq!(limit["cpu"], 2);
+        assert_eq!(limit["before"]["value"], 40.0);
+        assert_eq!(limit["reason"], reason);
+        assert!(limit["delta"].is_null());
+    }
+}
+
+#[test]
+fn logical_cpu_budget_targets_are_validated_in_flags_and_settings() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let flag = "--max-logical-cpu-busy-increase-pp";
+    for (options, message) in [
+        (&[flag, "1"][..], "requires CPU=N"),
+        (&[flag, "-1=0"][..], "requires CPU=N"),
+        (&[flag, "4294967296=0"][..], "requires CPU=N"),
+        (&[flag, "2=100.01"][..], "from 0 to 100"),
+        (
+            &[flag, "2=1", flag, "02=2"][..],
+            "only once for the same target",
+        ),
+    ] {
+        for output in [
+            triage_cli(path, "check-linux-triage", options),
+            save_budget_settings(path, options),
+        ] {
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert!(
+                reply["error"].as_str().unwrap().contains(message),
+                "{reply}"
+            );
+        }
+    }
+    let file = "invalid cpu settings.json";
+    for (limit, message) in [
+        (
+            json!({"metric":"logical_cpu_busy", "maximum":"0"}),
+            "requires a logical CPU number",
+        ),
+        (
+            json!({"metric":"device_busy", "cpu":2, "maximum":"0"}),
+            "Only logical CPU limits support a CPU number",
+        ),
+    ] {
+        fs::write(
+            path.join(file),
+            json!({"schema_version":1, "options":{"limits":[limit]}}).to_string(),
+        )
+        .unwrap();
+        let output = triage_cli(path, "check-linux-triage", &["--settings-file", file]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+    }
+}
+
+#[test]
 fn rejects_invalid_disk_budget_targets_and_bounds_the_saved_settings() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

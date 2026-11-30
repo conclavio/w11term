@@ -2,7 +2,7 @@ use super::{Comparison, check_complete, same_recipe};
 use crate::ssh::{
     TriageReport,
     health::saved::Outcome,
-    triage::{DiskRows, Unit},
+    triage::{CpuRows, DiskRows, Unit},
 };
 use serde::Serialize;
 use std::{
@@ -16,6 +16,7 @@ pub struct Budget {
     pub metric: BudgetMetric,
     pub maximum_hundredths: u64,
     pub device: Option<String>,
+    pub cpu: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -34,6 +35,8 @@ struct Limit<'a> {
     metric: BudgetMetric,
     #[serde(skip_serializing_if = "Option::is_none")]
     device: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cpu: Option<u32>,
     probe: &'static str,
     unit: Unit,
     direction: Direction,
@@ -61,6 +64,7 @@ enum CoverageIssue {
     ChangedRecipe,
     IncompleteProbe,
     DeviceNotObserved,
+    CpuNotObserved,
     MeasurementUnavailable,
     DifferentSubject,
 }
@@ -75,26 +79,37 @@ struct Reading<'a> {
     hundredths: u64,
 }
 
+struct ProbeRows<'a> {
+    disks: Option<DiskRows<'a>>,
+    cpus: Option<CpuRows<'a>>,
+}
+
 impl Comparison {
     pub fn check<'a>(&'a self, budgets: &'a [Budget]) -> BudgetReport<'a> {
         let same_endpoint = self.same_endpoint();
         let reports = self.reports.each_ref().map(|report| report.as_ref());
-        let disks = if budgets.iter().any(|budget| budget.device.is_some()) {
-            reports.map(|report| {
+        let needs_disks = budgets.iter().any(|budget| budget.device.is_some());
+        let needs_cpus = budgets.iter().any(|budget| budget.cpu.is_some());
+        let rows = reports.map(|report| {
+            let sample = |id| {
                 report
                     .collection
                     .samples
                     .iter()
-                    .find(|sample| sample.id == "iostat")
-                    .map(DiskRows::new)
-            })
-        } else {
-            [None, None]
-        };
-        let disks = disks.each_ref().map(Option::as_ref);
+                    .find(|sample| sample.id == id)
+            };
+            ProbeRows {
+                disks: needs_disks
+                    .then(|| sample("iostat").map(DiskRows::new))
+                    .flatten(),
+                cpus: needs_cpus
+                    .then(|| sample("mpstat").map(CpuRows::new))
+                    .flatten(),
+            }
+        });
         let limits: Vec<_> = budgets
             .iter()
-            .map(|budget| Limit::evaluate(reports, disks, same_endpoint, budget))
+            .map(|budget| Limit::evaluate(reports, rows.each_ref(), same_endpoint, budget))
             .collect();
         let outcome = if limits
             .iter()
@@ -131,7 +146,7 @@ impl BudgetReport<'_> {
 impl<'a> Limit<'a> {
     fn evaluate(
         reports: [&'a TriageReport; 2],
-        disks: [Option<&DiskRows<'a>>; 2],
+        rows: [&ProbeRows<'a>; 2],
         same_endpoint: bool,
         budget: &'a Budget,
     ) -> Self {
@@ -143,9 +158,10 @@ impl<'a> Limit<'a> {
             .position(|probe| probe.id == metric.probe())
             .expect("validated triage report contains the probe");
         let device = budget.device.as_deref();
-        let [before, after] = if let Some(device) = device {
-            std::array::from_fn(|side| {
-                let peak = disks[side]?.peak(metric, Some(device))?;
+        let cpu = budget.cpu.map(|cpu| cpu.to_string());
+        let [before, after] = std::array::from_fn(|side| {
+            if let Some(device) = device {
+                let peak = rows[side].disks.as_ref()?.peak(metric, Some(device))?;
                 reading_at(
                     reports[side],
                     probe,
@@ -153,15 +169,28 @@ impl<'a> Limit<'a> {
                     peak.value,
                     Some(peak.device),
                 )
-            })
-        } else {
-            reports.map(|report| reading(report, probe, metric))
-        };
-        let device_observed = device.is_none_or(|device| {
-            disks
-                .into_iter()
-                .all(|rows| rows.is_some_and(|rows| rows.has_device(device)))
+            } else if let Some(cpu) = cpu.as_deref() {
+                let peak = rows[side].cpus.as_ref()?.peak(metric, cpu)?;
+                reading_at(reports[side], probe, peak.line, peak.value, None)
+            } else {
+                reading(reports[side], probe, metric)
+            }
         });
+        let target_issue = if let Some(device) = device {
+            rows.iter()
+                .any(|rows| {
+                    rows.disks
+                        .as_ref()
+                        .is_none_or(|rows| !rows.has_device(device))
+                })
+                .then_some(CoverageIssue::DeviceNotObserved)
+        } else if let Some(cpu) = cpu.as_deref() {
+            rows.iter()
+                .any(|rows| rows.cpus.as_ref().is_none_or(|rows| !rows.has_cpu(cpu)))
+                .then_some(CoverageIssue::CpuNotObserved)
+        } else {
+            None
+        };
         let direction = match metric {
             BudgetMetric::AvailableMemory => Direction::Drop,
             _ => Direction::Increase,
@@ -170,7 +199,7 @@ impl<'a> Limit<'a> {
             reports,
             probe,
             same_endpoint,
-            device_observed,
+            target_issue,
             [before.as_ref(), after.as_ref()],
         );
         let (delta, observed, outcome, reason) = match qualified {
@@ -198,6 +227,7 @@ impl<'a> Limit<'a> {
         Self {
             metric,
             device,
+            cpu: budget.cpu,
             probe: metric.probe(),
             unit: metric.unit(),
             direction,
@@ -216,7 +246,7 @@ fn qualify(
     reports: [&TriageReport; 2],
     probe: usize,
     same_endpoint: bool,
-    device_observed: bool,
+    target_issue: Option<CoverageIssue>,
     [before, after]: [Option<&Reading<'_>>; 2],
 ) -> Result<[u64; 2], CoverageIssue> {
     if !same_endpoint {
@@ -236,8 +266,8 @@ fn qualify(
     }) {
         return Err(CoverageIssue::IncompleteProbe);
     }
-    if !device_observed {
-        return Err(CoverageIssue::DeviceNotObserved);
+    if let Some(issue) = target_issue {
+        return Err(issue);
     }
     let (before, after) = before
         .zip(after)
