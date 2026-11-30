@@ -162,7 +162,6 @@ impl Picker {
                                 ))
                             }))
                             .content(details)
-                            .into()
                     } else {
                         details
                     };

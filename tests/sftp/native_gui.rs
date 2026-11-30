@@ -6525,9 +6525,15 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     fs::write(root.join("services-trace"), []).unwrap();
     fs::write(root.join("pty-trace"), []).unwrap();
     fs::write(root.join("live-log-trace"), []).unwrap();
+    let extra_targets = (0..21)
+        .map(|index| format!("backend-{index:02}.target"))
+        .collect::<Vec<_>>()
+        .join(" ");
     fs::write(
         root.join("service-dependencies-output"),
-        "Id=worker@canonical.service\nLoadState=loaded\nRequires=cache.service\nAfter=network.target cache.service\nWantedBy=worker.target\n",
+        format!(
+            "Id=worker@canonical.service\nLoadState=loaded\nRequires=cache.service\nAfter=network.target cache.service {extra_targets}\nWantedBy=worker.target\n"
+        ),
     )
     .unwrap();
     fs::write(
