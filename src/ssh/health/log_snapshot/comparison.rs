@@ -191,11 +191,7 @@ pub struct Capture {
 
 impl Capture {
     pub fn name(&self) -> String {
-        self.path
-            .file_name()
-            .unwrap_or(self.path.as_os_str())
-            .to_string_lossy()
-            .into_owned()
+        archive::snapshot_name(&self.path)
     }
 }
 

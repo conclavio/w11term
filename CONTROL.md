@@ -1821,6 +1821,17 @@ Select **JSON report** when exporting all changes or current results from the lo
 
 Each entry in `rows` contains `category`, `message`, numeric `before_count` and `after_count`, and a signed numeric `delta` equal to After minus Before. `before_line` and `after_line` are the first original line numbers, or `null` where the message is absent. Category values are `new`, `missing`, and `frequency`. Time range endpoints use ISO 8601 timestamps with the viewing machine’s Windows offsets. **Export current results** includes every matching page in the displayed order.
 
+#### Save an SSH log comparison bundle
+
+Use `--archive --output-file PATH` to package two SSH log snapshots into a single `.w11log` file. The command checks both snapshot headers and copies the full files byte for byte. It keeps their names and Before and After order, saves atomically to a new path, and prints a JSON receipt.
+
+```powershell
+w11term-cli compare-ssh-logs before.txt after.txt --archive --output-file comparison.w11log
+w11term --open-health-log-comparison comparison.w11log
+```
+
+Use `--group-regex` to save a message grouping rule and `--swap` to reverse the inputs. You can also use an existing bundle as input. Its grouping is preserved by default, and `--clear-grouping` removes it from the new bundle. Apply category, filter, and sort options when reading the bundle with `compare-ssh-logs`. The bundle also works with `check-ssh-logs`.
+
 #### Check SSH log limits
 
 Use `w11term-cli check-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle. Specify `--max-new N` for the number of distinct matching messages that first appear in After, `--max-increase N` for the biggest increase in occurrences of any matching message, or both. Each limit is inclusive. The command supports the same filter, grouping, swap, and output-file options as `compare-ssh-logs`.

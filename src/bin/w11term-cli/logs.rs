@@ -2,13 +2,14 @@ use super::{health::check_exit_code, offline};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashSet,
-    io::{BufWriter, Write},
-    path::PathBuf,
+    io::{self, BufWriter, Write},
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 use w11term::{
     sftp::TransferCancel,
     ssh::health::log_snapshot::{
+        archive::{self, Grouping, PackInput},
         comparison::{Category, Comparison, Group, JsonRows, Limits, Sort},
         text::Query,
     },
@@ -20,7 +21,9 @@ pub(super) const HELP: &str = concat!(
     "[--category all|new|missing|frequency] [--sort message|change] ",
     "[--filter TEXT [--regex] [--match-case]] ",
     "[--group-regex PATTERN | --clear-grouping] [--swap] [--output-file PATH]\n",
-    "Writes JSON. With --output-file, writes a JSON receipt to stdout."
+    "Writes JSON. With --output-file, writes a JSON receipt to stdout.\n",
+    "Use --archive --output-file PATH to save a reopenable .w11log bundle. ",
+    "Archive export accepts grouping and swap options."
 );
 pub(super) const CHECK_VERB: &str = "check-ssh-logs";
 pub(super) const CHECK_HELP: &str = concat!(
@@ -123,6 +126,7 @@ impl Inputs<'_> {
 pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     let mut group = None;
     let mut sort = None;
+    let mut write_archive = false;
     let inputs = parse(args, VERB, |flag, value| {
         match flag {
             "--category" => {
@@ -141,11 +145,38 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
                     _ => bail!("--sort requires message or change"),
                 });
             }
+            "--archive" => write_archive = true,
             _ => return Ok(false),
         }
         Ok(true)
     })?;
     let cancel = TransferCancel::default();
+    if write_archive {
+        ensure!(
+            group.is_none() && sort.is_none() && inputs.filter.text.is_empty(),
+            "--archive cannot be combined with row filters, category, or sort options"
+        );
+        let path = inputs.output.context("--archive requires --output-file")?;
+        let first = Path::new(inputs.first);
+        let source = inputs.second.map_or(PackInput::Bundle(first), |second| {
+            PackInput::Snapshots([first, Path::new(second)])
+        });
+        let grouping = match inputs.grouping {
+            Some(pattern) => Grouping::Replace(Some(pattern)),
+            None if inputs.clear_grouping => Grouping::Replace(None),
+            None => Grouping::Keep,
+        };
+        return offline::write_report(stdout, Some(path), |output| {
+            archive::pack(
+                &mut BufWriter::new(output),
+                source,
+                grouping,
+                inputs.swapped,
+                &cancel,
+            )
+            .map_err(io::Error::other)
+        });
+    }
     let model = inputs.open(&cancel)?;
     let Inputs {
         filter,

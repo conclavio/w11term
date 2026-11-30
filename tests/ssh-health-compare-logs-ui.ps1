@@ -422,6 +422,28 @@ try {
     $null = Wait-Until 'clearing the regex restores exact grouping' {
         (Find-Element $baseCounts) -and !(Find-Element 'request * failed')
     }
+
+    $cliBundle = Join-Path $State 'cli comparison.w11log'
+    $receipt = & $Cli compare-ssh-logs $groupBefore $groupAfter --archive --swap --group-regex $groupPattern --output-file $cliBundle | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$receipt.ok -or $receipt.result.path -ne $cliBundle) {
+        throw 'The CLI did not save the reopenable comparison'
+    }
+    [IO.File]::Move($groupBefore, (Join-Path $State 'moved-group-before.txt'))
+    [IO.File]::Move($groupAfter, (Join-Path $State 'moved-group-after.txt'))
+    $reply = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log-comparison','--file',$cliBundle)
+    if (!$reply.comparison) { throw 'The CLI archive did not reopen as a comparison' }
+    $null = Wait-Until 'the CLI archive displays the saved message grouping' {
+        (Find-Element $cliBundle) -and (Find-Element $groupedCounts)
+    }
+    Select-NativeComboItem 'Log change category' 'All changes' -Close
+    $null = Wait-Until 'the CLI bundle restores the grouped changes in swapped order' {
+        (Find-Element "Frequency changed${dot}Before 3${dot}After 2${dot}Change ${minus}1")
+    }
+    Set-NativeExpansion 'request * failed' $true
+    Click-Comparison 'Open Before log entry'
+    $null = Wait-Until 'the CLI bundle retains the original raw log text' {
+        (Find-Element 'Opened at line 1') -and (Read-DisplayedHealthLog $window) -like '*request 201 failed*'
+    }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Comparing saved logs started a terminal session' }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

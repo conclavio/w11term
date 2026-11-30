@@ -170,6 +170,155 @@ fn rejects_invalid_arguments_and_malformed_inputs_without_creating_a_report() {
 }
 
 #[test]
+fn packs_original_snapshots_and_repacks_with_stable_names_and_order() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path();
+    let header = "w11term SSH log snapshot\r\nSSH test@example:22\r\nSystem journal\r\nRecent entries\r\nOriginal log timestamps\r\n\r\n";
+    let before = [header.as_bytes(), b"request 100 failed\r\nraw \xff\r\n"].concat();
+    let after = [
+        header.as_bytes(),
+        b"request 101 failed\r\nrequest 102 failed\r\nraw \xff\r\n",
+    ]
+    .concat();
+    fs::write(path.join("before log.txt"), &before).unwrap();
+    fs::write(path.join("after log.txt"), &after).unwrap();
+    let args = [
+        "before log.txt",
+        "after log.txt",
+        "--archive",
+        "--output-file",
+        "pair.w11log",
+        "--group-regex",
+        "[0-9]+",
+    ];
+    let receipt = report(run(path, &args));
+    assert_eq!(receipt["ok"], true);
+    assert_eq!(
+        receipt["result"]["path"],
+        path.join("pair.w11log").to_str().unwrap()
+    );
+    let packed = fs::read(path.join("pair.w11log")).unwrap();
+    assert!(!run(path, &args).status.success());
+    assert_eq!(fs::read(path.join("pair.w11log")).unwrap(), packed);
+
+    let archived = archive::extract(
+        File::open(path.join("pair.w11log")).unwrap(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(archived.names, ["before log.txt", "after log.txt"]);
+    assert_eq!(archived.grouping.as_deref(), Some("[0-9]+"));
+    assert_eq!(fs::read(&archived.files[0]).unwrap(), before);
+    assert_eq!(fs::read(&archived.files[1]).unwrap(), after);
+    let direct = report(run(
+        path,
+        &["before log.txt", "after log.txt", "--group-regex", "[0-9]+"],
+    ));
+    fs::rename(path.join("before log.txt"), path.join("moved-before.txt")).unwrap();
+    fs::rename(path.join("after log.txt"), path.join("moved-after.txt")).unwrap();
+    assert_eq!(report(run(path, &["pair.w11log"])), direct);
+    assert_eq!(
+        check(path, &["pair.w11log", "--max-increase", "0"], 2)["outcome"],
+        "exceeded"
+    );
+
+    report(run(
+        path,
+        &[
+            "pair.w11log",
+            "--archive",
+            "--swap",
+            "--output-file",
+            "reversed.w11log",
+        ],
+    ));
+    let reversed = report(run(path, &["reversed.w11log"]));
+    assert_eq!(reversed, report(run(path, &["pair.w11log", "--swap"])));
+    assert_eq!(reversed["metadata"]["before"]["file_name"], "after log.txt");
+    assert_eq!(reversed["metadata"]["grouping_regex"], "[0-9]+");
+
+    report(run(
+        path,
+        &[
+            "reversed.w11log",
+            "--archive",
+            "--clear-grouping",
+            "--output-file",
+            "exact.w11log",
+        ],
+    ));
+    assert_eq!(
+        report(run(path, &["exact.w11log"])),
+        report(run(path, &["pair.w11log", "--swap", "--clear-grouping"]))
+    );
+}
+
+#[test]
+fn rejects_archive_row_options_and_invalid_snapshots_before_publishing() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path();
+    write_snapshot(&path.join("valid.txt"), "", "healthy\n");
+    fs::write(path.join("invalid.txt"), "not a snapshot").unwrap();
+    for args in [
+        vec!["valid.txt", "valid.txt", "--archive"],
+        vec![
+            "valid.txt",
+            "valid.txt",
+            "--archive",
+            "--output-file",
+            "bad.w11log",
+            "--group-regex",
+            "[",
+        ],
+        vec![
+            "valid.txt",
+            "valid.txt",
+            "--archive",
+            "--output-file",
+            "bad.w11log",
+            "--sort",
+            "message",
+        ],
+        vec![
+            "valid.txt",
+            "valid.txt",
+            "--archive",
+            "--output-file",
+            "bad.w11log",
+            "--category",
+            "all",
+        ],
+        vec![
+            "valid.txt",
+            "valid.txt",
+            "--archive",
+            "--output-file",
+            "bad.w11log",
+            "--filter",
+            "healthy",
+        ],
+        vec![
+            "valid.txt",
+            "invalid.txt",
+            "--archive",
+            "--output-file",
+            "bad.w11log",
+        ],
+        vec!["invalid.txt", "--archive", "--output-file", "bad.w11log"],
+    ] {
+        let error = run(path, &args);
+        assert_eq!(error.status.code(), Some(1));
+        assert!(error.stdout.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&error.stderr).unwrap()["ok"],
+            false
+        );
+        assert!(!path.join("bad.w11log").exists());
+    }
+    assert_eq!(fs::read_dir(path).unwrap().count(), 2);
+}
+
+#[test]
 fn checks_inclusive_budgets_for_new_messages_and_count_increases() {
     let fixture = tempfile::tempdir().unwrap();
     let path = fixture.path();

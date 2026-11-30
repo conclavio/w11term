@@ -1,5 +1,9 @@
 //! A versioned container for two byte-for-byte SSH log snapshots.
-use super::{MAX_BYTES, grouping};
+use super::{
+    MAX_BYTES,
+    file::{open_read_only, open_snapshot_file},
+    grouping,
+};
 use crate::sftp::TransferCancel;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -66,6 +70,64 @@ pub struct Contents {
     pub files: [PathBuf; 2],
     pub directory: TempDir,
     pub grouping: Option<String>,
+}
+
+pub enum PackInput<'a> {
+    Snapshots([&'a Path; 2]),
+    Bundle(&'a Path),
+}
+
+pub enum Grouping<'a> {
+    Keep,
+    Replace(Option<&'a str>),
+}
+
+pub(super) fn snapshot_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Validates and packages the original files without indexing their messages.
+pub fn pack(
+    output: &mut impl Write,
+    source: PackInput<'_>,
+    grouping: Grouping<'_>,
+    swapped: bool,
+    cancel: &TransferCancel,
+) -> Result<()> {
+    let (paths, names, original_grouping, _directory) = match source {
+        PackInput::Snapshots(paths) => (
+            paths.map(Path::to_owned),
+            paths.map(snapshot_name),
+            None,
+            None,
+        ),
+        PackInput::Bundle(path) => {
+            let file = open_read_only(path).context("Opening the SSH log comparison file")?;
+            let contents = extract(file, cancel)?;
+            (
+                contents.files,
+                contents.names,
+                contents.grouping,
+                Some(contents.directory),
+            )
+        }
+    };
+    let [before, after] = paths;
+    let [before_name, after_name] = names;
+    let (before, _) = open_snapshot_file(&before).context("Reading the Before log")?;
+    let (after, _) = open_snapshot_file(&after).context("Reading the After log")?;
+    let mut snapshots = [(before_name, before), (after_name, after)];
+    if swapped {
+        snapshots.swap(0, 1);
+    }
+    let pattern = match grouping {
+        Grouping::Keep => original_grouping.as_deref(),
+        Grouping::Replace(pattern) => pattern,
+    };
+    write(output, snapshots, pattern)
 }
 
 pub fn has_magic(path: &Path) -> io::Result<bool> {
