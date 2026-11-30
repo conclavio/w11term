@@ -6468,10 +6468,21 @@ async fn native_sftp_markdown_preview_renders_and_preserves_source() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "uses the read-only SSH systemd service list and selected journal beside the shell"]
 async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
-    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
         unreachable!()
     };
     let root = remote.path();
+    let units = root.join("etc/systemd/service units");
+    fs::create_dir_all(&units).unwrap();
+    fs::write(
+        units.join("worker's unit.service"),
+        "[Unit]\nDescription=Exact inspected unit file\n[Service]\nExecStart=/bin/true\n",
+    )
+    .unwrap();
+    fs::write(units.join("workers unit.service"), "unrelated service file").unwrap();
     fs::write(root.join("services-mode"), "hold").unwrap();
     fs::write(root.join("service-details-mode"), "ok").unwrap();
     fs::write(
@@ -6483,7 +6494,8 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             "ExecMainStartTimestamp=Thu 2026-01-01 00:05:00 UTC\n",
             "ExecMainExitTimestamp=Wed 2026-07-01 00:05:00 UTC\n",
             "Type=notify\nRestart=on-failure\nUnitFileState=enabled\n",
-            "FragmentPath=/etc/systemd/system/worker@.service\nControlGroup=/system.slice/worker.service\n",
+            "FragmentPath=/etc/systemd/service units/worker's unit.service\n",
+            "ControlGroup=/system.slice/worker.service\n",
             "MemoryCurrent=33554432\nCPUUsageNSec=1250000000\nTasksCurrent=4\n",
         ),
     )
@@ -6547,10 +6559,11 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             .lines()
             .filter(|line| line.starts_with("details "))
             .count(),
-        3
+        4
     );
     assert_eq!(pty.lines().count(), 1);
     assert_follow_channels(root, shell, 2);
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
     server.abort();
 }
 

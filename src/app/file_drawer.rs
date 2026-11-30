@@ -123,6 +123,7 @@ pub enum FileAction {
     FocusSearch(u64, u64, u64, u8),
     Follow(u64, u64, bool),
     Reveal(u64, u64, String, Option<String>),
+    RevealText(u64, u64, String, String),
     Close(u64),
     CancelTransfer(TransferId),
     Browse(u64, u64, String),
@@ -433,12 +434,13 @@ impl TransferPicker {
 
 enum RevealTarget {
     Existing(String),
+    PreviewText(String),
     Changed(EntryChange),
 }
 impl RevealTarget {
     fn name(&self) -> &str {
         match self {
-            Self::Existing(name) => name,
+            Self::Existing(name) | Self::PreviewText(name) => name,
             Self::Changed(change) => change.name(),
         }
     }
@@ -3525,6 +3527,7 @@ impl TerminalApp {
             | FocusSearch(id, ..)
             | Follow(id, ..)
             | Reveal(id, ..)
+            | RevealText(id, ..)
             | Browse(id, ..)
             | History(id, ..)
             | GoToFolder(id, ..)
@@ -3684,7 +3687,7 @@ impl TerminalApp {
         {
             return;
         }
-        if matches!(&action, Preview(_, g, ..) | ClosePreview(_, g, ..) | OpenLinkTarget(_, g, ..) | LinkTargetListed(_, g, ..) | ShowFullPreview(_, g, ..) | MovePreviewMatch(_, g, ..) | CopyChecksum(_, g, ..) | VerifyChecksum(_, g, ..) | ComparisonReady(_, g, ..) | Permissions(_, g, ..) | NewFolder(_, g, ..) | NewTextFile(_, g, ..) | Choose(_, g, ..) | SelectDownloads(_, g, ..) | MarkDownload(_, g, ..) | BulkListingMarks(_, g, ..) | Rename(_, g, ..) | RenameMarkedText(_, g, ..) | ConfirmRenameMarked(_, g, ..) | MoveEntry(_, g, ..) | CopyEntry(_, g, ..) | StartFolderBatch(_, g, ..) | StopFolderBatch(_, g, ..) | MoveDestination(_, g, ..) | VerifyDownload(_, g, ..) | Delete(_, g, ..) | EditName(_, g, ..) | ResumeDownload(_, g, ..) | FinishEdit(_, g, ..) | Follow(_, g, ..) | Reveal(_, g, ..) | Browse(_, g, ..) | GoToFolder(_, g, ..) | ShowFolderReport(_, g, ..) | FolderReport(_, g, ..) | OpenEntry(_, g, ..) | Replace(_, g, ..) | PreserveMtime(_, g, ..) | AtomicUploads(_, g, ..) | PreserveUploadTimes(_, g, ..) | Pick(_, g, ..) | Picked(_, g, ..) | Listed(_, g, ..) | Filter(_, g, ..) | ClearFilter(_, g, ..) | FocusFilter(_, g, ..) | EditFilter(_, g, ..) | Page(_, g, ..) | Sort(_, g, ..) if *g != files.generation)
+        if matches!(&action, Preview(_, g, ..) | ClosePreview(_, g, ..) | OpenLinkTarget(_, g, ..) | LinkTargetListed(_, g, ..) | ShowFullPreview(_, g, ..) | MovePreviewMatch(_, g, ..) | CopyChecksum(_, g, ..) | VerifyChecksum(_, g, ..) | ComparisonReady(_, g, ..) | Permissions(_, g, ..) | NewFolder(_, g, ..) | NewTextFile(_, g, ..) | Choose(_, g, ..) | SelectDownloads(_, g, ..) | MarkDownload(_, g, ..) | BulkListingMarks(_, g, ..) | Rename(_, g, ..) | RenameMarkedText(_, g, ..) | ConfirmRenameMarked(_, g, ..) | MoveEntry(_, g, ..) | CopyEntry(_, g, ..) | StartFolderBatch(_, g, ..) | StopFolderBatch(_, g, ..) | MoveDestination(_, g, ..) | VerifyDownload(_, g, ..) | Delete(_, g, ..) | EditName(_, g, ..) | ResumeDownload(_, g, ..) | FinishEdit(_, g, ..) | Follow(_, g, ..) | Reveal(_, g, ..) | RevealText(_, g, ..) | Browse(_, g, ..) | GoToFolder(_, g, ..) | ShowFolderReport(_, g, ..) | FolderReport(_, g, ..) | OpenEntry(_, g, ..) | Replace(_, g, ..) | PreserveMtime(_, g, ..) | AtomicUploads(_, g, ..) | PreserveUploadTimes(_, g, ..) | Pick(_, g, ..) | Picked(_, g, ..) | Listed(_, g, ..) | Filter(_, g, ..) | ClearFilter(_, g, ..) | FocusFilter(_, g, ..) | EditFilter(_, g, ..) | Page(_, g, ..) | Sort(_, g, ..) if *g != files.generation)
         {
             if visible
                 && (dialog_was_open != files.entry_dialog_open()
@@ -4091,7 +4094,16 @@ impl TerminalApp {
                         files.last_report = None;
                     }
                 }
-                Reveal(_, _, directory, name) => {
+                action @ (Reveal(..) | RevealText(..)) => {
+                    let (directory, reveal) = match action {
+                        Reveal(_, _, directory, name) => {
+                            (directory, name.map(RevealTarget::Existing))
+                        }
+                        RevealText(_, _, directory, name) if may_open_dialog => {
+                            (directory, Some(RevealTarget::PreviewText(name)))
+                        }
+                        _ => return Ok(()),
+                    };
                     if !files.busy() {
                         files.bookmarks = None;
                         files.open = true;
@@ -4099,7 +4111,7 @@ impl TerminalApp {
                         self.initial_grid.set(None);
                         crate::input::clear_grid();
                         files.browse(pane, session, directory, None, context)?;
-                        files.reveal = name.map(RevealTarget::Existing);
+                        files.reveal = reveal;
                     }
                 }
                 Tick(_) => files.tick(pane, session, may_open_dialog, context, &mut outcome)?,
@@ -4118,7 +4130,36 @@ impl TerminalApp {
                 }
                 Listed(_, _, path, direction, result) if files.parsing => {
                     files.parsing = false;
+                    let preview = matches!(files.reveal, Some(RevealTarget::PreviewText(_)))
+                        && may_open_dialog
+                        && files.open;
                     files.accept_listing(direction, path, result.map_err(|e| anyhow!("{e}"))?);
+                    if preview {
+                        let entry = files
+                            .page_entries()
+                            .find(|entry| Some(&entry.name) == files.selected.as_ref())
+                            .map(|entry| (entry.name.clone(), entry.kind));
+                        if let Some((name, kind)) = entry
+                            && let Some(parent) = &files.directory
+                        {
+                            if kind == ListedKind::Known(EntryKind::File) {
+                                let target = FileTarget::Listed(ListedEntry {
+                                    parent: parent.clone(),
+                                    revision: files.listing_revision,
+                                    name,
+                                    kind,
+                                });
+                                context.sender().send(Message::Files(Preview(
+                                    pane,
+                                    files.generation,
+                                    target,
+                                    PreviewKind::Text,
+                                )));
+                            } else {
+                                files.status = "Select a regular file to preview".into();
+                            }
+                        }
+                    }
                 }
                 PreparedDrop(target, token, result) => {
                     if files.finish_drop(&target, token) && drop_allowed {

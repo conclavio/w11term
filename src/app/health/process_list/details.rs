@@ -141,16 +141,6 @@ fn display_bytes(value: &[u8]) -> String {
 }
 
 impl TerminalApp {
-    pub(in crate::app::health) fn can_open_process_directory(&self, source: Connection) -> bool {
-        matches!(
-            self.tabs.active().map(|tab| &tab.page),
-            Some(Page::Terminal(live))
-                if live.session.pane_id == source.pane
-                    && live.session.health_connection_generation() == Some(source.generation)
-                    && live.files.can_reveal_path()
-        )
-    }
-
     pub(in crate::app::health) fn process_details_action(
         &mut self,
         action: Action,
@@ -200,7 +190,7 @@ impl TerminalApp {
                 };
                 let source = current.source;
                 if let Some(directory) = details.files_directory()
-                    && self.can_open_process_directory(source)
+                    && self.can_reveal_health_path(source)
                 {
                     let directory = directory.to_owned();
                     self.close_health();

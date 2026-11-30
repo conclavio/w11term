@@ -193,6 +193,7 @@ pub enum Action {
     Page(usize),
     Log(Arc<()>, InventoryTarget),
     Inspect(Arc<()>, InventoryTarget),
+    OpenUnitFile(Arc<()>, String),
     MonitorContainerUsage(Arc<()>, bool),
     SystemJournal(Arc<()>),
     JournalSeverity(Arc<()>, JournalSeverity),
@@ -637,6 +638,7 @@ impl Browser {
         eligible: bool,
         change_allowed: bool,
         save_allowed: bool,
+        files_allowed: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let labels = self.kind.labels();
@@ -671,7 +673,7 @@ impl Browser {
         }
         if let Some(inspection) = &self.inspection {
             let pending = self.pending.as_ref().map(|pending| &pending.request);
-            body.extend(inspection.fields(pending, ctx));
+            body.extend(inspection.fields(pending, files_allowed, ctx));
             return body;
         }
         if let Some((pid, _)) = self.process {
@@ -1029,6 +1031,9 @@ impl TerminalApp {
         if let Action::Document(visit, log::Action::StartFollow) = &action {
             return self.follow_health_log(visit, ctx);
         }
+        if let Action::OpenUnitFile(visit, path) = &action {
+            return self.open_health_unit_file(visit, path, ctx);
+        }
         let Some(browser) = self.health.inventory.as_mut() else {
             return;
         };
@@ -1234,6 +1239,35 @@ impl TerminalApp {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn open_health_unit_file(&mut self, visit: &Arc<()>, path: &str, ctx: &ComponentContext<Self>) {
+        let Some(source) = self
+            .health
+            .connection
+            .filter(|&source| self.can_reveal_health_path(source))
+        else {
+            return;
+        };
+        let location = self
+            .health
+            .inventory
+            .as_ref()
+            .filter(|browser| !browser.pending())
+            .and_then(|browser| browser.inspection.as_ref())
+            .filter(|inspection| Arc::ptr_eq(&inspection.visit, visit))
+            .and_then(|inspection| inspection.unit_file())
+            .and_then(|(current, location)| (current == path).then_some(location));
+        if let Some((directory, name)) = location {
+            let action = FileAction::RevealText(
+                source.pane,
+                source.generation,
+                directory.into(),
+                name.into(),
+            );
+            self.close_health();
+            self.file_action(action, ctx);
         }
     }
 

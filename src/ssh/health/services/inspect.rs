@@ -30,6 +30,22 @@ pub struct ServiceDetails {
     pub tasks: Option<u64>,
 }
 
+impl ServiceDetails {
+    pub fn files_unit_location(&self) -> Option<(&str, &str)> {
+        let path = self.unit_file.as_deref()?;
+        if self.load.as_deref() == Some("masked")
+            || path == "/dev/null"
+            || path.contains('\\')
+            || crate::profiles::bookmark_directory(path)? != path
+        {
+            return None;
+        }
+        let (parent, name) = path.rsplit_once('/')?;
+        let parent = if parent.is_empty() { "/" } else { parent };
+        (!name.trim().is_empty()).then_some((parent, name))
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub enum MainExit {
     Exited(u32),
@@ -187,6 +203,41 @@ mod tests {
         assert!(parse(&ServiceUnit::parse("unrelated.service")?, output).is_err());
         assert!(parse(&unit, b"Id=dbus-alias.service\nLoadState=not-found\n").is_err());
         assert!(parse(&unit, b"Id=dbus-alias.service\nId=other.service\n").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn offers_only_literal_absolute_file_locations_for_unmasked_units() -> Result<()> {
+        let unit = ServiceUnit::parse("worker.service")?;
+        let mut details = parse(
+            &unit,
+            "Id=worker.service\nLoadState=loaded\nFragmentPath=/run/service units/worker's café.service\n"
+                .as_bytes(),
+        )?;
+        assert_eq!(
+            details.files_unit_location(),
+            Some(("/run/service units", "worker's café.service"))
+        );
+        details.unit_file = Some("/worker.service".into());
+        assert_eq!(details.files_unit_location(), Some(("/", "worker.service")));
+        for path in [
+            "/",
+            "/dev/null",
+            "/run/worker.service/",
+            "/run//worker.service",
+            "/run/../worker.service",
+            "/run/./worker.service",
+            "/run/worker\\other.service",
+            "/run/worker\nother.service",
+            "worker.service",
+            "[unprintable]",
+        ] {
+            details.unit_file = Some(path.into());
+            assert!(details.files_unit_location().is_none(), "{path:?}");
+        }
+        details.unit_file = Some("/worker.service".into());
+        details.load = Some("masked".into());
+        assert!(details.files_unit_location().is_none());
         Ok(())
     }
 }

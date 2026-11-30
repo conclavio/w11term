@@ -1028,6 +1028,8 @@ Open **SSH Health** from the tab menu, then choose **Systemd services**. The vie
 
 Use the inspect icon beside a service or **Inspect service** from its journal to see the main PID, last process exit, automatic restarts, resource accounting, and unit file. Start and exit times use the client’s Windows time zone. When a listed name is an alias, the inspector shows the canonical unit. **Refresh service details** checks the selected unit again. **Back** returns to the same list filter or journal search. [systemctl show](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html)
 
+Choose **Open unit file in Files** to preview the reported main unit file over SFTP on the same SSH connection. Close the read-only preview to browse the containing folder with the file selected.
+
 The list and journal run as read-only requests on sibling channels of the pane’s existing SSH connection. Journal access follows the SSH account’s existing permissions. Use the refresh icon to update the current list or journal. **Find in service journal** searches every line of the captured snapshot, including earlier pages. Use **Regex** or **Match case** to refine the search, then **Previous match** and **Next match** to move between matching lines.
 
 Choose **System journal** above the service list to browse host-wide entries from system services and the kernel. You can search, follow, load a time range, and save a snapshot using the same controls. [journalctl system journal](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html#--system)

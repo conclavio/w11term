@@ -52,6 +52,19 @@ impl Inspection {
         self.usage.monitor(enabled);
     }
 
+    pub fn unit_file(&self) -> Option<(&str, (&str, &str))> {
+        if self.requested || self.error.is_some() {
+            return None;
+        }
+        let Details::Service(details) = self.details.as_ref()? else {
+            return None;
+        };
+        Some((
+            details.unit_file.as_deref()?,
+            details.files_unit_location()?,
+        ))
+    }
+
     pub fn finish(&mut self, request: &Request, result: Result<Data, String>) {
         match (request, result) {
             (Request::Inspect(_), Ok(Data::Details(details))) => {
@@ -70,6 +83,7 @@ impl Inspection {
     pub fn fields(
         &self,
         pending: Option<&Request>,
+        files_allowed: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let mut fields = vec![KeyedView::new("identity", self.identity())];
@@ -93,7 +107,24 @@ impl Inspection {
                 self.usage.fields(&mut fields, &self.visit, ctx);
                 fields.extend(container_details::fields(details));
             }
-            Some(Details::Service(details)) => fields.extend(service_details::fields(details)),
+            Some(Details::Service(details)) => {
+                if let Some((path, _)) = self.unit_file() {
+                    let visit = self.visit.clone();
+                    let path = path.to_owned();
+                    fields.push(KeyedView::new(
+                        "unit-file",
+                        Button::new()
+                            .style(ButtonStyle::Subtle)
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .is_enabled(files_allowed && pending.is_none())
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::OpenUnitFile(visit.clone(), path.clone()))
+                            }))
+                            .content("Open unit file in Files"),
+                    ));
+                }
+                fields.extend(service_details::fields(details));
+            }
             None => {}
         }
         fields

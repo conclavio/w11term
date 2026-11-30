@@ -576,6 +576,16 @@ fn caption(value: &str) -> TextBlock {
 }
 
 impl TerminalApp {
+    fn can_reveal_health_path(&self, source: Connection) -> bool {
+        matches!(
+            self.tabs.active().map(|tab| &tab.page),
+            Some(Page::Terminal(live))
+                if live.session.pane_id == source.pane
+                    && live.session.health_connection_generation() == Some(source.generation)
+                    && live.files.can_reveal_path()
+        )
+    }
+
     pub(super) fn close_health(&mut self) {
         self.health.close(&mut self.diagnostic_control);
     }
@@ -861,14 +871,19 @@ impl TerminalApp {
             body.push(KeyedView::new("control-outcome", caption(&status)));
         }
         if let Some(inventory) = inventory {
-            body.extend(inventory.view(
-                health.connection.is_some(),
-                self.control_connection().is_some() && !health.inventory_control.busy(),
-                can_export,
-                ctx,
-            ));
+            body.extend(
+                inventory.view(
+                    health.connection.is_some(),
+                    self.control_connection().is_some() && !health.inventory_control.busy(),
+                    can_export,
+                    health
+                        .connection
+                        .is_some_and(|source| self.can_reveal_health_path(source)),
+                    ctx,
+                ),
+            );
         } else if let Some(inspection) = inspection {
-            body.extend(inspection.view(self.can_open_process_directory(inspection.source()), ctx));
+            body.extend(inspection.view(self.can_reveal_health_path(inspection.source()), ctx));
         } else if let Some(processes) = processes {
             body.extend(sampling_label(health, can_export, false, ctx));
             body.extend(processes.view(

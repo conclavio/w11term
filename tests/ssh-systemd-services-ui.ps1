@@ -87,7 +87,7 @@ try {
             $runtime.Contains("Automatic restarts${dot}3") -and
             $resources -and $resources.Contains("CPU time${dot}1.250 s") -and
             $resources.Contains("Memory${dot}32.0 MiB") -and $resources.Contains("Tasks${dot}4") -and
-            $configuration -and $configuration.Contains('/etc/systemd/system/worker@.service') -and
+            $configuration -and $configuration.Contains("/etc/systemd/service units/worker's unit.service") -and
             $configuration.Contains("Restart policy${dot}on-failure")
     }
     Assert-LiveShell 'shell-during-service-inspection/'
@@ -96,7 +96,8 @@ try {
     Click-Service 'Refresh service details'
     $null = Wait-Until 'a different service cannot replace the last verified details' {
         (Find-Element "Previous result${dot}Systemd no longer reports the selected service") -and
-            (Get-ServiceDetails 'runtime').Contains("Main process exit code${dot}17")
+            (Get-ServiceDetails 'runtime').Contains("Main process exit code${dot}17") -and
+            !(Find-Element 'Open unit file in Files' $button)
     }
     [IO.File]::WriteAllText($detailMode, 'ok')
     Click-Service 'Back to services'
@@ -184,7 +185,21 @@ try {
     Click-Service 'Back to services'
     Wait-LiveLogClose $followTrace $secondChannel
     $null = Wait-Until 'return to the same service filter' { Find-Element '1 of 4 services' }
-    Click-Service 'Close SSH Health'
+    Click-Service 'Inspect service worker@demo.service'
+    Click-Service 'Open unit file in Files'
+    $null = Wait-Until 'the original SSH pane previews the literal service file' {
+        $field = Find-Element 'File contents'
+        if (!$field -or $field.Current.AutomationId -ne 'sftp-preview-text') { return }
+        $text = $field.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+        $text.Contains('Description=Exact inspected unit file') -and
+            $text.Contains('ExecStart=/bin/true') -and
+            !(Find-Element 'Refresh service details' $button)
+    }
+    Assert-LiveShell 'shell-after-unit-preview/'
+    Click-Service 'Close preview'
+    $null = Wait-Until 'the unit file stays selected in its containing folder' {
+        (Find-Element "worker's unit.service") -and (Find-Element "/etc/systemd/service units")
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {
