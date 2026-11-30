@@ -8,6 +8,9 @@ use chrono::{DateTime, FixedOffset};
 use serde::Deserialize;
 use std::{net::SocketAddr, num::NonZeroU32, path::Path, sync::Arc};
 
+mod export;
+pub use export::document;
+
 pub const KIND: &str = "w11term-ssh-process-handles";
 pub const VERSION: u32 = 1;
 const FILE_LIMIT: u64 = 16 * 1024 * 1024;
@@ -107,6 +110,15 @@ struct FileSocket {
 }
 
 impl Report {
+    pub(crate) fn document(&self) -> serde_json::Value {
+        document(
+            (&self.endpoint.host, &self.endpoint.user, self.endpoint.port),
+            (self.pid, self.start_time_ticks),
+            &self.current,
+            self.baseline.as_ref(),
+        )
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         let data = super::super::saved::read_bounded(
             path,

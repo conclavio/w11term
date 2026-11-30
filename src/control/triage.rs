@@ -6,7 +6,10 @@ use crate::ssh::{
     },
     triage::{cpu_profile::Recording, diagnostic_destination},
 };
-use std::num::NonZeroU64;
+use std::{
+    io::Write,
+    num::{NonZeroU32, NonZeroU64},
+};
 
 pub(super) struct CapturePaths {
     pub capture: PathBuf,
@@ -217,6 +220,41 @@ impl Registry {
             .context("Writing the SSH Health recording timed out")?
             .context("GUI is closed")?
             .map_err(anyhow::Error::msg)
+    }
+
+    pub(super) async fn ssh_descriptor_record(
+        &self,
+        pane: u64,
+        generation: NonZeroU64,
+        (pid, started): (NonZeroU32, u64),
+        seconds: u64,
+        output_file: Option<PathBuf>,
+    ) -> Result<Value> {
+        validate_record_duration(seconds)?;
+        if let Some(path) = &output_file {
+            diagnostic_destination(path, "SSH descriptor history")?;
+        }
+        let target = self.ssh_health_target(pane, Some(generation)).await?;
+        let report = target
+            .record_descriptor_history(pid, started, seconds)
+            .await?;
+        let generation = target.connection_generation();
+        let mut receipt = json!({"pane": pane, "connection_generation": generation});
+        if let Some(path) = output_file {
+            let path = tokio::task::spawn_blocking(move || -> Result<_> {
+                crate::transcript::save_with(&path, false, |file| {
+                    serde_json::to_writer_pretty(&mut *file, &report.document())
+                        .map_err(std::io::Error::other)?;
+                    writeln!(file)
+                })?;
+                Ok(path)
+            })
+            .await??;
+            receipt["report_path"] = json!(path);
+        } else {
+            receipt["report"] = report.document();
+        }
+        Ok(receipt)
     }
 
     async fn ssh_health_target(

@@ -71,7 +71,56 @@ try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $remote = (Control @('list')).sessions[0].id
-    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    $generation = (Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')).connection_generation
+    $recordPath = Join-Path $State 'recorded-descriptors.json'
+    $watchFixture = Join-Path $fixture 'descriptor-watch-count'
+    [IO.File]::WriteAllText($watchFixture, '3')
+    $start = [Diagnostics.ProcessStartInfo]::new($Cli)
+    $start.Arguments = @(
+        '--pid', "$($app.Id)", 'ssh-descriptor-record', '--pane', "$remote",
+        '--connection-generation', "$generation", '--process-pid', '42', '--process-start-ticks', '7',
+        '--seconds', '5', '--output-file', ('"' + $recordPath + '"')
+    ) -join ' '
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $record = [Diagnostics.Process]::Start($start)
+    try {
+        $recordResponse = $record.StandardOutput.ReadToEndAsync()
+        $recordError = $record.StandardError.ReadToEndAsync()
+        $null = Wait-Until 'control descriptor recording starts with the Health sidebar closed' {
+            [IO.File]::Exists((Join-Path $fixture 'descriptor-watch-trace'))
+        }
+        $busy = & $Cli --pid $app.Id ssh-health-record --pane $remote --seconds 5 | ConvertFrom-Json
+        if ($LASTEXITCODE -eq 0 -or $busy.ok -or $busy.error -notmatch 'already recording') {
+            throw 'A concurrent recording started on the same transport'
+        }
+        $null = Control @('send-text','--pane',"$remote",'--no-paste','descriptor-recording-ssh-still-live')
+        $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3','descriptor-recording-ssh-still-live')
+        $null = Wait-Until 'descriptor recording finishes' {
+            $record.HasExited -and $recordResponse.IsCompleted -and $recordError.IsCompleted
+        }
+        $replyText = $recordResponse.GetAwaiter().GetResult()
+        $recordedReply = $replyText | ConvertFrom-Json
+        if ($record.ExitCode -ne 0 -or !$recordedReply.ok -or $recordedReply.result.connection_generation -ne $generation -or
+            !$recordedReply.result.report_path) {
+            throw "Unexpected descriptor recording receipt (exit $($record.ExitCode), generation $generation): $replyText $($recordError.GetAwaiter().GetResult())"
+        }
+        $recorded = [IO.File]::ReadAllText($recordPath) | ConvertFrom-Json
+        Assert-DescriptorHistory $recorded.current.descriptor_history 4
+        if ($recorded.process.start_time_ticks -ne 7 -or
+            $recorded.current.descriptor_history.buckets[-2].usage.count -ne 3 -or
+            $recorded.current.handles.Count -ne 4) {
+            throw "Unexpected PID ticks, first descriptor count, or final row count: $($recorded.process.start_time_ticks), $($recorded.current.descriptor_history.buckets[-2].usage.count), $($recorded.current.handles.Count)"
+        }
+        if (Find-Element 'SSH Health panel') { throw 'The control recording opened the sidebar' }
+    } finally {
+        if (!$record.HasExited) { $record.Kill(); $record.WaitForExit() }
+        $record.Dispose()
+    }
+    $wrong = & $Cli --pid $app.Id ssh-descriptor-record --pane $remote --connection-generation ($generation + 1) --process-pid 42 --process-start-ticks 7 --seconds 5 | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $wrong.ok) { throw 'Descriptor recording used a different SSH generation' }
     Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
     Click-ProcessView 'Processes'
     $null = Wait-Until 'the first full process sample appears' {
@@ -216,7 +265,6 @@ try {
             Find-Element 'Filter open files and handles' $editType
         }
     }
-    $watchFixture = Join-Path $fixture 'descriptor-watch-count'
     [IO.File]::WriteAllText($watchFixture, '4')
     Click-ProcessView 'Watch descriptor count'
     $null = Wait-Until 'first count from the watch channel' { Find-Element "Latest watched count${dot}4" }
@@ -237,6 +285,10 @@ try {
     $snapshot = Save-HandleReport 'snapshot'
     Assert-WindowsSampleTime $snapshot.current.sampled_at
     Assert-DescriptorHistory $snapshot.current.descriptor_history 7
+    $check = & $Cli check-ssh-descriptor-history $recordPath (Join-Path $State 'snapshot.json') --max-peak-increase 3 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $check.outcome -ne 'passed' -or $check.minimum_observed_peak_increase -ne 3) {
+        throw 'The CLI could not compare the background recording to a saved snapshot'
+    }
     if ($snapshot.kind -cne 'w11term-ssh-process-handles' -or $snapshot.schema_version -ne 1 -or
         $snapshot.process.pid -ne 42 -or $snapshot.process.start_time_ticks -ne 7 -or
         $snapshot.current.descriptor_limit_reached -or $snapshot.current.socket_scan_limit_reached -or

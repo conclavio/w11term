@@ -1,7 +1,7 @@
 use super::{DescriptorUsage, validate_boot_id};
 use crate::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS};
 use anyhow::{Context, Result, ensure};
-use chrono::{DateTime, FixedOffset};
+use chrono::{DateTime, FixedOffset, SecondsFormat};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -63,6 +63,13 @@ impl DescriptorHistory {
 }
 
 impl DescriptorObservation {
+    pub fn new(sampled_at: DateTime<FixedOffset>, usage: DescriptorUsage) -> Self {
+        Self {
+            sampled_at: sampled_at.to_rfc3339_opts(SecondsFormat::Millis, false),
+            usage,
+        }
+    }
+
     pub fn sample_time(&self) -> Result<DateTime<FixedOffset>> {
         DateTime::parse_from_rfc3339(&self.sampled_at)
             .context("Invalid descriptor history sample time")

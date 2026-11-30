@@ -1,5 +1,4 @@
 use super::*;
-use chrono::SecondsFormat;
 use w11term::ssh::health::{
     HISTORY_INTERVAL, HISTORY_SLOTS,
     process_handles::{DescriptorHistory, DescriptorObservation},
@@ -61,10 +60,10 @@ impl State {
         history.boot_id = sample.boot_id;
         history.buckets.rotate_left(skipped);
         history.buckets[HISTORY_SLOTS - skipped..].fill(None);
-        history.buckets[HISTORY_SLOTS - 1] = Some(DescriptorObservation {
-            sampled_at: Local::now().to_rfc3339_opts(SecondsFormat::Millis, false),
-            usage: sample.usage,
-        });
+        history.buckets[HISTORY_SLOTS - 1] = Some(DescriptorObservation::new(
+            Local::now().fixed_offset(),
+            sample.usage,
+        ));
         self.last_slot = slot;
     }
 
