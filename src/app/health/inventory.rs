@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use w11term::ssh::health::{
     CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerId, ContainerUsage, JOURNAL_LINES,
     Journal, JournalBoot, JournalBootId, JournalFilter, JournalSeverity, LogFollow, LogRange,
-    Service, ServiceDetails, ServiceUnit, Target,
+    ProcessDetails, Service, ServiceDetails, ServiceMainProcess, ServiceUnit, Target,
 };
 
 mod boots;
@@ -194,6 +194,8 @@ pub enum Action {
     Log(Arc<()>, InventoryTarget),
     Inspect(Arc<()>, InventoryTarget),
     OpenUnitFile(Arc<()>, String),
+    InspectMainProcess(Arc<()>, ServiceMainProcess),
+    BrowseMainProcessDirectory(Arc<()>),
     MonitorContainerUsage(Arc<()>, bool),
     SystemJournal(Arc<()>),
     JournalSeverity(Arc<()>, JournalSeverity),
@@ -209,6 +211,7 @@ pub enum Data {
     JournalBoots(Vec<JournalBoot>),
     ProcessService(ServiceUnit),
     Details(inspection::Details),
+    MainProcess(Box<ProcessDetails>),
     ContainerUsage(Option<Box<ContainerUsage>>),
 }
 
@@ -232,6 +235,7 @@ enum Request {
     JournalBoots,
     ProcessService(NonZeroU32, u64),
     Inspect(InventoryTarget),
+    MainProcess(ServiceMainProcess),
     ContainerUsage(ContainerId),
 }
 
@@ -261,6 +265,9 @@ impl Request {
             Self::Inspect(InventoryTarget::Service(unit)) => target
                 .service_details_blocking(unit, canceled)
                 .map(|details| Data::Details(inspection::Details::Service(Box::new(details)))),
+            Self::MainProcess(process) => target
+                .service_main_process_blocking(process, canceled)
+                .map(|details| Data::MainProcess(Box::new(details))),
             Self::ContainerUsage(id) => target
                 .container_usage_blocking(id, canceled)
                 .map(|usage| Data::ContainerUsage(usage.map(Box::new))),
@@ -527,11 +534,8 @@ impl Browser {
 
     pub(super) fn refresh_label(&self) -> &'static str {
         let labels = self.kind.labels();
-        if self.inspection.is_some() {
-            match self.kind {
-                Kind::Systemd => "Refresh service details",
-                Kind::Docker => "Refresh container details",
-            }
+        if let Some(inspection) = &self.inspection {
+            inspection.refresh_label()
         } else if self.listing() {
             labels.refresh_list
         } else if self.is_process_service() && self.selected.is_none() {
@@ -647,8 +651,10 @@ impl Browser {
             && !self.pending()
             && !self.history.editing()
             && self.action_review.is_none();
-        let back = if self.inspection.is_some() {
-            if self.listing() {
+        let back = if let Some(inspection) = &self.inspection {
+            if inspection.showing_main_process() {
+                "Back to service details".into()
+            } else if self.listing() {
                 format!("Back to {}", labels.plural)
             } else {
                 match self.kind {
@@ -766,7 +772,7 @@ impl Browser {
                 Request::Log(..) => Some(log_labels.loading),
                 Request::JournalBoots => None,
                 Request::ProcessService(..) => Some("Finding the systemd service…"),
-                Request::Inspect(_) | Request::ContainerUsage(_) => None,
+                Request::Inspect(_) | Request::ContainerUsage(_) | Request::MainProcess(_) => None,
             };
             if let Some(status) = status {
                 body.push(KeyedView::new("pending", caption(status)));
@@ -1034,12 +1040,17 @@ impl TerminalApp {
         if let Action::OpenUnitFile(visit, path) = &action {
             return self.open_health_unit_file(visit, path, ctx);
         }
+        if let Action::BrowseMainProcessDirectory(visit) = &action {
+            return self.open_main_process_directory(visit, ctx);
+        }
         let Some(browser) = self.health.inventory.as_mut() else {
             return;
         };
         match action {
-            Action::Back if browser.inspection.is_some() => {
-                browser.inspection = None;
+            Action::Back if let Some(inspection) = &mut browser.inspection => {
+                if !inspection.close_main_process() {
+                    browser.inspection = None;
+                }
                 browser.pending = None;
             }
             Action::Back if !browser.listing() && !browser.direct => {
@@ -1065,7 +1076,7 @@ impl TerminalApp {
             }
             Action::Refresh if browser.can_refresh() => {
                 if let Some(inspection) = &mut browser.inspection {
-                    inspection.requested = true;
+                    inspection.refresh();
                     return;
                 }
                 if let Some(log) = browser.log.as_mut() {
@@ -1143,6 +1154,13 @@ impl TerminalApp {
                     LogSource::SystemJournal(JournalFilter::default()),
                     SYSTEM_JOURNAL.into(),
                 );
+            }
+            Action::InspectMainProcess(visit, process)
+                if !browser.pending()
+                    && let Some(inspection) = &mut browser.inspection
+                    && Arc::ptr_eq(&inspection.visit, &visit) =>
+            {
+                inspection.open_main_process(process);
             }
             Action::JournalSeverity(visit, severity)
                 if Arc::ptr_eq(&visit, &browser.visit) && browser.can_refresh() =>
@@ -1235,7 +1253,12 @@ impl TerminalApp {
                         browser.select_log(LogSource::Target(InventoryTarget::Service(unit)), name);
                     }
                     Err(error) => browser.error = Some(error),
-                    Ok(Data::JournalBoots(_) | Data::Details(_) | Data::ContainerUsage(_)) => {}
+                    Ok(
+                        Data::JournalBoots(_)
+                        | Data::Details(_)
+                        | Data::ContainerUsage(_)
+                        | Data::MainProcess(_),
+                    ) => {}
                 }
             }
             _ => {}
@@ -1265,6 +1288,24 @@ impl TerminalApp {
                 directory.into(),
                 name.into(),
             );
+            self.close_health();
+            self.file_action(action, ctx);
+        }
+    }
+
+    fn open_main_process_directory(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
+        let source = self
+            .health
+            .connection
+            .filter(|&source| self.can_reveal_health_path(source));
+        let directory = self
+            .health
+            .inventory
+            .as_ref()
+            .and_then(|browser| browser.inspection.as_ref())
+            .and_then(|inspection| inspection.main_process_directory(visit));
+        if let (Some(source), Some(directory)) = (source, directory) {
+            let action = FileAction::Reveal(source.pane, source.generation, directory.into(), None);
             self.close_health();
             self.file_action(action, ctx);
         }

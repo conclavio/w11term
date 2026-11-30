@@ -26,6 +26,27 @@ def check_live_service():
     assert state["FragmentPath"].endswith(f"/{unit}"), state
     assert "Environment" not in state and "ExecStart" not in state
     datetime.strptime(state["ExecMainStartTimestamp"], "%a %Y-%m-%d %H:%M:%S UTC")
+    check_main_process(unit, state["MainPID"], state["InvocationID"])
+
+
+def check_main_process(unit, pid, invocation):
+    scripts = ("health-process-identity.sh", "health-service-main-process.sh",
+               "health-process-details.sh")
+    probe = "".join((PROBE.parent / name).read_text() for name in scripts)
+    command = ["sudo", "-n", "sh", "-c", probe + "check_service_main\n",
+               "w11term-health-service-main-process", pid, unit, "16385"]
+    result = subprocess.run(
+        [*command, invocation], capture_output=True, check=True, timeout=12
+    )
+    fields = result.stdout.split(b"\0", 7)
+    assert fields[0] == b"w11term-health-process-details-v1", fields
+    assert int(fields[1]) > 0, fields
+    assert b"systemd-journald" in fields[3], fields
+    assert fields[6] == b"1", fields
+    other = "b" * 32 if invocation != "b" * 32 else "a" * 32
+    result = subprocess.run([*command, other], capture_output=True, timeout=12)
+    assert result.returncode != 0 and not result.stdout, result
+    assert b"The service main process changed" in result.stderr, result.stderr
 
 
 def root(*args):

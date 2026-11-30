@@ -70,46 +70,58 @@ impl Inspection {
             body.push(KeyedView::new("status", caption(&status)));
             return body;
         };
-        body.extend([
-            field("Parent PID", details.parent_pid.to_string()),
-            field(
-                "Real UID",
-                details
-                    .uid
-                    .map_or_else(|| "Unavailable".into(), |uid| uid.to_string()),
-            ),
-            field("Executable", path_display(&details.executable)),
-            field("Working directory", path_display(&details.cwd)),
-        ]);
-        if details.files_directory().is_some() {
-            let visit = self.visit.clone();
-            body.push(KeyedView::new(
-                "browse",
-                Button::new()
-                    .is_enabled(can_browse)
-                    .on_click(ctx.callback(move |_| dispatch(Action::Browse(visit.clone()))))
-                    .content("Open working directory in Files"),
-            ));
-        } else if !details.cwd.is_empty() {
-            body.push(KeyedView::new(
-                "directory-status",
-                caption("This path is unavailable in SSH Files"),
-            ));
-        }
-        let arguments = match details.arguments.as_deref() {
-            Some([]) => "No arguments reported".into(),
-            Some(args) => {
-                let arguments: Vec<_> = args.iter().map(|arg| display_bytes(arg)).collect();
-                format!("{arguments:?}")
-            }
-            None => "Unavailable".into(),
-        };
-        if details.arguments_truncated {
-            body.push(KeyedView::new("arguments-limit", caption("Command line exceeds 16 KiB. Showing complete arguments from the captured prefix.")));
-        }
-        body.push(field("Command arguments", arguments));
+        body.extend(ready_fields(
+            details,
+            Button::new()
+                .is_enabled(can_browse)
+                .on_click(ctx.callback(move |_| dispatch(Action::Browse(visit.clone()))))
+                .content("Open working directory in Files"),
+        ));
         body
     }
+}
+
+pub(in crate::app::health) fn ready_fields(
+    details: &ProcessDetails,
+    browse: View,
+) -> Vec<KeyedView> {
+    let mut body = vec![
+        field("Parent PID", details.parent_pid.to_string()),
+        field(
+            "Real UID",
+            details
+                .uid
+                .map_or_else(|| "Unavailable".into(), |uid| uid.to_string()),
+        ),
+        field("Executable", path_display(&details.executable)),
+        field("Working directory", path_display(&details.cwd)),
+    ];
+    if details.files_directory().is_some() {
+        body.push(KeyedView::new("browse", browse));
+    } else if !details.cwd.is_empty() {
+        body.push(KeyedView::new(
+            "directory-status",
+            caption("This path is unavailable in SSH Files"),
+        ));
+    }
+    let arguments = match details.arguments.as_deref() {
+        Some([]) => "No arguments reported".into(),
+        Some(args) => {
+            let arguments: Vec<_> = args.iter().map(|arg| display_bytes(arg)).collect();
+            format!("{arguments:?}")
+        }
+        None => "Unavailable".into(),
+    };
+    if details.arguments_truncated {
+        body.push(KeyedView::new(
+            "arguments-limit",
+            caption(
+                "Command line exceeds 16 KiB. Showing complete arguments from the captured prefix.",
+            ),
+        ));
+    }
+    body.push(field("Command arguments", arguments));
+    body
 }
 
 fn field(label: &'static str, value: String) -> KeyedView {

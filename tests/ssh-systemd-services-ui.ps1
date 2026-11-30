@@ -91,6 +91,25 @@ try {
             $configuration.Contains("Restart policy${dot}on-failure")
     }
     Assert-LiveShell 'shell-during-service-inspection/'
+    Click-Service 'Inspect main process'
+    $null = Wait-Until 'a changed service invocation exposes no process details' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains('The service main process changed') }) -and
+            !(Find-Element 'Open working directory in Files' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'service-main-process-mode'), 'ok')
+    Click-Service 'Refresh main process'
+    $null = Wait-Until 'the verified main PID opens the existing process fields' {
+        (Find-Element "Main PID${dot}42") -and
+            (Find-Element '/usr/bin/service-worker') -and
+            (Find-Element '["service-worker", "--label", "two words"]') -and
+            (Find-Element 'Open working directory in Files' $button)
+    }
+    Assert-LiveShell 'shell-during-main-process-inspection/'
+    Click-Service 'Back to service details'
+    $null = Wait-Until 'back from the main process restores the selected service' {
+        (Find-Element "Canonical unit${dot}worker@canonical.service") -and
+            (Get-ServiceDetails 'runtime').Contains("Main PID${dot}42")
+    }
     $detailMode = Join-Path $fixture 'service-details-mode'
     [IO.File]::WriteAllText($detailMode, 'different')
     Click-Service 'Refresh service details'

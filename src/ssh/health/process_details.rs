@@ -1,4 +1,4 @@
-use super::{Target, triage};
+use super::{ServiceUnit, Target, triage};
 use anyhow::{Context, Result, ensure};
 use std::{num::NonZeroU32, str, time::Duration};
 use tokio::sync::oneshot;
@@ -7,6 +7,13 @@ const PROBE: &str = concat!(
     "# w11term-health-process-details-v1\n",
     include_str!("../health-process-identity.sh"),
     include_str!("../health-process-details.sh"),
+);
+const SERVICE_PROBE: &str = concat!(
+    "# w11term-health-service-main-process-v1\n",
+    include_str!("../health-process-identity.sh"),
+    include_str!("../health-service-main-process.sh"),
+    include_str!("../health-process-details.sh"),
+    "check_service_main\n",
 );
 const COMMAND_LIMIT: usize = 16 * 1024;
 const PATH_LIMIT: usize = 4096;
@@ -23,6 +30,37 @@ pub struct ProcessDetails {
     cwd_reachable: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ServiceMainProcess {
+    pub pid: NonZeroU32,
+    unit: ServiceUnit,
+    invocation: String,
+}
+
+impl ServiceMainProcess {
+    pub(super) fn new(unit: &ServiceUnit, pid: NonZeroU32, invocation: &str) -> Option<Self> {
+        (invocation.len() == 32
+            && invocation.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && invocation.bytes().any(|byte| byte != b'0'))
+        .then(|| Self {
+            pid,
+            unit: unit.clone(),
+            invocation: invocation.into(),
+        })
+    }
+
+    fn command(&self) -> String {
+        format!(
+            "/bin/sh -c {} w11term-health-service-main-process {} {} {} {}",
+            triage::quote(SERVICE_PROBE),
+            self.pid,
+            triage::quote(self.unit.name()),
+            COMMAND_LIMIT + 1,
+            self.invocation,
+        )
+    }
+}
+
 impl ProcessDetails {
     pub fn files_directory(&self) -> Option<&str> {
         let cwd = str::from_utf8(&self.cwd).ok()?;
@@ -32,6 +70,21 @@ impl ProcessDetails {
 }
 
 impl Target {
+    pub fn service_main_process_blocking(
+        self,
+        process: ServiceMainProcess,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<ProcessDetails> {
+        let bytes = self.read_blocking(
+            "SSH service main process",
+            process.command(),
+            Duration::from_secs(7),
+            OUTPUT_LIMIT,
+            cancel,
+        )?;
+        parse(&bytes)
+    }
+
     pub fn process_details_blocking(
         self,
         pid: NonZeroU32,
@@ -140,6 +193,22 @@ mod tests {
         }
         output.extend_from_slice(raw);
         output
+    }
+
+    #[test]
+    fn service_process_command_pins_the_literal_unit_pid_and_invocation() -> Result<()> {
+        let unit = ServiceUnit::parse(r"worker@host\x2dgroup.service")?;
+        let pid = NonZeroU32::new(42).unwrap();
+        let invocation = "a".repeat(32);
+        let process = ServiceMainProcess::new(&unit, pid, &invocation).unwrap();
+        assert!(process.command().ends_with(&format!(
+            r" w11term-health-service-main-process 42 'worker@host\x2dgroup.service' 16385 {invocation}"
+        )));
+        assert!(ServiceMainProcess::new(&unit, pid, &"0".repeat(32)).is_none());
+        assert!(ServiceMainProcess::new(&unit, pid, &";".repeat(32)).is_none());
+        assert!(ServiceMainProcess::new(&unit, pid, "bad").is_none());
+        assert!(SERVICE_PROBE.ends_with("check_service_main\n"));
+        Ok(())
     }
 
     #[test]

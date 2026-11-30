@@ -6497,12 +6497,14 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     .unwrap();
     fs::write(root.join("services-mode"), "hold").unwrap();
     fs::write(root.join("service-details-mode"), "ok").unwrap();
+    fs::write(root.join("service-main-process-mode"), "changed").unwrap();
     fs::write(
         root.join("service-details-output"),
         concat!(
             "Id=worker@canonical.service\nNames=worker@canonical.service worker@demo.service\n",
             "Description=Background worker\nLoadState=loaded\nActiveState=failed\nSubState=failed\n",
-            "Result=exit-code\nMainPID=0\nExecMainCode=1\nExecMainStatus=17\nNRestarts=3\n",
+            "Result=exit-code\nMainPID=42\nInvocationID=0123456789abcdef0123456789abcdef\n",
+            "ExecMainCode=1\nExecMainStatus=17\nNRestarts=3\n",
             "ExecMainStartTimestamp=Thu 2026-01-01 00:05:00 UTC\n",
             "ExecMainExitTimestamp=Wed 2026-07-01 00:05:00 UTC\n",
             "Type=notify\nRestart=on-failure\nUnitFileState=enabled\n",
@@ -6553,7 +6555,10 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         trace
             .lines()
             .filter_map(|line| line.split_once(' '))
-            .filter(|(kind, _)| matches!(*kind, "services" | "journal" | "details"))
+            .filter(|(kind, _)| matches!(
+                *kind,
+                "services" | "journal" | "details" | "main-process"
+            ))
             .all(|(_, channel)| channel != shell)
     );
     assert!(
@@ -6574,6 +6579,13 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             .filter(|line| line.starts_with("details "))
             .count(),
         5
+    );
+    assert_eq!(
+        trace
+            .lines()
+            .filter(|line| line.starts_with("main-process "))
+            .count(),
+        2
     );
     assert_eq!(pty.lines().count(), 1);
     assert_follow_channels(root, shell, 2);

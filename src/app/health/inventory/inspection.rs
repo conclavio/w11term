@@ -10,10 +10,18 @@ pub(super) struct Inspection {
     target: InventoryTarget,
     name: String,
     pub visit: Arc<()>,
-    pub requested: bool,
+    requested: bool,
     details: Option<Details>,
     error: Option<String>,
     usage: container_details::Usage,
+    main_process: Option<MainProcess>,
+}
+
+struct MainProcess {
+    visit: Arc<()>,
+    target: ServiceMainProcess,
+    requested: bool,
+    result: Option<Result<Box<ProcessDetails>, String>>,
 }
 
 impl Inspection {
@@ -26,17 +34,77 @@ impl Inspection {
             details: None,
             error: None,
             usage: container_details::Usage::default(),
+            main_process: None,
         }
     }
 
     pub fn title(&self) -> &'static str {
-        match self.target {
-            InventoryTarget::Service(_) => "Service details",
-            InventoryTarget::Container(_) => "Container details",
+        match (&self.target, self.showing_main_process()) {
+            (_, true) => "Main process",
+            (InventoryTarget::Service(_), false) => "Service details",
+            (InventoryTarget::Container(_), false) => "Container details",
         }
     }
 
+    pub fn refresh_label(&self) -> &'static str {
+        match (&self.target, self.showing_main_process()) {
+            (_, true) => "Refresh main process",
+            (InventoryTarget::Service(_), false) => "Refresh service details",
+            (InventoryTarget::Container(_), false) => "Refresh container details",
+        }
+    }
+
+    pub fn refresh(&mut self) {
+        if let Some(process) = &mut self.main_process {
+            process.requested = true;
+            process.result = None;
+        } else {
+            self.requested = true;
+        }
+    }
+
+    pub fn showing_main_process(&self) -> bool {
+        self.main_process.is_some()
+    }
+
+    pub fn close_main_process(&mut self) -> bool {
+        self.main_process.take().is_some()
+    }
+
+    pub fn open_main_process(&mut self, target: ServiceMainProcess) {
+        if self.main_process.is_none() && self.service_main_process().as_ref() == Some(&target) {
+            self.main_process = Some(MainProcess {
+                visit: Arc::new(()),
+                target,
+                requested: true,
+                result: None,
+            });
+        }
+    }
+
+    fn service_main_process(&self) -> Option<ServiceMainProcess> {
+        let Details::Service(details) = self.details.as_ref()? else {
+            return None;
+        };
+        if self.requested || self.error.is_some() {
+            return None;
+        }
+        details.main_process()
+    }
+
+    pub fn main_process_directory(&self, visit: &Arc<()>) -> Option<&str> {
+        let process = self.main_process.as_ref()?;
+        if !Arc::ptr_eq(&process.visit, visit) {
+            return None;
+        }
+        process.result.as_ref()?.as_ref().ok()?.files_directory()
+    }
+
     pub fn next_request(&mut self) -> Option<Request> {
+        if let Some(process) = &mut self.main_process {
+            return std::mem::take(&mut process.requested)
+                .then(|| Request::MainProcess(process.target.clone()));
+        }
         if std::mem::take(&mut self.requested) {
             return Some(Request::Inspect(self.target.clone()));
         }
@@ -53,7 +121,7 @@ impl Inspection {
     }
 
     pub fn configuration_location<'a>(&self, path: &'a str) -> Option<(&'a str, &'a str)> {
-        if self.requested || self.error.is_some() {
+        if self.requested || self.error.is_some() || self.showing_main_process() {
             return None;
         }
         let Details::Service(details) = self.details.as_ref()? else {
@@ -73,6 +141,13 @@ impl Inspection {
                 self.usage.finish(Ok(usage));
             }
             (Request::ContainerUsage(_), Err(error)) => self.usage.finish(Err(error)),
+            (Request::MainProcess(_), result) if let Some(process) = &mut self.main_process => {
+                match result {
+                    Ok(Data::MainProcess(details)) => process.result = Some(Ok(details)),
+                    Err(error) => process.result = Some(Err(error)),
+                    _ => {}
+                }
+            }
             _ => {}
         }
     }
@@ -84,6 +159,10 @@ impl Inspection {
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let mut fields = vec![KeyedView::new("identity", self.identity())];
+        if let Some(process) = &self.main_process {
+            fields.extend(process.fields(files_allowed, ctx));
+            return fields;
+        }
         if matches!(pending, Some(Request::Inspect(_))) || self.requested {
             fields.push(KeyedView::new(
                 "loading",
@@ -106,6 +185,20 @@ impl Inspection {
             }
             Some(Details::Service(details)) => {
                 let can_open_files = files_allowed && pending.is_none();
+                if let Some(process) = self.service_main_process() {
+                    let visit = self.visit.clone();
+                    fields.push(KeyedView::new(
+                        "main-process",
+                        Button::new()
+                            .style(ButtonStyle::Subtle)
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .is_enabled(pending.is_none())
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::InspectMainProcess(visit.clone(), process.clone()))
+                            }))
+                            .content("Inspect main process"),
+                    ));
+                }
                 if let Some(path) = details.unit_file.as_deref()
                     && self.configuration_location(path).is_some()
                 {
@@ -184,6 +277,38 @@ impl Inspection {
             _ => String::new(),
         };
         detail(&diagnostics::safe_text(name), &subtitle)
+    }
+}
+
+impl MainProcess {
+    fn fields(&self, files_allowed: bool, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+        let mut fields = vec![KeyedView::new(
+            "main-pid",
+            caption(&format!("Main PID · {}", self.target.pid)),
+        )];
+        match &self.result {
+            Some(Ok(details)) => {
+                let visit = self.visit.clone();
+                let browse = Button::new()
+                    .is_enabled(files_allowed)
+                    .on_click(ctx.callback(move |_| {
+                        message(Action::BrowseMainProcessDirectory(visit.clone()))
+                    }))
+                    .content("Open working directory in Files");
+                fields.extend(super::super::process_list::details::ready_fields(
+                    details, browse,
+                ));
+            }
+            Some(Err(error)) => fields.push(KeyedView::new(
+                "process-error",
+                caption(&diagnostics::safe_text(error)),
+            )),
+            None => fields.push(KeyedView::new(
+                "process-loading",
+                caption("Reading process details…"),
+            )),
+        }
+        fields
     }
 }
 
