@@ -147,6 +147,57 @@ class HealthProbe(unittest.TestCase):
         self.assertEqual(missing[-1], b"end")
         self.assertFalse(any(line.startswith(b"block-io") for line in missing))
 
+    def test_process_io_measures_a_live_write_between_samples(self):
+        ssh = ROOT / "src/ssh"
+        probe = (ssh / "health-process-identity.sh").read_bytes() + (ssh / "health-process-io.sh").read_bytes()
+        writer = """
+import os, sys
+print('ready', flush=True)
+sys.stdin.buffer.readline()
+with open(sys.argv[1], 'wb', buffering=0) as output:
+    output.write(bytes(65536))
+    os.fsync(output.fileno())
+print('written', flush=True)
+sys.stdin.buffer.read()
+"""
+        def counters(pipe):
+            result = {}
+            for line in pipe:
+                if line == b"sample-end\n":
+                    return result
+                key, value = line.strip().split(b"\t")
+                result[key] = value
+            self.fail("Missing process I/O sample end")
+
+        with tempfile.TemporaryDirectory() as root, subprocess.Popen(
+            [sys.executable, "-c", writer, Path(root) / "payload"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        ) as child:
+            self.assertEqual(child.stdout.readline(), b"ready\n")
+            process = Path(f"/proc/{child.pid}")
+            started = int((process / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19])
+            argv = ["/bin/sh", "-s", "--", str(child.pid)]
+            with subprocess.Popen([*argv, str(started)], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as capture:
+                capture.stdin.write(probe)
+                capture.stdin.close()
+                self.assertEqual(capture.stdout.readline(), b"w11term-health-process-io-v1\n")
+                self.assertTrue(capture.stdout.readline().startswith(b"sample\tbefore\t"))
+                before = counters(capture.stdout)
+                self.assertIn(b"wchar", before)
+                child.stdin.write(b"write\n")
+                child.stdin.flush()
+                self.assertEqual(child.stdout.readline(), b"written\n")
+                self.assertTrue(capture.stdout.readline().startswith(b"sample\tafter\t"))
+                after = counters(capture.stdout)
+                self.assertEqual(capture.stdout.read(), b"end\n")
+                self.assertEqual(capture.wait(timeout=7), 0)
+            self.assertGreaterEqual(int(after[b"wchar"]) - int(before[b"wchar"]), 65536)
+            self.assertGreater(int(after[b"syscw"]), int(before[b"syscw"]))
+            self.assertIn(b"write_bytes", after)
+            changed = subprocess.run([*argv, str(started + 1)], input=probe, capture_output=True, timeout=7)
+            self.assertNotEqual(changed.returncode, 0)
+            self.assertIn(b"different process", changed.stderr)
+
     def test_process_threads_samples_live_cpu_and_marks_a_limited_scan(self):
         ssh = ROOT / "src/ssh"
         probe = (ssh / "health-process-identity.sh").read_bytes() + (ssh / "health-process-threads.sh").read_bytes()

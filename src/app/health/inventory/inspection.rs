@@ -437,22 +437,7 @@ impl MainProcess {
                     "handles",
                     process_handles::button(self.visit.clone(), ctx),
                 ));
-                fields.push(KeyedView::new(
-                    "memory",
-                    process_inspection::button(
-                        process_inspection::Kind::Memory,
-                        self.visit.clone(),
-                        ctx,
-                    ),
-                ));
-                fields.push(KeyedView::new(
-                    "threads",
-                    process_inspection::button(
-                        process_inspection::Kind::Threads,
-                        self.visit.clone(),
-                        ctx,
-                    ),
-                ));
+                fields.extend(process_inspection::buttons(&self.visit, ctx));
                 let visit = self.visit.clone();
                 let browse = Button::new()
                     .is_enabled(files_allowed)

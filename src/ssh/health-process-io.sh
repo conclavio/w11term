@@ -1,0 +1,20 @@
+sample_io() {
+    check_process
+    read -r uptime idle < /proc/uptime || fail 'Linux uptime is unavailable.'
+    counters=$(awk '
+        $1 ~ /^(read_bytes|write_bytes|cancelled_write_bytes|rchar|wchar|syscr|syscw):$/ {
+            if (NF != 2 || $2 !~ /^[0-9]+$/) exit 2
+            sub(/:$/, "", $1)
+            printf "%s\t%s\n", $1, $2
+        }
+    ' "$process/io" 2>/dev/null) || fail 'Process I/O counters are unavailable to this SSH account.'
+    [ -n "$counters" ] || fail 'Linux did not report process I/O counters.'
+    check_process
+    printf 'sample\t%s\t%s\n%s\nsample-end\n' "$1" "$uptime" "$counters"
+}
+
+printf '%s\n' w11term-health-process-io-v1
+sample_io before
+sleep 1
+sample_io after
+printf '%s\n' end

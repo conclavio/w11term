@@ -299,6 +299,28 @@ try {
             !(Find-Element ('Measuring thread CPU usage' + [char]0x2026))
     }
     Click-ProcessView 'Back to process details'
+    $ioMode = Join-Path $fixture 'process-io-mode'
+    [IO.File]::WriteAllText($ioMode, 'full')
+    Click-ProcessView 'Inspect process I/O'
+    $null = Wait-Until 'process I/O shows independently measured storage and call rates' {
+        (Find-Element 'I/O rates over 1.00 s') -and (Find-Element 'Storage reads') -and
+            (Find-Element "4.0 KiB/s${dot}8.0 KiB total") -and
+            (Find-Element 'Storage writes accounted') -and (Find-Element "16.0 KiB/s${dot}24.0 KiB total") -and
+            (Find-Element 'Cancelled writeback') -and (Find-Element "32.0 KiB/s${dot}32.0 KiB total") -and
+            (Find-Element "64.0 KiB/s${dot}128.0 KiB total") -and (Find-Element "2.0 calls/s${dot}12 calls total")
+    }
+    [IO.File]::WriteAllText($ioMode, 'rollback')
+    Click-ProcessView 'Refresh process I/O'
+    $null = Wait-Until 'a decreasing counter keeps the total and suppresses only its rate' {
+        (Find-Element "Rate unavailable${dot}100 B total") -and (Find-Element "16.0 KiB/s${dot}24.0 KiB total")
+    }
+    [IO.File]::WriteAllText($ioMode, 'denied')
+    Click-ProcessView 'Refresh process I/O'
+    $null = Wait-Until 'a denied I/O refresh preserves the last reading' {
+        (Find-Element "Rate unavailable${dot}100 B total") -and
+            (Get-NativeTextLabels | Where-Object { $_.StartsWith("Previous reading${dot}") -and $_.Contains('I/O counters are unavailable') })
+    }
+    Click-ProcessView 'Back to process details'
     Click-ProcessView 'Open files and handles'
     $handles = Wait-Until 'file descriptor paths, kernel objects and metadata' {
         if ((Find-Element '4 of 4 handles') -and (Find-Element "Open descriptors${dot}4") -and
@@ -489,7 +511,7 @@ try {
         !(Sessions | Where-Object id -eq $remote)
     }
     Wait-Focus $local
-    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Diagnostics overview' -Submenu 'Diagnostics')
+    Run-Palette 'Diagnostics overview'
     Click-ProcessView ('Open saved diagnostic' + [char]0x2026)
     $openReport = Wait-OwnedDialog 'Open saved diagnostic'
     Enter-OpenDialogPath $openReport (Join-Path $State 'comparison.json')

@@ -2,15 +2,17 @@ use super::*;
 use chrono::{DateTime, FixedOffset, Local};
 use std::num::NonZeroU32;
 use w11term::ssh::health::{
-    Target, process_memory::ProcessMemory, process_threads::ThreadSnapshot,
+    Target, process_io::IoSnapshot, process_memory::ProcessMemory, process_threads::ThreadSnapshot,
 };
 
+mod io;
 mod threads;
 
 #[derive(Clone, Copy)]
 pub enum Kind {
     Memory,
     Threads,
+    Io,
 }
 
 impl Kind {
@@ -18,6 +20,7 @@ impl Kind {
         match self {
             Self::Memory => ("Process memory", "Refresh process memory"),
             Self::Threads => ("Process threads", "Refresh process threads"),
+            Self::Io => ("Process I/O", "Refresh process I/O"),
         }
     }
 
@@ -34,6 +37,9 @@ impl Kind {
             Self::Threads => target
                 .process_threads_blocking(pid, started, canceled)
                 .map(Details::Threads),
+            Self::Io => target
+                .process_io_blocking(pid, started, canceled)
+                .map(Details::Io),
         }
     }
 }
@@ -55,6 +61,7 @@ pub struct Reading {
 enum Details {
     Memory(ProcessMemory),
     Threads(ThreadSnapshot),
+    Io(IoSnapshot),
 }
 
 struct Pending {
@@ -79,7 +86,16 @@ fn dispatch(action: Action) -> Message {
     Message::Health(super::Action::ProcessInspection(action))
 }
 
-pub(super) fn button(kind: Kind, owner: Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+pub(super) fn buttons(owner: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> [KeyedView; 3] {
+    [
+        ("memory", Kind::Memory),
+        ("threads", Kind::Threads),
+        ("io", Kind::Io),
+    ]
+    .map(|(key, kind)| KeyedView::new(key, button(kind, owner.clone(), ctx)))
+}
+
+fn button(kind: Kind, owner: Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
     Button::new()
         .style(ButtonStyle::Subtle)
         .horizontal_alignment(HorizontalAlignment::Left)
@@ -87,6 +103,7 @@ pub(super) fn button(kind: Kind, owner: Arc<()>, ctx: &ViewContext<TerminalApp>)
         .content(match kind {
             Kind::Memory => "Inspect process memory",
             Kind::Threads => "Inspect process threads",
+            Kind::Io => "Inspect process I/O",
         })
 }
 
@@ -139,6 +156,7 @@ impl Browser {
                 caption(match self.kind {
                     Kind::Memory => "Reading process memory…",
                     Kind::Threads => "Measuring thread CPU usage…",
+                    Kind::Io => "Measuring process I/O…",
                 }),
             ));
         }
@@ -166,16 +184,21 @@ impl Browser {
                 Details::Memory(counters) => {
                     views.extend(section(
                         "Resident memory",
-                        counters.resident(),
+                        counters
+                            .resident()
+                            .map(|(label, value)| (label, bytes(value))),
                         "Resident memory counters unavailable",
                     ));
                     views.extend(section(
                         "Proportional and private memory",
-                        counters.rollup(),
+                        counters
+                            .rollup()
+                            .map(|(label, value)| (label, bytes(value))),
                         "Proportional memory unavailable",
                     ));
                 }
                 Details::Threads(threads) => views.extend(self.thread_rows(threads, ctx)),
+                Details::Io(snapshot) => views.extend(io::rows(snapshot)),
             }
         }
         views
@@ -184,11 +207,11 @@ impl Browser {
 
 fn section(
     title: &'static str,
-    counters: impl Iterator<Item = (&'static str, u64)>,
+    counters: impl Iterator<Item = (&'static str, String)>,
     unavailable: &'static str,
 ) -> Vec<KeyedView> {
     let mut rows: Vec<_> = counters
-        .map(|(label, value)| KeyedView::new(label, detail(label, &bytes(value))))
+        .map(|(label, value)| KeyedView::new(label, detail(label, &value)))
         .collect();
     if rows.is_empty() {
         rows.push(KeyedView::new(title, caption(unavailable)));

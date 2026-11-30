@@ -26,6 +26,7 @@ pub use network::{MAX_INTERFACES, NetworkSample, PacketProblemReading, PacketPro
 mod pressure;
 mod process_details;
 pub mod process_handles;
+pub mod process_io;
 pub mod process_memory;
 pub mod process_threads;
 mod processes;
@@ -59,7 +60,7 @@ fn comparable_interval(now: Duration, previous: Duration) -> Option<Duration> {
     (!elapsed.is_zero() && elapsed <= Duration::from_secs(30)).then_some(elapsed)
 }
 
-fn bytes_per_second(delta: u128, elapsed: Duration) -> Option<u64> {
+fn units_per_second(delta: u128, elapsed: Duration) -> Option<u64> {
     u64::try_from(delta * 1_000_000_000 / elapsed.as_nanos()).ok()
 }
 
