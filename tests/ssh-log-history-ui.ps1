@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $mode = Join-Path $fixture 'log-history-mode'
@@ -10,6 +11,7 @@ $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
 $invariant = [Globalization.CultureInfo]::InvariantCulture
 $dot = ' ' + [char]0xb7 + ' '
 $rangeButton = 'Time range' + [char]0x2026
+$dash = [char]0x2013
 
 function Click-History([string]$Name) {
     $scroll = @{ scroll = $null }
@@ -69,8 +71,39 @@ try {
     }
 
     Load-LogRange '2026-01-01T00:05:00Z' '2026-01-01T00:10:00Z' "Container logs${dot}historical range"
+    $null = Wait-Until 'latest page of the large range' {
+        (Find-Element "Lines 19972${dash}20003 of 20003") -and
+            (Read-DisplayedHealthLog $window) -like '*historical docker final marker*'
+    }
     $follow = Find-Element 'Follow log' $button
     if (!$follow -or $follow.Current.IsEnabled) { throw 'Follow should be disabled in a historical range' }
+    Click-History 'First log page'
+    $null = Wait-Until 'first disk-backed page' {
+        (Find-Element "Lines 1${dash}32 of 20003") -and
+            (Read-DisplayedHealthLog $window) -like '*historical docker stdout*'
+    }
+    Click-History 'Later lines'
+    $null = Wait-Until 'next disk-backed page' { Find-Element "Lines 33${dash}64 of 20003" }
+    Click-History 'Earlier lines'
+    $null = Wait-Until 'previous disk-backed page' { Find-Element "Lines 1${dash}32 of 20003" }
+    Click-History 'Last log page'
+    $null = Wait-Until 'jump back to the latest page' { Find-Element "Lines 19972${dash}20003 of 20003" }
+
+    Set-Field 'Find in container logs' 'historical docker'
+    Click-History 'Find'
+    $null = Wait-Until 'whole-range search counts both ends and stderr' { Find-Element "Match 1 of 3${dot}line 1" }
+    Click-History 'Next match'
+    $null = Wait-Until 'seek stderr in the whole-range results' { Find-Element "Match 2 of 3${dot}line 2" }
+    Click-History 'Next match'
+    $null = Wait-Until 'seek to a match beyond the former response limit' {
+        (Find-Element "Match 3 of 3${dot}line 20003") -and
+            (Read-DisplayedHealthLog $window) -like '*historical docker final marker*'
+    }
+    Click-History 'Previous match'
+    $null = Wait-Until 'search can jump back to the earlier match' {
+        (Find-Element "Match 2 of 3${dot}line 2") -and
+            (Read-DisplayedHealthLog $window) -like '*historical docker stderr*'
+    }
     Set-Field 'Find in container logs' 'historical docker stderr'
     Click-History 'Find'
     $null = Wait-Until 'search finds the older Docker event from stderr' {
@@ -79,9 +112,17 @@ try {
 
     [IO.File]::WriteAllText($mode, 'overflow')
     Click-History 'Refresh container logs'
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','history-shell-still-live')
+    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','4','history-shell-still-live')
     $null = Wait-Until 'an oversized range reports a limit and retains the last searchable result' {
         $status = Find-Element "Previous result${dot}Remote SSH Docker log history output exceeds its byte limit"
         $status -and (Find-Element "Match 1 of 1${dot}line 2")
+    } -TimeoutSeconds 32
+    Set-Field 'Find in container logs' 'historical docker final marker'
+    Click-History 'Find'
+    $null = Wait-Until 'the previous capture is still searchable after overflow' {
+        (Find-Element "Match 1 of 1${dot}line 20003") -and
+            (Read-DisplayedHealthLog $window) -like '*historical docker final marker*'
     }
     [IO.File]::WriteAllText($mode, 'ok')
     Click-History 'Recent logs'

@@ -18,7 +18,6 @@ $save = 'Save log snapshot' + [char]0x2026
 $range = 'Time range' + [char]0x2026
 $dot = ' ' + [char]0xb7 + ' '
 $value = [System.Windows.Automation.ValuePattern]::Pattern
-$textPattern = [System.Windows.Automation.TextPattern]::Pattern
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 
 function Click-Log([string]$Name) {
@@ -29,23 +28,6 @@ function Click-Log([string]$Name) {
         if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
         else { $item }
     })
-}
-
-function Displayed-Log {
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-    $byId = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'ssh-inventory-log')
-    $doc = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $byId)
-    $pattern = $null
-    try {
-        if ($doc -and $doc.TryGetCurrentPattern($textPattern, [ref]$pattern) -and $pattern) {
-            $document = $pattern.DocumentRange
-            if ($document) { $document.GetText(-1) }
-        }
-    } catch [System.Windows.Automation.ElementNotAvailableException] {
-        # Live follow can replace the page while UI Automation is reading it.
-        return
-    }
 }
 
 function Open-Save {
@@ -84,7 +66,7 @@ try {
     Click-Log 'Follow log'
     $channel = Wait-LiveLogChannel $followTrace 1
     $null = Wait-Until 'the live log has several pages' {
-        $view = Displayed-Log
+        $view = Read-DisplayedHealthLog $window
         $view -and $view.Contains('retained event 68') -and !$view.Contains('frozen first line')
     }
 
@@ -96,7 +78,7 @@ try {
     $dialog = Open-Save
     [IO.File]::AppendAllText($liveOutput, "arrived after the dialog opened$([char]10)")
     $null = Wait-Until 'the viewer keeps following during save' {
-        $view = Displayed-Log
+        $view = Read-DisplayedHealthLog $window
         $view -and $view.Contains('arrived after the dialog opened')
     }
     $docker = Save-To $dialog (Join-Path $State 'docker-snapshot.txt')
@@ -117,7 +99,7 @@ try {
     Set-RangeField 'Log range before' '2026-07-01T00:10:00Z'
     Click-Log 'Load range'
     $null = Wait-Until 'historical journal loaded' {
-        $view = Displayed-Log
+        $view = Read-DisplayedHealthLog $window
         $view -and $view.Contains('historical journal record')
     }
     $journal = Save-To (Open-Save) (Join-Path $State 'journal-snapshot.txt')

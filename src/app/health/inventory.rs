@@ -103,6 +103,27 @@ impl InventoryTarget {
             Self::Container(id) => Ok(target.follow_container_logs(id.clone())),
         }
     }
+
+    fn log_snapshot(
+        self,
+        target: Target,
+        range: Option<LogRange>,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> anyhow::Result<log::Snapshot> {
+        if let Some(range) = range {
+            let file = match self {
+                Self::Service(unit) => target.service_log_range_blocking(unit, range, &mut cancel),
+                Self::Container(id) => target.container_log_range_blocking(id, range, &mut cancel),
+            }?;
+            log::Snapshot::from_file(file, &mut cancel)
+        } else {
+            let text = match self {
+                Self::Service(unit) => target.service_journal_blocking(unit, cancel),
+                Self::Container(id) => target.container_logs_blocking(id, cancel),
+            }?;
+            Ok(log::Snapshot::new(&text))
+        }
+    }
 }
 
 pub enum Action {
@@ -716,16 +737,9 @@ impl TerminalApp {
         ctx.spawn_background_with_rejection(
             move |_| {
                 let response = match (selection, kind) {
-                    (Some(InventoryTarget::Service(unit)), _) => match range {
-                        Some(range) => target.service_log_range_blocking(unit, range, canceled),
-                        None => target.service_journal_blocking(unit, canceled),
-                    }
-                    .map(|text| Data::Log(log::Snapshot::new(&text), range)),
-                    (Some(InventoryTarget::Container(id)), _) => match range {
-                        Some(range) => target.container_log_range_blocking(id, range, canceled),
-                        None => target.container_logs_blocking(id, canceled),
-                    }
-                    .map(|text| Data::Log(log::Snapshot::new(&text), range)),
+                    (Some(selected), _) => selected
+                        .log_snapshot(target, range, canceled)
+                        .map(|snapshot| Data::Log(snapshot, range)),
                     (None, Kind::Systemd) => target
                         .services_blocking(canceled)
                         .map(|rows| Data::List(rows.into_iter().map(Row::from).collect())),

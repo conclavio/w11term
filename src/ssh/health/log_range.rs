@@ -1,10 +1,14 @@
 use super::Target;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Datelike, Duration, SecondsFormat, Utc};
-use tokio::sync::oneshot;
+use std::fs::File;
+use tokio::{
+    io::{AsyncWriteExt, BufWriter},
+    sync::oneshot,
+};
 
-const OUTPUT_LIMIT: usize = 1024 * 1024;
-const DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+pub const LOG_RANGE_MAX_BYTES: usize = 128 * 1024 * 1024;
+const DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The start is inclusive and the end is exclusive, at whole-second resolution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -54,12 +58,42 @@ impl Target {
         self,
         operation: &'static str,
         command: String,
-        cancel: oneshot::Receiver<()>,
+        cancel: &mut oneshot::Receiver<()>,
         combined: bool,
-    ) -> Result<String> {
-        let bytes =
-            self.read_output(operation, command, DEADLINE, OUTPUT_LIMIT, cancel, combined)?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    ) -> Result<File> {
+        let file = tempfile::tempfile().context("Creating local SSH log storage")?;
+        super::super::NETWORK.block_on(async {
+            let mut output = BufWriter::with_capacity(64 * 1024, tokio::fs::File::from_std(file));
+            let read = async {
+                self.read_on_connection_into(
+                    operation,
+                    command,
+                    DEADLINE,
+                    LOG_RANGE_MAX_BYTES,
+                    combined,
+                    &mut output,
+                )
+                .await?;
+                output
+                    .flush()
+                    .await
+                    .context("Writing local SSH log storage")?;
+                Ok(output.into_inner().into_std().await)
+            };
+            tokio::select! {
+                biased;
+                _ = cancel => bail!("{operation} was canceled"),
+                result = read => result,
+            }
+        })
+    }
+}
+
+impl super::triage::DiagnosticStdout for BufWriter<tokio::fs::File> {
+    async fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        self.write_all(bytes)
+            .await
+            .context("Writing local SSH log storage")
     }
 }
 

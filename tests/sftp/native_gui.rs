@@ -6556,7 +6556,7 @@ async fn native_ssh_log_history_uses_absolute_ranges_and_bounds_output() {
     fs::write(root.join("docker-id"), selected).unwrap();
     fs::write(root.join("docker-list"), container.to_string()).unwrap();
     for (name, value) in [
-        ("log-history-mode", "ok"),
+        ("log-history-mode", "large"),
         ("log-history-trace", ""),
         ("pty-trace", ""),
         ("services-mode", "ok"),

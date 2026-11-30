@@ -1,10 +1,8 @@
 use super::*;
+use crate::app::log_index::{Direction, Index, PAGE_LINES, Page, Stats};
 use crate::app::log_text::{self, Query, TimestampFormat};
-use index::{Direction, Index, PAGE_LINES, Page, Stats};
 use std::{cell::OnceCell, sync::Mutex};
 use w11term::sftp::{LogChange, LogOutput, LogReport, LogVersion};
-
-mod index;
 
 const POLL_MS: u32 = 1500;
 

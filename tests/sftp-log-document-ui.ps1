@@ -30,11 +30,8 @@ function Click([string]$Name) {
 
 function Wait-Log([string]$Marker) {
     $null = Wait-Until "log lines include '$Marker'" {
-        $field = Find-Element 'Log lines'
-        if ($field -and $field.Current.AutomationId -eq 'sftp-log-lines') {
-            $text = $field.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
-            $text.Contains($Marker)
-        }
+        $text = Read-NativeDocumentText (Find-Element 'Log lines')
+        $text -and $text.Contains($Marker)
     }
 }
 

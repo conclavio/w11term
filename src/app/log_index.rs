@@ -10,7 +10,7 @@ use w11term::sftp::TransferCancel;
 
 const STRIDE: usize = 256;
 pub(super) const PAGE_LINES: usize = 48;
-const LINE_LIMIT: usize = 64 * 1024;
+pub(super) const LINE_LIMIT: usize = 64 * 1024;
 const DISPLAY_LIMIT: usize = 2048;
 
 pub(super) struct Index {
@@ -38,7 +38,7 @@ struct Scan {
 type LogReader = Take<BufReader<File>>;
 
 impl Scan {
-    fn consume(&mut self, bytes: &[u8], offsets: &mut Vec<u64>) -> Result<()> {
+    fn consume(&mut self, bytes: &[u8], offsets: &mut Vec<u64>, reject_nul: bool) -> Result<()> {
         for (i, &byte) in bytes.iter().enumerate() {
             if byte == b'\n' {
                 let newline = self.bytes + i as u64;
@@ -48,7 +48,7 @@ impl Scan {
                 if self.complete.is_multiple_of(STRIDE) {
                     offsets.push(self.line_start);
                 }
-            } else if byte == 0 {
+            } else if byte == 0 && reject_nul {
                 anyhow::bail!("The remote file contains NUL bytes");
             }
         }
@@ -85,17 +85,32 @@ fn check_cancel(cancel: &TransferCancel) -> Result<()> {
 
 impl Index {
     pub(super) fn build(source: Arc<File>, cancel: &TransferCancel) -> Result<Self> {
+        Self::build_checked(source, true, || check_cancel(cancel))
+    }
+
+    pub(super) fn build_log_range(
+        source: Arc<File>,
+        check: impl FnMut() -> Result<()>,
+    ) -> Result<Self> {
+        Self::build_checked(source, false, check)
+    }
+
+    fn build_checked(
+        source: Arc<File>,
+        reject_nul: bool,
+        mut check: impl FnMut() -> Result<()>,
+    ) -> Result<Self> {
         let mut reader = BufReader::with_capacity(64 * 1024, source.try_clone()?);
         reader.seek(SeekFrom::Start(0))?;
         let mut offsets = vec![0];
         let mut scan = Scan::default();
         loop {
-            check_cancel(cancel)?;
+            check()?;
             let bytes = reader.fill_buf()?;
             if bytes.is_empty() {
                 break;
             }
-            scan.consume(bytes, &mut offsets)?;
+            scan.consume(bytes, &mut offsets, reject_nul)?;
             let consumed = bytes.len();
             reader.consume(consumed);
         }
@@ -119,7 +134,7 @@ impl Index {
             if bytes.is_empty() {
                 break;
             }
-            scan.consume(bytes, &mut offsets)?;
+            scan.consume(bytes, &mut offsets, true)?;
             ensure!(
                 scan.bytes <= size,
                 "Log update exceeded the reported length"
@@ -142,6 +157,32 @@ impl Index {
 
     pub(super) fn stats(&self) -> Stats {
         self.scan.stats()
+    }
+
+    pub(super) fn visit_lines(
+        &self,
+        range: Range<usize>,
+        limit: usize,
+        cancel: &TransferCancel,
+        mut visit: impl FnMut(usize, &[u8], bool),
+    ) -> Result<()> {
+        let end = range.end.min(self.stats().lines);
+        if range.start >= end {
+            return Ok(());
+        }
+        let mut reader = self.reader_at(range.start, cancel)?;
+        let mut bytes = Vec::new();
+        for line in range.start..end {
+            let clipped = read_line(&mut reader, &mut bytes, limit, cancel)?;
+            visit(line, &bytes, clipped);
+        }
+        Ok(())
+    }
+
+    pub(super) fn reader(&self) -> Result<impl BufRead> {
+        let mut file = self.source.try_clone()?;
+        file.seek(SeekFrom::Start(0))?;
+        Ok(BufReader::with_capacity(64 * 1024, file).take(self.scan.bytes))
     }
 
     fn reader_at(&self, line: usize, cancel: &TransferCancel) -> Result<LogReader> {

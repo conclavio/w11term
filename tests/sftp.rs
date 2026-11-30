@@ -547,8 +547,9 @@ impl server::Handler for Peer {
             let handle = s.handle();
             tokio::spawn(async move {
                 if mode == "overflow" {
-                    for _ in 0..33 {
-                        if handle.data(c, vec![b'x'; 32 * 1024]).await.is_err() {
+                    const CHUNK: usize = 64 * 1024;
+                    for _ in 0..=w11term::ssh::health::LOG_RANGE_MAX_BYTES / CHUNK {
+                        if handle.data(c, vec![b'x'; CHUNK]).await.is_err() {
                             return;
                         }
                     }
@@ -566,6 +567,22 @@ impl server::Handler for Peer {
                             b"2026-01-01T00:09:59.999999999Z historical docker stderr\n".to_vec(),
                         )
                         .await;
+                    if mode == "large" {
+                        let batch = b"Historical output with enough data to span the original response limit and many pages.\n"
+                            .repeat(250);
+                        for _ in 0..80 {
+                            if handle.data(c, batch.clone()).await.is_err() {
+                                return;
+                            }
+                        }
+                        let _ = handle
+                            .data(
+                                c,
+                                b"2026-01-01T00:09:59.999999999Z historical docker final marker\n"
+                                    .to_vec(),
+                            )
+                            .await;
+                    }
                 } else {
                     let _ = handle
                         .data(

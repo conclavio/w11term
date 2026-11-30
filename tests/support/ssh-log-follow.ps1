@@ -26,3 +26,10 @@ function Local-LogTimestamp([string]$Timestamp, [string]$Fraction = '') {
     $localTime = [DateTimeOffset]::Parse($Timestamp, $invariant).ToLocalTime()
     $localTime.ToString('yyyy-MM-ddTHH:mm:ss', $invariant) + $Fraction + $localTime.ToString('zzz', $invariant)
 }
+
+function Read-DisplayedHealthLog([IntPtr]$Window) {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($Window)
+    $byId = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'ssh-inventory-log')
+    Read-NativeDocumentText ($root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $byId))
+}

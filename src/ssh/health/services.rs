@@ -119,8 +119,8 @@ impl Target {
         self,
         unit: ServiceUnit,
         range: LogRange,
-        cancel: oneshot::Receiver<()>,
-    ) -> Result<String> {
+        cancel: &mut oneshot::Receiver<()>,
+    ) -> Result<std::fs::File> {
         self.read_log_range(
             "SSH service journal history",
             unit.journal_query("", &range.journal_options())?,

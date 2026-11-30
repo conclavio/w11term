@@ -46,8 +46,13 @@ impl Capture {
             writeln!(output, "Some live lines were shortened")?;
         }
         writeln!(output)?;
-        for line in &*self.snapshot.lines {
-            writeln!(output, "{}", self.timestamps.for_line(line))?;
+        match &self.snapshot.lines {
+            Lines::InMemory(lines) => {
+                for line in lines.iter() {
+                    writeln!(output, "{}", self.timestamps.for_line(line))?;
+                }
+            }
+            Lines::Indexed(snapshot) => snapshot.write(&mut output, self.timestamps)?,
         }
         output.flush()
     }

@@ -114,8 +114,22 @@ function Read-ClipboardFixture {
     try { $reader.ReadToEnd() } finally { $reader.Dispose() }
 }
 
-function Wait-Until([string]$Description, [scriptblock]$Probe) {
-    $until = [DateTime]::UtcNow.AddSeconds(15)
+function Read-NativeDocumentText([System.Windows.Automation.AutomationElement]$Element) {
+    try {
+        $pattern = $null
+        $textPattern = [System.Windows.Automation.TextPattern]::Pattern
+        if ($Element -and $Element.TryGetCurrentPattern($textPattern, [ref]$pattern) -and $pattern) {
+            $document = $pattern.DocumentRange
+            if ($document) { $document.GetText(-1) }
+        }
+    } catch [System.Windows.Automation.ElementNotAvailableException] {
+        # A viewer can replace the text element while automation is reading it.
+        return
+    }
+}
+
+function Wait-Until([string]$Description, [scriptblock]$Probe, [int]$TimeoutSeconds = 15) {
+    $until = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     do {
         if ($app.HasExited) { throw "w11term exited while waiting for $Description" }
         $answer = & $Probe

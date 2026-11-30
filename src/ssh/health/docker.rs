@@ -121,8 +121,8 @@ impl Target {
         self,
         id: ContainerId,
         range: LogRange,
-        cancel: oneshot::Receiver<()>,
-    ) -> Result<String> {
+        cancel: &mut oneshot::Receiver<()>,
+    ) -> Result<std::fs::File> {
         self.read_log_range(
             "SSH Docker log history",
             format!(

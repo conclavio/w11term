@@ -18,7 +18,7 @@ pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
 pub use disk::{RemotePath, Usage as DiskUsage};
 pub use docker::{CONTAINER_LOG_LINES, Container, ContainerId};
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
-pub use log_range::LogRange;
+pub use log_range::{LOG_RANGE_MAX_BYTES, LogRange};
 pub use network::{MAX_INTERFACES, NetworkSample, PacketProblemReading, PacketProblems};
 mod pressure;
 mod processes;
@@ -151,26 +151,30 @@ impl Target {
         limit: usize,
         combined: bool,
     ) -> Result<Vec<u8>> {
+        let mut stdout = Vec::new();
+        self.read_on_connection_into(operation, command, deadline, limit, combined, &mut stdout)
+            .await?;
+        Ok(stdout)
+    }
+
+    async fn read_on_connection_into(
+        &self,
+        operation: &'static str,
+        command: String,
+        deadline: Duration,
+        limit: usize,
+        combined: bool,
+        stdout: &mut impl triage::DiagnosticStdout,
+    ) -> Result<()> {
         let mut lease = self.lease.clone();
         let link = &self.link;
         let sample = async {
             let _permit = link.lock_health().await;
-            let mut stdout = Vec::new();
-            if combined {
-                triage::read_diagnostic_streams(
-                    link,
-                    operation,
-                    command,
-                    limit,
-                    &mut stdout,
-                    None,
-                    true,
-                )
-                .await?;
-            } else {
-                triage::read_diagnostic(link, operation, command, limit, &mut stdout, None).await?;
-            }
-            Ok(stdout)
+            triage::read_diagnostic_streams(
+                link, operation, command, limit, stdout, None, combined,
+            )
+            .await?;
+            Ok(())
         };
         tokio::select! {
             biased;
