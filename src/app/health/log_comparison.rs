@@ -1,16 +1,16 @@
 use super::*;
 use crate::app::log_text::Query;
-use anyhow::Context;
-use data::{Capture, Category, Comparison, Group, Row, Sort, Table};
 use std::path::PathBuf;
 use w11term::{
     diagnostic_history::Kind,
     diagnostic_text::{safe_text, signed_delta},
     sftp::TransferCancel,
-    ssh::health::log_snapshot::Scope,
+    ssh::health::log_snapshot::{
+        Scope,
+        comparison::{Capture, Category, Comparison, Group, JsonRows, Row, Sort, Table},
+    },
 };
 
-mod data;
 mod report;
 
 pub(super) const TITLE: &str = "SSH log comparison";
@@ -138,15 +138,7 @@ struct Selection {
 
 impl Selection {
     fn table(&self, model: &Comparison, cancel: &TransferCancel) -> anyhow::Result<Arc<Table>> {
-        let group = if self.swapped {
-            self.group.swapped()
-        } else {
-            self.group
-        };
-        let pattern = (!self.filter.text.is_empty())
-            .then(|| self.filter.compile().context("Invalid message filter"))
-            .transpose()?;
-        model.matching_table(group, self.sort, pattern.as_ref(), cancel)
+        model.view_table(self.group, self.sort, &self.filter, self.swapped, cancel)
     }
 
     fn sides(&self) -> [usize; 2] {

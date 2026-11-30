@@ -1,56 +1,16 @@
 //! Shared search options and rendering for captured SSH log text.
-use anyhow::{Result, ensure};
-use regex::{Regex, RegexBuilder};
 use std::sync::LazyLock;
 use windows_reactor::{
     AutomationExt, Color, RichText, RichTextBlock, RichTextInline, RichTextRun, TextWrapping,
 };
 
-mod time;
-pub(super) use time::{TimestampFormat, without_timestamp};
-
-const QUERY_LIMIT: usize = 4096;
+pub(super) use w11term::ssh::health::log_snapshot::text::{Query, TimestampFormat};
 const LOG_FONT: &str = "Consolas";
 const MUTED: Color = Color::rgb(160, 175, 190);
 const MATCH: Color = Color::rgb(134, 199, 255);
 const ERROR: Color = Color::rgb(255, 157, 161);
 const WARNING: Color = Color::rgb(247, 203, 119);
 const INFO: Color = Color::rgb(131, 211, 181);
-
-#[derive(Clone, Default, Eq, PartialEq)]
-pub(super) struct Query {
-    pub(super) text: String,
-    pub(super) regex: bool,
-    pub(super) match_case: bool,
-}
-
-impl Query {
-    pub(super) fn mode_label(&self) -> &'static str {
-        if self.regex { "Regex" } else { "Literal" }
-    }
-
-    pub(super) fn case_label(&self) -> &'static str {
-        if self.match_case {
-            "Match case"
-        } else {
-            "Ignore case"
-        }
-    }
-
-    pub(super) fn compile(&self) -> Result<Regex> {
-        ensure!(!self.text.is_empty(), "Enter text to find");
-        ensure!(self.text.len() <= QUERY_LIMIT, "Search is limited to 4 KiB");
-        let pattern = if self.regex {
-            self.text.clone()
-        } else {
-            regex::escape(&self.text)
-        };
-        Ok(RegexBuilder::new(&pattern)
-            .case_insensitive(!self.match_case)
-            .size_limit(1024 * 1024)
-            .build()?)
-    }
-}
 
 pub(super) fn view(
     name: &str,

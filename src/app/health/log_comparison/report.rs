@@ -2,8 +2,6 @@ use super::*;
 use std::io::{self, BufWriter, Write};
 use w11term::{diagnostic_text::markdown_literal, ssh::health::JournalSeverity};
 
-mod json;
-
 const MENU: &str = "Export log comparison";
 const ALL: &str = "Export all changes…";
 const CURRENT: &str = "Export current results…";
@@ -130,6 +128,24 @@ impl Report {
 
     fn counts(&self) -> [usize; 3] {
         Category::ALL.map(|category| self.table(category).len)
+    }
+
+    fn write_json(&self, output: impl Write) -> io::Result<()> {
+        let rows = match &self.rows {
+            ReportRows::All => JsonRows::All,
+            ReportRows::Current {
+                group,
+                filter,
+                sort,
+                table,
+            } => JsonRows::Current {
+                group: *group,
+                filter,
+                sort: *sort,
+                table,
+            },
+        };
+        self.model.write_json(output, self.sides[0] == 1, rows)
     }
 
     fn sections(&self, mut visit: impl FnMut(Group, &Table) -> io::Result<()>) -> io::Result<()> {

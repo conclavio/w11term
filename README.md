@@ -1056,6 +1056,8 @@ Under **Message grouping**, enter a regex that matches variable parts such as re
 
 Use **Export log comparison** to save Markdown or JSON. **Export all changes** includes every category in message order. **Export current results** includes all pages of the selected category in the chosen sort order and records the applied filter and its options. Both formats include the source order, capture coverage, and time range in the viewing machine’s Windows time zone. Each bound includes its own date and offset, including across a daylight-saving transition. [JSON report fields](CONTROL.md#ssh-log-comparison-json)
 
+Run `w11term-cli compare-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle to produce the same JSON offline. [CLI options and JSON fields](CONTROL.md#ssh-log-comparison-json)
+
 Choose **Save reopenable log comparison** from the same menu to save one `.w11log` file with both original snapshots in the displayed Before and After order. The file includes the full log contents. Open it offline with **Open saved diagnostic…**, from recent diagnostics, or with `w11term --open-health-log-comparison PATH`. You can still open a changed message in its source snapshot.
 
 ## Forward a local port

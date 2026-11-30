@@ -21,6 +21,8 @@ mod dotfile_profiles;
 mod dotfiles;
 #[path = "w11term-cli/health.rs"]
 mod health;
+#[path = "w11term-cli/logs.rs"]
+mod logs;
 #[path = "w11term-cli/offline.rs"]
 mod offline;
 #[path = "w11term-cli/packet_capture.rs"]
@@ -373,6 +375,7 @@ async fn main() -> ExitCode {
         );
         println!("{}", health::COMPARE_HELP);
         println!("{}", health::COMPARE_HISTORY_HELP);
+        println!("{}", logs::HELP);
         println!("{}", health::CHECK_HELP);
         println!("{}", health::CHECK_HISTORY_HELP);
         println!("{}", triage::COMPARE_HELP);

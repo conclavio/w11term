@@ -1,8 +1,10 @@
-use crate::app::{
-    health::inventory::saved_log::{open_read_only, open_snapshot_file, reopen_snapshot_source},
-    log_index::{LINE_LIMIT, read_line},
-    log_text::without_timestamp,
+use super::{
+    Header, archive,
+    file::{open_read_only, open_snapshot_file, reopen_snapshot_source},
+    grouping,
+    text::{LINE_LIMIT, Query, read_line, without_timestamp},
 };
+use crate::sftp::TransferCancel;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -15,10 +17,8 @@ use std::{
     sync::Arc,
 };
 use tempfile::{NamedTempFile, TempDir, TempPath};
-use w11term::{
-    sftp::TransferCancel,
-    ssh::health::log_snapshot::{Header, archive, grouping},
-};
+mod json;
+pub use json::JsonRows;
 
 const SORT_BYTES: usize = 8 * 1024 * 1024;
 const SORT_GROUPS: usize = 32_768;
@@ -26,16 +26,16 @@ const MERGE_FILES: usize = 16;
 const INDEX_STRIDE: usize = 128;
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
-pub(super) enum Sort {
+pub enum Sort {
     #[default]
     Message,
     Largest,
 }
 
 impl Sort {
-    pub(super) const ALL: [Self; 2] = [Self::Message, Self::Largest];
+    pub const ALL: [Self; 2] = [Self::Message, Self::Largest];
 
-    pub(super) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Message => "Message text",
             Self::Largest => "Largest change first",
@@ -52,16 +52,16 @@ impl Sort {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum Category {
+pub enum Category {
     New,
     Missing,
     Frequency,
 }
 
 impl Category {
-    pub(super) const ALL: [Self; 3] = [Self::New, Self::Missing, Self::Frequency];
+    pub const ALL: [Self; 3] = [Self::New, Self::Missing, Self::Frequency];
 
-    pub(super) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::New => "New messages",
             Self::Missing => "Missing messages",
@@ -85,7 +85,7 @@ impl Category {
         }
     }
 
-    pub(super) fn swapped(self) -> Self {
+    pub fn swapped(self) -> Self {
         match self {
             Self::New => Self::Missing,
             Self::Missing => Self::New,
@@ -95,27 +95,27 @@ impl Category {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum Group {
+pub enum Group {
     All,
     Category(Category),
 }
 
 impl Group {
-    pub(super) const CHOICES: [Self; 4] = [
+    pub const CHOICES: [Self; 4] = [
         Self::All,
         Self::Category(Category::New),
         Self::Category(Category::Missing),
         Self::Category(Category::Frequency),
     ];
 
-    pub(super) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::All => "All changes",
             Self::Category(category) => category.label(),
         }
     }
 
-    pub(super) fn swapped(self) -> Self {
+    pub fn swapped(self) -> Self {
         match self {
             Self::All => Self::All,
             Self::Category(category) => Self::Category(category.swapped()),
@@ -124,9 +124,9 @@ impl Group {
 }
 
 #[derive(Default, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
-pub(super) struct Counts {
-    pub(super) count: [usize; 2],
-    pub(super) first: [usize; 2],
+pub struct Counts {
+    pub count: [usize; 2],
+    pub first: [usize; 2],
 }
 
 impl Counts {
@@ -159,13 +159,13 @@ impl Counts {
 }
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Row {
-    pub(super) message: String,
-    pub(super) occurrences: Counts,
+pub struct Row {
+    pub message: String,
+    pub occurrences: Counts,
 }
 
 impl Row {
-    pub(super) fn category(&self, swapped: bool) -> Option<Category> {
+    pub fn category(&self, swapped: bool) -> Option<Category> {
         let category = self.occurrences.category()?;
         Some(if swapped {
             category.swapped()
@@ -174,21 +174,21 @@ impl Row {
         })
     }
 
-    pub(super) fn change_label(&self, swapped: bool) -> Option<&'static str> {
+    pub fn change_label(&self, swapped: bool) -> Option<&'static str> {
         self.category(swapped).map(Category::row_label)
     }
 }
 
-pub(super) struct Capture {
-    pub(super) path: PathBuf,
-    pub(super) file: Arc<File>,
-    pub(super) header: Header,
-    pub(super) compared: usize,
-    pub(super) skipped: usize,
+pub struct Capture {
+    pub path: PathBuf,
+    pub file: Arc<File>,
+    pub header: Header,
+    pub compared: usize,
+    pub skipped: usize,
 }
 
 impl Capture {
-    pub(super) fn name(&self) -> String {
+    pub fn name(&self) -> String {
         self.path
             .file_name()
             .unwrap_or(self.path.as_os_str())
@@ -197,10 +197,10 @@ impl Capture {
     }
 }
 
-pub(super) struct Comparison {
-    pub(super) captures: [Capture; 2],
-    pub(super) unchanged: usize,
-    pub(super) grouping: Option<String>,
+pub struct Comparison {
+    pub captures: [Capture; 2],
+    pub unchanged: usize,
+    pub grouping: Option<String>,
     tables: [Arc<Table>; 3],
     bundle: Option<Arc<Bundle>>,
 }
@@ -232,11 +232,19 @@ impl Input {
 }
 
 impl Comparison {
-    pub(super) fn open(paths: [PathBuf; 2], cancel: &TransferCancel) -> Result<Self> {
-        Self::compare(paths, None, cancel, SORT_GROUPS)
+    pub fn open(paths: [PathBuf; 2], cancel: &TransferCancel) -> Result<Self> {
+        Self::open_grouped(paths, None, cancel)
     }
 
-    pub(super) fn open_archive(path: PathBuf, cancel: &TransferCancel) -> Result<Self> {
+    pub fn open_grouped(
+        paths: [PathBuf; 2],
+        pattern: Option<String>,
+        cancel: &TransferCancel,
+    ) -> Result<Self> {
+        Self::compare(paths, pattern, cancel, SORT_GROUPS)
+    }
+
+    pub fn open_archive(path: PathBuf, cancel: &TransferCancel) -> Result<Self> {
         let file = open_read_only(&path).context("Opening the SSH log comparison file")?;
         let archive::Contents {
             names,
@@ -257,7 +265,7 @@ impl Comparison {
         Ok(model)
     }
 
-    pub(super) fn regroup(&self, pattern: Option<String>, cancel: &TransferCancel) -> Result<Self> {
+    pub fn regroup(&self, pattern: Option<String>, cancel: &TransferCancel) -> Result<Self> {
         let [before, after] = &self.captures;
         let mut model = Self::build(
             [Input::reopen(before)?, Input::reopen(after)?],
@@ -269,11 +277,11 @@ impl Comparison {
         Ok(model)
     }
 
-    pub(super) fn archive_path(&self) -> Option<&Path> {
+    pub fn archive_path(&self) -> Option<&Path> {
         self.bundle.as_ref().map(|bundle| bundle.path.as_path())
     }
 
-    pub(super) fn write_archive(&self, output: &mut impl Write, order: [usize; 2]) -> Result<()> {
+    pub fn write_archive(&self, output: &mut impl Write, order: [usize; 2]) -> Result<()> {
         let [before, after] = order.map(|side| &self.captures[side]);
         archive::write(
             output,
@@ -346,11 +354,26 @@ impl Comparison {
         })
     }
 
-    pub(super) fn table(&self, category: Category) -> &Arc<Table> {
+    pub fn table(&self, category: Category) -> &Arc<Table> {
         &self.tables[category.index()]
     }
 
-    pub(super) fn matching_table(
+    pub fn view_table(
+        &self,
+        group: Group,
+        sort: Sort,
+        filter: &Query,
+        swapped: bool,
+        cancel: &TransferCancel,
+    ) -> Result<Arc<Table>> {
+        let group = if swapped { group.swapped() } else { group };
+        let pattern = (!filter.text.is_empty())
+            .then(|| filter.compile().context("Invalid message filter"))
+            .transpose()?;
+        self.matching_table(group, sort, pattern.as_ref(), cancel)
+    }
+
+    fn matching_table(
         &self,
         group: Group,
         sort: Sort,
@@ -614,19 +637,14 @@ fn merge(
     Ok(())
 }
 
-pub(super) struct Table {
+pub struct Table {
     path: TempPath,
     checkpoints: Vec<u64>,
-    pub(super) len: usize,
+    pub len: usize,
 }
 
 impl Table {
-    pub(super) fn page(
-        &self,
-        first: usize,
-        size: usize,
-        cancel: &TransferCancel,
-    ) -> Result<Vec<Row>> {
+    pub fn page(&self, first: usize, size: usize, cancel: &TransferCancel) -> Result<Vec<Row>> {
         if first >= self.len {
             return Ok(Vec::new());
         }
@@ -644,7 +662,7 @@ impl Table {
         Ok(rows)
     }
 
-    pub(super) fn visit(
+    pub fn visit(
         &self,
         cancel: &TransferCancel,
         mut visit: impl FnMut(Row) -> Result<()>,
@@ -748,8 +766,8 @@ fn check_cancel(cancel: &TransferCancel) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::MAGIC;
     use super::*;
-    use w11term::ssh::health::log_snapshot::MAGIC;
 
     #[test]
     fn combines_counts_and_first_lines_across_many_spills_and_pages() -> Result<()> {

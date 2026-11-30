@@ -1,15 +1,23 @@
+use crate::sftp::TransferCancel;
+use anyhow::{Context, Result, ensure};
+use regex::{Regex, RegexBuilder};
+use std::io::BufRead;
+
+pub const LINE_LIMIT: usize = 64 * 1024;
+const QUERY_LIMIT: usize = 4096;
+
 use chrono::{DateTime, FixedOffset, Local, TimeZone};
 use std::{borrow::Cow, fmt::Display, sync::LazyLock};
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
-pub(in crate::app) enum TimestampFormat {
+pub enum TimestampFormat {
     #[default]
     Windows,
     Server,
 }
 
 impl TimestampFormat {
-    pub(in crate::app) fn for_line(self, line: &str) -> Cow<'_, str> {
+    pub fn for_line(self, line: &str) -> Cow<'_, str> {
         match self {
             Self::Windows => in_zone(line, &Local),
             Self::Server => Cow::Borrowed(line),
@@ -39,7 +47,7 @@ where
     .into()
 }
 
-pub(in crate::app) fn without_timestamp(line: &str) -> &str {
+pub fn without_timestamp(line: &str) -> &str {
     let Some((parts, _)) = timestamp_prefix(line) else {
         return line;
     };
@@ -84,6 +92,74 @@ fn timestamp_prefix(line: &str) -> Option<(regex::Captures<'_>, DateTime<FixedOf
         .or_else(|_| DateTime::parse_from_str(stamp.as_str(), format))
         .ok()?;
     Some((parts, instant))
+}
+
+#[derive(Clone, Default, Eq, PartialEq)]
+pub struct Query {
+    pub text: String,
+    pub regex: bool,
+    pub match_case: bool,
+}
+
+impl Query {
+    pub fn mode_label(&self) -> &'static str {
+        if self.regex { "Regex" } else { "Literal" }
+    }
+
+    pub fn case_label(&self) -> &'static str {
+        if self.match_case {
+            "Match case"
+        } else {
+            "Ignore case"
+        }
+    }
+
+    pub fn compile(&self) -> Result<Regex> {
+        ensure!(!self.text.is_empty(), "Enter text to find");
+        ensure!(self.text.len() <= QUERY_LIMIT, "Search is limited to 4 KiB");
+        let pattern = if self.regex {
+            self.text.clone()
+        } else {
+            regex::escape(&self.text)
+        };
+        Ok(RegexBuilder::new(&pattern)
+            .case_insensitive(!self.match_case)
+            .size_limit(1024 * 1024)
+            .build()?)
+    }
+}
+
+// Drain even an arbitrarily long line with a fixed-size working buffer.
+pub fn read_line(
+    reader: &mut impl BufRead,
+    output: &mut Vec<u8>,
+    limit: usize,
+    cancel: &TransferCancel,
+) -> Result<bool> {
+    output.clear();
+    let mut length = 0usize;
+    loop {
+        ensure!(!cancel.is_cancelled(), "Log request cancelled");
+        let buffer = reader
+            .fill_buf()
+            .context("Could not read the log snapshot")?;
+        if buffer.is_empty() {
+            break;
+        }
+        let end = buffer.iter().position(|byte| *byte == b'\n');
+        let chunk = end.unwrap_or(buffer.len());
+        let copy = chunk.min(limit.saturating_sub(output.len()));
+        output.extend_from_slice(&buffer[..copy]);
+        length += chunk;
+        reader.consume(chunk + usize::from(end.is_some()));
+        if end.is_some() {
+            break;
+        }
+    }
+    if length <= limit && output.last() == Some(&b'\r') {
+        output.pop();
+    }
+    Ok(length > limit)
 }
 
 #[cfg(test)]

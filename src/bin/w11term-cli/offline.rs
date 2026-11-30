@@ -1,5 +1,5 @@
 use super::{
-    command_reference, cpu_profile, dotfile_profiles, dotfiles, health, packet_capture,
+    command_reference, cpu_profile, dotfile_profiles, dotfiles, health, logs, packet_capture,
     syscall_capture, tool_bundles, triage, workspace_file,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -97,6 +97,7 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         triage::COMPARE_VERB => (triage::COMPARE_HELP, triage::compare_files),
         health::COMPARE_VERB => (health::COMPARE_HELP, health::compare_files),
         health::COMPARE_HISTORY_VERB => (health::COMPARE_HISTORY_HELP, health::compare_histories),
+        logs::VERB => (logs::HELP, logs::compare_files),
         packet_capture::INSPECT_VERB => {
             (packet_capture::INSPECT_HELP, packet_capture::inspect_file)
         }

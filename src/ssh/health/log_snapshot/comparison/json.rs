@@ -1,23 +1,49 @@
+use super::super::{Clock, Scope};
 use super::*;
+use crate::ssh::health::JournalSeverity;
 use chrono::{Local, SecondsFormat};
 use serde::Serialize;
 use serde_json::{Value, json};
-use w11term::ssh::health::log_snapshot::Clock;
+use std::io;
 
-impl Report {
-    pub(super) fn write_json(&self, mut output: impl Write) -> io::Result<()> {
-        let [before, after] = self.sides;
-        let [new, missing, frequency] = self.counts();
+pub enum JsonRows<'a> {
+    All,
+    Current {
+        group: Group,
+        filter: &'a Query,
+        sort: Sort,
+        table: &'a Table,
+    },
+}
+
+impl Comparison {
+    pub fn write_json(
+        &self,
+        mut output: impl Write,
+        swapped: bool,
+        rows: JsonRows<'_>,
+    ) -> io::Result<()> {
+        let sides = if swapped { [1, 0] } else { [0, 1] };
+        let [before, after] = sides;
+        let ordered = Category::ALL.map(|category| {
+            let category = if swapped {
+                category.swapped()
+            } else {
+                category
+            };
+            self.table(category).as_ref()
+        });
+        let [new, missing, frequency] = ordered.map(|table| table.len);
         let metadata = json!({
-            "view": view_metadata(&self.rows),
-            "grouping_regex": self.model.grouping.as_deref(),
-            "before": capture_metadata(&self.model.captures[before]),
-            "after": capture_metadata(&self.model.captures[after]),
+            "view": view_metadata(&rows),
+            "grouping_regex": self.grouping.as_deref(),
+            "before": capture_metadata(&self.captures[before]),
+            "after": capture_metadata(&self.captures[after]),
             "counts": {
                 "new": new,
                 "missing": missing,
                 "frequency": frequency,
-                "unchanged": self.model.unchanged,
+                "unchanged": self.unchanged,
             },
         });
         output
@@ -26,15 +52,18 @@ impl Report {
         output.write_all(b",\"rows\":[")?;
         let cancel = TransferCancel::default();
         let mut first = true;
-        self.sections(|_, table| {
+        let tables: &[&Table] = match &rows {
+            JsonRows::All => &ordered,
+            JsonRows::Current { table, .. } => std::slice::from_ref(table),
+        };
+        for table in tables {
             table
                 .visit(&cancel, |row| {
                     let category = row
-                        .category(before == 1)
+                        .category(swapped)
                         .context("A comparison row has no change category")?;
-                    let [before_count, after_count] =
-                        self.sides.map(|side| row.occurrences.count[side]);
-                    let [before_line, after_line] = self.sides.map(|side| {
+                    let [before_count, after_count] = sides.map(|side| row.occurrences.count[side]);
+                    let [before_line, after_line] = sides.map(|side| {
                         let line = row.occurrences.first[side];
                         (line != 0).then_some(line)
                     });
@@ -57,8 +86,8 @@ impl Report {
                     )?;
                     Ok(())
                 })
-                .map_err(io::Error::other)
-        })?;
+                .map_err(io::Error::other)?;
+        }
         output.write_all(b"\n]}\n")?;
         output.flush()
     }
@@ -83,15 +112,15 @@ fn category_code(category: Category) -> &'static str {
     }
 }
 
-fn view_metadata(rows: &ReportRows) -> Value {
+fn view_metadata(rows: &JsonRows<'_>) -> Value {
     match rows {
-        ReportRows::All => json!({
+        JsonRows::All => json!({
             "scope": "all",
             "category": null,
             "order": "category_then_message",
             "filter": null,
         }),
-        ReportRows::Current {
+        JsonRows::Current {
             group,
             filter,
             sort,

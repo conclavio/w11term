@@ -1,16 +1,16 @@
 use crate::app::log_text::{Query, TimestampFormat};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Take, Write},
     ops::Range,
     sync::Arc,
 };
-use w11term::sftp::TransferCancel;
+pub(super) use w11term::ssh::health::log_snapshot::text::LINE_LIMIT;
+use w11term::{sftp::TransferCancel, ssh::health::log_snapshot::text::read_line};
 
 const STRIDE: usize = 256;
 pub(super) const PAGE_LINES: usize = 48;
-pub(super) const LINE_LIMIT: usize = 64 * 1024;
 const DISPLAY_LIMIT: usize = 2048;
 
 pub(super) struct Index {
@@ -315,39 +315,6 @@ impl Index {
         }
         Ok(None)
     }
-}
-
-// Drain even an arbitrarily long line with a fixed-size working buffer.
-pub(super) fn read_line(
-    reader: &mut impl BufRead,
-    output: &mut Vec<u8>,
-    limit: usize,
-    cancel: &TransferCancel,
-) -> Result<bool> {
-    output.clear();
-    let mut length = 0usize;
-    loop {
-        check_cancel(cancel)?;
-        let buffer = reader
-            .fill_buf()
-            .context("Could not read the log snapshot")?;
-        if buffer.is_empty() {
-            break;
-        }
-        let end = buffer.iter().position(|byte| *byte == b'\n');
-        let chunk = end.unwrap_or(buffer.len());
-        let copy = chunk.min(limit.saturating_sub(output.len()));
-        output.extend_from_slice(&buffer[..copy]);
-        length += chunk;
-        reader.consume(chunk + usize::from(end.is_some()));
-        if end.is_some() {
-            break;
-        }
-    }
-    if length <= limit && output.last() == Some(&b'\r') {
-        output.pop();
-    }
-    Ok(length > limit)
 }
 
 #[cfg(test)]
