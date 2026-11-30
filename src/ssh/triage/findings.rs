@@ -1,5 +1,5 @@
 use super::{Collection, Sample, SampleStatus};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{fmt, rc::Rc};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -45,7 +45,7 @@ pub struct Finding {
     measurement: Option<Measurement>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
     CpuBusy,

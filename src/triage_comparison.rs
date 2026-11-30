@@ -7,6 +7,7 @@ use std::{
     sync::Arc,
 };
 
+mod budget_settings;
 mod budgets;
 pub use budgets::{Budget, BudgetMetric};
 mod export;

@@ -1,21 +1,40 @@
 use super::{health::check_exit_code, offline};
 use anyhow::{Context, Result, bail, ensure};
-use std::{io::Write, path::PathBuf, process::ExitCode, sync::Arc};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::Arc,
+};
 use w11term::{
     ssh::TriageReport,
-    triage_comparison::{Budget, BudgetMetric, Comparison},
+    triage_comparison::{Budget, Comparison},
 };
 
 pub(super) const COMPARE_VERB: &str = "compare-linux-triage";
 pub(super) const COMPARE_HELP: &str =
     "w11term-cli compare-linux-triage BEFORE AFTER [--format json|text] [--output-file PATH]";
 pub(super) const CHECK_VERB: &str = "check-linux-triage";
-pub(super) const CHECK_HELP: &str = concat!(
-    "w11term-cli check-linux-triage BEFORE AFTER [--output-file PATH]\n",
-    "[--max-cpu-busy-increase-pp N] [--max-available-memory-drop-mib N]\n",
-    "[--max-device-busy-increase-pp N] [--max-io-latency-increase-ms N]\n",
-    "[--max-tcp-retransmits-increase-per-second N]\n",
-    "Set at least one inclusive limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error.",
+pub(super) const SAVE_SETTINGS_VERB: &str = "save-linux-triage-budget-settings";
+macro_rules! budget_help {
+    ($usage:literal, $details:literal) => {
+        concat!(
+            $usage,
+            "\n",
+            "[--max-cpu-busy-increase-pp N] [--max-available-memory-drop-mib N]\n",
+            "[--max-device-busy-increase-pp N] [--max-io-latency-increase-ms N]\n",
+            "[--max-tcp-retransmits-increase-per-second N]\n",
+            $details,
+        )
+    };
+}
+pub(super) const CHECK_HELP: &str = budget_help!(
+    "w11term-cli check-linux-triage BEFORE AFTER [--settings-file PATH] [--output-file PATH]",
+    "Supply a settings file or at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
+);
+pub(super) const SAVE_SETTINGS_HELP: &str = budget_help!(
+    "w11term-cli save-linux-triage-budget-settings [--output-file PATH]",
+    "Set at least one inclusive limit. Omit --output-file to write the settings JSON to stdout."
 );
 
 pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
@@ -62,74 +81,63 @@ pub(super) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
             .all(|path| !path.is_empty() && !path.starts_with("--")),
         "Provide the Before and After triage reports"
     );
-    let mut options = options.iter().map(String::as_str);
-    let mut budgets: Vec<Budget> = Vec::new();
-    let mut output_file = None;
-    while let Some(flag) = options.next() {
-        let value = options
-            .next()
-            .filter(|value| !value.is_empty() && !value.starts_with("--"))
-            .with_context(|| format!("{flag} requires a value"))?;
-        let (metric, percentage) = match flag {
-            "--max-cpu-busy-increase-pp" => (BudgetMetric::CpuBusy, true),
-            "--max-available-memory-drop-mib" => (BudgetMetric::AvailableMemory, false),
-            "--max-device-busy-increase-pp" => (BudgetMetric::DeviceBusy, true),
-            "--max-io-latency-increase-ms" => (BudgetMetric::IoLatency, false),
-            "--max-tcp-retransmits-increase-per-second" => (BudgetMetric::TcpRetransmits, false),
-            "--output-file" => {
-                ensure!(
-                    output_file.replace(value).is_none(),
-                    "Specify {flag} only once"
-                );
-                continue;
-            }
-            _ => bail!("Unknown option {flag} for {CHECK_VERB}"),
-        };
+    let options = BudgetOptions::parse(options)?;
+    let budgets = if let Some(file) = options.settings_file {
         ensure!(
-            budgets.iter().all(|budget| budget.metric != metric),
-            "Specify {flag} only once"
+            options.budgets.is_empty(),
+            "Use --settings-file in place of the triage limit flags"
         );
-        let maximum_hundredths = if percentage {
-            u64::from(offline::parse_percentage_points(flag, value)?)
-        } else {
-            parse_hundredths(value).with_context(|| format!(
-                "{flag} requires a nonnegative decimal with up to two decimal places in the supported range"
-            ))?
-        };
-        budgets.push(Budget {
-            metric,
-            maximum_hundredths,
-        });
-    }
-    ensure!(
-        !budgets.is_empty(),
-        "Specify at least one triage comparison limit"
-    );
+        Budget::load_settings(Path::new(file))?
+    } else {
+        Budget::validate_limits(&options.budgets)?;
+        options.budgets
+    };
     let comparison = load_comparison(before, after)?;
     let report = comparison.check(&budgets);
-    offline::write_report(stdout, output_file, |dest| report.write(dest))?;
+    offline::write_report(stdout, options.output_file, |dest| report.write(dest))?;
     Ok(check_exit_code(report.outcome))
 }
 
-fn parse_hundredths(text: &str) -> Option<u64> {
-    let (whole, fraction) = match text.split_once('.') {
-        Some((whole, fraction)) if (1..=2).contains(&fraction.len()) => (whole, Some(fraction)),
-        Some(_) => return None,
-        None => (text, None),
-    };
-    if !whole.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
+pub(super) fn save_settings(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let options = BudgetOptions::parse(args)?;
+    ensure!(
+        options.settings_file.is_none(),
+        "Supply limit flags when saving triage budget settings"
+    );
+    let settings = Budget::settings_json(&options.budgets)?;
+    offline::write_report(stdout, options.output_file, |dest| {
+        dest.write_all(settings.as_bytes())
+    })
+}
+
+#[derive(Default)]
+struct BudgetOptions<'a> {
+    budgets: Vec<Budget>,
+    settings_file: Option<&'a str>,
+    output_file: Option<&'a str>,
+}
+
+impl<'a> BudgetOptions<'a> {
+    fn parse(args: &'a [String]) -> Result<Self> {
+        let mut options = args.iter().map(String::as_str);
+        let mut parsed = Self::default();
+        while let Some(flag) = options.next() {
+            let value = options
+                .next()
+                .filter(|value| !value.is_empty() && !value.starts_with("--"))
+                .with_context(|| format!("{flag} requires a value"))?;
+            let target = match flag {
+                "--settings-file" => &mut parsed.settings_file,
+                "--output-file" => &mut parsed.output_file,
+                _ => {
+                    parsed.budgets.push(Budget::from_flag(flag, value)?);
+                    continue;
+                }
+            };
+            ensure!(target.replace(value).is_none(), "Specify {flag} only once");
+        }
+        Ok(parsed)
     }
-    let amount = whole.parse::<u64>().ok()?.checked_mul(100)?;
-    let amount = match fraction {
-        Some(fraction) if fraction.bytes().all(|byte| byte.is_ascii_digit()) => amount
-            .checked_add(
-                fraction.parse::<u64>().ok()? * if fraction.len() == 1 { 10 } else { 1 },
-            )?,
-        Some(_) => return None,
-        None => amount,
-    };
-    (amount < (1_u64 << 53)).then_some(amount)
 }
 
 fn load_comparison(before: &str, after: &str) -> Result<Comparison> {

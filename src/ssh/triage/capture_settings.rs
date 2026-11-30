@@ -11,7 +11,7 @@ struct Settings<T> {
     options: T,
 }
 
-pub(super) fn load<T: DeserializeOwned>(path: &Path, kind: &str, max_kib: u64) -> Result<T> {
+pub(crate) fn load<T: DeserializeOwned>(path: &Path, kind: &str, max_kib: u64) -> Result<T> {
     let file = File::open(path).with_context(|| format!("Opening {kind} settings"))?;
     ensure!(file.metadata()?.is_file(), "Choose a {kind} settings file");
     let max_bytes = max_kib * 1024;
@@ -33,7 +33,7 @@ pub(super) fn load<T: DeserializeOwned>(path: &Path, kind: &str, max_kib: u64) -
     Ok(settings.options)
 }
 
-pub(super) fn json<T: Serialize>(options: T) -> Result<String> {
+pub(crate) fn json<T: Serialize>(options: T) -> Result<String> {
     let mut json = serde_json::to_string_pretty(&Settings {
         schema_version: SETTINGS_VERSION,
         options,

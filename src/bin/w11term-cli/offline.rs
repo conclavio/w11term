@@ -115,6 +115,7 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             syscall_capture::verify_report,
         ),
         triage::COMPARE_VERB => (triage::COMPARE_HELP, triage::compare_files),
+        triage::SAVE_SETTINGS_VERB => (triage::SAVE_SETTINGS_HELP, triage::save_settings),
         health::COMPARE_VERB => (health::COMPARE_HELP, health::compare_files),
         health::COMPARE_HISTORY_VERB => (health::COMPARE_HISTORY_HELP, health::compare_histories),
         logs::VERB => (logs::HELP, logs::compare_files),

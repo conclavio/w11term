@@ -66,13 +66,185 @@ fn compare(directory: &Path, options: &[&str]) -> Output {
 }
 
 fn triage_cli(directory: &Path, verb: &str, options: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
-        .current_dir(directory)
-        .env_remove("LOCALAPPDATA")
+    cli(directory)
         .args([verb, "before report.json", "after report.json"])
         .args(options)
         .output()
         .unwrap()
+}
+
+fn cli(directory: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_w11term-cli"));
+    command.current_dir(directory).env_remove("LOCALAPPDATA");
+    command
+}
+
+fn save_budget_settings(directory: &Path, options: &[&str]) -> Output {
+    cli(directory)
+        .arg("save-linux-triage-budget-settings")
+        .args(options)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn saved_triage_budget_settings_apply_the_exact_same_limits_as_flags() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let flags = [
+        "--max-tcp-retransmits-increase-per-second",
+        "0.20",
+        "--max-available-memory-drop-mib",
+        "214",
+        "--max-io-latency-increase-ms",
+        "0.15",
+        "--max-cpu-busy-increase-pp",
+        "31.99",
+        "--max-device-busy-increase-pp",
+        "55",
+    ];
+    let printed = save_budget_settings(path, &flags);
+    assert!(printed.status.success(), "{printed:?}");
+    let settings: Value = serde_json::from_slice(&printed.stdout).unwrap();
+    assert_eq!(
+        settings,
+        json!({
+            "schema_version": 1,
+            "options": { "limits": [
+                {"metric": "tcp_retransmits", "maximum": "0.20"},
+                {"metric": "available_memory", "maximum": "214.00"},
+                {"metric": "io_latency", "maximum": "0.15"},
+                {"metric": "cpu_busy", "maximum": "31.99"},
+                {"metric": "device_busy", "maximum": "55.00"}
+            ]}
+        })
+    );
+
+    let saved_name = "reviewed budgets.json";
+    let save = [flags.as_slice(), &["--output-file", saved_name]].concat();
+    let result = save_budget_settings(path, &save);
+    assert!(result.status.success(), "{result:?}");
+    let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(Path::new(receipt["result"]["path"].as_str().unwrap()).ends_with(saved_name));
+    let saved_path = path.join(saved_name);
+    assert_eq!(fs::read(&saved_path).unwrap(), printed.stdout);
+    assert!(!save_budget_settings(path, &save).status.success());
+
+    let mut changed = fixture(false);
+    changed["target"]["probes"][2]["sampling"] = json!("Different CPU interval");
+    let replay = ["--settings-file", saved_name];
+    for (current, exit) in [(fixture(false), 0), (fixture(true), 2), (changed, 1)] {
+        reports(path, current);
+        let inline = triage_cli(path, "check-linux-triage", &flags);
+        let from_file = triage_cli(path, "check-linux-triage", &replay);
+        assert_eq!(inline.status.code(), Some(exit), "{inline:?}");
+        assert_eq!(from_file.status.code(), Some(exit), "{from_file:?}");
+        assert_eq!(from_file.stdout, inline.stdout);
+    }
+    let collision = triage_cli(
+        path,
+        "check-linux-triage",
+        &[replay.as_slice(), &["--output-file", saved_name]].concat(),
+    );
+    assert_eq!(collision.status.code(), Some(1), "{collision:?}");
+    assert_eq!(fs::read(saved_path).unwrap(), printed.stdout);
+}
+
+#[test]
+fn triage_budget_settings_reject_invalid_files_and_ambiguous_inputs() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let file = "policy.json";
+    let settings_path = path.join(file);
+    let replay = [
+        "--settings-file",
+        file,
+        "--output-file",
+        "should-not-exist.json",
+    ];
+    let reject = |args: &[&str], message| {
+        let output = triage_cli(path, "check-linux-triage", args);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+        assert!(!path.join("should-not-exist.json").exists());
+    };
+    reject(
+        &[replay.as_slice(), &["--max-cpu-busy-increase-pp", "1"]].concat(),
+        "in place of",
+    );
+    reject(
+        &[replay.as_slice(), &["--settings-file", "other.json"]].concat(),
+        "only once",
+    );
+    for (version, limits, message) in [
+        (
+            2,
+            json!([]),
+            "Unsupported Linux triage budget settings version",
+        ),
+        (1, json!([]), "at least one"),
+        (
+            1,
+            json!([{"metric": "cpu_busy","maximum": "100.01"}]),
+            "from 0 to 100",
+        ),
+        (
+            1,
+            json!([{"metric": "io_latency","maximum": "0.001"}]),
+            "up to two decimal places",
+        ),
+        (
+            1,
+            json!([{"metric": "cpu_busy","maximum": 10}]),
+            "settings JSON",
+        ),
+        (
+            1,
+            json!([{"metric": "cpu_busy","maximum": "10", "override": true}]),
+            "settings JSON",
+        ),
+        (
+            1,
+            json!([{"metric": "typo","maximum": "10"}]),
+            "settings JSON",
+        ),
+        (
+            1,
+            json!([{"metric": "runnable_tasks","maximum": "10"}]),
+            "Unsupported Linux triage budget metric",
+        ),
+        (
+            1,
+            json!([
+                {"metric": "cpu_busy","maximum": "10"},
+                {"metric": "cpu_busy","maximum": "20"}
+            ]),
+            "only once",
+        ),
+    ] {
+        let contents = json!({"schema_version": version, "options": {"limits": limits}});
+        fs::write(&settings_path, contents.to_string()).unwrap();
+        reject(&replay, message);
+    }
+    fs::write(&settings_path, vec![b' '; 16 * 1024 + 1]).unwrap();
+    reject(&replay, "exceed 16 KiB");
+
+    let bad_save = save_budget_settings(
+        path,
+        &[
+            "--settings-file",
+            file,
+            "--output-file",
+            "should-not-exist.json",
+        ],
+    );
+    assert_eq!(bad_save.status.code(), Some(1), "{bad_save:?}");
+    assert!(!path.join("should-not-exist.json").exists());
 }
 
 fn checked(directory: &Path, options: &[&str], exit: i32) -> Value {
