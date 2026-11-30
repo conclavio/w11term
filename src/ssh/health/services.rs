@@ -13,7 +13,7 @@ pub const JOURNAL_LINES: usize = 200;
 pub struct ServiceUnit(String);
 
 impl ServiceUnit {
-    fn parse(name: &str) -> Result<Self> {
+    pub(super) fn parse(name: &str) -> Result<Self> {
         ensure!(
             name.len() <= 255
                 && name.len() > ".service".len()
@@ -56,7 +56,8 @@ pub struct JournalFilter {
     pub boot: Option<JournalBootId>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum JournalSeverity {
     #[default]
     All,

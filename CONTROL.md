@@ -1789,6 +1789,21 @@ For a text report from **Save log snapshot**, use `open-diagnostic --window ID -
 
 For a reopenable SSH log comparison saved as one `.w11log` file, use `open-diagnostic --window ID --kind health-log-comparison --file PATH` or launch `w11term --open-health-log-comparison PATH`. The control reply reports `comparison: true`. The file includes both original snapshots in the saved Before and After order.
 
+#### Capture SSH log snapshots
+
+Run `w11term-cli ssh-health-log --pane ID --output-file PATH` against an already connected Linux SSH pane. It reads through a separate SSH channel and leaves focus and the sidebar alone. Use `--connection-generation N` to pin the request to the authenticated connection from `wait-ssh-connected`. The command writes a new UTF-8 snapshot atomically and returns `pane`, `connection_generation`, `endpoint`, `source`, and `snapshot_path`. Existing files are protected.
+
+The default source is the system journal. Use `--service UNIT` for a specific systemd service or `--container FULL_ID` for Docker. The system journal also accepts `--severity all|notice|warning|error|critical` and `--boot BOOT_ID` with a 32-digit hexadecimal boot ID.
+
+The default query asks for the latest 200 entries with a 256 KiB output limit. Supply both `--from` and `--before` for an inclusive start and exclusive end. A range has a 30-second deadline and a 128 MiB output limit. Plain dates and times use the Windows client's time zone. Include an offset for an hour that occurs twice. Recognized log timestamps and both range bounds carry the offset Windows applied at each instant. Use `--original-timestamps` to keep the server's log entry timestamps.
+
+```powershell
+w11term-cli ssh-health-log --pane 4 --journal --severity warning --output-file recent.txt
+w11term-cli ssh-health-log --pane 4 --service worker.service --from '2026-11-01 01:30:00 -07:00' --before '2026-11-01 01:30:00 -08:00' --output-file fallback.txt
+```
+
+The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connection_generation`, an absolute `output_file`, and `options`. The `options.source` object has a `kind` of `journal`, `service`, or `container`, with optional `severity` and `boot` for the journal, `unit` for a service, or `id` for a container. The optional `options.range` object takes absolute Unix seconds in `from` and `before`. The optional `options.original_timestamps` defaults to false.
+
 #### SSH log comparison JSON
 
 Generate the same report without a running window using `w11term-cli compare-ssh-logs BEFORE AFTER` or `w11term-cli compare-ssh-logs ARCHIVE`. Output goes to stdout by default. `--output-file PATH` saves a new file atomically and prints a JSON receipt. Exit code `1` reports errors on stderr.

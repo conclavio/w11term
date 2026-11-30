@@ -6737,6 +6737,56 @@ async fn native_ssh_health_sidebar_width_persists_and_fits_the_window() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "captures SSH logs through the control CLI with Windows local timestamps and absolute ranges"]
+async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    fs::write(root.join("docker-id"), "a".repeat(64)).unwrap();
+    for (name, value) in [
+        ("log-history-mode", "repeated-hour"),
+        ("log-history-trace", ""),
+        ("pty-trace", ""),
+        ("system-journal-mode", "ok"),
+        ("system-journal-trace", ""),
+        (
+            "system-journal-warning-output",
+            concat!(
+                "2026-01-01T00:05:00+0000 winter warning\n",
+                "2026-07-01T00:05:00+0000 summer warning\n",
+                "2026-11-01T08:30:00+0000 first 01:30 Pacific\n",
+                "2026-11-01T09:30:00+0000 second 01:30 Pacific\n",
+            ),
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("ssh-log-capture-cli.ps1", &ssh, state.path());
+
+    let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(shell.lines().count(), 1);
+    let journal = fs::read_to_string(root.join("system-journal-trace")).unwrap();
+    let ranges = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    assert_eq!(journal.lines().count(), 1);
+    assert_eq!(ranges.lines().count(), 2);
+    for line in journal.lines().chain(ranges.lines()) {
+        let (channel, _) = line.split_once(' ').unwrap();
+        assert_ne!(channel, shell.trim());
+    }
+    let header = w11term::ssh::health::log_snapshot::Header::read(&mut std::io::BufReader::new(
+        fs::File::open(state.path().join("journal snapshot.txt")).unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(
+        header.severity,
+        w11term::ssh::health::JournalSeverity::Warning
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "reads manual and preset historical Docker and systemd log ranges in the Windows time zone"]
 async fn native_ssh_log_history_uses_absolute_ranges_and_bounds_output() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {

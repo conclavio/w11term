@@ -1,8 +1,6 @@
 use super::*;
 use std::io::{self, BufWriter, Write};
-use w11term::ssh::health::log_snapshot::{
-    Clock, Header, JOURNAL_BOOT_PREFIX, JOURNAL_SEVERITY_PREFIX, MAGIC, Scope,
-};
+use w11term::ssh::health::log_snapshot::{Clock, Header, MAGIC, Scope};
 
 impl SaveKind {
     fn label(self) -> &'static str {
@@ -54,39 +52,30 @@ impl Capture {
             MAGIC
         };
         writeln!(output, "{title}")?;
-        writeln!(output, "SSH {}", self.endpoint)?;
-        writeln!(output, "{}", self.source)?;
-        if let Some(id) = &self.container_id {
-            writeln!(output, "Container ID {id}")?;
-        }
-        if self.filter.severity != JournalSeverity::All {
-            writeln!(
-                output,
-                "{JOURNAL_SEVERITY_PREFIX}{}",
-                self.filter.severity.label()
-            )?;
-        }
-        if let Some(boot) = &self.filter.boot {
-            writeln!(output, "{JOURNAL_BOOT_PREFIX}{}", boot.as_str())?;
-        }
-        if let Some(range) = self.range {
-            let format = |time: chrono::DateTime<chrono::Utc>| {
-                time.with_timezone(&chrono::Local).to_rfc3339()
-            };
-            let (start, end) = range.bounds();
-            writeln!(output, "From {} · Before {}", format(start), format(end))?;
-        } else if snapshot.from_follow {
-            writeln!(output, "Retained live output")?;
-        } else {
-            writeln!(output, "Recent entries")?;
-        }
-        writeln!(output, "{}", clock_label(*timestamps, self.saved_clock))?;
-        if snapshot.first != 0 {
-            writeln!(output, "{} earlier live lines dropped", snapshot.first)?;
-        }
-        if snapshot.shortened {
-            writeln!(output, "Some live lines were shortened")?;
-        }
+        let header = Header {
+            endpoint: self.endpoint.clone(),
+            source: self.source.clone(),
+            container_id: self.container_id.clone(),
+            severity: self.filter.severity,
+            boot: self.filter.boot.clone(),
+            scope: self.range.map_or(
+                if snapshot.from_follow {
+                    Scope::Retained
+                } else {
+                    Scope::Recent
+                },
+                Scope::Range,
+            ),
+            clock: if *timestamps == TimestampFormat::Windows {
+                Clock::Windows
+            } else {
+                Clock::Original
+            },
+            dropped: snapshot.first,
+            shortened: snapshot.shortened,
+            body_offset: 0,
+        };
+        header.write_metadata(&mut output, clock_label(*timestamps, self.saved_clock))?;
         if let Some(search) = search {
             return search.write(output, snapshot, *timestamps);
         }

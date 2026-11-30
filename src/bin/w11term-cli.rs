@@ -21,6 +21,8 @@ mod dotfile_profiles;
 mod dotfiles;
 #[path = "w11term-cli/health.rs"]
 mod health;
+#[path = "w11term-cli/log_capture.rs"]
+mod log_capture;
 #[path = "w11term-cli/logs.rs"]
 mod logs;
 #[path = "w11term-cli/offline.rs"]
@@ -160,6 +162,16 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                     "open-diagnostic accepts --pid before the command"
                 );
                 return Ok(Invocation::new(pid, diagnostics::parse(args)?));
+            }
+            log_capture::VERB if verb.is_none() => {
+                ensure!(
+                    payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "SSH log capture accepts --pid and --pane before the command"
+                );
+                return log_capture::parse(args, pane).map(|request| Invocation::new(pid, request));
             }
             command_reference::OPEN_VERB if verb.is_none() => {
                 ensure!(
@@ -377,6 +389,7 @@ async fn main() -> ExitCode {
         println!("{}", health::COMPARE_HISTORY_HELP);
         println!("{}", logs::HELP);
         println!("{}", logs::CHECK_HELP);
+        println!("{}", log_capture::HELP);
         println!("{}", health::CHECK_HELP);
         println!("{}", health::CHECK_HISTORY_HELP);
         println!("{}", triage::COMPARE_HELP);

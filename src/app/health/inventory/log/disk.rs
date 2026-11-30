@@ -1,15 +1,17 @@
-use super::{MATCH_CONTEXT, PAGE_LINES, Query, TimestampFormat, triage};
+use super::{MATCH_CONTEXT, PAGE_LINES, Query, TimestampFormat};
 use crate::app::log_index::{Index, LINE_LIMIT};
 use anyhow::{Context, Result, bail, ensure};
 use regex::Regex;
 use std::{
-    borrow::Cow,
     fs::File,
-    io::{self, BufRead, Read, Write},
+    io::{self, Write},
     sync::{Arc, Mutex},
 };
 use tokio::sync::oneshot;
-use w11term::sftp::TransferCancel;
+use w11term::{
+    sftp::TransferCancel,
+    ssh::health::log_snapshot::text::{log_line, write_log},
+};
 
 const WORD_BITS: usize = u64::BITS as usize;
 
@@ -237,85 +239,6 @@ fn read_page(index: &Index, first: usize, cancel: &TransferCancel) -> Result<Pag
         first,
         lines: lines.into(),
     })
-}
-
-fn log_line(bytes: &[u8]) -> Cow<'_, str> {
-    let text = String::from_utf8_lossy(bytes);
-    if bytes
-        .iter()
-        .all(|&byte| matches!(byte, b'\t' | b' '..=b'~'))
-    {
-        text
-    } else {
-        Cow::Owned(triage::display_output(&text))
-    }
-}
-
-fn write_log(
-    mut input: impl BufRead,
-    output: &mut impl Write,
-    timestamps: TimestampFormat,
-) -> io::Result<()> {
-    let mut chunk = Vec::with_capacity(LINE_LIMIT);
-    let mut first = true;
-    loop {
-        let allowance = (LINE_LIMIT - chunk.len()) as u64;
-        let read = (&mut input).take(allowance).read_until(b'\n', &mut chunk)?;
-        if read == 0 {
-            if !chunk.is_empty() {
-                write_segment(output, &chunk, timestamps, first)?;
-            }
-            if !first || !chunk.is_empty() {
-                output.write_all(b"\n")?;
-            }
-            return Ok(());
-        }
-        if chunk.last() == Some(&b'\n') {
-            chunk.pop();
-            if chunk.last() == Some(&b'\r') {
-                chunk.pop();
-            }
-            write_segment(output, &chunk, timestamps, first)?;
-            output.write_all(b"\n")?;
-            chunk.clear();
-            first = true;
-        } else {
-            let end = complete_segment(&chunk);
-            write_segment(output, &chunk[..end], timestamps, first)?;
-            chunk.drain(..end);
-            first = false;
-        }
-    }
-}
-
-fn complete_segment(bytes: &[u8]) -> usize {
-    // Carry an incomplete UTF-8 character or a possible CRLF into the next read.
-    if bytes.last() == Some(&b'\r') {
-        return bytes.len() - 1;
-    }
-    let suffix = bytes
-        .utf8_chunks()
-        .last()
-        .map_or(&[][..], |chunk| chunk.invalid());
-    if matches!(std::str::from_utf8(suffix), Err(error) if error.error_len().is_none()) {
-        bytes.len() - suffix.len()
-    } else {
-        bytes.len()
-    }
-}
-
-fn write_segment(
-    output: &mut impl Write,
-    bytes: &[u8],
-    timestamps: TimestampFormat,
-    first: bool,
-) -> io::Result<()> {
-    let text = log_line(bytes);
-    if first {
-        output.write_all(timestamps.for_line(&text).as_bytes())
-    } else {
-        output.write_all(text.as_bytes())
-    }
 }
 
 #[cfg(test)]

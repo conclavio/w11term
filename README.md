@@ -1058,6 +1058,8 @@ Use **Export log comparison** to save Markdown or JSON. **Export all changes** i
 
 Run `w11term-cli compare-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle to produce the same JSON offline. [CLI options and JSON fields](CONTROL.md#ssh-log-comparison-json)
 
+Run `w11term-cli ssh-health-log --pane ID --output-file snapshot.txt` to capture logs from an already connected SSH pane. The capture uses a separate SSH channel and leaves the window and sidebar alone. Log entries and range bounds use the Windows client’s time zone by default, with the offset for each date. The output opens in Diagnostics and works with the offline comparison and check commands. [Capture options](CONTROL.md#capture-ssh-log-snapshots)
+
 Use `w11term-cli check-ssh-logs` to apply limits on new messages or count increases from CI. [Exit codes and capture coverage](CONTROL.md#check-ssh-log-limits)
 
 Choose **Save reopenable log comparison** from the same menu to save one `.w11log` file with both original snapshots in the displayed Before and After order. The file includes the full log contents. Open it offline with **Open saved diagnostic…**, from recent diagnostics, or with `w11term --open-health-log-comparison PATH`. You can still open a changed message in its source snapshot.

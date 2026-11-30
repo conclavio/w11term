@@ -4,6 +4,7 @@ use chrono::{
     Timelike, Utc,
 };
 use std::{cell::RefCell, rc::Rc};
+use w11term::ssh::health::parse_log_time as parse_time;
 
 const INPUT_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 const DISPLAY_FORMAT: &str = "%Y-%m-%d %H:%M:%S %:z";
@@ -296,25 +297,6 @@ fn edit_time(instant: DateTime<Utc>) -> String {
         local.to_rfc3339_opts(SecondsFormat::Secs, false)
     } else {
         naive.format(INPUT_FORMAT).to_string()
-    }
-}
-
-fn parse_time(zone_time: &str, zone: &impl TimeZone) -> anyhow::Result<DateTime<Utc>> {
-    let value = zone_time.trim();
-    if let Ok(stamped) = DateTime::parse_from_rfc3339(value)
-        .or_else(|_| DateTime::parse_from_str(value, DISPLAY_FORMAT))
-    {
-        return Ok(stamped.to_utc());
-    }
-    let naive = NaiveDateTime::parse_from_str(value, INPUT_FORMAT)
-        .or_else(|_| NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M"))
-        .context("Use YYYY-MM-DD HH:MM or a date and time with a UTC offset")?;
-    match zone.from_local_datetime(&naive) {
-        LocalResult::Single(local) => Ok(local.to_utc()),
-        LocalResult::Ambiguous(..) => anyhow::bail!(
-            "This time occurs twice. Include its UTC offset, for example 2026-11-01 01:30:00 -07:00"
-        ),
-        LocalResult::None => anyhow::bail!("This time does not exist in the Windows time zone"),
     }
 }
 

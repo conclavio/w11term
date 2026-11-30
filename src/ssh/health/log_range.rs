@@ -1,6 +1,8 @@
 use super::Target;
 use anyhow::{Context, Result, bail, ensure};
-use chrono::{DateTime, Datelike, Duration, SecondsFormat, Utc};
+use chrono::{
+    DateTime, Datelike, Duration, LocalResult, NaiveDateTime, SecondsFormat, TimeZone, Utc,
+};
 use std::fs::File;
 use tokio::{
     io::{AsyncWriteExt, BufWriter},
@@ -94,6 +96,25 @@ impl super::triage::DiagnosticStdout for BufWriter<tokio::fs::File> {
         self.write_all(bytes)
             .await
             .context("Writing local SSH log storage")
+    }
+}
+
+pub fn parse_time(zone_time: &str, zone: &impl TimeZone) -> anyhow::Result<DateTime<Utc>> {
+    let value = zone_time.trim();
+    if let Ok(stamped) = DateTime::parse_from_rfc3339(value)
+        .or_else(|_| DateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S %:z"))
+    {
+        return Ok(stamped.to_utc());
+    }
+    let naive = NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S")
+        .or_else(|_| NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M"))
+        .context("Use YYYY-MM-DD HH:MM or a date and time with a UTC offset")?;
+    match zone.from_local_datetime(&naive) {
+        LocalResult::Single(local) => Ok(local.to_utc()),
+        LocalResult::Ambiguous(..) => anyhow::bail!(
+            "This time occurs twice. Include its UTC offset, for example 2026-11-01 01:30:00 -07:00"
+        ),
+        LocalResult::None => anyhow::bail!("This time does not exist in the Windows time zone"),
     }
 }
 

@@ -2,14 +2,15 @@
 
 use super::{JournalBootId, JournalSeverity, LogRange};
 use anyhow::{Context, Result, bail, ensure};
-use chrono::DateTime;
+use chrono::{DateTime, Local};
 use std::{
     fs::File,
-    io::{self, BufRead, Read},
+    io::{self, BufRead, Read, Write},
     path::Path,
 };
 
 pub mod archive;
+pub mod capture;
 pub mod comparison;
 pub mod file;
 pub mod grouping;
@@ -74,6 +75,38 @@ pub fn has_magic(path: &Path) -> io::Result<bool> {
 }
 
 impl Header {
+    /// Writes the shared metadata between the document title and its body.
+    pub fn write_metadata(&self, mut output: impl Write, clock_label: &str) -> io::Result<()> {
+        writeln!(output, "SSH {}", self.endpoint)?;
+        writeln!(output, "{}", self.source)?;
+        if let Some(id) = &self.container_id {
+            writeln!(output, "Container ID {id}")?;
+        }
+        if self.severity != JournalSeverity::All {
+            writeln!(output, "{JOURNAL_SEVERITY_PREFIX}{}", self.severity.label())?;
+        }
+        if let Some(boot) = &self.boot {
+            writeln!(output, "{JOURNAL_BOOT_PREFIX}{}", boot.as_str())?;
+        }
+        match self.scope {
+            Scope::Range(range) => {
+                let (from, before) = range.bounds();
+                let format = |time: DateTime<chrono::Utc>| time.with_timezone(&Local).to_rfc3339();
+                writeln!(output, "From {} · Before {}", format(from), format(before))?;
+            }
+            Scope::Retained => writeln!(output, "Retained live output")?,
+            Scope::Recent => writeln!(output, "Recent entries")?,
+        }
+        writeln!(output, "{clock_label}")?;
+        if self.dropped != 0 {
+            writeln!(output, "{} earlier live lines dropped", self.dropped)?;
+        }
+        if self.shortened {
+            writeln!(output, "Some live lines were shortened")?;
+        }
+        Ok(())
+    }
+
     /// Reads the bounded metadata at the start of a snapshot and leaves the
     /// input positioned at the first log byte.
     pub fn read(input: &mut impl BufRead) -> Result<Self> {

@@ -78,6 +78,13 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_file: Option<PathBuf>,
     },
+    SshHealthLog {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<std::num::NonZeroU64>,
+        options: crate::ssh::health::log_snapshot::capture::Options,
+        output_file: PathBuf,
+    },
     SshHealthRecord {
         pane: u64,
         seconds: u64,
@@ -1592,6 +1599,15 @@ impl Registry {
                 self.ssh_health_history(pane, connection_generation, output_file)
                     .await
             }
+            Request::SshHealthLog {
+                pane,
+                connection_generation,
+                options,
+                output_file,
+            } => {
+                self.ssh_health_log(pane, connection_generation, options, output_file)
+                    .await
+            }
             Request::SshHealthRecord {
                 pane,
                 connection_generation,
@@ -2686,6 +2702,7 @@ async fn serve(
                     r,
                     Request::SshHealthSnapshot { .. }
                         | Request::SshHealthHistory { .. }
+                        | Request::SshHealthLog { .. }
                         | Request::SshHealthRecord { .. }
                         | Request::WaitForText { .. }
                         | Request::WaitCommand { .. }
@@ -3072,6 +3089,7 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             Request::SshHealthSnapshot { .. } | Request::SshHealthHistory { .. } => {
                 TIMEOUT.as_secs() + 20
             }
+            Request::SshHealthLog { .. } => TIMEOUT.as_secs() + 55,
             Request::SshHealthRecord { seconds, .. } => {
                 (*seconds).min(crate::ssh::health::RECORD_MAX_SECONDS) + TIMEOUT.as_secs() + 30
             }

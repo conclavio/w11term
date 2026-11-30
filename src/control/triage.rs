@@ -1,7 +1,9 @@
 use super::*;
 use crate::ssh::{
     CaptureStop, TriageReport, TriageTarget,
-    health::{Target as HealthTarget, validate_record_duration},
+    health::{
+        Target as HealthTarget, log_snapshot::capture as health_log, validate_record_duration,
+    },
     triage::{cpu_profile::Recording, diagnostic_destination},
 };
 use std::num::NonZeroU64;
@@ -83,6 +85,35 @@ async fn publish_cpu_profile(
 }
 
 impl Registry {
+    pub(super) async fn ssh_health_log(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+        options: health_log::Options,
+        output_file: PathBuf,
+    ) -> Result<Value> {
+        options.validate()?;
+        diagnostic_destination(&output_file, "SSH log snapshot")?;
+        let target = self.ssh_health_target(pane, generation).await?;
+        let generation = target.connection_generation();
+        let (_cancel, cancel) = oneshot::channel();
+        tokio::task::spawn_blocking(move || -> Result<Value> {
+            let mut snapshot = health_log::Snapshot::collect(target, options, cancel)?;
+            crate::transcript::save_with(&output_file, false, |file| {
+                snapshot.write(std::io::BufWriter::new(file))
+            })?;
+            Ok(json!({
+                "pane": pane,
+                "connection_generation": generation,
+                "endpoint": snapshot.header.endpoint,
+                "source": snapshot.header.source,
+                "snapshot_path": output_file,
+            }))
+        })
+        .await
+        .context("Collecting the SSH log snapshot")?
+    }
+
     pub(super) async fn ssh_health_history(
         &self,
         pane: u64,

@@ -573,7 +573,11 @@ impl server::Handler for Peer {
                         matches!((from.parse::<i64>(), through.parse::<i64>()),
                             (Ok(from), Ok(through)) if from >= 0 && from <= through)
                     });
+            let repeated_hour = mode == "repeated-hour"
+                && command
+                    == "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1793521800 --until=@1793525399.999999 --unit='worker@demo.service'";
             let journal = preset_journal
+                || repeated_hour
                 || command
                     == "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service'";
             let system = system_journal_fixture(
@@ -641,6 +645,13 @@ impl server::Handler for Peer {
                             )
                             .await;
                     }
+                } else if repeated_hour {
+                    let _ = handle
+                        .data(
+                            c,
+                            b"2026-11-01T08:50:00+0000 historical service event\n".to_vec(),
+                        )
+                        .await;
                 } else if preset_journal {
                     let _ = handle.data(c, b"preset journal result\n".to_vec()).await;
                 } else {

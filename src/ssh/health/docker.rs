@@ -14,7 +14,7 @@ const FORMAT: &str = r#"{"ID":{{json .ID}},"Names":{{json .Names}},"Image":{{jso
 pub struct ContainerId(String);
 
 impl ContainerId {
-    fn parse(value: String) -> Result<Self> {
+    pub(super) fn parse(value: String) -> Result<Self> {
         ensure!(
             value.len() == 64
                 && value
