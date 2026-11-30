@@ -3,18 +3,33 @@ use super::*;
 const HEIGHT: f64 = 48.0;
 const MAX_COLUMNS: usize = 40;
 
-pub(super) fn view(before: &ProcessIntervals<'_>, after: &ProcessIntervals<'_>) -> View {
+pub(super) fn view(
+    before: &ProcessIntervals<'_>,
+    after: &ProcessIntervals<'_>,
+    selected: Option<usize>,
+) -> View {
     let plot = Plot::new(before, after);
     if plot.intervals == 0 {
         return View::empty();
     }
+    let selected_column = selected.map(|interval| plot.column_index(interval));
     let mut sections = vec![
         detail("scale", format!("Shared CPU scale 0–{:.0}%", plot.scale)),
         KeyedView::new(
             "charts",
             columns(
-                plot.chart(SIDES[0], before, Color::rgb(96, 165, 230)),
-                plot.chart(SIDES[1], after, Color::rgb(120, 193, 152)),
+                plot.chart(
+                    SIDES[0],
+                    before,
+                    [Color::rgb(96, 165, 230), Color::rgb(197, 226, 255)],
+                    selected_column,
+                ),
+                plot.chart(
+                    SIDES[1],
+                    after,
+                    [Color::rgb(120, 193, 152), Color::rgb(188, 238, 207)],
+                    selected_column,
+                ),
             ),
         ),
     ];
@@ -71,7 +86,7 @@ impl Plot {
             })
             .collect();
         for observation in &series.observations {
-            let column = &mut columns[(observation.interval - 1) / self.stride];
+            let column = &mut columns[self.column_index(observation.interval)];
             column.observed += 1;
             column.peak = Some(column.peak.map_or(observation.cpu_percent, |peak| {
                 peak.max(observation.cpu_percent)
@@ -80,11 +95,21 @@ impl Plot {
         columns
     }
 
+    fn column_index(&self, interval: usize) -> usize {
+        (interval - 1) / self.stride
+    }
+
     fn bar_height(&self, value: f64) -> f64 {
         value / self.scale * HEIGHT
     }
 
-    fn chart(&self, side: &str, series: &ProcessIntervals<'_>, bar_color: Color) -> View {
+    fn chart(
+        &self,
+        side: &str,
+        series: &ProcessIntervals<'_>,
+        [bar_color, selected_bar]: [Color; 2],
+        selected_column: Option<usize>,
+    ) -> View {
         let values = self.values(series);
         let cells = values.iter().enumerate().map(|(index, column)| {
             let first = index * self.stride + 1;
@@ -94,31 +119,46 @@ impl Plot {
             } else {
                 format!("{side} intervals {first}–{last}")
             };
-            let (status, background) = match (column.reported, column.peak) {
-                (0, _) => ("Outside reported intervals".into(), Color::rgb(26, 26, 28)),
-                (_, None) => ("Process not observed".into(), Color::rgb(35, 35, 38)),
-                (_, Some(value)) if first == last => {
-                    (format!("{value:.1}% CPU"), Color::rgb(48, 48, 52))
-                }
-                (reported, Some(value)) => (
-                    format!(
-                        "Peak {value:.1}% CPU · {} of {reported} reported intervals observed",
-                        column.observed
-                    ),
-                    Color::rgb(48, 48, 52),
+            let (status, background, selected_background) = match (column.reported, column.peak) {
+                (0, _) => (
+                    OUTSIDE_INTERVALS.into(),
+                    Color::rgb(26, 26, 28),
+                    Color::rgb(53, 56, 66),
                 ),
+                (_, None) => (
+                    NOT_OBSERVED.into(),
+                    Color::rgb(35, 35, 38),
+                    Color::rgb(64, 67, 78),
+                ),
+                (reported, Some(value)) => {
+                    let status = if first == last {
+                        format!("{value:.1}% CPU")
+                    } else {
+                        format!(
+                            "Peak {value:.1}% CPU · {} of {reported} reported intervals observed",
+                            column.observed
+                        )
+                    };
+                    (status, Color::rgb(48, 48, 52), Color::rgb(78, 81, 94))
+                }
             };
-            let label = format!("{interval} · {status}");
+            let selected = selected_column == Some(index);
+            let selection = if selected { " · Selected" } else { "" };
+            let label = format!("{interval} · {status}{selection}");
             let cell = Border::new()
                 .grid_column(index as i32)
-                .background(background)
+                .background(if selected {
+                    selected_background
+                } else {
+                    background
+                })
                 .automation_name(&label);
             let cell = if let Some(value) = column.peak {
                 cell.content(
                     Border::new()
                         .vertical_alignment(VerticalAlignment::Bottom)
                         .height(self.bar_height(value).max(1.0))
-                        .background(bar_color),
+                        .background(if selected { selected_bar } else { bar_color }),
                 )
             } else {
                 cell.into()
@@ -191,6 +231,10 @@ mod tests {
         let after = plot.values(&after);
         assert_eq!(plot.scale, 100.0);
         assert_eq!(plot.stride, 3);
+        assert_eq!(
+            [1, 3, 4, 81].map(|index| plot.column_index(index)),
+            [0, 0, 1, 26]
+        );
         assert_eq!(before.len(), 27);
         assert_eq!(
             (before[0].reported, before[0].observed, before[0].peak),

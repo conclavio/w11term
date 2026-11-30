@@ -2269,6 +2269,8 @@ Expand **Process CPU by interval** for the selected process to see the busiest i
 
 The two CPU charts share a scale and align by reported interval number. Each bar shows the CPU reading for its interval, with a bottom marker for a measured zero. Hover over an empty column to see whether the process was unobserved or the capture had already ended. Dense captures group adjacent intervals and show the peak of each group, with the exact readings underneath.
 
+Use the interval picker beneath the charts to highlight the same reported interval on both sides and show its exact readings or explain missing data. In a dense chart, the highlight marks the group that contains that interval. The selected interval stays in place when you swap reports. Choose **All intervals** to see every reading again.
+
 Choose **Export comparison…**, then choose Text or JSON under **Save as type**. Both formats include all changes, both source names and coverage summaries, and the stored stdout and stderr text for each changed check. Output keeps its source line numbers so you can trace an observation back to either report. The file records whether the SSH endpoints match and uses only the report filenames from disk. JSON uses the same schema as the CLI.
 
 Run `compare-linux-triage` with the before and after report paths to compare offline from a script. The default schema-version-1 JSON includes coverage, check and observation changes, signed numeric deltas with units when the inputs support them, and both source outputs for each changed check. Use `--format text` for the same report the viewer exports.

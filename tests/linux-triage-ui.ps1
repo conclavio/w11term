@@ -370,6 +370,39 @@ try {
         (Find-Element "Before interval 3${dot}Process not observed") -and
         (Find-Element "After interval 3${dot}Outside reported intervals")
     }
+    Select-NativeComboItem 'Process CPU interval' 'Interval 2' -Close
+    $null = Wait-Until 'the same interval is highlighted with exact evidence on both sides' {
+        (Find-Element "Before interval 2${dot}20.0% CPU${dot}Selected") -and
+        (Find-Element "After interval 2${dot}105.0% CPU${dot}Selected") -and
+        (Find-Element "Interval 2${dot}$afterTime${dot}20.0%${dot}PID 36${dot}pidstat output line 4") -and
+        (Find-Element "Interval 2${dot}$afterTime${dot}105.0%${dot}PID 88${dot}pidstat output line 4") -and
+        !(Find-Element "Interval 1${dot}$beforeTime${dot}40.0%${dot}PID 32${dot}pidstat output line 3")
+    }
+    Select-NativeComboItem 'Process CPU interval' 'Interval 3' -Close
+    $null = Wait-Until 'the selected interval explains why its evidence is missing on each side' {
+        (Find-Element "Before interval 3${dot}Process not observed${dot}Selected") -and
+        (Find-Element "After interval 3${dot}Outside reported intervals${dot}Selected") -and
+        (Find-Element "Before${dot}Interval 3${dot}Process not observed") -and
+        (Find-Element "After${dot}Interval 3${dot}Outside reported intervals")
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'the selected interval survives exchanging the reports' {
+        (Find-Element "Before interval 3${dot}Outside reported intervals${dot}Selected") -and
+        (Find-Element "After interval 3${dot}Process not observed${dot}Selected") -and
+        (Find-Element "Before${dot}Interval 3${dot}Outside reported intervals") -and
+        (Find-Element "After${dot}Interval 3${dot}Process not observed")
+    }
+    Click 'Swap reports'
+    $null = Wait-Until 'interval selection survives restoring the original report order' {
+        (Find-Element "Before${dot}Interval 3${dot}Process not observed") -and
+        (Find-Element "After${dot}Interval 3${dot}Outside reported intervals")
+    }
+    Select-NativeComboItem 'Process CPU interval' 'All intervals' -Close
+    $null = Wait-Until 'all intervals restores the exact readings and clears the highlight' {
+        (Find-Element "Before interval 3${dot}Process not observed") -and
+        (Find-Element "Interval 1${dot}$beforeTime${dot}40.0%${dot}PID 32${dot}pidstat output line 3") -and
+        !(Find-Element "Before${dot}Interval 3${dot}Process not observed")
+    }
     Set-NativeExpansion 'Process CPU by interval' $false
     $edit = [System.Windows.Automation.ControlType]::Edit
     $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern

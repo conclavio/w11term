@@ -7,6 +7,9 @@ use w11term::triage_comparison::{
 
 mod interval_chart;
 
+const NOT_OBSERVED: &str = "Process not observed";
+const OUTSIDE_INTERVALS: &str = "Outside reported intervals";
+
 pub enum EditFilter {
     Query(String),
     ChangesOnly(bool),
@@ -20,6 +23,7 @@ pub struct Comparison {
     selected: Option<usize>,
     swapped: bool,
     intervals_expanded: bool,
+    selected_interval: Option<usize>,
 }
 
 impl Comparison {
@@ -36,6 +40,7 @@ impl Comparison {
             selected,
             swapped: false,
             intervals_expanded: false,
+            selected_interval: None,
         }
     }
 
@@ -64,6 +69,20 @@ impl Comparison {
     pub(super) fn expand_intervals(&mut self, visit: &Arc<()>, expanded: bool) {
         if Arc::ptr_eq(&self.visit, visit) && self.model.scope() == Scope::Processes {
             self.intervals_expanded = expanded;
+        }
+    }
+
+    pub(super) fn select_interval(
+        &mut self,
+        revision: &Arc<TriageComparison>,
+        interval: Option<usize>,
+    ) {
+        if Arc::ptr_eq(&self.model, revision)
+            && self.model.scope() == Scope::Processes
+            && self.intervals_expanded
+            && self.selected.is_some()
+        {
+            self.selected_interval = interval;
         }
     }
 
@@ -420,20 +439,6 @@ impl Comparison {
                 ),
             ));
             if self.model.scope() == Scope::Processes {
-                let body = if self.intervals_expanded
-                    && let [Some(before), Some(after)] =
-                        [0, 1].map(|side| self.model.process_intervals(change, side))
-                {
-                    StackPanel::new().spacing(10.0).children((
-                        interval_chart::view(&before, &after),
-                        columns(
-                            self.interval_column(change, before, 0, local_timestamps),
-                            self.interval_column(change, after, 1, local_timestamps),
-                        ),
-                    ))
-                } else {
-                    View::empty()
-                };
                 let visit = self.visit.clone();
                 fields.push(KeyedView::new(
                     "compare-process-intervals",
@@ -449,7 +454,10 @@ impl Comparison {
                                 ExpanderSlot::Header,
                                 TextBlock::new().text("Process CPU by interval"),
                             ),
-                            SlotView::new(ExpanderSlot::Content, body),
+                            SlotView::new(
+                                ExpanderSlot::Content,
+                                self.interval_view(change, idle, local_timestamps, ctx),
+                            ),
                         ]),
                 ));
             }
@@ -457,15 +465,66 @@ impl Comparison {
         fields
     }
 
+    fn interval_view(
+        &self,
+        change: &Change,
+        idle: bool,
+        local_timestamps: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        if !self.intervals_expanded {
+            return View::empty();
+        }
+        let [Some(before), Some(after)] =
+            [0, 1].map(|side| self.model.process_intervals(change, side))
+        else {
+            return View::empty();
+        };
+        let count = before.reported.max(after.reported);
+        let selected = self.selected_interval.filter(|&interval| interval <= count);
+        let revision = self.model.clone();
+        StackPanel::new().spacing(10.0).children((
+            interval_chart::view(&before, &after, selected),
+            ComboBox::new()
+                .automation_name("Process CPU interval")
+                .is_enabled(idle)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .items_source(
+                    std::iter::once("All intervals".into())
+                        .chain((1..=count).map(|interval| format!("Interval {interval}"))),
+                )
+                .selected_index(selected.unwrap_or(0))
+                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                    index
+                        .filter(|&index| index <= count)
+                        .map_or(Message::ControlIdle, |index| {
+                            message(Action::ComparisonIntervalSelected(
+                                revision.clone(),
+                                (index > 0).then_some(index),
+                            ))
+                        })
+                })),
+            columns(
+                self.interval_column(change, before, 0, selected, local_timestamps),
+                self.interval_column(change, after, 1, selected, local_timestamps),
+            ),
+        ))
+    }
+
     fn interval_column(
         &self,
         change: &Change,
         intervals: ProcessIntervals<'_>,
         side: usize,
+        selected: Option<usize>,
         local_timestamps: bool,
     ) -> View {
         let mut fields = vec![detail("coverage", intervals.coverage_label(SIDES[side]))];
-        for row in intervals.observations {
+        for row in intervals
+            .observations
+            .into_iter()
+            .filter(|row| selected.is_none_or(|interval| interval == row.interval))
+        {
             fields.push(detail(
                 format!("interval-{}", row.interval),
                 row.label(local_timestamps),
@@ -476,6 +535,19 @@ impl Comparison {
                 row.text.into()
             };
             fields.push(selectable(&format!("source-{}", row.interval), &evidence));
+        }
+        if let Some(interval) = selected
+            && fields.len() == 1
+        {
+            let status = if interval <= intervals.reported {
+                NOT_OBSERVED
+            } else {
+                OUTSIDE_INTERVALS
+            };
+            fields.push(detail(
+                "interval-gap",
+                format!("{} · Interval {interval} · {status}", SIDES[side]),
+            ));
         }
         StackPanel::new().spacing(4.0).keyed_children(fields)
     }
