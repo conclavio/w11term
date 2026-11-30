@@ -3,6 +3,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::SecondsFormat;
 use serde_json::{Value, json};
 use std::io::{self, BufWriter, Write};
+use w11term::ssh::health::process_handles::saved::{KIND, VERSION};
 
 const SAVE: &str = "Save open files and handles";
 const SNAPSHOT: &str = "Save snapshot…";
@@ -102,7 +103,8 @@ impl TerminalApp {
         if comparison && baseline.is_none() {
             return;
         }
-        let source = browser.source;
+        let Some(live) = &browser.live else { return };
+        let source = live.source;
         let Some(connection) = self
             .health_log_session()
             .filter(|session| session.pane_id == source.pane)
@@ -160,8 +162,8 @@ fn document(
         json!({"baseline": sample(baseline), "descriptors": descriptors})
     });
     json!({
-        "kind": "w11term-ssh-process-handles",
-        "schema_version": 1,
+        "kind": KIND,
+        "schema_version": VERSION,
         "endpoint": {"host": host, "user": user, "port": port},
         "process": {"pid": pid.get(), "start_time_ticks": start_time_ticks},
         "current": sample(current),
@@ -210,6 +212,7 @@ fn sample(snapshot: &Snapshot) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::DateTime;
 
     fn snapshot(at: &str, entries: &[(u32, &[u8])], limited: bool) -> Snapshot {
         Snapshot {
@@ -260,6 +263,36 @@ mod tests {
                 {"number": 5, "change": "incomplete"},
                 {"number": 7, "change": "added"}
             ])
+        );
+
+        let mut report = report;
+        report["comparison"]["descriptors"][0]["change"] = "unchanged".into();
+        let opened = Report::parse(&serde_json::to_vec(&report).unwrap()).unwrap();
+        let opened_baseline = opened.baseline.unwrap();
+        assert_eq!(opened_baseline.observed_at, baseline.observed_at);
+        assert_eq!(
+            opened.current.observed_at.offset(),
+            current.observed_at.offset()
+        );
+        assert_eq!(opened.current.handles.entries[0].target, b"/tmp/\xff\n");
+        assert!(opened.current.handles.capture_namespace.is_none());
+        assert_eq!(
+            opened.current.handles.compare_to(&opened_baseline.handles)[0].change,
+            HandleChange::TargetChanged
+        );
+
+        let duplicate = report["current"]["handles"][0].clone();
+        report["current"]["handles"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+        let parse_error = Report::parse(&serde_json::to_vec(&report).unwrap())
+            .err()
+            .unwrap();
+        assert!(
+            parse_error
+                .to_string()
+                .contains("Duplicate descriptor number")
         );
     }
 }

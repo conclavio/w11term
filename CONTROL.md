@@ -1785,6 +1785,8 @@ Add `--compare-with AFTER` to either command to open a Before and After comparis
 
 To open a self-contained comparison, use `open-diagnostic --window ID --kind health-history-comparison --file ARCHIVE` or launch `w11term --open-health-history-comparison ARCHIVE`.
 
+Use `open-diagnostic --window ID --kind health-process-handles --file REPORT` or launch `w11term --open-health-handles REPORT` to inspect a saved open-handle snapshot or a report with an embedded baseline.
+
 For a text report from **Save log snapshot**, use `open-diagnostic --window ID --kind health-log --file PATH` or launch `w11term --open-health-log PATH`. The read-only viewer restores the saved scope, pages through the captured log offline, and supports literal or regex search.
 
 For a reopenable SSH log comparison saved as one `.w11log` file, use `open-diagnostic --window ID --kind health-log-comparison --file PATH` or launch `w11term --open-health-log-comparison PATH`. The control reply reports `comparison: true`. The file includes both original snapshots in the saved Before and After order.

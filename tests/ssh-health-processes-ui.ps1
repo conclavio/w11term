@@ -4,6 +4,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
+$env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $first = Join-Path $fixture 'health-process-sample'
@@ -306,6 +307,44 @@ try {
     $null = Wait-Until 'PID reuse invalidates the selected process and clears approval' {
         (Find-Element 'This PID now belongs to a different process. Select a current process in SSH Health.') -and
             !(Find-Element 'Record CPU profile' $button)
+    }
+
+    $null = Control @('close-pane','--pane',"$remote")
+    $null = Wait-Until 'the SSH pane is closed before reading saved files' {
+        !(Sessions | Where-Object id -eq $remote)
+    }
+    Wait-Focus $local
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Diagnostics overview' -Submenu 'Diagnostics')
+    Click-ProcessView ('Open saved diagnostic' + [char]0x2026)
+    $openReport = Wait-OwnedDialog 'Open saved diagnostic'
+    Select-DialogItem $openReport 'comparison.json' -IncludeOffscreen
+    $null = Wait-Until 'open the saved process handle comparison' { [FixtureDialog]::ClickButton($openReport, 1) }
+    $beforeTime = [DateTimeOffset]::Parse($comparison.comparison.baseline.sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
+    $afterTime = [DateTimeOffset]::Parse($comparison.current.sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
+    $null = Wait-Until 'the offline comparison shows both local times and retained socket observations' {
+        (Find-Element 'Saved SSH process handle comparison') -and (Find-Element '5 of 5 descriptor numbers') -and
+            (Find-Element "Baseline${dot}$beforeTime") -and (Find-Element "Sampled${dot}$afterTime") -and
+            (Find-Element "Local 127.0.0.1:8080${dot}Peer 192.0.2.1:49153") -and
+            !(Find-Element 'Prepare packet capture for FD 7' $button) -and !(Find-Element 'Replace baseline' $button)
+    }
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    $offlineFilter = Find-Element 'Filter open files and handles' $editType
+    $offlineFilter.GetCurrentPattern($value).SetValue('pipe:[84]')
+    $null = Wait-Until 'the offline filter finds the removed target' {
+        (Find-Element '1 of 5 descriptor numbers') -and (Find-Element "FD 5${dot}Removed")
+    }
+
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $openHandles = @('open-diagnostic','--window',"$windowId",'--kind','health-process-handles','--file')
+    $openedComparison = Control ($openHandles + (Join-Path $State 'comparison.json'))
+    $openedSnapshot = Control ($openHandles + (Join-Path $State 'snapshot.json'))
+    if ($openedComparison.kind -cne 'health-process-handles' -or $openedComparison.comparison -ne $true -or
+        $openedSnapshot.kind -cne 'health-process-handles' -or $openedSnapshot.comparison -ne $false) {
+        throw 'The control receipts did not distinguish between a snapshot and a comparison'
+    }
+    $null = Wait-Until 'the control request reopens the saved snapshot in the same window' {
+        (Find-Element 'Saved SSH process handles') -and (Find-Element '4 of 4 handles') -and
+            (Find-Element 'pipe:[84]') -and !(Find-Element 'Changes only')
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

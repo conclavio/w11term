@@ -1,9 +1,12 @@
 use super::*;
-use chrono::{DateTime, FixedOffset, Local};
+use chrono::Local;
 use std::num::NonZeroU32;
+use std::path::PathBuf;
+use w11term::ssh::health::process_handles::saved::{Report, Snapshot};
 use w11term::ssh::health::{HandleChange, HandleRow, ProcessHandle, ProcessHandles, SocketDetails};
 
 mod export;
+pub(super) mod review;
 
 const PAGE: usize = 20;
 pub(super) const TITLE: &str = "Open files and handles";
@@ -20,13 +23,13 @@ pub enum Action {
     Save(Arc<()>, bool),
     PrepareCapture(Arc<()>, u32, SocketDetails),
     Loaded(Arc<()>, Result<ProcessHandles, String>),
+    SavedLoaded(Arc<()>, PathBuf, Result<Option<Box<Report>>, String>),
 }
 
 pub(super) struct Browser {
-    pub owner: Arc<()>,
     pub visit: Arc<()>,
-    pub source: Connection,
-    pub identity: (NonZeroU32, u64),
+    live: Option<LiveProcess>,
+    identity: (NonZeroU32, u64),
     pending: Option<Pending>,
     result: Option<Arc<Snapshot>>,
     baseline: Option<Arc<Snapshot>>,
@@ -36,9 +39,9 @@ pub(super) struct Browser {
     page: usize,
 }
 
-struct Snapshot {
-    observed_at: DateTime<FixedOffset>,
-    handles: ProcessHandles,
+struct LiveProcess {
+    owner: Arc<()>,
+    source: Connection,
 }
 
 struct Pending {
@@ -59,6 +62,13 @@ pub(super) fn button(visit: Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
 }
 
 impl Browser {
+    pub(super) fn matches_live(&self, panel: &Panel) -> bool {
+        self.live.as_ref().is_some_and(|live| {
+            panel.handles_source() == Some(live.source)
+                && panel.handle_identity(&live.owner) == Some(self.identity)
+        })
+    }
+
     pub fn pending(&self) -> bool {
         self.pending.is_some()
     }
@@ -102,6 +112,25 @@ impl Browser {
         self.page = page.min(count.saturating_sub(1) / PAGE);
     }
 
+    fn list_action(&mut self, action: Action) {
+        match action {
+            Action::Filter(visit, query)
+                if Arc::ptr_eq(&self.visit, &visit) && self.query != query =>
+            {
+                self.query = query;
+                self.page = 0;
+            }
+            Action::Page(visit, page) if Arc::ptr_eq(&self.visit, &visit) => self.set_page(page),
+            Action::ChangesOnly(visit, checked)
+                if Arc::ptr_eq(&self.visit, &visit) && self.baseline.is_some() =>
+            {
+                self.changes_only = checked;
+                self.page = 0;
+            }
+            _ => {}
+        }
+    }
+
     fn comparison_controls(
         &self,
         rows: &[HandleRow<'_>],
@@ -117,7 +146,9 @@ impl Browser {
                 .content(label)
         };
         let Some(baseline) = &self.baseline else {
-            return vec![KeyedView::new("baseline", button("Set baseline", true))];
+            return self.live.as_ref().map_or_else(Vec::new, |_| {
+                vec![KeyedView::new("baseline", button("Set baseline", true))]
+            });
         };
         let mut added = 0;
         let mut removed = 0;
@@ -133,8 +164,9 @@ impl Browser {
             }
         }
         let visit = self.visit.clone();
-        let mut controls = vec![
-            KeyedView::new(
+        let mut controls = Vec::new();
+        if self.live.is_some() {
+            controls.push(KeyedView::new(
                 "baseline",
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
@@ -143,12 +175,17 @@ impl Browser {
                         button("Replace baseline", true),
                         button("Clear baseline", false),
                     )),
-            ),
+            ));
+        }
+        controls.extend([
             KeyedView::new(
                 "baseline-time",
                 caption(&format!(
                     "Baseline · {}",
-                    baseline.observed_at.format("%Y-%m-%d %H:%M:%S %:z")
+                    baseline
+                        .observed_at
+                        .with_timezone(&Local)
+                        .format("%Y-%m-%d %H:%M:%S %:z")
                 )),
             ),
             KeyedView::new(
@@ -157,11 +194,23 @@ impl Browser {
                     "{added} added · {removed} removed · {changed} changed target"
                 )),
             ),
-        ];
+        ]);
         if incomplete > 0 {
             controls.push(KeyedView::new(
                 "comparison-incomplete",
                 caption(&format!("Incomplete comparisons · {incomplete}")),
+            ));
+        }
+        if baseline.handles.limited {
+            controls.push(KeyedView::new(
+                "baseline-limit",
+                caption("Baseline capped at 256 handles"),
+            ));
+        }
+        if baseline.handles.sockets_limited {
+            controls.push(KeyedView::new(
+                "baseline-socket-limit",
+                caption("Baseline socket lookup reached the scan limit"),
             ));
         }
         controls.push(KeyedView::new(
@@ -185,14 +234,17 @@ impl Browser {
     ) -> Vec<KeyedView> {
         let visit = self.visit.clone();
         let filter = visit.clone();
-        let mut body = vec![
-            KeyedView::new(
+        let mut body = Vec::new();
+        if self.live.is_some() {
+            body.push(KeyedView::new(
                 "back",
                 Button::new()
                     .style(ButtonStyle::Subtle)
                     .on_click(ctx.callback(move |_| dispatch(Action::Back(visit.clone()))))
                     .content("Back to process details"),
-            ),
+            ));
+        }
+        body.extend([
             KeyedView::new("pid", caption(&format!("PID {}", self.identity.0))),
             KeyedView::new(
                 "filter",
@@ -205,7 +257,7 @@ impl Browser {
                         ctx.callback(move |text| dispatch(Action::Filter(filter.clone(), text))),
                     ),
             ),
-        ];
+        ]);
         if self.pending() {
             body.push(KeyedView::new(
                 "loading",
@@ -301,7 +353,8 @@ impl Browser {
                     let capture = handle
                         .socket
                         .filter(|socket| {
-                            row.current.is_some()
+                            self.live.is_some()
+                                && row.current.is_some()
                                 && result.capture_namespace.is_some()
                                 && socket.packet_filter().is_some()
                         })
@@ -448,15 +501,24 @@ impl Panel {
 
 impl TerminalApp {
     pub(super) fn process_handles_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        if let Action::SavedLoaded(ticket, path, result) = action {
+            self.saved_process_handles_loaded(ticket, path, result, ctx);
+            return;
+        }
+        if let Some(saved) = &mut self.health.saved {
+            if let saved::ViewState::Handles(review::State::Ready(view)) = saved {
+                view.browser.list_action(action);
+            }
+            return;
+        }
         if let Action::Open(owner) = action {
             if self.health.handles.is_none()
                 && let Some(identity) = self.health.handle_identity(&owner)
                 && let Some(source) = self.health.handles_source()
             {
                 self.health.handles = Some(Browser {
-                    owner,
                     visit: Arc::new(()),
-                    source,
+                    live: Some(LiveProcess { owner, source }),
                     identity,
                     pending: None,
                     result: None,
@@ -476,6 +538,7 @@ impl TerminalApp {
         }
         if let Action::PrepareCapture(visit, number, expected) = action {
             if let Some(browser) = self.health.handles.as_ref()
+                && let Some(live) = &browser.live
                 && Arc::ptr_eq(&browser.visit, &visit)
                 && !browser.pending()
                 && let Some(result) = &browser.result
@@ -487,7 +550,7 @@ impl TerminalApp {
                     .any(|entry| entry.number == number && entry.socket == Some(expected))
                 && let Some(filter) = expected.packet_filter()
             {
-                let Connection { pane, generation } = browser.source;
+                let Connection { pane, generation } = live.source;
                 self.open_health_socket_capture(
                     flame_graph::Connection { pane, generation },
                     filter,
@@ -506,15 +569,6 @@ impl TerminalApp {
             Action::Refresh(visit) if Arc::ptr_eq(&browser.visit, &visit) && !browser.pending() => {
                 self.load_process_handles(ctx)
             }
-            Action::Filter(visit, query)
-                if Arc::ptr_eq(&browser.visit, &visit) && browser.query != query =>
-            {
-                browser.query = query;
-                browser.page = 0;
-            }
-            Action::Page(visit, page) if Arc::ptr_eq(&browser.visit, &visit) => {
-                browser.set_page(page)
-            }
             Action::Baseline(visit, true)
                 if Arc::ptr_eq(&browser.visit, &visit) && !browser.pending() =>
             {
@@ -526,12 +580,6 @@ impl TerminalApp {
             {
                 browser.baseline = None;
                 browser.changes_only = false;
-                browser.page = 0;
-            }
-            Action::ChangesOnly(visit, checked)
-                if Arc::ptr_eq(&browser.visit, &visit) && browser.baseline.is_some() =>
-            {
-                browser.changes_only = checked;
                 browser.page = 0;
             }
             Action::Loaded(ticket, result)
@@ -552,7 +600,7 @@ impl TerminalApp {
                     Err(error) => browser.error = Some(error),
                 }
             }
-            _ => {}
+            action => browser.list_action(action),
         }
     }
 
@@ -561,7 +609,8 @@ impl TerminalApp {
             return;
         };
         let (pid, started) = browser.identity;
-        let source = browser.source;
+        let Some(live) = &browser.live else { return };
+        let source = live.source;
         let target = self
             .health_log_session()
             .filter(|session| session.pane_id == source.pane)

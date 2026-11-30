@@ -1,0 +1,225 @@
+use super::{MAX_HANDLES, MAX_TARGET, ProcessHandle, ProcessHandles, SocketDetails, sockets};
+use anyhow::{Context, Result, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use chrono::{DateTime, FixedOffset};
+use serde::Deserialize;
+use std::{net::SocketAddr, num::NonZeroU32, path::Path};
+
+pub const KIND: &str = "w11term-ssh-process-handles";
+pub const VERSION: u32 = 1;
+const FILE_LIMIT: u64 = 16 * 1024 * 1024;
+const MAX_ENDPOINT_FIELD: usize = 4096;
+
+pub struct Snapshot {
+    pub observed_at: DateTime<FixedOffset>,
+    pub handles: ProcessHandles,
+}
+
+pub struct Report {
+    pub endpoint: Endpoint,
+    pub pid: NonZeroU32,
+    pub start_time_ticks: u64,
+    pub current: Snapshot,
+    pub baseline: Option<Snapshot>,
+}
+
+#[derive(Deserialize)]
+pub struct Endpoint {
+    pub host: String,
+    pub user: String,
+    pub port: u16,
+}
+
+#[derive(Deserialize)]
+struct FileHeader {
+    kind: String,
+    schema_version: u32,
+}
+
+#[derive(Deserialize)]
+struct FileReport {
+    endpoint: Endpoint,
+    process: ProcessIdentity,
+    current: FileSnapshot,
+    comparison: Option<Comparison>,
+}
+
+#[derive(Deserialize)]
+struct ProcessIdentity {
+    pid: NonZeroU32,
+    start_time_ticks: u64,
+}
+
+#[derive(Deserialize)]
+struct Comparison {
+    baseline: FileSnapshot,
+}
+
+#[derive(Deserialize)]
+struct FileSnapshot {
+    sampled_at: String,
+    descriptor_limit_reached: bool,
+    socket_scan_limit_reached: bool,
+    handles: Vec<FileHandle>,
+}
+
+#[derive(Deserialize)]
+struct FileHandle {
+    number: u32,
+    target: Option<String>,
+    target_bytes_base64: Option<String>,
+    offset: Option<i64>,
+    flags_octal: Option<String>,
+    mount_id: Option<u64>,
+    inode: Option<u64>,
+    socket: Option<FileSocket>,
+}
+
+#[derive(Deserialize)]
+struct FileSocket {
+    protocol: String,
+    local: SocketAddr,
+    peer: Option<SocketAddr>,
+    state: Option<String>,
+}
+
+impl Report {
+    pub fn open(path: &Path) -> Result<Self> {
+        let data = super::super::saved::read_bounded(
+            path,
+            FILE_LIMIT,
+            "SSH process handle report exceeds 16 MiB",
+        )?;
+        Self::parse(&data)
+    }
+
+    pub fn parse(data: &[u8]) -> Result<Self> {
+        ensure!(
+            data.len() as u64 <= FILE_LIMIT,
+            "SSH process handle report exceeds 16 MiB"
+        );
+        let header: FileHeader =
+            serde_json::from_slice(data).context("Reading the handle report header")?;
+        ensure!(
+            header.kind == KIND,
+            "Choose a saved SSH process handle report"
+        );
+        ensure!(
+            header.schema_version == VERSION,
+            "Unsupported SSH process handle report version {}",
+            header.schema_version
+        );
+        let report: FileReport =
+            serde_json::from_slice(data).context("Reading the handle report observations")?;
+        ensure!(
+            report.endpoint.port != 0
+                && !report.endpoint.host.is_empty()
+                && report.endpoint.host.len() <= MAX_ENDPOINT_FIELD
+                && !report.endpoint.user.is_empty()
+                && report.endpoint.user.len() <= MAX_ENDPOINT_FIELD,
+            "Invalid SSH endpoint in the handle report"
+        );
+        Ok(Self {
+            endpoint: report.endpoint,
+            pid: report.process.pid,
+            start_time_ticks: report.process.start_time_ticks,
+            current: report.current.into_snapshot()?,
+            // The baseline and current observations are authoritative. Recompute the labels.
+            baseline: report
+                .comparison
+                .map(|comparison| comparison.baseline.into_snapshot())
+                .transpose()?,
+        })
+    }
+}
+
+impl FileSnapshot {
+    fn into_snapshot(self) -> Result<Snapshot> {
+        ensure!(
+            self.handles.len() <= MAX_HANDLES,
+            "Too many descriptors in the handle report"
+        );
+        let mut entries = self
+            .handles
+            .into_iter()
+            .map(FileHandle::into_handle)
+            .collect::<Result<Vec<_>>>()?;
+        entries.sort_unstable_by_key(|handle| handle.number);
+        ensure!(
+            entries
+                .windows(2)
+                .all(|pair| pair[0].number != pair[1].number),
+            "Duplicate descriptor number in the handle report"
+        );
+        Ok(Snapshot {
+            observed_at: DateTime::parse_from_rfc3339(&self.sampled_at)
+                .context("Invalid sample time in the handle report")?,
+            handles: ProcessHandles {
+                entries,
+                limited: self.descriptor_limit_reached,
+                sockets_limited: self.socket_scan_limit_reached,
+                capture_namespace: None,
+            },
+        })
+    }
+}
+
+impl FileHandle {
+    fn into_handle(self) -> Result<ProcessHandle> {
+        let target = if let Some(original) = &self.target_bytes_base64 {
+            ensure!(
+                original.len() <= MAX_TARGET.div_ceil(3) * 4,
+                "Encoded descriptor target exceeds the report limit"
+            );
+            STANDARD
+                .decode(original)
+                .context("Decoding the descriptor target")?
+        } else {
+            self.target.unwrap_or_default().into_bytes()
+        };
+        ensure!(
+            target.len() <= MAX_TARGET && !target.contains(&0),
+            "Invalid descriptor target in the handle report"
+        );
+        Ok(ProcessHandle {
+            number: self.number,
+            target,
+            offset: self.offset,
+            flags: self
+                .flags_octal
+                .as_deref()
+                .map(|flags| u64::from_str_radix(flags, 8))
+                .transpose()
+                .context("Reading octal descriptor flags")?,
+            mount_id: self.mount_id,
+            inode: self.inode,
+            socket: self.socket.map(FileSocket::into_socket).transpose()?,
+        })
+    }
+}
+
+impl FileSocket {
+    fn into_socket(self) -> Result<SocketDetails> {
+        let protocol = match self.protocol.as_str() {
+            "TCP" => "TCP",
+            "UDP" => "UDP",
+            _ => anyhow::bail!("Unknown socket protocol in the handle report"),
+        };
+        let state = self
+            .state
+            .as_deref()
+            .map(|state| {
+                (0..=13)
+                    .map(sockets::tcp_state)
+                    .find(|name| *name == state)
+                    .context("Unknown TCP state in the handle report")
+            })
+            .transpose()?;
+        Ok(SocketDetails {
+            protocol,
+            local: self.local,
+            peer: self.peer,
+            state,
+        })
+    }
+}

@@ -40,6 +40,7 @@ impl Loaded {
 }
 
 pub(super) enum ViewState {
+    Handles(process_handles::review::State),
     History(saved_view::State),
     HistoryComparison(history_comparison::State),
     Log(inventory::saved_log::State),
@@ -73,6 +74,7 @@ impl ViewState {
 
     pub(super) fn pending(&self) -> Option<Arc<()>> {
         match self {
+            Self::Handles(state) => state.pending(),
             Self::History(state) => state.pending(),
             Self::HistoryComparison(state) => state.pending(),
             Self::Log(state) => state.pending(),
@@ -84,6 +86,7 @@ impl ViewState {
 
     pub(super) fn title(&self) -> &'static str {
         let comparison = match self {
+            Self::Handles(state) => return state.title(),
             Self::History(state) => return state.title(),
             Self::HistoryComparison(_) => return history_comparison::TITLE,
             Self::Log(_) => return inventory::saved_log::TITLE,
@@ -100,6 +103,9 @@ impl ViewState {
         session: Option<&Session>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        if let Self::Handles(state) = self {
+            return state.view(ctx);
+        }
         if let Self::History(state) = self {
             return state.view(export_idle, session, ctx);
         }
@@ -115,7 +121,8 @@ impl ViewState {
         let mut action = None;
         let mut back = None;
         let body = match self {
-            Self::History(_)
+            Self::Handles(_)
+            | Self::History(_)
             | Self::HistoryComparison(_)
             | Self::Log(_)
             | Self::LogComparison(_) => unreachable!(),

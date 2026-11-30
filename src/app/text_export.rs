@@ -355,6 +355,7 @@ impl TerminalApp {
                 use w11term::diagnostic_history::Kind;
                 let artifact = match subject {
                     Subject::SshHealthSnapshot => Some(Kind::HealthSnapshot),
+                    Subject::SshProcessHandles { .. } => Some(Kind::HealthProcessHandles),
                     Subject::SshHealthComparisonArchive => Some(Kind::HealthComparison),
                     Subject::SshHealthHistoryComparisonArchive => {
                         Some(Kind::HealthHistoryComparison)

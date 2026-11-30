@@ -242,6 +242,7 @@ pub fn artifact_kind(path: &Path) -> Option<Kind> {
         Some(archive::KIND) if size <= ARCHIVE_BYTES => Some(Kind::HealthComparison),
         Some(HISTORY_KIND) if size <= HISTORY_BYTES => Some(Kind::HealthHistory),
         Some(history::ARCHIVE_KIND) => Some(Kind::HealthHistoryComparison),
+        Some(super::process_handles::saved::KIND) => Some(Kind::HealthProcessHandles),
         _ => None,
     }
 }
@@ -250,7 +251,7 @@ pub fn read_history(path: &Path) -> Result<Vec<u8>> {
     read_bounded(path, HISTORY_BYTES, "SSH Health history exceeds 17 MiB")
 }
 
-fn read_bounded(path: &Path, max: u64, too_large: &str) -> Result<Vec<u8>> {
+pub(super) fn read_bounded(path: &Path, max: u64, too_large: &str) -> Result<Vec<u8>> {
     let metadata = path
         .metadata()
         .context("Reading the SSH Health file information")?;

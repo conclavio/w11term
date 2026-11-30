@@ -28,6 +28,7 @@ pub enum Kind {
     HealthLog,
     HealthLogComparison,
     HealthHistoryComparison,
+    HealthProcessHandles,
     CpuProfile,
     PacketCapture,
     SyscallTrace,
@@ -41,6 +42,7 @@ impl Kind {
                 | Self::HealthComparison
                 | Self::HealthHistoryComparison
                 | Self::HealthLogComparison
+                | Self::HealthProcessHandles
         )
     }
 

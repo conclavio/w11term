@@ -92,6 +92,16 @@ struct PendingOpen {
 }
 
 impl ControlOpen {
+    pub(super) fn set_comparison(&mut self, ticket: &Arc<()>, comparison: bool) {
+        if let Some(open) = self
+            .0
+            .as_mut()
+            .filter(|open| Arc::ptr_eq(&open.ticket, ticket))
+        {
+            open.receipt["comparison"] = comparison.into();
+        }
+    }
+
     pub(super) fn finish<T>(&mut self, ticket: &Arc<()>, result: &Result<Option<T>, String>) {
         if let Some(open) = self.0.take_if(|open| Arc::ptr_eq(&open.ticket, ticket)) {
             let reply = match result {
@@ -456,6 +466,7 @@ fn artifact_kind(artifact: &Artifact) -> &'static str {
         Kind::HealthLog => "SSH log snapshot",
         Kind::HealthLogComparison => "SSH log comparison",
         Kind::HealthHistoryComparison => "SSH Health history comparison",
+        Kind::HealthProcessHandles => "SSH process handles",
         Kind::CpuProfile => "Folded CPU profile",
         Kind::PacketCapture if artifact.packet_excerpt_pair().is_some() => "Packet excerpts",
         Kind::PacketCapture => "Packet capture",
@@ -642,7 +653,8 @@ impl TerminalApp {
             | Kind::HealthHistory
             | Kind::HealthLog
             | Kind::HealthLogComparison
-            | Kind::HealthHistoryComparison => self.health.snapshot_ticket(),
+            | Kind::HealthHistoryComparison
+            | Kind::HealthProcessHandles => self.health.snapshot_ticket(),
             Kind::PacketCapture => self.packet_capture.pending.clone(),
             Kind::SyscallTrace => match &self.tabs.active()?.page {
                 Page::SyscallTrace(page) => page.pending.clone(),
@@ -889,6 +901,7 @@ impl TerminalApp {
             Kind::TriageComparisonBundle
             | Kind::HealthComparison
             | Kind::HealthHistoryComparison
+            | Kind::HealthProcessHandles
             | Kind::HealthLogComparison => {
                 return;
             }
@@ -966,6 +979,9 @@ impl TerminalApp {
         match (artifact.kind, artifact.paths.as_slice()) {
             (Kind::HealthSnapshot, [path]) => self.open_saved_health_snapshot(path.clone(), ctx),
             (Kind::HealthHistory, [path]) => self.open_saved_health_history(path.clone(), ctx),
+            (Kind::HealthProcessHandles, [path]) => {
+                self.open_saved_health_handles(path.clone(), ctx)
+            }
             (Kind::HealthLog, [path]) => self.open_saved_health_log(path.clone(), ctx),
             (Kind::HealthLogComparison, [path]) => {
                 self.open_archived_health_log_comparison(path.clone(), ctx);
@@ -1280,6 +1296,7 @@ impl TerminalApp {
                 Kind::HealthLog => "SSH log snapshots",
                 Kind::HealthLogComparison => "SSH log comparisons",
                 Kind::HealthHistoryComparison => "SSH Health history comparisons",
+                Kind::HealthProcessHandles => "SSH process handle reports",
                 Kind::CpuProfile => "CPU profiles",
                 Kind::PacketCapture => "Packet captures",
                 Kind::SyscallTrace => "Syscall traces",

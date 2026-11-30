@@ -183,7 +183,7 @@ fn word_bytes(hex: &str, order: ByteOrder) -> Result<[u8; 4]> {
     })
 }
 
-fn tcp_state(state: u8) -> &'static str {
+pub(super) fn tcp_state(state: u8) -> &'static str {
     match state {
         1 => "Established",
         2 => "SYN sent",

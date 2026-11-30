@@ -160,6 +160,12 @@ impl Panel {
                     log_comparison::State::Ready(_)
                 ))
             )
+            || matches!(
+                &self.saved,
+                Some(saved::ViewState::Handles(
+                    process_handles::review::State::Ready(_)
+                ))
+            )
             || (self.saved.is_none()
                 && self.connection.is_some()
                 && (self.handles.is_some()
@@ -658,7 +664,7 @@ impl TerminalApp {
             Action::Processes(action) if self.health.open && self.health.inventory.is_none() => {
                 self.health.process_action(action)
             }
-            Action::ProcessHandles(action) if self.health.open && self.health.saved.is_none() => {
+            Action::ProcessHandles(action) if self.health.open => {
                 self.process_handles_action(action, ctx);
             }
             Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
@@ -755,10 +761,12 @@ impl TerminalApp {
         if self.health.saved.is_some() {
             return;
         }
-        if self.health.handles.as_ref().is_some_and(|handles| {
-            self.health.handles_source() != Some(handles.source)
-                || self.health.handle_identity(&handles.owner) != Some(handles.identity)
-        }) {
+        if self
+            .health
+            .handles
+            .as_ref()
+            .is_some_and(|handles| !handles.matches_live(&self.health))
+        {
             self.health.handles = None;
         }
         if let Some(logs) = self.health.command_logs {
