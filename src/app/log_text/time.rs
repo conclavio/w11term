@@ -2,14 +2,14 @@ use chrono::{DateTime, Local, TimeZone};
 use std::{borrow::Cow, fmt::Display, sync::LazyLock};
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
-pub(super) enum TimestampFormat {
+pub(in crate::app) enum TimestampFormat {
     #[default]
     Windows,
     Server,
 }
 
 impl TimestampFormat {
-    pub(super) fn for_line(self, line: &str) -> Cow<'_, str> {
+    pub(in crate::app) fn for_line(self, line: &str) -> Cow<'_, str> {
         match self {
             Self::Windows => in_zone(line, &Local),
             Self::Server => Cow::Borrowed(line),
@@ -21,32 +21,47 @@ fn in_zone<'a, T: TimeZone>(line: &'a str, zone: &T) -> Cow<'a, str>
 where
     T::Offset: Display,
 {
-    // Docker uses RFC3339Nano. journalctl short-iso also emits numeric offsets
-    // without a colon. Only the first field belongs to the logging tool.
-    if line.as_bytes().get(10) != Some(&b'T') {
+    // Convert a leading timestamp only when it specifies its time zone.
+    let bracketed = line.starts_with('[');
+    if !matches!(
+        line.as_bytes().get(10 + usize::from(bracketed)),
+        Some(b'T' | b' ')
+    ) {
         return Cow::Borrowed(line);
     }
     static PREFIX: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(concat!(
-            r"^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}",
-            r"(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:?[0-9]{2}))(?:[ \t]|$)"
+            r"^\[?(?<stamp>[0-9]{4}-[0-9]{2}-[0-9]{2}(?<sep>[T ])[0-9]{2}:[0-9]{2}:[0-9]{2}",
+            r"(?<fraction>\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:?[0-9]{2}))(?<close>\])?(?:[ \t]|$)"
         ))
         .unwrap()
     });
     let Some(parts) = PREFIX.captures(line) else {
         return Cow::Borrowed(line);
     };
-    let stamp = parts.get(1).expect("timestamp prefix matched");
+    if bracketed != parts.name("close").is_some() {
+        return Cow::Borrowed(line);
+    }
+    let stamp = parts.name("stamp").expect("timestamp prefix matched");
+    let sep = &parts["sep"];
+    // journalctl short-iso can emit a numeric offset without a colon.
+    let format = if sep == "T" {
+        "%Y-%m-%dT%H:%M:%S%.f%z"
+    } else {
+        "%Y-%m-%d %H:%M:%S%.f%z"
+    };
     let instant = DateTime::parse_from_rfc3339(stamp.as_str())
-        .or_else(|_| DateTime::parse_from_str(stamp.as_str(), "%Y-%m-%dT%H:%M:%S%.f%z"));
+        .or_else(|_| DateTime::parse_from_str(stamp.as_str(), format));
     let Ok(instant) = instant else {
         return Cow::Borrowed(line);
     };
     let local = instant.with_timezone(zone);
-    let fraction = parts.get(2).map_or("", |part| part.as_str());
+    let fraction = parts.name("fraction").map_or("", |part| part.as_str());
     format!(
-        "{}{fraction}{}{}",
-        local.format("%Y-%m-%dT%H:%M:%S"),
+        "{}{}{sep}{}{fraction}{}{}",
+        &line[..stamp.start()],
+        local.format("%Y-%m-%d"),
+        local.format("%H:%M:%S"),
         local.format("%:z"),
         &line[stamp.end()..],
     )
@@ -81,11 +96,23 @@ mod tests {
             " 2026-07-01T02:30:00Z",
             "see 2026-07-01T02:30:00Z",
             "2026-07-01T02:30:00Zsuffix",
+            "[2026-07-01T02:30:00Z trailing",
+            "2026-07-01T02:30:00Z] trailing",
+            "[2026-07-01 02:30:00] local to an unspecified host",
             "2026-07-01T02:30:00+9900 worker",
             "2026-02-31T02:30:00Z worker",
             " \u{96ea}",
         ] {
             assert!(matches!(in_zone(text, &zone), Cow::Borrowed(original) if original == text));
         }
+    }
+
+    #[test]
+    fn preserves_brackets_spacing_and_precision_across_midnight() {
+        let zone = FixedOffset::west_opt(7 * 3600).unwrap();
+        assert_eq!(
+            in_zone("[2026-07-01 00:05:00.01200+0000]  INFO started", &zone),
+            "[2026-06-30 17:05:00.01200-07:00]  INFO started",
+        );
     }
 }

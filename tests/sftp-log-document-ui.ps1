@@ -10,6 +10,16 @@ $button = [System.Windows.Automation.ControlType]::Button
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $disk = Join-Path (Join-Path $fixture 'shell directory') 'server.log'
 $utf8 = [Text.UTF8Encoding]::new($false)
+$invariant = [Globalization.CultureInfo]::InvariantCulture
+$winter = '2026-01-01T00:05:00.001020300Z'
+$summer = '2026-07-01T00:05:00.001020300Z'
+
+function Shown-Time([string]$Stamp) {
+    $instant = [DateTimeOffset]::Parse($Stamp.Substring(0, 19) + 'Z', $invariant)
+    $local = $instant.ToLocalTime()
+    $local.ToString("yyyy-MM-dd'T'HH:mm:ss", $invariant) +
+        $Stamp.Substring(19, 10) + $local.ToString('zzz', $invariant)
+}
 
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
@@ -54,8 +64,23 @@ try {
     Click 'server.log'
     Invoke-SftpEntryAction ('Open full log' + [char]0x2026)
     Wait-Log 'end-of-log'
+    Wait-Log ((Shown-Time $summer) + ' ERROR [redacted] late marker')
     Expect-LogStyle
     $null = Wait-Until 'last page has 10,000 lines' { Find-Element ("Lines 9985" + [char]0x2013 + "10000 of 10000") }
+    Search (Shown-Time $winter)
+    $null = Wait-Until 'search uses the displayed winter offset and date' { Find-Element 'Match on line 1' }
+    Wait-Log ((Shown-Time $winter) + ' ERROR [redacted] early marker')
+    $clock = Wait-Until 'Windows timestamp checkbox' {
+        Find-Element 'Windows local timestamps' ([System.Windows.Automation.ControlType]::CheckBox)
+    }
+    $clock.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Wait-Log "$winter ERROR [redacted] early marker"
+    $null = Wait-Until 'the old search result is cleared' { !(Find-Element 'Match on line 1') }
+    Search $winter
+    $null = Wait-Until 'search uses the original timestamp while local time is off' { Find-Element 'Match on line 1' }
+    $clock = Find-Element 'Windows local timestamps' ([System.Windows.Automation.ControlType]::CheckBox)
+    $clock.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Wait-Log ((Shown-Time $winter) + ' ERROR [redacted] early marker')
     Search '[redacted]'
     $null = Wait-Until 'whole-file match on first line' { Find-Element 'Match on line 1' }
     Wait-Log 'early marker'
@@ -70,7 +95,7 @@ try {
     Wait-Log 'end-of-log'
     Click 'First page'
     Wait-Log 'early marker'
-    $delta = (1..26 | ForEach-Object { "live append $_" }) -join "`n"
+    $delta = (1..26 | ForEach-Object { "$summer live append $_" }) -join "`n"
     [IO.File]::AppendAllText($disk, "$delta`n", $utf8)
     $notice = 'New log output (' + $utf8.GetByteCount("$delta`n") + ' bytes). Follow to see it.'
     $null = Wait-Until 'paused log notices new bytes' { Find-Element $notice }
@@ -78,7 +103,7 @@ try {
     if (Find-Element 'Pause follow' $button) { throw 'The log started following while paused' }
 
     Click 'Follow log'
-    Wait-Log 'live append 26'
+    Wait-Log ((Shown-Time $summer) + ' live append 26')
     $null = Wait-Until 'the last line was brought into the viewport' {
         $field = Find-Element 'Log lines'
         if ($field) {

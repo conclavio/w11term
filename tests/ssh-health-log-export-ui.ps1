@@ -37,8 +37,14 @@ function Displayed-Log {
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'ssh-inventory-log')
     $doc = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $byId)
     $pattern = $null
-    if ($doc -and $doc.TryGetCurrentPattern($textPattern, [ref]$pattern)) {
-        $pattern.DocumentRange.GetText(-1)
+    try {
+        if ($doc -and $doc.TryGetCurrentPattern($textPattern, [ref]$pattern) -and $pattern) {
+            $document = $pattern.DocumentRange
+            if ($document) { $document.GetText(-1) }
+        }
+    } catch [System.Windows.Automation.ElementNotAvailableException] {
+        # Live follow can replace the page while UI Automation is reading it.
+        return
     }
 }
 

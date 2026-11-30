@@ -6,6 +6,9 @@ use windows_reactor::{
     AutomationExt, Color, RichText, RichTextBlock, RichTextInline, RichTextRun, TextWrapping,
 };
 
+mod time;
+pub(super) use time::TimestampFormat;
+
 const QUERY_LIMIT: usize = 4096;
 const LOG_FONT: &str = "Consolas";
 const MUTED: Color = Color::rgb(160, 175, 190);
@@ -37,11 +40,11 @@ impl Query {
     }
 }
 
-pub(super) fn view<'a>(
+pub(super) fn view(
     name: &str,
     id: &str,
     first: usize,
-    lines: impl IntoIterator<Item = &'a str>,
+    lines: impl IntoIterator<Item = impl AsRef<str>>,
     matched_line: Option<usize>,
 ) -> RichTextBlock {
     let mut text = Vec::new();
@@ -58,7 +61,7 @@ pub(super) fn view<'a>(
             ..Default::default()
         }));
         text.extend(
-            line_runs(line, matched)
+            line_runs(line.as_ref(), matched)
                 .into_iter()
                 .map(RichTextInline::Run),
         );

@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::log_text::{self, Query};
+use crate::app::log_text::{self, Query, TimestampFormat};
 use index::{Direction, Index, PAGE_LINES, Page, Stats};
 use std::{cell::OnceCell, sync::Mutex};
 use w11term::sftp::{LogChange, LogOutput, LogReport, LogVersion};
@@ -13,6 +13,7 @@ pub enum Action {
     Query(String),
     Regex(bool),
     MatchCase(bool),
+    LocalTimestamps(bool),
     Find,
     PreviousMatch,
     NextMatch,
@@ -47,6 +48,7 @@ pub(super) struct Document {
     page: Option<Arc<Page>>,
     query: Query,
     active_query: Option<Query>,
+    timestamps: TimestampFormat,
     working: bool,
     status: Option<String>,
     view: OnceCell<View>,
@@ -75,6 +77,7 @@ impl Document {
                 page: None,
                 query: Query::default(),
                 active_query: None,
+                timestamps: TimestampFormat::default(),
                 working: true,
                 status: Some("Capturing log…".into()),
                 view: OnceCell::new(),
@@ -260,6 +263,22 @@ impl Document {
                 self.query.match_case = value
             }
             Action::Query(_) | Action::Regex(_) | Action::MatchCase(_) => return,
+            Action::LocalTimestamps(local)
+                if !self.working && local != (self.timestamps == TimestampFormat::Windows) =>
+            {
+                self.timestamps = if local {
+                    TimestampFormat::Windows
+                } else {
+                    TimestampFormat::Server
+                };
+                self.active_query = None;
+                self.status = None;
+                if let Some(page) = &mut self.page {
+                    Arc::make_mut(page).matched = None;
+                }
+                self.scroll_pending = self.following;
+            }
+            Action::LocalTimestamps(_) => return,
             Action::Poll => return,
             Action::SetFollow(enabled)
                 if self.following != enabled
@@ -356,6 +375,7 @@ impl Document {
                     _ => return,
                 };
                 let index = snapshot.index.clone();
+                let timestamps = self.timestamps;
                 self.following = false;
                 self.jump_pending = false;
                 self.scroll_pending = false;
@@ -368,7 +388,7 @@ impl Document {
                     .into(),
                 );
                 request.spawn(
-                    move |cancel| Action::Read(report(operation.run(&index, cancel))),
+                    move |cancel| Action::Read(report(operation.run(&index, timestamps, cancel))),
                     rejected_read(),
                 );
             }
@@ -427,6 +447,16 @@ impl Document {
                         )
                     };
                     fields.extend([
+                        KeyedView::new(
+                            "timestamps",
+                            CheckBox::new()
+                                .is_enabled(ready)
+                                .is_checked(self.timestamps == TimestampFormat::Windows)
+                                .on_is_checked_changed(context.callback(move |value| {
+                                    dispatch(Action::LocalTimestamps(value))
+                                }))
+                                .content("Windows local timestamps"),
+                        ),
                         KeyedView::new(
                             "query",
                             TextBox::new()
@@ -489,7 +519,10 @@ impl Document {
                                 .automation_id("sftp-log-range")
                                 .text(summary),
                         ),
-                        KeyedView::new(format!("page-{}", page.first), page_view(page, &self.end)),
+                        KeyedView::new(
+                            format!("page-{}", page.first),
+                            page_view(page, self.timestamps, &self.end),
+                        ),
                         KeyedView::new(
                             "navigation",
                             StackPanel::new()
@@ -598,12 +631,17 @@ enum Read {
 }
 
 impl Read {
-    fn run(self, index: &Mutex<Index>, cancel: &TransferCancel) -> Result<Option<Arc<Page>>> {
+    fn run(
+        self,
+        index: &Mutex<Index>,
+        timestamps: TimestampFormat,
+        cancel: &TransferCancel,
+    ) -> Result<Option<Arc<Page>>> {
         let index = index.lock().map_err(|_| anyhow!("Log index unavailable"))?;
         let page = match self {
             Self::Page(line) => index.page(line, None, cancel)?,
             Self::Find(query, direction, line) => {
-                let Some(hit) = index.find(&query, direction, line, cancel)? else {
+                let Some(hit) = index.find(&query, direction, line, timestamps, cancel)? else {
                     if matches!(direction, Direction::First) {
                         anyhow::bail!("No matching line in this snapshot");
                     }
@@ -620,7 +658,7 @@ fn report<T>(result: Result<T>) -> Result<T, String> {
     result.map_err(|error| format!("{error:#}"))
 }
 
-fn page_view(page: &Page, end: &ElementRef<Grid>) -> View {
+fn page_view(page: &Page, timestamps: TimestampFormat, end: &ElementRef<Grid>) -> View {
     ScrollViewer::new()
         .max_height(320.0)
         .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
@@ -631,7 +669,7 @@ fn page_view(page: &Page, end: &ElementRef<Grid>) -> View {
                     "Log lines",
                     "sftp-log-lines",
                     page.first,
-                    page.lines.iter().map(String::as_str),
+                    page.lines.iter().map(|line| timestamps.for_line(line)),
                     page.matched,
                 ),
                 Grid::new()

@@ -1,6 +1,5 @@
-use crate::app::log_text::Query;
+use crate::app::log_text::{Query, TimestampFormat};
 use anyhow::{Context, Result, ensure};
-use regex::Regex;
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Take, Write},
@@ -65,6 +64,7 @@ impl Scan {
     }
 }
 
+#[derive(Clone)]
 pub struct Page {
     pub(super) first: usize,
     pub(super) lines: Vec<String>,
@@ -203,21 +203,24 @@ impl Index {
         query: &Query,
         direction: Direction,
         position: usize,
+        timestamps: TimestampFormat,
         cancel: &TransferCancel,
     ) -> Result<Option<usize>> {
         let regex = query.compile()?;
+        let matches =
+            |bytes: &[u8]| regex.is_match(&timestamps.for_line(&String::from_utf8_lossy(bytes)));
         let position = position.min(self.stats().lines.saturating_sub(1));
         match direction {
-            Direction::First => self.scan(0..self.stats().lines, false, &regex, cancel),
+            Direction::First => self.scan(0..self.stats().lines, false, matches, cancel),
             Direction::Next => {
-                match self.scan(position + 1..self.stats().lines, false, &regex, cancel)? {
+                match self.scan(position + 1..self.stats().lines, false, matches, cancel)? {
                     Some(hit) => Ok(Some(hit)),
-                    None => self.scan(0..position, false, &regex, cancel),
+                    None => self.scan(0..position, false, matches, cancel),
                 }
             }
-            Direction::Previous => match self.scan(0..position, true, &regex, cancel)? {
+            Direction::Previous => match self.scan(0..position, true, matches, cancel)? {
                 Some(hit) => Ok(Some(hit)),
-                None => self.scan(position + 1..self.stats().lines, true, &regex, cancel),
+                None => self.scan(position + 1..self.stats().lines, true, matches, cancel),
             },
         }
     }
@@ -226,7 +229,7 @@ impl Index {
         &self,
         range: Range<usize>,
         reverse: bool,
-        regex: &Regex,
+        matches: impl Fn(&[u8]) -> bool,
         cancel: &TransferCancel,
     ) -> Result<Option<usize>> {
         if range.is_empty() {
@@ -242,9 +245,7 @@ impl Index {
                 let mut reader = self.reader_at(start, cancel)?;
                 let mut last = None;
                 for line in start..end {
-                    if !read_line(&mut reader, &mut bytes, LINE_LIMIT, cancel)?
-                        && regex.is_match(&String::from_utf8_lossy(&bytes))
-                    {
+                    if !read_line(&mut reader, &mut bytes, LINE_LIMIT, cancel)? && matches(&bytes) {
                         last = Some(line);
                     }
                 }
@@ -255,9 +256,7 @@ impl Index {
         } else {
             let mut reader = self.reader_at(range.start, cancel)?;
             for line in range {
-                if !read_line(&mut reader, &mut bytes, LINE_LIMIT, cancel)?
-                    && regex.is_match(&String::from_utf8_lossy(&bytes))
-                {
+                if !read_line(&mut reader, &mut bytes, LINE_LIMIT, cancel)? && matches(&bytes) {
                     return Ok(Some(line));
                 }
             }
@@ -335,24 +334,29 @@ mod tests {
             regex: true,
             match_case: true,
         };
+        let timestamps = TimestampFormat::Windows;
         assert_eq!(
-            index.find(&literal, Direction::First, 0, &cancel)?,
+            index.find(&literal, Direction::First, 0, timestamps, &cancel)?,
             Some(199)
         );
         assert_eq!(
-            index.find(&regex, Direction::Next, 199, &cancel)?,
+            index.find(&regex, Direction::Next, 199, timestamps, &cancel)?,
             Some(999_998)
         );
         assert_eq!(
-            index.find(&regex, Direction::Previous, 199, &cancel)?,
+            index.find(&regex, Direction::Previous, 199, timestamps, &cancel)?,
             Some(999_998)
         );
         assert_eq!(
-            index.find(&regex, Direction::Next, 999_998, &cancel)?,
+            index.find(&regex, Direction::Next, 999_998, timestamps, &cancel)?,
             Some(199)
         );
         cancel.cancel();
-        assert!(index.find(&regex, Direction::First, 0, &cancel).is_err());
+        assert!(
+            index
+                .find(&regex, Direction::First, 0, timestamps, &cancel)
+                .is_err()
+        );
         Ok(())
     }
 
@@ -416,8 +420,15 @@ mod tests {
             regex: true,
             match_case: true,
         };
-        assert_eq!(index.find(&pattern, Direction::First, 0, &cancel)?, Some(2));
-        assert_eq!(index.find(&pattern, Direction::Next, 2, &cancel)?, None);
+        let timestamps = TimestampFormat::Windows;
+        assert_eq!(
+            index.find(&pattern, Direction::First, 0, timestamps, &cancel)?,
+            Some(2)
+        );
+        assert_eq!(
+            index.find(&pattern, Direction::Next, 2, timestamps, &cancel)?,
+            None
+        );
         Ok(())
     }
 }

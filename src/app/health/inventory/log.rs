@@ -1,12 +1,10 @@
 use super::*;
-use crate::app::log_text::{self, Query};
+use crate::app::log_text::{self, Query, TimestampFormat};
 use std::{borrow::Cow, cell::OnceCell};
 use w11term::sftp::TransferCancel;
 use w11term::ssh::health::LogFollowState;
 
 mod export;
-mod time;
-use time::TimestampFormat;
 
 const PAGE_LINES: usize = 32;
 const DISPLAY_COLUMNS: usize = 2048;

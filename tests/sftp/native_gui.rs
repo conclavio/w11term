@@ -6280,11 +6280,19 @@ async fn native_sftp_log_document_searches_and_follows() {
     fs::create_dir_all(&parent).unwrap();
     let log = parent.join("server.log");
     let mut output = BufWriter::new(fs::File::create(&log).unwrap());
-    writeln!(output, "2026-11-29T12:00:00Z ERROR [redacted] early marker").unwrap();
+    writeln!(
+        output,
+        "2026-01-01T00:05:00.001020300Z ERROR [redacted] early marker"
+    )
+    .unwrap();
     for i in 2..9_999 {
         writeln!(output, "2026-11-29T12:00:00Z heartbeat number {i}").unwrap();
     }
-    writeln!(output, "2026-11-29T12:00:00Z ERROR [redacted] late marker").unwrap();
+    writeln!(
+        output,
+        "2026-07-01T00:05:00.001020300Z ERROR [redacted] late marker"
+    )
+    .unwrap();
     writeln!(output, "end-of-log").unwrap();
     drop(output);
     let trace = remote.path().join("transfer-trace");
