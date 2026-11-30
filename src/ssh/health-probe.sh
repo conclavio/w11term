@@ -128,9 +128,10 @@ if [ "${1:-}" = processes ]; then
                 name = substr(record, length(pid) + 3, length(record) - length(fields) - length(pid) - 4)
                 gsub(/[[:cntrl:]]/, "?", name)
                 if (split(fields, f, / +/) < 22 ||
+                    f[2] !~ /^[0-9]+$/ ||
                     f[12] !~ /^[0-9]+$/ || f[13] !~ /^[0-9]+$/ ||
                     f[20] !~ /^[0-9]+$/ || f[22] !~ /^[0-9]+$/) next
-                print "process", pid, f[20], f[12], f[13], f[22], name
+                print "process-linked", pid, f[2], f[20], f[12], f[13], f[22], name
             }'; then
             printf 'process-end\tcomplete\n'
         else

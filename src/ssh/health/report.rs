@@ -202,13 +202,17 @@ impl Report {
         let entries: Vec<_> = readings
             .iter()
             .map(|(process, cpu)| {
-                json!({
+                let mut entry = json!({
                     "pid": process.pid,
                     "name": process.name,
                     "start_ticks": process.start_ticks(),
                     "resident_bytes": process.resident_bytes,
                     "cpu_tenths_percent": cpu
-                })
+                });
+                if let Some(parent) = process.parent_pid {
+                    entry["parent_pid"] = json!(parent);
+                }
+                entry
             })
             .collect();
         json!({

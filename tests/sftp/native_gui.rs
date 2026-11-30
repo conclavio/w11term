@@ -564,26 +564,26 @@ async fn native_ssh_health_processes_filter_rank_and_refresh() {
     }
     let helpers: String = (100..125)
         .map(|pid| {
-            let name = if pid == 124 {
-                "Late audit task"
+            let (parent, started, name) = if pid == 124 {
+                (222, 15, "Late audit task")
             } else {
-                "helper"
+                (0, 10, "helper")
             };
-            format!("process\t{pid}\t10\t1\t0\t2\t{name}\n")
+            format!("process-linked\t{pid}\t{parent}\t{started}\t1\t0\t2\t{name}\n")
         })
         .collect();
     let baseline = format!(
         "process-units\t100.50\t100\t4096\n\
-         process\t42\t7\t20\t10\t256\tworker alpha\n\
-         process\t222\t12\t25\t5\t128000\tworker beta\n\
-         process\t444\t40\t10\t0\t1024\told process\n\
+         process-linked\t42\t0\t7\t20\t10\t256\tworker alpha\n\
+         process-linked\t222\t42\t12\t25\t5\t128000\tworker beta\n\
+         process-linked\t444\t0\t40\t10\t0\t1024\told process\n\
          {helpers}process-end\tcomplete\n"
     );
     let second = format!(
         "process-units\t101.50\t100\t4096\n\
-         process\t42\t7\t170\t20\t256\tworker alpha\n\
-         process\t222\t12\t25\t5\t128000\tworker beta\n\
-         process\t444\t60\t950\t0\t1024\treplacement process\n\
+         process-linked\t42\t0\t7\t170\t20\t256\tworker alpha\n\
+         process-linked\t222\t42\t12\t25\t5\t128000\tworker beta\n\
+         process-linked\t444\t0\t60\t950\t0\t1024\treplacement process\n\
          {helpers}process-end\tpartial\n"
     );
     fs::write(root.join("health-process-sample"), baseline).unwrap();

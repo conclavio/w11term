@@ -311,6 +311,16 @@ impl Panel {
                     browser.page(page);
                 }
             }
+            Action::Tree(visit, enabled) => {
+                if let Some(browser) = self.process_browser(&visit) {
+                    browser.set_tree(enabled);
+                }
+            }
+            Action::ExpandBranch(visit, id, expanded) => {
+                if let Some(browser) = self.process_browser(&visit) {
+                    browser.set_branch(id, expanded);
+                }
+            }
             _ => {}
         }
         self.adjust_process_sampling(was);

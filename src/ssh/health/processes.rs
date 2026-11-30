@@ -19,6 +19,7 @@ pub enum Processes {
 #[derive(Debug)]
 pub struct Process {
     pub pid: u32,
+    pub parent_pid: Option<u32>,
     pub name: String,
     pub resident_bytes: u64,
     started: u64,
@@ -163,12 +164,19 @@ impl Decoder {
                         .context("Invalid Health process page size")?,
                 });
             }
-            "process" => {
+            "process" | "process-linked" => {
                 let units = self
                     .units
                     .as_ref()
                     .context("Missing Health process units")?;
                 let pid = next(&mut fields)?.parse()?;
+                let parent_pid = (kind == "process-linked")
+                    .then(|| {
+                        next(&mut fields)?
+                            .parse()
+                            .context("Invalid Health process parent PID")
+                    })
+                    .transpose()?;
                 let started = next(&mut fields)?.parse()?;
                 let user: u64 = next(&mut fields)?.parse()?;
                 let system = next(&mut fields)?.parse()?;
@@ -180,6 +188,7 @@ impl Decoder {
                 );
                 let process = Process {
                     pid,
+                    parent_pid,
                     name,
                     resident_bytes: resident_pages
                         .checked_mul(units.page_size.get())
@@ -241,6 +250,25 @@ mod tests {
             panic!("expected a complete or partial sample");
         };
         sample
+    }
+
+    #[test]
+    fn reads_parent_ids_without_guessing_them_for_legacy_process_rows() {
+        let sample = sample(concat!(
+            "process-units\t100.25\t100\t4096\n",
+            "process-linked\t2\t0\t32\t10\t5\t100\tlauncher\n",
+            "process-linked\t3\t2\t35\t20\t2\t9000\tworker\n",
+            "process\t5\t40\t8\t1\t0\tlegacy\n",
+            "process-end\tcomplete"
+        ));
+        let readings = sample.readings(None);
+        assert_eq!(
+            readings
+                .iter()
+                .map(|(process, _)| (process.pid, process.parent_pid))
+                .collect::<Vec<_>>(),
+            [(2, Some(0)), (3, Some(2)), (5, None)]
+        );
     }
 
     #[test]

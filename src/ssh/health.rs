@@ -458,7 +458,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
             "pressure" => pressure.record(fields),
             "network" | "network-end" => network.record(raw_line),
             "block-io" | "block-io-end" => block_io.record(raw_line),
-            kind @ ("process-units" | "process" | "process-end") => {
+            kind @ ("process-units" | "process" | "process-linked" | "process-end") => {
                 processes.record(kind, fields)?
             }
             _ => bail!("Unknown record in Linux Health reply"),

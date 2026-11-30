@@ -2,6 +2,7 @@ use super::*;
 use std::{cmp::Reverse, num::NonZeroU32};
 
 pub(super) mod details;
+mod tree;
 
 pub(super) const TITLE: &str = "Processes";
 pub(super) const REFRESH: &str = "Refresh processes";
@@ -28,6 +29,8 @@ pub enum Action {
     Filter(Arc<()>, String),
     Order(Arc<()>, Order),
     Page(Arc<()>, usize),
+    Tree(Arc<()>, bool),
+    ExpandBranch(Arc<()>, (u32, u64), bool),
     Profile(Arc<()>, u32, u64),
     Journal(Arc<()>, u32, u64),
     Details(details::Action),
@@ -36,6 +39,7 @@ pub enum Action {
 pub(super) struct Row {
     pid: u32,
     started: u64,
+    parent_pid: Option<u32>,
     name: String,
     folded: String,
     cpu: Option<u64>,
@@ -48,6 +52,7 @@ impl Row {
         Self {
             pid: process.pid,
             started: process.start_ticks(),
+            parent_pid: process.parent_pid,
             folded: name.to_lowercase(),
             name,
             cpu,
@@ -55,7 +60,14 @@ impl Row {
         }
     }
 
-    fn view(&self, visit: &Arc<()>, can_profile: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    fn view(
+        &self,
+        visit: &Arc<()>,
+        can_profile: bool,
+        position: Option<tree::Position>,
+        can_toggle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let cpu = self.cpu.map_or_else(
             || "—".into(),
             |usage| format!("{}.{}%", usage / 10, usage % 10),
@@ -73,6 +85,7 @@ impl Row {
         let profile_visit = visit.clone();
         let pid = self.pid;
         let started = self.started;
+        let metrics_row = i32::from(position.is_some());
         let detail_visit = visit.clone();
         let process = Button::new()
             .automation_name(format!("Inspect PID {pid}"))
@@ -94,6 +107,7 @@ impl Row {
                 .width(32.0)
                 .height(32.0)
                 .grid_column(3)
+                .grid_row(metrics_row)
                 .vertical_alignment(VerticalAlignment::Center)
                 .is_enabled(can_profile)
                 .on_click(ctx.callback(move |_| {
@@ -111,6 +125,7 @@ impl Row {
                 .width(32.0)
                 .height(32.0)
                 .grid_column(4)
+                .grid_row(metrics_row)
                 .vertical_alignment(VerticalAlignment::Center)
                 .on_click(ctx.callback(move |_| {
                     message(Action::Journal(journal_visit.clone(), pid, started))
@@ -120,16 +135,71 @@ impl Row {
                         .glyph("\u{e8a5}")
                         .tooltip_with(title_tools::below(label)),
                 );
-        table().children((
-            process,
+        let mut grid = table();
+        let name = if let Some(position) = position {
+            grid = grid.rows([GridLength::Auto, GridLength::Auto]);
+            let branch =
+                position
+                    .expanded
+                    .filter(|_| can_toggle)
+                    .map_or_else(View::empty, |expanded| {
+                        let verb = if expanded { "Collapse" } else { "Expand" };
+                        let label = format!("{verb} children of PID {pid}");
+                        let visit = visit.clone();
+                        title_tools::button(&label)
+                            .width(24.0)
+                            .height(28.0)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::ExpandBranch(
+                                    visit.clone(),
+                                    (pid, started),
+                                    !expanded,
+                                ))
+                            }))
+                            .content(FontIcon::new().glyph(if expanded {
+                                "\u{e70d}"
+                            } else {
+                                "\u{e76c}"
+                            }))
+                    });
+            Grid::new()
+                .grid_column_span(5)
+                .margin(Thickness::new(
+                    position.depth.min(4) as f64 * 10.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                ))
+                .columns([GridLength::Pixel(24.0), GridLength::Star(1.0)])
+                .children((branch, Border::new().grid_column(1).content(process)))
+        } else {
+            process
+        };
+        let parent = if let Some(parent) = self
+            .parent_pid
+            .filter(|&parent| position.is_some() && parent != 0)
+        {
+            caption(&format!("Parent PID {parent}"))
+                .grid_row(metrics_row)
+                .vertical_alignment(VerticalAlignment::Center)
+                .into()
+        } else {
+            View::empty()
+        };
+        grid.children((
+            name,
+            parent,
             caption(&cpu)
                 .automation_name(cpu_label)
                 .grid_column(1)
+                .grid_row(metrics_row)
                 .vertical_alignment(VerticalAlignment::Center)
                 .horizontal_alignment(HorizontalAlignment::Right),
             caption(&rss)
                 .automation_name(format!("Resident memory for PID {} · {rss}", self.pid))
                 .grid_column(2)
+                .grid_row(metrics_row)
                 .vertical_alignment(VerticalAlignment::Center)
                 .horizontal_alignment(HorizontalAlignment::Right),
             profile,
@@ -149,6 +219,7 @@ pub(super) struct Browser {
     matches: Vec<usize>,
     page: usize,
     inspection: Option<details::Inspection>,
+    tree: tree::Tree,
 }
 
 impl Browser {
@@ -204,8 +275,43 @@ impl Browser {
         self.page = page.min(self.pages() - 1);
     }
 
+    pub(super) fn set_tree(&mut self, enabled: bool) {
+        if enabled != self.tree.enabled {
+            self.tree.enabled = enabled;
+            self.page = 0;
+            self.update_matches();
+        }
+    }
+
+    pub(super) fn set_branch(&mut self, id: (u32, u64), expanded: bool) {
+        if !self.tree.enabled || !self.query.trim().is_empty() {
+            return;
+        }
+        if self.tree.visible.iter().any(|position| {
+            let row = &self.rows[position.index];
+            (row.pid, row.started) == id && position.expanded == Some(!expanded)
+        }) {
+            self.tree.set_expanded(id, expanded);
+            self.update_matches();
+            if let Some(index) = self.tree.visible.iter().position(|position| {
+                let row = &self.rows[position.index];
+                (row.pid, row.started) == id
+            }) {
+                self.page = index / PAGE;
+            }
+        }
+    }
+
+    fn visible_count(&self) -> usize {
+        if self.tree.enabled {
+            self.tree.visible.len()
+        } else {
+            self.matches.len()
+        }
+    }
+
     fn pages(&self) -> usize {
-        self.matches.len().div_ceil(PAGE).max(1)
+        self.visible_count().div_ceil(PAGE).max(1)
     }
 
     fn update_matches(&mut self) {
@@ -224,7 +330,12 @@ impl Browser {
                 matches.then_some(index)
             })
             .collect();
-        self.matches.sort_unstable_by(|&a, &b| {
+        let mut ordered: Vec<_> = if self.tree.enabled {
+            (0..self.rows.len()).collect()
+        } else {
+            std::mem::take(&mut self.matches)
+        };
+        ordered.sort_unstable_by(|&a, &b| {
             let left = &self.rows[a];
             let right = &self.rows[b];
             let order = match self.order {
@@ -235,6 +346,12 @@ impl Browser {
             };
             order.then(left.pid.cmp(&right.pid))
         });
+        if self.tree.enabled {
+            self.tree
+                .rebuild(&self.rows, &ordered, &self.matches, !terms.is_empty());
+        } else {
+            self.matches = ordered;
+        }
         self.page(self.page);
     }
 
@@ -257,6 +374,7 @@ impl Browser {
         }
         let filter = self.visit.clone();
         let order = self.visit.clone();
+        let tree_visit = self.visit.clone();
         body.extend([
             KeyedView::new(
                 "filter",
@@ -271,36 +389,67 @@ impl Browser {
             ),
             KeyedView::new(
                 "order",
-                ComboBox::new()
-                    .automation_name("Process order")
-                    .items_source(ORDERS.map(|(_, label)| label))
-                    .selected_index(ORDERS.iter().position(|(choice, _)| *choice == self.order))
-                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                        index
-                            .and_then(|index| ORDERS.get(index))
-                            .map_or(Message::ControlIdle, |&(choice, _)| {
-                                message(Action::Order(order.clone(), choice))
-                            })
-                    })),
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(6.0)
+                    .children((
+                        ComboBox::new()
+                            .automation_name("Process order")
+                            .items_source(ORDERS.map(|(_, label)| label))
+                            .selected_index(
+                                ORDERS.iter().position(|(choice, _)| *choice == self.order),
+                            )
+                            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                                index
+                                    .and_then(|index| ORDERS.get(index))
+                                    .map_or(Message::ControlIdle, |&(choice, _)| {
+                                        message(Action::Order(order.clone(), choice))
+                                    })
+                            })),
+                        CheckBox::new()
+                            .grid_column(1)
+                            .automation_name("Process tree")
+                            .is_checked(self.tree.enabled)
+                            .on_is_checked_changed(ctx.callback(move |enabled| {
+                                message(Action::Tree(tree_visit.clone(), enabled))
+                            }))
+                            .content("Process tree"),
+                    )),
             ),
         ]);
         if let Some(status) = self.status {
             body.push(KeyedView::new("state", caption(status)));
             return body;
         }
-        body.push(KeyedView::new(
-            "count",
-            caption(&format!(
-                "{} of {} processes",
-                self.matches.len(),
+        let visible = self.visible_count();
+        let can_toggle = self.query.trim().is_empty();
+        let matches = self.matches.len();
+        let count = if self.tree.enabled && !can_toggle && visible > matches {
+            let context = visible - matches;
+            let label = if context == 1 {
+                "parent row"
+            } else {
+                "parent rows"
+            };
+            format!(
+                "{matches} of {} processes · {context} {label}",
                 self.rows.len()
-            )),
-        ));
+            )
+        } else {
+            format!("{visible} of {} processes", self.rows.len())
+        };
+        body.push(KeyedView::new("count", caption(&count)));
         if self.partial {
             body.push(KeyedView::new("partial", caption("Partial process sample")));
         }
-        if self.matches.is_empty() {
+        if visible == 0 {
             return body;
+        }
+        if self.tree.enabled && self.rows.iter().all(|row| row.parent_pid.is_none()) {
+            body.push(KeyedView::new(
+                "parents-unavailable",
+                caption("Parent PIDs are unavailable in this sample"),
+            ));
         }
         let pages = self.pages();
         if pages > 1 {
@@ -340,19 +489,16 @@ impl Browser {
                     .horizontal_alignment(HorizontalAlignment::Right),
             )),
         ));
-        body.extend(
-            self.matches
-                .iter()
-                .skip(self.page * PAGE)
-                .take(PAGE)
-                .map(|&index| {
-                    let row = &self.rows[index];
-                    KeyedView::new(
-                        format!("process-{}-{}", row.pid, row.started),
-                        row.view(&self.visit, can_profile, ctx),
-                    )
-                }),
-        );
+        let start = self.page * PAGE;
+        body.extend((start..(start + PAGE).min(visible)).map(|offset| {
+            let position = self.tree.enabled.then(|| self.tree.visible[offset]);
+            let index = position.map_or_else(|| self.matches[offset], |position| position.index);
+            let row = &self.rows[index];
+            KeyedView::new(
+                format!("process-{}-{}", row.pid, row.started),
+                row.view(&self.visit, can_profile, position, can_toggle, ctx),
+            )
+        }));
         body
     }
 }
@@ -407,6 +553,7 @@ mod tests {
         Row {
             pid,
             started: 0,
+            parent_pid: None,
             name: name.into(),
             folded: name.to_lowercase(),
             resident,

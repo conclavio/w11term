@@ -38,6 +38,37 @@ try {
             (Find-Element 'CPU for PID 42 unavailable') -and
             !(Find-Element 'Late audit task')
     }
+    (Wait-CheckBox 'Process tree' Off).Toggle()
+    Select-NativeComboItem 'Process order' 'PID' -Close
+    $null = Wait-Until 'the tree shows two levels under the parent process' {
+        $root = Find-Element 'PID 42'
+        $child = Find-Element 'PID 222'
+        $grandchild = Find-Element 'PID 124'
+        $root -and $child -and $grandchild -and
+            $root.Current.BoundingRectangle.Top -lt $child.Current.BoundingRectangle.Top -and
+            $child.Current.BoundingRectangle.Top -lt $grandchild.Current.BoundingRectangle.Top -and
+            (Find-Element 'Parent PID 42') -and (Find-Element 'Parent PID 222')
+    }
+    Click-ProcessView 'Collapse children of PID 42'
+    $null = Wait-Until 'collapse hides both descendant levels' {
+        (Find-Element '26 of 28 processes') -and !(Find-Element 'PID 222') -and !(Find-Element 'PID 124')
+    }
+    Filter-Processes 'AUDIT late'
+    $null = Wait-Until 'tree filtering reveals a matching descendant and keeps its ancestors' {
+        (Find-Element "1 of 28 processes${dot}2 parent rows") -and
+            (Find-Element 'PID 42') -and (Find-Element 'PID 222') -and (Find-Element 'Late audit task')
+    }
+    Filter-Processes ''
+    $null = Wait-Until 'clearing the filter restores the collapsed branch' {
+        (Find-Element 'Expand children of PID 42' $button) -and !(Find-Element 'PID 222')
+    }
+    Click-ProcessView 'Expand children of PID 42'
+    $null = Wait-Until 'expanding the branch returns both descendants' {
+        (Find-Element 'PID 222') -and (Find-Element 'PID 124')
+    }
+    (Wait-CheckBox 'Process tree' On).Toggle()
+    Select-NativeComboItem 'Process order' 'CPU usage' -Close
+    $null = Wait-Until 'the flat process view is restored' { !(Find-Element 'Late audit task') }
     Click-ProcessView 'Next page'
     $null = Wait-Until 'the second page includes a process outside the top rows' {
         (Find-Element 'Late audit task') -and (Find-Element '2 / 2')
