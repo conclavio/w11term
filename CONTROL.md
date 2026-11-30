@@ -2107,6 +2107,14 @@ The reply includes `pane` and `connection_generation`. It includes the versioned
 
 The direct request uses `verb: "ssh-health-snapshot"` with `pane`, optional `connection_generation`, optional `processes` (default false), and optional absolute `output_file`.
 
+### Save retained SSH Health history
+
+Open **SSH Health** on a connected pane and wait for a sample. Run `w11term-cli ssh-health-history --pane ID [--connection-generation N] [--output-file PATH]` to read the two-minute history already retained by that window. The command uses no additional SSH probes and leaves focus and the sidebar alone. A requested generation must match the pane’s current authenticated connection.
+
+The reply includes `pane`, `connection_generation`, `sampled_at`, and `stale`. It includes the offline viewer’s versioned `history` object by default. With `--output-file`, it saves a new JSON file and returns `history_path`. A stale report contains the last good readings and their original Windows-local offsets. The command fails clearly when the pane has no retained sample or the destination already exists.
+
+The direct request uses `verb: "ssh-health-history"` with `pane`, optional `connection_generation`, and optional absolute `output_file`.
+
 ### Collect Linux performance triage
 
 In the Windows app, open **More → Diagnostics → Linux performance triage** or find it in the command palette. Select a connected SSH pane to review the endpoint and checks, then choose **Run triage**. Choose a resource under **Findings by resource**, then select a finding to see its source sample and output line when available. **Save report** writes a new JSON file. **Open report** reopens that format from the app, including reports collected by the CLI.

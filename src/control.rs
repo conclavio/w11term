@@ -71,6 +71,13 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_file: Option<PathBuf>,
     },
+    SshHealthHistory {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<std::num::NonZeroU64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_file: Option<PathBuf>,
+    },
     LinuxTriage {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -613,6 +620,12 @@ fn default_group_output_limit() -> usize {
 }
 #[derive(Debug)]
 pub enum UiRequest {
+    SshHealthHistory {
+        pane: u64,
+        connection_generation: Option<std::num::NonZeroU64>,
+        output_file: Option<PathBuf>,
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
     ListSftpTransfers {
         pane: Option<u64>,
         reply: oneshot::Sender<Result<Vec<SftpTransferStatus>, String>>,
@@ -821,6 +834,7 @@ impl UiRequest {
             | Self::TabOrder { reply, .. }
             | Self::OpenCommandReference { reply, .. }
             | Self::OpenDiagnostic { reply, .. }
+            | Self::SshHealthHistory { reply, .. }
             | Self::TabAppearance { reply, .. }
             | Self::OpenWorkspace { reply, .. }
             | Self::OpenWorkspaceWindow { reply, .. }
@@ -863,6 +877,7 @@ impl UiRequest {
             | Self::MoveTab { pane, .. }
             | Self::SelectPaneView { pane, .. }
             | Self::GetTabLayout { pane, .. }
+            | Self::SshHealthHistory { pane, .. }
             | Self::RenamePane { pane, .. }
             | Self::ResizeSplit { pane, .. } => Some(*pane),
             Self::CancelSftpTransfer { transfer_id, .. } => Some(transfer_id.pane),
@@ -879,6 +894,7 @@ impl UiRequest {
             | Self::MoveTab { reply, .. }
             | Self::SelectPaneView { reply, .. }
             | Self::GetTabLayout { reply, .. }
+            | Self::SshHealthHistory { reply, .. }
             | Self::RenamePane { reply, .. }
             | Self::ResizeSplit { reply, .. }
             | Self::CancelSftpTransfer { reply, .. }
@@ -1548,6 +1564,14 @@ impl Registry {
                 output_file,
             } => {
                 self.ssh_health_snapshot(pane, connection_generation, processes, output_file)
+                    .await
+            }
+            Request::SshHealthHistory {
+                pane,
+                connection_generation,
+                output_file,
+            } => {
+                self.ssh_health_history(pane, connection_generation, output_file)
                     .await
             }
             Request::LinuxTriage {
@@ -2634,6 +2658,7 @@ async fn serve(
                 let is_wait = matches!(
                     r,
                     Request::SshHealthSnapshot { .. }
+                        | Request::SshHealthHistory { .. }
                         | Request::WaitForText { .. }
                         | Request::WaitCommand { .. }
                         | Request::WaitCommandCapture { .. }
@@ -3016,7 +3041,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
     tokio::time::timeout(
         Duration::from_secs(match request {
             Request::OpenDiagnostic { .. } => DIAGNOSTIC_OPEN_TIMEOUT.as_secs() + 5,
-            Request::SshHealthSnapshot { .. } => TIMEOUT.as_secs() + 20,
+            Request::SshHealthSnapshot { .. } | Request::SshHealthHistory { .. } => {
+                TIMEOUT.as_secs() + 20
+            }
             Request::LinuxTriage { .. } => crate::ssh::triage::DEADLINE.as_secs() + 20,
             Request::CapturePackets { .. } => crate::ssh::triage::packet_capture::CONTROL_SECONDS,
             Request::CaptureSyscalls { .. } => crate::ssh::triage::syscall_capture::CONTROL_SECONDS,

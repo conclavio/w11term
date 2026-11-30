@@ -107,6 +107,11 @@ try {
     if ($LASTEXITCODE -eq 0 -or $existing.ok -or [IO.File]::ReadAllText($controlSnapshot) -cne $savedBytes) {
         throw 'Control snapshot overwrote an existing report'
     }
+    $unavailableHistory = & $Cli --pid $app.Id ssh-health-history --pane $remote | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $unavailableHistory.ok -or $unavailableHistory.error -notmatch 'Open SSH Health' -or
+        (Find-Element 'SSH Health panel')) {
+        throw 'Control history capture should require a retained reading without opening the sidebar'
+    }
     Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
     Click-HealthSnapshot 'Processes'
     $null = Wait-Until 'baseline process reading' { Find-Element 'CPU for PID 42 unavailable' }
@@ -114,6 +119,18 @@ try {
     Set-Reading 'selected'
     Click-HealthSnapshot 'Refresh processes'
     $null = Wait-Until 'the second reading has computed interval values' { Find-Element "CPU for PID 42${dot}160.0%" }
+    $historyReceipt = Control @('ssh-health-history','--pane',"$remote",'--connection-generation',"$generation")
+    if ($historyReceipt.pane -ne $remote -or $historyReceipt.connection_generation -ne $generation -or
+        $historyReceipt.history.kind -cne 'w11term-ssh-health-history' -or
+        $historyReceipt.history.buckets.Count -ne 24 -or $historyReceipt.stale -or
+        $historyReceipt.sampled_at -cne $historyReceipt.history.sampled_at -or
+        $historyReceipt.history.buckets[-1].peaks.memory.ram_used_percent -ne 25) {
+        throw 'Inline history did not return the retained measurements and verified generation'
+    }
+    $rejectedHistory = & $Cli --pid $app.Id ssh-health-history --pane $remote --connection-generation ($generation + 1) | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $rejectedHistory.ok -or $rejectedHistory.error -notmatch 'generation') {
+        throw 'Control history accepted a different generation'
+    }
     Click-HealthSnapshot $save
     $dialog = Wait-OwnedDialog $title
     Set-Reading 'next'
@@ -127,6 +144,21 @@ try {
     $null = Wait-Until 'a rejected refresh leaves the last reading available' {
         (Find-Element 'The server rejected the SSH exec request for SSH Health') -and
             (Find-Element 'replacement worker')
+    }
+    $staleHistoryFile = Join-Path $State 'control-health-history.json'
+    $staleHistory = Control @('ssh-health-history','--pane',"$remote",'--output-file',$staleHistoryFile)
+    $staleHistoryText = [IO.File]::ReadAllText($staleHistoryFile)
+    $staleHistoryDocument = $staleHistoryText | ConvertFrom-Json
+    if (!( [FixtureDialog]::SameFile($staleHistory.history_path, $staleHistoryFile) ) -or
+        !$staleHistory.stale -or !$staleHistoryDocument.stale -or
+        $staleHistory.sampled_at -cne $staleHistoryDocument.sampled_at -or
+        $staleHistoryDocument.buckets[-1].peaks.memory.ram_used_percent -ne 50 -or
+        !(Find-Element 'replacement worker')) {
+        throw 'Control history did not save the retained stale reading from the current pane'
+    }
+    $existingHistory = & $Cli --pid $app.Id ssh-health-history --pane $remote --output-file $staleHistoryFile | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $existingHistory.ok -or [IO.File]::ReadAllText($staleHistoryFile) -cne $staleHistoryText) {
+        throw 'Control history overwrote an existing file'
     }
     Click-HealthSnapshot $save
     Save-Json (Wait-OwnedDialog $title) 'stale-health.json'

@@ -113,6 +113,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "wait-command"
             | "inspect"
             | "ssh-health-snapshot"
+            | "ssh-health-history"
             | "preview-linux-triage"
             | "linux-triage"
             | "playback"
@@ -362,6 +363,9 @@ async fn main() -> ExitCode {
         );
         println!(
             "w11term-cli [--pid PID] ssh-health-snapshot --pane ID [--connection-generation N] [--processes] [--output-file PATH]"
+        );
+        println!(
+            "w11term-cli [--pid PID] ssh-health-history --pane ID [--connection-generation N] [--output-file PATH]"
         );
         println!("{}", health::COMPARE_HELP);
         println!("{}", health::CHECK_HELP);

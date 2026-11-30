@@ -112,6 +112,7 @@ pub(super) fn parse(
                             | "interrupt-ssh-group-command"
                             | "interrupt-command"
                             | "ssh-health-snapshot"
+                            | "ssh-health-history"
                     ) =>
             {
                 ensure!(pane.is_none(), "specify --pane only once");
@@ -402,7 +403,11 @@ pub(super) fn parse(
                 processes = true;
             }
             "--output-file"
-                if command_detail || matches!(verb, "linux-triage" | "ssh-health-snapshot") =>
+                if command_detail
+                    || matches!(
+                        verb,
+                        "linux-triage" | "ssh-health-snapshot" | "ssh-health-history"
+                    ) =>
             {
                 ensure!(output_path.is_none(), "specify --output-file only once");
                 let path = value(&mut args)?;
@@ -458,6 +463,7 @@ pub(super) fn parse(
                         | "wait-command"
                         | "linux-triage"
                         | "ssh-health-snapshot"
+                        | "ssh-health-history"
                 ) =>
             {
                 ensure!(
@@ -866,6 +872,16 @@ pub(super) fn parse(
                 .transpose()
                 .context("--connection-generation requires a positive integer")?,
             processes,
+            output_file: output_file.map(|file| file.path),
+        },
+        "ssh-health-history" => Request::SshHealthHistory {
+            pane: pane
+                .filter(|pane| *pane > 0)
+                .context("provide a positive --pane ID")?,
+            connection_generation: connection_generation
+                .map(std::num::NonZeroU64::try_from)
+                .transpose()
+                .context("--connection-generation requires a positive integer")?,
             output_file: output_file.map(|file| file.path),
         },
         "preview-linux-triage" => Request::LinuxTriage {
@@ -1331,6 +1347,39 @@ mod tests {
             &["--pane", "7", "--pane", "9"],
             &["--pane", "7", "--connection-generation", "0"],
             &["--pane", "7", "--processes", "--processes"],
+            &["--pane", "7", "--overwrite"],
+        ] {
+            assert!(invoke(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn parses_health_history_with_an_optional_generation_and_destination() {
+        let invoke = |args: &[&str]| {
+            parse(
+                "ssh-health-history",
+                args.iter().map(|arg| arg.to_string()),
+                None,
+                None,
+            )
+            .map(|invocation| invocation.request)
+        };
+        assert_eq!(
+            serde_json::to_value(invoke(&["--pane", "7"]).unwrap()).unwrap(),
+            serde_json::json!({"verb":"ssh-health-history","pane":7})
+        );
+        assert!(matches!(
+            invoke(&["--pane", "7", "--connection-generation", "2", "--output-file", "history.json"]).unwrap(),
+            Request::SshHealthHistory { pane: 7, connection_generation: Some(generation), output_file: Some(path) }
+                if generation.get() == 2 && path.is_absolute()
+        ));
+        for args in [
+            &[][..],
+            &["--pane", "0"],
+            &["--pane", "7", "--pane", "8"],
+            &["--pane", "7", "--connection-generation", "0"],
+            &["--pane", "7", "--output-file", "--processes"],
+            &["--pane", "7", "--processes"],
             &["--pane", "7", "--overwrite"],
         ] {
             assert!(invoke(args).is_err(), "{args:?}");

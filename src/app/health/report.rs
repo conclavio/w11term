@@ -1,4 +1,10 @@
 use super::*;
+use serde_json::{Value, json};
+use std::{
+    io::{self, Write},
+    num::NonZeroU64,
+    path::PathBuf,
+};
 pub(super) use w11term::ssh::health::Report;
 use w11term::ssh::{
     ConnectionShare,
@@ -8,6 +14,49 @@ use w11term::ssh::{
 const SAVE: &str = "Save SSH Health snapshot…";
 const SAVE_HISTORY: &str = "Save SSH Health history…";
 const COMPARE: &str = "Compare with saved SSH Health snapshot…";
+const NO_HISTORY: &str = "Open SSH Health on the requested pane and wait for a sample";
+
+struct HistoryReport {
+    host: String,
+    user: String,
+    port: u16,
+    history: resource_history::Window,
+    timestamp: chrono::DateTime<chrono::FixedOffset>,
+    stale: bool,
+}
+
+impl HistoryReport {
+    fn endpoint(&self) -> (&str, &str, u16) {
+        (&self.host, &self.user, self.port)
+    }
+
+    fn write(&self, file: impl Write) -> io::Result<()> {
+        self.history
+            .write_report(self.endpoint(), self.timestamp, self.stale, file)
+    }
+
+    fn control_result(
+        &self,
+        source: flame_graph::Connection,
+        output_file: Option<PathBuf>,
+    ) -> anyhow::Result<Value> {
+        let mut receipt = json!({
+            "pane": source.pane,
+            "connection_generation": source.generation,
+            "sampled_at": self.timestamp.to_rfc3339_opts(chrono::SecondsFormat::Millis, false),
+            "stale": self.stale
+        });
+        if let Some(path) = output_file {
+            w11term::transcript::save_with(&path, false, |file| self.write(file))?;
+            receipt["history_path"] = json!(path);
+        } else {
+            receipt["history"] =
+                self.history
+                    .report_document(self.endpoint(), self.timestamp, self.stale)?;
+        }
+        Ok(receipt)
+    }
+}
 
 pub(super) fn snapshot_buttons(
     health: &Panel,
@@ -94,27 +143,86 @@ impl TerminalApp {
         source: flame_graph::Connection,
         ctx: &ComponentContext<Self>,
     ) {
-        if self.export.pending.is_some() || self.health.baseline_picker.is_some() {
+        if self.export.pending.is_some()
+            || self.health.baseline_picker.is_some()
+            || self.health.inventory.is_some()
+        {
             return;
         }
-        let Some((reading, link)) = self.health_report_source(source) else {
+        let Some(report) = self.freeze_health_history(source) else {
             return;
         };
-        let (host, user, port, _) = link.verified_endpoint();
-        let (host, user) = (host.to_owned(), user.to_owned());
-        let history = reading.history.clone();
-        let timestamp = reading.timestamp;
-        let stale = self.health.error.is_some();
         self.begin_text_export(
             text_export::Subject::SshHealthHistory,
-            move |file| {
-                history.write_report((host.as_str(), user.as_str(), port), timestamp, stale, file)
-            },
+            move |file| report.write(file),
             ctx,
         );
     }
 
+    pub(in crate::app) fn control_ssh_health_history(
+        &self,
+        pane: u64,
+        expected: Option<NonZeroU64>,
+        output_file: Option<PathBuf>,
+        reply: oneshot::Sender<Result<Value, String>>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if reply.is_closed() {
+            return;
+        }
+        let Some(connection) = self
+            .health
+            .connection
+            .filter(|connection| connection.pane == pane)
+        else {
+            let _ = reply.send(Err(NO_HISTORY.into()));
+            return;
+        };
+        if expected.is_some_and(|expected| expected.get() != connection.generation) {
+            let _ = reply.send(Err(
+                "SSH Health history belongs to a different connection generation".into(),
+            ));
+            return;
+        }
+        let source = flame_graph::Connection {
+            pane,
+            generation: connection.generation,
+        };
+        let Some(report) = self.freeze_health_history(source) else {
+            let _ = reply.send(Err(NO_HISTORY.into()));
+            return;
+        };
+        ctx.spawn_background_with_rejection(
+            move |cancel| {
+                if !cancel.is_cancelled() && !reply.is_closed() {
+                    let result = report
+                        .control_result(source, output_file)
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = reply.send(result);
+                }
+                Message::ControlIdle
+            },
+            Message::ControlIdle,
+        );
+    }
+
+    fn freeze_health_history(&self, source: flame_graph::Connection) -> Option<HistoryReport> {
+        let (reading, link) = self.health_report_source(source)?;
+        let (host, user, port, _) = link.verified_endpoint();
+        Some(HistoryReport {
+            host: host.to_owned(),
+            user: user.to_owned(),
+            port,
+            history: reading.history.clone(),
+            timestamp: reading.timestamp,
+            stale: self.health.error.is_some(),
+        })
+    }
+
     pub(super) fn freeze_health_reading(&self, source: flame_graph::Connection) -> Option<Report> {
+        if self.health.inventory.is_some() {
+            return None;
+        }
         let (reading, link) = self.health_report_source(source)?;
         let (host, user, port, _) = link.verified_endpoint();
         let current = ReportSample {
@@ -149,7 +257,6 @@ impl TerminalApp {
         let health = &self.health;
         if !health.open
             || health.saved.is_some()
-            || health.inventory.is_some()
             || health.connection
                 != Some(Connection {
                     pane: source.pane,

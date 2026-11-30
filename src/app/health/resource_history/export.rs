@@ -39,6 +39,28 @@ impl Window {
         stale: bool,
         output: impl Write,
     ) -> io::Result<()> {
+        let report = self.report((host, user, port), sampled_at, stale);
+        let mut output = BufWriter::new(output);
+        serde_json::to_writer_pretty(&mut output, &report).map_err(io::Error::other)?;
+        output.write_all(b"\n")?;
+        output.flush()
+    }
+
+    pub(in crate::app::health) fn report_document(
+        &self,
+        endpoint: (&str, &str, u16),
+        sampled_at: DateTime<FixedOffset>,
+        stale: bool,
+    ) -> serde_json::Result<Value> {
+        serde_json::to_value(self.report(endpoint, sampled_at, stale))
+    }
+
+    fn report<'a>(
+        &self,
+        (host, user, port): (&'a str, &'a str, u16),
+        sampled_at: DateTime<FixedOffset>,
+        stale: bool,
+    ) -> Document<'a> {
         let bucket_seconds = POLL.as_secs();
         let buckets = self
             .intervals()
@@ -48,7 +70,7 @@ impl Window {
                 peaks: slot.map(|slot| measurements(slot)),
             })
             .collect();
-        let report = Document {
+        Document {
             kind: HISTORY_KIND,
             schema_version: REPORT_VERSION,
             endpoint: Endpoint { host, user, port },
@@ -56,11 +78,7 @@ impl Window {
             stale,
             bucket_seconds,
             buckets,
-        };
-        let mut output = BufWriter::new(output);
-        serde_json::to_writer_pretty(&mut output, &report).map_err(io::Error::other)?;
-        output.write_all(b"\n")?;
-        output.flush()
+        }
     }
 }
 

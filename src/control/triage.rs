@@ -82,6 +82,33 @@ async fn publish_cpu_profile(
 }
 
 impl Registry {
+    pub(super) async fn ssh_health_history(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+        output_file: Option<PathBuf>,
+    ) -> Result<Value> {
+        ensure!(pane > 0, "provide a positive pane ID");
+        if let Some(path) = &output_file {
+            diagnostic_destination(path, "SSH Health history")?;
+        }
+        let (reply, response) = oneshot::channel();
+        self.post_pane_request(
+            pane,
+            UiRequest::SshHealthHistory {
+                pane,
+                connection_generation: generation,
+                output_file,
+                reply,
+            },
+        );
+        tokio::time::timeout(TIMEOUT + Duration::from_secs(10), response)
+            .await
+            .context("SSH Health history request timed out")?
+            .context("GUI is closed")?
+            .map_err(anyhow::Error::msg)
+    }
+
     pub(super) async fn ssh_health_snapshot(
         &self,
         pane: u64,

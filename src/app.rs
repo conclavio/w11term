@@ -6810,6 +6810,18 @@ impl Component for TerminalApp {
                     let _ = reply.send(Ok(self.control_ssh_groups()));
                 }
             }
+            Message::Control(w11term::control::UiRequest::SshHealthHistory {
+                pane,
+                connection_generation,
+                output_file,
+                reply,
+            }) => self.control_ssh_health_history(
+                pane,
+                connection_generation,
+                output_file,
+                reply,
+                context,
+            ),
             Message::Control(w11term::control::UiRequest::ListSftpTransfers { pane, reply }) => {
                 if !reply.is_closed() {
                     let _ = reply.send(Ok(self.control_sftp_transfers(pane)));
