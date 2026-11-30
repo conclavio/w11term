@@ -101,15 +101,16 @@ def check_process_handles():
             try:
                 raw = subprocess.check_output([*command, started, "256"], timeout=12)
                 fields = raw.split(b"\0")
-                assert fields[0] == b"w11term-health-process-handles-v3", fields[0]
-                fd_end = fields.index(b"end")
+                boot_id = Path("/proc/sys/kernel/random/boot_id").read_bytes().strip()
+                assert fields[:2] == [b"w11term-health-process-handles-v4", boot_id], fields[:2]
+                fd_end = fields.index(b"end", 2)
                 assert fields[fd_end + 1:fd_end + 3] == [b"complete", sys.byteorder.encode()]
                 assert fields[fd_end + 3] == os.readlink(f"/proc/{pid}/ns/net")[5:-1].encode()
                 assert fields[-3:] == [b"end", b"complete", b""], fields[-3:]
                 records = {
                     int(number): (target, metadata.split(b":"))
                     for number, target, metadata in zip(
-                        fields[1:fd_end:3], fields[2:fd_end:3], fields[3:fd_end:3], strict=True
+                        fields[2:fd_end:3], fields[3:fd_end:3], fields[4:fd_end:3], strict=True
                     )
                 }
                 target, metadata = records[file.fileno()]
