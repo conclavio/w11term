@@ -1,4 +1,4 @@
-use super::{ReportSample, Target};
+use super::{ProcessScope, ReportSample, Target};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Local;
 use std::{
@@ -68,7 +68,7 @@ impl Target {
                 samples.push(None);
                 continue;
             }
-            let result = self.sample(false).await;
+            let result = self.sample(ProcessScope::None).await;
             if !matches!(lease.has_changed(), Ok(false)) {
                 bail!("The selected SSH connection closed or changed");
             }

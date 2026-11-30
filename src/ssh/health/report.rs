@@ -225,6 +225,7 @@ impl Report {
 
 impl Target {
     pub(crate) async fn collect_report(&self, processes: bool) -> Result<Report> {
+        let processes = super::ProcessScope::from(processes);
         let first = self
             .sample(processes)
             .await

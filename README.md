@@ -930,7 +930,7 @@ Expand **Memory** to see RAM used and swap used over the same window. RAM used i
 
 ## Find Linux processes
 
-Open **Processes** in SSH Health to browse the latest process sample. Filter by name or enter a PID for an exact match. Sort by CPU usage, resident memory, PID, or name. The view keeps your filter and sort order as samples refresh. A dash means a process still needs two comparable CPU readings. A partial reading can omit processes when the scan reaches its time or output bounds. Use a row's **Profile PID** action to open CPU capture settings for that process. Review checks its PID and start time on the selected SSH connection. Recording starts after you approve the review and choose a destination.
+Open **Processes** in SSH Health to browse the latest process sample. Filter by name or enter a PID for an exact match. Sort by CPU usage, resident memory, storage I/O, PID, or name. The view keeps your filter and sort order as samples refresh. A dash means a process still needs two comparable CPU readings. A partial reading can omit processes when the scan reaches its time or output bounds. Use a row's **Profile PID** action to open CPU capture settings for that process. Review checks its PID and start time on the selected SSH connection. Recording starts after you approve the review and choose a destination.
 
 Use a row’s journal icon to open its owning systemd system service’s journal. w11term checks the process start time around the systemd lookup so a reused PID cannot open an unrelated journal. The viewer supports the usual search, history, and live follow. **Back to processes** restores the process filter and sort. The remote system manager must be reachable through `busctl`. [systemd unit lookup](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html)
 
@@ -988,6 +988,8 @@ Expand **Disk I/O** in SSH Health to see per-device read and write rates, time s
 
 Choose **Show history** beside a device to see its last two minutes of busy time, read rates, and write rates. Busy time uses a fixed 0–100% scale, and read and write rates share a scale. Each position shows the highest reading from its five-second interval. Dots mark missing readings and underscores mark measured zero activity. A replacement device starts its own history even if Linux reuses the device number.
 
+Choose **Rank processes by storage I/O** in Disk I/O, or select **Storage I/O** in the Processes sort menu. The list ranks processes across the host by combined read and accounted write rates and shows the two rates separately. After two comparable samples, the coverage line shows how many processes could be measured and how many counters the SSH account could read. A reused PID, unreadable file, or decreasing counter leaves the rate unavailable. Select any row for process details. Switching to another sort order stops collection of the storage counters. [Linux process I/O accounting](https://docs.kernel.org/filesystems/proc.html#proc-pid-io-display-the-io-accounting-fields)
+
 Use **Browse mountpoints** beside a device to see filesystems with that device number, including bind mounts. Choose a mountpoint to run the usual bounded directory scan. The scan checks the mount ID and device number on the SSH host before reading the directory. [Linux mount information](https://docs.kernel.org/filesystems/proc.html#proc-pid-mountinfo-information-about-mounts)
 
 ## Resize SSH Health
@@ -998,7 +1000,7 @@ Open **SSH Health** from the tab menu. Drag the divider along the sidebar’s le
 
 ## Save an SSH Health snapshot
 
-Choose **Save SSH Health snapshot…** in the Health header to export the last sample as JSON. The file holds the SSH endpoint, Windows-local sample time and offset, CPU, memory, pressure, mounts, device activity, network, and any process readings already collected. The snapshot is fixed when the Save dialog opens. It marks stale or partial data and preserves missing values separately from zero. Linux paths and device names that contain invalid UTF-8 also include their original bytes in base64.
+Choose **Save SSH Health snapshot…** in the Health header to export the last sample as JSON. The file holds the SSH endpoint, Windows-local sample time and offset, CPU, memory, pressure, mounts, device activity, network, and the available per-process CPU and memory readings. The snapshot is fixed when the Save dialog opens. It marks stale or partial data and preserves missing values separately from zero. Linux paths and device names that contain invalid UTF-8 also include their original bytes in base64.
 
 Choose **Save SSH Health history…** beside **Last sampled** to export the last two minutes of chart data as JSON. The `w11term-ssh-health-history` report includes the verified SSH endpoint, a stale flag, and 24 five-second buckets ordered oldest to newest. Each bucket identifies its age relative to the latest interval. Sampled buckets include the last accepted timestamp with its Windows offset and the chart peaks for CPU, RAM, swap, pressure, network, and block I/O. A bucket with no sample has `null` peaks. The report freezes when the Save dialog opens.
 

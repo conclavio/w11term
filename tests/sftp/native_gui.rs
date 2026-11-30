@@ -382,6 +382,76 @@ async fn native_ssh_health_samples_without_blocking_the_shell() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "drives the native disk and process views with two Linux storage I/O samples"]
+async fn native_ssh_health_ranks_process_storage_io_on_the_active_connection() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("pty-trace", ""),
+        (
+            "health-sample",
+            concat!(
+                "w11term-health-v1\nuptime\t100.00\nload\t0.1\t0.2\t0.3\n",
+                "cpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\n",
+                "block-io\t259\t0\tnvme0n1\t15\t100\t200\t8000\t7\n",
+                "block-io-end\t100.00\tcomplete\nend\n",
+            ),
+        ),
+        (
+            "health-process-sample",
+            "process-units\t105.00\t100\t4096\nprocess-linked\t42\t1\t7\t4\t2\t14\treader\nprocess-end\tcomplete\n",
+        ),
+        (
+            "health-io-sample",
+            concat!(
+                "process-io-units\t100.00\t100\t4096\n",
+                "process-io-linked\t42\t1\t7\t4\t2\t14\treader\t1000\t0\n",
+                "process-io-linked\t60\t1\t8\t4\t2\t14\twriter\t0\t2000\n",
+                "process-io-linked\t99\t1\t5\t4\t2\t14\thidden\t-\t-\n",
+                "process-io-linked\t101\t1\t4\t4\t2\t14\told\t0\t0\n",
+                "process-end\tcomplete\n"
+            ),
+        ),
+        (
+            "health-io-sample-next",
+            concat!(
+                "process-io-units\t105.00\t100\t4096\n",
+                "process-io-linked\t42\t1\t7\t4\t2\t14\treader\t6120\t0\n",
+                "process-io-linked\t60\t1\t8\t4\t2\t14\twriter\t0\t22480\n",
+                "process-io-linked\t99\t1\t5\t4\t2\t14\thidden\t-\t-\n",
+                "process-io-linked\t101\t1\t5\t4\t2\t14\treplacement\t99999\t99999\n",
+                "process-end\tpartial\n"
+            ),
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-process-storage-ui.ps1", &ssh, state.path());
+
+    let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+    let shell_channels: Vec<_> = shell.lines().collect();
+    assert_eq!(shell_channels.len(), 1, "{shell}");
+    let trace = fs::read_to_string(root.join("health-trace")).unwrap();
+    let storage_channels: Vec<_> = trace
+        .lines()
+        .filter_map(|line| line.strip_prefix("process-io-probe "))
+        .collect();
+    assert!(storage_channels.len() >= 2, "{trace}");
+    assert!(!storage_channels.contains(&shell_channels[0]), "{trace}");
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens a bounded capture draft from an SSH Health interface and checks its connection"]
 async fn native_ssh_health_opens_packet_capture_on_the_selected_connection() {
     let accepted = Arc::new(AtomicUsize::new(0));

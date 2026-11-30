@@ -169,13 +169,25 @@ sys.stdin.buffer.read()
                 result[key] = value
             self.fail("Missing process I/O sample end")
 
-        with tempfile.TemporaryDirectory() as root, subprocess.Popen(
+        def storage_counters(pid):
+            rows = self.probe("processes-io")
+            self.assertTrue(any(row.startswith(b"process-io-units\t") for row in rows))
+            prefix = f"process-io-linked\t{pid}\t".encode()
+            row, = (row for row in rows if row.startswith(prefix))
+            storage = tuple(map(int, row.split(b"\t")[-2:]))
+            counters = dict(line.split(b": ") for line in Path(f"/proc/{pid}/io").read_bytes().splitlines())
+            self.assertEqual(storage, (int(counters[b"read_bytes"]), int(counters[b"write_bytes"])))
+            return storage
+
+        # Some runners mount /tmp on tmpfs, whose writes do not reach storage.
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as root, subprocess.Popen(
             [sys.executable, "-c", writer, Path(root) / "payload"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         ) as child:
             self.assertEqual(child.stdout.readline(), b"ready\n")
             process = Path(f"/proc/{child.pid}")
             started = int((process / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19])
+            _, storage_before = storage_counters(child.pid)
             argv = ["/bin/sh", "-s", "--", str(child.pid)]
             with subprocess.Popen([*argv, str(started)], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as capture:
                 capture.stdin.write(probe)
@@ -194,6 +206,8 @@ sys.stdin.buffer.read()
             self.assertGreaterEqual(int(after[b"wchar"]) - int(before[b"wchar"]), 65536)
             self.assertGreater(int(after[b"syscw"]), int(before[b"syscw"]))
             self.assertIn(b"write_bytes", after)
+            _, storage_after = storage_counters(child.pid)
+            self.assertGreaterEqual(storage_after - storage_before, 65536)
             changed = subprocess.run([*argv, str(started + 1)], input=probe, capture_output=True, timeout=7)
             self.assertNotEqual(changed.returncode, 0)
             self.assertIn(b"different process", changed.stderr)

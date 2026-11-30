@@ -104,23 +104,44 @@ if command -v timeout >/dev/null 2>&1 && command -v df >/dev/null 2>&1; then
     fi
 fi
 
-if [ "${1:-}" = processes ]; then
+if [ "${1:-}" = processes ] || [ "${1:-}" = processes-io ]; then
     if command -v timeout >/dev/null 2>&1 &&
         ticks=$(getconf CLK_TCK 2>/dev/null) &&
         page=$(getconf PAGESIZE 2>/dev/null) &&
         read -r sample_uptime idle < /proc/uptime; then
-        printf 'process-units\t%s\t%s\t%s\n' "$sample_uptime" "$ticks" "$page"
-        if printf '%s\n' /proc/[0-9]*/stat | timeout -k 1 2 awk '
+        scope=process
+        if [ "$1" = processes-io ]; then scope=process-io; fi
+        printf '%s-units\t%s\t%s\t%s\n' "$scope" "$sample_uptime" "$ticks" "$page"
+        if printf '%s\n' /proc/[0-9]*/stat | timeout -k 1 2 awk -v scope="$scope" '
             BEGIN { OFS = "\t" }
+            function read_stat(path, record, line, status) {
+                if ((getline record < path) <= 0) { close(path); return "" }
+                while ((status = (getline line < path)) > 0) record = record "\n" line
+                close(path)
+                return status < 0 ? "" : record
+            }
+            function storage(path, pid, started, io, line, status, parts, read, write, current) {
+                io = substr(path, 1, length(path) - 4) "io"
+                while ((status = (getline line < io)) > 0) {
+                    if (split(line, parts, /[[:blank:]]+/) != 2 || parts[2] !~ /^[0-9]+$/) continue
+                    if (parts[1] == "read_bytes:") read = parts[2]
+                    if (parts[1] == "write_bytes:") write = parts[2]
+                }
+                close(io)
+                if (status < 0 || read == "" || write == "") return "-" OFS "-"
+                # A PID can exit and be reused while these files are being read.
+                current = read_stat(path)
+                if (index(current, pid " (") != 1 || !sub(/^.*\) /, "", current) ||
+                    split(current, parts, / +/) < 20 || "t" parts[20] != "t" started) return "-" OFS "-"
+                return read OFS write
+            }
             NR > 4096 { exit 3 }
             $0 ~ /^\/proc\/[0-9]+\/stat$/ {
                 path = $0
                 pid = path
                 sub(/^\/proc\//, "", pid)
                 sub(/\/stat$/, "", pid)
-                if ((getline record < path) <= 0) { close(path); next }
-                while ((getline line < path) > 0) record = record "\n" line
-                close(path)
+                record = read_stat(path)
                 if (index(record, pid " (") != 1) next
                 fields = record
                 if (!sub(/^.*\) /, "", fields)) next
@@ -131,7 +152,10 @@ if [ "${1:-}" = processes ]; then
                     f[2] !~ /^[0-9]+$/ ||
                     f[12] !~ /^[0-9]+$/ || f[13] !~ /^[0-9]+$/ ||
                     f[20] !~ /^[0-9]+$/ || f[22] !~ /^[0-9]+$/) next
-                print "process-linked", pid, f[2], f[20], f[12], f[13], f[22], name
+                if (scope == "process-io")
+                    print "process-io-linked", pid, f[2], f[20], f[12], f[13], f[22], name, storage(path, pid, f[20])
+                else
+                    print "process-linked", pid, f[2], f[20], f[12], f[13], f[22], name
             }'; then
             printf 'process-end\tcomplete\n'
         else

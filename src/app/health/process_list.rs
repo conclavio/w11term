@@ -1,5 +1,6 @@
 use super::*;
 use std::{cmp::Reverse, num::NonZeroU32};
+use w11term::ssh::health::StorageRates;
 
 pub(super) mod details;
 mod tree;
@@ -7,11 +8,12 @@ mod tree;
 pub(super) const TITLE: &str = "Processes";
 pub(super) const REFRESH: &str = "Refresh processes";
 const PAGE: usize = 20;
-const ORDERS: [(Order, &str); 4] = [
+const ORDERS: [(Order, &str); 5] = [
     (Order::Cpu, "CPU usage"),
     (Order::Memory, "Resident memory"),
     (Order::Pid, "PID"),
     (Order::Name, "Name"),
+    (Order::Storage, "Storage I/O"),
 ];
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -19,12 +21,14 @@ pub enum Order {
     #[default]
     Cpu,
     Memory,
+    Storage,
     Pid,
     Name,
 }
 
 pub enum Action {
     Open,
+    OpenStorage(flame_graph::Connection),
     Back(Arc<()>),
     Filter(Arc<()>, String),
     Order(Arc<()>, Order),
@@ -44,10 +48,15 @@ pub(super) struct Row {
     folded: String,
     cpu: Option<u64>,
     resident: u64,
+    storage: Option<StorageRates>,
 }
 
 impl Row {
-    pub(super) fn from_reading(process: &Process, cpu: Option<u64>) -> Self {
+    pub(super) fn from_reading(
+        process: &Process,
+        cpu: Option<u64>,
+        storage: Option<StorageRates>,
+    ) -> Self {
         let name = diagnostics::safe_text(&process.name);
         Self {
             pid: process.pid,
@@ -57,7 +66,13 @@ impl Row {
             name,
             cpu,
             resident: process.resident_bytes,
+            storage,
         }
+    }
+
+    fn storage_activity(&self) -> Option<u128> {
+        self.storage
+            .map(|rates| u128::from(rates.read) + u128::from(rates.write))
     }
 
     fn view(
@@ -66,6 +81,7 @@ impl Row {
         can_profile: bool,
         position: Option<tree::Position>,
         can_toggle: bool,
+        show_storage: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let cpu = self.cpu.map_or_else(
@@ -136,8 +152,11 @@ impl Row {
                         .tooltip_with(title_tools::below(label)),
                 );
         let mut grid = table();
+        let row_count = 1 + usize::from(position.is_some()) + usize::from(show_storage);
+        if row_count > 1 {
+            grid = grid.rows(std::iter::repeat_n(GridLength::Auto, row_count));
+        }
         let name = if let Some(position) = position {
-            grid = grid.rows([GridLength::Auto, GridLength::Auto]);
             let branch =
                 position
                     .expanded
@@ -187,6 +206,25 @@ impl Row {
         } else {
             View::empty()
         };
+        let storage = if show_storage {
+            let text = self.storage.map_or_else(
+                || "Storage I/O unavailable".into(),
+                |rates| {
+                    format!(
+                        "Read {}/s · Write {}/s",
+                        bytes(rates.read),
+                        bytes(rates.write)
+                    )
+                },
+            );
+            caption(&text)
+                .automation_name(format!("Storage I/O for PID {pid} · {text}"))
+                .grid_row(metrics_row + 1)
+                .grid_column_span(5)
+                .into()
+        } else {
+            View::empty()
+        };
         grid.children((
             name,
             parent,
@@ -204,8 +242,15 @@ impl Row {
                 .horizontal_alignment(HorizontalAlignment::Right),
             profile,
             journal,
+            storage,
         ))
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct StorageCoverage {
+    pub(super) readable: usize,
+    pub(super) elapsed: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -220,6 +265,7 @@ pub(super) struct Browser {
     page: usize,
     inspection: Option<details::Inspection>,
     tree: tree::Tree,
+    storage: Option<StorageCoverage>,
 }
 
 impl Browser {
@@ -248,9 +294,11 @@ impl Browser {
         if let Some(rankings) = reading.and_then(|reading| reading.rankings.as_ref()) {
             self.rows = rankings.process_rows.clone();
             self.partial = rankings.cpu_partial;
+            self.storage = rankings.storage;
         } else {
             self.rows = Arc::default();
             self.partial = false;
+            self.storage = None;
         }
         self.update_matches();
     }
@@ -268,6 +316,27 @@ impl Browser {
             self.order = order;
             self.page = 0;
             self.update_matches();
+        }
+    }
+
+    pub(super) fn wants_storage(&self) -> bool {
+        self.order == Order::Storage
+    }
+
+    fn storage_coverage(&self) -> String {
+        let Some(coverage) = self.storage else {
+            return "Waiting for storage I/O samples…".into();
+        };
+        let processes = self.rows.len();
+        let readable = coverage.readable;
+        if let Some(elapsed) = coverage.elapsed {
+            let comparable = self.rows.iter().filter(|row| row.storage.is_some()).count();
+            format!(
+                "{comparable} of {processes} processes measured over {:.2} s · {readable} readable",
+                elapsed.as_secs_f64()
+            )
+        } else {
+            format!("Measuring storage I/O… · {readable} of {processes} processes readable")
         }
     }
 
@@ -341,6 +410,7 @@ impl Browser {
             let order = match self.order {
                 Order::Cpu => Reverse(left.cpu).cmp(&Reverse(right.cpu)),
                 Order::Memory => right.resident.cmp(&left.resident),
+                Order::Storage => right.storage_activity().cmp(&left.storage_activity()),
                 Order::Pid => left.pid.cmp(&right.pid),
                 Order::Name => left.folded.cmp(&right.folded),
             };
@@ -442,6 +512,13 @@ impl Browser {
         if self.partial {
             body.push(KeyedView::new("partial", caption("Partial process sample")));
         }
+        let show_storage = self.wants_storage();
+        if show_storage {
+            body.push(KeyedView::new(
+                "storage-coverage",
+                caption(&self.storage_coverage()),
+            ));
+        }
         if visible == 0 {
             return body;
         }
@@ -496,7 +573,14 @@ impl Browser {
             let row = &self.rows[index];
             KeyedView::new(
                 format!("process-{}-{}", row.pid, row.started),
-                row.view(&self.visit, can_profile, position, can_toggle, ctx),
+                row.view(
+                    &self.visit,
+                    can_profile,
+                    position,
+                    can_toggle,
+                    show_storage,
+                    ctx,
+                ),
             )
         }));
         body
@@ -558,7 +642,33 @@ mod tests {
             folded: name.to_lowercase(),
             resident,
             cpu,
+            storage: None,
         }
+    }
+
+    #[test]
+    fn storage_order_ranks_activity_then_known_idle_then_unmeasured() {
+        let mut rows = [
+            row(1, "unreadable", 0, None),
+            row(2, "idle", 0, None),
+            row(3, "writer", 0, None),
+            row(4, "reader", 0, None),
+        ];
+        rows[1].storage = Some(StorageRates { read: 0, write: 0 });
+        rows[2].storage = Some(StorageRates {
+            read: 1,
+            write: u64::MAX,
+        });
+        rows[3].storage = Some(StorageRates {
+            read: u64::MAX,
+            write: u64::MAX,
+        });
+        let mut browser = Browser {
+            rows: rows.into(),
+            ..Browser::default()
+        };
+        browser.order(Order::Storage);
+        assert_eq!(browser.matches, [3, 2, 1, 0]);
     }
 
     #[test]
