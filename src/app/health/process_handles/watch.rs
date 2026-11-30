@@ -1,7 +1,5 @@
 use super::*;
-use w11term::ssh::health::{HISTORY_SLOTS, process_handles::DescriptorUsage};
-
-const INTERVAL: Duration = Duration::from_secs(5);
+use w11term::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS, process_handles::DescriptorUsage};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -154,7 +152,8 @@ impl TerminalApp {
             }
         };
         let origin = *watch.origin.get_or_insert(now);
-        let slot = now.duration_since(origin).as_secs() / INTERVAL.as_secs();
+        let interval = HISTORY_INTERVAL.as_secs();
+        let slot = now.duration_since(origin).as_secs() / interval;
         let (cancel, canceled) = oneshot::channel();
         let ticket = Arc::new(());
         watch.pending = Some((
@@ -164,7 +163,7 @@ impl TerminalApp {
             },
             slot,
         ));
-        watch.next = Some(now + INTERVAL);
+        watch.next = Some(origin + Duration::from_secs((slot + 1) * interval));
         let rejected = dispatch(Action::CountSample(
             ticket.clone(),
             Err("Descriptor count worker is unavailable".into()),
