@@ -1,7 +1,7 @@
 use super::*;
 use w11term::ssh::health::process_handles::{DescriptorUsage, OpenFileLimit};
 
-fn count(usage: DescriptorUsage) -> String {
+pub(super) fn count(usage: DescriptorUsage) -> String {
     if usage.complete {
         usage.count.to_string()
     } else {

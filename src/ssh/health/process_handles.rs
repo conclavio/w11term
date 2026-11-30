@@ -44,6 +44,11 @@ pub struct DescriptorUsage {
     pub hard_limit: Option<OpenFileLimit>,
 }
 
+pub struct DescriptorSample {
+    pub boot_id: Option<String>,
+    pub usage: DescriptorUsage,
+}
+
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum OpenFileLimit {
@@ -92,14 +97,42 @@ impl Target {
         started: u64,
         cancel: oneshot::Receiver<()>,
     ) -> Result<ProcessHandles> {
+        self.read_process_handles(pid, started, MAX_HANDLES, MAX_RESPONSE, cancel)
+    }
+
+    pub fn process_descriptor_count_blocking(
+        self,
+        pid: NonZeroU32,
+        started: u64,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<DescriptorSample> {
+        let result = self.read_process_handles(pid, started, 0, 1024, cancel)?;
+        ensure!(
+            result.entries.is_empty(),
+            "Unexpected process handle details in count response"
+        );
+        Ok(DescriptorSample {
+            boot_id: result.boot_id,
+            usage: result.usage.context("Missing open descriptor count")?,
+        })
+    }
+
+    fn read_process_handles(
+        self,
+        pid: NonZeroU32,
+        started: u64,
+        detail_rows: usize,
+        response_limit: usize,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<ProcessHandles> {
         let response = self.read_blocking(
             "SSH process handles",
             format!(
-                "/bin/sh -c {} w11term-health-process-handles {pid} {started} {MAX_HANDLES} {MAX_DESCRIPTOR_SCAN}",
+                "/bin/sh -c {} w11term-health-process-handles {pid} {started} {detail_rows} {MAX_DESCRIPTOR_SCAN}",
                 triage::quote(PROBE),
             ),
             Duration::from_secs(7),
-            MAX_RESPONSE,
+            response_limit,
             cancel,
         )?;
         parse(&response)

@@ -207,6 +207,20 @@ try {
             Find-Element 'Filter open files and handles' $editType
         }
     }
+    $watchFixture = Join-Path $fixture 'descriptor-watch-count'
+    [IO.File]::WriteAllText($watchFixture, '4')
+    Click-ProcessView 'Watch descriptor count'
+    $null = Wait-Until 'first count from the watch channel' { Find-Element "Latest watched count${dot}4" }
+    [IO.File]::WriteAllText($watchFixture, '7')
+    $null = Wait-Until 'descriptor history updated without refreshing the snapshot' {
+        (Find-Element "Latest watched count${dot}7") -and (Find-Element "Descriptor count history${dot}Peak 7") -and
+            (Find-Element "Open descriptors${dot}4")
+    }
+    Click-ProcessView 'Pause descriptor history'
+    $null = Wait-Until 'paused descriptor history kept its most recent sample' {
+        (Find-Element 'Resume descriptor history' $button) -and (Find-Element "Latest watched count${dot}7")
+    }
+    $handles = Find-Element 'Filter open files and handles' $editType
     $handles.GetCurrentPattern($value).SetValue('192.0.2.1')
     $null = Wait-Until 'filter by peer socket address' {
         (Find-Element '1 of 4 handles') -and (Find-Element 'socket:[90]') -and !(Find-Element 'socket:[91]')

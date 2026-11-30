@@ -1019,6 +1019,28 @@ impl server::Handler for Peer {
         }
         #[cfg(feature = "ui-smoke")]
         if command.starts_with(b"/bin/sh -c '# w11term-health-process-handles-v5")
+            && command.ends_with(b" w11term-health-process-handles 42 7 0 65536")
+            && let Ok(count) = fs::read_to_string(self.root.join("descriptor-watch-count"))
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(self.root.join("descriptor-watch-trace"))?,
+                "{c}"
+            )?;
+            s.channel_success(c)?;
+            s.data(c, format!(
+                "w11term-health-process-handles-v5\x0090a364b8-a5d7-405f-8d04-920a94650d99\x00{}\x00complete\x0064\x00unlimited\x00end\x00limited\x00none\x00\x00end\x00complete\x00",
+                count.trim()
+            ).into_bytes())?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-process-handles-v5")
             && command.ends_with(b" w11term-health-process-handles 42 7 256 65536")
             && let Ok(mode) = fs::read_to_string(self.root.join("process-handles-mode"))
         {

@@ -253,6 +253,7 @@ impl TerminalApp {
                         changes_only: false,
                         error: None,
                         reveal: reveal::State::default(),
+                        watch: watch::State::default(),
                         query: String::new(),
                         page: 0,
                     },

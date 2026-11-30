@@ -771,6 +771,7 @@ impl TerminalApp {
         }
         if let Some(logs) = self.health.command_logs {
             if self.health_log_session().is_some() {
+                self.poll_descriptor_watch(ctx);
                 self.reconcile_inventory(logs.source, ctx);
             } else {
                 self.close_health();
@@ -799,6 +800,7 @@ impl TerminalApp {
             self.health.select(connection, endpoint);
         }
         let Some(connection) = connection else { return };
+        self.poll_descriptor_watch(ctx);
         if self.health.inventory.is_some() {
             self.reconcile_inventory(connection, ctx);
             return;

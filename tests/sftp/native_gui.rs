@@ -649,6 +649,12 @@ async fn native_ssh_health_processes_filter_rank_and_refresh() {
     assert_eq!(details.len(), 4, "{trace}");
     assert!(details.into_iter().all(|channel| channel != pty.trim()));
     assert_handle_channels(root, pty.trim(), 5);
+    let watch = fs::read_to_string(root.join("descriptor-watch-trace")).unwrap();
+    assert!(watch.lines().count() >= 2, "{watch}");
+    assert!(
+        watch.lines().all(|channel| channel != pty.trim()),
+        "{watch}"
+    );
     let locations = fs::read_to_string(root.join("process-handle-path-trace")).unwrap();
     assert_eq!(locations.lines().count(), 2, "{locations}");
     assert!(locations.lines().all(|channel| channel != pty.trim()));

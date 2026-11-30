@@ -210,6 +210,9 @@ class HealthProbe(unittest.TestCase):
                 end = full.index(b"end", 6)
                 self.assertEqual(end, 6 + 256 * 3)
                 self.assertEqual(full[end + 1], b"limited")
+                count_only = subprocess.run([*args[:-1], "0", "65536"], input=probe, capture_output=True,
+                                            check=True, timeout=7).stdout.split(b"\0")
+                self.assertEqual(count_only, full[:6] + [b"end", b"limited", b"none", b"", b"end", b"complete", b""])
                 bounded = subprocess.run([*args, "3"], input=probe, capture_output=True, check=True, timeout=7).stdout.split(b"\0")
                 self.assertEqual(bounded[2:4], [b"4", b"partial"])
                 self.assertEqual(bounded.index(b"end", 6), 6 + 4 * 3)

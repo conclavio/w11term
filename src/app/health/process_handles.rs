@@ -1,14 +1,15 @@
 use super::*;
 use chrono::Local;
 use std::num::NonZeroU32;
-use w11term::ssh::health::process_handles::HandleLocation;
 use w11term::ssh::health::process_handles::saved::{Report, Snapshot};
+use w11term::ssh::health::process_handles::{DescriptorSample, HandleLocation};
 use w11term::ssh::health::{HandleChange, HandleRow, ProcessHandle, ProcessHandles, SocketDetails};
 
 mod export;
 mod reveal;
 pub(super) mod review;
 mod usage;
+mod watch;
 
 const PAGE: usize = 20;
 pub(super) const TITLE: &str = "Open files and handles";
@@ -27,6 +28,8 @@ pub enum Action {
     RevealPath(Arc<Snapshot>, u32),
     PathRead(Arc<()>, Result<HandleLocation, String>),
     Loaded(Arc<()>, Result<ProcessHandles, String>),
+    WatchCount(Arc<()>, bool),
+    CountSample(Arc<()>, Result<DescriptorSample, String>),
     SavedLoaded(Arc<()>, review::Source, Result<Option<Box<Report>>, String>),
     SwapSavedPair(Arc<()>),
     SaveSavedPair(Arc<()>),
@@ -42,6 +45,7 @@ pub(super) struct Browser {
     changes_only: bool,
     error: Option<String>,
     reveal: reveal::State,
+    watch: watch::State,
     query: String,
     page: usize,
 }
@@ -300,6 +304,9 @@ impl Browser {
         let result = &snapshot.handles;
         let rows = self.rows(result);
         body.extend(usage::rows(result, self.baseline.as_deref()));
+        if self.live.is_some() {
+            body.extend(self.watch.view(&self.visit, ctx));
+        }
         body.extend(self.comparison_controls(result, &rows, ctx));
         let total = rows.len();
         let matches = self.matches(rows);
@@ -565,6 +572,7 @@ impl TerminalApp {
                     changes_only: false,
                     error: None,
                     reveal: reveal::State::default(),
+                    watch: watch::State::default(),
                     query: String::new(),
                     page: 0,
                 });
@@ -617,6 +625,16 @@ impl TerminalApp {
             Action::Refresh(visit) if Arc::ptr_eq(&browser.visit, &visit) && !browser.pending() => {
                 self.load_process_handles(ctx)
             }
+            Action::WatchCount(visit, watch) if Arc::ptr_eq(&browser.visit, &visit) => {
+                if watch {
+                    if let Some(snapshot) = &browser.result {
+                        browser.watch.start(snapshot.handles.boot_id.as_deref());
+                    }
+                } else {
+                    browser.watch.pause();
+                }
+            }
+            Action::CountSample(ticket, result) => browser.watch.finish(&ticket, result),
             Action::Baseline(visit, true)
                 if Arc::ptr_eq(&browser.visit, &visit) && !browser.pending() =>
             {
