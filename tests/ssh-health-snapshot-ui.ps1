@@ -383,6 +383,15 @@ try {
         $comparison.before.measured_intervals -ne 2 -or $totalCpu.before.value -ne 50) {
         throw 'The offline comparison did not read the timed recording and the saved sidebar history'
     }
+    $sidebarRamPeak = ($history.buckets | ForEach-Object { $_.peaks.memory.ram_used_percent } |
+        Measure-Object -Maximum).Maximum * 100
+    $budget = & $Cli check-ssh-health-history $recordedPath $historyPath --max-ram-peak-increase-pp 100 --min-samples 1 |
+        ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $budget.outcome -cne 'passed' -or
+        $budget.checks[0].before.value -ne 2500 -or $budget.checks[0].after.value -ne $sidebarRamPeak -or
+        $budget.checks[0].observed_increase_basis_points -ne [Math]::Max(0, $sidebarRamPeak - 2500)) {
+        throw 'The offline budget did not compare the RAM peaks from the timed and sidebar histories'
+    }
     $invalidHistoryPath = Join-Path $State 'malformed-health-history.json'
     $history.buckets[-1].peaks.memory.ram_used_percent = 101
     [IO.File]::WriteAllText($invalidHistoryPath, (ConvertTo-Json -InputObject $history -Depth 16))

@@ -13,7 +13,7 @@ use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 mod compare;
-pub use compare::Comparison;
+pub use compare::{CheckReport, Comparison, DEFAULT_MIN_SAMPLES, PeakBudget, PeakMetric};
 
 pub const HISTORY_VERSION: u8 = 1;
 

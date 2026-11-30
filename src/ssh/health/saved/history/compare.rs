@@ -1,4 +1,4 @@
-use super::{DeviceId, Endpoint, InterfaceId, SavedHistory};
+use super::{DeviceId, Endpoint, InterfaceId, Reading, SavedHistory};
 use crate::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS};
 use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -10,6 +10,9 @@ use std::{
     io::{BufWriter, Write},
     path::Path,
 };
+
+mod check;
+pub use check::{CheckReport, DEFAULT_MIN_SAMPLES, PeakBudget, PeakMetric};
 
 pub struct Comparison {
     before: SavedHistory,
@@ -35,13 +38,25 @@ enum Metric {
     DiskWrite,
 }
 
-const STALLS: [Metric; 5] = [
+const HOST_METRICS: [Metric; 8] = [
+    Metric::TotalCpu,
+    Metric::RamUsed,
+    Metric::SwapUsed,
     Metric::CpuSomeStall,
     Metric::MemorySomeStall,
     Metric::MemoryFullStall,
     Metric::IoSomeStall,
     Metric::IoFullStall,
 ];
+
+fn host_readings(sample: &Reading) -> impl Iterator<Item = (Metric, u64)> {
+    let totals = [sample.total_cpu, sample.ram, sample.swap].map(|reading| reading.map(u64::from));
+    let pressure = sample.pressure.map(|reading| reading.map(u64::from));
+    HOST_METRICS
+        .into_iter()
+        .zip(totals.into_iter().chain(pressure))
+        .filter_map(|(metric, value)| value.map(|value| (metric, value)))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Identity<'a> {
@@ -97,10 +112,10 @@ struct Peak {
 }
 
 #[derive(Serialize)]
-struct PeakReport<'a> {
+struct PeakReport<T> {
     value: u64,
     seconds_before_latest_interval: u64,
-    sampled_at: &'a str,
+    sampled_at: T,
     measured_intervals: usize,
 }
 
@@ -112,8 +127,8 @@ struct Row<'a> {
     identity: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source: Option<Side>,
-    before: Option<PeakReport<'a>>,
-    after: Option<PeakReport<'a>>,
+    before: Option<PeakReport<&'a str>>,
+    after: Option<PeakReport<&'a str>>,
     delta: Option<String>,
 }
 
@@ -149,10 +164,7 @@ impl Comparison {
     pub fn write(&self, output: impl Write, changes_only: bool) -> std::io::Result<()> {
         let same_endpoint = self.before.endpoint == self.after.endpoint;
         let mut peaks = BTreeMap::<Key<'_>, [Option<Peak>; 2]>::new();
-        for metric in [Metric::TotalCpu, Metric::RamUsed, Metric::SwapUsed]
-            .into_iter()
-            .chain(STALLS)
-        {
+        for metric in HOST_METRICS {
             peaks.insert(
                 Key {
                     metric,
@@ -183,8 +195,10 @@ impl Comparison {
                     unit: key.metric.unit(),
                     identity: key.identity.map(Identity::document),
                     source: key.source,
-                    before: before.map(|peak| peak.report(&before_times)),
-                    after: after.map(|peak| peak.report(&after_times)),
+                    before: before
+                        .map(|peak| peak.report(before_times[peak.number as usize].as_str())),
+                    after: after
+                        .map(|peak| peak.report(after_times[peak.number as usize].as_str())),
                     delta: before.zip(after).map(|(before, after)| {
                         (i128::from(after.value) - i128::from(before.value)).to_string()
                     }),
@@ -244,30 +258,10 @@ impl SavedHistory {
                     source: identity.and(source),
                 };
                 let slot = &mut peaks.entry(key).or_default()[index];
-                let peak = slot.get_or_insert(Peak {
-                    value,
-                    number: sample.number,
-                    measured_intervals: 0,
-                });
-                peak.measured_intervals += 1;
-                if value >= peak.value {
-                    peak.value = value;
-                    peak.number = sample.number;
-                }
+                Peak::observe(slot, value, sample.number);
             };
-            let totals = [Metric::TotalCpu, Metric::RamUsed, Metric::SwapUsed]
-                .into_iter()
-                .zip(
-                    [sample.total_cpu, sample.ram, sample.swap]
-                        .map(|reading| reading.map(u64::from)),
-                );
-            let pressure = STALLS
-                .into_iter()
-                .zip(sample.pressure.map(|reading| reading.map(u64::from)));
-            for (metric, value) in totals.chain(pressure) {
-                if let Some(value) = value {
-                    observe(metric, None, value);
-                }
+            for (metric, value) in host_readings(sample) {
+                observe(metric, None, value);
             }
             for (&id, &value) in &sample.cores {
                 observe(Metric::CpuCore, Some(Identity::Core(id)), u64::from(value));
@@ -288,12 +282,25 @@ impl SavedHistory {
 }
 
 impl Peak {
-    fn report(self, times: &[String; HISTORY_SLOTS]) -> PeakReport<'_> {
+    fn observe(peak: &mut Option<Self>, value: u64, number: u64) {
+        let peak = peak.get_or_insert(Self {
+            value,
+            number,
+            measured_intervals: 0,
+        });
+        peak.measured_intervals += 1;
+        if value >= peak.value {
+            peak.value = value;
+            peak.number = number;
+        }
+    }
+
+    fn report<T>(self, sampled_at: T) -> PeakReport<T> {
         PeakReport {
             value: self.value,
             seconds_before_latest_interval: (HISTORY_SLOTS as u64 - 1 - self.number)
                 * HISTORY_INTERVAL.as_secs(),
-            sampled_at: &times[self.number as usize],
+            sampled_at,
             measured_intervals: self.measured_intervals,
         }
     }

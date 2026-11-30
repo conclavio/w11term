@@ -374,6 +374,7 @@ async fn main() -> ExitCode {
         println!("{}", health::COMPARE_HELP);
         println!("{}", health::COMPARE_HISTORY_HELP);
         println!("{}", health::CHECK_HELP);
+        println!("{}", health::CHECK_HISTORY_HELP);
         println!("{}", triage::COMPARE_HELP);
         println!(
             "\n{}\n{}\n{}\n{}\n{}\n{}\n{}",

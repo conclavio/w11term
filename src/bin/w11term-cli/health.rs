@@ -1,7 +1,10 @@
 use super::offline;
 use anyhow::{Context, Result, bail, ensure};
 use std::{io::Write, path::Path, process::ExitCode};
-use w11term::ssh::health::saved::{Archive, Budget, Document, Metric, Outcome, history};
+use w11term::ssh::health::{
+    HISTORY_SLOTS,
+    saved::{Archive, Budget, Document, Metric, Outcome, history},
+};
 
 pub(super) const COMPARE_VERB: &str = "compare-ssh-health";
 pub(super) const COMPARE_HELP: &str = "w11term-cli compare-ssh-health (BEFORE AFTER | COMPARISON) [--format markdown|json] [--changes-only] [--output-file PATH]";
@@ -10,6 +13,13 @@ pub(super) const COMPARE_HISTORY_HELP: &str =
     "w11term-cli compare-ssh-health-history BEFORE AFTER [--changes-only] [--output-file PATH]";
 pub(super) const CHECK_VERB: &str = "check-ssh-health";
 pub(super) const CHECK_HELP: &str = "w11term-cli check-ssh-health (BEFORE AFTER | COMPARISON) [--max-cpu-increase-pp N] [--max-memory-drop-mib N] [--max-io-full-increase-pp N] [--output-file PATH]\nSpecify at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error.";
+pub(super) const CHECK_HISTORY_VERB: &str = "check-ssh-health-history";
+pub(super) const CHECK_HISTORY_HELP: &str = concat!(
+    "w11term-cli check-ssh-health-history BEFORE AFTER [--max-cpu-peak-increase-pp N] ",
+    "[--max-ram-peak-increase-pp N] [--max-io-full-peak-increase-pp N] ",
+    "[--min-samples N] [--output-file PATH]\n",
+    "Specify at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
+);
 
 struct Inputs<'a> {
     before: &'a Path,
@@ -135,14 +145,18 @@ pub(super) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
     };
     let report = archive.check(&budgets)?;
     offline::write_report(stdout, output_file, |output| report.write(output))?;
-    Ok(match report.outcome {
+    Ok(check_exit_code(report.outcome))
+}
+
+fn check_exit_code(outcome: Outcome) -> ExitCode {
+    match outcome {
         Outcome::Passed => ExitCode::SUCCESS,
         Outcome::Exceeded => ExitCode::from(2),
         Outcome::Inconclusive => ExitCode::FAILURE,
-    })
+    }
 }
 
-pub(super) fn compare_histories(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+fn history_inputs(args: &[String]) -> Result<(&Path, &Path, &[String])> {
     let [before, after, flags @ ..] = args else {
         bail!("Provide Before and After SSH Health history files");
     };
@@ -152,6 +166,11 @@ pub(super) fn compare_histories(args: &[String], stdout: &mut dyn Write) -> Resu
             .all(|path| !path.is_empty() && !path.starts_with("--")),
         "Provide Before and After SSH Health history files"
     );
+    Ok((Path::new(before), Path::new(after), flags))
+}
+
+pub(super) fn compare_histories(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let (before, after, flags) = history_inputs(args)?;
     let mut flags = flags.iter().peekable();
     let mut changes_only = false;
     let mut output_file = None;
@@ -173,8 +192,68 @@ pub(super) fn compare_histories(args: &[String], stdout: &mut dyn Write) -> Resu
             _ => bail!("unknown option {flag} for {COMPARE_HISTORY_VERB}"),
         }
     }
-    let comparison = history::Comparison::open(Path::new(before), Path::new(after))?;
+    let comparison = history::Comparison::open(before, after)?;
     offline::write_report(stdout, output_file, |output| {
         comparison.write(output, changes_only)
     })
+}
+
+pub(super) fn check_histories(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
+    use history::{PeakBudget, PeakMetric};
+
+    let (before, after, flags) = history_inputs(args)?;
+    let mut flags = flags.iter().peekable();
+    let mut budgets = Vec::<PeakBudget>::new();
+    let mut min_samples = None;
+    let mut output_file = None;
+    while let Some(flag) = flags.next() {
+        let mut value = || {
+            flags
+                .next_if(|arg| !arg.starts_with("--") && !arg.is_empty())
+                .with_context(|| format!("{flag} requires a value"))
+        };
+        let metric = match flag.as_str() {
+            "--max-cpu-peak-increase-pp" => PeakMetric::TotalCpu,
+            "--max-ram-peak-increase-pp" => PeakMetric::RamUsed,
+            "--max-io-full-peak-increase-pp" => PeakMetric::IoFullStall,
+            "--min-samples" => {
+                ensure!(min_samples.is_none(), "specify {flag} only once");
+                min_samples = Some(
+                    value()?
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|count| (1..=HISTORY_SLOTS).contains(count))
+                        .with_context(|| {
+                            format!("{flag} requires a count from 1 to {HISTORY_SLOTS}")
+                        })?,
+                );
+                continue;
+            }
+            "--output-file" => {
+                ensure!(output_file.is_none(), "specify {flag} only once");
+                output_file = Some(value()?.as_str());
+                continue;
+            }
+            _ => bail!("unknown option {flag} for {CHECK_HISTORY_VERB}"),
+        };
+        ensure!(
+            budgets.iter().all(|budget| budget.metric != metric),
+            "specify {flag} only once"
+        );
+        budgets.push(PeakBudget {
+            metric,
+            maximum_basis_points: offline::parse_percentage_points(flag, value()?)?,
+        });
+    }
+    ensure!(
+        !budgets.is_empty(),
+        "Specify at least one SSH Health history budget"
+    );
+    let comparison = history::Comparison::open(before, after)?;
+    let report = comparison.check(
+        &budgets,
+        min_samples.unwrap_or(history::DEFAULT_MIN_SAMPLES),
+    )?;
+    offline::write_report(stdout, output_file, |output| report.write(output))?;
+    Ok(check_exit_code(report.outcome))
 }

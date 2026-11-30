@@ -2133,6 +2133,14 @@ The versioned `w11term-ssh-health-history-comparison` JSON gives each input's en
 
 Host-wide peaks can be compared across endpoints. Per-core, interface, and device readings pair only when the SSH user, host, and port match and the resource identity matches. On different endpoints those rows carry a `source` of `before` or `after`. Interfaces use their raw name and index, and block devices use their raw name, number, and device sequence.
 
+### Check saved SSH Health history budgets
+
+Run `w11term-cli check-ssh-health-history BEFORE AFTER` with one or more of `--max-cpu-peak-increase-pp N`, `--max-ram-peak-increase-pp N`, and `--max-io-full-peak-increase-pp N`. These limits apply to the increase in peak aggregate CPU utilization, RAM used as a percentage of capacity, and the ten-second full I/O stall average. Each limit accepts 0 through 100 percentage points with up to two decimal places. A lower After peak counts as zero increase.
+
+Each checked metric needs at least two measured intervals in both histories. Use `--min-samples N` to choose a minimum from 1 to 24. A stale history, a missing peak, or insufficient measurements makes that check inconclusive. The first CPU sample of a timed recording establishes a baseline, so record for at least ten seconds to get two CPU measurements under normal conditions.
+
+The command exits **0** when all checks pass, **2** when a qualified increase exceeds a limit, and **1** when the result is inconclusive or an error occurs. A qualified failure still returns **2** if another metric is inconclusive. The versioned JSON report includes the basis-point limits and increases, peak intervals and local timestamps, sample counts, and reasons for inconclusive measurements. Use `--output-file PATH` to save the report to a new file, including a report that records a failed or inconclusive budget.
+
 ### Collect Linux performance triage
 
 In the Windows app, open **More → Diagnostics → Linux performance triage** or find it in the command palette. Select a connected SSH pane to review the endpoint and checks, then choose **Run triage**. Choose a resource under **Findings by resource**, then select a finding to see its source sample and output line when available. **Save report** writes a new JSON file. **Open report** reopens that format from the app, including reports collected by the CLI.
