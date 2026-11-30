@@ -4,10 +4,38 @@ use std::path::Path;
 use w11term::ssh::health::saved::history::SavedHistory;
 
 pub(super) struct Opened {
-    pub(super) endpoint: String,
+    pub(super) endpoint: Endpoint,
     pub(super) sampled_at: DateTime<FixedOffset>,
     pub(super) stale: bool,
     pub(super) window: Window,
+}
+
+pub(super) struct Endpoint {
+    host: String,
+    user: String,
+    port: u16,
+}
+
+impl Endpoint {
+    pub(super) fn new((host, user, port): (&str, &str, u16)) -> Self {
+        Self {
+            host: host.to_owned(),
+            user: user.to_owned(),
+            port,
+        }
+    }
+
+    pub(super) fn label(&self) -> String {
+        diagnostics::ssh_endpoint(
+            &diagnostics::safe_text(&self.user),
+            &diagnostics::safe_text(&self.host),
+            self.port,
+        )
+    }
+
+    pub(super) fn matches(&self, (host, user, port): (&str, &str, u16)) -> bool {
+        self.host.eq_ignore_ascii_case(host) && self.user == user && self.port == port
+    }
 }
 
 impl Opened {
@@ -21,7 +49,7 @@ impl Opened {
     }
 
     fn from_history(history: SavedHistory) -> Self {
-        let endpoint = history.endpoint_label();
+        let endpoint = Endpoint::new(history.endpoint_parts());
         let measured = history
             .measured
             .into_iter()

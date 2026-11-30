@@ -146,15 +146,8 @@ impl History {
             return Draft::view(draft, visit, ctx);
         }
         StackPanel::new().spacing(5.0).children((
-            self.loaded.map_or_else(View::empty, |range| {
-                let (from, before) = range.bounds();
-                caption(&format!(
-                    "From {} · Before {}",
-                    local_label(from),
-                    local_label(before),
-                ))
-                .into()
-            }),
+            self.loaded
+                .map_or_else(View::empty, |range| range_caption(range).into()),
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(6.0)
@@ -169,6 +162,15 @@ impl History {
                 )),
         ))
     }
+}
+
+pub(super) fn range_caption(range: LogRange) -> TextBlock {
+    let (from, before) = range.bounds();
+    caption(&format!(
+        "From {} · Before {}",
+        local_label(from),
+        local_label(before),
+    ))
 }
 
 fn send(visit: &Arc<()>, action: Action) -> Message {

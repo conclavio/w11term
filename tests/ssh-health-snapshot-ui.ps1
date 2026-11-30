@@ -225,13 +225,15 @@ try {
     }
     Set-NativeExpansion 'Inspect interval' $true
     $null = Wait-Until 'the latest interval has its recorded RAM reading' {
-        Find-Element ("RAM used" + $dot + "25%")
+        (Find-Element ("RAM used" + $dot + "25%")) -and
+            (Find-Element ('Logs around sample' + [char]0x2026) $button)
     }
     Click-HealthSnapshot 'Use interval as baseline'
     Select-NativeComboItem 'SSH Health history interval' ("10 s before latest" + $dot + "No sample") -Close
     $null = Wait-Until 'an unmeasured bucket remains distinct from the recorded baseline' {
         (Find-Element 'No readings were recorded in this interval.') -and
-            (Find-Element ("RAM used" + $dot + "Before 25%" + $dot + "After Unavailable"))
+            (Find-Element ("RAM used" + $dot + "Before 25%" + $dot + "After Unavailable")) -and
+            !(Find-Element ('Logs around sample' + [char]0x2026) $button)
     }
     $inspectionReportName = 'unsaved-recording-interval.md'
     Click-HealthSnapshot ('Export interval comparison as Markdown' + [char]0x2026)

@@ -88,9 +88,14 @@ impl ViewState {
         if comparison { COMPARISON_TITLE } else { TITLE }
     }
 
-    pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(
+        &self,
+        export_idle: bool,
+        session: Option<&Session>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         if let Self::History(state) = self {
-            return state.view(export_idle, ctx);
+            return state.view(export_idle, session, ctx);
         }
         if let Self::HistoryComparison(state) = self {
             return state.view(export_idle, ctx);

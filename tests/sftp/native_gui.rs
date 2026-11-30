@@ -6598,6 +6598,107 @@ async fn native_ssh_log_history_uses_absolute_ranges_and_bounds_output() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "uses a saved SSH Health interval to browse its Docker and journal logs on the matching pane"]
+async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let selected = "a".repeat(64);
+    let container = json!({"ID":selected,"Names":"web","Image":"nginx","State":"running","Status":"Up","Ports":""});
+    fs::write(root.join("docker-id"), &selected).unwrap();
+    fs::write(root.join("docker-list"), container.to_string()).unwrap();
+    for (name, value) in [
+        ("log-history-mode", "ok"),
+        ("log-history-trace", ""),
+        ("pty-trace", ""),
+        ("docker-mode", "ok"),
+        ("docker-trace", ""),
+        ("services-mode", "ok"),
+        ("services-trace", ""),
+        (
+            "services-output",
+            "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded active running Demo worker\ninstalled\nworker@demo.service enabled enabled\nend\n",
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+
+    let state = tempfile::tempdir().unwrap();
+    let write_history = |name: &str, older: &str, latest: &str, port| {
+        let buckets: Vec<_> = (0..24)
+            .map(|index| {
+                let sample = match index {
+                    21 => Some((older, 47)),
+                    23 => Some((latest, 25)),
+                    _ => None,
+                };
+                json!({
+                    "seconds_before_latest_interval": (23 - index) * 5,
+                    "last_sampled_at": sample.map(|(time, _)| time),
+                    "peaks": sample.map(|(_, ram)| json!({
+                        "cpu": {"total_percent": 50, "logical_cpus": []},
+                        "memory": {"ram_used_percent": ram},
+                        "pressure": {"window_seconds": 10},
+                        "network": {"interfaces": []},
+                        "block_io": {"devices": []}
+                    }))
+                })
+            })
+            .collect();
+        let doc = json!({
+            "kind": "w11term-ssh-health-history", "schema_version": 1,
+            "endpoint": {"host": ssh.host, "user": ssh.user, "port": port},
+            "sampled_at": latest, "stale": false, "bucket_seconds": 5, "buckets": buckets,
+        });
+        fs::write(state.path().join(name), serde_json::to_vec(&doc).unwrap()).unwrap();
+    };
+    write_history(
+        "winter.json",
+        "2026-01-01T00:07:30.700Z",
+        "2026-01-01T00:07:40.700Z",
+        ssh.port,
+    );
+    write_history(
+        "summer.json",
+        "2026-07-01T00:07:20.400Z",
+        "2026-07-01T00:07:30.400Z",
+        ssh.port,
+    );
+    write_history(
+        "other-port.json",
+        "2026-01-01T00:07:30.700Z",
+        "2026-01-01T00:07:40.700Z",
+        ssh.port ^ 1,
+    );
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-interval-logs-ui.ps1", &ssh, state.path());
+
+    let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(shell.lines().count(), 1);
+    let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    let commands: Vec<_> = trace
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            command
+        })
+        .collect();
+    let docker = format!(
+        "LC_ALL=C docker container logs --timestamps --since=2026-01-01T00:05:00Z --until=2026-01-01T00:09:59.999999999Z -- {selected}"
+    );
+    assert_eq!(
+        commands,
+        [
+            docker.as_str(),
+            "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service'",
+        ]
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "reviews Docker controls through the native SSH Health sidebar and checks exact targeting"]
 async fn native_ssh_docker_controls_require_review_and_report_remote_outcomes() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {

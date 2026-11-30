@@ -982,6 +982,8 @@ Use `w11term-cli check-ssh-health-history before.json after.json --max-cpu-peak-
 
 Reopen a history from **Diagnostics overview → Open saved diagnostic…**, from recent diagnostics, or with `w11term --open-health-history PATH`. The sample heading and interval selector show the date, time, and offset in the viewing machine’s Windows time zone. Expand a resource to inspect its recorded peaks and gaps. If a device was replaced during the recording, its identities appear on separate rows.
 
+In an open recording or a saved history, choose **Logs around sample…** under **Inspect interval** when a matching SSH pane is active. Choose **Service journal** or **Docker logs**, then select a source. The viewer opens a five-minute range centered on the selected sample. The source list shows the bounds in Windows local time, and **Time range…** lets you adjust them. **Back to interval** restores your selected sample and baseline. Changing panes or losing the SSH connection returns you to the interval.
+
 Choose **Compare saved diagnostics…** and select two histories to see their peak changes and sample coverage in one view. Choose a resource group or filter by name, then select a measurement to see both histories on a shared scale. **Changes only** shows peaks or coverage that changed. The comparison remembers the order you choose in recent diagnostics.
 
 Choose **Save reopenable SSH Health history comparison…** to keep both recordings and their displayed Before and After order in one JSON file. Reopen it from **Open saved diagnostic…**, recent diagnostics, or with `w11term --open-health-history-comparison PATH`. The archive still opens after the original files move.

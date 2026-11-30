@@ -68,6 +68,7 @@ pub enum Action {
     ),
     SavedHistoryExpanded(Arc<()>, usize, bool),
     SavedHistoryInterval(Arc<()>, usize),
+    SavedIntervalLogs(resource_history::saved_view::LogRequest),
     ToggleSavedHistoryBaseline(Arc<()>),
     SavedHistoryChangesOnly(Arc<()>, bool),
     ExportSavedHistoryIntervals(Arc<()>),
@@ -108,6 +109,7 @@ struct Rankings {
 pub(super) struct Panel {
     pub(super) open: bool,
     saved: Option<saved::ViewState>,
+    log_inspection: Option<resource_history::saved_view::State>,
     baseline_picker: Option<Arc<()>>,
     baseline_error: Option<String>,
     connection: Option<Connection>,
@@ -169,6 +171,7 @@ impl Panel {
         }
         self.open = false;
         self.saved = None;
+        self.log_inspection = None;
         self.resize.close();
         self.timer = None;
         self.inventory = None;
@@ -641,6 +644,7 @@ impl TerminalApp {
             Action::SavedHistoryInterval(visit, interval) => {
                 self.select_saved_health_interval(&visit, interval)
             }
+            Action::SavedIntervalLogs(request) => self.open_health_interval_logs(request),
             Action::ToggleSavedHistoryBaseline(visit) => self.toggle_saved_health_baseline(&visit),
             Action::SavedHistoryChangesOnly(visit, enabled) => {
                 self.filter_saved_health_intervals(&visit, enabled)
@@ -688,6 +692,10 @@ impl TerminalApp {
             })
         });
         if self.health.connection != connection {
+            // A historical log range belongs to the pane used to open it.
+            if self.return_from_health_interval_logs() {
+                return;
+            }
             let endpoint = connection.and_then(|connection| {
                 let link = self
                     .triage_session()?
@@ -755,7 +763,7 @@ impl TerminalApp {
     fn health_view(&self, ctx: &ViewContext<Self>) -> View {
         let health = &self.health;
         if let Some(saved) = &health.saved {
-            return saved.view(self.export.pending.is_none(), ctx);
+            return saved.view(self.export.pending.is_none(), self.triage_session(), ctx);
         }
         let inventory = health.inventory.as_ref();
         let processes = health.processes.as_ref();

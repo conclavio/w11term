@@ -210,6 +210,10 @@ impl SavedHistory {
             self.endpoint.port,
         )
     }
+
+    pub fn endpoint_parts(&self) -> (&str, &str, u16) {
+        (&self.endpoint.host, &self.endpoint.user, self.endpoint.port)
+    }
 }
 
 impl Peaks {

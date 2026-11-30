@@ -53,8 +53,12 @@ impl RecordedHistory {
     }
 
     pub(super) fn endpoint(&self) -> String {
-        let (host, user, port) = self.report.endpoint();
+        let (host, user, port) = self.endpoint_parts();
         diagnostics::ssh_endpoint(user, host, port)
+    }
+
+    pub(super) fn endpoint_parts(&self) -> (&str, &str, u16) {
+        self.report.endpoint()
     }
 
     pub(super) fn chart(

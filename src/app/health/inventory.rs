@@ -205,6 +205,7 @@ pub(super) struct Browser {
     matches: Vec<usize>,
     selected: Option<(InventoryTarget, String)>,
     log: Option<log::Document>,
+    interval: Option<LogRange>,
     history: history::History,
     pending: Option<Pending>,
     started: bool,
@@ -228,12 +229,20 @@ impl Browser {
             matches: Vec::new(),
             selected: None,
             log: None,
+            interval: None,
             history: history::History::default(),
             pending: None,
             started: false,
             error: None,
             action_review: None,
             refresh_state: false,
+        }
+    }
+
+    pub(super) fn for_interval(kind: Kind, interval: LogRange) -> Self {
+        Self {
+            interval: Some(interval),
+            ..Self::new(kind)
         }
     }
 
@@ -355,7 +364,11 @@ impl Browser {
     ) -> Vec<KeyedView> {
         let labels = self.kind.labels();
         let back = if self.listing() {
-            "Back to Health".into()
+            if self.interval.is_some() {
+                "Back to interval".into()
+            } else {
+                "Back to Health".into()
+            }
         } else {
             format!("Back to {}", labels.plural)
         };
@@ -371,7 +384,9 @@ impl Browser {
         }
         if let Some((target, name)) = &self.selected {
             let name = diagnostics::safe_text(name);
-            let count = if self.history.loaded.is_some() {
+            let count = if self.history.loaded.is_some()
+                || (self.log.is_none() && self.history.requested.is_some())
+            {
                 format!("{} · historical range", labels.log_name)
             } else {
                 format!(
@@ -392,13 +407,23 @@ impl Browser {
                     caption(&diagnostics::safe_text(&row.status)),
                 ));
                 let enabled = change_allowed && !self.pending() && !self.history.editing();
-                let actions = self.action_review.as_ref().map_or_else(
-                    || inventory_control::buttons(&self.visit, target, enabled, ctx),
-                    |review| review.view(enabled, ctx),
-                );
-                body.push(KeyedView::new("inventory-action", actions));
+                if self.interval.is_none() {
+                    let actions = self.action_review.as_ref().map_or_else(
+                        || inventory_control::buttons(&self.visit, target, enabled, ctx),
+                        |review| review.view(enabled, ctx),
+                    );
+                    body.push(KeyedView::new("inventory-action", actions));
+                }
             }
             if self.action_review.is_none() {
+                if self.log.is_none()
+                    && let Some(range) = self.history.requested
+                {
+                    body.push(KeyedView::new(
+                        "requested-range",
+                        history::range_caption(range),
+                    ));
+                }
                 let save = self.log.as_ref().map_or_else(View::empty, |log| {
                     log.save_button(save_allowed && !self.pending(), ctx)
                 });
@@ -441,6 +466,9 @@ impl Browser {
         labels: &Labels,
         ctx: &ViewContext<TerminalApp>,
     ) {
+        if let Some(range) = self.interval {
+            body.push(KeyedView::new("interval", history::range_caption(range)));
+        }
         body.push(KeyedView::new(
             "filter",
             TextBox::new()
@@ -527,16 +555,23 @@ impl Browser {
 }
 
 impl TerminalApp {
+    pub(super) fn open_health_inventory(&mut self, browser: Browser) {
+        self.health.pending = None;
+        self.health.history.interrupt();
+        self.health.disk = None;
+        self.health.device_mounts = None;
+        self.health.processes = None;
+        self.health.inventory = Some(browser);
+    }
+
     pub(super) fn health_inventory_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         if !self.health.open {
             return;
         }
         if let Action::Open(kind) = action {
-            self.health.pending = None;
-            self.health.history.interrupt();
-            self.health.disk = None;
-            self.health.processes = None;
-            self.health.inventory = Some(Browser::new(kind));
+            if self.health.saved.is_none() && self.health.log_inspection.is_none() {
+                self.open_health_inventory(Browser::new(kind));
+            }
             return;
         }
         match &action {
@@ -563,8 +598,10 @@ impl TerminalApp {
                 browser.action_review = None;
             }
             Action::Back => {
-                self.health.inventory = None;
-                self.health.next_sample = None;
+                if !self.return_from_health_interval_logs() {
+                    self.health.inventory = None;
+                    self.health.next_sample = None;
+                }
             }
             Action::Refresh if browser.can_refresh() => {
                 if let Some(log) = browser.log.as_mut() {
@@ -589,6 +626,7 @@ impl TerminalApp {
             {
                 if let Some(row) = browser.rows.iter().find(|row| row.target == target) {
                     browser.selected = Some((target, row.name.clone()));
+                    browser.history.requested = browser.interval;
                     browser.started = false;
                     browser.error = None;
                 }

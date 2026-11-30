@@ -1,4 +1,7 @@
-use super::{import::Opened, *};
+use super::{
+    import::{Endpoint, Opened},
+    *,
+};
 use crate::app::health::{recording, report::RecordedHistory};
 use std::path::PathBuf;
 use w11term::{
@@ -7,7 +10,9 @@ use w11term::{
 };
 
 mod interval;
+mod logs;
 mod peaks;
+pub(in crate::app::health) use logs::Request as LogRequest;
 
 const TITLE: &str = "Saved SSH Health history";
 const RECORDING_TITLE: &str = "SSH Health recording";
@@ -41,7 +46,7 @@ impl Loaded {
             Source::Recording(report) => {
                 let (window, sampled_at, stale) = report.chart();
                 Opened {
-                    endpoint: report.endpoint(),
+                    endpoint: Endpoint::new(report.endpoint_parts()),
                     sampled_at,
                     stale,
                     window,
@@ -76,6 +81,7 @@ impl Loaded {
         expanded: &[bool; SECTIONS.len()],
         inspection: Inspection,
         export_idle: bool,
+        connection: Option<Connection>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let time = self
@@ -100,7 +106,7 @@ impl Loaded {
             Source::Recording(report) => (TIMED_RECORDING_NAME.into(), report.sample_summary()),
         };
         let info = [
-            KeyedView::new("endpoint", caption(&self.doc.endpoint)),
+            KeyedView::new("endpoint", caption(&self.doc.endpoint.label())),
             KeyedView::new("source", caption(&source)),
             KeyedView::new("sample", caption(&format!("{stamp} {time}"))),
             KeyedView::new("coverage", caption(&coverage)),
@@ -118,7 +124,7 @@ impl Loaded {
                             inspection,
                             &self.peaks,
                             export_idle,
-                            visit,
+                            (visit, connection),
                             ctx,
                         ),
                         (true, index) => self.section(index - 1),
@@ -278,6 +284,7 @@ impl State {
     pub(in crate::app::health) fn view(
         &self,
         export_idle: bool,
+        session: Option<&Session>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let mut action = None;
@@ -295,7 +302,10 @@ impl State {
                 baseline_error,
             } => {
                 let enabled = export_idle && baseline_picker.is_none();
-                let body = loaded.view(visit, expanded, *inspection, enabled, ctx);
+                let source = session
+                    .filter(|_| enabled)
+                    .and_then(|session| logs::connection(session, &loaded.doc.endpoint));
+                let body = loaded.view(visit, expanded, *inspection, enabled, source, ctx);
                 if loaded.recording().is_some() {
                     let compare = visit.clone();
                     let save = visit.clone();

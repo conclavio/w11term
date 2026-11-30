@@ -49,7 +49,7 @@ impl Report {
             ),
         };
         Some(Self {
-            endpoint: loaded.doc.endpoint.clone(),
+            endpoint: loaded.doc.endpoint.label(),
             source,
             stale_notice: loaded.doc.stale.then_some(stale_notice),
             changes_only: inspection.changes_only,

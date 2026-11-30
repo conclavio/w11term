@@ -12,7 +12,7 @@ pub(super) fn view(
     inspection: Inspection,
     peaks: &Arc<[peaks::Jump]>,
     export_idle: bool,
-    visit: &Arc<()>,
+    (visit, source): (&Arc<()>, Option<Connection>),
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let intervals: Vec<_> = window.intervals().collect();
@@ -57,6 +57,15 @@ pub(super) fn view(
         baseline.map_or_else(View::empty, |_| {
             comparison_tools(changes_only, export_idle, visit, ctx)
         }),
+        match (
+            source,
+            current
+                .and_then(|slot| slot.last_sampled_at)
+                .and_then(logs::range_around),
+        ) {
+            (Some(source), Some(_)) => logs::button(source, inspection.selected, visit, ctx),
+            _ => View::empty(),
+        },
         content,
     ))
 }
