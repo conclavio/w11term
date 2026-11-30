@@ -1,0 +1,471 @@
+use crate::app::{
+    health::inventory::saved_log::open_snapshot_file,
+    log_index::{LINE_LIMIT, read_line},
+    log_text::without_timestamp,
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap},
+    fs::File,
+    io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write},
+    path::PathBuf,
+    sync::Arc,
+};
+use tempfile::{NamedTempFile, TempPath};
+use w11term::{sftp::TransferCancel, ssh::health::log_snapshot::Header};
+
+const SORT_BYTES: usize = 8 * 1024 * 1024;
+const SORT_GROUPS: usize = 32_768;
+const MERGE_FILES: usize = 16;
+const INDEX_STRIDE: usize = 128;
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Category {
+    New,
+    Missing,
+    Frequency,
+}
+
+impl Category {
+    pub(super) const ALL: [Self; 3] = [Self::New, Self::Missing, Self::Frequency];
+
+    fn index(self) -> usize {
+        match self {
+            Self::New => 0,
+            Self::Missing => 1,
+            Self::Frequency => 2,
+        }
+    }
+
+    pub(super) fn swapped(self) -> Self {
+        match self {
+            Self::New => Self::Missing,
+            Self::Missing => Self::New,
+            Self::Frequency => Self::Frequency,
+        }
+    }
+}
+
+#[derive(Default, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+pub(super) struct Counts {
+    pub(super) count: [usize; 2],
+    pub(super) first: [usize; 2],
+}
+
+impl Counts {
+    fn record(&mut self, side: usize, line: usize) {
+        self.count[side] += 1;
+        if self.first[side] == 0 {
+            self.first[side] = line;
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        for side in 0..2 {
+            self.count[side] += other.count[side];
+            if self.first[side] == 0
+                || other.first[side] != 0 && other.first[side] < self.first[side]
+            {
+                self.first[side] = other.first[side];
+            }
+        }
+    }
+
+    fn category(&self) -> Option<Category> {
+        match self.count {
+            [0, _] => Some(Category::New),
+            [_, 0] => Some(Category::Missing),
+            [before, after] if before != after => Some(Category::Frequency),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Row {
+    pub(super) message: String,
+    pub(super) occurrences: Counts,
+}
+
+pub(super) struct Capture {
+    pub(super) path: PathBuf,
+    pub(super) header: Header,
+    pub(super) compared: usize,
+    pub(super) skipped: usize,
+}
+
+pub(super) struct Comparison {
+    pub(super) captures: [Capture; 2],
+    pub(super) unchanged: usize,
+    tables: [Arc<Table>; 3],
+}
+
+impl Comparison {
+    pub(super) fn open(paths: [PathBuf; 2], cancel: &TransferCancel) -> Result<Self> {
+        Self::compare(paths, cancel, SORT_GROUPS)
+    }
+
+    fn compare(paths: [PathBuf; 2], cancel: &TransferCancel, groups: usize) -> Result<Self> {
+        let [before, after] = paths;
+        let mut sorter = Sorter::default();
+        let before = sorter
+            .read(before, 0, groups, cancel)
+            .context("Reading the Before log")?;
+        let after = sorter
+            .read(after, 1, groups, cancel)
+            .context("Reading the After log")?;
+        let mut tables = [
+            TableWriter::new()?,
+            TableWriter::new()?,
+            TableWriter::new()?,
+        ];
+        let mut unchanged = 0;
+        sorter.finish(cancel, |row| {
+            if let Some(category) = row.occurrences.category() {
+                tables[category.index()].push(&row)?;
+            } else {
+                unchanged += 1;
+            }
+            Ok(())
+        })?;
+        let [new, missing, frequency] = tables;
+        Ok(Self {
+            captures: [before, after],
+            unchanged,
+            tables: [
+                Arc::new(new.finish()?),
+                Arc::new(missing.finish()?),
+                Arc::new(frequency.finish()?),
+            ],
+        })
+    }
+
+    pub(super) fn table(&self, category: Category) -> &Arc<Table> {
+        &self.tables[category.index()]
+    }
+}
+
+#[derive(Default)]
+struct Sorter {
+    keys: BTreeMap<String, Counts>,
+    bytes: usize,
+    runs: Vec<TempPath>,
+}
+
+impl Sorter {
+    fn read(
+        &mut self,
+        path: PathBuf,
+        side: usize,
+        groups: usize,
+        cancel: &TransferCancel,
+    ) -> Result<Capture> {
+        check_cancel(cancel)?;
+        let (mut file, header) = open_snapshot_file(&path)?;
+        file.seek(SeekFrom::Start(header.body_offset))?;
+        let mut input = BufReader::new(file);
+        let mut line = Vec::new();
+        let mut compared = 0;
+        let mut skipped = 0;
+        let mut number = header.dropped;
+        while !input.fill_buf()?.is_empty() {
+            number = number
+                .checked_add(1)
+                .context("Log line number is out of range")?;
+            if read_line(&mut input, &mut line, LINE_LIMIT, cancel)? {
+                skipped += 1;
+                continue;
+            }
+            compared += 1;
+            let decoded = String::from_utf8_lossy(&line);
+            let message = without_timestamp(&decoded);
+            if let Some(counts) = self.keys.get_mut(message) {
+                counts.record(side, number);
+            } else {
+                let mut counts = Counts::default();
+                counts.record(side, number);
+                self.bytes += message.len();
+                self.keys.insert(message.into(), counts);
+                if self.keys.len() >= groups || self.bytes >= SORT_BYTES {
+                    self.spill()?;
+                }
+            }
+        }
+        Ok(Capture {
+            path,
+            header,
+            compared,
+            skipped,
+        })
+    }
+
+    fn spill(&mut self) -> Result<()> {
+        if self.keys.is_empty() {
+            return Ok(());
+        }
+        let mut output = BufWriter::new(NamedTempFile::new()?);
+        for (message, occurrences) in std::mem::take(&mut self.keys) {
+            write_row(
+                &mut output,
+                &Row {
+                    message,
+                    occurrences,
+                },
+            )?;
+        }
+        self.runs.push(finish_file(output)?);
+        self.bytes = 0;
+        Ok(())
+    }
+
+    fn finish(
+        mut self,
+        cancel: &TransferCancel,
+        mut emit: impl FnMut(Row) -> Result<()>,
+    ) -> Result<()> {
+        if self.runs.is_empty() {
+            for (message, occurrences) in self.keys {
+                check_cancel(cancel)?;
+                emit(Row {
+                    message,
+                    occurrences,
+                })?;
+            }
+            return Ok(());
+        }
+        self.spill()?;
+        let mut runs = self.runs;
+        // Merge groups in passes so even logs with many distinct lines use a
+        // bounded number of open files and keep at most one row per run in memory.
+        while runs.len() > MERGE_FILES {
+            let mut remaining = runs.into_iter();
+            runs = Vec::new();
+            loop {
+                let group: Vec<_> = remaining.by_ref().take(MERGE_FILES).collect();
+                if group.is_empty() {
+                    break;
+                }
+                let mut output = BufWriter::new(NamedTempFile::new()?);
+                merge(&group, cancel, |row| {
+                    write_row(&mut output, &row).map(|_| ())
+                })?;
+                runs.push(finish_file(output)?);
+            }
+        }
+        merge(&runs, cancel, emit)
+    }
+}
+
+fn merge(
+    runs: &[TempPath],
+    cancel: &TransferCancel,
+    mut emit: impl FnMut(Row) -> Result<()>,
+) -> Result<()> {
+    let mut inputs: Vec<_> = runs
+        .iter()
+        .map(|path| File::open(path).map(BufReader::new))
+        .collect::<std::io::Result<_>>()?;
+    let mut head = BinaryHeap::new();
+    let mut buffer = String::new();
+    for (index, input) in inputs.iter_mut().enumerate() {
+        if let Some(row) = read_row(input, &mut buffer)? {
+            head.push(Reverse((row.message, index, row.occurrences)));
+        }
+    }
+    let mut group: Option<Row> = None;
+    while let Some(Reverse((message, index, counts))) = head.pop() {
+        check_cancel(cancel)?;
+        match &mut group {
+            Some(row) if row.message == message => row.occurrences.merge(counts),
+            _ => {
+                if let Some(row) = group.replace(Row {
+                    message,
+                    occurrences: counts,
+                }) {
+                    emit(row)?;
+                }
+            }
+        }
+        if let Some(row) = read_row(&mut inputs[index], &mut buffer)? {
+            head.push(Reverse((row.message, index, row.occurrences)));
+        }
+    }
+    if let Some(row) = group {
+        emit(row)?;
+    }
+    Ok(())
+}
+
+pub(super) struct Table {
+    path: TempPath,
+    checkpoints: Vec<u64>,
+    pub(super) len: usize,
+}
+
+impl Table {
+    pub(super) fn page(
+        &self,
+        first: usize,
+        size: usize,
+        cancel: &TransferCancel,
+    ) -> Result<Vec<Row>> {
+        if first >= self.len {
+            return Ok(Vec::new());
+        }
+        let mut input = BufReader::new(File::open(&self.path)?);
+        input.seek(SeekFrom::Start(self.checkpoints[first / INDEX_STRIDE]))?;
+        let mut buffer = String::new();
+        let mut rows = Vec::new();
+        for index in first / INDEX_STRIDE * INDEX_STRIDE..(first + size).min(self.len) {
+            check_cancel(cancel)?;
+            let row = read_row(&mut input, &mut buffer)?.context("A comparison row is missing")?;
+            if index >= first {
+                rows.push(row);
+            }
+        }
+        Ok(rows)
+    }
+
+    pub(super) fn filter(&self, text: &str, cancel: &TransferCancel) -> Result<Self> {
+        let mut input = BufReader::new(File::open(&self.path)?);
+        let mut buffer = String::new();
+        let text = text.to_lowercase();
+        let mut result = TableWriter::new()?;
+        while let Some(row) = read_row(&mut input, &mut buffer)? {
+            check_cancel(cancel)?;
+            if row.message.to_lowercase().contains(&text) {
+                result.push(&row)?;
+            }
+        }
+        result.finish()
+    }
+}
+
+struct TableWriter {
+    output: BufWriter<NamedTempFile>,
+    checkpoints: Vec<u64>,
+    len: usize,
+    bytes: u64,
+}
+
+impl TableWriter {
+    fn new() -> Result<Self> {
+        Ok(Self {
+            output: BufWriter::new(NamedTempFile::new()?),
+            checkpoints: Vec::new(),
+            len: 0,
+            bytes: 0,
+        })
+    }
+
+    fn push(&mut self, row: &Row) -> Result<()> {
+        if self.len.is_multiple_of(INDEX_STRIDE) {
+            self.checkpoints.push(self.bytes);
+        }
+        self.bytes += write_row(&mut self.output, row)?;
+        self.len += 1;
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Table> {
+        Ok(Table {
+            path: finish_file(self.output)?,
+            checkpoints: self.checkpoints,
+            len: self.len,
+        })
+    }
+}
+
+fn finish_file(output: BufWriter<NamedTempFile>) -> Result<TempPath> {
+    Ok(output
+        .into_inner()
+        .map_err(|err| err.into_error())?
+        .into_temp_path())
+}
+
+fn write_row(output: &mut impl Write, row: &Row) -> Result<u64> {
+    let bytes = serde_json::to_vec(row)?;
+    output.write_all(&bytes)?;
+    output.write_all(b"\n")?;
+    Ok(bytes.len() as u64 + 1)
+}
+
+fn read_row(input: &mut impl BufRead, buffer: &mut String) -> Result<Option<Row>> {
+    buffer.clear();
+    if input.read_line(buffer)? == 0 {
+        return Ok(None);
+    }
+    serde_json::from_str(buffer)
+        .map(Some)
+        .context("Reading a log comparison row")
+}
+
+fn check_cancel(cancel: &TransferCancel) -> Result<()> {
+    ensure!(!cancel.is_cancelled(), "SSH log comparison was canceled");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use w11term::ssh::health::log_snapshot::MAGIC;
+
+    #[test]
+    fn combines_counts_and_first_lines_across_many_spills_and_pages() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let paths = ["before.txt", "after.txt"].map(|file| directory.path().join(file));
+        let [before, after] = &paths;
+        let mut first = BufWriter::new(File::create(before)?);
+        let mut second = BufWriter::new(File::create(after)?);
+        write!(
+            first,
+            "{MAGIC}\nSSH one@example:22\nSystem journal\nRetained live output\nOriginal log timestamps\n2 earlier live lines dropped\nSome live lines were shortened\n\n"
+        )?;
+        write!(
+            second,
+            "{MAGIC}\nSSH two@example:22\nSystem journal\nRecent entries\nLog timestamps in Windows local time\n\n"
+        )?;
+        writeln!(first, "2026-07-01T00:05:00.1Z repeated")?;
+        writeln!(first, "gone")?;
+        writeln!(second, "2026-06-30T17:05:03-07:00 repeated")?;
+        for n in 0..150 {
+            writeln!(second, "new message {n:03}")?;
+        }
+        writeln!(second, "2026-06-30T17:05:04-0700 repeated")?;
+        writeln!(first, "2026-07-01T00:05:00.1Z unchanged")?;
+        writeln!(second, "[2026-06-30 17:05:00-07:00] unchanged")?;
+        writeln!(first, "{}", "x".repeat(LINE_LIMIT + 1))?;
+        first.flush()?;
+        second.flush()?;
+        drop((first, second));
+
+        let cancel = TransferCancel::default();
+        let comparison = Comparison::compare(paths, &cancel, 4)?;
+        assert_eq!(comparison.captures[0].compared, 3);
+        assert_eq!(comparison.captures[0].skipped, 1);
+        assert_eq!(comparison.captures[0].header.dropped, 2);
+        assert_eq!(comparison.captures[1].compared, 153);
+        assert_eq!(comparison.unchanged, 1);
+        let new = comparison.table(Category::New);
+        assert_eq!(new.len, 150);
+        let page = new.page(127, 3, &cancel)?;
+        assert_eq!(page[0].message, "new message 127");
+        assert_eq!(page[2].message, "new message 129");
+        assert_eq!(page[2].occurrences.first, [0, 131]);
+        let gone = comparison.table(Category::Missing).page(0, 1, &cancel)?;
+        assert_eq!(gone[0].message, "gone");
+        assert_eq!(gone[0].occurrences.first, [4, 0]);
+        let repeat = comparison.table(Category::Frequency).page(0, 1, &cancel)?;
+        assert_eq!(repeat[0].message, "repeated");
+        assert_eq!(repeat[0].occurrences.count, [1, 2]);
+        assert_eq!(repeat[0].occurrences.first, [3, 1]);
+        let filtered = new.filter("MESSAGE 149", &cancel)?;
+        assert_eq!(filtered.len, 1);
+        assert_eq!(filtered.page(0, 1, &cancel)?[0].message, "new message 149");
+        cancel.cancel();
+        assert!(new.page(0, 1, &cancel).is_err());
+        Ok(())
+    }
+}

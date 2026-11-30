@@ -247,7 +247,7 @@ impl History {
     }
 }
 
-pub(super) fn range_caption(range: LogRange) -> TextBlock {
+pub(in crate::app::health) fn range_caption(range: LogRange) -> TextBlock {
     let (from, before) = range.bounds();
     caption(&format!(
         "From {} · Before {}",

@@ -8,6 +8,7 @@ mod disk;
 mod history_comparison;
 mod inventory;
 mod inventory_control;
+mod log_comparison;
 mod network;
 mod pressure;
 mod process_list;
@@ -77,6 +78,7 @@ pub enum Action {
     SavedHistoryChangesOnly(Arc<()>, bool),
     ExportSavedHistoryIntervals(Arc<()>),
     HistoryComparison(history_comparison::Action),
+    LogComparison(log_comparison::Action),
     Resize(u64, width::Action),
 }
 
@@ -146,6 +148,12 @@ impl Panel {
                 history_comparison::State::Ready(_)
             ))
         ) || matches!(&self.saved, Some(saved::ViewState::Log(state)) if state.can_search())
+            || matches!(
+                &self.saved,
+                Some(saved::ViewState::LogComparison(
+                    log_comparison::State::Ready(_)
+                ))
+            )
             || (self.saved.is_none()
                 && self.connection.is_some()
                 && (self.processes.is_some()
@@ -661,6 +669,7 @@ impl TerminalApp {
                 self.export_saved_health_intervals(&visit, ctx)
             }
             Action::HistoryComparison(action) => self.health_history_comparison_action(action, ctx),
+            Action::LogComparison(action) => self.health_log_comparison_action(action, ctx),
             Action::Resize(epoch, action) => self.resize_health(epoch, action),
             Action::Sample(ticket, result)
                 if self

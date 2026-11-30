@@ -1,4 +1,4 @@
-use chrono::{DateTime, Local, TimeZone};
+use chrono::{DateTime, FixedOffset, Local, TimeZone};
 use std::{borrow::Cow, fmt::Display, sync::LazyLock};
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -21,40 +21,11 @@ fn in_zone<'a, T: TimeZone>(line: &'a str, zone: &T) -> Cow<'a, str>
 where
     T::Offset: Display,
 {
-    // Convert a leading timestamp only when it specifies its time zone.
-    let bracketed = line.starts_with('[');
-    if !matches!(
-        line.as_bytes().get(10 + usize::from(bracketed)),
-        Some(b'T' | b' ')
-    ) {
-        return Cow::Borrowed(line);
-    }
-    static PREFIX: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(concat!(
-            r"^\[?(?<stamp>[0-9]{4}-[0-9]{2}-[0-9]{2}(?<sep>[T ])[0-9]{2}:[0-9]{2}:[0-9]{2}",
-            r"(?<fraction>\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:?[0-9]{2}))(?<close>\])?(?:[ \t]|$)"
-        ))
-        .unwrap()
-    });
-    let Some(parts) = PREFIX.captures(line) else {
+    let Some((parts, instant)) = timestamp_prefix(line) else {
         return Cow::Borrowed(line);
     };
-    if bracketed != parts.name("close").is_some() {
-        return Cow::Borrowed(line);
-    }
     let stamp = parts.name("stamp").expect("timestamp prefix matched");
     let sep = &parts["sep"];
-    // journalctl short-iso can emit a numeric offset without a colon.
-    let format = if sep == "T" {
-        "%Y-%m-%dT%H:%M:%S%.f%z"
-    } else {
-        "%Y-%m-%d %H:%M:%S%.f%z"
-    };
-    let instant = DateTime::parse_from_rfc3339(stamp.as_str())
-        .or_else(|_| DateTime::parse_from_str(stamp.as_str(), format));
-    let Ok(instant) = instant else {
-        return Cow::Borrowed(line);
-    };
     let local = instant.with_timezone(zone);
     let fraction = parts.name("fraction").map_or("", |part| part.as_str());
     format!(
@@ -66,6 +37,53 @@ where
         &line[stamp.end()..],
     )
     .into()
+}
+
+pub(in crate::app) fn without_timestamp(line: &str) -> &str {
+    let Some((parts, _)) = timestamp_prefix(line) else {
+        return line;
+    };
+    let end = parts
+        .name("close")
+        .or_else(|| parts.name("stamp"))
+        .expect("timestamp prefix matched")
+        .end();
+    let message = &line[end..];
+    message.strip_prefix([' ', '\t']).unwrap_or(message)
+}
+
+fn timestamp_prefix(line: &str) -> Option<(regex::Captures<'_>, DateTime<FixedOffset>)> {
+    // Convert a leading timestamp only when it specifies its time zone.
+    let bracketed = line.starts_with('[');
+    if !matches!(
+        line.as_bytes().get(10 + usize::from(bracketed)),
+        Some(b'T' | b' ')
+    ) {
+        return None;
+    }
+    static PREFIX: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"^\[?(?<stamp>[0-9]{4}-[0-9]{2}-[0-9]{2}(?<sep>[T ])[0-9]{2}:[0-9]{2}:[0-9]{2}",
+            r"(?<fraction>\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:?[0-9]{2}))(?<close>\])?(?:[ \t]|$)"
+        ))
+        .unwrap()
+    });
+    let parts = PREFIX.captures(line)?;
+    if bracketed != parts.name("close").is_some() {
+        return None;
+    }
+    let stamp = parts.name("stamp").expect("timestamp prefix matched");
+    let sep = &parts["sep"];
+    // journalctl short-iso can emit a numeric offset without a colon.
+    let format = if sep == "T" {
+        "%Y-%m-%dT%H:%M:%S%.f%z"
+    } else {
+        "%Y-%m-%d %H:%M:%S%.f%z"
+    };
+    let instant = DateTime::parse_from_rfc3339(stamp.as_str())
+        .or_else(|_| DateTime::parse_from_str(stamp.as_str(), format))
+        .ok()?;
+    Some((parts, instant))
 }
 
 #[cfg(test)]
@@ -114,5 +132,24 @@ mod tests {
             in_zone("[2026-07-01 00:05:00.01200+0000]  INFO started", &zone),
             "[2026-06-30 17:05:00.01200-07:00]  INFO started",
         );
+    }
+
+    #[test]
+    fn comparison_strips_a_valid_prefix_and_preserves_the_rest_of_the_message() {
+        assert_eq!(
+            without_timestamp("[2026-07-01 00:05:00.01200+0000]\t INFO started"),
+            " INFO started"
+        );
+        assert_eq!(
+            without_timestamp("2026-07-01T00:05:00Z event at 2026-06-30T23:00:00Z"),
+            "event at 2026-06-30T23:00:00Z"
+        );
+        for message in [
+            "2026-02-31T00:05:00Z invalid date",
+            "2026-07-01T00:05:00 warning",
+            "  no timestamp prefix",
+        ] {
+            assert_eq!(without_timestamp(message), message);
+        }
     }
 }

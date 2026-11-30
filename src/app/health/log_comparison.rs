@@ -1,0 +1,603 @@
+use super::*;
+use data::{Capture, Category, Comparison, Row, Table};
+use std::path::PathBuf;
+use w11term::{
+    diagnostic_history::Kind,
+    diagnostic_text::{safe_text, signed_delta},
+    sftp::TransferCancel,
+    ssh::health::log_snapshot::Scope,
+};
+
+mod data;
+
+pub(super) const TITLE: &str = "SSH log comparison";
+const PAGE_SIZE: usize = 20;
+const SWAP: &str = "Swap Before and After logs";
+
+pub enum Action {
+    Loaded(Arc<()>, Result<Option<Box<Browser>>, String>),
+    Navigate(Arc<()>, Change),
+    PageReady(Arc<()>, Arc<()>, Result<Page, String>),
+}
+
+#[derive(Clone)]
+pub enum Change {
+    Category(usize),
+    EditFilter(String),
+    ApplyFilter,
+    Page(usize),
+    Expand(usize, bool),
+    Swap,
+}
+
+pub(super) enum State {
+    Loading(Pending),
+    Ready(Box<Browser>),
+    Failed(String),
+}
+
+pub(super) struct Pending {
+    ticket: Arc<()>,
+    cancel: TransferCancel,
+}
+
+impl Pending {
+    fn new() -> Self {
+        Self {
+            ticket: Arc::new(()),
+            cancel: TransferCancel::default(),
+        }
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+impl State {
+    pub(super) fn pending(&self) -> Option<Arc<()>> {
+        match self {
+            Self::Loading(pending) => Some(pending.ticket.clone()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        let (body, action) = match self {
+            Self::Loading(_) => (caption("Comparing SSH log snapshots…").into(), None),
+            Self::Failed(error) => (caption(&safe_text(error)).into(), None),
+            Self::Ready(browser) => (
+                browser.view(ctx),
+                Some(saved::comparison_button(
+                    SWAP,
+                    "\u{e8ab}",
+                    browser.pending.is_none(),
+                    browser.callback(Change::Swap, ctx),
+                )),
+            ),
+        };
+        Grid::new()
+            .rows([GridLength::Auto, GridLength::STAR])
+            .children((
+                Border::new()
+                    .margin(10.0)
+                    .content(diagnostics::header_with_action(
+                        TITLE,
+                        "Close SSH log comparison",
+                        ctx.callback(|_| Message::Health(super::Action::Close)),
+                        action,
+                        None,
+                        ctx,
+                    )),
+                Border::new()
+                    .grid_row(1)
+                    .padding(Thickness::new(10.0, 0.0, 10.0, 10.0))
+                    .content(ScrollViewer::new().content(body)),
+            ))
+    }
+}
+
+#[derive(Clone)]
+struct Selection {
+    category: Category,
+    filter: String,
+    swapped: bool,
+}
+
+impl Selection {
+    fn table<'a>(&self, model: &'a Comparison) -> &'a Arc<Table> {
+        model.table(if self.swapped {
+            self.category.swapped()
+        } else {
+            self.category
+        })
+    }
+
+    fn sides(&self) -> [usize; 2] {
+        if self.swapped { [1, 0] } else { [0, 1] }
+    }
+}
+
+pub struct Page {
+    selection: Selection,
+    table: Arc<Table>,
+    first: usize,
+    rows: Vec<Row>,
+}
+
+impl Page {
+    fn load(
+        selection: Selection,
+        base: Arc<Table>,
+        first: usize,
+        reuse: bool,
+        cancel: &TransferCancel,
+    ) -> anyhow::Result<Self> {
+        let table = if reuse || selection.filter.is_empty() {
+            base
+        } else {
+            Arc::new(base.filter(&selection.filter, cancel)?)
+        };
+        let rows = table.page(first, PAGE_SIZE, cancel)?;
+        Ok(Self {
+            selection,
+            table,
+            first,
+            rows,
+        })
+    }
+}
+
+pub struct Browser {
+    visit: Arc<()>,
+    model: Comparison,
+    page: Page,
+    draft: String,
+    expanded: Option<usize>,
+    pending: Option<Pending>,
+    error: Option<String>,
+}
+
+impl Browser {
+    fn open(
+        visit: Arc<()>,
+        paths: [PathBuf; 2],
+        cancel: &TransferCancel,
+    ) -> anyhow::Result<Box<Self>> {
+        let model = Comparison::open(paths, cancel)?;
+        let category = Category::ALL
+            .into_iter()
+            .find(|&category| model.table(category).len != 0)
+            .unwrap_or(Category::New);
+        let selection = Selection {
+            category,
+            filter: String::new(),
+            swapped: false,
+        };
+        let page = Page::load(selection, model.table(category).clone(), 0, true, cancel)?;
+        Ok(Box::new(Self {
+            visit,
+            model,
+            page,
+            draft: String::new(),
+            expanded: None,
+            pending: None,
+            error: None,
+        }))
+    }
+
+    fn callback(&self, change: Change, ctx: &ViewContext<TerminalApp>) -> Callback<()> {
+        let visit = self.visit.clone();
+        ctx.callback(move |_| message(Action::Navigate(visit.clone(), change.clone())))
+    }
+
+    fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        let page = &self.page;
+        let [before, after] = page.selection.sides();
+        let counts = Category::ALL.map(|category| {
+            self.model
+                .table(if page.selection.swapped {
+                    category.swapped()
+                } else {
+                    category
+                })
+                .len
+        });
+        let idle = self.pending.is_none();
+        let category_visit = self.visit.clone();
+        let filter_visit = self.visit.clone();
+        let mut rows = vec![
+            KeyedView::new(
+                "before",
+                capture_card("Before", &self.model.captures[before]),
+            ),
+            KeyedView::new("after", capture_card("After", &self.model.captures[after])),
+            KeyedView::new(
+                "totals",
+                caption(&format!(
+                    "{} new · {} missing · {} frequency changes · {} unchanged",
+                    counts[0], counts[1], counts[2], self.model.unchanged
+                )),
+            ),
+            KeyedView::new(
+                "category",
+                ComboBox::new()
+                    .automation_name("Log change category")
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .is_enabled(idle)
+                    .items_source(["New messages", "Missing messages", "Frequency changes"])
+                    .selected_index(
+                        Category::ALL
+                            .iter()
+                            .position(|&kind| kind == page.selection.category),
+                    )
+                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                        index.map_or(Message::ControlIdle, |index| {
+                            message(Action::Navigate(
+                                category_visit.clone(),
+                                Change::Category(index),
+                            ))
+                        })
+                    })),
+            ),
+            KeyedView::new(
+                "filter",
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(5.0)
+                    .children((
+                        TextBox::new()
+                            .automation_name("Filter log messages")
+                            .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
+                            .placeholder_text("Filter messages")
+                            .is_enabled(idle)
+                            .text(&self.draft)
+                            .on_text_changed(ctx.callback(move |text| {
+                                message(Action::Navigate(
+                                    filter_visit.clone(),
+                                    Change::EditFilter(text),
+                                ))
+                            })),
+                        Button::new()
+                            .grid_column(1)
+                            .automation_name("Apply message filter")
+                            .is_enabled(idle && self.draft.trim() != page.selection.filter)
+                            .on_click(self.callback(Change::ApplyFilter, ctx))
+                            .content("Apply"),
+                    )),
+            ),
+        ];
+        if !idle {
+            rows.push(KeyedView::new("busy", caption("Reading log comparison…")));
+        }
+        if let Some(error) = &self.error {
+            rows.push(KeyedView::new("error", caption(&safe_text(error))));
+        }
+        if page.rows.is_empty() {
+            let none = if page.selection.filter.is_empty() {
+                "No changes in this category"
+            } else {
+                "No changed messages match the filter"
+            };
+            rows.push(KeyedView::new("empty", caption(none)));
+        } else {
+            let last = page.first + page.rows.len();
+            rows.push(KeyedView::new(
+                "page",
+                StackPanel::new().spacing(4.0).children((
+                    caption(&format!(
+                        "Messages {}–{} of {}",
+                        page.first + 1,
+                        last,
+                        page.table.len
+                    )),
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(6.0)
+                        .children((
+                            Button::new()
+                                .is_enabled(idle && page.first != 0)
+                                .on_click(self.callback(
+                                    Change::Page(page.first.saturating_sub(PAGE_SIZE)),
+                                    ctx,
+                                ))
+                                .content("Previous page"),
+                            Button::new()
+                                .is_enabled(idle && last < page.table.len)
+                                .on_click(self.callback(Change::Page(last), ctx))
+                                .content("Next page"),
+                        )),
+                )),
+            ));
+            for (index, row) in page.rows.iter().enumerate() {
+                let key = page.first + index;
+                rows.push(KeyedView::new(
+                    format!("message-{key}"),
+                    self.row(key, row, [before, after], ctx),
+                ));
+            }
+        }
+        StackPanel::new().spacing(8.0).keyed_children(rows)
+    }
+
+    fn row(
+        &self,
+        index: usize,
+        row: &Row,
+        [before, after]: [usize; 2],
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let message_text = safe_text(&row.message);
+        let trimmed = match message_text.char_indices().nth(180) {
+            Some((end, _)) => format!("{}…", &message_text[..end]),
+            None if message_text.is_empty() => "(Empty message)".into(),
+            None => message_text.clone(),
+        };
+        let [a, b] = [row.occurrences.count[before], row.occurrences.count[after]];
+        let counts = format!(
+            "Before {a} · After {b} · Change {}",
+            signed_delta(a as u64, b as u64, |n| n.to_string())
+        );
+        let open = self.expanded == Some(index);
+        let visit = self.visit.clone();
+        let details = if open {
+            let [before_line, after_line] =
+                [row.occurrences.first[before], row.occurrences.first[after]];
+            let line = |number: usize| {
+                if number == 0 {
+                    "—".into()
+                } else {
+                    number.to_string()
+                }
+            };
+            StackPanel::new().spacing(4.0).children((
+                caption(&format!(
+                    "First entry · Before line {} · After line {}",
+                    line(before_line),
+                    line(after_line)
+                )),
+                caption(&message_text).is_text_selection_enabled(true),
+            ))
+        } else {
+            View::empty()
+        };
+        Expander::new()
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .automation_name(&trimmed)
+            .is_expanded(open)
+            .on_is_expanded_changed(ctx.callback(move |open| {
+                message(Action::Navigate(visit.clone(), Change::Expand(index, open)))
+            }))
+            .slots([
+                SlotView::new(
+                    ExpanderSlot::Header,
+                    StackPanel::new()
+                        .spacing(2.0)
+                        .children((caption(&trimmed), caption(&counts))),
+                ),
+                SlotView::new(ExpanderSlot::Content, details),
+            ])
+    }
+
+    fn navigate(&mut self, change: Change, ctx: &ComponentContext<TerminalApp>) {
+        match change {
+            Change::EditFilter(text) => {
+                self.draft = text;
+                return;
+            }
+            Change::Expand(index, true) => {
+                self.expanded = Some(index);
+                return;
+            }
+            Change::Expand(index, false) => {
+                if self.expanded == Some(index) {
+                    self.expanded = None;
+                }
+                return;
+            }
+            _ => {}
+        }
+        if self.pending.is_some() {
+            return;
+        }
+        let mut selection = self.page.selection.clone();
+        let mut first = 0;
+        let reuse = match change {
+            Change::Category(index) => {
+                let Some(&category) = Category::ALL.get(index) else {
+                    return;
+                };
+                if category == selection.category {
+                    return;
+                }
+                selection.category = category;
+                false
+            }
+            Change::ApplyFilter => {
+                let query = self.draft.trim();
+                if query == selection.filter {
+                    return;
+                }
+                selection.filter = query.to_owned();
+                false
+            }
+            Change::Page(index) if index < self.page.table.len && index != self.page.first => {
+                first = index;
+                true
+            }
+            Change::Swap => {
+                selection.swapped = !selection.swapped;
+                selection.category == Category::Frequency
+            }
+            _ => return,
+        };
+        let table = if reuse {
+            self.page.table.clone()
+        } else {
+            selection.table(&self.model).clone()
+        };
+        let pending = Pending::new();
+        let ticket = pending.ticket.clone();
+        let cancel = pending.cancel.clone();
+        let visit = self.visit.clone();
+        self.pending = Some(pending);
+        self.error = None;
+        let rejected = message(Action::PageReady(
+            visit.clone(),
+            ticket.clone(),
+            Err("Log comparison worker unavailable".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                let result = Page::load(selection, table, first, reuse, &cancel)
+                    .map_err(|error| format!("{error:#}"));
+                message(Action::PageReady(visit, ticket, result))
+            },
+            rejected,
+        );
+    }
+}
+
+fn capture_card(side: &str, capture: &Capture) -> View {
+    let header = &capture.header;
+    let name = capture.path.file_name().unwrap_or(capture.path.as_os_str());
+    let scope = match header.scope {
+        Scope::Recent => caption("Recent entries"),
+        Scope::Retained => caption("Retained live output"),
+        Scope::Range(range) => inventory::range_caption(range),
+    };
+    let mut coverage = format!("{} lines compared", capture.compared);
+    if capture.skipped > 0 {
+        coverage.push_str(&format!(" · {} long lines skipped", capture.skipped));
+    }
+    if header.dropped > 0 {
+        coverage.push_str(&format!(" · {} earlier lines dropped", header.dropped));
+    }
+    if header.shortened {
+        coverage.push_str(" · Some live lines were shortened");
+    }
+    StackPanel::new().spacing(3.0).children((
+        caption(&format!("{side} · {}", safe_text(&name.to_string_lossy()))),
+        caption(&format!("SSH {}", safe_text(&header.endpoint))),
+        caption(&safe_text(&header.source)),
+        scope,
+        header.boot.as_ref().map_or_else(View::empty, |boot| {
+            caption(&format!("Journal boot · {}", boot.as_str())).into()
+        }),
+        if header.severity != w11term::ssh::health::JournalSeverity::All {
+            caption(&format!("Journal severity · {}", header.severity.label())).into()
+        } else {
+            View::empty()
+        },
+        caption(&coverage),
+    ))
+}
+
+impl TerminalApp {
+    pub(in crate::app) fn compare_saved_health_logs(
+        &mut self,
+        paths: [PathBuf; 2],
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        if self.health.snapshot_ticket().is_some() {
+            return false;
+        }
+        self.close_health();
+        self.command_reference.close();
+        self.set_diagnostics_drawer(None);
+        self.health.open = true;
+        let pending = Pending::new();
+        let ticket = pending.ticket.clone();
+        let cancel = pending.cancel.clone();
+        self.health.saved = Some(saved::ViewState::LogComparison(State::Loading(pending)));
+        let rejected = message(Action::Loaded(
+            ticket.clone(),
+            Err("SSH log comparison worker unavailable".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |scope| {
+                let result = if scope.is_cancelled() {
+                    Ok(None)
+                } else {
+                    Browser::open(ticket.clone(), paths, &cancel)
+                        .map(Some)
+                        .map_err(|error| format!("{error:#}"))
+                };
+                message(Action::Loaded(ticket, result))
+            },
+            rejected,
+        );
+        true
+    }
+
+    pub(super) fn health_log_comparison_action(
+        &mut self,
+        action: Action,
+        ctx: &ComponentContext<Self>,
+    ) {
+        match action {
+            Action::Loaded(ticket, result) => {
+                self.diagnostic_control.finish(&ticket, &result);
+                if !matches!(&self.health.saved, Some(saved::ViewState::LogComparison(State::Loading(pending)))
+                    if Arc::ptr_eq(&pending.ticket, &ticket))
+                {
+                    return;
+                }
+                let state = match result {
+                    Ok(Some(browser)) => {
+                        let paths = browser
+                            .model
+                            .captures
+                            .each_ref()
+                            .map(|side| side.path.clone());
+                        for path in &paths {
+                            self.remember_diagnostic(Kind::HealthLog, [path.clone()], ctx);
+                        }
+                        self.remember_diagnostic_comparison(
+                            Kind::HealthLog,
+                            paths.map(|path| vec![path]),
+                            ctx,
+                        );
+                        State::Ready(browser)
+                    }
+                    Ok(None) => State::Failed("Opening the SSH log comparison was canceled".into()),
+                    Err(error) => State::Failed(error),
+                };
+                self.health.saved = Some(saved::ViewState::LogComparison(state));
+            }
+            Action::Navigate(visit, change) => {
+                if let Some(saved::ViewState::LogComparison(State::Ready(browser))) =
+                    &mut self.health.saved
+                    && Arc::ptr_eq(&browser.visit, &visit)
+                {
+                    browser.navigate(change, ctx);
+                }
+            }
+            Action::PageReady(visit, ticket, result) => {
+                if let Some(saved::ViewState::LogComparison(State::Ready(browser))) =
+                    &mut self.health.saved
+                    && Arc::ptr_eq(&browser.visit, &visit)
+                    && browser
+                        .pending
+                        .as_ref()
+                        .is_some_and(|pending| Arc::ptr_eq(&pending.ticket, &ticket))
+                {
+                    browser.pending = None;
+                    match result {
+                        Ok(page) => {
+                            browser.page = page;
+                            browser.expanded = None;
+                        }
+                        Err(error) => browser.error = Some(error),
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn message(action: Action) -> Message {
+    Message::Health(super::Action::LogComparison(action))
+}

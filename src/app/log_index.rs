@@ -318,7 +318,7 @@ impl Index {
 }
 
 // Drain even an arbitrarily long line with a fixed-size working buffer.
-fn read_line(
+pub(super) fn read_line(
     reader: &mut impl BufRead,
     output: &mut Vec<u8>,
     limit: usize,

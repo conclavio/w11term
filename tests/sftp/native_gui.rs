@@ -6682,6 +6682,42 @@ fn native_saved_ssh_log_snapshot_opens_and_searches_offline() {
     drive_gui("ssh-health-saved-log-ui.ps1", state.path());
 }
 
+#[test]
+#[ignore = "compares two SSH log snapshots from startup, Diagnostics, and the control pipe"]
+fn native_saved_ssh_logs_compare_offline() {
+    let state = tempfile::tempdir().unwrap();
+    let before = state.path().join("before-log.txt");
+    let after = state.path().join("after-log.txt");
+    fs::write(
+        before,
+        concat!(
+            "w11term SSH log snapshot\nSSH before@example:22\nSystem journal\n",
+            "Retained live output\nOriginal log timestamps\n2 earlier live lines dropped\n\n",
+            "2026-07-01T00:05:00.123Z unchanged event\n",
+            "2026-07-01T00:05:01.123Z missing response\n",
+            "2026-07-01T00:05:02.123Z retry operation\n",
+        ),
+    )
+    .unwrap();
+    let mut file = std::io::BufWriter::new(fs::File::create(&after).unwrap());
+    write!(
+        file,
+        "w11term SSH log snapshot\nSSH after@example:2222\nSystem journal\n\
+         From 2026-07-01T00:05:00Z · Before 2026-07-01T00:10:00Z\nLog timestamps in Windows local time\n\n\
+         2026-06-30T17:05:01-07:00 unchanged event\n\
+         2026-06-30T17:05:06-07:00 retry operation\n\
+         [2026-06-30 17:05:09-0700] retry operation\n"
+    )
+    .unwrap();
+    for number in 0..24 {
+        writeln!(file, "new message {number:02}").unwrap();
+    }
+    writeln!(file, "special final alert").unwrap();
+    file.flush().unwrap();
+    drop(file);
+    drive_gui("ssh-health-compare-logs-ui.ps1", state.path());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "drags the native SSH Health sidebar and restores its width after restart"]
 async fn native_ssh_health_sidebar_width_persists_and_fits_the_window() {

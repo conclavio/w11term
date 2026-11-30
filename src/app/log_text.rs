@@ -7,7 +7,7 @@ use windows_reactor::{
 };
 
 mod time;
-pub(super) use time::TimestampFormat;
+pub(super) use time::{TimestampFormat, without_timestamp};
 
 const QUERY_LIMIT: usize = 4096;
 const LOG_FONT: &str = "Consolas";

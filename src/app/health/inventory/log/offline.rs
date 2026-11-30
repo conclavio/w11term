@@ -1,5 +1,10 @@
 use super::*;
-use std::{fs::OpenOptions, io::BufReader, os::windows::fs::OpenOptionsExt, path::PathBuf};
+use std::{
+    fs::{File, OpenOptions},
+    io::BufReader,
+    os::windows::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+};
 use w11term::{
     diagnostic_history::Kind as DiagnosticKind,
     ssh::health::log_snapshot::{
@@ -18,19 +23,7 @@ pub struct Loaded {
 
 impl Loaded {
     fn open(path: PathBuf, cancel: &TransferCancel) -> anyhow::Result<Self> {
-        // Allow renames while preventing changes to the file being indexed.
-        let file = OpenOptions::new()
-            .read(true)
-            .share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0)
-            .open(&path)
-            .context("Opening the SSH log snapshot")?;
-        let metadata = file.metadata()?;
-        anyhow::ensure!(metadata.is_file(), "Choose a regular SSH log snapshot file");
-        anyhow::ensure!(
-            metadata.len() <= MAX_BYTES,
-            "The SSH log snapshot exceeds its byte limit"
-        );
-        let header = Header::read(&mut BufReader::new(&file))?;
+        let (file, header) = open_snapshot_file(&path)?;
         let disk = disk::Snapshot::reopen(file, header.body_offset, cancel)?;
         anyhow::ensure!(
             header.dropped.checked_add(disk.len).is_some(),
@@ -48,6 +41,23 @@ impl Loaded {
             snapshot,
         })
     }
+}
+
+pub(in crate::app::health) fn open_snapshot_file(path: &Path) -> anyhow::Result<(File, Header)> {
+    // Allow renames while preventing changes to the file being read.
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0)
+        .open(path)
+        .context("Opening the SSH log snapshot")?;
+    let metadata = file.metadata()?;
+    anyhow::ensure!(metadata.is_file(), "Choose a regular SSH log snapshot file");
+    anyhow::ensure!(
+        metadata.len() <= MAX_BYTES,
+        "The SSH log snapshot exceeds its byte limit"
+    );
+    let header = Header::read(&mut BufReader::new(&file))?;
+    Ok((file, header))
 }
 
 pub(in crate::app::health) struct State(Phase);

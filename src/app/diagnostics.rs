@@ -879,11 +879,11 @@ impl TerminalApp {
                 ]),
                 ctx,
             ),
-            Kind::TriageReport | Kind::HealthSnapshot | Kind::HealthHistory => {
+            Kind::TriageReport | Kind::HealthSnapshot | Kind::HealthHistory | Kind::HealthLog => {
                 self.compare_saved_diagnostics(&before.artifact, &after.artifact, ctx);
                 return;
             }
-            Kind::HealthComparison | Kind::HealthHistoryComparison | Kind::HealthLog => return,
+            Kind::HealthComparison | Kind::HealthHistoryComparison => return,
         };
         self.note_comparison_busy(started);
     }
@@ -1032,6 +1032,9 @@ impl TerminalApp {
             }
             (Kind::HealthHistory, [before], [after]) => {
                 self.compare_saved_health_histories([before.clone(), after.clone()], ctx)
+            }
+            (Kind::HealthLog, [before], [after]) => {
+                self.compare_saved_health_logs([before.clone(), after.clone()], ctx)
             }
             (Kind::CpuProfile, [before], [after]) => {
                 self.compare_saved_profiles(before.clone().into(), after.clone().into(), ctx)
