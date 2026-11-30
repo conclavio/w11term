@@ -29,15 +29,20 @@ function Set-Field([string]$Name, [string]$Text) {
     $item.GetCurrentPattern($valuePattern).SetValue($Text)
 }
 
-function Load-LogRange([string]$Start, [string]$End, [string]$Scope) {
+function Load-LogRange([string]$Start, [string]$End, [string]$Scope, [switch]$PasteLabels) {
     $from = [DateTimeOffset]::Parse($Start, $invariant).ToLocalTime()
     $before = [DateTimeOffset]::Parse($End, $invariant).ToLocalTime()
-    Click-History $rangeButton
-    Set-Field 'Log range from' ($from.ToString('yyyy-MM-dd HH:mm', $invariant))
-    Set-Field 'Log range before' ($before.ToString('yyyy-MM-dd HH:mm', $invariant))
-    Click-History 'Load range'
     $fromLabel = $from.ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
     $beforeLabel = $before.ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+    Click-History $rangeButton
+    if ($PasteLabels) {
+        Set-Field 'Log range from' $fromLabel
+        Set-Field 'Log range before' $beforeLabel
+    } else {
+        Set-Field 'Log range from' ($from.ToString('yyyy-MM-dd HH:mm', $invariant))
+        Set-Field 'Log range before' ($before.ToString('yyyy-MM-dd HH:mm', $invariant))
+    }
+    Click-History 'Load range'
     $expected = "From $fromLabel${dot}Before $beforeLabel"
     $null = Wait-Until 'loaded scope reflects both Windows time boundaries' {
         (Find-Element $Scope) -and (Find-Element $expected)
@@ -56,7 +61,7 @@ try {
 
     $reversed = @(
         @{ From = '2025-12-31T16:10:00-08:00'; Before = '2026-01-01T00:05:00Z' }
-        @{ From = '2025-11-02T01:30:00-08:00'; Before = '2025-11-02T01:30:00-07:00' }
+        @{ From = '2025-11-02 01:30:00 -08:00'; Before = '2025-11-02 01:30:00 -07:00' }
     )
     foreach ($bounds in $reversed) {
         Click-History $rangeButton
@@ -135,7 +140,7 @@ try {
     Click-History 'Back to Health'
     Click-History 'Systemd services'
     Click-History 'Journal for worker@demo.service'
-    Load-LogRange '2026-07-01T00:05:00Z' '2026-07-01T00:10:00Z' "Service journal${dot}historical range"
+    Load-LogRange '2026-07-01T00:05:00Z' '2026-07-01T00:10:00Z' "Service journal${dot}historical range" -PasteLabels
     Set-Field 'Find in service journal' 'historical journal record'
     Click-History 'Find'
     $null = Wait-Until 'search finds the older systemd entry' { Find-Element "Match 1 of 1${dot}line 1" }

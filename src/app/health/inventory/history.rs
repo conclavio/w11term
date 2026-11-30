@@ -3,6 +3,7 @@ use chrono::{DateTime, Local, LocalResult, NaiveDateTime, SecondsFormat, TimeZon
 use std::{cell::RefCell, rc::Rc};
 
 const INPUT_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
+const DISPLAY_FORMAT: &str = "%Y-%m-%d %H:%M:%S %:z";
 
 #[derive(Clone)]
 pub enum Action {
@@ -53,7 +54,7 @@ impl Draft {
         let from = draft.clone();
         let before = draft.clone();
         let draft = draft.borrow();
-        let hint = "Use Windows time in YYYY-MM-DD HH:MM format. Include the UTC offset if the clock repeats an hour.";
+        let hint = "Enter Windows time as YYYY-MM-DD HH:MM or paste a timestamp with its offset.";
         // Apply native edits before Reactor renders another message or submits the range.
         StackPanel::new().spacing(5.0).children((
             caption(hint),
@@ -195,7 +196,7 @@ fn button(
 fn local_label(instant: DateTime<Utc>) -> String {
     instant
         .with_timezone(&Local)
-        .format("%Y-%m-%d %H:%M:%S %:z")
+        .format(DISPLAY_FORMAT)
         .to_string()
 }
 
@@ -214,7 +215,9 @@ fn edit_time(instant: DateTime<Utc>) -> String {
 
 fn parse_time(zone_time: &str, zone: &impl TimeZone) -> anyhow::Result<DateTime<Utc>> {
     let value = zone_time.trim();
-    if let Ok(stamped) = DateTime::parse_from_rfc3339(value) {
+    if let Ok(stamped) = DateTime::parse_from_rfc3339(value)
+        .or_else(|_| DateTime::parse_from_str(value, DISPLAY_FORMAT))
+    {
         return Ok(stamped.to_utc());
     }
     let naive = NaiveDateTime::parse_from_str(value, INPUT_FORMAT)
@@ -223,7 +226,7 @@ fn parse_time(zone_time: &str, zone: &impl TimeZone) -> anyhow::Result<DateTime<
     match zone.from_local_datetime(&naive) {
         LocalResult::Single(local) => Ok(local.to_utc()),
         LocalResult::Ambiguous(..) => anyhow::bail!(
-            "This time occurs twice. Include its UTC offset, for example 2026-11-01T01:30:00-07:00"
+            "This time occurs twice. Include its UTC offset, for example 2026-11-01 01:30:00 -07:00"
         ),
         LocalResult::None => anyhow::bail!("This time does not exist in the Windows time zone"),
     }
@@ -250,10 +253,21 @@ mod tests {
     }
 
     #[test]
+    fn pasted_windows_labels_distinguish_both_occurrences_of_the_repeated_hour() {
+        let first = parse_time("2026-11-01 01:30:00 -07:00", &Utc).unwrap();
+        let second = parse_time("2026-11-01 01:30:00 -08:00", &Utc).unwrap();
+        assert_eq!(first.to_rfc3339(), "2026-11-01T08:30:00+00:00");
+        assert_eq!(second - first, chrono::Duration::hours(1));
+        assert!(LogRange::new(first, second).is_ok());
+        assert!(LogRange::new(second, first).is_err());
+    }
+
+    #[test]
     fn uses_the_client_zone_for_winter_and_summer_across_midnight() {
         for utc in ["2026-01-01T00:05:00Z", "2026-07-01T00:05:00Z"] {
             let instant = DateTime::parse_from_rfc3339(utc).unwrap().to_utc();
             assert_eq!(parse_time(&edit_time(instant), &Local).unwrap(), instant);
+            assert_eq!(parse_time(&local_label(instant), &Local).unwrap(), instant);
         }
     }
 }
