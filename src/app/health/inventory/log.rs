@@ -92,7 +92,7 @@ impl Lines {
 #[derive(Clone)]
 pub enum Action {
     StartFollow,
-    Save,
+    Save(SaveKind),
     PauseFollow,
     LocalTimestamps(bool),
     Query(String),
@@ -104,6 +104,12 @@ pub enum Action {
     Page(bool),
     Boundary(bool),
     PageReady(Arc<()>, Result<disk::Page, String>),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum SaveKind {
+    Snapshot,
+    Matches,
 }
 
 struct Pending {
@@ -545,6 +551,7 @@ impl Document {
         &self,
         name: &str,
         empty: &str,
+        save_allowed: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let dispatch = || {
@@ -659,12 +666,18 @@ impl Document {
         {
             body.push(KeyedView::new(
                 "log-match",
-                caption(&format!(
-                    "Match {} of {} · line {}",
-                    matches.index + 1,
-                    matches.hits.len(),
-                    self.snapshot.first + hit.line + 1
-                )),
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(6.0)
+                    .children((
+                        caption(&format!(
+                            "Match {} of {} · line {}",
+                            matches.index + 1,
+                            matches.hits.len(),
+                            self.snapshot.first + hit.line + 1
+                        )),
+                        self.save_button(SaveKind::Matches, save_allowed, ctx),
+                    )),
             ));
             body.push(KeyedView::new(
                 "log-match-actions",

@@ -174,7 +174,7 @@ impl Index {
         range: Range<usize>,
         limit: usize,
         cancel: &TransferCancel,
-        mut visit: impl FnMut(usize, &[u8], bool),
+        mut visit: impl FnMut(usize, &[u8], bool) -> Result<()>,
     ) -> Result<()> {
         let end = range.end.min(self.stats().lines);
         if range.start >= end {
@@ -184,7 +184,7 @@ impl Index {
         let mut bytes = Vec::new();
         for line in range.start..end {
             let clipped = read_line(&mut reader, &mut bytes, limit, cancel)?;
-            visit(line, &bytes, clipped);
+            visit(line, &bytes, clipped)?;
         }
         Ok(())
     }

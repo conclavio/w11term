@@ -69,6 +69,7 @@ pub enum Subject {
     SshGroupDefinition,
     SshLoginReport(u64),
     SshLogSnapshot,
+    SshLogMatches,
     SshHealthSnapshot,
     SshHealthHistory,
     SshHealthComparison,
@@ -111,6 +112,7 @@ impl Subject {
             Self::SshGroupDefinition => "SSH group definition".into(),
             Self::SshLoginReport(_) => "SSH login report".into(),
             Self::SshLogSnapshot => "SSH log snapshot".into(),
+            Self::SshLogMatches => "SSH log matches".into(),
             Self::SshHealthSnapshot => "SSH Health snapshot".into(),
             Self::SshHealthHistory => "SSH Health history".into(),
             Self::SshHealthComparison => "SSH Health comparison".into(),
@@ -191,6 +193,7 @@ impl Subject {
                 file_picker::Purpose::SshLoginReport(format!("ssh-login-results-{sequence}.txt"))
             }
             Self::SshLogSnapshot => file_picker::Purpose::SshLogSnapshot,
+            Self::SshLogMatches => file_picker::Purpose::SshLogMatches,
             Self::SshHealthSnapshot => file_picker::Purpose::SshHealthSnapshot,
             Self::SshHealthHistory => file_picker::Purpose::SshHealthHistory,
             Self::SshHealthComparison => file_picker::Purpose::SshHealthComparison,

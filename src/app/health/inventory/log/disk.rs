@@ -1,6 +1,6 @@
 use super::{PAGE_LINES, Query, TimestampFormat, triage};
 use crate::app::log_index::{Index, LINE_LIMIT};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use regex::Regex;
 use std::{
     borrow::Cow,
@@ -94,6 +94,7 @@ impl Snapshot {
                 matches.words[line / WORD_BITS] |= 1 << (line % WORD_BITS);
                 matches.count += 1;
             }
+            Ok(())
         })?;
         Ok(matches)
     }
@@ -113,6 +114,45 @@ impl Snapshot {
             timestamps,
         )
     }
+
+    pub(super) fn write_matches(
+        &self,
+        output: &mut impl Write,
+        matches: &Matches,
+        timestamps: TimestampFormat,
+        dropped: usize,
+    ) -> io::Result<()> {
+        let index = self
+            .index
+            .lock()
+            .map_err(|_| io::Error::other("Log index unavailable"))?;
+        let mut written = 0;
+        index
+            .visit_lines(
+                0..self.len,
+                LINE_LIMIT,
+                &TransferCancel::default(),
+                |line, bytes, clipped| {
+                    if matches.contains(line) {
+                        ensure!(!clipped, "A matching log line was shortened");
+                        let text = log_line(bytes);
+                        writeln!(
+                            output,
+                            "{}\t{}",
+                            dropped + line + 1,
+                            timestamps.for_line(&text)
+                        )?;
+                        written += 1;
+                    }
+                    Ok(())
+                },
+            )
+            .map_err(io::Error::other)?;
+        if written != matches.count {
+            return Err(io::Error::other("The original log matches are unavailable"));
+        }
+        Ok(())
+    }
 }
 
 pub struct Matches {
@@ -124,6 +164,12 @@ pub struct Matches {
 }
 
 impl Matches {
+    fn contains(&self, line: usize) -> bool {
+        self.words
+            .get(line / WORD_BITS)
+            .is_some_and(|word| word & (1 << (line % WORD_BITS)) != 0)
+    }
+
     pub(super) fn first(&self) -> Option<usize> {
         self.next_from(0)
     }
@@ -174,6 +220,7 @@ fn read_page(index: &Index, first: usize, cancel: &TransferCancel) -> Result<Pag
                 line.push('…');
             }
             lines.push(line);
+            Ok(())
         },
     )?;
     Ok(Page {
@@ -317,6 +364,12 @@ mod tests {
         let mut export = Vec::new();
         snapshot.write(&mut export, TimestampFormat::Windows)?;
         assert_eq!(export, expected);
+        let mut excerpt = Vec::new();
+        snapshot.write_matches(&mut excerpt, &matches, TimestampFormat::Windows, 0)?;
+        assert_eq!(
+            String::from_utf8(excerpt)?,
+            "64\tWARNING keep 雪\n65\tWARNING keep 雪\n516130\tWARNING keep 雪\n1000000\tWARNING keep 雪\n"
+        );
         Ok(())
     }
 

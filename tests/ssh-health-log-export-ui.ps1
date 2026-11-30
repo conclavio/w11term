@@ -35,9 +35,9 @@ function Open-Save {
     Wait-OwnedDialog $title
 }
 
-function Save-To([IntPtr]$Dialog, [string]$Path) {
+function Save-To([IntPtr]$Dialog, [string]$Path, [string]$Default = $suggestion) {
     $null = Wait-Until 'choose the snapshot destination' {
-        [FixtureDialog]::SetFilename($Dialog, $Path, $suggestion)
+        [FixtureDialog]::SetFilename($Dialog, $Path, $Default)
     }
     $null = Wait-Until 'accept the snapshot destination' { [FixtureDialog]::ClickButton($Dialog, 1) }
     Wait-Until 'the complete UTF-8 snapshot file exists' {
@@ -89,8 +89,29 @@ try {
     }
     if ($docker.Contains('arrived after the dialog opened')) { throw 'The saved snapshot changed after opening the dialog' }
 
-    Click-Log 'Back to containers'
+    $regex = Wait-Until 'regex checkbox' {
+        Find-Element 'Regex' ([System.Windows.Automation.ControlType]::CheckBox)
+    }
+    $regex.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Set-RangeField 'Find in container logs' '^retained event (2|68)$'
+    Click-Log 'Find'
+    $null = Wait-Until 'live search spans both ends of the buffer' {
+        Find-Element "Match 1 of 2${dot}line 3"
+    }
     Wait-LiveLogClose $followTrace $channel
+    Click-Log ('Save matches' + [char]0x2026)
+    $matchDialog = Wait-OwnedDialog 'Save SSH log matches'
+    $matching = Save-To $matchDialog (Join-Path $State 'docker-matches.txt') 'ssh-log-matches.txt'
+    $matchHeader, $matchRows = $matching -split "\n\n", 2
+    foreach ($expected in 'w11term SSH log matches', "SSH $endpoint", "Container ID $containerId",
+              "Search${dot}Regex${dot}Ignore case", 'Query ^retained event (2|68)$', '2 matching lines') {
+        if (!$matchHeader.Contains($expected)) { throw "Match export omitted '$expected'" }
+    }
+    if ($matchRows -cne "Line`tText`n3`tretained event 2`n69`tretained event 68`n") {
+        throw 'Live match export changed the original numbering or included extra lines'
+    }
+
+    Click-Log 'Back to containers'
     Click-Log 'Back to Health'
     Click-Log 'Systemd services'
     Click-Log 'Journal for worker@demo.service'

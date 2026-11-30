@@ -544,6 +544,10 @@ impl Browser {
     ) -> Vec<KeyedView> {
         let labels = self.kind.labels();
         let log_labels = self.log_labels();
+        let can_save = save_allowed
+            && !self.pending()
+            && !self.history.editing()
+            && self.action_review.is_none();
         let back = if self.listing() || self.direct {
             if self.interval.is_some() {
                 "Back to interval".into()
@@ -615,7 +619,7 @@ impl Browser {
                     ));
                 }
                 let save = self.log.as_ref().map_or_else(View::empty, |log| {
-                    log.save_button(save_allowed && !self.pending(), ctx)
+                    log.save_button(log::SaveKind::Snapshot, can_save, ctx)
                 });
                 body.push(KeyedView::new(
                     "log-history",
@@ -630,7 +634,7 @@ impl Browser {
                 } else {
                     log_labels.empty
                 };
-                body.extend(log.view(log_labels.name, empty, ctx));
+                body.extend(log.view(log_labels.name, empty, can_save, ctx));
             }
         } else {
             self.listing_view(&mut body, labels, ctx);
@@ -829,6 +833,10 @@ impl TerminalApp {
         if !self.health.open {
             return;
         }
+        if let Action::Document(visit, log::Action::Save(kind)) = &action {
+            self.save_health_log(visit, *kind, ctx);
+            return;
+        }
         if let Some(saved::ViewState::Log(snapshot)) = &mut self.health.saved {
             if let Action::Document(visit, action) = action {
                 snapshot.update(&visit, action, ctx);
@@ -841,14 +849,8 @@ impl TerminalApp {
             }
             return;
         }
-        match &action {
-            Action::Document(visit, log::Action::StartFollow) => {
-                return self.follow_health_log(visit, ctx);
-            }
-            Action::Document(visit, log::Action::Save) => {
-                return self.save_health_log(visit, ctx);
-            }
-            _ => {}
+        if let Action::Document(visit, log::Action::StartFollow) = &action {
+            return self.follow_health_log(visit, ctx);
         }
         let Some(browser) = self.health.inventory.as_mut() else {
             return;

@@ -104,7 +104,7 @@ impl ViewState {
             return state.view(export_idle, ctx);
         }
         if let Self::Log(state) = self {
-            return state.view(ctx);
+            return state.view(export_idle, ctx);
         }
         let mut action = None;
         let mut back = None;

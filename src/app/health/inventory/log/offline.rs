@@ -65,6 +65,13 @@ struct Ready {
 }
 
 impl State {
+    pub(super) fn export_source(&self) -> Option<(&Header, &Document)> {
+        match &self.0 {
+            Phase::Ready(ready) => Some((&ready.header, &ready.document)),
+            _ => None,
+        }
+    }
+
     pub(in crate::app::health) fn pending(&self) -> Option<Arc<()>> {
         match &self.0 {
             Phase::Loading(pending) => Some(pending.ticket.clone()),
@@ -87,11 +94,15 @@ impl State {
         }
     }
 
-    pub(in crate::app::health) fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(in crate::app::health) fn view(
+        &self,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let body = match &self.0 {
             Phase::Loading(_) => caption("Indexing SSH log snapshot…").into(),
             Phase::Failed(error) => caption(&diagnostics::safe_text(error)).into(),
-            Phase::Ready(ready) => ready.view(ctx),
+            Phase::Ready(ready) => ready.view(export_idle, ctx),
         };
         Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
@@ -111,7 +122,7 @@ impl State {
 }
 
 impl Ready {
-    fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+    fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         use w11term::ssh::health::saved::display;
         let scope = match self.header.scope {
             Scope::Recent => caption("Recent entries"),
@@ -150,10 +161,12 @@ impl Ready {
                 caption(&format!("{JOURNAL_BOOT_PREFIX}{}", boot.as_str())),
             ));
         }
-        rows.extend(
-            self.document
-                .view("SSH log snapshot", "No log entries in this snapshot", ctx),
-        );
+        rows.extend(self.document.view(
+            "SSH log snapshot",
+            "No log entries in this snapshot",
+            export_idle,
+            ctx,
+        ));
         StackPanel::new().spacing(5.0).keyed_children(rows)
     }
 }
