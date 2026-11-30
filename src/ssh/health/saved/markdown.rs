@@ -1,4 +1,5 @@
 use super::{Document, Header};
+use crate::diagnostic_text::markdown_literal as literal;
 use std::io::{self, Write};
 
 impl Document {
@@ -83,14 +84,6 @@ fn write_sample(
         writeln!(output, "- Previous sample {previous}")?;
     }
     writeln!(output)
-}
-
-// Snapshot labels can contain Markdown punctuation. A delimiter longer than
-// any backtick run keeps the entire label in a single literal code span.
-fn literal(text: &str) -> String {
-    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-    let ticks = "`".repeat(longest + 1);
-    format!("{ticks} {text} {ticks}")
 }
 
 #[cfg(test)]

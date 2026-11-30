@@ -44,3 +44,10 @@ pub fn signed_delta(before: u64, after: u64, magnitude: impl FnOnce(u64) -> Stri
     };
     format!("{sign}{}", magnitude(after.abs_diff(before)))
 }
+
+pub fn markdown_literal(text: &str) -> String {
+    // Use a delimiter longer than any backtick run in the label.
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let ticks = "`".repeat(longest + 1);
+    format!("{ticks} {text} {ticks}")
+}

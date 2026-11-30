@@ -1,16 +1,17 @@
 use super::*;
 
 mod compare;
-use compare::{Unit, paired, visible};
+mod markdown;
+use compare::Readings;
+pub(super) use markdown::Report;
 
 const SELECTOR: &str = "SSH Health history interval";
 
 pub(super) fn view(
     window: &Window,
-    selected: usize,
-    baseline: Option<usize>,
-    changes_only: bool,
+    inspection: Inspection,
     peaks: &Arc<[peaks::Jump]>,
+    export_idle: bool,
     visit: &Arc<()>,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
@@ -25,33 +26,20 @@ pub(super) fn view(
             .and_then(|&(_, slot)| slot)
             .map(Arc::as_ref)
     };
-    let current = slot(selected);
-    let baseline = baseline.and_then(slot);
-    let changes_only = baseline.is_some() && changes_only;
+    let current = slot(inspection.selected);
+    let baseline = inspection.baseline.and_then(slot);
+    let changes_only = baseline.is_some() && inspection.changes_only;
     let content = if current.is_some() || baseline.is_some() {
         measurements([baseline, current], changes_only)
     } else {
         caption("No readings were recorded in this interval.").into()
     };
     let interval_visit = visit.clone();
-    let filter_visit = visit.clone();
-    let filter = baseline.map_or_else(View::empty, |_| {
-        CheckBox::new()
-            .automation_name("Changes only")
-            .is_checked(changes_only)
-            .on_is_checked_changed(ctx.callback(move |enabled| {
-                Message::Health(Action::SavedHistoryChangesOnly(
-                    filter_visit.clone(),
-                    enabled,
-                ))
-            }))
-            .content("Changes only")
-    });
     let selector = ComboBox::new()
         .automation_name(SELECTOR)
         .horizontal_alignment(HorizontalAlignment::Stretch)
         .items_source(labels)
-        .selected_index(Some(selected))
+        .selected_index(Some(inspection.selected))
         .on_selection_changed(ctx.callback(move |index: Option<usize>| {
             index.map_or(Message::ControlIdle, |index| {
                 Message::Health(Action::SavedHistoryInterval(interval_visit.clone(), index))
@@ -66,9 +54,49 @@ pub(super) fn view(
                 peaks::button(peaks, visit, ctx),
                 baseline_button(baseline.is_some(), current.is_some(), visit, ctx),
             )),
-        filter,
+        baseline.map_or_else(View::empty, |_| {
+            comparison_tools(changes_only, export_idle, visit, ctx)
+        }),
         content,
     ))
+}
+
+fn comparison_tools(
+    changes_only: bool,
+    export_idle: bool,
+    visit: &Arc<()>,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let filter_visit = visit.clone();
+    let export_visit = visit.clone();
+    let label = "Export interval comparison as Markdown…";
+    Grid::new()
+        .columns([GridLength::STAR, GridLength::Auto])
+        .children((
+            CheckBox::new()
+                .automation_name("Changes only")
+                .is_checked(changes_only)
+                .on_is_checked_changed(ctx.callback(move |enabled| {
+                    Message::Health(Action::SavedHistoryChangesOnly(
+                        filter_visit.clone(),
+                        enabled,
+                    ))
+                }))
+                .content("Changes only"),
+            title_tools::button(label)
+                .grid_column(1)
+                .width(32.0)
+                .height(32.0)
+                .is_enabled(export_idle)
+                .on_click(ctx.callback(move |_| {
+                    Message::Health(Action::ExportSavedHistoryIntervals(export_visit.clone()))
+                }))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e72d}")
+                        .tooltip_with(title_tools::below(label)),
+                ),
+        ))
 }
 
 fn baseline_button(
@@ -117,19 +145,14 @@ fn interval_label(age: u64, timestamp: Option<DateTime<FixedOffset>>) -> String 
     format!("{offset} · {time}")
 }
 
+fn sample_stamp(time: DateTime<FixedOffset>) -> String {
+    time.with_timezone(&chrono::Local)
+        .format("%Y-%m-%d %H:%M:%S%.3f %:z")
+        .to_string()
+}
+
 fn measurements([before, after]: [Option<&Slot>; 2], changes_only: bool) -> View {
-    let compare = before.is_some();
-    let stamp = |slot: &Slot| {
-        slot.last_sampled_at.map(|sample| {
-            sample
-                .with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M:%S%.3f %:z")
-                .to_string()
-        })
-    };
-    let pair = |measurement: fn(&Slot) -> Option<u8>| {
-        [before, after].map(|slot| slot.and_then(measurement))
-    };
+    let stamp = |slot: &Slot| slot.last_sampled_at.map(sample_stamp);
     let summary = [
         KeyedView::new(
             "baseline",
@@ -146,99 +169,34 @@ fn measurements([before, after]: [Option<&Slot>; 2], changes_only: bool) -> View
         ),
         KeyedView::new(
             "peak-label",
-            caption(if compare {
+            caption(if before.is_some() {
                 "Interval peak comparison"
             } else {
                 "Peak readings during this interval"
             }),
         ),
     ];
-    let totals = [
-        ("Total CPU", pair(|slot| slot.total)),
-        ("RAM used", pair(|slot| slot.memory.ram)),
-        ("Swap used", pair(|slot| slot.memory.swap)),
-    ]
-    .into_iter()
-    .filter(|(_, pair)| visible(pair, changes_only))
-    .map(|(name, pair)| KeyedView::new(name, percentage(name, pair, compare)));
-    let values =
-        |slot: Option<&Slot>| slot.map_or([None; pressure::METRICS.len()], |slot| slot.pressure);
-    let pressure = pressure::METRICS
-        .into_iter()
-        .zip(values(before).into_iter().zip(values(after)))
-        .filter(|(_, (before, after))| {
-            (before.is_some() || after.is_some()) && visible(&[*before, *after], changes_only)
-        })
-        .map(|(name, (before, after))| {
-            let value = Unit::Pressure.reading([before, after], compare);
-            KeyedView::new(name, caption(&format!("{name} · {value}")))
-        });
-    let links = rows(
-        "Network traffic",
-        paired(
-            before.map(|slot| &slot.network),
-            after.map(|slot| &slot.network),
-            changes_only,
-        ),
-        move |(id, pair)| {
-            let name = display(&String::from_utf8_lossy(&id.name));
-            let rx = field(
-                "RX",
-                pair.map(|rates| rates.map(|(rx, _)| rx)),
-                compare,
-                changes_only,
-            );
-            let tx = field(
-                "TX",
-                pair.map(|rates| rates.map(|(_, tx)| tx)),
-                compare,
-                changes_only,
-            );
-            detail(&link_title(id, &name), &join([rx, tx]))
-        },
-    );
-    let devices = rows(
-        "Block devices",
-        paired(
-            before.map(|slot| &slot.block),
-            after.map(|slot| &slot.block),
-            changes_only,
-        ),
-        move |(id, pair)| {
-            let name = display(&String::from_utf8_lossy(&id.name));
-            let busy = pair.map(|value| value.map(|usage| usage.busy_percent));
-            let busy = visible(&busy, changes_only).then(|| {
-                let value = Unit::Percent.reading(busy, compare);
-                if compare {
-                    format!("Busy {value}")
-                } else {
-                    format!("{value} busy")
-                }
-            });
-            let read = field(
-                "Read",
-                pair.map(|value| value.map(|usage| usage.read_bytes_per_second)),
-                compare,
-                changes_only,
-            );
-            let write = field(
-                "Write",
-                pair.map(|value| value.map(|usage| usage.write_bytes_per_second)),
-                compare,
-                changes_only,
-            );
-            detail(&disk_title(id, &name), &join([busy, read, write]))
-        },
-    );
-    let cores = rows(
-        "Logical CPUs",
-        paired(
-            before.map(|slot| &slot.cores),
-            after.map(|slot| &slot.cores),
-            changes_only,
-        ),
-        move |(id, pair)| percentage(&format!("CPU {id}"), *pair, compare).into(),
-    );
+    let data = Readings::new([before, after], changes_only);
+    let mode = data.mode;
+    let totals = data.totals.into_iter().map(|(name, pair)| {
+        let value = mode.percent(pair);
+        KeyedView::new(name, caption(&format!("{name} · {value}")))
+    });
+    let pressure = data.pressure.into_iter().map(|(name, pair)| {
+        let value = mode.pressure(pair);
+        KeyedView::new(name, caption(&format!("{name} · {value}")))
+    });
+    let links = rows("Network traffic", data.links, move |(id, pair)| {
+        let name = display(&String::from_utf8_lossy(&id.name));
+        detail(&link_title(id, &name), &mode.link(*pair))
+    });
+    let devices = rows("Block devices", data.devices, move |(id, pair)| {
+        let name = display(&String::from_utf8_lossy(&id.name));
+        detail(&disk_title(id, &name), &mode.device(*pair))
+    });
+    let cores = rows("Logical CPUs", data.cores, move |(id, pair)| {
+        caption(&format!("CPU {id} · {}", mode.percent(*pair))).into()
+    });
     let mut readings: Vec<_> = totals
         .chain(pressure)
         .chain([links, devices, cores].into_iter().flatten())
@@ -252,20 +210,6 @@ fn measurements([before, after]: [Option<&Slot>; 2], changes_only: bool) -> View
     StackPanel::new()
         .spacing(3.0)
         .keyed_children(summary.into_iter().chain(readings))
-}
-
-fn field(name: &str, pair: [Option<u64>; 2], compare: bool, changes_only: bool) -> Option<String> {
-    visible(&pair, changes_only)
-        .then(|| format!("{name} {}", Unit::Throughput.reading(pair, compare)))
-}
-
-fn join<const N: usize>(fields: [Option<String>; N]) -> String {
-    fields.into_iter().flatten().collect::<Vec<_>>().join(" · ")
-}
-
-fn percentage(name: &str, pair: [Option<u8>; 2], compare: bool) -> TextBlock {
-    let value = Unit::Percent.reading(pair, compare);
-    caption(&format!("{name} · {value}"))
 }
 
 fn rows<T: 'static>(

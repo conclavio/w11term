@@ -352,6 +352,30 @@ try {
             !(Find-Element "RX Before 4.0 KiB/s${dot}After 8.0 KiB/s${dot}Change +4.0 KiB/s${dot}TX Before 0 B/s${dot}After 0 B/s${dot}Change 0 B/s") -and
             !(Find-Element "Swap used${dot}Before Unavailable${dot}After Unavailable")
     }
+    Click-HealthSnapshot ('Export interval comparison as Markdown' + [char]0x2026)
+    $intervalDialog = Wait-OwnedDialog 'Export SSH Health interval comparison as Markdown'
+    $intervalMarkdown = Join-Path $State 'interval-review.md'
+    $originalInspection = [IO.File]::ReadAllBytes($inspectionPath)
+    try {
+        [IO.File]::WriteAllText($inspectionPath, '{"kind":"changed after opening"}')
+        $null = Wait-Until 'choose the interval report path' {
+            [FixtureDialog]::SetFilename($intervalDialog, $intervalMarkdown, 'ssh-health-interval-comparison.md')
+        }
+        $null = Wait-Until 'save the interval report' { [FixtureDialog]::ClickButton($intervalDialog, 1) }
+        $null = Wait-Until 'the interval report was saved' { [IO.File]::Exists($intervalMarkdown) }
+    } finally {
+        [IO.File]::WriteAllBytes($inspectionPath, $originalInspection)
+    }
+    $intervalText = [IO.File]::ReadAllText($intervalMarkdown)
+    $latestStamp = $sampledAt.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss.fff zzz', $invariant)
+    if (-not $intervalText.StartsWith('# SSH Health interval comparison') -or
+        !$intervalText.Contains("Before${dot}10 s before latest interval${dot}$olderStamp") -or
+        !$intervalText.Contains("After${dot}Latest interval${dot}$latestStamp") -or
+        !$intervalText.Contains("Scope${dot}Changes only") -or
+        !$intervalText.Contains("Before 74%${dot}After 25%${dot}Change ${minus}49 pp") -or
+        $intervalText.Contains('TX Before 0 B/s') -or $intervalText.Contains($State)) {
+        throw 'Markdown did not preserve the displayed interval comparison and filter'
+    }
     Select-NativeComboItem $selector "10 s before latest${dot}$olderLabel" -Close
     $null = Wait-Until 'comparing an interval with itself shows the empty changes state' {
         (Find-Element 'No differences in the readings') -and !(Find-Element "RAM used${dot}Before 74%${dot}After 74%${dot}Change 0 pp")

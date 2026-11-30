@@ -87,7 +87,7 @@ impl ViewState {
 
     pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         if let Self::History(state) = self {
-            return state.view(ctx);
+            return state.view(export_idle, ctx);
         }
         let mut action = None;
         let mut back = None;

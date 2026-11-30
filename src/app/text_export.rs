@@ -72,6 +72,7 @@ pub enum Subject {
     SshHealthSnapshot,
     SshHealthHistory,
     SshHealthComparison,
+    SshHealthIntervalComparison,
     SshHealthComparisonArchive,
 }
 
@@ -111,6 +112,7 @@ impl Subject {
             Self::SshHealthSnapshot => "SSH Health snapshot".into(),
             Self::SshHealthHistory => "SSH Health history".into(),
             Self::SshHealthComparison => "SSH Health comparison".into(),
+            Self::SshHealthIntervalComparison => "SSH Health interval comparison".into(),
             Self::SshHealthComparisonArchive => "SSH Health comparison file".into(),
         }
     }
@@ -186,6 +188,7 @@ impl Subject {
             Self::SshHealthSnapshot => file_picker::Purpose::SshHealthSnapshot,
             Self::SshHealthHistory => file_picker::Purpose::SshHealthHistory,
             Self::SshHealthComparison => file_picker::Purpose::SshHealthComparison,
+            Self::SshHealthIntervalComparison => file_picker::Purpose::SshHealthIntervalComparison,
             Self::SshHealthComparisonArchive => file_picker::Purpose::SshHealthComparisonArchive,
         })
     }

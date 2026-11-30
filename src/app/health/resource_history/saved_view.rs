@@ -46,9 +46,8 @@ impl Loaded {
         &self,
         visit: &Arc<()>,
         expanded: &[bool; SECTIONS.len()],
-        selected_interval: usize,
-        baseline: Option<usize>,
-        changes_only: bool,
+        inspection: Inspection,
+        export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let time = self
@@ -84,10 +83,9 @@ impl Loaded {
                         (false, _) => View::empty(),
                         (true, 0) => interval::view(
                             &self.doc.window,
-                            selected_interval,
-                            baseline,
-                            changes_only,
+                            inspection,
                             &self.peaks,
+                            export_idle,
                             visit,
                             ctx,
                         ),
@@ -183,15 +181,20 @@ fn chart_rows<T: 'static>(rows: Arc<[T]>, view: impl Fn(&T) -> View + 'static) -
         .into()
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::app::health) struct Inspection {
+    selected: usize,
+    baseline: Option<usize>,
+    changes_only: bool,
+}
+
 pub(in crate::app::health) enum State {
     Loading(Arc<()>),
     Ready {
         visit: Arc<()>,
         loaded: Box<Loaded>,
         expanded: [bool; SECTIONS.len()],
-        selected_interval: usize,
-        baseline: Option<usize>,
-        changes_only: bool,
+        inspection: Inspection,
     },
     Failed(String),
 }
@@ -205,24 +208,19 @@ impl State {
         }
     }
 
-    pub(in crate::app::health) fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(in crate::app::health) fn view(
+        &self,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let content = match self {
             Self::Loading(_) => caption("Opening saved SSH Health history…").into(),
             Self::Ready {
                 visit,
                 loaded,
                 expanded,
-                selected_interval,
-                baseline,
-                changes_only,
-            } => loaded.view(
-                visit,
-                expanded,
-                *selected_interval,
-                *baseline,
-                *changes_only,
-                ctx,
-            ),
+                inspection,
+            } => loaded.view(visit, expanded, *inspection, export_idle, ctx),
             Self::Failed(error) => caption(&display(error)).into(),
         };
         Grid::new()
@@ -295,9 +293,11 @@ impl TerminalApp {
                     visit: ticket,
                     loaded,
                     expanded: [false; SECTIONS.len()],
-                    selected_interval: SLOTS - 1,
-                    baseline: None,
-                    changes_only: false,
+                    inspection: Inspection {
+                        selected: SLOTS - 1,
+                        baseline: None,
+                        changes_only: false,
+                    },
                 }
             }
             Ok(None) => State::Failed("Opening saved SSH Health history was canceled.".into()),
@@ -331,13 +331,13 @@ impl TerminalApp {
     ) {
         if let Some(saved::ViewState::History(State::Ready {
             visit: current,
-            selected_interval,
+            inspection,
             ..
         })) = &mut self.health.saved
             && Arc::ptr_eq(current, visit)
             && index < SLOTS
         {
-            *selected_interval = index;
+            inspection.selected = index;
         }
     }
 
@@ -345,23 +345,21 @@ impl TerminalApp {
         if let Some(saved::ViewState::History(State::Ready {
             visit: current,
             loaded,
-            selected_interval,
-            baseline,
-            changes_only,
+            inspection,
             ..
         })) = &mut self.health.saved
             && Arc::ptr_eq(current, visit)
         {
-            *changes_only = false;
-            *baseline = if baseline.is_none()
+            inspection.changes_only = false;
+            inspection.baseline = if inspection.baseline.is_none()
                 && loaded
                     .doc
                     .window
                     .intervals()
-                    .nth(*selected_interval)
+                    .nth(inspection.selected)
                     .is_some_and(|(_, slot)| slot.is_some())
             {
-                Some(*selected_interval)
+                Some(inspection.selected)
             } else {
                 None
             };
@@ -375,13 +373,40 @@ impl TerminalApp {
     ) {
         if let Some(saved::ViewState::History(State::Ready {
             visit: current,
-            baseline: Some(_),
-            changes_only,
+            inspection,
             ..
         })) = &mut self.health.saved
             && Arc::ptr_eq(current, visit)
+            && inspection.baseline.is_some()
         {
-            *changes_only = enabled;
+            inspection.changes_only = enabled;
         }
+    }
+
+    pub(in crate::app::health) fn export_saved_health_intervals(
+        &mut self,
+        visit: &Arc<()>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(saved::ViewState::History(State::Ready {
+            visit: current,
+            loaded,
+            inspection,
+            ..
+        })) = &self.health.saved
+        else {
+            return;
+        };
+        if !Arc::ptr_eq(current, visit) {
+            return;
+        }
+        let Some(report) = interval::Report::freeze(loaded, *inspection) else {
+            return;
+        };
+        self.begin_text_export(
+            text_export::Subject::SshHealthIntervalComparison,
+            move |file| report.write(std::io::BufWriter::new(file)),
+            ctx,
+        );
     }
 }

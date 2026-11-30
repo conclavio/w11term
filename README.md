@@ -974,6 +974,8 @@ Choose **Use interval as baseline** on a sampled bucket, then choose another buc
 
 Check **Changes only** to hide unchanged measurements, including unchanged directions on a network interface or disk. A reading that appears or disappears stays visible. The filter stays on while you switch intervals and clears when you remove the baseline.
 
+Choose **Export interval comparison as Markdown…** beside **Changes only** to save the displayed comparison for sharing. The report freezes both intervals and the filter when the Save dialog opens. It includes the SSH endpoint, history filename, and Windows-local sample times.
+
 For a script, run `w11term-cli ssh-health-snapshot --pane ID --output-file PATH` to collect a fresh snapshot over an existing SSH connection. [SSH Health snapshot commands](CONTROL.md#collect-an-ssh-health-snapshot)
 
 Reopen the JSON from **Diagnostics overview → Open saved diagnostic…** or find it through **Find saved diagnostic…**. The read-only view displays sample times in the time zone of the Windows machine viewing the file, with the offset in effect at each sample. To launch directly into a snapshot without opening a terminal session, run `w11term --open-health-snapshot PATH`.
