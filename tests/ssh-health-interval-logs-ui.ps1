@@ -93,6 +93,19 @@ try {
     }
 
     Open-History 'summer.json'
+    Open-LogMenu 'System journal'
+    Check-Scope '2026-07-01T00:05:00Z' '2026-07-01T00:10:00Z'
+    $null = Wait-Until 'the sample opens the entire system journal directly' {
+        (Find-Element "System journal${dot}historical range") -and
+            (Read-DisplayedHealthLog $window) -like '*historical system event*'
+    }
+    if (([IO.File]::ReadAllLines((Join-Path $fixture 'services-trace'))).Count -ne 0) {
+        throw 'Opening the system journal from an interval loaded the service list'
+    }
+    Click-Interval 'Back to interval'
+    $null = Wait-Until 'the system journal returns directly to inspection' {
+        (Find-Element 'Saved SSH Health history') -and (Find-Element $menu $button)
+    }
     Open-LogMenu 'Service journal'
     Check-Scope '2026-07-01T00:05:00Z' '2026-07-01T00:10:00Z'
     Click-Interval 'Journal for worker@demo.service'

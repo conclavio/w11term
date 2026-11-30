@@ -1,0 +1,118 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
+
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$services = Join-Path $fixture 'services-trace'
+$mode = Join-Path $fixture 'system-journal-mode'
+$followTrace = Join-Path $fixture 'live-log-trace'
+$followOutput = Join-Path $fixture 'live-log-output'
+$valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+$dot = ' ' + [char]0xb7 + ' '
+
+function Click-Journal([string]$Name) {
+    $scroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $item = Find-Element $Name $button
+        if (!$item -or !$item.Current.IsEnabled) { return }
+        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
+        else { $item }
+    })
+}
+
+function Set-Field([string]$Name, [string]$Text) {
+    $item = Wait-Until "'$Name' text field" { Find-Element $Name }
+    $item.GetCurrentPattern($valuePattern).SetValue($Text)
+}
+
+function Wait-Journal([string]$Text) {
+    $null = Wait-Until "system journal shows '$Text'" {
+        $shown = Read-DisplayedHealthLog $window
+        $shown -and $shown.Contains($Text)
+    }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $remote = (Control @('list')).sessions[0].id
+    $login = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Click-Journal 'Systemd services'
+    $null = Wait-Until 'the services request is in flight' {
+        (Read-LiveLogTrace $services) -like 'services *'
+    }
+    Click-Journal 'System journal'
+    Wait-Journal 'kernel: recent system event'
+    Wait-Journal 'sshd[22]: recent system login'
+    Set-Field 'Find in system journal' 'recent system login'
+    Click-Journal 'Find'
+    $null = Wait-Until 'whole-journal search includes the SSH daemon entry' {
+        Find-Element "Match 1 of 1${dot}line 2"
+    }
+
+    [IO.File]::WriteAllText($mode, 'denied')
+    Click-Journal 'Refresh system journal'
+    $null = Wait-Until 'permission denial retains the previous journal' {
+        (Find-Element "Match 1 of 1${dot}line 2") -and
+            (Get-NativeTextLabels | Where-Object { $_ -like '*Failed to open system journals: Permission denied*' })
+    }
+    [IO.File]::WriteAllText($mode, 'ok')
+
+    Click-Journal 'Follow log'
+    $follow = Wait-LiveLogChannel $followTrace 1
+    Wait-Journal 'initial system follow line'
+    Send-Remote $remote '/system-journal-shell-active/'
+    [IO.File]::AppendAllText($followOutput, "system follow new entry`n")
+    Wait-Journal 'system follow new entry'
+    Click-Journal 'Pause follow'
+    Wait-LiveLogClose $followTrace $follow
+
+    Click-Journal ('Time range' + [char]0x2026)
+    Set-Field 'Log range from' '2026-07-01T00:05:00Z'
+    Set-Field 'Log range before' '2026-07-01T00:10:00Z'
+    Click-Journal 'Load range'
+    Wait-Journal 'kernel: historical system event'
+    $null = Wait-Until 'historical capture keeps its scope' {
+        Find-Element "System journal${dot}historical range"
+    }
+    $path = Join-Path $State 'system-journal.txt'
+    Click-Journal ('Save log snapshot' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH log snapshot'
+    $null = Wait-Until 'choose snapshot path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $path) -or
+            [FixtureDialog]::SetFilename($dialog, $path, 'ssh-log-snapshot.txt')
+    }
+    $null = Wait-Until 'save the system journal' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the saved snapshot names its system scope and captures both entries' {
+        if (![IO.File]::Exists($path)) { return }
+        $header = [IO.File]::ReadAllText($path)
+        $header -match '(?m)^System journal$' -and $header.Contains('historical system event') -and
+            $header.Contains('historical system login')
+    }
+
+    [IO.File]::WriteAllText((Join-Path $fixture 'services-mode'), 'reject')
+    Click-Journal 'Back to services'
+    $null = Wait-Until 'return reloads the interrupted list and retains access to system logs' {
+        (Find-Element 'The server rejected the SSH exec request for SSH systemd services') -and
+            (Find-Element 'System journal' $button)
+    }
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$path)
+    $null = Wait-Until 'the saved system snapshot is recognized by the offline viewer' {
+        (Find-Element 'Saved SSH log snapshot') -and (Find-Element 'System journal')
+    }
+    Wait-Journal 'historical system login'
+    if ((Control @('wait-ssh-connected','--pane',"$remote",'--timeout','3')).connection_generation -ne $login.connection_generation) {
+        throw 'System journal browsing changed the original SSH connection'
+    }
+} catch {
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+} finally {
+    Close-FixtureApp $app
+}

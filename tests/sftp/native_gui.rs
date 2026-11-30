@@ -6430,6 +6430,79 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "browses, follows, and exports the host-wide system journal on a sibling SSH channel"]
+async fn native_ssh_system_journal_reads_and_follows_without_the_service_list() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("system-journal-mode", "ok"),
+        ("system-journal-trace", ""),
+        (
+            "system-journal-output",
+            "2026-07-01T00:05:01+0000 kernel: recent system event\n2026-07-01T00:05:03+0000 sshd[22]: recent system login\n",
+        ),
+        ("log-history-mode", "ok"),
+        ("log-history-trace", ""),
+        ("pty-trace", ""),
+        ("services-mode", "hold"),
+        ("services-trace", ""),
+        (
+            "services-output",
+            "w11term-systemd-services-v1\nloaded\ninstalled\nend\n",
+        ),
+        ("live-log-trace", ""),
+        (
+            "live-log-output",
+            "2026-07-01T00:05:03+0000 sshd[22]: initial system follow line\n",
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-system-journal-ui.ps1", &ssh, state.path());
+
+    let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(pty.lines().count(), 1);
+    let shell = pty.trim();
+    let recent = fs::read_to_string(root.join("system-journal-trace")).unwrap();
+    assert_eq!(recent.lines().count(), 2);
+    let history = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    assert_eq!(history.lines().count(), 1);
+    for (line, expected) in recent
+        .lines()
+        .map(|line| (line, "--lines=200 --system"))
+        .chain(history.lines().map(|line| {
+            (
+                line,
+                "--since=@1782864300 --until=@1782864599.999999 --system",
+            )
+        }))
+    {
+        let (channel, command) = line.split_once(' ').unwrap();
+        assert_ne!(channel, shell);
+        assert_eq!(
+            command,
+            format!(
+                "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso {expected}"
+            )
+        );
+    }
+    let services = fs::read_to_string(root.join("services-trace")).unwrap();
+    assert_eq!(
+        services
+            .lines()
+            .filter(|line| line.starts_with("services "))
+            .count(),
+        2
+    );
+    assert_follow_channels(root, shell, 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "filters Docker containers and reads both log streams over a bounded sibling SSH channel"]
 async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
@@ -6641,6 +6714,7 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
     fs::write(root.join("docker-id"), &selected).unwrap();
     fs::write(root.join("docker-list"), container.to_string()).unwrap();
     for (name, value) in [
+        ("system-journal-mode", "ok"),
         ("log-history-mode", "ok"),
         ("log-history-trace", ""),
         ("pty-trace", ""),
@@ -6724,6 +6798,7 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
         commands,
         [
             docker.as_str(),
+            "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --system",
             "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service'",
         ]
     );

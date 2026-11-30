@@ -10,6 +10,7 @@ use std::{
 };
 
 pub const MAGIC: &str = "w11term SSH log snapshot";
+pub const SYSTEM_JOURNAL_SOURCE: &str = "System journal";
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 // Display escapes can expand otherwise single-byte control characters sixfold.
 pub const MAX_BYTES: u64 = super::LOG_RANGE_MAX_BYTES as u64 * 6 + MAX_HEADER_BYTES as u64 + 1;
@@ -77,7 +78,9 @@ impl Header {
             .to_owned();
         let source = line()?;
         ensure!(
-            source.starts_with("Systemd journal for ") || source.starts_with("Docker logs for "),
+            source == SYSTEM_JOURNAL_SOURCE
+                || source.starts_with("Systemd journal for ")
+                || source.starts_with("Docker logs for "),
             "Invalid SSH log source"
         );
 

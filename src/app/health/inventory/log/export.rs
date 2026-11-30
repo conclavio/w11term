@@ -1,6 +1,6 @@
 use super::*;
 use std::io::{self, BufWriter, Write};
-use w11term::ssh::health::log_snapshot::{Clock, MAGIC};
+use w11term::ssh::health::log_snapshot::{Clock, MAGIC, SYSTEM_JOURNAL_SOURCE};
 
 const SAVE: &str = "Save log snapshot…";
 
@@ -115,8 +115,11 @@ impl TerminalApp {
         }
         let name = diagnostics::safe_text(name);
         let (source, container_id) = match target {
-            InventoryTarget::Service(_) => (format!("Systemd journal for {name}"), None),
-            InventoryTarget::Container(id) => (
+            LogSource::SystemJournal => (SYSTEM_JOURNAL_SOURCE.into(), None),
+            LogSource::Target(InventoryTarget::Service(_)) => {
+                (format!("Systemd journal for {name}"), None)
+            }
+            LogSource::Target(InventoryTarget::Container(id)) => (
                 format!("Docker logs for {name}"),
                 Some(id.full().to_owned()),
             ),

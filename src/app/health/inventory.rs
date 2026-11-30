@@ -1,7 +1,7 @@
 use super::*;
 use w11term::ssh::health::{
-    CONTAINER_LOG_LINES, Container, ContainerId, JOURNAL_LINES, LogFollow, LogRange, Service,
-    ServiceUnit, Target,
+    CONTAINER_LOG_LINES, Container, ContainerId, JOURNAL_LINES, Journal, LogFollow, LogRange,
+    Service, ServiceUnit, Target,
 };
 
 mod history;
@@ -9,6 +9,7 @@ mod log;
 pub(super) use log::offline as saved_log;
 
 const PAGE: usize = 20;
+pub(super) const SYSTEM_JOURNAL: &str = "System journal";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -21,14 +22,26 @@ struct Labels {
     plural: &'static str,
     filter: &'static str,
     refresh_list: &'static str,
-    refresh_log: &'static str,
-    log_name: &'static str,
     log_action: &'static str,
     loading_list: &'static str,
-    loading_log: &'static str,
-    no_log: &'static str,
+    log: LogLabels,
+}
+
+struct LogLabels {
+    name: &'static str,
+    refresh: &'static str,
+    loading: &'static str,
+    empty: &'static str,
     lines: usize,
 }
+
+const SYSTEM_LOG_LABELS: LogLabels = LogLabels {
+    name: SYSTEM_JOURNAL,
+    refresh: "Refresh system journal",
+    loading: "Reading system journal…",
+    empty: "No system journal entries available to this SSH account",
+    lines: JOURNAL_LINES,
+};
 
 impl Kind {
     fn labels(self) -> &'static Labels {
@@ -38,26 +51,30 @@ impl Kind {
                 plural: "services",
                 filter: "Filter systemd services",
                 refresh_list: "Refresh systemd services",
-                refresh_log: "Refresh service journal",
-                log_name: "Service journal",
                 log_action: "Journal for",
                 loading_list: "Reading systemd services…",
-                loading_log: "Reading service journal…",
-                no_log: "No journal entries available for this service",
-                lines: JOURNAL_LINES,
+                log: LogLabels {
+                    name: "Service journal",
+                    refresh: "Refresh service journal",
+                    loading: "Reading service journal…",
+                    empty: "No journal entries available for this service",
+                    lines: JOURNAL_LINES,
+                },
             },
             Self::Docker => &Labels {
                 title: "Containers",
                 plural: "containers",
                 filter: "Filter Docker containers",
                 refresh_list: "Refresh Docker containers",
-                refresh_log: "Refresh container logs",
-                log_name: "Container logs",
                 log_action: "Logs for",
                 loading_list: "Reading Docker containers…",
-                loading_log: "Reading container logs…",
-                no_log: "No logs available for this container",
-                lines: CONTAINER_LOG_LINES,
+                log: LogLabels {
+                    name: "Container logs",
+                    refresh: "Refresh container logs",
+                    loading: "Reading container logs…",
+                    empty: "No logs available for this container",
+                    lines: CONTAINER_LOG_LINES,
+                },
             },
         }
     }
@@ -97,11 +114,24 @@ impl InventoryTarget {
             Self::Container(_) => true,
         }
     }
+}
 
+#[derive(Clone)]
+enum LogSource {
+    SystemJournal,
+    Target(InventoryTarget),
+}
+
+impl LogSource {
     fn follow(&self, target: Target) -> anyhow::Result<LogFollow> {
         match self {
-            Self::Service(unit) => target.follow_service_journal(unit.clone()),
-            Self::Container(id) => Ok(target.follow_container_logs(id.clone())),
+            Self::SystemJournal => target.follow_journal(Journal::System),
+            Self::Target(InventoryTarget::Service(unit)) => {
+                target.follow_service_journal(unit.clone())
+            }
+            Self::Target(InventoryTarget::Container(id)) => {
+                Ok(target.follow_container_logs(id.clone()))
+            }
         }
     }
 
@@ -113,14 +143,26 @@ impl InventoryTarget {
     ) -> anyhow::Result<log::Snapshot> {
         if let Some(range) = range {
             let file = match self {
-                Self::Service(unit) => target.service_log_range_blocking(unit, range, &mut cancel),
-                Self::Container(id) => target.container_log_range_blocking(id, range, &mut cancel),
+                Self::SystemJournal => {
+                    target.journal_range_blocking(Journal::System, range, &mut cancel)
+                }
+                Self::Target(InventoryTarget::Service(unit)) => {
+                    target.service_log_range_blocking(unit, range, &mut cancel)
+                }
+                Self::Target(InventoryTarget::Container(id)) => {
+                    target.container_log_range_blocking(id, range, &mut cancel)
+                }
             }?;
             log::Snapshot::from_file(file, &mut cancel)
         } else {
             let text = match self {
-                Self::Service(unit) => target.service_journal_blocking(unit, cancel),
-                Self::Container(id) => target.container_logs_blocking(id, cancel),
+                Self::SystemJournal => target.journal_blocking(Journal::System, cancel),
+                Self::Target(InventoryTarget::Service(unit)) => {
+                    target.service_journal_blocking(unit, cancel)
+                }
+                Self::Target(InventoryTarget::Container(id)) => {
+                    target.container_logs_blocking(id, cancel)
+                }
             }?;
             Ok(log::Snapshot::new(&text))
         }
@@ -134,6 +176,7 @@ pub enum Action {
     Filter(String),
     Page(usize),
     Log(Arc<()>, InventoryTarget),
+    SystemJournal(Arc<()>),
     History(Arc<()>, history::Action),
     Document(Arc<()>, log::Action),
     Finished(Arc<()>, Result<Data, String>),
@@ -204,12 +247,14 @@ pub(super) struct Browser {
     page: usize,
     rows: Vec<Row>,
     matches: Vec<usize>,
-    selected: Option<(InventoryTarget, String)>,
+    selected: Option<(LogSource, String)>,
     log: Option<log::Document>,
     interval: Option<LogRange>,
+    direct: bool,
     history: history::History,
     pending: Option<Pending>,
     started: bool,
+    list_loaded: bool,
     error: Option<String>,
     action_review: Option<Arc<inventory_control::Review>>,
     refresh_state: bool,
@@ -231,9 +276,11 @@ impl Browser {
             selected: None,
             log: None,
             interval: None,
+            direct: false,
             history: history::History::default(),
             pending: None,
             started: false,
+            list_loaded: false,
             error: None,
             action_review: None,
             refresh_state: false,
@@ -245,6 +292,21 @@ impl Browser {
             interval: Some(interval),
             ..Self::new(kind)
         }
+    }
+
+    pub(super) fn journal_for_interval(interval: LogRange) -> Self {
+        let mut browser = Self::for_interval(Kind::Systemd, interval);
+        browser.direct = true;
+        browser.select_log(LogSource::SystemJournal, SYSTEM_JOURNAL.into());
+        browser
+    }
+
+    fn select_log(&mut self, source: LogSource, name: String) {
+        self.pending = None;
+        self.selected = Some((source, name));
+        self.history.requested = self.interval;
+        self.started = false;
+        self.error = None;
     }
 
     pub(super) fn reset(&mut self) {
@@ -280,7 +342,11 @@ impl Browser {
     }
 
     pub(super) fn title(&self) -> &'static str {
-        self.kind.labels().title
+        if self.system_journal() {
+            SYSTEM_JOURNAL
+        } else {
+            self.kind.labels().title
+        }
     }
 
     pub(super) fn refresh_label(&self) -> &'static str {
@@ -288,12 +354,24 @@ impl Browser {
         if self.listing() {
             labels.refresh_list
         } else {
-            labels.refresh_log
+            self.log_labels().refresh
         }
     }
 
     pub(super) fn listing(&self) -> bool {
         self.selected.is_none()
+    }
+
+    fn system_journal(&self) -> bool {
+        matches!(self.selected, Some((LogSource::SystemJournal, _)))
+    }
+
+    fn log_labels(&self) -> &LogLabels {
+        if self.system_journal() {
+            &SYSTEM_LOG_LABELS
+        } else {
+            &self.kind.labels().log
+        }
     }
 
     pub(super) fn has_search_field(&self) -> bool {
@@ -318,7 +396,9 @@ impl Browser {
     }
 
     fn selected_row(&self, target: &InventoryTarget) -> Option<&Row> {
-        let (selected, _) = self.selected.as_ref()?;
+        let (LogSource::Target(selected), _) = self.selected.as_ref()? else {
+            return None;
+        };
         if selected != target || !target.available() {
             return None;
         }
@@ -350,7 +430,7 @@ impl Browser {
     }
 
     pub(super) fn refresh_inventory_state(&mut self, kind: Kind) {
-        if self.kind == kind {
+        if self.kind == kind && !self.direct {
             self.action_review = None;
             self.refresh_state = true;
         }
@@ -364,7 +444,8 @@ impl Browser {
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let labels = self.kind.labels();
-        let back = if self.listing() {
+        let log_labels = self.log_labels();
+        let back = if self.listing() || self.direct {
             if self.interval.is_some() {
                 "Back to interval".into()
             } else {
@@ -383,37 +464,21 @@ impl Browser {
         if !eligible {
             return body;
         }
-        if let Some((target, name)) = &self.selected {
+        if let Some((source, name)) = &self.selected {
             let name = diagnostics::safe_text(name);
-            let count = if self.history.loaded.is_some()
+            let scope = if self.history.loaded.is_some()
                 || (self.log.is_none() && self.history.requested.is_some())
             {
-                format!("{} · historical range", labels.log_name)
+                "historical range".to_owned()
             } else {
-                format!(
-                    "{} · up to {} recent entries",
-                    labels.log_name, labels.lines
-                )
+                format!("up to {} recent entries", log_labels.lines)
             };
-            body.push(KeyedView::new("selected", detail(&name, &count)));
-            if self.action_review.is_none() && matches!(target, InventoryTarget::Container(_)) {
-                body.push(KeyedView::new(
-                    "identity",
-                    caption(&format!("ID {}", target.id())).is_text_selection_enabled(true),
-                ));
-            }
-            if let Some(row) = self.selected_row(target) {
-                body.push(KeyedView::new(
-                    "inventory-state",
-                    caption(&diagnostics::safe_text(&row.status)),
-                ));
-                let enabled = change_allowed && !self.pending() && !self.history.editing();
-                if self.interval.is_none() {
-                    let actions = self.action_review.as_ref().map_or_else(
-                        || inventory_control::buttons(&self.visit, target, enabled, ctx),
-                        |review| review.view(enabled, ctx),
-                    );
-                    body.push(KeyedView::new("inventory-action", actions));
+            let count = format!("{} · {scope}", log_labels.name);
+            match source {
+                LogSource::SystemJournal => body.push(KeyedView::new("selected", caption(&count))),
+                LogSource::Target(target) => {
+                    body.push(KeyedView::new("selected", detail(&name, &count)));
+                    self.selected_target_view(&mut body, target, change_allowed, ctx);
                 }
             }
             if self.action_review.is_none() {
@@ -434,7 +499,7 @@ impl Browser {
                 ));
             }
             if let Some(log) = &self.log {
-                body.extend(log.view(labels.log_name, labels.no_log, ctx));
+                body.extend(log.view(log_labels.name, log_labels.empty, ctx));
             }
         } else {
             self.listing_view(&mut body, labels, ctx);
@@ -443,7 +508,7 @@ impl Browser {
             let status = if pending.listing {
                 labels.loading_list
             } else {
-                labels.loading_log
+                log_labels.loading
             };
             body.push(KeyedView::new("pending", caption(status)));
         }
@@ -461,6 +526,35 @@ impl Browser {
         body
     }
 
+    fn selected_target_view(
+        &self,
+        body: &mut Vec<KeyedView>,
+        target: &InventoryTarget,
+        change_allowed: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) {
+        if self.action_review.is_none() && matches!(target, InventoryTarget::Container(_)) {
+            body.push(KeyedView::new(
+                "identity",
+                caption(&format!("ID {}", target.id())).is_text_selection_enabled(true),
+            ));
+        }
+        if let Some(row) = self.selected_row(target) {
+            body.push(KeyedView::new(
+                "inventory-state",
+                caption(&diagnostics::safe_text(&row.status)),
+            ));
+            if self.interval.is_none() {
+                let enabled = change_allowed && !self.pending() && !self.history.editing();
+                let actions = self.action_review.as_ref().map_or_else(
+                    || inventory_control::buttons(&self.visit, target, enabled, ctx),
+                    |review| review.view(enabled, ctx),
+                );
+                body.push(KeyedView::new("inventory-action", actions));
+            }
+        }
+    }
+
     fn listing_view(
         &self,
         body: &mut Vec<KeyedView>,
@@ -469,6 +563,17 @@ impl Browser {
     ) {
         if let Some(range) = self.interval {
             body.push(KeyedView::new("interval", history::range_caption(range)));
+        }
+        if self.kind == Kind::Systemd {
+            let visit = self.visit.clone();
+            body.push(KeyedView::new(
+                "system-journal",
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .on_click(ctx.callback(move |_| message(Action::SystemJournal(visit.clone()))))
+                    .content(SYSTEM_JOURNAL),
+            ));
         }
         body.push(KeyedView::new(
             "filter",
@@ -594,14 +699,14 @@ impl TerminalApp {
             return;
         };
         match action {
-            Action::Back if !browser.listing() => {
+            Action::Back if !browser.listing() && !browser.direct => {
                 browser.pending = None;
                 browser.selected = None;
                 browser.visit = Arc::new(());
                 browser.log = None;
                 browser.history = history::History::default();
                 browser.error = None;
-                browser.started = true;
+                browser.started = browser.list_loaded;
                 browser.action_review = None;
             }
             Action::Back => {
@@ -632,11 +737,15 @@ impl TerminalApp {
                     && target.available() =>
             {
                 if let Some(row) = browser.rows.iter().find(|row| row.target == target) {
-                    browser.selected = Some((target, row.name.clone()));
-                    browser.history.requested = browser.interval;
-                    browser.started = false;
-                    browser.error = None;
+                    browser.select_log(LogSource::Target(target), row.name.clone());
                 }
+            }
+            Action::SystemJournal(visit)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.listing()
+                    && browser.kind == Kind::Systemd =>
+            {
+                browser.select_log(LogSource::SystemJournal, SYSTEM_JOURNAL.into());
             }
             Action::History(visit, action)
                 if Arc::ptr_eq(&visit, &browser.visit)
@@ -670,6 +779,7 @@ impl TerminalApp {
                 match result {
                     Ok(Data::List(rows)) => {
                         browser.rows = rows;
+                        browser.list_loaded = true;
                         browser.update_matches();
                     }
                     Ok(Data::Log(snapshot, range)) => {

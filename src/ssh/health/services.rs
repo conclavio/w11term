@@ -34,26 +34,6 @@ impl ServiceUnit {
         !self.0.ends_with("@.service")
     }
 
-    fn journal_command(&self, follow: bool) -> Result<String> {
-        let (exec, follow) = if follow {
-            ("exec env ", " --follow")
-        } else {
-            ("", "")
-        };
-        self.journal_query(exec, &format!("--lines={JOURNAL_LINES}{follow}"))
-    }
-
-    fn journal_query(&self, exec: &str, options: &str) -> Result<String> {
-        ensure!(
-            self.has_journal(),
-            "Select a running or installed service instance"
-        );
-        Ok(format!(
-            "{exec}LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso {options} --unit={}",
-            triage::quote(self.name())
-        ))
-    }
-
     fn change_command(&self, action: ControlAction) -> Result<String> {
         ensure!(self.has_journal(), "Select a specific service instance");
         Ok(format!(
@@ -61,6 +41,48 @@ impl ServiceUnit {
             action.verb(),
             triage::quote(self.name()),
         ))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Journal<'a> {
+    System,
+    Service(&'a ServiceUnit),
+}
+
+impl Journal<'_> {
+    fn command(self, follow: bool) -> Result<String> {
+        let (exec, follow) = if follow {
+            ("exec env ", " --follow")
+        } else {
+            ("", "")
+        };
+        self.query(exec, &format!("--lines={JOURNAL_LINES}{follow}"))
+    }
+
+    fn query(self, exec: &str, options: &str) -> Result<String> {
+        let restriction = match self {
+            Self::System => "--system".into(),
+            Self::Service(unit) => {
+                ensure!(
+                    unit.has_journal(),
+                    "Select a running or installed service instance"
+                );
+                format!("--unit={}", triage::quote(unit.name()))
+            }
+        };
+        Ok(format!(
+            "{exec}LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso {options} {restriction}"
+        ))
+    }
+
+    fn operation(self, history: bool) -> &'static str {
+        match (self, history) {
+            (Self::System, false) => "SSH system journal",
+            (Self::System, true) => "SSH system journal history",
+            (Self::Service(_), false) => "SSH service journal",
+            (Self::Service(_), true) => "SSH service journal history",
+        }
     }
 }
 
@@ -105,9 +127,17 @@ impl Target {
         unit: ServiceUnit,
         cancel: oneshot::Receiver<()>,
     ) -> Result<String> {
+        self.journal_blocking(Journal::Service(&unit), cancel)
+    }
+
+    pub fn journal_blocking(
+        self,
+        journal: Journal<'_>,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<String> {
         let bytes = self.read_blocking(
-            "SSH service journal",
-            unit.journal_command(false)?,
+            journal.operation(false),
+            journal.command(false)?,
             QUERY_DEADLINE,
             256 * 1024,
             cancel,
@@ -121,16 +151,29 @@ impl Target {
         range: LogRange,
         cancel: &mut oneshot::Receiver<()>,
     ) -> Result<std::fs::File> {
+        self.journal_range_blocking(Journal::Service(&unit), range, cancel)
+    }
+
+    pub fn journal_range_blocking(
+        self,
+        journal: Journal<'_>,
+        range: LogRange,
+        cancel: &mut oneshot::Receiver<()>,
+    ) -> Result<std::fs::File> {
         self.read_log_range(
-            "SSH service journal history",
-            unit.journal_query("", &range.journal_options())?,
+            journal.operation(true),
+            journal.query("", &range.journal_options())?,
             cancel,
             false,
         )
     }
 
     pub fn follow_service_journal(self, unit: ServiceUnit) -> Result<LogFollow> {
-        Ok(self.follow_log("SSH service journal", unit.journal_command(true)?, false))
+        self.follow_journal(Journal::Service(&unit))
+    }
+
+    pub fn follow_journal(self, journal: Journal<'_>) -> Result<LogFollow> {
+        Ok(self.follow_log(journal.operation(false), journal.command(true)?, false))
     }
 
     pub fn change_service_blocking(
@@ -292,8 +335,28 @@ mod tests {
         }
         let unit = ServiceUnit::parse(r"worker@mount\x2dapp.service")?;
         assert!(
-            unit.journal_command(false)?
+            Journal::Service(&unit)
+                .command(false)?
                 .ends_with(r"--unit='worker@mount\x2dapp.service'")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn system_journal_commands_cover_recent_live_and_absolute_ranges() -> Result<()> {
+        let journal = Journal::System;
+        assert!(journal.command(false)?.ends_with("--lines=200 --system"));
+        let follow = journal.command(true)?;
+        assert!(follow.starts_with("exec env "));
+        assert!(follow.ends_with("--lines=200 --follow --system"));
+        let range = LogRange::new(
+            chrono::DateTime::from_timestamp(1_767_225_900, 0).unwrap(),
+            chrono::DateTime::from_timestamp(1_767_226_200, 0).unwrap(),
+        )?;
+        assert!(
+            journal
+                .query("", &range.journal_options())?
+                .ends_with("--since=@1767225900 --until=@1767226199.999999 --system")
         );
         Ok(())
     }

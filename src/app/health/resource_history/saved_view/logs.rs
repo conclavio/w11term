@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::health::inventory::{Browser, Kind};
+use crate::app::health::inventory::{Browser, Kind, SYSTEM_JOURNAL};
 use w11term::ssh::health::LogRange;
 
 const MENU: &str = "Logs around sample…";
@@ -11,7 +11,12 @@ pub struct Request {
     visit: Arc<()>,
     source: Connection,
     interval: usize,
-    kind: Kind,
+    destination: Destination,
+}
+
+enum Destination {
+    Inventory(Kind),
+    SystemJournal,
 }
 
 pub(super) fn connection(session: &Session, endpoint: &Endpoint) -> Option<Connection> {
@@ -88,20 +93,22 @@ impl Component for LogMenu {
             .content(MENU)
             .menu(Menu::new(
                 [
+                    MenuItem::item("system", SYSTEM_JOURNAL),
                     MenuItem::item("service", SERVICE),
                     MenuItem::item("docker", DOCKER),
                 ],
                 sender.callback(move |label: String| {
-                    let kind = match label.as_str() {
-                        SERVICE => Kind::Systemd,
-                        DOCKER => Kind::Docker,
+                    let destination = match label.as_str() {
+                        SYSTEM_JOURNAL => Destination::SystemJournal,
+                        SERVICE => Destination::Inventory(Kind::Systemd),
+                        DOCKER => Destination::Inventory(Kind::Docker),
                         _ => return Message::ControlIdle,
                     };
                     Message::Health(Action::SavedIntervalLogs(Request {
                         visit: visit.clone(),
                         source,
                         interval,
-                        kind,
+                        destination,
                     }))
                 }),
             ))
@@ -149,7 +156,11 @@ impl TerminalApp {
             return;
         };
         self.health.log_inspection = Some(state);
-        self.open_health_inventory(Browser::for_interval(request.kind, range));
+        let browser = match request.destination {
+            Destination::SystemJournal => Browser::journal_for_interval(range),
+            Destination::Inventory(kind) => Browser::for_interval(kind, range),
+        };
+        self.open_health_inventory(browser);
     }
 
     pub(in crate::app::health) fn return_from_health_interval_logs(&mut self) -> bool {
