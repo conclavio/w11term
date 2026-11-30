@@ -147,7 +147,7 @@ pub(super) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
     Ok(check_exit_code(report.outcome))
 }
 
-fn check_exit_code(outcome: Outcome) -> ExitCode {
+pub(super) fn check_exit_code(outcome: Outcome) -> ExitCode {
     match outcome {
         Outcome::Passed => ExitCode::SUCCESS,
         Outcome::Exceeded => ExitCode::from(2),

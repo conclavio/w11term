@@ -17,7 +17,9 @@ use std::{
     sync::Arc,
 };
 use tempfile::{NamedTempFile, TempDir, TempPath};
+mod check;
 mod json;
+pub use check::{CheckReport, Limits};
 pub use json::JsonRows;
 
 const SORT_BYTES: usize = 8 * 1024 * 1024;

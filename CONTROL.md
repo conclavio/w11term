@@ -1803,6 +1803,16 @@ Select **JSON report** when exporting all changes or current results from the lo
 
 Each entry in `rows` contains `category`, `message`, numeric `before_count` and `after_count`, and a signed numeric `delta` equal to After minus Before. `before_line` and `after_line` are the first original line numbers, or `null` where the message is absent. Category values are `new`, `missing`, and `frequency`. Time range endpoints use ISO 8601 timestamps with the viewing machine’s Windows offsets. **Export current results** includes every matching page in the displayed order.
 
+#### Check SSH log limits
+
+Use `w11term-cli check-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle. Specify `--max-new N` for the number of distinct matching messages that first appear in After, `--max-increase N` for the biggest increase in occurrences of any matching message, or both. Each limit is inclusive. The command supports the same filter, grouping, swap, and output-file options as `compare-ssh-logs`.
+
+```powershell
+w11term-cli check-ssh-logs before.txt after.txt --filter '^ERROR' --regex --max-new 0 --max-increase 2 --output-file check.json
+```
+
+The versioned `w11term-ssh-log-check` report records the outcome, each limit and observed value, source coverage, and the largest increase with its original line numbers. Exit code `0` passes, `2` means a limit was exceeded, and `1` means the check was inconclusive or an error occurred. If either snapshot reports dropped or shortened lines, or the comparison skips oversized entries, the default outcome is inconclusive. Use `--allow-partial` to apply the limits to the captured rows with the coverage details still present.
+
 Add `--compare-with AFTER` to either command to compare two saved SSH logs offline. The comparison shows new and missing messages and frequency changes after removing valid leading timestamps.
 
 Use `w11term-cli compare-ssh-health BEFORE AFTER` to compare saved snapshots from the command line. One self-contained comparison file is also accepted as input. The default output is Markdown. Add `--changes-only` to keep just changed readings and coverage changes, or use `--format json` to create a self-contained file for the viewer. Use `--output-file PATH` to save to a new file.

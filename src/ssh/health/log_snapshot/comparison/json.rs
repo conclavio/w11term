@@ -134,19 +134,23 @@ fn view_metadata(rows: &JsonRows<'_>) -> Value {
                 Sort::Message => "message",
                 Sort::Largest => "largest_change",
             };
-            let filter = (!filter.text.is_empty()).then(|| {
-                json!({
-                    "text": filter.text,
-                    "regex": filter.regex,
-                    "match_case": filter.match_case,
-                })
-            });
+            let filter = filter_metadata(filter);
             json!({"scope": "current", "category": category, "order": order, "filter": filter})
         }
     }
 }
 
-fn capture_metadata(capture: &Capture) -> Value {
+pub(super) fn filter_metadata(filter: &Query) -> Option<Value> {
+    (!filter.text.is_empty()).then(|| {
+        json!({
+            "text": filter.text,
+            "regex": filter.regex,
+            "match_case": filter.match_case,
+        })
+    })
+}
+
+pub(super) fn capture_metadata(capture: &Capture) -> Value {
     let header = &capture.header;
     let scope = match header.scope {
         Scope::Recent => json!({"kind": "recent"}),
