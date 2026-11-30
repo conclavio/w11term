@@ -39,7 +39,7 @@ pub enum Scope {
     Retained,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Header {
     pub endpoint: String,
     pub source: String,

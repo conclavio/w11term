@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
@@ -69,6 +70,18 @@ try {
     Click-Comparison 'Next page'
     $null = Wait-Until 'all new messages are reachable' {
         (Find-Element "Messages 21${dash}25 of 25") -and (Find-Element 'special final alert')
+    }
+    Set-NativeExpansion 'special final alert' $true
+    if (Find-Element 'Open Before log entry' $button) { throw 'A new message has no Before log entry' }
+    Click-Comparison 'Open After log entry'
+    $null = Wait-Until 'the After snapshot opens near the exact line on page two' {
+        (Find-Element 'Saved SSH log snapshot') -and (Find-Element 'Opened at line 28') -and
+            (Find-Element "Lines 25${dash}28 of 28") -and
+            (Read-DisplayedHealthLog $window) -like '*special final alert*'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    $null = Wait-Until 'the comparison restores its page and expanded message' {
+        (Find-Element "Messages 21${dash}25 of 25") -and (Find-Element 'Open After log entry' $button)
     }
     Set-MessageFilter 'FINAL ALERT'
     Click-Comparison 'Apply message filter'
@@ -146,14 +159,46 @@ try {
     $null = Wait-Until 'different time formats still group the same message' {
         (Find-Element 'retry operation') -and (Find-Element "Before 1${dot}After 2${dot}Change +1")
     }
+    Set-MessageFilter '^retry'
+    Click-Comparison 'Apply message filter'
+    $null = Wait-Until 'frequency results are filtered' {
+        $field = Find-Element 'Filter log messages'
+        $apply = Find-Element 'Apply message filter' $button
+        $field -and $field.Current.IsEnabled -and $apply -and !$apply.Current.IsEnabled -and
+            (Find-Element "Messages 1${dash}1 of 1") -and (Find-Element 'retry operation')
+    }
     Set-NativeExpansion 'retry operation' $true
     $null = Wait-Until 'the first source line numbers are retained' {
         Find-Element "First entry${dot}Before line 5${dot}After line 2"
+    }
+    Click-Comparison 'Open Before log entry'
+    $null = Wait-Until 'Before inspection accounts for dropped records' {
+        (Find-Element 'SSH before@example:22') -and (Find-Element 'Opened at line 5') -and
+            (Find-Element "Lines 3${dash}5 of 5") -and (Read-DisplayedHealthLog $window) -like '*retry operation*'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    $null = Wait-Until 'Back keeps the category, filter, and selected message' {
+        $field = Find-Element 'Filter log messages'
+        $apply = Find-Element 'Apply message filter' $button
+        if (!$field -or !$apply) { return }
+        $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        ($value -ceq '^retry') -and !$apply.Current.IsEnabled -and
+            (Find-Element "First entry${dot}Before line 5${dot}After line 2")
     }
     Click-Comparison 'Swap Before and After logs'
     $null = Wait-Until 'swap reverses sources and frequency deltas' {
         (Find-Element "Before${dot}after-log.txt") -and (Find-Element "After${dot}before-log.txt") -and
             (Find-Element "Before 2${dot}After 1${dot}Change ${minus}1")
+    }
+    Set-NativeExpansion 'retry operation' $true
+    Click-Comparison 'Open Before log entry'
+    $null = Wait-Until 'opening Before follows the swapped source order' {
+        (Find-Element 'Opened at line 2') -and (Find-Element 'SSH after@example:2222') -and
+            (Read-DisplayedHealthLog $window) -like '*retry operation*'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    $null = Wait-Until 'the swapped comparison is restored' {
+        (Find-Element "Before${dot}after-log.txt") -and (Find-Element "After${dot}before-log.txt")
     }
     $swapped = Export-Comparison 'Export current results' 'comparison-swapped.md'
     if (!$swapped.Contains("## Before`n`n- File $tick after-log.txt $tick") -or

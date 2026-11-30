@@ -208,6 +208,7 @@ pub(super) struct Document {
     query: Query,
     search: Option<Pending>,
     matches: Option<Matches>,
+    opened_entry: Option<usize>,
     error: Option<String>,
     first: usize,
     disk_page: Option<disk::Page>,
@@ -223,14 +224,18 @@ pub(super) struct Document {
 
 impl Document {
     pub(super) fn new(snapshot: Snapshot) -> Self {
-        let first = snapshot.len().saturating_sub(PAGE_LINES);
         let disk_page = snapshot.index().map(|snapshot| snapshot.initial.clone());
+        let first = disk_page.as_ref().map_or_else(
+            || snapshot.len().saturating_sub(PAGE_LINES),
+            |page| page.first,
+        );
         Self {
             snapshot,
             visit: Arc::new(()),
             query: Query::default(),
             search: None,
             matches: None,
+            opened_entry: None,
             error: None,
             first,
             disk_page,
@@ -722,9 +727,9 @@ impl Document {
         {
             body.push(KeyedView::new("log-page-status", caption(status)));
         }
-        let selected = self.selected();
+        let highlighted = self.selected().map(|hit| hit.line).or(self.opened_entry);
         body.push(KeyedView::new(
-            format!("log-{}-{selected:?}", self.first),
+            format!("log-{}-{highlighted:?}", self.first),
             self.page_view
                 .get_or_init(|| {
                     let displayed = (self.first..last).filter_map(|line| {
@@ -746,7 +751,7 @@ impl Document {
                                     "ssh-inventory-log",
                                     self.snapshot.first + self.first,
                                     displayed,
-                                    selected.map(|hit| self.snapshot.first + hit.line),
+                                    highlighted.map(|line| self.snapshot.first + line),
                                 ),
                                 Grid::new()
                                     .element_ref(&self.end)

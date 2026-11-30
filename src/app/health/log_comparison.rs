@@ -22,6 +22,8 @@ pub enum Action {
     Navigate(Arc<()>, Change),
     PageReady(Arc<()>, Arc<()>, Result<Page, String>),
     Export(Arc<()>, report::Export),
+    InspectEntry(Arc<()>, usize, usize),
+    ReturnFromEntry(Arc<()>),
 }
 
 #[derive(Clone)]
@@ -428,6 +430,20 @@ impl Browser {
                     number.to_string()
                 }
             };
+            let entry = |side, label, name| -> View {
+                if row.occurrences.first[side] == 0 {
+                    return View::empty();
+                }
+                let visit = self.visit.clone();
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .automation_name(name)
+                    .is_enabled(self.pending.is_none())
+                    .on_click(ctx.callback(move |_| {
+                        message(Action::InspectEntry(visit.clone(), index, side))
+                    }))
+                    .content(label)
+            };
             StackPanel::new().spacing(4.0).children((
                 caption(&format!(
                     "First entry · Before line {} · After line {}",
@@ -435,6 +451,13 @@ impl Browser {
                     line(after_line)
                 )),
                 caption(&message_text).is_text_selection_enabled(true),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(4.0)
+                    .children((
+                        entry(before, "Open Before", "Open Before log entry"),
+                        entry(after, "Open After", "Open After log entry"),
+                    )),
             ))
         } else {
             View::empty()
@@ -455,6 +478,32 @@ impl Browser {
                 ),
                 SlotView::new(ExpanderSlot::Content, details),
             ])
+    }
+
+    fn entry(
+        &self,
+        visit: &Arc<()>,
+        index: usize,
+        side: usize,
+    ) -> Option<inventory::saved_log::Entry> {
+        if !Arc::ptr_eq(&self.visit, visit)
+            || self.pending.is_some()
+            || self.expanded != Some(index)
+        {
+            return None;
+        }
+        let capture = self.model.captures.get(side)?;
+        let row = self.page.rows.get(index.checked_sub(self.page.first)?)?;
+        let number = row.occurrences.first[side];
+        if number == 0 {
+            return None;
+        }
+        Some(inventory::saved_log::Entry {
+            path: capture.path.clone(),
+            source: capture.file.clone(),
+            header: capture.header.clone(),
+            number,
+        })
     }
 
     fn navigate(&mut self, change: Change, ctx: &ComponentContext<TerminalApp>) {
@@ -674,6 +723,20 @@ impl TerminalApp {
                 }
             }
             Action::Export(visit, scope) => self.export_log_comparison(&visit, scope, ctx),
+            Action::InspectEntry(visit, row, side) => {
+                let Some(saved::ViewState::LogComparison(State::Ready(browser))) =
+                    &self.health.saved
+                else {
+                    return;
+                };
+                if let Some(entry) = browser.entry(&visit, row, side)
+                    && let Some(saved::ViewState::LogComparison(State::Ready(browser))) =
+                        self.health.saved.take()
+                {
+                    self.inspect_saved_health_log(browser, entry, ctx);
+                }
+            }
+            Action::ReturnFromEntry(ticket) => self.return_to_log_comparison(&ticket),
         }
     }
 }

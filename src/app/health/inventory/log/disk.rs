@@ -1,4 +1,4 @@
-use super::{PAGE_LINES, Query, TimestampFormat, triage};
+use super::{MATCH_CONTEXT, PAGE_LINES, Query, TimestampFormat, triage};
 use crate::app::log_index::{Index, LINE_LIMIT};
 use anyhow::{Context, Result, bail, ensure};
 use regex::Regex;
@@ -33,12 +33,17 @@ impl Snapshot {
             _ => bail!("SSH log range was canceled"),
         };
         let index = Index::build_log_range(Arc::new(file), 0, &mut check)?;
-        let snapshot = Self::prepare(index, &TransferCancel::default())?;
+        let snapshot = Self::prepare(index, None, &TransferCancel::default())?;
         check()?;
         Ok(snapshot)
     }
 
-    pub(super) fn reopen(file: File, start: u64, cancel: &TransferCancel) -> Result<Self> {
+    pub(super) fn reopen(
+        file: File,
+        start: u64,
+        entry: Option<usize>,
+        cancel: &TransferCancel,
+    ) -> Result<Self> {
         let index = Index::build_log_range(Arc::new(file), start, || {
             anyhow::ensure!(
                 !cancel.is_cancelled(),
@@ -46,12 +51,17 @@ impl Snapshot {
             );
             Ok(())
         })?;
-        Self::prepare(index, cancel)
+        Self::prepare(index, entry, cancel)
     }
 
-    fn prepare(index: Index, cancel: &TransferCancel) -> Result<Self> {
+    fn prepare(index: Index, entry: Option<usize>, cancel: &TransferCancel) -> Result<Self> {
         let stats = index.stats();
-        let first = stats.lines.saturating_sub(PAGE_LINES);
+        let first = if let Some(entry) = entry {
+            ensure!(entry < stats.lines, "The saved log entry is out of range");
+            entry.saturating_sub(MATCH_CONTEXT)
+        } else {
+            stats.lines.saturating_sub(PAGE_LINES)
+        };
         let initial = read_page(&index, first, cancel)?;
         Ok(Self {
             index: Mutex::new(index),

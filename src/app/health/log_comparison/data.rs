@@ -99,6 +99,7 @@ pub(super) struct Row {
 
 pub(super) struct Capture {
     pub(super) path: PathBuf,
+    pub(super) file: Arc<File>,
     pub(super) header: Header,
     pub(super) compared: usize,
     pub(super) skipped: usize,
@@ -203,6 +204,7 @@ impl Sorter {
         }
         Ok(Capture {
             path,
+            file: Arc::new(input.into_inner()),
             header,
             compared,
             skipped,
