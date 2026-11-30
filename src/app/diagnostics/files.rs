@@ -417,13 +417,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exported_log_snapshots_open_individually_by_their_header() -> Result<()> {
+    fn log_snapshot_headers_work_for_opening_and_comparison() -> Result<()> {
         let state = tempfile::tempdir()?;
         let path = state.path().join("renamed.log");
         std::fs::write(&path, b"w11term SSH log snapshot\n")?;
-        let artifact = picked_artifact(vec![path.clone()], DiagnosticStage::Open)?.unwrap();
-        assert_eq!(artifact.kind, Kind::HealthLog);
-        assert!(picked_artifact(vec![path], DiagnosticStage::Baseline).is_err());
+        for stage in [
+            DiagnosticStage::Open,
+            DiagnosticStage::Baseline,
+            DiagnosticStage::Candidate(Kind::HealthLog),
+        ] {
+            let artifact = picked_artifact(vec![path.clone()], stage)?.unwrap();
+            assert_eq!(artifact.kind, Kind::HealthLog);
+        }
         Ok(())
     }
 
