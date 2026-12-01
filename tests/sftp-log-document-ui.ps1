@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $verifyClipboard = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted'
 if ($verifyClipboard) {
@@ -70,24 +71,23 @@ function Go-ToLine([string]$Number) {
     Click 'Go to line'
 }
 
-function Save-MatchesTo([IntPtr]$Dialog, [string]$Path, [switch]$WithContext) {
-    $suggested = if ($WithContext) { 'ssh-log-context.txt' } else { 'ssh-log-matches.txt' }
-    $null = Wait-Until 'choose the match report destination' {
-        [FixtureDialog]::SetFilename($Dialog, $Path, $suggested)
+function Save-LogTo([IntPtr]$Dialog, [string]$Path, [string]$Kind, [string]$Suggested) {
+    $null = Wait-Until 'choose the log export destination' {
+        [FixtureDialog]::SetFilename($Dialog, $Path, $Suggested)
     }
-    $null = Wait-Until 'accept the match report destination' { [FixtureDialog]::ClickButton($Dialog, 1) }
-    $saved = Wait-Until 'the complete match report exists' {
+    $null = Wait-Until 'accept the log export destination' { [FixtureDialog]::ClickButton($Dialog, 1) }
+    $saved = Wait-Until 'the complete log export exists' {
         if ([IO.File]::Exists($Path)) { [IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false, $true)) }
     }
     $notice = @{ Text = '' }
-    $prefix = if ($WithContext) { 'Saved SSH log matches with context to ' } else { 'Saved SSH log matches to ' }
+    $prefix = "Saved $Kind to "
     try {
         $null = Wait-Until 'the log dialog reports the completed export' {
             $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
             $status = $root.FindFirst(
                 [System.Windows.Automation.TreeScope]::Descendants,
                 [System.Windows.Automation.PropertyCondition]::new(
-                    [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'sftp-log-status'))
+                    [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'sftp-log-export-status'))
             if (!$status) { return }
             $notice.Text = $status.Current.Name
             $notice.Text.StartsWith($prefix, [StringComparison]::Ordinal) -and
@@ -151,7 +151,7 @@ try {
     Search $winter
     $null = Wait-Until 'search uses the original timestamp while local time is off' { Find-Element 'Match on line 1' }
     Click $saveMatches
-    $raw = Save-MatchesTo (Wait-OwnedDialog 'Save SSH log matches') (Join-Path $State 'original-matches.txt')
+    $raw = Save-LogTo (Wait-OwnedDialog 'Save SSH log matches') (Join-Path $State 'original-matches.txt') 'SSH log matches' 'ssh-log-matches.txt'
     $header, $rows = $raw -split "\n\n", 2
     if (!$header.Contains('Original log timestamps') -or $rows -cne "Line`tText`n1`t$winter ERROR [redacted] early marker`n") {
         throw 'The export changed the original timestamp or selected the wrong rows'
@@ -193,12 +193,24 @@ try {
     Click 'Open matching line 1'
     Wait-Log 'early marker'
     Click 'Back to matches'
-    Click $saveMatches
-    $dialog = Wait-OwnedDialog 'Save SSH log matches'
+    $snapshotPath = Join-Path $State 'remote-log-snapshot.txt'
+    $originalBody = [IO.File]::ReadAllText($disk, $utf8)
+    Click ('Save log snapshot' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH log snapshot'
     $delta = ((1..26 | ForEach-Object { "$summer live append $_" }) -join "`n") +
         "`n$summer ERROR [redacted] arrived during save`n"
     [IO.File]::AppendAllText($disk, $delta, $utf8)
-    $export = Save-MatchesTo $dialog (Join-Path $State 'local-matches.txt')
+    $saved = Save-LogTo $dialog $snapshotPath 'SSH log snapshot' 'ssh-log-snapshot.txt'
+    $header, $body = $saved -split '\n\n', 2
+    $expectedHeader = @('w11term SSH log snapshot', "SSH $endpoint", 'SFTP log /shell directory/server.log',
+        'Captured SFTP file', 'Original log timestamps') -join "`n"
+    if ($header -cne $expectedHeader -or $body -cne $originalBody) {
+        throw 'The full snapshot did not preserve the exact original capture and source metadata'
+    }
+
+    Click $saveMatches
+    $dialog = Wait-OwnedDialog 'Save SSH log matches'
+    $export = Save-LogTo $dialog (Join-Path $State 'local-matches.txt') 'SSH log matches' 'ssh-log-matches.txt'
     $header, $rows = $export -split "\n\n", 2
     foreach ($expected in 'w11term SSH log matches', "SSH $endpoint", 'SFTP log /shell directory/server.log',
               'Captured 10000 lines', 'Log timestamps in Windows local time',
@@ -212,7 +224,7 @@ try {
     }
     Click ('Save with context' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Save SSH log matches with context'
-    $export = Save-MatchesTo $dialog (Join-Path $State 'local-context.txt') -WithContext
+    $export = Save-LogTo $dialog (Join-Path $State 'local-context.txt') 'SSH log matches with context' 'ssh-log-context.txt'
     $header, $rows = $export -split "\n\n", 2
     $body = @($rows.TrimEnd("`n") -split "\n")
     $numbers = ($body | Select-Object -Skip 1 | ForEach-Object { ($_ -split "`t", 2)[0] }) -join ','
@@ -299,8 +311,28 @@ try {
     if (!$current.active -or $current.connection_generation -ne $pane.connection_generation) {
         throw 'The log viewer changed the selected SSH connection'
     }
+
+    Close-FixtureApp $app
+    $app = $null
+    $search = & $Cli search-ssh-log $snapshotPath --original-timestamps '[redacted]' | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$search.ok -or $search.result.endpoint -cne $endpoint -or
+        $search.result.source -cne 'SFTP log /shell directory/server.log' -or
+        $search.result.retained_lines -ne 10000 -or $search.result.match_count -ne 2 -or
+        $search.result.matches[1].line -ne 9999 -or
+        $search.result.matches[1].text -cne "$summer ERROR [redacted] late marker") {
+        throw 'Offline CLI search lost the original SFTP source, line number, or timestamp'
+    }
+    $app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log',('"' + $snapshotPath + '"'),'--line','9999') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'offline-gui.log')
+    $window = Wait-InputWindow
+    $null = Wait-Until 'the saved SFTP log opens offline at the original line' {
+        (Find-Element 'Saved SSH log snapshot') -and (Find-Element 'Captured SFTP file') -and
+            (Find-Element 'SFTP log /shell directory/server.log') -and (Find-Element 'Opened at line 9999') -and
+            (Read-DisplayedHealthLog $window) -like '*9999  *late marker*'
+    }
+    $null = Wait-Until 'the offline control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening a saved SFTP snapshot created a terminal session' }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {
-    Close-FixtureApp $app
+    if ($app) { Close-FixtureApp $app }
 }

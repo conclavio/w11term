@@ -14,6 +14,23 @@ pub(super) const GROUP_SHOWN_JSON_LABEL: &str = "Save shown results as JSON…";
 
 pub use w11term::control::SshGroupReportFormat as GroupReportFormat;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LogSaveKind {
+    Snapshot,
+    Matches,
+    MatchContext,
+}
+
+impl LogSaveKind {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Snapshot => "Save log snapshot…",
+            Self::Matches => "Save matches…",
+            Self::MatchContext => "Save with context…",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FolderComparisonTarget {
     pub pane: u64,
@@ -72,11 +89,11 @@ pub enum Subject {
     SshLogSnapshot,
     SshLogMatches,
     SshLogMatchContext,
-    SftpLogMatches {
+    SftpLog {
         pane: u64,
         generation: u64,
         serial: u64,
-        with_context: bool,
+        kind: LogSaveKind,
     },
     SshLogComparison,
     SshLogComparisonArchive,
@@ -130,15 +147,20 @@ impl Subject {
             Self::SshHostList => "SSH host list".into(),
             Self::SshGroupDefinition => "SSH group definition".into(),
             Self::SshLoginReport(_) => "SSH login report".into(),
-            Self::SshLogSnapshot => "SSH log snapshot".into(),
+            Self::SshLogSnapshot
+            | Self::SftpLog {
+                kind: LogSaveKind::Snapshot,
+                ..
+            } => "SSH log snapshot".into(),
             Self::SshLogMatches
-            | Self::SftpLogMatches {
-                with_context: false,
+            | Self::SftpLog {
+                kind: LogSaveKind::Matches,
                 ..
             } => "SSH log matches".into(),
             Self::SshLogMatchContext
-            | Self::SftpLogMatches {
-                with_context: true, ..
+            | Self::SftpLog {
+                kind: LogSaveKind::MatchContext,
+                ..
             } => "SSH log matches with context".into(),
             Self::SshLogComparison => "SSH log comparison report".into(),
             Self::SshLogComparisonArchive => "SSH log comparison file".into(),
@@ -232,15 +254,20 @@ impl Subject {
             Self::SshLoginReport(sequence) => {
                 file_picker::Purpose::SshLoginReport(format!("ssh-login-results-{sequence}.txt"))
             }
-            Self::SshLogSnapshot => file_picker::Purpose::SshLogSnapshot,
+            Self::SshLogSnapshot
+            | Self::SftpLog {
+                kind: LogSaveKind::Snapshot,
+                ..
+            } => file_picker::Purpose::SshLogSnapshot,
             Self::SshLogMatches
-            | Self::SftpLogMatches {
-                with_context: false,
+            | Self::SftpLog {
+                kind: LogSaveKind::Matches,
                 ..
             } => file_picker::Purpose::SshLogMatches,
             Self::SshLogMatchContext
-            | Self::SftpLogMatches {
-                with_context: true, ..
+            | Self::SftpLog {
+                kind: LogSaveKind::MatchContext,
+                ..
             } => file_picker::Purpose::SshLogMatchContext,
             Self::SshLogComparison => file_picker::Purpose::SshLogComparison,
             Self::SshLogComparisonArchive => file_picker::Purpose::SshLogComparisonArchive,
@@ -402,7 +429,11 @@ impl TerminalApp {
                         Some(Kind::HealthHistoryComparison)
                     }
                     Subject::SshHealthHistory => Some(Kind::HealthHistory),
-                    Subject::SshLogSnapshot => Some(Kind::HealthLog),
+                    Subject::SshLogSnapshot
+                    | Subject::SftpLog {
+                        kind: LogSaveKind::Snapshot,
+                        ..
+                    } => Some(Kind::HealthLog),
                     Subject::SshLogComparisonArchive => Some(Kind::HealthLogComparison),
                     Subject::TriageComparisonBundle => Some(Kind::TriageComparisonBundle),
                     _ => None,
@@ -411,14 +442,14 @@ impl TerminalApp {
                     self.remember_diagnostic(kind, [path.clone()], context);
                 }
                 self.export.finish(subject, result);
-                if let Subject::SftpLogMatches {
+                if let Subject::SftpLog {
                     pane,
                     generation,
                     serial,
                     ..
                 } = subject
                 {
-                    self.finish_sftp_log_matches(
+                    self.finish_sftp_log_export(
                         pane,
                         generation,
                         serial,

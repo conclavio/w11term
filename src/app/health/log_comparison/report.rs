@@ -99,6 +99,7 @@ impl Report {
         let ranges = sides.map(|side| match browser.model.captures[side].header.scope {
             Scope::Recent => "Recent entries".into(),
             Scope::Retained => "Retained live output".into(),
+            Scope::SftpFile => w11term::ssh::health::log_snapshot::SFTP_FILE_SCOPE.into(),
             Scope::Range(range) => inventory::range_label(range),
         });
         let rows = match scope {

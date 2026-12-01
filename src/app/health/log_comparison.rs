@@ -833,6 +833,7 @@ fn capture_card(side: &str, capture: &Capture) -> View {
     let scope = match header.scope {
         Scope::Recent => caption("Recent entries"),
         Scope::Retained => caption("Retained live output"),
+        Scope::SftpFile => caption(w11term::ssh::health::log_snapshot::SFTP_FILE_SCOPE),
         Scope::Range(range) => inventory::range_caption(range),
     };
     let mut coverage = format!("{} lines compared", capture.compared);

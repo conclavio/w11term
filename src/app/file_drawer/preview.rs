@@ -1158,18 +1158,18 @@ impl FileDrawer {
         }
     }
 
-    pub(super) fn capture_log_matches(
+    pub(super) fn capture_log_export(
         &mut self,
         serial: u64,
         endpoint: String,
-        with_context: bool,
-    ) -> Option<log_document::MatchExport> {
+        kind: text_export::LogSaveKind,
+    ) -> Option<log_document::LogExport> {
         self.preview
             .as_mut()
             .filter(|preview| preview.serial == serial)?
             .log
             .as_mut()?
-            .capture_matches(endpoint, with_context)
+            .capture_export(endpoint, kind)
     }
 
     pub(super) fn copy_log_entry(&mut self, serial: u64, endpoint: &str) {

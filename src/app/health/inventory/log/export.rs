@@ -5,14 +5,6 @@ use w11term::ssh::health::log_snapshot::{
 };
 
 impl SaveKind {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Snapshot => "Save log snapshot…",
-            Self::Matches => "Save matches…",
-            Self::MatchContext => "Save with context…",
-        }
-    }
-
     fn subject(self) -> text_export::Subject {
         match self {
             Self::Snapshot => text_export::Subject::SshLogSnapshot,

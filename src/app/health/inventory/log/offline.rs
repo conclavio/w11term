@@ -180,10 +180,14 @@ impl Ready {
         let scope = match self.header.scope {
             Scope::Recent => caption("Recent entries"),
             Scope::Retained => caption("Retained live output"),
+            Scope::SftpFile => caption(w11term::ssh::health::log_snapshot::SFTP_FILE_SCOPE),
             Scope::Range(range) => super::super::history::range_caption(range),
         };
         let clock = match self.header.clock {
             Clock::Windows => "Saved timestamps · Exporting machine’s Windows time",
+            Clock::Original if self.header.scope == Scope::SftpFile => {
+                "Saved timestamps · Original log timestamps"
+            }
             Clock::Original => "Saved timestamps · Original server time",
         };
         let mut rows = vec![
