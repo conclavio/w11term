@@ -133,8 +133,9 @@ impl Inspection {
         }
     }
 
-    pub fn has_search_field(&self) -> bool {
+    pub fn has_search_field(&self, app: &TerminalApp) -> bool {
         matches!(&self.view, Section::Dependencies(picker) if picker.has_filter())
+            || matches!(&self.view, Section::Runs(picker) if picker.has_peer_service_filter(app))
     }
 
     pub fn open_main_process(&mut self, target: ServiceMainProcess) {
@@ -251,6 +252,11 @@ impl Inspection {
                 if let Section::Runs(runs) = &mut self.view =>
             {
                 runs.finish_peer(*connection, unit, result);
+            }
+            (Request::PeerServices(connection), result)
+                if let Section::Runs(runs) = &mut self.view =>
+            {
+                runs.finish_peer_services(*connection, result);
             }
             (Request::ServiceDependencies(_), result)
                 if let Section::Dependencies(dependencies) = &mut self.view =>

@@ -64,11 +64,30 @@ try {
 
     $draft = Wait-Until 'After service unit field' { Find-Element 'After service unit' }
     $value = [System.Windows.Automation.ValuePattern]::Pattern
-    $draft.GetCurrentPattern($value).SetValue($otherUnit)
+    $draft.GetCurrentPattern($value).SetValue('unresolved')
     $null = Wait-Until 'changing the unit invalidates the previously read runs' { !(Can-Compare) }
+    Click-Ready 'Find peer services'
+    $null = Wait-Until 'the peer inventory excludes the uninstantiated template' {
+        (Find-Element '22 of 22 peer services') -and (Find-Element '1 / 2') -and
+            !(Find-Element "Use peer service $otherUnit" $button)
+    }
+    Click-Ready 'Next peer services'
+    $null = Wait-Until 'the second page contains the peer service' {
+        (Find-Element '2 / 2') -and (Find-Element "Use peer service $otherUnit" $button)
+    }
+    $filter = Wait-Until 'peer inventory search field' { Find-Element 'Filter peer services' }
+    $filter.GetCurrentPattern($value).SetValue('GATEWAY deploy')
+    $null = Wait-Until 'the description finds the exact peer unit regardless of case or word order' {
+        (Find-Element '1 of 22 peer services') -and (Find-Element "Use peer service $otherUnit" $button) -and
+            !(Find-Element 'Use peer service backend-20.service' $button)
+    }
     [IO.File]::WriteAllText((Join-Path $peerRoot 'invocation-journal-unit'), $otherUnit)
-    Click-Ready 'Load peer service runs'
-    $null = Wait-Until 'the new unit has selectable After runs' { Can-Compare }
+    Click-Ready "Use peer service $otherUnit"
+    $null = Wait-Until 'choosing the unit closes the list and loads its runs' {
+        $unitField = Find-Element 'After service unit'
+        $unitField -and $unitField.GetCurrentPattern($value).Current.Value -ceq $otherUnit -and
+            !(Find-Element 'Filter peer services') -and (Can-Compare)
+    }
     Select-NativeComboItem 'After service run' $earlierChoice -Close
     Select-NativeComboItem 'Service run severity' 'Warnings and above' -Close
     Click-Ready 'Compare run journals'
@@ -86,13 +105,21 @@ try {
             (Get-Selection 'Service run severity') -ceq 'Warnings and above'
     }
 
+    Click-Ready 'Find peer services'
+    $null = Wait-Until 'the catalog is open before the peer reconnects' { Find-Element '22 of 22 peer services' }
     $null = Control @('disconnect-ssh-shell','--pane',"$peer",'--connection-generation',"$generation")
     $token = Wait-Until 'peer shell exits' { (Control @('events','--pane',"$peer")).restart_token }
     $null = Control @('restart','--pane',"$peer",'--exit-token',"$token")
     $null = Control @('wait-ssh-connected','--pane',"$peer",'--after-generation',"$generation",'--timeout','15')
     $null = Wait-Until 'comparison stays disabled until the new peer generation is loaded' {
-        !(Can-Compare) -and (Find-Element 'The After pane disconnected or reconnected. Load its service runs again.')
+        !(Can-Compare) -and (Find-Element 'The After pane disconnected or reconnected. Load its service runs again.') -and
+            !(Find-Element 'Filter peer services')
     }
+    Click-Ready 'Find peer services'
+    $null = Wait-Until 'finding services reloads the catalog on the replacement connection' {
+        (Find-Element '22 of 22 peer services') -and (Find-Element 'Filter peer services') -and !(Can-Compare)
+    }
+    Click-Ready 'Close peer service list'
     Click-Ready 'Load peer service runs'
     $null = Wait-Until 'reloading the peer enables comparison with the same baseline' {
         (Can-Compare) -and (Get-Selection 'After service run') -like "*$current" -and

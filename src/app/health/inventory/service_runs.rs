@@ -1,5 +1,7 @@
 use super::*;
 
+mod catalog;
+
 pub(super) struct Picker {
     pub visit: Arc<()>,
     pub unit: ServiceUnit,
@@ -24,6 +26,7 @@ struct Peer {
     requested: Option<ServiceUnit>,
     result: Option<Result<ServiceRunList, String>>,
     selected: Option<InvocationId>,
+    catalog: catalog::Catalog,
 }
 
 pub(super) struct ComparisonSelection {
@@ -38,6 +41,8 @@ pub enum Change {
     Peer(Option<PeerChoice>),
     Unit(String),
     LoadPeer(PeerChoice),
+    FindPeerServices(PeerChoice),
+    Catalog(catalog::Update),
 }
 
 impl Peer {
@@ -45,11 +50,24 @@ impl Peer {
         self.result.as_ref()?.as_ref().ok()
     }
 
-    fn load(&mut self, choice: PeerChoice, unit: ServiceUnit) {
+    fn use_connection(&mut self, choice: PeerChoice) {
+        if self.choice.connection != choice.connection {
+            self.catalog = catalog::Catalog::default();
+            self.clear_runs();
+        }
         self.choice = choice;
-        self.requested = Some(unit);
+    }
+
+    fn clear_runs(&mut self) {
+        self.requested = None;
         self.result = None;
         self.selected = None;
+    }
+
+    fn load(&mut self, choice: PeerChoice, unit: ServiceUnit) {
+        self.use_connection(choice);
+        self.clear_runs();
+        self.requested = Some(unit);
     }
 }
 
@@ -157,6 +175,7 @@ impl Picker {
                             requested: Some(self.unit.clone()),
                             result: None,
                             selected: None,
+                            catalog: catalog::Catalog::default(),
                         })
                     });
                 }
@@ -166,9 +185,7 @@ impl Picker {
                     && peer.unit != unit =>
             {
                 peer.unit = unit;
-                peer.requested = None;
-                peer.result = None;
-                peer.selected = None;
+                peer.clear_runs();
             }
             Change::LoadPeer(choice)
                 if let Some(peer) = &mut self.peer
@@ -177,7 +194,26 @@ impl Picker {
             {
                 peer.load(choice, unit);
             }
-            Change::Unit(_) | Change::LoadPeer(_) => {}
+            Change::FindPeerServices(choice)
+                if let Some(peer) = &mut self.peer
+                    && choice.connection.pane == peer.choice.connection.pane =>
+            {
+                peer.use_connection(choice);
+                peer.catalog.request();
+            }
+            Change::Catalog(catalog::Update { connection, edit })
+                if let Some(peer) = &mut self.peer
+                    && connection == peer.choice.connection =>
+            {
+                if let Some(unit) = peer.catalog.edit(edit) {
+                    peer.unit = unit.name().into();
+                    peer.load(peer.choice.clone(), unit);
+                }
+            }
+            Change::Unit(_)
+            | Change::LoadPeer(_)
+            | Change::FindPeerServices(_)
+            | Change::Catalog(..) => {}
             Change::Run(..) => {}
         }
     }
@@ -187,10 +223,28 @@ impl Picker {
             return Some(Request::ServiceRuns(self.unit.clone()));
         }
         let peer = self.peer.as_mut()?;
+        if peer.catalog.start() {
+            return Some(Request::PeerServices(peer.choice.connection));
+        }
         Some(Request::PeerServiceRuns(
             peer.choice.connection,
             peer.requested.take()?,
         ))
+    }
+
+    pub fn finish_peer_services(&mut self, connection: Connection, result: Result<Data, String>) {
+        if let Some(peer) = &mut self.peer
+            && peer.choice.connection == connection
+        {
+            peer.catalog.finish(result);
+        }
+    }
+
+    pub fn has_peer_service_filter(&self, app: &TerminalApp) -> bool {
+        self.peer.as_ref().is_some_and(|peer| {
+            let Connection { pane, generation } = peer.choice.connection;
+            peer.catalog.has_filter() && app.history_log_session(pane, generation).is_some()
+        })
     }
 
     pub fn finish_peer(
@@ -286,7 +340,10 @@ impl Picker {
             ));
         }
         let peers = app.service_run_peers();
-        let busy = reading_local || pending.is_some() || reading_peer;
+        let busy = reading_local
+            || pending.is_some()
+            || reading_peer
+            || self.peer.as_ref().is_some_and(|peer| peer.catalog.queued());
         if list.runs.len() >= 2
             || (!list.runs.is_empty() && (!peers.is_empty() || self.peer.is_some()))
         {
@@ -459,13 +516,18 @@ impl Picker {
         };
         let edit_visit = self.visit.clone();
         let retry_visit = self.visit.clone();
+        let find_visit = self.visit.clone();
+        let find_peer = live_peer.clone();
+        let current = live_peer
+            .as_ref()
+            .is_some_and(|live| live.connection == peer.choice.connection);
+        let catalog = peer
+            .catalog
+            .view(&self.visit, peer.choice.connection, current, busy, ctx);
         let valid = ServiceUnit::parse_instance(peer.unit.trim()).is_ok();
         let status: View = if reading {
             caption("Reading After service runs…").into()
-        } else if live_peer
-            .as_ref()
-            .is_none_or(|live| live.connection != peer.choice.connection)
-        {
+        } else if !current {
             caption("The After pane disconnected or reconnected. Load its service runs again.")
                 .into()
         } else if !valid && !peer.unit.trim().is_empty() {
@@ -512,6 +574,20 @@ impl Picker {
                     })
                 }))
                 .content("Load peer service runs"),
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .is_enabled(!busy && find_peer.is_some())
+                .on_click(ctx.callback(move |_| {
+                    find_peer.clone().map_or(Message::ControlIdle, |choice| {
+                        message(Action::EditServiceRunComparison(
+                            find_visit.clone(),
+                            Change::FindPeerServices(choice),
+                        ))
+                    })
+                }))
+                .content("Find peer services"),
+            catalog,
             status,
         ))
     }

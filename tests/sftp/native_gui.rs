@@ -8111,6 +8111,16 @@ async fn native_ssh_health_compares_service_runs_with_a_peer() {
     let peer_root = peer_remote.path();
     fs::write(before_root.join("services-mode"), "ok").unwrap();
     fs::write(before_root.join("service-details-mode"), "ok").unwrap();
+    fs::write(peer_root.join("services-mode"), "ok").unwrap();
+    let peers = (0..21)
+        .map(|index| format!("backend-{index:02}.service loaded active running Auxiliary backend"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(
+        peer_root.join("services-output"),
+        format!("w11term-systemd-services-v1\nloaded\n{peers}\nworker@peer.service loaded active running Deployment gateway\ninstalled\nworker@.service enabled enabled\nend\n"),
+    )
+    .unwrap();
     fs::write(
         before_root.join("services-output"),
         "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded active running Background worker\ninstalled\nworker@demo.service enabled enabled\nend\n",
@@ -8162,9 +8172,9 @@ async fn native_ssh_health_compares_service_runs_with_a_peer() {
     .unwrap();
     drive_gui("ssh-service-run-peer-ui.ps1", state.path());
 
-    for (root, reads, invocation, marker) in [
-        (before_root, 1, CURRENT_INVOCATION, "invocation-journal "),
-        (peer_root, 3, OLDER_INVOCATION, "older-invocation "),
+    for (root, inventories, reads, invocation, marker) in [
+        (before_root, 1, 1, CURRENT_INVOCATION, "invocation-journal "),
+        (peer_root, 3, 3, OLDER_INVOCATION, "older-invocation "),
     ] {
         let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
         let list = fs::read_to_string(root.join("service-runs-trace")).unwrap();
@@ -8174,6 +8184,16 @@ async fn native_ssh_health_compares_service_runs_with_a_peer() {
                 .all(|channel| !shell.lines().any(|pty| channel == pty))
         );
         let journal = fs::read_to_string(root.join("services-trace")).unwrap();
+        let inventory_channels: Vec<_> = journal
+            .lines()
+            .filter_map(|line| line.strip_prefix("services "))
+            .collect();
+        assert_eq!(inventory_channels.len(), inventories, "{journal}");
+        assert!(
+            inventory_channels
+                .iter()
+                .all(|channel| !shell.lines().any(|pty| *channel == pty))
+        );
         let captures: Vec<_> = journal
             .lines()
             .zip(journal.lines().skip(1))
