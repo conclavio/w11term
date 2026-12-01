@@ -140,23 +140,25 @@ impl InventoryTarget {
 enum LogSource {
     SystemJournal(JournalFilter),
     Target(InventoryTarget, JournalFilter),
-    Invocation(ServiceUnit, InvocationId),
+    Invocation(ServiceUnit, InvocationId, JournalFilter),
 }
 
 impl LogSource {
     fn journal_filter(&self) -> Option<&JournalFilter> {
         match self {
-            Self::SystemJournal(filter) | Self::Target(InventoryTarget::Service(_), filter) => {
-                Some(filter)
-            }
-            Self::Target(InventoryTarget::Container(_), _) | Self::Invocation(..) => None,
+            Self::SystemJournal(filter)
+            | Self::Target(InventoryTarget::Service(_), filter)
+            | Self::Invocation(_, _, filter) => Some(filter),
+            Self::Target(InventoryTarget::Container(_), _) => None,
         }
     }
 
     fn follow(&self, target: Target) -> anyhow::Result<LogFollow> {
         match self {
             Self::SystemJournal(filter) => target.follow_journal(Journal::System(filter)),
-            Self::Invocation(unit, id) => target.follow_journal(Journal::Invocation(unit, id)),
+            Self::Invocation(unit, id, filter) => {
+                target.follow_journal(Journal::Invocation(unit, id, filter.severity))
+            }
             Self::Target(InventoryTarget::Service(unit), filter) => {
                 target.follow_journal(Journal::Service(unit, filter))
             }
@@ -177,8 +179,8 @@ impl LogSource {
                 Self::SystemJournal(filter) => {
                     target.journal_range_blocking(Journal::System(&filter), range, &mut cancel)
                 }
-                Self::Invocation(unit, id) => target.journal_range_blocking(
-                    Journal::Invocation(&unit, &id),
+                Self::Invocation(unit, id, filter) => target.journal_range_blocking(
+                    Journal::Invocation(&unit, &id, filter.severity),
                     range,
                     &mut cancel,
                 ),
@@ -194,9 +196,8 @@ impl LogSource {
                 Self::SystemJournal(filter) => {
                     target.journal_blocking(Journal::System(&filter), cancel)
                 }
-                Self::Invocation(unit, id) => {
-                    target.journal_blocking(Journal::Invocation(&unit, &id), cancel)
-                }
+                Self::Invocation(unit, id, filter) => target
+                    .journal_blocking(Journal::Invocation(&unit, &id, filter.severity), cancel),
                 Self::Target(InventoryTarget::Service(unit), filter) => {
                     target.journal_blocking(Journal::Service(&unit, &filter), cancel)
                 }
@@ -220,7 +221,7 @@ pub enum Action {
     OpenUnitFile(Arc<()>, String),
     OpenInvocation(Arc<()>, InvocationId),
     OpenServiceRuns(Arc<()>),
-    SelectServiceRun(Arc<()>, usize, InvocationId),
+    EditServiceRunComparison(Arc<()>, service_runs::Change),
     CompareServiceRuns(Arc<()>),
     OpenServiceDependencies(Arc<()>),
     ServiceDependencies(Arc<()>, service_dependencies::Action),
@@ -566,7 +567,8 @@ impl Browser {
     fn change_journal_filter(&mut self, change: impl FnOnce(&mut JournalFilter)) {
         let Some((
             LogSource::SystemJournal(current)
-            | LogSource::Target(InventoryTarget::Service(_), current),
+            | LogSource::Target(InventoryTarget::Service(_), current)
+            | LogSource::Invocation(_, _, current),
             _,
         )) = &mut self.selected
         else {
@@ -959,7 +961,7 @@ impl Browser {
                         ));
                     }
                 }
-                LogSource::Invocation(_, id) => {
+                LogSource::Invocation(_, id, _) => {
                     body.push(KeyedView::new(
                         "invocation-id",
                         caption(&format!("Invocation ID {}", id.as_str()))
@@ -998,6 +1000,9 @@ impl Browser {
                         "No service journal entries match this boot and severity"
                     }
                     (true, false, true) => "No system journal entries match this severity",
+                    (false, false, true) if self.invocation_journal() => {
+                        "No invocation journal entries match this severity"
+                    }
                     (false, false, true) => "No service journal entries match this severity",
                     (_, false, false) => log_labels.empty,
                 };
@@ -1039,16 +1044,10 @@ impl Browser {
 
     fn severity_control(&self, severity: JournalSeverity, ctx: &ViewContext<TerminalApp>) -> View {
         let visit = self.visit.clone();
-        ComboBox::new()
+        journal_severity_combo(severity)
             .automation_name("Journal severity")
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .is_enabled(self.can_filter_journal())
-            .items_source(JournalSeverity::OPTIONS.map(JournalSeverity::label))
-            .selected_index(
-                JournalSeverity::OPTIONS
-                    .iter()
-                    .position(|option| *option == severity),
-            )
             .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                 index
                     .and_then(|index| JournalSeverity::OPTIONS.get(index).copied())
@@ -1543,11 +1542,11 @@ impl TerminalApp {
             {
                 inspection.open_service_runs();
             }
-            Action::SelectServiceRun(visit, side, id)
+            Action::EditServiceRunComparison(visit, change)
                 if !browser.pending()
                     && let Some(inspection) = &mut browser.inspection =>
             {
-                inspection.select_service_run(&visit, side, id);
+                inspection.edit_service_run_comparison(&visit, change);
             }
             Action::OpenServiceDependencies(visit)
                 if !browser.pending()
@@ -1692,7 +1691,7 @@ impl TerminalApp {
         use anyhow::Context;
         use w11term::ssh::health::log_snapshot::comparison::CaptureSource;
 
-        let Some((unit, invocations)) = self
+        let Some((unit, invocations, severity)) = self
             .health
             .inventory
             .as_ref()
@@ -1727,7 +1726,7 @@ impl TerminalApp {
         self.compare_health_journals(
             log_comparison::JournalOrigin::ServiceRuns,
             targets,
-            invocations.map(|id| CaptureSource::ServiceRun(unit.clone(), id)),
+            invocations.map(|id| CaptureSource::ServiceRun(unit.clone(), id, severity)),
             ctx,
         );
     }
@@ -1769,7 +1768,10 @@ impl TerminalApp {
             ..Browser::new(Kind::Systemd)
         };
         let name = unit.name().to_owned();
-        browser.select_log(LogSource::Invocation(unit, id), name);
+        browser.select_log(
+            LogSource::Invocation(unit, id, JournalFilter::default()),
+            name,
+        );
         self.health.inventory = Some(browser);
     }
 

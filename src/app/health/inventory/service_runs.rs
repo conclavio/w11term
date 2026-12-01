@@ -5,9 +5,15 @@ pub(super) struct Picker {
     pub unit: ServiceUnit,
     pub requested: bool,
     pub error: Option<String>,
+    pub severity: JournalSeverity,
     current: Option<InvocationId>,
     list: Option<ServiceRunList>,
     selected: [Option<InvocationId>; 2],
+}
+
+pub enum Change {
+    Run(usize, InvocationId),
+    Severity(JournalSeverity),
 }
 
 impl Picker {
@@ -18,6 +24,7 @@ impl Picker {
             current,
             requested: true,
             error: None,
+            severity: JournalSeverity::default(),
             list: None,
             selected: [None, None],
         }
@@ -43,12 +50,18 @@ impl Picker {
             .is_some_and(|list| list.runs.iter().any(|run| run.id == *id))
     }
 
-    pub fn select(&mut self, side: usize, id: InvocationId) {
-        if !self.requested
-            && self.contains(&id)
-            && let Some(selected) = self.selected.get_mut(side)
-        {
-            *selected = Some(id);
+    pub fn change(&mut self, change: Change) {
+        if self.requested {
+            return;
+        }
+        match change {
+            Change::Run(side, id) if self.contains(&id) => {
+                if let Some(selected) = self.selected.get_mut(side) {
+                    *selected = Some(id);
+                }
+            }
+            Change::Severity(severity) => self.severity = severity,
+            Change::Run(..) => {}
         }
     }
 
@@ -168,15 +181,33 @@ impl Picker {
                         index
                             .and_then(|index| ids.get(index))
                             .map_or(Message::ControlIdle, |id| {
-                                message(Action::SelectServiceRun(visit.clone(), side, id.clone()))
+                                message(Action::EditServiceRunComparison(
+                                    visit.clone(),
+                                    Change::Run(side, id.clone()),
+                                ))
                             })
                     })),
             ))
         });
         let visit = self.visit.clone();
+        let severity_visit = self.visit.clone();
         StackPanel::new().spacing(4.0).children((
             before,
             after,
+            journal_severity_combo(self.severity)
+                .automation_name("Service run severity")
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .is_enabled(!loading)
+                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                    index
+                        .and_then(|index| JournalSeverity::OPTIONS.get(index).copied())
+                        .map_or(Message::ControlIdle, |severity| {
+                            message(Action::EditServiceRunComparison(
+                                severity_visit.clone(),
+                                Change::Severity(severity),
+                            ))
+                        })
+                })),
             Button::new()
                 .style(ButtonStyle::Subtle)
                 .horizontal_alignment(HorizontalAlignment::Left)

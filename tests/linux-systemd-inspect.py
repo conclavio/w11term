@@ -251,9 +251,12 @@ def check_drop_ins():
 
 def record_invocation(unit, journal, message):
     # Keep the writer in the service cgroup until journald attributes its marker.
+    detail = f"{message} detail"
     root("systemd-run", "--quiet", "--collect", f"--unit={unit}", "--property=Type=exec",
-         "--property=StandardOutput=journal", sys.executable, "-c",
-         "import sys, time; print(sys.argv[1], flush=True); time.sleep(30)", message)
+         "--property=StandardOutput=journal", "--property=SyslogLevelPrefix=yes",
+         sys.executable, "-c",
+         "import sys, time; print('<4>' + sys.argv[1], flush=True); "
+         "print('<6>' + sys.argv[2], flush=True); time.sleep(30)", message, detail)
     try:
         invocation = subprocess.check_output(
             ["systemctl", "show", "--property=InvocationID", "--value", "--", unit],
@@ -263,10 +266,16 @@ def record_invocation(unit, journal, message):
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             output = subprocess.check_output(journal, text=True, timeout=3)
-            for entry in map(json.loads, output.splitlines()):
-                if (entry.get("MESSAGE") == message
-                        and entry.get("_SYSTEMD_INVOCATION_ID") == invocation):
-                    return entry
+            markers = {
+                entry["MESSAGE"]: entry
+                for entry in map(json.loads, output.splitlines())
+                if entry.get("MESSAGE") in (message, detail)
+                and entry.get("_SYSTEMD_INVOCATION_ID") == invocation
+            }
+            if message in markers and detail in markers:
+                assert markers[message]["PRIORITY"] == "4", markers
+                assert markers[detail]["PRIORITY"] == "6", markers
+                return markers[message]
             time.sleep(0.1)
         raise AssertionError(f"Journal did not attribute {message!r} to {invocation} for {unit}")
     finally:
@@ -297,15 +306,17 @@ def check_invocation_journal():
     older = first["_SYSTEMD_INVOCATION_ID"]
     newer = second["_SYSTEMD_INVOCATION_ID"]
     assert older != newer, (older, newer)
-    filtered = subprocess.check_output(
-        [*journal, "--", f"_SYSTEMD_INVOCATION_ID={older}", "+",
-         f"OBJECT_SYSTEMD_INVOCATION_ID={older}", "+", f"INVOCATION_ID={older}", "+",
-         f"USER_INVOCATION_ID={older}"],
-        text=True,
-        timeout=12,
-    )
-    result = [entry["MESSAGE"] for entry in map(json.loads, filtered.splitlines())]
-    assert messages[0] in result and messages[1] not in result, result
+    restriction = ["--", f"_SYSTEMD_INVOCATION_ID={older}", "+",
+                   f"OBJECT_SYSTEMD_INVOCATION_ID={older}", "+", f"INVOCATION_ID={older}", "+",
+                   f"USER_INVOCATION_ID={older}"]
+    for options in ([], ["--priority=warning"]):
+        filtered = subprocess.check_output(
+            [*journal, *options, *restriction], text=True, timeout=12
+        )
+        result = [entry["MESSAGE"] for entry in map(json.loads, filtered.splitlines())]
+        assert messages[0] in result and messages[1] not in result, result
+        assert (f"{messages[0]} detail" in result) == (not options), result
+        assert f"{messages[1]} detail" not in result, result
     check_service_runs(unit, older, newer)
     check_historical_journal_services(unit, first, second)
 

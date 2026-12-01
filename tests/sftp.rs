@@ -55,6 +55,24 @@ const INVOCATION_JOURNAL_FILTER: &str = concat!(
 const OLDER_INVOCATION: &str = "ffffffffffffffffffffffffffffffff";
 
 #[cfg(feature = "ui-smoke")]
+const CURRENT_INVOCATION: &str = "0123456789abcdef0123456789abcdef";
+
+#[cfg(feature = "ui-smoke")]
+fn invocation_fixture_severity(arguments: &str, id: &str) -> Option<&'static str> {
+    let (unit, expected) = INVOCATION_JOURNAL_FILTER.split_once(" -- ").unwrap();
+    let (options, fields) = arguments.split_once(" -- ")?;
+    if fields != expected.replace(CURRENT_INVOCATION, id) {
+        return None;
+    }
+    match options.strip_prefix(unit)? {
+        "" => Some(""),
+        " --priority=warning" => Some("-warning"),
+        " --priority=err" => Some("-error"),
+        _ => None,
+    }
+}
+
+#[cfg(feature = "ui-smoke")]
 fn system_journal_fixture(root: &Path, command: &str, base: &str) -> Option<&'static str> {
     if !root.join("system-journal-mode").is_file() {
         return None;
@@ -444,10 +462,12 @@ impl server::Handler for Peer {
             && command.starts_with("exec env LC_ALL=C ")
         {
             let docker = command.contains("docker container logs ");
-            let invocation = self.root.join("invocation-journal-output").is_file()
-                && command.strip_prefix(
+            let invocation = command
+                .strip_prefix(
                     "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow",
-                ) == Some(INVOCATION_JOURNAL_FILTER);
+                )
+                .and_then(|arguments| invocation_fixture_severity(arguments, CURRENT_INVOCATION))
+                .filter(|severity| self.root.join(format!("live-log-invocation{severity}-output")).is_file());
             let system = system_journal_fixture(
                 &self.root,
                 command,
@@ -470,7 +490,7 @@ impl server::Handler for Peer {
                 command == service_follow
                     || service_severity.is_some()
                     || system.is_some()
-                    || invocation
+                    || invocation.is_some()
             };
             trace_live_log(&self.root, &format!("follow {c} {command}"))?;
             if !exact {
@@ -481,11 +501,10 @@ impl server::Handler for Peer {
             let handle = s.handle();
             let root = self.root.clone();
             tokio::spawn(async move {
-                let suffix = if invocation {
-                    "-invocation"
-                } else {
-                    system.or(service_severity).unwrap_or_default()
-                };
+                let suffix = invocation.map_or_else(
+                    || system.or(service_severity).unwrap_or_default().to_owned(),
+                    |severity| format!("-invocation{severity}"),
+                );
                 let output = root.join(format!("live-log{suffix}-output"));
                 let _ = tokio::time::timeout(Duration::from_secs(20), async {
                     let mut sent = 0;
@@ -1436,17 +1455,16 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
-        if let Ok(body) = fs::read(self.root.join("older-invocation-output"))
-            && let Ok(command) = std::str::from_utf8(command)
-            && command.strip_prefix(
+        if let Ok(command) = std::str::from_utf8(command)
+            && let Some(arguments) = command.strip_prefix(
                 "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200",
-            ).is_some_and(|suffix| suffix == INVOCATION_JOURNAL_FILTER.replace(
-                "0123456789abcdef0123456789abcdef", OLDER_INVOCATION,
-            ))
+            )
+            && let Some(severity) = invocation_fixture_severity(arguments, OLDER_INVOCATION)
+            && let Ok(body) = fs::read(self.root.join(format!("older-invocation{severity}-output")))
         {
             writeln!(
                 fs::OpenOptions::new().append(true).open(self.root.join("services-trace"))?,
-                "older-invocation {c}"
+                "older-invocation {c}\n{command}"
             )?;
             s.channel_success(c)?;
             s.data(c, body)?;
@@ -1456,17 +1474,18 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
-        if let Ok(body) = fs::read(self.root.join("invocation-journal-output"))
-            && let Ok(command) = std::str::from_utf8(command)
-            && command.strip_prefix(
+        if let Ok(command) = std::str::from_utf8(command)
+            && let Some(arguments) = command.strip_prefix(
                 "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200",
-            ) == Some(INVOCATION_JOURNAL_FILTER)
+            )
+            && let Some(severity) = invocation_fixture_severity(arguments, CURRENT_INVOCATION)
+            && let Ok(body) = fs::read(self.root.join(format!("invocation-journal{severity}-output")))
         {
             writeln!(
                 fs::OpenOptions::new()
                     .append(true)
                     .open(self.root.join("services-trace"))?,
-                "invocation-journal {c}"
+                "invocation-journal {c}\n{command}"
             )?;
             s.channel_success(c)?;
             s.data(c, body)?;

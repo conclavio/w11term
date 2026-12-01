@@ -7270,6 +7270,16 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         "initial journal follow line\n",
     )
     .unwrap();
+    let service_range = "--since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service' --priority=err";
+    let invocation_range = format!(
+        "--since=@1782864300 --until=@1782864599.999999{}",
+        INVOCATION_JOURNAL_FILTER.replacen(" -- ", " --priority=warning -- ", 1),
+    );
+    fs::write(
+        root.join("log-history-journal-windows"),
+        format!("{service_range}\n{invocation_range}"),
+    )
+    .unwrap();
     for (name, body) in [
         ("journal-warning-output", "worker: recent warning\n"),
         ("journal-error-output", "worker: recent error\n"),
@@ -7278,13 +7288,29 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             "worker: initial warning on follow\n",
         ),
         ("live-log-error-output", "worker: initial error on follow\n"),
+        (
+            "invocation-journal-warning-output",
+            "pinned invocation recent warning\n",
+        ),
+        (
+            "invocation-journal-error-output",
+            "pinned invocation error fixture\n",
+        ),
+        (
+            "older-invocation-error-output",
+            "older service run error fixture\n",
+        ),
+        (
+            "live-log-invocation-warning-output",
+            "pinned invocation warning follow\n",
+        ),
         ("log-history-mode", "journal-windows"),
         ("log-history-trace", ""),
-        (
-            "log-history-journal-windows",
-            "--since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service' --priority=err",
-        ),
         ("log-history-journal-window-0", "worker: historical error\n"),
+        (
+            "log-history-journal-window-1",
+            "pinned invocation historical warning\n",
+        ),
     ] {
         fs::write(root.join(name), body).unwrap();
     }
@@ -7374,9 +7400,9 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             .lines()
             .filter(|line| line.starts_with("invocation-journal "))
             .count(),
-        3
+        4
     );
-    assert_follow_channels(root, shell, 5);
+    assert_follow_channels(root, shell, 6);
     let live = fs::read_to_string(root.join("live-log-trace")).unwrap();
     for level in ["warning", "err"] {
         let suffix =
@@ -7386,12 +7412,25 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             1
         );
     }
+    let invocation_follow =
+        INVOCATION_JOURNAL_FILTER.replacen(" -- ", " --priority=warning -- ", 1);
+    assert_eq!(
+        live.lines()
+            .filter(|line| line.ends_with(&invocation_follow))
+            .count(),
+        1,
+    );
     let history = fs::read_to_string(root.join("log-history-trace")).unwrap();
-    let (channel, command) = history.trim().split_once(' ').unwrap();
-    assert_ne!(channel, shell);
-    assert!(command.ends_with(
-        "--since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service' --priority=err"
-    ));
+    let history: Vec<_> = history.lines().collect();
+    assert_eq!(history.len(), 2);
+    for (line, range) in history
+        .into_iter()
+        .zip([invocation_range.as_str(), service_range])
+    {
+        let (channel, command) = line.split_once(' ').unwrap();
+        assert_ne!(channel, shell);
+        assert!(command.ends_with(range), "{command}");
+    }
     use w11term::ssh::health::{
         JournalSeverity,
         log_snapshot::{Header, Scope},
@@ -7402,6 +7441,16 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     let saved = Header::read(&mut reader).unwrap();
     assert_eq!(saved.source, "Systemd journal for worker@demo.service");
     assert_eq!(saved.severity, JournalSeverity::Error);
+    assert!(matches!(saved.scope, Scope::Range(_)));
+    let mut reader = std::io::BufReader::new(
+        fs::File::open(state.path().join("filtered invocation journal.txt")).unwrap(),
+    );
+    let saved = Header::read(&mut reader).unwrap();
+    assert_eq!(
+        saved.source,
+        format!("Systemd journal for worker@canonical.service · Invocation {CURRENT_INVOCATION}"),
+    );
+    assert_eq!(saved.severity, JournalSeverity::Warning);
     assert!(matches!(saved.scope, Scope::Range(_)));
     assert_eq!(
         trace
@@ -7431,6 +7480,10 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         format!("Systemd journal for worker@canonical.service · Invocation {OLDER_INVOCATION}")
     );
     assert_eq!([before.compared, after.compared], [1, 1]);
+    assert_eq!(
+        [before.header.severity, after.header.severity],
+        [JournalSeverity::Error; 2],
+    );
     for (kind, expected) in [
         ("dependencies ", 1),
         ("related-details ", 2),

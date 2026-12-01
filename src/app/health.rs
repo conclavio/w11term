@@ -1,7 +1,7 @@
 use super::*;
 use tokio::sync::oneshot;
 use w11term::diagnostic_text::bytes;
-use w11term::ssh::health::{Process, ProcessScope, Processes, Snapshot};
+use w11term::ssh::health::{JournalSeverity, Process, ProcessScope, Processes, Snapshot};
 
 mod block_io;
 mod command_logs;
@@ -644,6 +644,16 @@ fn caption(value: &str) -> TextBlock {
         .font_size(12.0)
         .foreground(Color::rgb(184, 184, 184))
         .text_wrapping(TextWrapping::Wrap)
+}
+
+fn journal_severity_combo(severity: JournalSeverity) -> ComboBox {
+    ComboBox::new()
+        .items_source(JournalSeverity::OPTIONS.map(JournalSeverity::label))
+        .selected_index(
+            JournalSeverity::OPTIONS
+                .iter()
+                .position(|option| *option == severity),
+        )
 }
 
 impl TerminalApp {

@@ -115,14 +115,8 @@ impl Component for PairControls {
                 .selected_index(Some(usize::from(draft.service)))
                 .on_selection_changed(ctx.callback(Edit::Source)),
             fields,
-            ComboBox::new()
+            journal_severity_combo(severity)
                 .automation_name("Peak journal severity")
-                .items_source(JournalSeverity::OPTIONS.map(JournalSeverity::label))
-                .selected_index(
-                    JournalSeverity::OPTIONS
-                        .iter()
-                        .position(|value| *value == severity),
-                )
                 .is_enabled(input.enabled)
                 .on_selection_changed(ctx.callback(Edit::Severity)),
             Button::new()

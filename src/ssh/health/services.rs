@@ -69,7 +69,7 @@ impl ServiceUnit {
 pub enum Journal<'a> {
     System(&'a JournalFilter),
     Service(&'a ServiceUnit, &'a JournalFilter),
-    Invocation(&'a ServiceUnit, &'a InvocationId),
+    Invocation(&'a ServiceUnit, &'a InvocationId, JournalSeverity),
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -163,18 +163,19 @@ impl<'a> Journal<'a> {
     fn query(self, exec: &str, options: &str) -> Result<String> {
         let mut restriction = match self {
             Self::System(_) => "--system".to_owned(),
-            Self::Service(unit, _) | Self::Invocation(unit, _) => {
+            Self::Service(unit, _) | Self::Invocation(unit, ..) => {
                 ensure!(
                     unit.has_journal(),
                     "Select a running or installed service instance"
                 );
                 let unit = triage::quote(unit.name());
-                if let Self::Invocation(_, invocation) = self {
+                if let Self::Invocation(_, invocation, severity) = self {
                     // Explicit field matches support the same scope on releases
                     // before journalctl added --invocation in systemd 257.
                     let id = invocation.as_str();
                     format!(
-                        "--system --unit={unit} -- _SYSTEMD_INVOCATION_ID={id} + OBJECT_SYSTEMD_INVOCATION_ID={id} + INVOCATION_ID={id} + USER_INVOCATION_ID={id}"
+                        "--system --unit={unit}{} -- _SYSTEMD_INVOCATION_ID={id} + OBJECT_SYSTEMD_INVOCATION_ID={id} + INVOCATION_ID={id} + USER_INVOCATION_ID={id}",
+                        severity.filter(),
                     )
                 } else {
                     format!("--unit={unit}")
@@ -549,9 +550,9 @@ mod tests {
     fn invocation_journal_pins_all_modes_to_one_id_and_unit() -> Result<()> {
         let unit = ServiceUnit::parse("api.service")?;
         let invocation = InvocationId::parse("ABCDEF0123456789ABCDEF0123456789").unwrap();
-        let journal = Journal::Invocation(&unit, &invocation);
+        let journal = Journal::Invocation(&unit, &invocation, JournalSeverity::Warning);
         let matches = concat!(
-            "--system --unit='api.service' -- _SYSTEMD_INVOCATION_ID=abcdef0123456789abcdef0123456789",
+            "--system --unit='api.service' --priority=warning -- _SYSTEMD_INVOCATION_ID=abcdef0123456789abcdef0123456789",
             " + OBJECT_SYSTEMD_INVOCATION_ID=abcdef0123456789abcdef0123456789",
             " + INVOCATION_ID=abcdef0123456789abcdef0123456789",
             " + USER_INVOCATION_ID=abcdef0123456789abcdef0123456789",

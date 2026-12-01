@@ -90,7 +90,7 @@ impl From<LogRange> for Bounds {
 enum Destination {
     Journal(JournalFilter),
     Service(ServiceUnit, JournalFilter),
-    Invocation(ServiceUnit, InvocationId),
+    Invocation(ServiceUnit, InvocationId, JournalSeverity),
     Container(ContainerId),
 }
 
@@ -165,11 +165,12 @@ impl Snapshot {
         target: Target,
         unit: ServiceUnit,
         invocation: InvocationId,
+        severity: JournalSeverity,
         cancel: oneshot::Receiver<()>,
     ) -> Result<Self> {
         Self::collect_destination(
             target,
-            Destination::Invocation(unit, invocation),
+            Destination::Invocation(unit, invocation, severity),
             None,
             false,
             cancel,
@@ -192,10 +193,13 @@ impl Snapshot {
                 None,
                 filter.clone(),
             ),
-            Destination::Invocation(unit, id) => (
+            Destination::Invocation(unit, id, severity) => (
                 super::invocation_source(unit, id),
                 None,
-                JournalFilter::default(),
+                JournalFilter {
+                    severity: *severity,
+                    ..JournalFilter::default()
+                },
             ),
             Destination::Container(id) => (
                 format!("Docker logs for {}", id.full()),
@@ -213,8 +217,8 @@ impl Snapshot {
                     range,
                     &mut cancel,
                 )?,
-                Destination::Invocation(unit, id) => target.journal_range_blocking(
-                    Journal::Invocation(&unit, &id),
+                Destination::Invocation(unit, id, severity) => target.journal_range_blocking(
+                    Journal::Invocation(&unit, &id, severity),
                     range,
                     &mut cancel,
                 )?,
@@ -230,8 +234,8 @@ impl Snapshot {
                 Destination::Service(unit, filter) => {
                     target.journal_blocking(Journal::Service(&unit, &filter), cancel)?
                 }
-                Destination::Invocation(unit, id) => {
-                    target.journal_blocking(Journal::Invocation(&unit, &id), cancel)?
+                Destination::Invocation(unit, id, severity) => {
+                    target.journal_blocking(Journal::Invocation(&unit, &id, severity), cancel)?
                 }
                 Destination::Container(id) => target.container_logs_blocking(id, cancel)?,
             })

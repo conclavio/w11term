@@ -98,25 +98,25 @@ impl Inspection {
         }
     }
 
-    pub fn select_service_run(&mut self, visit: &Arc<()>, side: usize, id: InvocationId) {
+    pub fn edit_service_run_comparison(&mut self, visit: &Arc<()>, change: service_runs::Change) {
         if let Section::Runs(picker) = &mut self.view
             && Arc::ptr_eq(&picker.visit, visit)
         {
-            picker.select(side, id);
+            picker.change(change);
         }
     }
 
     pub fn service_run_comparison(
         &self,
         visit: &Arc<()>,
-    ) -> Option<(ServiceUnit, [InvocationId; 2])> {
+    ) -> Option<(ServiceUnit, [InvocationId; 2], JournalSeverity)> {
         let Section::Runs(picker) = &self.view else {
             return None;
         };
         if !Arc::ptr_eq(&picker.visit, visit) {
             return None;
         }
-        Some((picker.unit.clone(), picker.comparison()?))
+        Some((picker.unit.clone(), picker.comparison()?, picker.severity))
     }
 
     pub fn open_service_dependencies(&mut self) {

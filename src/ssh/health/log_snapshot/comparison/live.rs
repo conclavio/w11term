@@ -2,7 +2,7 @@ use super::{Comparison, TemporarySnapshots};
 use crate::{
     sftp::TransferCancel,
     ssh::health::{
-        InvocationId, ServiceUnit, Target,
+        InvocationId, JournalSeverity, ServiceUnit, Target,
         log_snapshot::capture::{Options, Snapshot},
     },
 };
@@ -23,7 +23,7 @@ pub struct CaptureRequest {
 
 pub enum CaptureSource {
     PeakJournal(Options),
-    ServiceRun(ServiceUnit, InvocationId),
+    ServiceRun(ServiceUnit, InvocationId, JournalSeverity),
 }
 
 impl CaptureSource {
@@ -56,9 +56,13 @@ impl Comparison {
                 CaptureSource::PeakJournal(options) => {
                     Snapshot::collect(request.target, options, request.canceled)
                 }
-                CaptureSource::ServiceRun(unit, id) => {
-                    Snapshot::collect_invocation(request.target, unit, id, request.canceled)
-                }
+                CaptureSource::ServiceRun(unit, id, severity) => Snapshot::collect_invocation(
+                    request.target,
+                    unit,
+                    id,
+                    severity,
+                    request.canceled,
+                ),
             }
             .with_context(|| format!("Capturing the {side} {label}"))?;
             let output = BufWriter::new(File::create(path)?);
