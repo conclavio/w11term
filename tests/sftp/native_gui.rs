@@ -487,6 +487,15 @@ fn prepare_storage_inspector_fixture(root: &std::path::Path) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "records a process from SSH Health and inspects and saves it after a tab switch"]
 async fn native_ssh_process_storage_recording_survives_leaving_the_inspector() {
+    use std::{num::NonZeroU32, time::Duration};
+    use w11term::ssh::health::{
+        HISTORY_SLOTS,
+        process_io::{
+            StorageInterval,
+            history::{Observation, Report, Status},
+        },
+    };
+
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, _, server) =
         fixture_counting_accepts(false, 1, accepted.clone()).await
@@ -497,6 +506,25 @@ async fn native_ssh_process_storage_recording_survives_leaving_the_inspector() {
     prepare_storage_inspector_fixture(root);
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    let time = chrono::DateTime::parse_from_rfc3339("2026-11-01T01:00:08-08:00").unwrap();
+    let mut buckets = std::array::from_fn(|_| None);
+    buckets[HISTORY_SLOTS - 1] = Some(Observation::new(
+        time,
+        StorageInterval {
+            elapsed: Duration::from_secs(5),
+            read: Some(2048),
+            write: Some(1024),
+        },
+    ));
+    Report::new(
+        ("baseline.example", "fixture", 2222),
+        (NonZeroU32::new(84).unwrap(), 71),
+        time,
+        Status::Paused,
+        buckets,
+    )
+    .write(fs::File::create(state.path().join("baseline storage.json")).unwrap())
+    .unwrap();
     drive_mixed_gui("ssh-process-storage-recording-ui.ps1", &ssh, state.path());
 
     let pty = fs::read_to_string(root.join("pty-trace")).unwrap();

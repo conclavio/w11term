@@ -950,6 +950,8 @@ Use **Compare saved diagnostics…** to put two process storage histories side b
 
 Choose **Record process storage I/O** in the process inspector and pick a duration. The timed capture stays with the original process while you use the terminal, switch panes, or close Health. Return to Health to cancel an active capture, or to inspect, save, or dismiss a completed one. [Timed process storage recordings](CONTROL.md#record-process-storage-io-for-a-fixed-duration)
 
+While inspecting a completed capture, choose **Compare with saved process storage history…** to use an earlier file as Before and the current capture as After. You can return to the recording or save it from the comparison.
+
 Use `w11term-cli ssh-process-storage-record` to capture a process’s I/O rates for a fixed duration from a script. It samples over the pane’s existing SSH connection with the sidebar closed and writes the same history format as the toolbar. [Timed process storage recordings](CONTROL.md#record-process-storage-io-for-a-fixed-duration)
 
 Use `w11term-cli check-ssh-process-storage-history BEFORE AFTER --max-read-peak-increase-bps 4096` to check a read peak regression offline. You can set a separate write budget and require a minimum number of measured buckets in each capture. [Process storage history budgets](CONTROL.md#check-saved-process-storage-history-budgets)

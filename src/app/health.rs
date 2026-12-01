@@ -61,6 +61,7 @@ pub enum Action {
         Arc<()>,
         Result<Option<Box<process_storage_history::Loaded>>, String>,
     ),
+    ProcessStorageBaseline(process_storage_history::BaselineAction),
     CaptureInterface(flame_graph::Connection, String),
     ToggleNetworkHistory(flame_graph::Connection, network::InterfaceId),
     ToggleDiskHistory(flame_graph::Connection, disk::Device),
@@ -736,6 +737,7 @@ impl TerminalApp {
             Action::SavedProcessStorageLoaded(ticket, result) => {
                 self.saved_process_storage_history_loaded(ticket, result, ctx);
             }
+            Action::ProcessStorageBaseline(action) => self.process_storage_baseline(action, ctx),
             Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
             Action::ToggleNetworkHistory(source, id) => self.toggle_network_history(source, id),
             Action::ToggleDiskHistory(source, id) => self.toggle_disk_history(source, id),

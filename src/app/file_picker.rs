@@ -81,6 +81,7 @@ pub(super) enum Purpose {
     SshHealthHistoryComparisonMarkdown,
     OpenHealthBaseline,
     OpenHealthHistoryBaseline,
+    OpenProcessStorageBaseline,
     GroupJsonReport(String),
     GroupRunComparison(String),
     FolderComparison,
@@ -325,6 +326,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenHealthBaseline
                 | Purpose::OpenHealthHistoryBaseline
+                | Purpose::OpenProcessStorageBaseline
                 | Purpose::OpenTriageReport(_)
                 | Purpose::VerifyRawPerfData(_)
                 | Purpose::CompareTriageReport(_)
@@ -380,7 +382,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         #[cfg(feature = "ui-smoke")]
         let health_fixture_picker = matches!(
             &purpose,
-            Purpose::OpenDiagnostic { .. } | Purpose::OpenHealthHistoryBaseline
+            Purpose::OpenDiagnostic { .. }
+                | Purpose::OpenHealthHistoryBaseline
+                | Purpose::OpenProcessStorageBaseline
         );
         let cookie = match purpose {
             Purpose::OpenSyscallComparisonSettings(trace_path) => {
@@ -496,18 +500,23 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 None
             }
-            Purpose::OpenHealthBaseline | Purpose::OpenHealthHistoryBaseline => {
+            Purpose::OpenHealthBaseline
+            | Purpose::OpenHealthHistoryBaseline
+            | Purpose::OpenProcessStorageBaseline => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-                let (title, name) = if matches!(purpose, Purpose::OpenHealthHistoryBaseline) {
-                    (
+                let (title, name) = match purpose {
+                    Purpose::OpenHealthHistoryBaseline => (
                         w!("Choose baseline SSH Health history"),
                         w!("SSH Health histories"),
-                    )
-                } else {
-                    (
+                    ),
+                    Purpose::OpenProcessStorageBaseline => (
+                        w!("Choose baseline process storage I/O history"),
+                        w!("Process storage I/O histories"),
+                    ),
+                    _ => (
                         w!("Choose baseline SSH Health snapshot"),
                         w!("SSH Health snapshots"),
-                    )
+                    ),
                 };
                 dialog.SetTitle(title)?;
                 dialog.SetFileTypes(&[COMDLG_FILTERSPEC {

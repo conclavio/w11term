@@ -4,6 +4,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
+$env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $counters = Join-Path $fixture 'process-storage-watch'
@@ -11,6 +12,8 @@ $trace = Join-Path $fixture 'process-storage-watch-trace'
 $dot = ' ' + [char]0xb7 + ' '
 $record = 'Record process storage I/O'
 $save = 'Save process storage recording' + [char]0x2026
+$compare = 'Compare with saved process storage history' + [char]0x2026
+$pickerTitle = 'Choose baseline process storage I/O history'
 $progress = [System.Windows.Automation.ControlType]::ProgressBar
 $appearance = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
 $appearance | Add-Member -NotePropertyName ssh_health_width -NotePropertyValue 272
@@ -97,6 +100,42 @@ try {
             (Find-Element "Storage write rate history${dot}Peak 2.0 KiB/s")
     }
     $file = Join-Path $State 'recorded process storage.json'
+    Click-Button $compare
+    $picker = Wait-OwnedDialog $pickerTitle
+    $null = Wait-Until 'cancel choosing the baseline' { [FixtureDialog]::ClickButton($picker, 2) }
+    $null = Wait-Until 'cancel leaves the recording and allows another comparison' {
+        $buttonAfterCancel = Find-Element $compare $button
+        (Find-Element 'Completed 5-second recording') -and $buttonAfterCancel -and
+            $buttonAfterCancel.Current.IsEnabled
+    }
+
+    $invalid = Join-Path $State 'invalid storage.json'
+    [IO.File]::WriteAllText($invalid, '{}')
+    Click-Button $compare
+    $picker = Wait-OwnedDialog $pickerTitle
+    Enter-OpenDialogPath $picker $invalid
+    $null = Wait-Until 'select the invalid baseline' { [FixtureDialog]::ClickButton($picker, 1) }
+    $null = Wait-Until 'an invalid baseline reports an error without closing the recording' {
+        (Find-Element 'Completed 5-second recording') -and
+            (Get-NativeTextLabels | Where-Object { $_.StartsWith('Could not open the process storage baseline') })
+    }
+
+    Click-Button $compare
+    $picker = Wait-OwnedDialog $pickerTitle
+    Enter-OpenDialogPath $picker (Join-Path $State 'baseline storage.json')
+    $null = Wait-Until 'select the saved baseline' { [FixtureDialog]::ClickButton($picker, 1) }
+    $null = Wait-Until 'the baseline is Before and the current recording is After' {
+        $write = (Get-NativeTextLabels | Where-Object {
+            $_.Contains("Before 1.0 KiB/s${dot}1 of 24 buckets measured") -and
+                $_.Contains("After 2.0 KiB/s${dot}1 of 24 buckets measured") -and
+                $_.Contains('Observed peak change +1.0 KiB/s')
+        })
+        (Find-Element 'Process storage I/O history comparison') -and (Find-Element 'Current recording') -and
+            (Find-Element "PID 84${dot}Start time 71 ticks") -and (Find-Element "PID 42${dot}Start time 7 ticks") -and
+            (Find-Element "Before storage read rate history${dot}Peak 2.0 KiB/s") -and
+            (Find-Element "After storage read rate history${dot}Peak 1.0 KiB/s") -and $write
+    }
+    if ([IO.File]::Exists($file)) { throw 'Comparing required saving the current recording' }
     Click-Button $save
     $dialog = Wait-OwnedDialog 'Save process storage I/O history'
     $null = Wait-Until 'enter the process recording path' {
@@ -109,6 +148,12 @@ try {
     if ($report.recording_seconds -ne 5 -or $report.process.pid -ne 42 -or
         $report.buckets[-1].read_bytes_per_second -ne 1024 -or $report.buckets[-1].write_bytes_per_second -ne 2048) {
         throw 'The saved recording differs from the inspection'
+    }
+    Click-Button 'Return to process storage recording'
+    $null = Wait-Until 'Back restores the same recording' {
+        (Find-Element 'Process storage I/O recording') -and
+            (Find-Element "Storage write rate history${dot}Peak 2.0 KiB/s") -and
+            !(Find-Element 'Current recording')
     }
     Click-Button 'Return to SSH Health'
     $null = Wait-Until 'the completed process recording remains in Health after saving' {

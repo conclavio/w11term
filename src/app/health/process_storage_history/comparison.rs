@@ -1,9 +1,10 @@
 use super::*;
 use w11term::ssh::health::process_io::history::Coverage;
 
-pub(super) fn view(before: &SavedHistory, after: &SavedHistory) -> View {
-    let [before_read, before_write] = series(&before.report.buckets);
-    let [after_read, after_write] = series(&after.report.buckets);
+pub(super) fn view(baseline: &SavedHistory, after: &Report, after_path: Option<&Path>) -> View {
+    let before = &baseline.report;
+    let [before_read, before_write] = series(&before.buckets);
+    let [after_read, after_write] = series(&after.buckets);
     let scale = [before_read, before_write, after_read, after_write]
         .into_iter()
         .flatten()
@@ -34,7 +35,10 @@ pub(super) fn view(before: &SavedHistory, after: &SavedHistory) -> View {
     let mut rows = vec![
         KeyedView::new(
             "sources",
-            pair(side("Before", before), side("After", after)),
+            pair(
+                side("Before", Some(&baseline.path), before),
+                side("After", after_path, after),
+            ),
         ),
         KeyedView::new(
             "scale",
@@ -46,7 +50,7 @@ pub(super) fn view(before: &SavedHistory, after: &SavedHistory) -> View {
             let chart = |label, points| {
                 plot(label, points, scale).unwrap_or_else(|| detail(label, "No measured rates"))
             };
-            let coverage = [before, after].map(|side| side.report.coverage(direction));
+            let coverage = [before, after].map(|side| side.coverage(direction));
             KeyedView::new(
                 key,
                 StackPanel::new().spacing(4.0).children((
@@ -61,8 +65,8 @@ pub(super) fn view(before: &SavedHistory, after: &SavedHistory) -> View {
         caption("5-second buckets aligned by age within each history"),
     ));
     rows.extend((0..HISTORY_SLOTS).map(|index| {
-        let before = bucket_reading(before.report.buckets[index].as_ref());
-        let after = bucket_reading(after.report.buckets[index].as_ref());
+        let before = bucket_reading(before.buckets[index].as_ref());
+        let after = bucket_reading(after.buckets[index].as_ref());
         KeyedView::new(
             format!("bucket-{index}"),
             StackPanel::new().spacing(2.0).children((
@@ -77,10 +81,15 @@ pub(super) fn view(before: &SavedHistory, after: &SavedHistory) -> View {
         .keyed_children(rows)
 }
 
-fn side(label: &str, history: &SavedHistory) -> View {
+fn side(label: &str, path: Option<&Path>, report: &Report) -> View {
     let heading = KeyedView::new("side", TextBlock::new().text(label));
+    let source = path
+        .is_none()
+        .then(|| KeyedView::new("source", caption("Current recording")));
     StackPanel::new().spacing(4.0).keyed_children(
-        std::iter::once(heading).chain(metadata(Some(&history.path), &history.report)),
+        std::iter::once(heading)
+            .chain(source)
+            .chain(metadata(path, report)),
     )
 }
 

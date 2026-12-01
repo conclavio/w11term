@@ -393,7 +393,7 @@ impl TerminalApp {
                         Completed::Health(report) => self.open_recorded_health_history(report, ctx),
                         Completed::Process(report) => {
                             self.health.saved = Some(saved::ViewState::ProcessStorageHistory(
-                                process_storage_history::State::Recording(ticket, report),
+                                process_storage_history::State::recording(ticket, report),
                             ));
                         }
                     }
@@ -402,9 +402,7 @@ impl TerminalApp {
             Action::ReturnFromInspection(visit) => {
                 let current = match &self.health.saved {
                     Some(saved::ViewState::History(state)) => state.recording_visit(),
-                    Some(saved::ViewState::ProcessStorageHistory(
-                        process_storage_history::State::Recording(ticket, _),
-                    )) => Some(ticket),
+                    Some(saved::ViewState::ProcessStorageHistory(state)) => state.recording_visit(),
                     _ => None,
                 };
                 if current.is_some_and(|current| Arc::ptr_eq(current, &visit)) {
