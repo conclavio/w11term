@@ -68,6 +68,7 @@ pub(super) enum Purpose {
     SshLoginReport(String),
     SshLogSnapshot,
     SshLogMatches,
+    SshLogMatchContext,
     SshLogComparison,
     SshLogComparisonArchive,
     SshHealthSnapshot,
@@ -1141,6 +1142,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLoginReport(_)
             | Purpose::SshLogSnapshot
             | Purpose::SshLogMatches
+            | Purpose::SshLogMatchContext
             | Purpose::SshLogComparison
             | Purpose::SshLogComparisonArchive
             | Purpose::SshHealthSnapshot
@@ -1211,6 +1213,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshLogMatches => {
                         (w!("Save SSH log matches"), "ssh-log-matches.txt", w!("txt"))
                     }
+                    Purpose::SshLogMatchContext => (
+                        w!("Save SSH log matches with context"),
+                        "ssh-log-context.txt",
+                        w!("txt"),
+                    ),
                     Purpose::SshLogComparison => (
                         w!("Export SSH log comparison"),
                         "ssh-log-comparison.md",

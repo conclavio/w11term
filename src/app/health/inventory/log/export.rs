@@ -1,12 +1,15 @@
 use super::*;
 use std::io::{self, BufWriter, Write};
-use w11term::ssh::health::log_snapshot::{Clock, Header, MAGIC, Scope, invocation_source};
+use w11term::ssh::health::log_snapshot::{
+    Clock, Header, MAGIC, Scope, context::MatchContext, invocation_source,
+};
 
 impl SaveKind {
     fn label(self) -> &'static str {
         match self {
             Self::Snapshot => "Save log snapshot…",
             Self::Matches => "Save matches…",
+            Self::MatchContext => "Save with context…",
         }
     }
 
@@ -14,6 +17,7 @@ impl SaveKind {
         match self {
             Self::Snapshot => text_export::Subject::SshLogSnapshot,
             Self::Matches => text_export::Subject::SshLogMatches,
+            Self::MatchContext => text_export::Subject::SshLogMatchContext,
         }
     }
 }
@@ -37,6 +41,7 @@ struct Content {
 struct Search {
     query: Query,
     hits: SearchHits,
+    with_context: bool,
 }
 
 impl Capture {
@@ -46,10 +51,10 @@ impl Capture {
             snapshot,
             search,
         } = &self.content;
-        let title = if search.is_some() {
-            "w11term SSH log matches"
-        } else {
-            MAGIC
+        let title = match search {
+            Some(search) if search.with_context => "w11term SSH log matches with context",
+            Some(_) => "w11term SSH log matches",
+            None => MAGIC,
         };
         writeln!(output, "{title}")?;
         let header = Header {
@@ -173,6 +178,10 @@ impl Search {
                 index.long_lines
             )?;
         }
+        if self.with_context {
+            self.write_context(&mut output, snapshot, timestamps)?;
+            return output.flush();
+        }
         writeln!(output, "\nLine\tText")?;
         match (&snapshot.lines, &self.hits) {
             (Lines::InMemory(lines), SearchHits::InMemory(hits)) => {
@@ -195,6 +204,34 @@ impl Search {
         }
         output.flush()
     }
+
+    fn write_context(
+        &self,
+        output: &mut impl Write,
+        snapshot: &Snapshot,
+        timestamps: TimestampFormat,
+    ) -> io::Result<()> {
+        let mut report = MatchContext::new(output)?;
+        match (&snapshot.lines, &self.hits) {
+            (Lines::InMemory(lines), SearchHits::InMemory(hits)) => {
+                let mut hits = hits.iter().peekable();
+                for (line, text) in lines.iter().enumerate() {
+                    let matched = hits.next_if(|hit| hit.line == line).is_some();
+                    report.push(
+                        snapshot.first + line + 1,
+                        &timestamps.for_line(text),
+                        matched,
+                        false,
+                    )?;
+                }
+                Ok(())
+            }
+            (Lines::Indexed(index), SearchHits::Indexed(hits)) => {
+                index.write_match_context(&mut report, hits, timestamps, snapshot.first)
+            }
+            _ => Err(io::Error::other("The original log matches are unavailable")),
+        }
+    }
 }
 
 impl Document {
@@ -204,7 +241,7 @@ impl Document {
         }
         let search = match kind {
             SaveKind::Snapshot => None,
-            SaveKind::Matches => {
+            SaveKind::Matches | SaveKind::MatchContext => {
                 let matches = self
                     .matches
                     .as_ref()
@@ -212,6 +249,7 @@ impl Document {
                 Some(Search {
                     query: self.query.clone(),
                     hits: matches.hits.clone(),
+                    with_context: kind == SaveKind::MatchContext,
                 })
             }
         };
@@ -260,7 +298,7 @@ impl TerminalApp {
             return;
         }
         let capture = match &self.health.saved {
-            Some(saved::ViewState::Log(state)) if kind == SaveKind::Matches => {
+            Some(saved::ViewState::Log(state)) if kind != SaveKind::Snapshot => {
                 state.export_source().and_then(|(header, document)| {
                     document
                         .capture(visit, kind)
@@ -349,6 +387,7 @@ mod tests {
         document.matches = Some(Matches::new(hits));
         let visit = document.visit();
         let content = document.capture(&visit, SaveKind::Matches).unwrap();
+        let with_context = document.capture(&visit, SaveKind::MatchContext).unwrap();
         document.invalidate_search();
         assert!(document.capture(&visit, SaveKind::Matches).is_none());
         document.replace(Snapshot::new("a newer log"));
@@ -373,6 +412,23 @@ mod tests {
         assert_eq!(
             body,
             "Line\tText\n218\t2026-07-01T00:05:00Z failed to open 雪\n220\tfailed again\n"
+        );
+        let capture = Capture {
+            content: with_context,
+            ..capture
+        };
+        let mut output = Vec::new();
+        capture.write(&mut output).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        let (header, body) = output.split_once("\n\n").unwrap();
+        assert!(header.starts_with("w11term SSH log matches with context\n"));
+        assert!(header.contains("Context · 3 lines before and after"));
+        assert_eq!(
+            body,
+            concat!(
+                "Line\tKind\tShortened\tText\n218\tmatch\tno\t2026-07-01T00:05:00Z failed to open 雪\n",
+                "219\tcontext\tno\tnoise\n220\tmatch\tno\tfailed again\n221\tcontext\tno\tFAILED\n",
+            )
         );
     }
 

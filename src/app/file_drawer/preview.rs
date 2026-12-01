@@ -1162,13 +1162,14 @@ impl FileDrawer {
         &mut self,
         serial: u64,
         endpoint: String,
+        with_context: bool,
     ) -> Option<log_document::MatchExport> {
         self.preview
             .as_mut()
             .filter(|preview| preview.serial == serial)?
             .log
             .as_mut()?
-            .capture_matches(endpoint)
+            .capture_matches(endpoint, with_context)
     }
 
     pub(super) fn finish_preview(&mut self, serial: u64, reply: Result<Value, String>) {

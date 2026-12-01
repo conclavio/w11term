@@ -12,6 +12,7 @@ use std::{
 pub mod archive;
 pub mod capture;
 pub mod comparison;
+pub mod context;
 pub mod file;
 pub mod grouping;
 pub mod text;

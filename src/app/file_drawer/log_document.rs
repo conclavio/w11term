@@ -10,7 +10,7 @@ use std::{
 use w11term::{
     diagnostic_text::safe_text,
     sftp::{LogChange, LogOutput, LogReport, LogVersion},
-    ssh::health::log_snapshot::Clock,
+    ssh::health::log_snapshot::{Clock, context::MatchContext, text::log_line},
 };
 
 const POLL_MS: u32 = 1500;
@@ -28,7 +28,7 @@ pub enum Action {
     MatchResultsPage(bool),
     MatchResultsReady(Result<Arc<ListedMatches>, String>),
     OpenMatchResult(usize),
-    SaveMatches,
+    SaveMatches(bool),
     MatchesSaved(Option<String>),
     LineInput(String),
     GoToLine,
@@ -575,7 +575,11 @@ impl Document {
             && (self.has_current_match() || (self.show_match_list && self.match_list.is_some()))
     }
 
-    pub(super) fn capture_matches(&mut self, endpoint: String) -> Option<MatchExport> {
+    pub(super) fn capture_matches(
+        &mut self,
+        endpoint: String,
+        with_context: bool,
+    ) -> Option<MatchExport> {
         if !self.can_save_matches() {
             return None;
         }
@@ -589,6 +593,7 @@ impl Document {
             snapshot,
             query: self.query.clone(),
             timestamps: self.timestamps,
+            with_context,
         })
     }
 
@@ -695,7 +700,7 @@ impl Document {
                                     button(
                                         SAVE_MATCHES,
                                         self.can_save_matches(),
-                                        Action::SaveMatches,
+                                        Action::SaveMatches(false),
                                     ),
                                 )),
                         ),
@@ -703,7 +708,17 @@ impl Document {
                     if self.show_match_list {
                         fields.push(KeyedView::new(
                             "back-to-log",
-                            button("Back to log", ready, Action::CloseMatchResults),
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(6.0)
+                                .children((
+                                    button("Back to log", ready, Action::CloseMatchResults),
+                                    button(
+                                        "Save with context…",
+                                        self.can_save_matches(),
+                                        Action::SaveMatches(true),
+                                    ),
+                                )),
                         ));
                         if let Some(list) = &self.match_list {
                             fields.push(KeyedView::new(
@@ -939,6 +954,7 @@ pub(super) struct MatchExport {
     snapshot: Snapshot,
     query: Query,
     timestamps: TimestampFormat,
+    with_context: bool,
 }
 
 impl MatchExport {
@@ -952,7 +968,12 @@ impl MatchExport {
             TimestampFormat::Windows => Clock::Windows,
             TimestampFormat::Server => Clock::Original,
         };
-        writeln!(output, "w11term SSH log matches")?;
+        let title = if self.with_context {
+            "w11term SSH log matches with context"
+        } else {
+            "w11term SSH log matches"
+        };
+        writeln!(output, "{title}")?;
         writeln!(output, "SSH {}", safe_text(&self.endpoint))?;
         writeln!(output, "SFTP log {}", safe_text(&self.path))?;
         writeln!(
@@ -975,23 +996,42 @@ impl MatchExport {
                 self.snapshot.stats.long_lines
             )?;
         }
-        writeln!(output, "\nLine\tText")?;
         // Appends can extend this same temporary file after the dialog opens.
         // Read only the prefix and search options captured at the click.
-        self.snapshot
+        let index = self
+            .snapshot
             .index
             .lock()
-            .map_err(|_| anyhow!("Log index unavailable"))?
-            .visit_matching_prefix(
+            .map_err(|_| anyhow!("Log index unavailable"))?;
+        let pattern = self.query.compile()?;
+        let cancel = TransferCancel::default();
+        if self.with_context {
+            let mut context = MatchContext::new(&mut output)?;
+            index.visit_prefix(
                 self.snapshot.version.bytes,
-                &self.query.compile()?,
+                &cancel,
+                |line, bytes, clipped| {
+                    let decoded = String::from_utf8_lossy(bytes);
+                    let displayed = self.timestamps.for_line(&decoded);
+                    let matched = !clipped && pattern.is_match(&displayed);
+                    let text = log_line(displayed.as_bytes());
+                    context.push(line, &text, matched, clipped)?;
+                    Ok(())
+                },
+            )?;
+        } else {
+            writeln!(output, "\nLine\tText")?;
+            index.visit_matching_prefix(
+                self.snapshot.version.bytes,
+                &pattern,
                 self.timestamps,
-                &TransferCancel::default(),
+                &cancel,
                 |line, text| {
                     writeln!(output, "{line}\t{text}")?;
                     Ok(())
                 },
             )?;
+        }
         output.flush()?;
         Ok(())
     }

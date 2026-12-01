@@ -63,9 +63,10 @@ pub(super) fn view(
     let results = &document.results;
     let visit = document.visit.clone();
     let dispatch = move |action| message(super::super::Action::Document(visit.clone(), action));
-    let button = |label: &str, action: Action| {
+    let button = |label: &str, enabled, action: Action| {
         let send = dispatch.clone();
         Button::new()
+            .is_enabled(enabled)
             .on_click(ctx.callback(move |_| send(action.clone())))
             .content(label)
     };
@@ -75,8 +76,13 @@ pub(super) fn view(
             .orientation(Orientation::Horizontal)
             .spacing(6.0)
             .children((
-                button("Back to log", Action::CloseMatchResults),
+                button("Back to log", true, Action::CloseMatchResults),
                 document.save_button(SaveKind::Matches, save_allowed, ctx),
+                button(
+                    "Save with context…",
+                    save_allowed,
+                    Action::Save(SaveKind::MatchContext),
+                ),
             )),
     )];
     if let Some(page) = &results.page {
@@ -103,7 +109,7 @@ pub(super) fn view(
         if results.page.is_none() && results.request.is_none() {
             body.push(KeyedView::new(
                 "result-retry",
-                button("Retry", Action::ShowMatchResults),
+                button("Retry", true, Action::ShowMatchResults),
             ));
         }
     }

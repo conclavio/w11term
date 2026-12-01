@@ -64,16 +64,17 @@ function Go-ToLine([string]$Number) {
     Click 'Go to line'
 }
 
-function Save-MatchesTo([IntPtr]$Dialog, [string]$Path) {
+function Save-MatchesTo([IntPtr]$Dialog, [string]$Path, [switch]$WithContext) {
+    $suggested = if ($WithContext) { 'ssh-log-context.txt' } else { 'ssh-log-matches.txt' }
     $null = Wait-Until 'choose the match report destination' {
-        [FixtureDialog]::SetFilename($Dialog, $Path, 'ssh-log-matches.txt')
+        [FixtureDialog]::SetFilename($Dialog, $Path, $suggested)
     }
     $null = Wait-Until 'accept the match report destination' { [FixtureDialog]::ClickButton($Dialog, 1) }
     $saved = Wait-Until 'the complete match report exists' {
         if ([IO.File]::Exists($Path)) { [IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false, $true)) }
     }
     $notice = @{ Text = '' }
-    $prefix = 'Saved SSH log matches to '
+    $prefix = if ($WithContext) { 'Saved SSH log matches with context to ' } else { 'Saved SSH log matches to ' }
     try {
         $null = Wait-Until 'the log dialog reports the completed export' {
             $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
@@ -183,6 +184,22 @@ try {
         "9999`t" + (Shown-Time $summer) + " ERROR [redacted] late marker`n"
     if ($rows -cne $expectedRows) {
         throw "The report omitted a match on another page or included live output: $rows"
+    }
+    Click ('Save with context' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH log matches with context'
+    $export = Save-MatchesTo $dialog (Join-Path $State 'local-context.txt') -WithContext
+    $header, $rows = $export -split "\n\n", 2
+    $body = @($rows.TrimEnd("`n") -split "\n")
+    $numbers = ($body | Select-Object -Skip 1 | ForEach-Object { ($_ -split "`t", 2)[0] }) -join ','
+    if (!$header.Contains('w11term SSH log matches with context') -or
+        !$header.Contains('Captured 10000 lines') -or
+        !$header.Contains("Context${dot}3 lines before and after") -or
+        $numbers -cne '1,2,3,4,9996,9997,9998,9999,10000' -or
+        $body[0] -cne "Line`tKind`tShortened`tText" -or
+        $body[1] -cne ("1`tmatch`tno`t" + (Shown-Time $winter) + ' ERROR [redacted] early marker') -or
+        $body[-2] -cne ("9999`tmatch`tno`t" + (Shown-Time $summer) + ' ERROR [redacted] late marker') -or
+        $body[-1] -cne "10000`tcontext`tno`tend-of-log") {
+        throw 'The context report changed the match text or included uncaptured live output'
     }
     Click 'Back to log'
 

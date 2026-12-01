@@ -71,10 +71,12 @@ pub enum Subject {
     SshLoginReport(u64),
     SshLogSnapshot,
     SshLogMatches,
+    SshLogMatchContext,
     SftpLogMatches {
         pane: u64,
         generation: u64,
         serial: u64,
+        with_context: bool,
     },
     SshLogComparison,
     SshLogComparisonArchive,
@@ -129,7 +131,15 @@ impl Subject {
             Self::SshGroupDefinition => "SSH group definition".into(),
             Self::SshLoginReport(_) => "SSH login report".into(),
             Self::SshLogSnapshot => "SSH log snapshot".into(),
-            Self::SshLogMatches | Self::SftpLogMatches { .. } => "SSH log matches".into(),
+            Self::SshLogMatches
+            | Self::SftpLogMatches {
+                with_context: false,
+                ..
+            } => "SSH log matches".into(),
+            Self::SshLogMatchContext
+            | Self::SftpLogMatches {
+                with_context: true, ..
+            } => "SSH log matches with context".into(),
             Self::SshLogComparison => "SSH log comparison report".into(),
             Self::SshLogComparisonArchive => "SSH log comparison file".into(),
             Self::SshHealthSnapshot => "SSH Health snapshot".into(),
@@ -223,9 +233,15 @@ impl Subject {
                 file_picker::Purpose::SshLoginReport(format!("ssh-login-results-{sequence}.txt"))
             }
             Self::SshLogSnapshot => file_picker::Purpose::SshLogSnapshot,
-            Self::SshLogMatches | Self::SftpLogMatches { .. } => {
-                file_picker::Purpose::SshLogMatches
-            }
+            Self::SshLogMatches
+            | Self::SftpLogMatches {
+                with_context: false,
+                ..
+            } => file_picker::Purpose::SshLogMatches,
+            Self::SshLogMatchContext
+            | Self::SftpLogMatches {
+                with_context: true, ..
+            } => file_picker::Purpose::SshLogMatchContext,
             Self::SshLogComparison => file_picker::Purpose::SshLogComparison,
             Self::SshLogComparisonArchive => file_picker::Purpose::SshLogComparisonArchive,
             Self::SshHealthSnapshot => file_picker::Purpose::SshHealthSnapshot,
@@ -399,6 +415,7 @@ impl TerminalApp {
                     pane,
                     generation,
                     serial,
+                    ..
                 } = subject
                 {
                     self.finish_sftp_log_matches(

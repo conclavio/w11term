@@ -118,6 +118,7 @@ pub enum Action {
 pub enum SaveKind {
     Snapshot,
     Matches,
+    MatchContext,
 }
 
 struct Pending {

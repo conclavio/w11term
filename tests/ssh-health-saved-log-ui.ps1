@@ -123,6 +123,29 @@ try {
                     "20001`t$last WARNING last archived event`n")) {
         throw 'Offline match export changed the original numbering, timestamp format, or line content'
     }
+    Click-Snapshot 'Show matches'
+    Click-Snapshot ('Save with context' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH log matches with context'
+    $contextPath = Join-Path $State 'archived-context.txt'
+    $null = Wait-Until 'choose the context report path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $contextPath) -or
+            [FixtureDialog]::SetFilename($dialog, $contextPath, 'ssh-log-context.txt')
+    }
+    $null = Wait-Until 'save the context report' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $report = Wait-Until 'the context report is written' {
+        if ([IO.File]::Exists($contextPath)) { [IO.File]::ReadAllText($contextPath) }
+    }
+    $header, $rows = $report -split "\n\n", 2
+    $body = @($rows.TrimEnd("`n") -split "\n")
+    $expectedNumbers = '1,2,3,4,19998,19999,20000,20001'
+    $numbers = ($body | Select-Object -Skip 1 | ForEach-Object { ($_ -split "`t", 2)[0] }) -join ','
+    if (!$header.Contains('w11term SSH log matches with context') -or
+        !$header.Contains("Context${dot}3 lines before and after") -or ($numbers -cne $expectedNumbers) -or
+        $body[0] -cne "Line`tKind`tShortened`tText" -or
+        $body[1] -cne "1`tmatch`tno`t$first INFO first archived event" -or
+        $body[-1] -cne "20001`tmatch`tno`t$last WARNING last archived event") {
+        throw 'The offline context report changed source order, context scope, or timestamps'
+    }
 
     Open-SnapshotInPicker
     Check-LastPage

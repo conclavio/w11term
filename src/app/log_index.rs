@@ -215,18 +215,31 @@ impl Index {
         cancel: &TransferCancel,
         mut visit: impl FnMut(usize, &str) -> Result<()>,
     ) -> Result<()> {
-        let mut reader = self.reader_prefix(end)?;
-        let mut bytes = Vec::new();
-        let mut line = 0;
-        while !reader.fill_buf()?.is_empty() {
-            line += 1;
-            if !read_line(&mut reader, &mut bytes, LINE_LIMIT, cancel)? {
-                let decoded = String::from_utf8_lossy(&bytes);
+        self.visit_prefix(end, cancel, |line, bytes, clipped| {
+            if !clipped {
+                let decoded = String::from_utf8_lossy(bytes);
                 let text = timestamps.for_line(&decoded);
                 if pattern.is_match(&text) {
                     visit(line, &text)?;
                 }
             }
+            Ok(())
+        })
+    }
+
+    pub(super) fn visit_prefix(
+        &self,
+        end: u64,
+        cancel: &TransferCancel,
+        mut visit: impl FnMut(usize, &[u8], bool) -> Result<()>,
+    ) -> Result<()> {
+        let mut reader = self.reader_prefix(end)?;
+        let mut bytes = Vec::new();
+        let mut line = 0;
+        while !reader.fill_buf()?.is_empty() {
+            line += 1;
+            let clipped = read_line(&mut reader, &mut bytes, LINE_LIMIT, cancel)?;
+            visit(line, &bytes, clipped)?;
         }
         Ok(())
     }

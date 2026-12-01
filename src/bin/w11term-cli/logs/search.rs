@@ -10,6 +10,7 @@ use std::{
 use w11term::{
     sftp::TransferCancel,
     ssh::health::log_snapshot::{
+        context::excerpt_text,
         file::open_snapshot_file,
         text::{LINE_LIMIT, Query, TimestampFormat, log_line, read_line},
     },
@@ -26,7 +27,6 @@ pub(crate) const HELP: &str = concat!(
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 200;
 const MAX_CONTEXT_LINES: usize = 20;
-const CONTEXT_TEXT_LIMIT: usize = 2 * 1024;
 
 struct Options<'a> {
     path: &'a Path,
@@ -239,13 +239,7 @@ fn read_context(
             let clipped = read_line(reader, &mut bytes, LINE_LIMIT, cancel)?;
             let text = log_line(&bytes);
             let text = timestamps.for_line(&text);
-            let shortened = clipped || text.len() > CONTEXT_TEXT_LIMIT;
-            let text = if shortened {
-                let limit = (CONTEXT_TEXT_LIMIT - '…'.len_utf8()).min(text.len());
-                format!("{}…", &text[..text.floor_char_boundary(limit)])
-            } else {
-                text.into_owned()
-            };
+            let (text, shortened) = excerpt_text(&text, clipped);
             let matched = report
                 .matches
                 .binary_search_by_key(&line, |entry| entry.line)

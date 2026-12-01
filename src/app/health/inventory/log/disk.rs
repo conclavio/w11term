@@ -13,7 +13,10 @@ use std::{
 use tokio::sync::oneshot;
 use w11term::{
     sftp::TransferCancel,
-    ssh::health::log_snapshot::text::{log_line, write_log},
+    ssh::health::log_snapshot::{
+        context::MatchContext,
+        text::{log_line, write_log},
+    },
 };
 
 pub(super) struct Snapshot {
@@ -188,6 +191,36 @@ impl Snapshot {
             return Err(io::Error::other("The original log matches are unavailable"));
         }
         Ok(())
+    }
+
+    pub(super) fn write_match_context(
+        &self,
+        output: &mut MatchContext<'_, impl Write>,
+        matches: &Matches,
+        timestamps: TimestampFormat,
+        dropped: usize,
+    ) -> io::Result<()> {
+        let index = self
+            .index
+            .lock()
+            .map_err(|_| io::Error::other("Log index unavailable"))?;
+        index
+            .visit_lines(
+                0..self.len,
+                LINE_LIMIT,
+                &TransferCancel::default(),
+                |line, bytes, clipped| {
+                    let text = log_line(bytes);
+                    output.push(
+                        dropped + line + 1,
+                        &timestamps.for_line(&text),
+                        matches.lines.contains(line),
+                        clipped,
+                    )?;
+                    Ok(())
+                },
+            )
+            .map_err(io::Error::other)
     }
 }
 

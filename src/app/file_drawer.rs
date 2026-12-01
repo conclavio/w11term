@@ -3912,7 +3912,7 @@ impl TerminalApp {
                     outcome = TransferOutcome::Cancelled;
                 }
                 ClosePreview(_, _, serial) => files.close_preview(serial),
-                Log(_, generation, serial, log_document::Action::SaveMatches)
+                Log(_, generation, serial, log_document::Action::SaveMatches(with_context))
                     if generation == files.generation
                         && may_open_dialog
                         && self.export.pending.is_none() =>
@@ -3921,8 +3921,8 @@ impl TerminalApp {
                         let (host, user, port, _) = connection.verified_endpoint();
                         let endpoint = w11term::diagnostic_text::ssh_endpoint(user, host, port);
                         log_match_export = files
-                            .capture_log_matches(serial, endpoint)
-                            .map(|capture| (generation, serial, capture));
+                            .capture_log_matches(serial, endpoint, with_context)
+                            .map(|capture| (generation, serial, with_context, capture));
                     }
                 }
                 Log(_, generation, serial, action) if generation == files.generation => {
@@ -4873,12 +4873,13 @@ impl TerminalApp {
                 context,
             );
         }
-        if let Some((generation, serial, capture)) = log_match_export {
+        if let Some((generation, serial, with_context, capture)) = log_match_export {
             self.begin_text_export(
                 text_export::Subject::SftpLogMatches {
                     pane,
                     generation,
                     serial,
+                    with_context,
                 },
                 move |file| capture.write(file),
                 context,
