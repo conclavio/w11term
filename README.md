@@ -1066,6 +1066,8 @@ When each peak has a matching connected SSH pane in this window, **Compare peak 
 
 Choose **Find services in peak windows** to fill the service field from names seen in either journal. The suggestions identify which side recorded each unit. Type part of a name to narrow the list, or enter a full unit directly.
 
+Select a severity such as **Warnings and above** to apply the same cutoff to both journal queries before capture. This works for system and service journals. The comparison records the cutoff in both snapshots and restores the selector when you return to the Health comparison.
+
 Choose **Save reopenable SSH Health history comparison…** to keep both recordings and their displayed Before and After order in one JSON file. Reopen it from **Open saved diagnostic…**, recent diagnostics, or with `w11term --open-health-history-comparison PATH`. The archive still opens after the original files move.
 
 Choose **Export history comparison as Markdown…** to share the peak values, sample counts, and changes with the currently displayed Before and After order. The report covers every resource group and follows **Changes only**. It includes the source filenames and the Windows-local date, time, and offset of each peak.
@@ -1108,6 +1110,8 @@ Choose **Journal for this invocation** to see entries from the selected service 
 
 Choose **Recent service runs** to open an earlier invocation’s journal. The picker lists up to 20 runs with journal times in the Windows client’s time zone and shows the offset in effect at each timestamp. On hosts without a usable invocation list, it groups the latest 2,048 journal records and labels those times as observations. Select a run to open its journal, then choose **Back to service runs** to return to the picker. [journalctl invocation listing](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)
 
+Select two runs as **Before** and **After**, then choose **Compare run journals** to read up to 200 recent entries from each invocation. The picker starts with the preceding and latest recorded runs. Choose a severity cutoff to apply it to both queries before capture. The SSH log comparison records each exact invocation ID and cutoff and supports opening original entries and saving a reopenable comparison. **Back to service runs** restores the run order and cutoff.
+
 Choose **Dependencies** to see a service’s directly related units as reported by the running systemd manager. Each row shows how the unit is related, such as `Requires`, `RequiredBy`, or the ordering relationship `After`. Filter by unit or relationship, select a service to inspect it, then choose **Back to dependencies** to return to the same page and filter. [systemd unit relationships](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#Mapping%20of%20unit%20properties%20to%20their%20inverses)
 
 Choose **Timers** beside **System journal** to list the timers loaded by the system manager. The list shows the next scheduled trigger and last reported trigger in the Windows client’s time zone, with the offset in effect at each timestamp. Filter by timer name or activated unit. Select an activated service to open its journal and use **Back to timers** to restore the list and filter. The host’s `systemctl` needs to support JSON timer listings. [systemctl timer listings](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html)
@@ -1116,7 +1120,7 @@ The list and journal run as read-only requests on sibling channels of the pane�
 
 Choose **System journal** above the service list to browse host-wide entries from system services and the kernel. You can search, follow, load a time range, and save a snapshot using the same controls. [journalctl system journal](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html#--system)
 
-The system journal defaults to **All severities**. Choose a threshold such as **Warnings and above** to filter by the journal's recorded priority. The filter applies to recent entries, the selected time range, and live follow. Changing it while following restarts the stream with the new threshold. Saved snapshots include the severity of the captured entries. [journalctl priority filters](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html#--priority=)
+System, service, and invocation journals default to **All severities**. Choose a threshold such as **Warnings and above** to filter by the journal's recorded priority. The filter applies to recent entries, the selected time range, and live follow. Changing it while following restarts the stream with the new threshold. Saved snapshots record the cutoff. [journalctl priority filters](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html#--priority=)
 
 Expand **Journal boots** to list up to 64 retained boots, newest first. The picker shows the time of each boot's first journal entry in the Windows client's time zone. Select a boot to narrow recent entries or the current time range. You can combine it with a severity filter. The selected boot is identified by its journal ID, which is included in saved snapshots. Choose **All boots** for live follow. [journalctl boot list and filters](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html#--list-boots)
 
@@ -1158,7 +1162,7 @@ Run `w11term-cli compare-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle to pr
 
 Run `w11term-cli ssh-health-log --pane ID --output-file snapshot.txt` to capture logs from an already connected SSH pane. Use `--last 15m` for an elapsed window or `--today` for the Windows client's local calendar day. Pass `--command-id` and its connection generation to use the time window of a completed shell command. The capture uses a separate SSH channel and leaves the window and sidebar alone. Log entries and range bounds use the Windows client’s time zone by default, with the offset for each date. The output opens in Diagnostics and works with the offline comparison and check commands. [Capture options](CONTROL.md#capture-ssh-log-snapshots)
 
-Add `--boot BOOT_ID` to either a system journal or `--service UNIT` capture to select a Linux boot. You can pass the boot ID from a saved SSH Health history directly.
+Add `--boot BOOT_ID` to either a system journal or `--service UNIT` capture to select a Linux boot. You can pass the boot ID from a saved SSH Health history directly. Add `--invocation ID` to a service capture to select a single run by its ID in SSH Health service details.
 
 Use `w11term-cli check-ssh-logs` in CI to limit new or missing messages and increases or decreases in message frequency. [Exit codes and capture coverage](CONTROL.md#check-ssh-log-limits)
 

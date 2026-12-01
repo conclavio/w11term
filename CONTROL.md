@@ -1805,7 +1805,9 @@ For a Linux triage comparison bundle, use `open-diagnostic --window ID --kind tr
 
 Run `w11term-cli ssh-health-log --pane ID --output-file PATH` against an already connected Linux SSH pane. It reads through a separate SSH channel and leaves focus and the sidebar alone. Use `--connection-generation N` to pin the request to the authenticated connection from `wait-ssh-connected`. The command writes a new UTF-8 snapshot atomically and returns `pane`, `connection_generation`, `endpoint`, `source`, and `snapshot_path`. Existing files are protected.
 
-The default source is the system journal. Use `--service UNIT` for a specific systemd service or `--container FULL_ID` for Docker. Both journal sources accept `--boot BOOT_ID`. Supply the 32-digit hexadecimal ID from the journal or the hyphenated `boot_id` from an SSH Health capture. The snapshot records the ID in hexadecimal without hyphens. The system journal also accepts `--severity all|notice|warning|error|critical`.
+The default source is the system journal. Use `--service UNIT` for a specific systemd service or `--container FULL_ID` for Docker. Both journal sources accept `--boot BOOT_ID` and `--severity all|notice|warning|error|critical`. Supply the 32-digit hexadecimal ID from the journal or the hyphenated `boot_id` from an SSH Health capture. The snapshot records the ID in hexadecimal without hyphens.
+
+Add `--invocation ID` to `--service UNIT` to capture one systemd service run. Use the nonzero 32-digit hexadecimal invocation ID from SSH Health service details. Boot, severity, and time or command ranges also apply to an invocation capture. The saved snapshot and its receipt identify the unit and invocation.
 
 The default query asks for the latest 200 entries with a 256 KiB output limit. Supply both `--from` and `--before` for an inclusive start and exclusive end. A range has a 30-second deadline and a 128 MiB output limit. Plain dates and times use the Windows client's time zone. Include an offset for an hour that occurs twice. Recognized log timestamps and both range bounds carry the offset Windows applied at each instant. Use `--original-timestamps` to keep the server's log entry timestamps.
 
@@ -1817,12 +1819,13 @@ For a completed shell command, use `--command-id ID` with the pane and connectio
 w11term-cli ssh-health-log --pane 4 --journal --severity warning --output-file recent.txt
 w11term-cli ssh-health-log --pane 4 --journal --severity warning --last 15m --output-file last-15m.txt
 w11term-cli ssh-health-log --pane 4 --service worker.service --today --output-file today.txt
+w11term-cli ssh-health-log --pane 4 --service worker.service --invocation 0123456789abcdef0123456789abcdef --severity warning --output-file run.txt
 w11term-cli ssh-health-log --pane 4 --service worker.service --boot 9bad41f7-3825-4cc5-b7e9-28eba53a1615 --output-file previous-boot.txt
 w11term-cli ssh-health-log --pane 4 --service worker.service --from '2026-11-01 01:30:00 -07:00' --before '2026-11-01 01:30:00 -08:00' --output-file fallback.txt
 w11term-cli ssh-health-log --pane 4 --connection-generation 2 --command-id 37 --service worker.service --output-file deploy-37.txt
 ```
 
-The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connection_generation`, an absolute `output_file`, and `options`. The `options.source` object has a `kind` of `journal`, `service`, or `container`. The `service` source requires `unit`, and the `container` source requires `id`. Both journal sources accept optional `boot`, and `journal` accepts optional `severity`. The optional `options.range` object takes absolute Unix seconds in `from` and `before`. The CLI resolves `--last` and `--today` into this same object. To use a command, pass `command_id` and `connection_generation` on the request and omit `options.range`. The optional `options.original_timestamps` defaults to false.
+The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connection_generation`, an absolute `output_file`, and `options`. The `options.source` object has a `kind` of `journal`, `service`, or `container`. The `service` source requires `unit` and accepts optional `invocation`. The `container` source requires `id`. Both journal sources accept optional `boot` and `severity`. The optional `options.range` object takes absolute Unix seconds in `from` and `before`. The CLI resolves `--last` and `--today` into this same object. To use a command, pass `command_id` and `connection_generation` on the request and omit `options.range`. The optional `options.original_timestamps` defaults to false.
 
 #### SSH log comparison JSON
 
@@ -2263,6 +2266,8 @@ The Windows comparison view offers **Journal around Before peak** and **Journal 
 **Compare peak journals** matches each peak's recorded host, account, and port to a separate or shared connected pane in the current window. It uses the active pane for a matching endpoint, otherwise that endpoint needs exactly one matching background pane. Capture leaves the selected pane in place. The tool channels read each range in displayed order using each capture's boot ID when present. The resulting log comparison supports message filtering, original entry inspection, and saving a portable `.w11log` bundle. **Back to history comparison** cancels an in-progress collection or restores the original measurement from a completed result.
 
 Set **Peak journal source** to **Service journal** and enter an exact service instance, such as `worker@demo.service`, to query that unit on both sides. The history comparison keeps this choice when you return from the logs.
+
+The severity selector defaults to **All severities**. A narrower cutoff applies to both remote queries and is recorded in the resulting log comparison, including its saved archive. The history comparison keeps the selected cutoff when you return.
 
 **Find services in peak windows** scans the newest 2,048 journal entries for each peak's range and boot. Each suggestion identifies the side or sides where it was seen. The picker indicates when a scan reaches its limit or a source is unavailable. An exact service name can still be entered manually.
 

@@ -7,11 +7,14 @@ use std::{
 use w11term::{
     diagnostic_history::Kind,
     diagnostic_text::signed_delta,
-    ssh::health::saved::{
-        display,
-        history::{
-            Comparison, HistoryHeader, Measurement, RESOURCE_GROUPS as GROUPS, Resource, Unit,
-            format_sample_time as local_time,
+    ssh::health::{
+        JournalSeverity,
+        saved::{
+            display,
+            history::{
+                Comparison, HistoryHeader, Measurement, RESOURCE_GROUPS as GROUPS, Resource, Unit,
+                format_sample_time as local_time,
+            },
         },
     },
 };
@@ -36,7 +39,7 @@ pub enum Action {
     Save(Arc<()>, Export),
     SaveDiskBudget(Arc<()>, Arc<budgets::Request>),
     OpenPeakJournal(peak_journal::Request),
-    ComparePeakJournals(peak_journal::PairRequest, Option<String>),
+    ComparePeakJournals(peak_journal::PairRequest, Option<String>, JournalSeverity),
     FindPeakServices(peak_journal::PairRequest),
     PeakServicesFinished(Arc<()>, peak_journal::ServiceScan),
 }
@@ -858,8 +861,8 @@ impl TerminalApp {
                 );
             }
             Action::OpenPeakJournal(request) => self.open_comparison_peak_journal(request),
-            Action::ComparePeakJournals(request, unit) => {
-                self.open_comparison_peak_journal_pair(request, unit, ctx)
+            Action::ComparePeakJournals(request, unit, severity) => {
+                self.open_comparison_peak_journal_pair(request, unit, severity, ctx)
             }
             Action::FindPeakServices(request) => self.find_peak_journal_services(request, ctx),
             Action::PeakServicesFinished(ticket, scan) => {

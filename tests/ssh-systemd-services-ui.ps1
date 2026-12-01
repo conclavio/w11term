@@ -3,6 +3,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $trace = Join-Path $fixture 'services-trace'
@@ -12,9 +14,12 @@ $followTrace = Join-Path $fixture 'live-log-trace'
 $followOutput = Join-Path $fixture 'live-log-output'
 
 function Click-Service([string]$Name) {
+    $scroll = @{ scroll = $null }
     Invoke-Button (Wait-Until "enabled '$Name'" {
-        $item = Find-Element $Name $button -Visible
-        if ($item -and $item.Current.IsEnabled) { $item }
+        $item = Find-Element $Name $button
+        if (!$item -or !$item.Current.IsEnabled) { return }
+        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
+        else { $item }
     })
 }
 
@@ -39,6 +44,33 @@ function Get-ServiceDetails([string]$Section) {
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, "systemd-details-$Section")
     $element = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
     if ($element) { $element.Current.Name }
+}
+
+function Get-JournalSelection([string]$Name) {
+    $combo = [System.Windows.Automation.ControlType]::ComboBox
+    $selection = [System.Windows.Automation.SelectionPattern]::Pattern
+    if ($field = Find-Element $Name $combo) {
+        $field.GetCurrentPattern($selection).Current.GetSelection() | ForEach-Object { $_.Current.Name }
+    }
+}
+
+function Load-FixtureJournalRange {
+    Click-Service ('Time range' + [char]0x2026)
+    $rangeValue = [System.Windows.Automation.ValuePattern]::Pattern
+    (Wait-Until 'the journal range start' { Find-Element 'Log range from' }).GetCurrentPattern($rangeValue).SetValue('2026-07-01T00:05:00Z')
+    (Wait-Until 'the journal range end' { Find-Element 'Log range before' }).GetCurrentPattern($rangeValue).SetValue('2026-07-01T00:10:00Z')
+    Click-Service 'Load range'
+}
+
+function Save-FixtureJournal([string]$Path) {
+    Click-Service ('Save log snapshot' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH log snapshot'
+    $null = Wait-Until 'choose the filtered journal snapshot path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) -or
+            [FixtureDialog]::SetFilename($dialog, $Path, 'ssh-log-snapshot.txt')
+    }
+    $null = Wait-Until 'save the filtered snapshot' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the filtered snapshot was written' { [IO.File]::Exists($Path) }
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -242,8 +274,22 @@ try {
         Has-JournalText 'pinned invocation follow' 'Invocation journal'
     }
     Assert-LiveShell 'shell-during-invocation-follow/'
-    Click-Service 'Back to service details'
+    Select-NativeComboItem 'Journal severity' 'Warnings and above' -Close
     Wait-LiveLogClose $followTrace $invocationChannel
+    $invocationWarning = Wait-LiveLogChannel $followTrace 2
+    $null = Wait-Until 'the same invocation follows only warnings' {
+        (Find-Element 'Invocation ID 0123456789abcdef0123456789abcdef') -and
+            (Has-JournalText 'pinned invocation warning follow' 'Invocation journal') -and
+            !(Has-JournalText 'pinned invocation follow' 'Invocation journal')
+    }
+    Load-FixtureJournalRange
+    Wait-LiveLogClose $followTrace $invocationWarning
+    $null = Wait-Until 'the historical invocation range uses the warning cutoff' {
+        (Has-JournalText 'pinned invocation historical warning' 'Invocation journal') -and
+            !(Has-JournalText 'pinned invocation warning follow' 'Invocation journal')
+    }
+    Save-FixtureJournal (Join-Path $State 'filtered invocation journal.txt')
+    Click-Service 'Back to service details'
     $null = Wait-Until 'Back restores the service inspector' { Get-ServiceDetails 'runtime' }
     Click-Service 'Recent service runs'
     $older = 'ffffffffffffffffffffffffffffffff'
@@ -261,6 +307,48 @@ try {
     Click-Service 'Back to service runs'
     $null = Wait-Until 'Back restores the service run picker' {
         Find-Element "Journal for invocation $older" $button
+    }
+    $latest = '0123456789abcdef0123456789abcdef'
+    $olderChoice = "$started${dot}$older"
+    $latestChoice = "$finished${dot}$latest"
+    $null = Wait-Until 'the preceding run is Before and the latest run is After by default' {
+        (Get-JournalSelection 'Before service run') -ceq $olderChoice -and
+            (Get-JournalSelection 'After service run') -ceq $latestChoice
+    }
+    Select-NativeComboItem 'Before service run' $latestChoice -Close
+    $null = Wait-Until 'comparing the same run is disabled' {
+        $compare = Find-Element 'Compare run journals' $button
+        $compare -and !$compare.Current.IsEnabled -and (Get-JournalSelection 'Before service run') -ceq $latestChoice
+    }
+    Select-NativeComboItem 'After service run' $olderChoice -Close
+    Select-NativeComboItem 'Service run severity' 'Errors and above' -Close
+    $null = Wait-Until 'the comparison error cutoff is selected' {
+        (Get-JournalSelection 'Service run severity') -ceq 'Errors and above'
+    }
+    Click-Service 'Compare run journals'
+    $null = Wait-Until 'the comparison displays the two exact runs in the chosen order' {
+        (Find-Element "Before${dot}Before service run journal.txt") -and
+            (Find-Element "After${dot}After service run journal.txt") -and
+            (Find-Element "Systemd journal for worker@canonical.service${dot}Invocation $latest") -and
+            (Find-Element "Systemd journal for worker@canonical.service${dot}Invocation $older") -and
+            (Find-Element 'older service run error fixture') -and
+            @(Get-NativeTextLabels | Where-Object { $_ -ceq "Journal severity${dot}Errors and above" }).Count -eq 2
+    }
+    Assert-LiveShell 'shell-after-service-run-comparison/'
+    $archive = Join-Path $State 'service run comparison.w11log'
+    Invoke-Button (Get-ScrollableMenuAction 'Export log comparison' ('Save reopenable log comparison' + [char]0x2026) -VisibleItem)
+    $dialog = Wait-OwnedDialog 'Save SSH log comparison'
+    $null = Wait-Until 'choose the service run comparison archive path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $archive) -or
+            [FixtureDialog]::SetFilename($dialog, $archive, 'ssh-log-comparison.w11log')
+    }
+    $null = Wait-Until 'save the service run comparison archive' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the service run comparison archive is written' { [IO.File]::Exists($archive) }
+    Click-Service 'Back to service runs'
+    $null = Wait-Until 'the selected run order survives returning from the comparison' {
+        (Get-JournalSelection 'Before service run') -ceq $latestChoice -and
+            (Get-JournalSelection 'After service run') -ceq $olderChoice -and
+            (Get-JournalSelection 'Service run severity') -ceq 'Errors and above'
     }
     Click-Service 'Back to service details'
     Click-Service 'Dependencies'
@@ -302,7 +390,7 @@ try {
     }
     Assert-LiveShell 'shell-after-journal-denial/'
     Click-Service 'Follow log'
-    $firstChannel = Wait-LiveLogChannel $followTrace 2
+    $firstChannel = Wait-LiveLogChannel $followTrace 3
     $null = Wait-Until 'follow starts with the current tail' {
         (Find-Element 'Following live output') -and (Has-JournalText 'initial journal follow line')
     }
@@ -319,7 +407,7 @@ try {
     Click-Service 'Find'
     $null = Wait-Until 'retained journal lines are searchable' { Find-Element "Match 1 of 1${dot}line 2" }
     Click-Service 'Follow log'
-    $secondChannel = Wait-LiveLogChannel $followTrace 3
+    $secondChannel = Wait-LiveLogChannel $followTrace 4
     $null = Wait-Until 'resume shows output received during pause without duplicates' {
         $log = Find-Element 'Service journal'
         if ($log) {
@@ -327,8 +415,35 @@ try {
             $text.Contains('new entry while paused') -and [regex]::Matches($text, 'appended journal entry').Count -eq 1
         }
     }
-    Click-Service 'Back to services'
+    Select-NativeComboItem 'Journal severity' 'Warnings and above' -Close
     Wait-LiveLogClose $followTrace $secondChannel
+    $null = Wait-Until 'a rejected cutoff retains and labels the unfiltered result' {
+        (Find-Element "Displayed result${dot}All severities") -and
+            (Find-Element "Previous result${dot}The server rejected the SSH exec request for SSH service journal") -and
+            (Has-JournalText 'new entry while paused')
+    }
+    [IO.File]::WriteAllText($mode, 'ok')
+    Click-Service 'Refresh service journal'
+    $null = Wait-Until 'recent service entries use the warning cutoff' {
+        (Has-JournalText 'worker: recent warning') -and !(Has-JournalText 'new entry while paused')
+    }
+    Click-Service 'Follow log'
+    $warningChannel = Wait-LiveLogChannel $followTrace 5
+    $null = Wait-Until 'the live service journal receives warnings' { Has-JournalText 'initial warning on follow' }
+    Select-NativeComboItem 'Journal severity' 'Errors and above' -Close
+    Wait-LiveLogClose $followTrace $warningChannel
+    $errorChannel = Wait-LiveLogChannel $followTrace 6
+    $null = Wait-Until 'the live service journal switches to errors' {
+        (Has-JournalText 'initial error on follow') -and !(Has-JournalText 'initial warning on follow')
+    }
+    Assert-LiveShell 'shell-during-filtered-journal-follow/'
+    Load-FixtureJournalRange
+    Wait-LiveLogClose $followTrace $errorChannel
+    $null = Wait-Until 'the historical service range receives errors' {
+        (Has-JournalText 'worker: historical error') -and !(Has-JournalText 'initial error on follow')
+    }
+    Save-FixtureJournal (Join-Path $State 'filtered service journal.txt')
+    Click-Service 'Back to services'
     $null = Wait-Until 'return to the same service filter' { Find-Element '1 of 4 services' }
     Click-Service 'Inspect service worker@demo.service'
     Click-Service 'Open unit file in Files'

@@ -105,6 +105,7 @@ pub(super) fn compare_controls(
 
 fn journal_options(
     unit: Option<&str>,
+    severity: JournalSeverity,
     boot: Option<JournalBootId>,
     range: Option<LogRange>,
 ) -> Options {
@@ -112,12 +113,11 @@ fn journal_options(
     let source = match unit {
         Some(unit) => Source::Service {
             unit: unit.into(),
+            invocation: None,
+            severity,
             boot,
         },
-        None => Source::Journal {
-            severity: Default::default(),
-            boot,
-        },
+        None => Source::Journal { severity, boot },
     };
     Options {
         source,
@@ -220,13 +220,15 @@ impl TerminalApp {
         &mut self,
         request: PairRequest,
         unit: Option<String>,
+        severity: JournalSeverity,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(pair) = self.matched_peak_journal_pair(&request) else {
             return;
         };
-        let windows =
-            pair.map(|target| journal_options(unit.as_deref(), target.boot, Some(target.range)));
+        let windows = pair.map(|target| {
+            journal_options(unit.as_deref(), severity, target.boot, Some(target.range))
+        });
         if windows.iter().any(|options| options.validate().is_err()) {
             return;
         }

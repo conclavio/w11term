@@ -42,12 +42,14 @@ impl PartialEq for Input {
 enum Edit {
     Source(Option<usize>),
     Unit(String),
+    Severity(Option<usize>),
 }
 
 #[derive(Default)]
 pub(in crate::app::health::history_comparison) struct Draft {
     service: bool,
     unit: String,
+    severity: JournalSeverity,
 }
 
 struct PairControls(Arc<Mutex<Draft>>);
@@ -70,14 +72,23 @@ impl Component for PairControls {
             Edit::Source(Some(index)) => draft.service = index == 1,
             Edit::Source(None) => {}
             Edit::Unit(unit) => draft.unit = unit,
+            Edit::Severity(index) => {
+                if let Some(value) = index.and_then(|index| JournalSeverity::OPTIONS.get(index)) {
+                    draft.severity = *value;
+                }
+            }
         }
     }
 
     fn view(&self, input: &Input, ctx: &mut ViewContext<Self>) -> View {
         let draft = self.0.lock().expect("peak journal settings");
         let unit = draft.service.then(|| draft.unit.trim());
-        let valid =
-            unit.is_none_or(|unit| journal_options(Some(unit), None, None).validate().is_ok());
+        let severity = draft.severity;
+        let valid = unit.is_none_or(|unit| {
+            journal_options(Some(unit), severity, None, None)
+                .validate()
+                .is_ok()
+        });
         let fields = if draft.service {
             StackPanel::new().spacing(3.0).children((
                 TextBox::new()
@@ -104,12 +115,20 @@ impl Component for PairControls {
                 .selected_index(Some(usize::from(draft.service)))
                 .on_selection_changed(ctx.callback(Edit::Source)),
             fields,
+            journal_severity_combo(severity)
+                .automation_name("Peak journal severity")
+                .is_enabled(input.enabled)
+                .on_selection_changed(ctx.callback(Edit::Severity)),
             Button::new()
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .style(ButtonStyle::Subtle)
                 .is_enabled(input.enabled && valid)
                 .on_click(input.sender.callback(move |_| {
-                    message(Action::ComparePeakJournals(request.clone(), unit.clone()))
+                    message(Action::ComparePeakJournals(
+                        request.clone(),
+                        unit.clone(),
+                        severity,
+                    ))
                 }))
                 .content("Compare peak journals"),
         ))

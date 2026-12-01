@@ -22,7 +22,7 @@ mod json;
 mod live;
 pub use check::{CheckReport, Limits};
 pub use json::JsonRows;
-pub use live::CaptureRequest;
+pub use live::{CaptureRequest, CaptureSource};
 
 const SORT_BYTES: usize = 8 * 1024 * 1024;
 const SORT_GROUPS: usize = 32_768;

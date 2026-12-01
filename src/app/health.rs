@@ -1,7 +1,7 @@
 use super::*;
 use tokio::sync::oneshot;
 use w11term::diagnostic_text::bytes;
-use w11term::ssh::health::{Process, ProcessScope, Processes, Snapshot};
+use w11term::ssh::health::{JournalSeverity, Process, ProcessScope, Processes, Snapshot};
 
 mod block_io;
 mod command_logs;
@@ -131,6 +131,7 @@ pub(super) struct Panel {
     pub(super) open: bool,
     saved: Option<saved::ViewState>,
     log_inspection: Option<saved::ViewState>,
+    journal_comparison: Option<log_comparison::JournalOrigin>,
     command_logs: Option<command_logs::Context>,
     baseline_picker: Option<Arc<()>>,
     baseline_error: Option<String>,
@@ -215,6 +216,7 @@ impl Panel {
         self.open = false;
         self.saved = None;
         self.log_inspection = None;
+        self.journal_comparison = None;
         self.command_logs = None;
         self.resize.close();
         self.timer = None;
@@ -642,6 +644,16 @@ fn caption(value: &str) -> TextBlock {
         .font_size(12.0)
         .foreground(Color::rgb(184, 184, 184))
         .text_wrapping(TextWrapping::Wrap)
+}
+
+fn journal_severity_combo(severity: JournalSeverity) -> ComboBox {
+    ComboBox::new()
+        .items_source(JournalSeverity::OPTIONS.map(JournalSeverity::label))
+        .selected_index(
+            JournalSeverity::OPTIONS
+                .iter()
+                .position(|option| *option == severity),
+        )
 }
 
 impl TerminalApp {

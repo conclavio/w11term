@@ -11,6 +11,8 @@ $invariant = [Globalization.CultureInfo]::InvariantCulture
 $edit = [System.Windows.Automation.ControlType]::Edit
 $listItem = [System.Windows.Automation.ControlType]::ListItem
 $select = [System.Windows.Automation.SelectionItemPattern]::Pattern
+$selection = [System.Windows.Automation.SelectionPattern]::Pattern
+$combo = [System.Windows.Automation.ControlType]::ComboBox
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $beforePeak = 'Journal around Before peak'
 $afterPeak = 'Journal around After peak'
@@ -35,6 +37,29 @@ function Open-Comparison([string]$After) {
         '--file',(Join-Path $State 'before.json'),'--compare-with',(Join-Path $State $After))
     if (!$receipt.comparison) { throw "The comparison could not open $After" }
     $null = Wait-Until 'the requested comparison is visible' { Find-Element "After${separator}$After" }
+}
+
+function Save-LogComparison([string]$Archive) {
+    Invoke-NativeMenuAction 'Export log comparison' ('Save reopenable log comparison' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH log comparison'
+    $null = Wait-Until 'enter the peak journal archive path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $Archive) -or
+            [FixtureDialog]::SetFilename($dialog, $Archive, 'ssh-log-comparison.w11log')
+    }
+    $null = Wait-Until 'save the peak journal archive' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'both journal snapshots were archived' { [IO.File]::Exists($Archive) }
+}
+
+function Get-PeakSeverity {
+    $control = Find-Element 'Peak journal severity' $combo
+    if ($control) {
+        $control.GetCurrentPattern($selection).Current.GetSelection() | ForEach-Object { $_.Current.Name }
+    }
+}
+
+function Test-ComparisonSeverity([string]$Severity) {
+    $label = "Journal severity${separator}$Severity"
+    @(Get-NativeTextLabels | Where-Object { $_ -ceq $label }).Count -eq 2
 }
 
 function Choose-Disk {
@@ -131,14 +156,7 @@ try {
     }
     Click-Comparison 'Return to SSH log comparison'
     $archive = Join-Path $State 'peak journals.w11log'
-    Invoke-NativeMenuAction 'Export log comparison' ('Save reopenable log comparison' + [char]0x2026)
-    $dialog = Wait-OwnedDialog 'Save SSH log comparison'
-    $null = Wait-Until 'enter the peak journal archive path' {
-        [FixtureDialog]::SetCommonDialogFilename($dialog, $archive) -or
-            [FixtureDialog]::SetFilename($dialog, $archive, 'ssh-log-comparison.w11log')
-    }
-    $null = Wait-Until 'save the peak journal archive' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'both journal snapshots were archived' { [IO.File]::Exists($archive) }
+    Save-LogComparison $archive
     Click-Comparison $back
     $null = Wait-Until 'return restores the health comparison order and selected measurement' {
         $query = Find-Element 'Filter history measurements' $edit
@@ -175,19 +193,25 @@ try {
         (Find-Element $comparePeaks $button) -and !(Find-Element $beforePeak $button) -and
             !(Find-Element $afterPeak $button)
     }
+    Select-NativeComboItem 'Peak journal severity' 'Warnings and above' -Close
+    $null = Wait-Until 'the peak journal cutoff is selected' {
+        (Get-PeakSeverity) -ceq 'Warnings and above'
+    }
     Click-Comparison $comparePeaks
-    $crossSummary = "1 new${separator}2 missing${separator}0 frequency changes${separator}0 unchanged"
-    $null = Wait-Until 'the comparison includes the second host journal and boot' {
-        (Find-Element $crossSummary) -and (Find-Element 'cross-host journal event') -and
-            (Find-Element "Journal boot${separator}0b95c6a7b86942c89a3c061d23ac6003")
+    $crossSummary = "1 new${separator}1 missing${separator}0 frequency changes${separator}0 unchanged"
+    $null = Wait-Until 'the comparison includes warnings from both host journals' {
+        (Find-Element $crossSummary) -and (Find-Element 'cross-host warning') -and
+            (Find-Element "Journal boot${separator}0b95c6a7b86942c89a3c061d23ac6003") -and
+            (Test-ComparisonSeverity 'Warnings and above')
     }
     if (((Control @('list')).sessions | Where-Object active).id -ne $localPane -or
         (Control @('wait-ssh-connected','--pane',"$peer",'--timeout','3')).connection_generation -ne $peerLogin.connection_generation) {
         throw 'The cross-host comparison changed the active pane or replaced the peer connection'
     }
     Click-Comparison $back
-    $null = Wait-Until 'the two-host Health comparison returns with journal access' {
-        (Find-Element "After${separator}other-port.json") -and (Find-Element $comparePeaks $button)
+    $null = Wait-Until 'the two-host Health comparison retains the warning cutoff' {
+        (Find-Element "After${separator}other-port.json") -and (Find-Element $comparePeaks $button) -and
+            (Get-PeakSeverity) -ceq 'Warnings and above'
     }
     Select-NativeComboItem 'Peak journal source' 'Service journal' -Close
     $service = Wait-Until 'the service unit field is available' {
@@ -213,18 +237,32 @@ try {
         $picked = Find-Element 'Peak journal service unit' $edit
         $picked -and $picked.GetCurrentPattern($value).Current.Value -ceq 'worker@demo.service'
     }
+    Select-NativeComboItem 'Peak journal severity' 'Errors and above' -Close
+    $null = Wait-Until 'the service journal uses the error cutoff' {
+        (Get-PeakSeverity) -ceq 'Errors and above'
+    }
     Click-Comparison $comparePeaks
     $serviceSummary = "1 new${separator}1 missing${separator}0 frequency changes${separator}0 unchanged"
     $null = Wait-Until 'both scoped service journals are compared' {
         (Find-Element $serviceSummary) -and (Find-Element 'Systemd journal for worker@demo.service') -and
-            (Find-Element 'cross-host service event')
+            (Find-Element 'cross-host service event') -and
+            (Test-ComparisonSeverity 'Errors and above')
     }
+    $serviceArchive = Join-Path $State 'filtered service journals.w11log'
+    Save-LogComparison $serviceArchive
     Click-Comparison $back
-    $null = Wait-Until 'the service and measurement are retained after returning' {
+    $null = Wait-Until 'the service, cutoff, and measurement are retained after returning' {
         $service = Find-Element 'Peak journal service unit' $edit
         (Find-Element "After${separator}other-port.json") -and $service -and
             (Find-Element 'Services found in peak windows') -and
-            $service.GetCurrentPattern($value).Current.Value -ceq 'worker@demo.service'
+            $service.GetCurrentPattern($value).Current.Value -ceq 'worker@demo.service' -and
+            (Get-PeakSeverity) -ceq 'Errors and above'
+    }
+    $receipt = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log-comparison','--file',$serviceArchive)
+    if (!$receipt.comparison) { throw 'The filtered service journal pair did not reopen' }
+    $null = Wait-Until 'the archived comparison retains the service cutoff' {
+        (Find-Element $serviceSummary) -and (Find-Element 'cross-host service event') -and
+            (Test-ComparisonSeverity 'Errors and above')
     }
 } catch {
     $labels = (Get-NativeTextLabels) -join ' | '

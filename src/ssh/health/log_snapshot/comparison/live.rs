@@ -2,7 +2,7 @@ use super::{Comparison, TemporarySnapshots};
 use crate::{
     sftp::TransferCancel,
     ssh::health::{
-        Target,
+        InvocationId, JournalSeverity, ServiceUnit, Target,
         log_snapshot::capture::{Options, Snapshot},
     },
 };
@@ -17,25 +17,54 @@ use tokio::sync::oneshot;
 
 pub struct CaptureRequest {
     pub target: Target,
-    pub options: Options,
+    pub source: CaptureSource,
     pub canceled: oneshot::Receiver<()>,
 }
 
+pub enum CaptureSource {
+    PeakJournal(Options),
+    ServiceRun(ServiceUnit, InvocationId, JournalSeverity),
+}
+
+impl CaptureSource {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::PeakJournal(_) => "peak journal",
+            Self::ServiceRun(..) => "service run journal",
+        }
+    }
+}
+
 impl Comparison {
-    pub fn capture_peak_journals(
+    pub fn capture_journals(
         requests: [CaptureRequest; 2],
         cancel: &TransferCancel,
     ) -> Result<Self> {
         let directory = tempfile::tempdir()?;
-        let names = ["Before peak journal.txt", "After peak journal.txt"];
-        let paths = names.map(|name| directory.path().join(name));
-        for ((request, path), side) in requests.into_iter().zip(&paths).zip(["Before", "After"]) {
+        let sides = ["Before", "After"];
+        let names = std::array::from_fn(|index| {
+            format!("{} {}.txt", sides[index], requests[index].source.name())
+        });
+        let paths = names.each_ref().map(|name| directory.path().join(name));
+        for ((request, path), side) in requests.into_iter().zip(&paths).zip(sides) {
             ensure!(
                 !cancel.is_cancelled(),
                 "SSH journal comparison was canceled"
             );
-            let mut capture = Snapshot::collect(request.target, request.options, request.canceled)
-                .with_context(|| format!("Capturing the {side} peak journal"))?;
+            let label = request.source.name();
+            let mut capture = match request.source {
+                CaptureSource::PeakJournal(options) => {
+                    Snapshot::collect(request.target, options, request.canceled)
+                }
+                CaptureSource::ServiceRun(unit, id, severity) => Snapshot::collect_invocation(
+                    request.target,
+                    unit,
+                    id,
+                    severity,
+                    request.canceled,
+                ),
+            }
+            .with_context(|| format!("Capturing the {side} {label}"))?;
             let output = BufWriter::new(File::create(path)?);
             capture.write(CaptureWriter { output, cancel })?;
         }

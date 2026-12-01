@@ -55,6 +55,24 @@ const INVOCATION_JOURNAL_FILTER: &str = concat!(
 const OLDER_INVOCATION: &str = "ffffffffffffffffffffffffffffffff";
 
 #[cfg(feature = "ui-smoke")]
+const CURRENT_INVOCATION: &str = "0123456789abcdef0123456789abcdef";
+
+#[cfg(feature = "ui-smoke")]
+fn invocation_fixture_severity(arguments: &str, id: &str) -> Option<&'static str> {
+    let (unit, expected) = INVOCATION_JOURNAL_FILTER.split_once(" -- ").unwrap();
+    let (options, fields) = arguments.split_once(" -- ")?;
+    if fields != expected.replace(CURRENT_INVOCATION, id) {
+        return None;
+    }
+    match options.strip_prefix(unit)? {
+        "" => Some(""),
+        " --priority=warning" => Some("-warning"),
+        " --priority=err" => Some("-error"),
+        _ => None,
+    }
+}
+
+#[cfg(feature = "ui-smoke")]
 fn system_journal_fixture(root: &Path, command: &str, base: &str) -> Option<&'static str> {
     if !root.join("system-journal-mode").is_file() {
         return None;
@@ -67,6 +85,15 @@ fn system_journal_fixture(root: &Path, command: &str, base: &str) -> Option<&'st
         suffix if suffix.strip_prefix(" --priority=err --boot=") == Some(PREVIOUS_JOURNAL_BOOT) => {
             Some("-previous-error")
         }
+        _ => None,
+    }
+}
+
+#[cfg(feature = "ui-smoke")]
+fn service_journal_severity(command: &str, base: &str) -> Option<&'static str> {
+    match command.strip_prefix(base)? {
+        " --priority=warning" => Some("-warning"),
+        " --priority=err" => Some("-error"),
         _ => None,
     }
 }
@@ -435,15 +462,24 @@ impl server::Handler for Peer {
             && command.starts_with("exec env LC_ALL=C ")
         {
             let docker = command.contains("docker container logs ");
-            let invocation = self.root.join("invocation-journal-output").is_file()
-                && command.strip_prefix(
+            let invocation = command
+                .strip_prefix(
                     "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow",
-                ) == Some(INVOCATION_JOURNAL_FILTER);
+                )
+                .and_then(|arguments| invocation_fixture_severity(arguments, CURRENT_INVOCATION))
+                .filter(|severity| self.root.join(format!("live-log-invocation{severity}-output")).is_file());
             let system = system_journal_fixture(
                 &self.root,
                 command,
                 "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow --system",
             );
+            let service_follow = "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow --unit='worker@demo.service'";
+            let service_severity =
+                service_journal_severity(command, service_follow).filter(|severity| {
+                    self.root
+                        .join(format!("live-log{severity}-output"))
+                        .is_file()
+                });
             let exact = if docker {
                 let selected = fs::read_to_string(self.root.join("docker-id"))?;
                 command
@@ -451,10 +487,10 @@ impl server::Handler for Peer {
                         "exec env LC_ALL=C docker container logs --timestamps --tail=200 --follow -- {selected}"
                     )
             } else {
-                command
-                    == "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow --unit='worker@demo.service'"
+                command == service_follow
+                    || service_severity.is_some()
                     || system.is_some()
-                    || invocation
+                    || invocation.is_some()
             };
             trace_live_log(&self.root, &format!("follow {c} {command}"))?;
             if !exact {
@@ -465,11 +501,10 @@ impl server::Handler for Peer {
             let handle = s.handle();
             let root = self.root.clone();
             tokio::spawn(async move {
-                let suffix = if invocation {
-                    "-invocation"
-                } else {
-                    system.unwrap_or_default()
-                };
+                let suffix = invocation.map_or_else(
+                    || system.or(service_severity).unwrap_or_default().to_owned(),
+                    |severity| format!("-invocation{severity}"),
+                );
                 let output = root.join(format!("live-log{suffix}-output"));
                 let _ = tokio::time::timeout(Duration::from_secs(20), async {
                     let mut sent = 0;
@@ -631,7 +666,11 @@ impl server::Handler for Peer {
             let repeated_window = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1793521800 --until=@1793525399.999999 --unit='worker@demo.service'";
             let repeated_hour = mode == "repeated-hour"
                 && (command == repeated_window
-                    || command == format!("{repeated_window} --boot={PREVIOUS_JOURNAL_BOOT}"));
+                    || command == format!("{repeated_window} --boot={PREVIOUS_JOURNAL_BOOT}")
+                    || command
+                        == format!(
+                            "{repeated_window} --priority=err --boot={PREVIOUS_JOURNAL_BOOT}"
+                        ));
             let journal = preset_journal
                 || command_journal
                 || repeated_hour
@@ -1416,17 +1455,16 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
-        if let Ok(body) = fs::read(self.root.join("older-invocation-output"))
-            && let Ok(command) = std::str::from_utf8(command)
-            && command.strip_prefix(
+        if let Ok(command) = std::str::from_utf8(command)
+            && let Some(arguments) = command.strip_prefix(
                 "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200",
-            ).is_some_and(|suffix| suffix == INVOCATION_JOURNAL_FILTER.replace(
-                "0123456789abcdef0123456789abcdef", OLDER_INVOCATION,
-            ))
+            )
+            && let Some(severity) = invocation_fixture_severity(arguments, OLDER_INVOCATION)
+            && let Ok(body) = fs::read(self.root.join(format!("older-invocation{severity}-output")))
         {
             writeln!(
                 fs::OpenOptions::new().append(true).open(self.root.join("services-trace"))?,
-                "older-invocation {c}"
+                "older-invocation {c}\n{command}"
             )?;
             s.channel_success(c)?;
             s.data(c, body)?;
@@ -1436,17 +1474,18 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
-        if let Ok(body) = fs::read(self.root.join("invocation-journal-output"))
-            && let Ok(command) = std::str::from_utf8(command)
-            && command.strip_prefix(
+        if let Ok(command) = std::str::from_utf8(command)
+            && let Some(arguments) = command.strip_prefix(
                 "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200",
-            ) == Some(INVOCATION_JOURNAL_FILTER)
+            )
+            && let Some(severity) = invocation_fixture_severity(arguments, CURRENT_INVOCATION)
+            && let Ok(body) = fs::read(self.root.join(format!("invocation-journal{severity}-output")))
         {
             writeln!(
                 fs::OpenOptions::new()
                     .append(true)
                     .open(self.root.join("services-trace"))?,
-                "invocation-journal {c}"
+                "invocation-journal {c}\n{command}"
             )?;
             s.channel_success(c)?;
             s.data(c, body)?;
@@ -1462,11 +1501,10 @@ impl server::Handler for Peer {
                 || command.starts_with("LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl "))
         {
             let journal = !command.starts_with("/bin/sh");
+            let service_recent = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --unit='worker@demo.service'";
+            let severity = service_journal_severity(command, service_recent).unwrap_or_default();
             let pinned = self.root.join("pinned-service-output").is_file()
-                && command
-                    == format!(
-                        "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --unit='worker@demo.service' --boot={PREVIOUS_JOURNAL_BOOT}"
-                    );
+                && command == format!("{service_recent} --boot={PREVIOUS_JOURNAL_BOOT}");
             let kind = if pinned {
                 "pinned-service"
             } else if journal {
@@ -1482,7 +1520,10 @@ impl server::Handler for Peer {
                 writeln!(trace, "{command}")?;
             }
             if mode == "reject"
-                || (journal && !pinned && !command.ends_with("--unit='worker@demo.service'"))
+                || (journal
+                    && !pinned
+                    && severity.is_empty()
+                    && !command.ends_with("--unit='worker@demo.service'"))
             {
                 s.channel_failure(c)?;
                 return Ok(());
@@ -1490,7 +1531,7 @@ impl server::Handler for Peer {
             s.channel_success(c)?;
             let handle = s.handle();
             let release = self.root.join("services-release");
-            let response = fs::read(self.root.join(format!("{kind}-output")))?;
+            let response = fs::read(self.root.join(format!("{kind}{severity}-output")))?;
             tokio::spawn(async move {
                 if mode == "hold"
                     && tokio::time::timeout(Duration::from_secs(10), async {
