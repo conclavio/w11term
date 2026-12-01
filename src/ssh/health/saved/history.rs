@@ -235,10 +235,7 @@ impl SavedHistory {
                     measured.push(reading);
                 }
                 (None, None)
-                    if bucket.oom_increase.is_none() && bucket.oom_kills_since_boot.is_none() =>
-                {
-                    ()
-                }
+                    if bucket.oom_increase.is_none() && bucket.oom_kills_since_boot.is_none() => {}
                 _ => anyhow::bail!("A recorded SSH Health interval requires a timestamp and peaks"),
             }
         }
