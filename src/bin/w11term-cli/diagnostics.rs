@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
-use std::{collections::BTreeMap, path, path::PathBuf};
+use std::{collections::BTreeMap, num::NonZeroUsize, path, path::PathBuf};
 use w11term::{
     control::Request,
     diagnostic_history::{Artifact, Kind},
@@ -10,7 +10,8 @@ pub(super) const HELP: &str = concat!(
     "--kind cpu-profile|triage-report|triage-comparison-bundle|health-snapshot|health-comparison|health-history|health-history-comparison|health-process-handles|health-process-storage-history|health-process-storage-comparison|health-log|health-log-comparison|syscall-trace|packet-capture ",
     "--file PATH [--file PATH ...] [--compare-with PATH ...]\n",
     "Syscall capture reports: [--working-report PATH] [--failing-report PATH]\n",
-    "CPU or packet capture reports: [--before-report PATH] [--after-report PATH]",
+    "CPU or packet capture reports: [--before-report PATH] [--after-report PATH]\n",
+    "Open a single SSH log snapshot at an original line with --kind health-log --line N",
 );
 
 pub(super) struct CaptureFlags {
@@ -49,6 +50,7 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
     let mut compare_with = Vec::new();
     let mut reports = [None, None];
     let mut capture_reports = [None, None];
+    let mut line = None;
     while let Some(flag) = args.next() {
         let mut value = || {
             args.next()
@@ -85,6 +87,14 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
             }
             "--file" => paths.push(path::absolute(value()?)?),
             "--compare-with" => compare_with.push(path::absolute(value()?)?),
+            "--line" => {
+                ensure!(line.is_none(), "Specify --line only once");
+                line = Some(
+                    value()?
+                        .parse::<NonZeroUsize>()
+                        .context("Provide a positive --line number")?,
+                );
+            }
             "--working-report" | "--failing-report" => {
                 capture_report_arg(&flag, &value()?, &mut reports)?
             }
@@ -95,14 +105,17 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
         }
     }
     ensure!(!paths.is_empty(), "Provide at least one --file PATH");
+    let kind = kind.context("Provide --kind")?;
+    ensure!(
+        line.is_none() || (kind == Kind::HealthLog && paths.len() == 1 && compare_with.is_empty()),
+        "--line requires a single saved SSH log snapshot"
+    );
     let [working_report, failing_report] = reports;
     let [before_report, after_report] = capture_reports;
     Ok(Request::OpenDiagnostic {
         window_id: window.context("Provide --window ID from list-windows")?,
-        artifact: Artifact {
-            kind: kind.context("Provide --kind")?,
-            paths,
-        },
+        artifact: Artifact { kind, paths },
+        line,
         compare_with,
         working_report,
         failing_report,
@@ -125,6 +138,79 @@ pub(super) fn capture_report_arg(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_diagnostic_sends_a_line_only_for_a_single_saved_log() -> Result<()> {
+        let request = |args: &[&str]| {
+            parse(
+                ["--window", "7"]
+                    .into_iter()
+                    .chain(args.iter().copied())
+                    .map(str::to_owned),
+            )
+        };
+        let value = serde_json::to_value(request(&[
+            "--kind",
+            "health-log",
+            "--line",
+            "1015",
+            "--file",
+            "journal.txt",
+        ])?)?;
+        assert_eq!(value["verb"], "open-diagnostic");
+        assert_eq!(value["line"], 1015);
+        for args in [
+            &[
+                "--kind",
+                "health-history",
+                "--file",
+                "history.json",
+                "--line",
+                "1",
+            ][..],
+            &[
+                "--kind",
+                "health-log",
+                "--file",
+                "journal.txt",
+                "--line",
+                "0",
+            ],
+            &[
+                "--kind",
+                "health-log",
+                "--file",
+                "before.txt",
+                "--compare-with",
+                "after.txt",
+                "--line",
+                "1",
+            ],
+            &[
+                "--kind",
+                "health-log",
+                "--file",
+                "before.txt",
+                "--file",
+                "after.txt",
+                "--line",
+                "1",
+            ],
+            &[
+                "--kind",
+                "health-log",
+                "--file",
+                "journal.txt",
+                "--line",
+                "1",
+                "--line",
+                "2",
+            ],
+        ] {
+            assert!(request(args).is_err(), "{args:?}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn serializes_report_paths_for_the_requested_syscall_comparison() {
@@ -218,6 +304,7 @@ mod tests {
         let Request::OpenDiagnostic {
             window_id,
             artifact,
+            line: None,
             compare_with,
             working_report: None,
             failing_report: None,

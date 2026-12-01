@@ -1,5 +1,8 @@
 use super::{MATCH_CONTEXT, PAGE_LINES, Query, TimestampFormat};
-use crate::app::log_index::{Index, LINE_LIMIT};
+use crate::app::{
+    log_index::{Index, LINE_LIMIT},
+    log_text,
+};
 use anyhow::{Context, Result, bail, ensure};
 use regex::Regex;
 use std::{
@@ -43,9 +46,10 @@ impl Snapshot {
     pub(super) fn reopen(
         file: File,
         start: u64,
-        entry: Option<usize>,
+        dropped: usize,
+        number: Option<usize>,
         cancel: &TransferCancel,
-    ) -> Result<Self> {
+    ) -> Result<(Self, Option<usize>)> {
         let index = Index::build_log_range(Arc::new(file), start, || {
             anyhow::ensure!(
                 !cancel.is_cancelled(),
@@ -53,13 +57,16 @@ impl Snapshot {
             );
             Ok(())
         })?;
-        Self::prepare(index, entry, cancel)
+        let entry = number
+            .map(|number| log_text::original_line_index(Some(number), dropped, index.stats().lines))
+            .transpose()
+            .map_err(anyhow::Error::msg)?;
+        Ok((Self::prepare(index, entry, cancel)?, entry))
     }
 
     fn prepare(index: Index, entry: Option<usize>, cancel: &TransferCancel) -> Result<Self> {
         let stats = index.stats();
         let first = if let Some(entry) = entry {
-            ensure!(entry < stats.lines, "The saved log entry is out of range");
             entry.saturating_sub(MATCH_CONTEXT)
         } else {
             stats.lines.saturating_sub(PAGE_LINES)

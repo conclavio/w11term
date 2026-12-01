@@ -564,6 +564,7 @@ impl TerminalApp {
         }
         let kind = launch.kind();
         let comparison = launch.is_comparison();
+        let line = launch.log_line();
         let busy = self
             .diagnostic_control
             .0
@@ -581,13 +582,17 @@ impl TerminalApp {
             let _ = reply.send(Err("The diagnostic viewer did not start loading".into()));
             return;
         };
+        let mut receipt = serde_json::json!({
+            "window_id": self.registry.window_id(),
+            "kind": kind,
+            "comparison": comparison,
+        });
+        if let Some(line) = line {
+            receipt["line"] = line.get().into();
+        }
         self.diagnostic_control.0 = Some(PendingOpen {
             ticket,
-            receipt: serde_json::json!({
-                "window_id": self.registry.window_id(),
-                "kind": kind,
-                "comparison": comparison,
-            }),
+            receipt,
             reply,
         });
     }
@@ -599,6 +604,9 @@ impl TerminalApp {
     ) {
         match launch {
             DiagnosticLaunch::Open(artifact) => self.open_diagnostic_artifact(&artifact, ctx),
+            DiagnosticLaunch::HealthLogAt { path, line } => {
+                self.open_saved_health_log(path, Some(line.get()), ctx)
+            }
             DiagnosticLaunch::Compare { before, after } => {
                 self.compare_saved_diagnostics(&before, &after, ctx)
             }
@@ -997,7 +1005,7 @@ impl TerminalApp {
             (Kind::HealthProcessStorageComparison, [path]) => {
                 self.open_archived_process_storage_comparison(path.clone(), ctx)
             }
-            (Kind::HealthLog, [path]) => self.open_saved_health_log(path.clone(), ctx),
+            (Kind::HealthLog, [path]) => self.open_saved_health_log(path.clone(), None, ctx),
             (Kind::HealthLogComparison, [path]) => {
                 self.open_archived_health_log_comparison(path.clone(), ctx);
             }

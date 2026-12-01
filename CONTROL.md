@@ -1797,6 +1797,8 @@ Choose **Save reopenable process storage comparison…** on either comparison vi
 
 For a text report from **Save log snapshot**, use `open-diagnostic --window ID --kind health-log --file PATH` or launch `w11term --open-health-log PATH`. The read-only viewer restores the saved scope, pages through the captured log offline, and supports literal or regex search.
 
+Add `--line N` to either command to open one SSH log snapshot at a specific original line. Numbering includes any earlier entries dropped from retained live output. The control request uses a positive integer `line` and echoes the resolved line in a successful reply. If the requested line is unavailable, the command fails with the available range. Open a single snapshot when specifying a line.
+
 For a reopenable SSH log comparison saved as one `.w11log` file, use `open-diagnostic --window ID --kind health-log-comparison --file PATH` or launch `w11term --open-health-log-comparison PATH`. The control reply reports `comparison: true`. The file includes both original snapshots in the saved Before and After order.
 
 For a Linux triage comparison bundle, use `open-diagnostic --window ID --kind triage-comparison-bundle --file PATH` or launch `w11term --open-triage-comparison PATH`. The control reply reports `comparison: true`.

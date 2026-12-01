@@ -408,6 +408,8 @@ pub enum Request {
     OpenDiagnostic {
         window_id: WindowId,
         artifact: Artifact,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<std::num::NonZeroUsize>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         compare_with: Vec<PathBuf>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2190,6 +2192,7 @@ impl Registry {
             Request::OpenDiagnostic {
                 window_id,
                 artifact,
+                line,
                 compare_with,
                 working_report,
                 failing_report,
@@ -2203,7 +2206,8 @@ impl Registry {
                         syscall: [working_report, failing_report],
                         capture: [before_report, after_report],
                     },
-                )?;
+                )?
+                .with_log_line(line)?;
                 let ui = self.window_ui(window_id)?;
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::OpenDiagnostic { launch, reply });

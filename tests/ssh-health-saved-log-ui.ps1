@@ -40,11 +40,14 @@ function Check-LastPage {
     }
 }
 
-$app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log',('"' + $saved + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+$app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log',('"' + $saved + '"'),'--line','14350') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
-    Check-LastPage
+    $null = Wait-Until 'launch opens at the original line with surrounding journal entries' {
+        (Find-Element 'Opened at line 14350') -and (Find-Element "Lines 14347${dash}14378 of 20001") -and
+            (Read-DisplayedHealthLog $window) -like '*14350  Startup diagnostic line marker.*'
+    }
     $format = 'yyyy-MM-dd HH:mm:ss zzz'
     $from = [DateTimeOffset]::Parse('2026-01-01T00:05:00Z', $invariant).ToLocalTime().ToString($format, $invariant)
     $before = [DateTimeOffset]::Parse('2026-01-01T00:10:00Z', $invariant).ToLocalTime().ToString($format, $invariant)
@@ -119,27 +122,39 @@ try {
     }
     $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$saved)
     if ($opened.kind -cne 'health-log' -or $opened.comparison) { throw 'The control surface misidentified the saved log' }
+    if ($null -ne $opened.line) { throw 'An untargeted log open reported a line' }
     Check-LastPage
 
     $retained = Join-Path $State 'retained-journal.txt'
-    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$retained)
-    $null = Wait-Until 'the retained snapshot uses its original numbering' {
-        (Find-Element 'Older lines dropped from the live buffer') -and
-            (Find-Element "Lines 1029${dash}1060 of 1060")
+    foreach ($invalidLine in '1000','1061') {
+        $rejectedLine = & $Cli --pid $app.Id open-diagnostic --window $windowId --kind health-log --file $retained --line $invalidLine | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 1 -or $rejectedLine.ok -or
+            $rejectedLine.error -notlike '*Enter a line number from 1001 to 1060.*') {
+            throw "The control surface accepted an unavailable line: $($rejectedLine | ConvertTo-Json -Compress)"
+        }
+    }
+    $openedLine = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$retained,
+        '--line','1015')
+    if ($openedLine.line -ne 1015 -or $openedLine.kind -cne 'health-log' -or $openedLine.comparison) {
+        throw "The control receipt lost the opened line: $($openedLine | ConvertTo-Json -Compress)"
+    }
+    $null = Wait-Until 'the control surface opens the retained line with its original number' {
+        (Find-Element 'Older lines dropped from the live buffer') -and (Find-Element 'Opened at line 1015') -and
+            (Read-DisplayedHealthLog $window) -like '*1015  retained record 1015*'
     }
     $line = Wait-Until 'the retained log line field' { Find-Element 'Log line number' }
-    $line.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('1015')
+    $line.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('1042')
     Click-Snapshot 'Go to line'
     $null = Wait-Until 'the jump accounts for the 1,000 earlier lines' {
-        (Find-Element 'Showing line 1015') -and
-            (Read-DisplayedHealthLog $window) -like '*1015  retained record 1015*'
+        (Find-Element 'Showing line 1042') -and
+            (Read-DisplayedHealthLog $window) -like '*1042  retained record 1042*'
     }
     $line = Find-Element 'Log line number'
     $line.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('1000')
     Click-Snapshot 'Go to line'
     $null = Wait-Until 'a dropped line is rejected without moving the page' {
         (Find-Element 'Enter a line number from 1001 to 1060.') -and
-            (Read-DisplayedHealthLog $window) -like '*1015  retained record 1015*'
+            (Read-DisplayedHealthLog $window) -like '*1042  retained record 1042*'
     }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening saved logs created a terminal session' }
 } catch {

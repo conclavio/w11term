@@ -17,12 +17,24 @@ const INFO: Color = Color::rgb(131, 211, 181);
 pub(super) const LINE_CONTEXT: usize = 2;
 
 pub(super) fn line_index(text: &str, first: usize, len: usize) -> Result<usize, String> {
+    let text = text.trim();
+    let number = if text.bytes().all(|byte| byte.is_ascii_digit()) {
+        text.parse().ok()
+    } else {
+        None
+    };
+    original_line_index(number, first, len)
+}
+
+pub(super) fn original_line_index(
+    number: Option<usize>,
+    first: usize,
+    len: usize,
+) -> Result<usize, String> {
     let Some(last) = first.checked_add(len).filter(|_| len > 0) else {
         return Err("No line numbers are available in this snapshot.".into());
     };
-    let text = text.trim();
-    if text.bytes().all(|byte| byte.is_ascii_digit())
-        && let Ok(number) = text.parse::<usize>()
+    if let Some(number) = number
         && (first + 1..=last).contains(&number)
     {
         return Ok(number - first - 1);

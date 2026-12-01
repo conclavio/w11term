@@ -7786,10 +7786,15 @@ fn native_saved_ssh_log_snapshot_opens_and_searches_offline() {
          2026-01-01T00:05:00.123Z INFO first archived event\n"
     )
     .unwrap();
-    for _ in 2..=20_000 {
+    for line in 2..=20_000 {
         writeln!(
             file,
-            "A captured journal entry which contributes to a snapshot over one MiB."
+            "{}",
+            if line == 14_350 {
+                "Startup diagnostic line marker."
+            } else {
+                "A captured journal entry which contributes to a snapshot over one MiB."
+            }
         )
         .unwrap();
     }

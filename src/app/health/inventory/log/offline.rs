@@ -25,29 +25,25 @@ pub(in crate::app::health) struct Entry {
 }
 
 impl Loaded {
-    fn open(path: PathBuf, cancel: &TransferCancel) -> anyhow::Result<Self> {
+    fn open(path: PathBuf, line: Option<usize>, cancel: &TransferCancel) -> anyhow::Result<Self> {
         let (file, header) = open_snapshot_file(&path)?;
-        Self::index(path, file, header, None, cancel)
+        Self::index(path, file, header, line, cancel)
     }
 
     fn inspect(entry: Entry, cancel: &TransferCancel) -> anyhow::Result<Self> {
-        let line = entry
-            .number
-            .checked_sub(entry.header.dropped)
-            .and_then(|line| line.checked_sub(1))
-            .context("The saved log entry is out of range")?;
         let file = reopen_snapshot_source(&entry.source)?;
-        Self::index(entry.path, file, entry.header, Some(line), cancel)
+        Self::index(entry.path, file, entry.header, Some(entry.number), cancel)
     }
 
     fn index(
         path: PathBuf,
         file: File,
         header: Header,
-        entry: Option<usize>,
+        line: Option<usize>,
         cancel: &TransferCancel,
     ) -> anyhow::Result<Self> {
-        let disk = disk::Snapshot::reopen(file, header.body_offset, entry, cancel)?;
+        let (disk, entry) =
+            disk::Snapshot::reopen(file, header.body_offset, header.dropped, line, cancel)?;
         anyhow::ensure!(
             header.dropped.checked_add(disk.len).is_some(),
             "The SSH log snapshot line count is out of range"
@@ -217,13 +213,14 @@ impl TerminalApp {
     pub(in crate::app) fn open_saved_health_log(
         &mut self,
         path: PathBuf,
+        line: Option<usize>,
         ctx: &ComponentContext<Self>,
     ) {
         self.close_health();
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
         self.health.open = true;
-        self.load_saved_health_log(None, move |cancel| Loaded::open(path, cancel), ctx);
+        self.load_saved_health_log(None, move |cancel| Loaded::open(path, line, cancel), ctx);
     }
 
     pub(in crate::app::health) fn inspect_saved_health_log(
