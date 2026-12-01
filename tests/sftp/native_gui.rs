@@ -7884,9 +7884,28 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
     )
     .unwrap();
     fs::write(root.join("hold-shell-output"), []).unwrap();
+    let invocation_range = format!(
+        "--since=@1793521800 --until=@1793525399.999999{}",
+        INVOCATION_JOURNAL_FILTER
+            .replace(CURRENT_INVOCATION, OLDER_INVOCATION)
+            .replacen(
+                " -- ",
+                &format!(" --priority=warning --boot={PREVIOUS_JOURNAL_BOOT} -- "),
+                1
+            ),
+    );
+    fs::write(root.join("log-history-journal-windows"), &invocation_range).unwrap();
     for (name, value) in [
         ("log-history-mode", "repeated-hour"),
         ("log-history-trace", ""),
+        (
+            "log-history-journal-window-0",
+            "earlier invocation warning\n",
+        ),
+        (
+            "invocation-journal-warning-output",
+            "later invocation warning\n",
+        ),
         ("docker-mode", "ok"),
         ("docker-trace", ""),
         ("services-mode", "ok"),
@@ -7923,7 +7942,7 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
     let journal = fs::read_to_string(root.join("system-journal-trace")).unwrap();
     let ranges = fs::read_to_string(root.join("log-history-trace")).unwrap();
     assert_eq!(journal.lines().count(), 1);
-    assert_eq!(ranges.lines().count(), 9);
+    assert_eq!(ranges.lines().count(), 10);
     for line in journal.lines().chain(ranges.lines()) {
         let (channel, _) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell.trim());
@@ -7943,6 +7962,24 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
     assert!(ranges.lines().any(|line| line.ends_with(&format!(
         " --since=@1793521800 --until=@1793525399.999999 --unit='worker@demo.service' --priority=err --boot={PREVIOUS_JOURNAL_BOOT}"
     ))));
+    assert_eq!(
+        ranges
+            .lines()
+            .filter(|line| line.ends_with(&invocation_range))
+            .count(),
+        1
+    );
+    let mut entries = recent.lines();
+    let channel = entries
+        .find_map(|line| line.strip_prefix("invocation-journal "))
+        .unwrap();
+    assert_ne!(channel, shell.trim());
+    assert!(
+        entries
+            .next()
+            .unwrap()
+            .ends_with(&INVOCATION_JOURNAL_FILTER.replacen(" -- ", " --priority=warning -- ", 1,))
+    );
     let header = w11term::ssh::health::log_snapshot::Header::read(&mut std::io::BufReader::new(
         fs::File::open(state.path().join("journal snapshot.txt")).unwrap(),
     ))

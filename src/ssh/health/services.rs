@@ -69,7 +69,7 @@ impl ServiceUnit {
 pub enum Journal<'a> {
     System(&'a JournalFilter),
     Service(&'a ServiceUnit, &'a JournalFilter),
-    Invocation(&'a ServiceUnit, &'a InvocationId, JournalSeverity),
+    Invocation(&'a ServiceUnit, &'a InvocationId, &'a JournalFilter),
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -140,16 +140,17 @@ impl JournalSeverity {
 }
 
 impl<'a> Journal<'a> {
-    fn filter(self) -> Option<&'a JournalFilter> {
+    fn filter(self) -> &'a JournalFilter {
         match self {
-            Self::System(filter) | Self::Service(_, filter) => Some(filter),
-            Self::Invocation(..) => None,
+            Self::System(filter) | Self::Service(_, filter) | Self::Invocation(_, _, filter) => {
+                filter
+            }
         }
     }
 
     fn command(self, follow: bool) -> Result<String> {
         ensure!(
-            !follow || self.filter().is_none_or(|filter| filter.boot.is_none()),
+            !follow || self.filter().boot.is_none(),
             "Live follow requires all journal boots"
         );
         let (exec, follow) = if follow {
@@ -168,26 +169,26 @@ impl<'a> Journal<'a> {
                     unit.has_journal(),
                     "Select a running or installed service instance"
                 );
-                let unit = triage::quote(unit.name());
-                if let Self::Invocation(_, invocation, severity) = self {
-                    // Explicit field matches support the same scope on releases
-                    // before journalctl added --invocation in systemd 257.
-                    let id = invocation.as_str();
-                    format!(
-                        "--system --unit={unit}{} -- _SYSTEMD_INVOCATION_ID={id} + OBJECT_SYSTEMD_INVOCATION_ID={id} + INVOCATION_ID={id} + USER_INVOCATION_ID={id}",
-                        severity.filter(),
-                    )
+                let system = if matches!(self, Self::Invocation(..)) {
+                    "--system "
                 } else {
-                    format!("--unit={unit}")
-                }
+                    ""
+                };
+                format!("{system}--unit={}", triage::quote(unit.name()))
             }
         };
-        if let Some(filter) = self.filter() {
-            restriction.push_str(filter.severity.filter());
-            if let Some(boot) = &filter.boot {
-                restriction.push_str(" --boot=");
-                restriction.push_str(boot.as_str());
-            }
+        let filter = self.filter();
+        restriction.push_str(filter.severity.filter());
+        if let Some(boot) = &filter.boot {
+            restriction.push_str(" --boot=");
+            restriction.push_str(boot.as_str());
+        }
+        if let Self::Invocation(_, invocation, _) = self {
+            // Field matches also work before systemd 257 added --invocation.
+            let id = invocation.as_str();
+            restriction.push_str(&format!(
+                " -- _SYSTEMD_INVOCATION_ID={id} + OBJECT_SYSTEMD_INVOCATION_ID={id} + INVOCATION_ID={id} + USER_INVOCATION_ID={id}"
+            ));
         }
         Ok(format!(
             "{exec}LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso {options} {restriction}"
@@ -550,7 +551,11 @@ mod tests {
     fn invocation_journal_pins_all_modes_to_one_id_and_unit() -> Result<()> {
         let unit = ServiceUnit::parse("api.service")?;
         let invocation = InvocationId::parse("ABCDEF0123456789ABCDEF0123456789").unwrap();
-        let journal = Journal::Invocation(&unit, &invocation, JournalSeverity::Warning);
+        let filter = JournalFilter {
+            severity: JournalSeverity::Warning,
+            ..JournalFilter::default()
+        };
+        let journal = Journal::Invocation(&unit, &invocation, &filter);
         let matches = concat!(
             "--system --unit='api.service' --priority=warning -- _SYSTEMD_INVOCATION_ID=abcdef0123456789abcdef0123456789",
             " + OBJECT_SYSTEMD_INVOCATION_ID=abcdef0123456789abcdef0123456789",
@@ -576,6 +581,22 @@ mod tests {
                     "--since=@1767225900 --until=@1767226199.999999 {matches}"
                 ))
         );
+        let boot = "9bad41f738254cc5b7e928eba53a1615";
+        let pinned = JournalFilter {
+            boot: Some(JournalBootId::parse(boot)?),
+            ..filter
+        };
+        let journal = Journal::Invocation(&unit, &invocation, &pinned);
+        assert!(
+            journal
+                .query("", &range.journal_options())?
+                .ends_with(&matches.replacen(
+                    " -- _SYSTEMD_INVOCATION_ID",
+                    &format!(" --boot={boot} -- _SYSTEMD_INVOCATION_ID"),
+                    1
+                ))
+        );
+        assert!(journal.command(true).is_err());
         Ok(())
     }
 

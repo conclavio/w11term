@@ -113,6 +113,7 @@ fn journal_options(
     let source = match unit {
         Some(unit) => Source::Service {
             unit: unit.into(),
+            invocation: None,
             severity,
             boot,
         },

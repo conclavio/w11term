@@ -309,7 +309,7 @@ def check_invocation_journal():
     restriction = ["--", f"_SYSTEMD_INVOCATION_ID={older}", "+",
                    f"OBJECT_SYSTEMD_INVOCATION_ID={older}", "+", f"INVOCATION_ID={older}", "+",
                    f"USER_INVOCATION_ID={older}"]
-    for options in ([], ["--priority=warning"]):
+    for options in ([], ["--priority=warning"], ["--priority=warning", f"--boot={first['_BOOT_ID']}"]):
         filtered = subprocess.check_output(
             [*journal, *options, *restriction], text=True, timeout=12
         )

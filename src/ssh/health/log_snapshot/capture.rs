@@ -41,6 +41,8 @@ pub enum Source {
     },
     Service {
         unit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invocation: Option<String>,
         #[serde(default, skip_serializing_if = "JournalSeverity::is_all")]
         severity: JournalSeverity,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,7 +92,7 @@ impl From<LogRange> for Bounds {
 enum Destination {
     Journal(JournalFilter),
     Service(ServiceUnit, JournalFilter),
-    Invocation(ServiceUnit, InvocationId, JournalSeverity),
+    Invocation(ServiceUnit, InvocationId, JournalFilter),
     Container(ContainerId),
 }
 
@@ -105,6 +107,7 @@ impl Source {
             }),
             Self::Service {
                 unit,
+                invocation,
                 severity,
                 boot,
             } => {
@@ -113,13 +116,17 @@ impl Source {
                     unit.has_journal(),
                     "Select a specific systemd service instance"
                 );
-                Destination::Service(
-                    unit,
-                    JournalFilter {
-                        severity: *severity,
-                        boot: boot_id(boot)?,
-                    },
-                )
+                let filter = JournalFilter {
+                    severity: *severity,
+                    boot: boot_id(boot)?,
+                };
+                if let Some(id) = invocation {
+                    let id = InvocationId::parse(id)
+                        .context("Expected a nonzero 32-digit hexadecimal systemd invocation ID")?;
+                    Destination::Invocation(unit, id, filter)
+                } else {
+                    Destination::Service(unit, filter)
+                }
             }
             Self::Container { id } => Destination::Container(ContainerId::parse(id.clone())?),
         })
@@ -170,7 +177,14 @@ impl Snapshot {
     ) -> Result<Self> {
         Self::collect_destination(
             target,
-            Destination::Invocation(unit, invocation, severity),
+            Destination::Invocation(
+                unit,
+                invocation,
+                JournalFilter {
+                    severity,
+                    ..JournalFilter::default()
+                },
+            ),
             None,
             false,
             cancel,
@@ -193,14 +207,9 @@ impl Snapshot {
                 None,
                 filter.clone(),
             ),
-            Destination::Invocation(unit, id, severity) => (
-                super::invocation_source(unit, id),
-                None,
-                JournalFilter {
-                    severity: *severity,
-                    ..JournalFilter::default()
-                },
-            ),
+            Destination::Invocation(unit, id, filter) => {
+                (super::invocation_source(unit, id), None, filter.clone())
+            }
             Destination::Container(id) => (
                 format!("Docker logs for {}", id.full()),
                 Some(id.full().into()),
@@ -217,8 +226,8 @@ impl Snapshot {
                     range,
                     &mut cancel,
                 )?,
-                Destination::Invocation(unit, id, severity) => target.journal_range_blocking(
-                    Journal::Invocation(&unit, &id, severity),
+                Destination::Invocation(unit, id, filter) => target.journal_range_blocking(
+                    Journal::Invocation(&unit, &id, &filter),
                     range,
                     &mut cancel,
                 )?,
@@ -234,8 +243,8 @@ impl Snapshot {
                 Destination::Service(unit, filter) => {
                     target.journal_blocking(Journal::Service(&unit, &filter), cancel)?
                 }
-                Destination::Invocation(unit, id, severity) => {
-                    target.journal_blocking(Journal::Invocation(&unit, &id, severity), cancel)?
+                Destination::Invocation(unit, id, filter) => {
+                    target.journal_blocking(Journal::Invocation(&unit, &id, &filter), cancel)?
                 }
                 Destination::Container(id) => target.container_logs_blocking(id, cancel)?,
             })
@@ -330,6 +339,41 @@ mod tests {
         assert!(
             serde_json::from_value::<Options>(json!({
                 "source": {"kind": "container", "id": "a".repeat(64), "severity": "warning"}
+            }))
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn invocation_capture_requires_an_exact_id_and_preserves_its_filters() -> Result<()> {
+        let options: Options = serde_json::from_value(json!({
+            "source": {
+                "kind": "service",
+                "unit": "worker@demo.service",
+                "invocation": "ABCDEF0123456789ABCDEF0123456789",
+                "severity": "error",
+                "boot": "9bad41f7-3825-4cc5-b7e9-28eba53a1615",
+            }
+        }))?;
+        assert!(matches!(
+            options.source.destination()?,
+            Destination::Invocation(unit, id, JournalFilter {
+                severity: JournalSeverity::Error,
+                boot: Some(boot),
+            }) if unit.name() == "worker@demo.service"
+                && id.as_str() == "abcdef0123456789abcdef0123456789"
+                && boot.as_str() == "9bad41f738254cc5b7e928eba53a1615"
+        ));
+        for invalid in ["", "-1", "00000000000000000000000000000000"] {
+            let options: Options = serde_json::from_value(json!({
+                "source": {"kind": "service", "unit": "worker.service", "invocation": invalid}
+            }))?;
+            assert!(options.validate().is_err(), "{invalid:?}");
+        }
+        assert!(
+            serde_json::from_value::<Options>(json!({
+                "source": {"kind": "journal", "invocation": "abcdef0123456789abcdef0123456789"}
             }))
             .is_err()
         );

@@ -13,10 +13,11 @@ pub(super) const VERB: &str = "ssh-health-log";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] ssh-health-log --pane ID --output-file PATH ",
     "[--connection-generation N] [--journal | --service UNIT | --container FULL_ID] ",
-    "[--severity all|notice|warning|error|critical] [--boot BOOT_ID] ",
+    "[--invocation ID] [--severity all|notice|warning|error|critical] [--boot BOOT_ID] ",
     "[--from TIME --before TIME | --last DURATION | --today | --command-id ID] ",
     "[--original-timestamps]\n",
     "Use --boot and --severity with --journal or --service.\n",
+    "Use --invocation with --service and a 32-digit hexadecimal invocation ID.\n",
     "Use an elapsed duration such as 15m, 2h, or 1d."
 );
 
@@ -26,6 +27,7 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
     let mut generation = None;
     let mut output_file = None;
     let mut source = None;
+    let mut invocation = None;
     let mut severity = None;
     let mut boot = None;
     let mut from = None;
@@ -58,6 +60,7 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
                 source = Some(match flag.as_str() {
                     "--service" => Source::Service {
                         unit: value()?,
+                        invocation: None,
                         severity: JournalSeverity::All,
                         boot: None,
                     },
@@ -68,6 +71,7 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
                     },
                 });
             }
+            "--invocation" => invocation = Some(value()?),
             "--severity" => {
                 severity = Some(
                     serde_json::from_value::<JournalSeverity>(value()?.into())
@@ -90,6 +94,10 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
             _ => bail!("Unknown option {flag} for {VERB}"),
         }
     }
+    ensure!(
+        invocation.is_none() || matches!(&source, Some(Source::Service { .. })),
+        "--invocation requires --service UNIT"
+    );
     let source = match source {
         None | Some(Source::Journal { .. }) => Source::Journal {
             severity: severity.unwrap_or_default(),
@@ -97,6 +105,7 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
         },
         Some(Source::Service { unit, .. }) => Source::Service {
             unit,
+            invocation,
             severity: severity.unwrap_or_default(),
             boot,
         },
@@ -233,6 +242,8 @@ mod tests {
                 "log.txt",
                 "--service",
                 "worker@demo.service",
+                "--invocation",
+                "ABCDEF0123456789ABCDEF0123456789",
                 "--severity",
                 "warning",
                 "--boot",
@@ -253,6 +264,10 @@ mod tests {
         assert_eq!(value["connection_generation"], 7);
         assert_eq!(value["options"]["source"]["unit"], "worker@demo.service");
         assert_eq!(
+            value["options"]["source"]["invocation"],
+            "ABCDEF0123456789ABCDEF0123456789",
+        );
+        assert_eq!(
             value["options"]["source"]["boot"],
             "9bad41f7-3825-4cc5-b7e9-28eba53a1615"
         );
@@ -269,11 +284,27 @@ mod tests {
     #[test]
     fn rejects_invalid_sources_and_partial_ranges() {
         let container_id = "a".repeat(64);
+        let invocation = "abcdef0123456789abcdef0123456789";
         for extra in [
             vec!["--service", "worker;other.service"],
             vec!["--container", "aabbcc"],
             vec!["--service", "worker@.service"],
             vec!["--journal", "--container", "aabbcc"],
+            vec!["--invocation", invocation],
+            vec!["--journal", "--invocation", invocation],
+            vec![
+                "--container",
+                container_id.as_str(),
+                "--invocation",
+                invocation,
+            ],
+            vec!["--service", "worker.service", "--invocation", "latest"],
+            vec![
+                "--service",
+                "worker.service",
+                "--invocation",
+                "00000000000000000000000000000000",
+            ],
             vec![
                 "--container",
                 container_id.as_str(),

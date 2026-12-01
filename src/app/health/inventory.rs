@@ -157,7 +157,7 @@ impl LogSource {
         match self {
             Self::SystemJournal(filter) => target.follow_journal(Journal::System(filter)),
             Self::Invocation(unit, id, filter) => {
-                target.follow_journal(Journal::Invocation(unit, id, filter.severity))
+                target.follow_journal(Journal::Invocation(unit, id, filter))
             }
             Self::Target(InventoryTarget::Service(unit), filter) => {
                 target.follow_journal(Journal::Service(unit, filter))
@@ -180,7 +180,7 @@ impl LogSource {
                     target.journal_range_blocking(Journal::System(&filter), range, &mut cancel)
                 }
                 Self::Invocation(unit, id, filter) => target.journal_range_blocking(
-                    Journal::Invocation(&unit, &id, filter.severity),
+                    Journal::Invocation(&unit, &id, &filter),
                     range,
                     &mut cancel,
                 ),
@@ -196,8 +196,9 @@ impl LogSource {
                 Self::SystemJournal(filter) => {
                     target.journal_blocking(Journal::System(&filter), cancel)
                 }
-                Self::Invocation(unit, id, filter) => target
-                    .journal_blocking(Journal::Invocation(&unit, &id, filter.severity), cancel),
+                Self::Invocation(unit, id, filter) => {
+                    target.journal_blocking(Journal::Invocation(&unit, &id, &filter), cancel)
+                }
                 Self::Target(InventoryTarget::Service(unit), filter) => {
                     target.journal_blocking(Journal::Service(&unit, &filter), cancel)
                 }

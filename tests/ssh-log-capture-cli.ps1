@@ -130,6 +130,35 @@ try {
 
     $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
+    $firstInvocation = 'ffffffffffffffffffffffffffffffff'
+    $secondInvocation = '0123456789abcdef0123456789abcdef'
+    $invocationSource = @('--service','worker@canonical.service','--severity','warning')
+    $beforeRun = Join-Path $State 'before invocation.txt'
+    $afterRun = Join-Path $State 'after invocation.txt'
+    $historyMode = Join-Path $fixture 'log-history-mode'
+    [IO.File]::WriteAllText($historyMode, 'journal-windows')
+    try {
+        $beforeReceipt = Capture $beforeRun ($invocationSource + @('--invocation',$firstInvocation.ToUpperInvariant(),
+            '--boot',$boot,'--from','2026-11-01T08:30:00Z','--before','2026-11-01T09:30:00Z'))
+        $afterReceipt = Capture $afterRun ($invocationSource + @('--invocation',$secondInvocation))
+    } finally {
+        [IO.File]::WriteAllText($historyMode, 'presets')
+    }
+    $beforeName = "Systemd journal for worker@canonical.service${dot}Invocation $firstInvocation"
+    $afterName = "Systemd journal for worker@canonical.service${dot}Invocation $secondInvocation"
+    $report = & $Cli compare-ssh-logs $beforeRun $afterRun --category all | ConvertFrom-Json
+    $metadata = $report.metadata
+    if ($LASTEXITCODE -ne 0 -or $beforeReceipt.source -cne $beforeName -or $afterReceipt.source -cne $afterName -or
+        $metadata.before.source -cne $beforeName -or $metadata.after.source -cne $afterName -or
+        $metadata.before.scope.kind -cne 'time_range' -or $metadata.after.scope.kind -cne 'recent' -or
+        $metadata.before.journal_boot -cne $boot -or
+        $metadata.before.journal_minimum_severity -cne 'warning' -or $metadata.after.journal_minimum_severity -cne 'warning' -or
+        @($report.rows | Where-Object { $_.message -eq 'earlier invocation warning' -or $_.message -eq 'later invocation warning' }).Count -ne 2) {
+        throw 'Comparing the CLI captures lost an invocation, filter, or message'
+    }
+    if (((Control @('list')).sessions | Where-Object active).id -ne $local) {
+        throw 'Capturing the invocation journals changed the active pane'
+    }
     $commandPath = Join-Path $State 'command window.txt'
     $source = @('--service','worker@demo.service')
     $reply = Capture $commandPath ($source + @('--command-id',"$($command.id)"))
