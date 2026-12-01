@@ -160,7 +160,7 @@ pub(super) struct Panel {
 }
 
 impl Panel {
-    pub(super) fn has_inventory_filter(&self) -> bool {
+    pub(super) fn has_inventory_filter(&self, app: &TerminalApp) -> bool {
         matches!(
             &self.saved,
             Some(saved::ViewState::HistoryComparison(
@@ -190,7 +190,7 @@ impl Panel {
                         self.processes
                             .as_ref()
                             .is_some_and(|browser| browser.inspection().is_none()),
-                        inventory::Browser::has_search_field,
+                        |browser| browser.has_search_field(app),
                     )))
     }
 
@@ -1009,6 +1009,7 @@ impl TerminalApp {
         } else if let Some(inventory) = inventory {
             body.extend(
                 inventory.view(
+                    self,
                     health.connection.is_some(),
                     self.control_connection().is_some() && !health.inventory_control.busy(),
                     can_export,

@@ -47,6 +47,15 @@ impl ServiceUnit {
         Ok(Self(name.into()))
     }
 
+    pub fn parse_instance(name: &str) -> Result<Self> {
+        let unit = Self::parse(name)?;
+        ensure!(
+            unit.has_journal(),
+            "Select a specific systemd service instance"
+        );
+        Ok(unit)
+    }
+
     pub fn name(&self) -> &str {
         &self.0
     }
@@ -81,6 +90,17 @@ impl InvocationId {
             && value.bytes().all(|byte| byte.is_ascii_hexdigit())
             && value.bytes().any(|byte| byte != b'0'))
         .then(|| Self(value.to_ascii_lowercase()))
+    }
+
+    pub fn parse_pair(ids: [&str; 2], same_source: bool) -> Result<[Self; 2]> {
+        let [before, after] = ids;
+        let before = Self::parse(before).context("Invalid Before systemd invocation ID")?;
+        let after = Self::parse(after).context("Invalid After systemd invocation ID")?;
+        ensure!(
+            !same_source || before != after,
+            "Choose two distinct invocation IDs when the pane, service, and capture window match"
+        );
+        Ok([before, after])
     }
 
     pub fn as_str(&self) -> &str {

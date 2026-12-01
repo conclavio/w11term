@@ -2,11 +2,16 @@ use super::*;
 use crate::ssh::{
     CaptureStop, TriageReport, TriageTarget,
     health::{
-        ProcessScope, Target as HealthTarget, log_snapshot::capture as health_log,
+        InvocationId, JournalSeverity, ProcessScope, ServiceUnit, Target as HealthTarget,
+        log_snapshot::{
+            capture as health_log,
+            comparison::{CaptureRequest, CaptureSource, save_journal_archive},
+        },
         validate_record_duration,
     },
     triage::{cpu_profile::Recording, diagnostic_destination},
 };
+use chrono::{Local, SecondsFormat};
 use std::{
     io::Write,
     num::{NonZeroU32, NonZeroU64},
@@ -15,6 +20,14 @@ use std::{
 pub(super) struct CapturePaths {
     pub capture: PathBuf,
     pub report: Option<PathBuf>,
+}
+
+pub(super) struct ServiceRunSelection<'a> {
+    pub pane: u64,
+    pub generation: Option<NonZeroU64>,
+    pub unit: &'a str,
+    pub invocation: &'a str,
+    pub range: Option<health_log::Bounds>,
 }
 
 pub(super) struct CpuCommandReview<'a> {
@@ -89,6 +102,132 @@ async fn publish_cpu_profile(
 }
 
 impl Registry {
+    pub(super) async fn compare_ssh_service_runs(
+        &self,
+        [before, after]: [ServiceRunSelection<'_>; 2],
+        severity: JournalSeverity,
+        output_file: PathBuf,
+    ) -> Result<Value> {
+        let before_unit =
+            ServiceUnit::parse_instance(before.unit).context("Invalid Before service")?;
+        let after_unit =
+            ServiceUnit::parse_instance(after.unit).context("Invalid After service")?;
+        let before_range = before
+            .range
+            .map(health_log::Bounds::range)
+            .transpose()
+            .context("Invalid Before capture window")?;
+        let after_range = after
+            .range
+            .map(health_log::Bounds::range)
+            .transpose()
+            .context("Invalid After capture window")?;
+        let same_pane = before.pane == after.pane;
+        let [before_id, after_id] = InvocationId::parse_pair(
+            [before.invocation, after.invocation],
+            same_pane && before_unit == after_unit && before_range == after_range,
+        )?;
+        diagnostic_destination(&output_file, "SSH log comparison bundle")?;
+        let before_target = self
+            .ssh_health_target(before.pane, before.generation)
+            .await
+            .context("Selecting the Before SSH pane")?;
+        let generation = NonZeroU64::new(before_target.connection_generation())
+            .context("Missing SSH connection generation")?;
+        let after_generation = if same_pane {
+            ensure!(
+                after
+                    .generation
+                    .is_none_or(|expected| expected == generation),
+                "Before and After must use the same connection when they share a pane"
+            );
+            Some(generation)
+        } else {
+            after.generation
+        };
+        let after_target = self
+            .ssh_health_target(after.pane, after_generation)
+            .await
+            .context("Selecting the After SSH pane")?;
+        let (_before_cancel, before_canceled) = oneshot::channel();
+        let (_after_cancel, after_canceled) = oneshot::channel();
+        let mut receipt = json!({
+            "pane": before.pane,
+            "connection_generation": generation,
+            "unit": before_unit.name(),
+            "before": before_id.as_str(),
+            "after": after_id.as_str(),
+            "after_pane": after.pane,
+            "after_connection_generation": after_target.connection_generation(),
+            "after_unit": after_unit.name(),
+            "severity": severity,
+            "path": output_file,
+        });
+        if let Some(range) = before.range {
+            receipt["before_range"] = json!(range);
+        }
+        if let Some(range) = after.range {
+            receipt["after_range"] = json!(range);
+        }
+        let requests = [
+            CaptureRequest {
+                target: before_target,
+                source: CaptureSource::ServiceRun {
+                    unit: before_unit,
+                    invocation: before_id,
+                    severity,
+                    range: before_range,
+                },
+                canceled: before_canceled,
+            },
+            CaptureRequest {
+                target: after_target,
+                source: CaptureSource::ServiceRun {
+                    unit: after_unit,
+                    invocation: after_id,
+                    severity,
+                    range: after_range,
+                },
+                canceled: after_canceled,
+            },
+        ];
+        tokio::task::spawn_blocking(move || save_journal_archive(requests, &output_file))
+            .await
+            .context("Saving the SSH log comparison bundle")??;
+        Ok(receipt)
+    }
+
+    pub(super) async fn ssh_health_service_runs(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+        unit: &str,
+    ) -> Result<Value> {
+        let unit = ServiceUnit::parse_instance(unit)?;
+        let target = self.ssh_health_target(pane, generation).await?;
+        let generation = target.connection_generation();
+        let result = target.service_runs(&unit).await?;
+        let runs: Vec<_> = result
+            .runs
+            .iter()
+            .map(|run| {
+                json!({
+                    "invocation_id": run.id.as_str(),
+                    "first_entry": run.first.with_timezone(&Local).to_rfc3339_opts(SecondsFormat::Micros, false),
+                    "last_entry": run.last.with_timezone(&Local).to_rfc3339_opts(SecondsFormat::Micros, false),
+                })
+            })
+            .collect();
+        Ok(json!({
+            "pane": pane,
+            "connection_generation": generation,
+            "unit": unit.name(),
+            "runs": runs,
+            "scanned_records": result.scanned_records,
+            "limited": result.limited,
+        }))
+    }
+
     pub(super) async fn ssh_health_log(
         &self,
         pane: u64,

@@ -89,6 +89,36 @@ pub enum Request {
         options: crate::ssh::health::log_snapshot::capture::Options,
         output_file: PathBuf,
     },
+    SshHealthServiceRuns {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<std::num::NonZeroU64>,
+        unit: String,
+    },
+    CompareSshServiceRuns {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<std::num::NonZeroU64>,
+        unit: String,
+        before: String,
+        after: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before_range: Option<crate::ssh::health::log_snapshot::capture::Bounds>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_range: Option<crate::ssh::health::log_snapshot::capture::Bounds>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_pane: Option<std::num::NonZeroU64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_connection_generation: Option<std::num::NonZeroU64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_unit: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "crate::ssh::health::JournalSeverity::is_all"
+        )]
+        severity: crate::ssh::health::JournalSeverity,
+        output_file: PathBuf,
+    },
     SshHealthRecord {
         pane: u64,
         seconds: u64,
@@ -1644,6 +1674,50 @@ impl Registry {
                 )
                 .await
             }
+            Request::SshHealthServiceRuns {
+                pane,
+                connection_generation,
+                unit,
+            } => {
+                self.ssh_health_service_runs(pane, connection_generation, &unit)
+                    .await
+            }
+            Request::CompareSshServiceRuns {
+                pane,
+                connection_generation,
+                unit,
+                before,
+                after,
+                before_range,
+                after_range,
+                after_pane,
+                after_connection_generation,
+                after_unit,
+                severity,
+                output_file,
+            } => {
+                self.compare_ssh_service_runs(
+                    [
+                        triage::ServiceRunSelection {
+                            pane,
+                            generation: connection_generation,
+                            unit: &unit,
+                            invocation: &before,
+                            range: before_range,
+                        },
+                        triage::ServiceRunSelection {
+                            pane: after_pane.map_or(pane, std::num::NonZeroU64::get),
+                            generation: after_connection_generation,
+                            unit: after_unit.as_deref().unwrap_or(&unit),
+                            invocation: &after,
+                            range: after_range,
+                        },
+                    ],
+                    severity,
+                    output_file,
+                )
+                .await
+            }
             Request::SshHealthRecord {
                 pane,
                 connection_generation,
@@ -2773,6 +2847,8 @@ async fn serve(
                     Request::SshHealthSnapshot { .. }
                         | Request::SshHealthHistory { .. }
                         | Request::SshHealthLog { .. }
+                        | Request::SshHealthServiceRuns { .. }
+                        | Request::CompareSshServiceRuns { .. }
                         | Request::SshHealthRecord { .. }
                         | Request::SshDescriptorRecord { .. }
                         | Request::SshProcessStorageRecord { .. }
@@ -3158,10 +3234,19 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
     tokio::time::timeout(
         Duration::from_secs(match request {
             Request::OpenDiagnostic { .. } => DIAGNOSTIC_OPEN_TIMEOUT.as_secs() + 5,
-            Request::SshHealthSnapshot { .. } | Request::SshHealthHistory { .. } => {
-                TIMEOUT.as_secs() + 20
-            }
+            Request::SshHealthSnapshot { .. }
+            | Request::SshHealthHistory { .. }
+            | Request::SshHealthServiceRuns { .. } => TIMEOUT.as_secs() + 20,
             Request::SshHealthLog { .. } => TIMEOUT.as_secs() + 55,
+            Request::CompareSshServiceRuns {
+                before_range: Some(_),
+                ..
+            }
+            | Request::CompareSshServiceRuns {
+                after_range: Some(_),
+                ..
+            } => 180,
+            Request::CompareSshServiceRuns { .. } => TIMEOUT.as_secs() + 35,
             Request::SshHealthRecord { seconds, .. }
             | Request::SshDescriptorRecord { seconds, .. }
             | Request::SshProcessStorageRecord { seconds, .. } => {

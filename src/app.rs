@@ -1839,6 +1839,7 @@ impl TerminalApp {
     }
     fn connection_ui(&mut self, id: TabId) {
         let active = self.tabs.active_id() == Some(id);
+        let health_has_filter = self.health.has_inventory_filter(self);
         let Some(AppTab {
             page: Page::Terminal(tab),
             ..
@@ -1938,7 +1939,7 @@ impl TerminalApp {
                         .filter(|_| prompt_id.is_none() && !self.health.open)
                 })
                 .or_else(|| {
-                    (prompt_id.is_none() && self.health.has_inventory_filter())
+                    (prompt_id.is_none() && health_has_filter)
                         .then_some(SearchField::HealthInventory)
                 }),
         );
@@ -6179,7 +6180,7 @@ impl Component for TerminalApp {
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         let _native = self.keyboard.scope().enter();
         let health_was_open = self.health.open;
-        let inventory_filter_was_open = self.health.has_inventory_filter();
+        let inventory_filter_was_open = self.health.has_inventory_filter(self);
         self.reconcile_broadcast();
         if !matches!(
             &message,
@@ -8656,7 +8657,7 @@ impl Component for TerminalApp {
         self.reconcile_broadcast();
         self.reconcile_health(context);
         if (health_was_open != self.health.open
-            || inventory_filter_was_open != self.health.has_inventory_filter())
+            || inventory_filter_was_open != self.health.has_inventory_filter(self))
             && let Some(id) = self.tabs.active_id()
         {
             self.connection_ui(id);

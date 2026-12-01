@@ -40,14 +40,14 @@ impl Preset {
     }
 }
 
-struct Draft {
+pub(super) struct Draft {
     from: String,
     before: String,
     error: Option<String>,
 }
 
 impl Draft {
-    fn new(range: Option<LogRange>) -> Self {
+    pub(super) fn new(range: Option<LogRange>) -> Self {
         let (from, before) = range.map_or_else(
             || {
                 let now = Utc::now();
@@ -62,7 +62,7 @@ impl Draft {
         }
     }
 
-    fn load(&mut self, preset: Option<Preset>) -> Option<LogRange> {
+    pub(super) fn load(&mut self, preset: Option<Preset>) -> Option<LogRange> {
         let result = match preset {
             Some(preset) => preset.range(Utc::now(), &Local),
             None => (|| {
@@ -81,12 +81,7 @@ impl Draft {
     }
 
     fn view(draft: &Rc<RefCell<Self>>, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
-        let from = draft.clone();
-        let before = draft.clone();
-        let draft = draft.borrow();
         let choose_preset = visit.clone();
-        let hint = "Enter Windows time as YYYY-MM-DD HH:MM or paste a timestamp with its offset.";
-        // Apply native edits before Reactor renders another message or submits the range.
         StackPanel::new().spacing(5.0).children((
             ComboBox::new()
                 .automation_name("Log range preset")
@@ -100,19 +95,42 @@ impl Draft {
                             send(&choose_preset, Action::Load(Some(preset)))
                         })
                 })),
-            caption(hint),
-            caption("From"),
+            Self::fields(
+                draft,
+                [("From", "Log range from"), ("Before", "Log range before")],
+            ),
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children((
+                    button("Load range", true, visit, Action::Load(None), ctx),
+                    button("Cancel", true, visit, Action::Cancel, ctx),
+                )),
+        ))
+    }
+
+    pub(super) fn fields(
+        draft: &Rc<RefCell<Self>>,
+        [(from_label, from_name), (before_label, before_name)]: [(&str, &str); 2],
+    ) -> View {
+        let from = draft.clone();
+        let before = draft.clone();
+        let draft = draft.borrow();
+        // Apply native edits before Reactor renders another message or submits the range.
+        StackPanel::new().spacing(5.0).children((
+            caption("Enter Windows time as YYYY-MM-DD HH:MM or paste a timestamp with its offset."),
+            caption(from_label),
             TextBox::new()
-                .automation_name("Log range from")
+                .automation_name(from_name)
                 .text(&draft.from)
                 .on_text_changed(move |value| {
                     let mut draft = from.borrow_mut();
                     draft.from = value;
                     draft.error = None;
                 }),
-            caption("Before"),
+            caption(before_label),
             TextBox::new()
-                .automation_name("Log range before")
+                .automation_name(before_name)
                 .text(&draft.before)
                 .on_text_changed(move |value| {
                     let mut draft = before.borrow_mut();
@@ -123,13 +141,6 @@ impl Draft {
                 .error
                 .as_deref()
                 .map_or_else(View::empty, |text| caption(text).into()),
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(6.0)
-                .children((
-                    button("Load range", true, visit, Action::Load(None), ctx),
-                    button("Cancel", true, visit, Action::Cancel, ctx),
-                )),
         ))
     }
 }

@@ -262,6 +262,22 @@ pub struct Row {
     description: String,
 }
 
+impl Row {
+    fn matches_terms(&self, terms: &[String]) -> bool {
+        terms.is_empty() || {
+            let haystack = format!(
+                "{} {} {} {}",
+                self.name,
+                self.target.id(),
+                self.status,
+                self.description
+            )
+            .to_lowercase();
+            terms.iter().all(|term| haystack.contains(term))
+        }
+    }
+}
+
 struct Pending {
     ticket: Arc<()>,
     _cancel: oneshot::Sender<()>,
@@ -279,6 +295,8 @@ enum Request {
     Inspect(InventoryTarget),
     MainProcess(ServiceMainProcess),
     ServiceRuns(ServiceUnit),
+    PeerServiceRuns(Connection, ServiceUnit),
+    PeerServices(Connection),
     ServiceDependencies(ServiceUnit),
     ContainerUsage(ContainerId),
 }
@@ -291,7 +309,7 @@ impl Request {
                 let snapshot = source.log_snapshot(target, range, canceled)?;
                 Ok(Data::Log(snapshot, range, filter))
             }
-            Self::Inventory(Kind::Systemd) => target
+            Self::Inventory(Kind::Systemd) | Self::PeerServices(_) => target
                 .services_blocking(canceled)
                 .map(|rows| Data::List(rows.into_iter().map(Row::from).collect())),
             Self::Inventory(Kind::Docker) => target
@@ -316,7 +334,7 @@ impl Request {
             Self::MainProcess(process) => target
                 .service_main_process_blocking(process, canceled)
                 .map(|details| Data::MainProcess(Box::new(details))),
-            Self::ServiceRuns(unit) => target
+            Self::ServiceRuns(unit) | Self::PeerServiceRuns(_, unit) => target
                 .service_runs_blocking(unit, canceled)
                 .map(Data::ServiceRuns),
             Self::ServiceDependencies(unit) => target
@@ -649,19 +667,7 @@ impl Browser {
             .rows
             .iter()
             .enumerate()
-            .filter(|(_, row)| {
-                terms.is_empty() || {
-                    let haystack = format!(
-                        "{} {} {} {}",
-                        row.name,
-                        row.target.id(),
-                        row.status,
-                        row.description
-                    )
-                    .to_lowercase();
-                    terms.iter().all(|term| haystack.contains(term))
-                }
-            })
+            .filter(|(_, row)| row.matches_terms(&terms))
             .map(|(index, _)| index)
             .collect();
         self.page = self.page.min(self.matches.len().saturating_sub(1) / PAGE);
@@ -724,9 +730,9 @@ impl Browser {
         }
     }
 
-    pub(super) fn has_search_field(&self) -> bool {
+    pub(super) fn has_search_field(&self, app: &TerminalApp) -> bool {
         if let Some(inspection) = &self.inspection {
-            inspection.has_search_field()
+            inspection.has_search_field(app)
         } else {
             self.listing() || self.log.as_ref().is_some_and(log::Document::can_search)
         }
@@ -762,7 +768,12 @@ impl Browser {
     }
 
     pub(super) fn can_refresh(&self) -> bool {
-        !self.pending() && !self.history.editing()
+        !self.pending()
+            && !self.history.editing()
+            && !self
+                .inspection
+                .as_ref()
+                .is_some_and(inspection::Inspection::editing_service_run_window)
     }
 
     fn can_filter_journal(&self) -> bool {
@@ -837,6 +848,7 @@ impl Browser {
 
     pub(super) fn view(
         &self,
+        app: &TerminalApp,
         eligible: bool,
         change_allowed: bool,
         save_allowed: bool,
@@ -885,6 +897,7 @@ impl Browser {
                 pending,
                 files_allowed,
                 self.inspection_path.len() < MAX_DEPENDENCY_DEPTH,
+                app,
                 ctx,
             ));
             return body;
@@ -1023,6 +1036,8 @@ impl Browser {
                 | Request::ContainerUsage(_)
                 | Request::MainProcess(_)
                 | Request::ServiceRuns(_)
+                | Request::PeerServiceRuns(..)
+                | Request::PeerServices(_)
                 | Request::ServiceDependencies(_) => None,
             };
             if let Some(status) = status {
@@ -1692,7 +1707,7 @@ impl TerminalApp {
         use anyhow::Context;
         use w11term::ssh::health::log_snapshot::comparison::CaptureSource;
 
-        let Some((unit, invocations, severity)) = self
+        let Some(selection) = self
             .health
             .inventory
             .as_ref()
@@ -1711,10 +1726,12 @@ impl TerminalApp {
                 .health_log_session()
                 .filter(|session| session.pane_id == connection.pane)
                 .context("The service SSH pane is no longer active")?;
-            Ok([
-                session.health_target(connection.generation)?,
-                session.health_target(connection.generation)?,
-            ])
+            let before = session.health_target(connection.generation)?;
+            let after = match selection.peer {
+                Some(peer) => self.service_run_peer_target(peer)?,
+                None => session.health_target(connection.generation)?,
+            };
+            Ok([before, after])
         })();
         if let Some(log) = self
             .health
@@ -1727,7 +1744,14 @@ impl TerminalApp {
         self.compare_health_journals(
             log_comparison::JournalOrigin::ServiceRuns,
             targets,
-            invocations.map(|id| CaptureSource::ServiceRun(unit.clone(), id, severity)),
+            selection
+                .runs
+                .map(|(unit, invocation, range)| CaptureSource::ServiceRun {
+                    unit,
+                    invocation,
+                    severity: selection.severity,
+                    range,
+                }),
             ctx,
         );
     }
@@ -1868,10 +1892,15 @@ impl TerminalApp {
         let Some(request) = browser.next_request() else {
             return;
         };
-        let target = self
-            .health_log_session()
-            .context("The SSH pane is closed")
-            .and_then(|session| session.health_target(connection.generation));
+        let target = match &request {
+            Request::PeerServiceRuns(peer, _) | Request::PeerServices(peer) => {
+                self.service_run_peer_target(*peer)
+            }
+            _ => self
+                .health_log_session()
+                .context("The SSH pane is closed")
+                .and_then(|session| session.health_target(connection.generation)),
+        };
         let browser = self.health.inventory.as_mut().unwrap();
         let loading_boots = matches!(request, Request::JournalBoots);
         let target = match target {

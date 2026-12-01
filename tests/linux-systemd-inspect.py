@@ -306,17 +306,30 @@ def check_invocation_journal():
     older = first["_SYSTEMD_INVOCATION_ID"]
     newer = second["_SYSTEMD_INVOCATION_ID"]
     assert older != newer, (older, newer)
-    restriction = ["--", f"_SYSTEMD_INVOCATION_ID={older}", "+",
-                   f"OBJECT_SYSTEMD_INVOCATION_ID={older}", "+", f"INVOCATION_ID={older}", "+",
-                   f"USER_INVOCATION_ID={older}"]
+
+    def invocation_fields(invocation):
+        return ["--", f"_SYSTEMD_INVOCATION_ID={invocation}", "+",
+                f"OBJECT_SYSTEMD_INVOCATION_ID={invocation}", "+", f"INVOCATION_ID={invocation}", "+",
+                f"USER_INVOCATION_ID={invocation}"]
+
     for options in ([], ["--priority=warning"], ["--priority=warning", f"--boot={first['_BOOT_ID']}"]):
         filtered = subprocess.check_output(
-            [*journal, *options, *restriction], text=True, timeout=12
+            [*journal, *options, *invocation_fields(older)], text=True, timeout=12
         )
         result = [entry["MESSAGE"] for entry in map(json.loads, filtered.splitlines())]
         assert messages[0] in result and messages[1] not in result, result
         assert (f"{messages[0]} detail" in result) == (not options), result
         assert f"{messages[1]} detail" not in result, result
+    for index, (entry, invocation) in enumerate(zip(observed, [older, newer])):
+        second_at = int(entry["__REALTIME_TIMESTAMP"]) // 1_000_000
+        filtered = subprocess.check_output(
+            [*journal, "--priority=warning", f"--since=@{second_at}",
+             f"--until=@{second_at}.999999", *invocation_fields(invocation)], text=True, timeout=12
+        )
+        rows = list(map(json.loads, filtered.splitlines()))
+        saved = [row["MESSAGE"] for row in rows]
+        assert messages[index] in saved and messages[1 - index] not in saved, saved
+        assert all(int(row["__REALTIME_TIMESTAMP"]) // 1_000_000 == second_at for row in rows), rows
     check_service_runs(unit, older, newer)
     check_historical_journal_services(unit, first, second)
 

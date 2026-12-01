@@ -1,15 +1,45 @@
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{Local, TimeDelta, Utc};
-use std::{collections::HashSet, path};
+use std::{collections::HashSet, num::NonZeroU64, path};
 use w11term::{
     control::Request,
     ssh::health::{
-        JournalSeverity, LogRange,
+        InvocationId, JournalSeverity, LogRange, ServiceUnit,
         log_snapshot::capture::{Bounds, Options, Source},
     },
 };
 
 pub(super) const VERB: &str = "ssh-health-log";
+pub(super) const SERVICE_RUNS_VERB: &str = "ssh-health-service-runs";
+pub(super) const SERVICE_RUNS_HELP: &str = "w11term-cli [--pid PID] ssh-health-service-runs --pane ID --service UNIT [--connection-generation N]";
+pub(super) const COMPARE_SERVICE_RUNS_VERB: &str = "compare-ssh-service-runs";
+pub(super) const COMPARE_SERVICE_RUNS_HELP: &str = concat!(
+    "w11term-cli [--pid PID] compare-ssh-service-runs --pane ID --service UNIT ",
+    "--before ID --after ID --output-file PATH ",
+    "[--severity all|notice|warning|error|critical] [--connection-generation N] ",
+    "[--after-pane ID] [--after-service UNIT] [--after-connection-generation N] ",
+    "[--before-from TIME --before-until TIME] [--after-from TIME --after-until TIME]"
+);
+
+#[derive(Default)]
+struct WindowArgs {
+    from: Option<String>,
+    until: Option<String>,
+}
+
+impl WindowArgs {
+    fn resolve(self, side: &str) -> Result<Option<Bounds>> {
+        match (self.from, self.until) {
+            (None, None) => Ok(None),
+            (Some(from), Some(until)) => {
+                Bounds::parse(&from, &until).map(Some).with_context(|| {
+                    format!("Invalid capture window for --{side}-from and --{side}-until")
+                })
+            }
+            _ => bail!("Specify both --{side}-from and --{side}-until"),
+        }
+    }
+}
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] ssh-health-log --pane ID --output-file PATH ",
     "[--connection-generation N] [--journal | --service UNIT | --container FULL_ID] ",
@@ -20,6 +50,109 @@ pub(super) const HELP: &str = concat!(
     "Use --invocation with --service and a 32-digit hexadecimal invocation ID.\n",
     "Use an elapsed duration such as 15m, 2h, or 1d."
 );
+
+pub(super) fn parse_service_runs(
+    verb: &str,
+    args: impl Iterator<Item = String>,
+    mut pane: Option<u64>,
+) -> Result<Request> {
+    let compare = verb == COMPARE_SERVICE_RUNS_VERB;
+    let mut args = args.peekable();
+    let mut seen = HashSet::new();
+    let mut unit = None;
+    let mut connection_generation = None;
+    let mut before = None;
+    let mut after = None;
+    let mut before_window = WindowArgs::default();
+    let mut after_window = WindowArgs::default();
+    let mut after_pane = None::<NonZeroU64>;
+    let mut after_connection_generation = None;
+    let mut after_unit = None;
+    let mut output_file = None;
+    let mut severity = JournalSeverity::All;
+    while let Some(flag) = args.next() {
+        ensure!(seen.insert(flag.clone()), "specify {flag} only once");
+        let mut value = || {
+            args.next_if(|value| !value.starts_with("--") && !value.is_empty())
+                .with_context(|| format!("{flag} requires a value"))
+        };
+        match flag.as_str() {
+            "--pane" => {
+                ensure!(pane.is_none(), "specify --pane only once");
+                pane = Some(value()?.parse().context("invalid --pane")?);
+            }
+            "--service" => unit = Some(value()?),
+            "--connection-generation" => {
+                connection_generation =
+                    Some(value()?.parse().context("invalid connection generation")?);
+            }
+            "--before" if compare => before = Some(value()?),
+            "--after" if compare => after = Some(value()?),
+            "--before-from" if compare => before_window.from = Some(value()?),
+            "--before-until" if compare => before_window.until = Some(value()?),
+            "--after-from" if compare => after_window.from = Some(value()?),
+            "--after-until" if compare => after_window.until = Some(value()?),
+            "--after-pane" if compare => {
+                after_pane = Some(value()?.parse().context("invalid --after-pane")?);
+            }
+            "--after-connection-generation" if compare => {
+                after_connection_generation = Some(
+                    value()?
+                        .parse()
+                        .context("invalid After connection generation")?,
+                );
+            }
+            "--after-service" if compare => after_unit = Some(value()?),
+            "--output-file" if compare => output_file = Some(path::absolute(value()?)?),
+            "--severity" if compare => severity = parse_severity(value()?)?,
+            _ => bail!("Unknown option {flag} for {verb}"),
+        }
+    }
+    let pane = pane
+        .filter(|&pane| pane > 0)
+        .context("provide a positive --pane ID")?;
+    let unit = unit.context("--service UNIT is required")?;
+    let before_unit = ServiceUnit::parse_instance(&unit)?;
+    if !compare {
+        return Ok(Request::SshHealthServiceRuns {
+            pane,
+            connection_generation,
+            unit,
+        });
+    }
+    let before = before.context("--before ID is required")?;
+    let after = after.context("--after ID is required")?;
+    let before_range = before_window.resolve("before")?;
+    let after_range = after_window.resolve("after")?;
+    let after_service = after_unit
+        .as_deref()
+        .map(ServiceUnit::parse_instance)
+        .transpose()
+        .context("Invalid --after-service")?;
+    let same_source = after_pane.is_none_or(|other| other.get() == pane)
+        && after_service.is_none_or(|other| other == before_unit)
+        && before_range == after_range;
+    InvocationId::parse_pair([&before, &after], same_source)?;
+    Ok(Request::CompareSshServiceRuns {
+        pane,
+        connection_generation,
+        unit,
+        before,
+        after,
+        before_range,
+        after_range,
+        after_pane,
+        after_connection_generation,
+        after_unit,
+        severity,
+        output_file: output_file.context("--output-file PATH is required")?,
+    })
+}
+
+fn parse_severity(value: String) -> Result<JournalSeverity> {
+    serde_json::from_value(value.into())
+        .context("--severity requires all, notice, warning, error, or critical")
+}
 
 pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -> Result<Request> {
     let mut args = args.peekable();
@@ -72,12 +205,7 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
                 });
             }
             "--invocation" => invocation = Some(value()?),
-            "--severity" => {
-                severity = Some(
-                    serde_json::from_value::<JournalSeverity>(value()?.into())
-                        .context("--severity requires all, notice, warning, error, or critical")?,
-                );
-            }
+            "--severity" => severity = Some(parse_severity(value()?)?),
             "--boot" => boot = Some(value()?),
             "--from" => from = Some(value()?),
             "--before" => before = Some(value()?),

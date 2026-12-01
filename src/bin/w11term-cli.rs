@@ -165,15 +165,23 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 );
                 return Ok(Invocation::new(pid, diagnostics::parse(args)?));
             }
-            log_capture::VERB if verb.is_none() => {
+            log_capture::VERB
+            | log_capture::SERVICE_RUNS_VERB
+            | log_capture::COMPARE_SERVICE_RUNS_VERB
+                if verb.is_none() =>
+            {
                 ensure!(
                     payload.is_none()
                         && path.is_none()
                         && !no_paste
                         && connection_generation.is_none(),
-                    "SSH log capture accepts --pid and --pane before the command"
+                    "SSH log tools accept --pid and --pane before the command"
                 );
-                return log_capture::parse(args, pane).map(|request| Invocation::new(pid, request));
+                let request = match arg.as_str() {
+                    log_capture::VERB => log_capture::parse(args, pane)?,
+                    _ => log_capture::parse_service_runs(&arg, args, pane)?,
+                };
+                return Ok(Invocation::new(pid, request));
             }
             command_reference::OPEN_VERB if verb.is_none() => {
                 ensure!(
@@ -398,6 +406,8 @@ async fn main() -> ExitCode {
         println!("{}", logs::HELP);
         println!("{}", logs::CHECK_HELP);
         println!("{}", logs::UNPACK_HELP);
+        println!("{}", log_capture::SERVICE_RUNS_HELP);
+        println!("{}", log_capture::COMPARE_SERVICE_RUNS_HELP);
         println!("{}", log_capture::HELP);
         println!("{}", health::CHECK_HELP);
         println!("{}", health::CHECK_HISTORY_HELP);
@@ -588,6 +598,160 @@ mod tests {
     fn parse(args: impl IntoIterator<Item = String>) -> Result<(Option<u32>, Request)> {
         let invocation = parse_invocation(args)?;
         Ok((invocation.pid, invocation.request))
+    }
+
+    #[test]
+    fn service_run_discovery_pins_a_literal_unit_and_optional_connection() {
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        let (pid, request) = parse_line(
+            "--pid 27 --pane 4 ssh-health-service-runs --service api@tenant.service --connection-generation 6",
+        )
+        .unwrap();
+        assert_eq!(pid, Some(27));
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({
+                "verb": "ssh-health-service-runs",
+                "pane": 4,
+                "unit": "api@tenant.service",
+                "connection_generation": 6,
+            })
+        );
+        let (_, unpinned) =
+            parse_line("ssh-health-service-runs --pane 4 --service api.service").unwrap();
+        assert_eq!(
+            serde_json::to_value(unpinned).unwrap(),
+            serde_json::json!({"verb": "ssh-health-service-runs", "pane": 4, "unit": "api.service"})
+        );
+        for arguments in [
+            "--pane 4 ssh-health-service-runs --pane 5 --service api.service",
+            "ssh-health-service-runs --pane 0 --service api.service",
+            "ssh-health-service-runs --pane 4 --service api@.service",
+            "ssh-health-service-runs --pane 4 --service *.service",
+            "ssh-health-service-runs --pane 4 --service api.service --service other.service",
+            "ssh-health-service-runs --pane 4 --service api.service --connection-generation 0",
+            "ssh-health-service-runs --pane 4 --service api.service --limit 1",
+            "ssh-health-service-runs --pane 4",
+            "ssh-health-service-runs --service api.service",
+        ] {
+            assert!(parse_line(arguments).is_err(), "{arguments}");
+        }
+    }
+
+    #[test]
+    fn service_run_comparison_requires_distinct_exact_ids_and_a_destination() -> Result<()> {
+        let older = "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF";
+        let newer = "0123456789abcdef0123456789abcdef";
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        let command = "compare-ssh-service-runs --pane 4 --service worker.service";
+        let (_, request) = parse_line(&format!(
+            "--pid 27 {command} --before {older} --after {newer} --severity warning --connection-generation 8 --output-file runs.w11log"
+        ))?;
+        let wire = serde_json::to_value(request)?;
+        assert_eq!(wire["verb"], "compare-ssh-service-runs");
+        assert_eq!(wire["pane"], 4);
+        assert_eq!(wire["unit"], "worker.service");
+        assert_eq!(wire["before"], older);
+        assert_eq!(wire["after"], newer);
+        assert_eq!(wire["severity"], "warning");
+        assert_eq!(wire["connection_generation"], 8);
+        assert!(wire.get("after_pane").is_none());
+        assert!(wire.get("after_connection_generation").is_none());
+        assert!(wire.get("after_unit").is_none());
+        assert_eq!(
+            wire["output_file"],
+            serde_json::to_value(std::path::absolute("runs.w11log")?)?
+        );
+        for suffix in [
+            format!(
+                "--before {older} --after {} --output-file runs.w11log",
+                older.to_ascii_lowercase()
+            ),
+            format!("--before latest --after {newer} --output-file runs.w11log"),
+            format!(
+                "--before {older} --after 00000000000000000000000000000000 --output-file runs.w11log"
+            ),
+            format!("--before {older} --after {newer}"),
+            format!("--before {older} --output-file runs.w11log"),
+            format!("--before {older} --after {newer} --severity info --output-file runs.w11log"),
+        ] {
+            assert!(
+                parse_line(&format!("{command} {suffix}")).is_err(),
+                "{suffix}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn service_run_comparison_passes_separate_after_pane_unit_and_generation() -> Result<()> {
+        let id = "0123456789abcdef0123456789abcdef";
+        let command = format!(
+            "compare-ssh-service-runs --pane 4 --service worker.service --before {id} --after {id} --output-file runs.w11log"
+        );
+        let parse_line = |flags: &str| {
+            let arguments = format!("{command} {flags}");
+            parse(arguments.split_whitespace().map(str::to_owned))
+        };
+        let (_, request) = parse_line(
+            "--after-pane 9 --connection-generation 3 --after-connection-generation 6 --after-service worker@peer.service",
+        )?;
+        let wire = serde_json::to_value(request)?;
+        assert_eq!(wire["after_pane"], 9);
+        assert_eq!(wire["after_connection_generation"], 6);
+        assert_eq!(wire["after_unit"], "worker@peer.service");
+        assert!(parse_line("--after-pane 9").is_ok());
+        assert!(parse_line("--after-service worker@peer.service").is_ok());
+        for flags in [
+            "--after-pane 4",
+            "--after-pane 0 --after-service worker@peer.service",
+            "--after-pane 9 --after-connection-generation 0",
+            "--after-pane 9 --after-service worker@.service",
+        ] {
+            assert!(parse_line(flags).is_err(), "{flags}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn service_run_comparison_resolves_each_window_to_absolute_seconds() -> Result<()> {
+        let id = "0123456789abcdef0123456789abcdef";
+        let command = format!(
+            "compare-ssh-service-runs --pane 4 --service worker.service --before {id} --after {id} --output-file runs.w11log"
+        );
+        let parse_line = |flags: &str| {
+            let arguments = format!("{command} {flags}");
+            parse(arguments.split_whitespace().map(str::to_owned))
+        };
+        let before =
+            "--before-from 2026-11-01T01:30:00-07:00 --before-until 2026-11-01T01:31:00-07:00";
+        let after =
+            "--after-from 2026-11-01T01:30:00-08:00 --after-until 2026-11-01T01:31:00-08:00";
+        let (_, both) = parse_line(&format!("{before} {after}"))?;
+        let wire = serde_json::to_value(both)?;
+        assert_eq!(
+            wire["before_range"],
+            serde_json::json!({"from": 1793521800, "before": 1793521860})
+        );
+        assert_eq!(
+            wire["after_range"],
+            serde_json::json!({"from": 1793525400, "before": 1793525460})
+        );
+        let (_, mixed) = parse_line(after)?;
+        let wire = serde_json::to_value(mixed)?;
+        assert!(wire.get("before_range").is_none());
+        assert_eq!(wire["after_range"]["from"], 1793525400);
+        for flags in [
+            "--before-from 2026-11-01T08:30:00Z".to_owned(),
+            "--after-from 2026-11-01T09:31:00Z --after-until 2026-11-01T09:30:00Z".to_owned(),
+            "--after-from 2026-11-01T09:30:00.1Z --after-until 2026-11-01T09:31:00Z".to_owned(),
+            format!(
+                "{before} --after-from 2026-11-01T08:30:00Z --after-until 2026-11-01T08:31:00Z"
+            ),
+        ] {
+            assert!(parse_line(&flags).is_err(), "{flags}");
+        }
+        Ok(())
     }
 
     #[test]

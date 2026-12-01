@@ -1801,6 +1801,57 @@ For a reopenable SSH log comparison saved as one `.w11log` file, use `open-diagn
 
 For a Linux triage comparison bundle, use `open-diagnostic --window ID --kind triage-comparison-bundle --file PATH` or launch `w11term --open-triage-comparison PATH`. The control reply reports `comparison: true`.
 
+#### List systemd service runs
+
+Run `w11term-cli ssh-health-service-runs --pane ID --service UNIT` to discover invocation IDs on a connected Linux SSH pane. Use a literal `.service` name or a specific instance such as `worker@blue.service`. An optional `--connection-generation N` pins the query to the authenticated connection returned by `wait-ssh-connected`. The query uses a separate SSH channel and leaves the terminal and sidebar alone.
+
+The reply gives `pane`, `unit`, `connection_generation`, and up to 20 `runs`, newest first. Each run has an `invocation_id` and `first_entry` and `last_entry` timestamps with microsecond precision and the Windows client's offset at each instant. These are journal entry times. `scanned_records` is null for systemd's invocation index or the number of journal records searched on hosts that use the bounded metadata scan. A `limited` value of true means earlier runs or entries may be available. An empty `runs` array means no invocation was found in the queried records.
+
+```powershell
+$reply = w11term-cli ssh-health-service-runs --pane 4 --service worker.service | ConvertFrom-Json
+if ($reply.ok -and $reply.result.runs.Count -gt 0) {
+    $runs = $reply.result
+    w11term-cli ssh-health-log --pane 4 --connection-generation $runs.connection_generation --service $runs.unit --invocation $runs.runs[0].invocation_id --output-file latest-run.txt
+}
+```
+
+The direct request uses `verb: "ssh-health-service-runs"`, `pane`, `unit`, and optional `connection_generation`.
+
+#### Compare live systemd service runs
+
+Pass two invocation IDs to `compare-ssh-service-runs`. By default both reads use the pane and unit named by `--pane` and `--service`. Select another connected pane with `--after-pane ID` and, when the unit names differ, use `--after-service UNIT`. Both reads use the same severity threshold. Each side defaults to the latest 200 matching entries with a 256 KiB output limit.
+
+```powershell
+w11term-cli compare-ssh-service-runs --pane 4 --service worker.service `
+  --before 89abcdef0123456789abcdef01234567 --after 0123456789abcdef0123456789abcdef `
+  --connection-generation 7 --severity warning --output-file worker-runs.w11log
+w11term-cli compare-ssh-logs worker-runs.w11log --category all
+```
+
+To compare a working host in pane 4 with a peer host in pane 9, supply the generation from each pane's own `ssh-health-service-runs` or `wait-ssh-connected` reply. Omit either generation to use that pane's current authenticated connection. When both sides use one pane, the command pins both reads to the same connection.
+
+```powershell
+w11term-cli compare-ssh-service-runs --pane 4 --service worker@blue.service `
+  --before $baselineId --connection-generation $baselineGeneration `
+  --after-pane 9 --after-service worker@green.service --after $peerId `
+  --after-connection-generation $peerGeneration --severity warning --output-file hosts.w11log
+```
+
+Use `--before-from TIME --before-until TIME` and `--after-from TIME --after-until TIME` to set either side's window independently. Each window includes its start and excludes its end at whole-second resolution. Plain dates and times use the Windows client's time zone. Include an explicit offset for a repeated hour. Each ranged capture has a 30-second deadline and a 128 MiB output limit. You can compare the same invocation in two different windows. If the pane, service, and window all match, choose distinct invocation IDs.
+
+```powershell
+w11term-cli compare-ssh-service-runs --pane 4 --service worker.service `
+  --before $baselineId --after $peerId --severity warning `
+  --before-from '2026-11-01T01:30:00-07:00' --before-until '2026-11-01T01:35:00-07:00' `
+  --after-from '2026-11-01T01:30:00-08:00' --after-until '2026-11-01T01:35:00-08:00' `
+  --output-file repeated-hour.w11log
+```
+
+The command saves a new `.w11log` bundle atomically once both captures succeed. Its JSON receipt includes `pane`, `connection_generation`, `unit`, `before`, `after`, `after_pane`, `after_connection_generation`, `after_unit`, `severity`, and the absolute `path`. The bundle records each SSH endpoint and can be opened in Diagnostics or checked offline with `compare-ssh-logs` and `check-ssh-logs`.
+The receipt includes `before_range` or `after_range` for each side with an explicit window. The saved comparison displays that side's bounds in the Windows client's time zone.
+
+The direct request uses `verb: "compare-ssh-service-runs"`, `pane`, `unit`, `before`, `after`, and an absolute `output_file`. It also accepts `connection_generation`, `after_pane`, `after_connection_generation`, `after_unit`, and `severity`, which defaults to `all`. Use optional `before_range` and `after_range` objects with `from` and `before` in absolute Unix seconds.
+
 #### Capture SSH log snapshots
 
 Run `w11term-cli ssh-health-log --pane ID --output-file PATH` against an already connected Linux SSH pane. It reads through a separate SSH channel and leaves focus and the sidebar alone. Use `--connection-generation N` to pin the request to the authenticated connection from `wait-ssh-connected`. The command writes a new UTF-8 snapshot atomically and returns `pane`, `connection_generation`, `endpoint`, `source`, and `snapshot_path`. Existing files are protected.

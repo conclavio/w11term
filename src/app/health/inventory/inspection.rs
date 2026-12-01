@@ -89,6 +89,10 @@ impl Inspection {
         matches!(self.view, Section::Runs(_))
     }
 
+    pub fn editing_service_run_window(&self) -> bool {
+        matches!(&self.view, Section::Runs(runs) if runs.editing_window())
+    }
+
     pub fn open_service_runs(&mut self) {
         if let Some(details) = self.current_service() {
             self.view = Section::Runs(service_runs::Picker::new(
@@ -109,14 +113,14 @@ impl Inspection {
     pub fn service_run_comparison(
         &self,
         visit: &Arc<()>,
-    ) -> Option<(ServiceUnit, [InvocationId; 2], JournalSeverity)> {
+    ) -> Option<service_runs::ComparisonSelection> {
         let Section::Runs(picker) = &self.view else {
             return None;
         };
         if !Arc::ptr_eq(&picker.visit, visit) {
             return None;
         }
-        Some((picker.unit.clone(), picker.comparison()?, picker.severity))
+        picker.comparison()
     }
 
     pub fn open_service_dependencies(&mut self) {
@@ -133,8 +137,9 @@ impl Inspection {
         }
     }
 
-    pub fn has_search_field(&self) -> bool {
+    pub fn has_search_field(&self, app: &TerminalApp) -> bool {
         matches!(&self.view, Section::Dependencies(picker) if picker.has_filter())
+            || matches!(&self.view, Section::Runs(picker) if picker.has_peer_service_filter(app))
     }
 
     pub fn open_main_process(&mut self, target: ServiceMainProcess) {
@@ -193,10 +198,7 @@ impl Inspection {
     pub fn next_request(&mut self) -> Option<Request> {
         match &mut self.view {
             Section::Details => {}
-            Section::Runs(runs) => {
-                return std::mem::take(&mut runs.requested)
-                    .then(|| Request::ServiceRuns(runs.unit.clone()));
-            }
+            Section::Runs(runs) => return runs.next_request(),
             Section::Process(process) => {
                 return std::mem::take(&mut process.requested)
                     .then(|| Request::MainProcess(process.target.clone()));
@@ -250,6 +252,16 @@ impl Inspection {
                     _ => {}
                 }
             }
+            (Request::PeerServiceRuns(connection, unit), result)
+                if let Section::Runs(runs) = &mut self.view =>
+            {
+                runs.finish_peer(*connection, unit, result);
+            }
+            (Request::PeerServices(connection), result)
+                if let Section::Runs(runs) = &mut self.view =>
+            {
+                runs.finish_peer_services(*connection, result);
+            }
             (Request::ServiceDependencies(_), result)
                 if let Section::Dependencies(dependencies) = &mut self.view =>
             {
@@ -268,12 +280,13 @@ impl Inspection {
         pending: Option<&Request>,
         files_allowed: bool,
         can_navigate: bool,
+        app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let mut fields = vec![KeyedView::new("identity", self.identity())];
         let section = match &self.view {
             Section::Details => None,
-            Section::Runs(runs) => Some(runs.fields(&self.visit, pending.is_some(), ctx)),
+            Section::Runs(runs) => Some(runs.fields(&self.visit, pending, app, ctx)),
             Section::Process(process) => Some(process.fields(files_allowed, ctx)),
             Section::Dependencies(dependencies) => {
                 Some(dependencies.fields(pending.is_some(), can_navigate, ctx))

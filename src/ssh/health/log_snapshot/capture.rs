@@ -10,7 +10,7 @@ use crate::{
         LogRange, ServiceUnit, Target, parse_log_time,
     },
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -53,7 +53,7 @@ pub enum Source {
     },
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bounds {
     from: i64,
@@ -62,8 +62,8 @@ pub struct Bounds {
 
 impl Bounds {
     pub fn parse(from: &str, before: &str) -> Result<Self> {
-        let from = parse_log_time(from, &Local).context("Invalid --from")?;
-        let before = parse_log_time(before, &Local).context("Invalid --before")?;
+        let from = parse_log_time(from, &Local).context("Invalid start time")?;
+        let before = parse_log_time(before, &Local).context("Invalid exclusive end time")?;
         LogRange::new(from, before).map(Self::from)
     }
 
@@ -71,7 +71,7 @@ impl Bounds {
         LogRange::cover_command(timing).map(Self::from)
     }
 
-    fn range(self) -> Result<LogRange> {
+    pub(crate) fn range(self) -> Result<LogRange> {
         LogRange::new(
             DateTime::from_timestamp(self.from, 0).context("Invalid SSH log start time")?,
             DateTime::from_timestamp(self.before, 0).context("Invalid SSH log end time")?,
@@ -111,11 +111,7 @@ impl Source {
                 severity,
                 boot,
             } => {
-                let unit = ServiceUnit::parse(unit)?;
-                ensure!(
-                    unit.has_journal(),
-                    "Select a specific systemd service instance"
-                );
+                let unit = ServiceUnit::parse_instance(unit)?;
                 let filter = JournalFilter {
                     severity: *severity,
                     boot: boot_id(boot)?,
@@ -173,6 +169,7 @@ impl Snapshot {
         unit: ServiceUnit,
         invocation: InvocationId,
         severity: JournalSeverity,
+        range: Option<LogRange>,
         cancel: oneshot::Receiver<()>,
     ) -> Result<Self> {
         Self::collect_destination(
@@ -185,7 +182,7 @@ impl Snapshot {
                     ..JournalFilter::default()
                 },
             ),
-            None,
+            range,
             false,
             cancel,
         )

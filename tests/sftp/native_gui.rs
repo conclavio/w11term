@@ -7895,6 +7895,16 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
             ),
     );
     fs::write(root.join("log-history-journal-windows"), &invocation_range).unwrap();
+    fs::write(
+        root.join("service-runs-output"),
+        format!(
+            "records\n{}\n{}\n{}\n",
+            json!({"__REALTIME_TIMESTAMP":"1793525410123456","_SYSTEMD_INVOCATION_ID":CURRENT_INVOCATION}),
+            json!({"__REALTIME_TIMESTAMP":"1793525400123456","_SYSTEMD_INVOCATION_ID":CURRENT_INVOCATION}),
+            json!({"__REALTIME_TIMESTAMP":"1793521800123456","OBJECT_SYSTEMD_INVOCATION_ID":OLDER_INVOCATION}),
+        ),
+    )
+    .unwrap();
     for (name, value) in [
         ("log-history-mode", "repeated-hour"),
         ("log-history-trace", ""),
@@ -7905,6 +7915,10 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
         (
             "invocation-journal-warning-output",
             "later invocation warning\n",
+        ),
+        (
+            "older-invocation-warning-output",
+            "earlier invocation warning\n",
         ),
         ("docker-mode", "ok"),
         ("docker-trace", ""),
@@ -7939,6 +7953,9 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
 
     let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
     assert_eq!(shell.lines().count(), 1);
+    let invocations = fs::read_to_string(root.join("service-runs-trace")).unwrap();
+    assert_eq!(invocations.lines().count(), 2);
+    assert!(invocations.lines().all(|channel| channel != shell.trim()));
     let journal = fs::read_to_string(root.join("system-journal-trace")).unwrap();
     let ranges = fs::read_to_string(root.join("log-history-trace")).unwrap();
     assert_eq!(journal.lines().count(), 1);
@@ -7969,17 +7986,26 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
             .count(),
         1
     );
-    let mut entries = recent.lines();
-    let channel = entries
-        .find_map(|line| line.strip_prefix("invocation-journal "))
-        .unwrap();
-    assert_ne!(channel, shell.trim());
-    assert!(
-        entries
-            .next()
-            .unwrap()
-            .ends_with(&INVOCATION_JOURNAL_FILTER.replacen(" -- ", " --priority=warning -- ", 1,))
-    );
+    for (prefix, id, expected) in [
+        ("invocation-journal ", CURRENT_INVOCATION, 3),
+        ("older-invocation ", OLDER_INVOCATION, 1),
+    ] {
+        let filter = INVOCATION_JOURNAL_FILTER
+            .replacen(" -- ", " --priority=warning -- ", 1)
+            .replace(CURRENT_INVOCATION, id);
+        let captures: Vec<_> = recent
+            .lines()
+            .zip(recent.lines().skip(1))
+            .filter_map(|(line, command)| {
+                line.strip_prefix(prefix).map(|channel| (channel, command))
+            })
+            .collect();
+        assert_eq!(captures.len(), expected, "{prefix}");
+        for (channel, command) in captures {
+            assert_ne!(channel, shell.trim());
+            assert!(command.ends_with(&filter), "{command}");
+        }
+    }
     let header = w11term::ssh::health::log_snapshot::Header::read(&mut std::io::BufReader::new(
         fs::File::open(state.path().join("journal snapshot.txt")).unwrap(),
     ))
@@ -8004,6 +8030,247 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
         assert_eq!(matches!(header.scope, Scope::Range(_)), is_range);
     }
     server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "compares service journals from two authenticated SSH panes without taking focus"]
+async fn native_ssh_log_cli_compares_service_runs_across_connections() {
+    let (Source::Ssh(before), before_remote, _, before_server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let (Source::Ssh(after), after_remote, _, after_server) = fixture_connections(false, 2).await
+    else {
+        unreachable!()
+    };
+    assert_ne!(before.port, after.port);
+    let warning = INVOCATION_JOURNAL_FILTER.replacen(" -- ", " --priority=warning -- ", 1);
+    let peer_unit = warning.replace("worker@canonical.service", "worker@peer.service");
+    let before_window = format!("--since=@1793521800 --until=@1793521859.999999{warning}");
+    let after_window = format!("--since=@1793525400 --until=@1793525459.999999{peer_unit}");
+    for (root, message) in [
+        (before_remote.path(), "baseline invocation warning\n"),
+        (after_remote.path(), "peer invocation warning\n"),
+    ] {
+        fs::write(root.join("pty-trace"), "").unwrap();
+        fs::write(root.join("services-trace"), "").unwrap();
+        fs::write(root.join("invocation-journal-warning-output"), message).unwrap();
+    }
+    for (root, window, message, lines) in [
+        (
+            before_remote.path(),
+            &before_window,
+            "baseline window warning\n",
+            205,
+        ),
+        (
+            after_remote.path(),
+            &after_window,
+            "peer window warning\n",
+            206,
+        ),
+    ] {
+        fs::write(root.join("log-history-mode"), "journal-windows").unwrap();
+        fs::write(root.join("log-history-trace"), "").unwrap();
+        fs::write(root.join("log-history-journal-windows"), window).unwrap();
+        fs::write(
+            root.join("log-history-journal-window-0"),
+            message.repeat(lines),
+        )
+        .unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": {
+            "baseline-ssh": before,
+            "peer-ssh": after,
+            "Palette PowerShell": {
+                "backend": "local",
+                "executable": "powershell.exe",
+                "args": ["-NoProfile", "-NoLogo"]
+            }
+        }}))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        state.path().join("peer-fixture-root"),
+        after_remote.path().to_str().unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-log-compare-hosts-cli.ps1", state.path());
+
+    let missing_window = format!("--since=@1793525460 --until=@1793525519.999999{peer_unit}");
+    for (root, shells, queries, windows) in [
+        (
+            before_remote.path(),
+            1,
+            &[&warning, &warning, &warning][..],
+            &[&before_window, &before_window, &before_window][..],
+        ),
+        (
+            after_remote.path(),
+            2,
+            &[&warning, &peer_unit][..],
+            &[&after_window, &missing_window][..],
+        ),
+    ] {
+        let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+        assert_eq!(shell.lines().count(), shells);
+        let log = fs::read_to_string(root.join("services-trace")).unwrap();
+        let mut trace = log.lines();
+        for query in queries {
+            let channel = trace
+                .next()
+                .and_then(|line| line.strip_prefix("invocation-journal "))
+                .unwrap();
+            assert!(shell.lines().all(|shell_channel| channel != shell_channel));
+            assert!(trace.next().unwrap().ends_with(query.as_str()), "{log}");
+        }
+        assert!(trace.next().is_none(), "{log}");
+        let log = fs::read_to_string(root.join("log-history-trace")).unwrap();
+        assert_eq!(log.lines().count(), windows.len(), "{log}");
+        for (line, window) in log.lines().zip(windows) {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert!(shell.lines().all(|shell_channel| channel != shell_channel));
+            assert!(command.ends_with(window.as_str()), "{command}");
+            assert!(!command.contains("--lines="), "{command}");
+        }
+    }
+    before_server.abort();
+    after_server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "selects a peer service run in SSH Health and reloads it on the peer's replacement connection"]
+async fn native_ssh_health_compares_service_runs_with_a_peer() {
+    let (Source::Ssh(before), before_remote, _, before_server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let (Source::Ssh(peer), peer_remote, _, peer_server) = fixture_connections(false, 2).await
+    else {
+        unreachable!()
+    };
+    let before_root = before_remote.path();
+    let peer_root = peer_remote.path();
+    fs::write(before_root.join("services-mode"), "ok").unwrap();
+    fs::write(before_root.join("service-details-mode"), "ok").unwrap();
+    fs::write(peer_root.join("services-mode"), "ok").unwrap();
+    let peers = (0..21)
+        .map(|index| format!("backend-{index:02}.service loaded active running Auxiliary backend"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(
+        peer_root.join("services-output"),
+        format!("w11term-systemd-services-v1\nloaded\n{peers}\nworker@peer.service loaded active running Deployment gateway\ninstalled\nworker@.service enabled enabled\nend\n"),
+    )
+    .unwrap();
+    fs::write(
+        before_root.join("services-output"),
+        "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded active running Background worker\ninstalled\nworker@demo.service enabled enabled\nend\n",
+    )
+    .unwrap();
+    fs::write(
+        before_root.join("service-details-output"),
+        "Id=worker@canonical.service\nNames=worker@canonical.service worker@demo.service\nLoadState=loaded\nActiveState=active\nSubState=running\nInvocationID=0123456789abcdef0123456789abcdef\n",
+    )
+    .unwrap();
+    let run = json!({"__REALTIME_TIMESTAMP":"1782864300000000","_SYSTEMD_INVOCATION_ID":CURRENT_INVOCATION});
+    let earlier = json!({"__REALTIME_TIMESTAMP":"1767225900000000","_SYSTEMD_INVOCATION_ID":OLDER_INVOCATION});
+    fs::write(
+        before_root.join("service-runs-output"),
+        format!("records\n{run}\n"),
+    )
+    .unwrap();
+    fs::write(
+        peer_root.join("service-runs-output"),
+        format!("records\n{run}\n{earlier}\n"),
+    )
+    .unwrap();
+    for root in [before_root, peer_root] {
+        fs::write(root.join("pty-trace"), "").unwrap();
+        fs::write(root.join("services-trace"), "").unwrap();
+    }
+    fs::write(
+        before_root.join("invocation-journal-warning-output"),
+        "baseline phase complete\n",
+    )
+    .unwrap();
+    let filter = INVOCATION_JOURNAL_FILTER.replacen(" -- ", " --priority=warning -- ", 1);
+    let peer_filter = filter
+        .replace(CURRENT_INVOCATION, OLDER_INVOCATION)
+        .replace("worker@canonical.service", "worker@peer.service");
+    let before_range = format!("--since=@1793521800 --until=@1793521859.999999{filter}");
+    let after_range = format!("--since=@1793525400 --until=@1793525459.999999{peer_filter}");
+    for (root, command, line) in [
+        (before_root, &before_range, "baseline window complete\n"),
+        (peer_root, &after_range, "peer window failed\n"),
+    ] {
+        fs::write(root.join("log-history-mode"), "journal-windows").unwrap();
+        fs::write(root.join("log-history-trace"), "").unwrap();
+        fs::write(root.join("log-history-journal-windows"), command).unwrap();
+        fs::write(root.join("log-history-journal-window-0"), line).unwrap();
+    }
+
+    let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": {"baseline-ssh": before, "peer-ssh": peer}}))
+            .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        state.path().join("peer-fixture-root"),
+        peer_root.to_str().unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-service-run-peer-ui.ps1", state.path());
+
+    for (root, inventories, reads, range, ranges, recent) in [
+        (before_root, 1, 1, &before_range, 2, 1),
+        (peer_root, 3, 3, &after_range, 1, 0),
+    ] {
+        let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+        let list = fs::read_to_string(root.join("service-runs-trace")).unwrap();
+        assert_eq!(list.lines().count(), reads);
+        assert!(
+            list.lines()
+                .all(|channel| !shell.lines().any(|pty| channel == pty))
+        );
+        let journal = fs::read_to_string(root.join("services-trace")).unwrap();
+        let inventory_channels: Vec<_> = journal
+            .lines()
+            .filter_map(|line| line.strip_prefix("services "))
+            .collect();
+        assert_eq!(inventory_channels.len(), inventories, "{journal}");
+        assert!(
+            inventory_channels
+                .iter()
+                .all(|channel| !shell.lines().any(|pty| *channel == pty))
+        );
+        let captures: Vec<_> = journal
+            .lines()
+            .zip(journal.lines().skip(1))
+            .filter_map(|(line, query)| {
+                line.strip_prefix("invocation-journal ")
+                    .map(|channel| (channel, query))
+            })
+            .collect();
+        assert_eq!(captures.len(), recent, "{journal}");
+        for (channel, query) in captures {
+            assert!(!shell.lines().any(|pty| channel == pty));
+            assert!(query.ends_with(&filter), "{query}");
+        }
+        let windows = fs::read_to_string(root.join("log-history-trace")).unwrap();
+        assert_eq!(windows.lines().count(), ranges, "{windows}");
+        for line in windows.lines() {
+            let (channel, query) = line.split_once(' ').unwrap();
+            assert!(!shell.lines().any(|pty| channel == pty));
+            assert!(query.ends_with(range.as_str()), "{query}");
+        }
+    }
+    before_server.abort();
+    peer_server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -27,15 +27,27 @@ impl Target {
     pub fn service_runs_blocking(
         self,
         unit: ServiceUnit,
-        cancel: oneshot::Receiver<()>,
+        mut cancel: oneshot::Receiver<()>,
     ) -> Result<ServiceRunList> {
-        let output = self.read_blocking(
-            "SSH service runs",
-            command(&unit)?,
-            QUERY_DEADLINE,
-            MAX_OUTPUT,
-            cancel,
-        )?;
+        crate::ssh::NETWORK.block_on(async move {
+            tokio::select! {
+                biased;
+                _ = &mut cancel => bail!("SSH service run query was canceled"),
+                result = self.service_runs(&unit) => result,
+            }
+        })
+    }
+
+    pub(crate) async fn service_runs(&self, unit: &ServiceUnit) -> Result<ServiceRunList> {
+        let output = self
+            .read_on_connection(
+                "SSH service runs",
+                command(unit)?,
+                QUERY_DEADLINE,
+                MAX_OUTPUT,
+                false,
+            )
+            .await?;
         parse(&output)
     }
 }
