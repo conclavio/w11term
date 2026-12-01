@@ -144,7 +144,10 @@ impl Header {
             None
         };
         let severity = if let Some(value) = label.strip_prefix(JOURNAL_SEVERITY_PREFIX) {
-            ensure!(system_journal, "Unexpected journal severity");
+            ensure!(
+                system_journal || service_journal,
+                "Unexpected journal severity"
+            );
             let severity = JournalSeverity::OPTIONS
                 .into_iter()
                 .find(|severity| severity.label() == value)
@@ -260,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_system_journal_severity_and_rejects_invalid_metadata() {
+    fn reads_journal_severity_and_rejects_invalid_metadata() {
         let read = |source: &str, severity: &str| {
             let text = format!(
                 "{MAGIC}\nSSH test@example:22\n{source}\n{JOURNAL_SEVERITY_PREFIX}{severity}\nRecent entries\n{}\n\nbody",
@@ -268,9 +271,11 @@ mod tests {
             );
             Header::read(&mut text.as_bytes())
         };
-        let parsed = read(SYSTEM_JOURNAL_SOURCE, JournalSeverity::Warning.label()).unwrap();
-        assert_eq!(parsed.severity, JournalSeverity::Warning);
-        assert_eq!(parsed.scope, Scope::Recent);
+        for source in [SYSTEM_JOURNAL_SOURCE, "Systemd journal for worker.service"] {
+            let parsed = read(source, JournalSeverity::Warning.label()).unwrap();
+            assert_eq!(parsed.severity, JournalSeverity::Warning);
+            assert_eq!(parsed.scope, Scope::Recent);
+        }
         assert!(read(SYSTEM_JOURNAL_SOURCE, "invalid").is_err());
         assert!(read("Docker logs for web", JournalSeverity::Warning.label()).is_err());
     }

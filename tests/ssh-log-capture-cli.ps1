@@ -96,12 +96,13 @@ try {
     }
     $pinnedRange = Join-Path $State 'pinned range.txt'
     $null = Capture $pinnedRange @('--service','worker@demo.service','--boot','9BAD41F7-3825-4CC5-B7E9-28EBA53A1615',
-        '--from','2026-11-01 01:30:00 -07:00','--before','2026-11-01 01:30:00 -08:00','--original-timestamps')
+        '--severity','error','--from','2026-11-01 01:30:00 -07:00','--before','2026-11-01 01:30:00 -08:00','--original-timestamps')
     $pinnedLines = [IO.File]::ReadAllLines($pinnedRange)
     if ($pinnedLines -cnotcontains "Journal boot${dot}$boot" -or
+        $pinnedLines -cnotcontains "Journal severity${dot}Errors and above" -or
         $pinnedLines -cnotcontains "From $from${dot}Before $before" -or
         $pinnedLines -cnotcontains '2026-11-01T08:50:00+0000 historical service event') {
-        throw 'The ranged service snapshot lost its captured boot, range, or log data'
+        throw 'The ranged service snapshot lost its captured boot, severity, range, or log data'
     }
 
     $docker = Join-Path $State 'docker.txt'

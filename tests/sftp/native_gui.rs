@@ -507,8 +507,8 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
         unreachable!()
     };
     let other_root = other_remote.path();
-    let other_window = "--since=@1782864315 --until=@1782864614.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6003";
-    let other_service = "--since=@1782864315 --until=@1782864614.999999 --unit='worker@demo.service' --boot=0b95c6a7b86942c89a3c061d23ac6003";
+    let other_window = "--since=@1782864315 --until=@1782864614.999999 --system --priority=warning --boot=0b95c6a7b86942c89a3c061d23ac6003";
+    let other_service = "--since=@1782864315 --until=@1782864614.999999 --unit='worker@demo.service' --priority=err --boot=0b95c6a7b86942c89a3c061d23ac6003";
     fs::write(other_root.join("log-history-mode"), "journal-windows").unwrap();
     fs::write(other_root.join("log-history-trace"), "").unwrap();
     fs::write(other_root.join("pty-trace"), "").unwrap();
@@ -519,7 +519,7 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
     .unwrap();
     fs::write(
         other_root.join("log-history-journal-window-0"),
-        "2026-07-01T00:07:45+0000 cross-host journal event\n",
+        "2026-07-01T00:07:45+0000 cross-host warning\n",
     )
     .unwrap();
     fs::write(
@@ -537,7 +537,8 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
         "--since=@1782864305 --until=@1782864604.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6001",
         "--since=@1782864320 --until=@1782864619.999999 --system",
     ];
-    let service_window = "--since=@1782864305 --until=@1782864604.999999 --unit='worker@demo.service' --boot=0b95c6a7b86942c89a3c061d23ac6001";
+    let warning_window = "--since=@1782864305 --until=@1782864604.999999 --system --priority=warning --boot=0b95c6a7b86942c89a3c061d23ac6001";
+    let service_window = "--since=@1782864305 --until=@1782864604.999999 --unit='worker@demo.service' --priority=err --boot=0b95c6a7b86942c89a3c061d23ac6001";
     let scan_prefix = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --system --no-pager --quiet --reverse --output=json --output-fields=_SYSTEMD_UNIT,UNIT,OBJECT_SYSTEMD_UNIT,COREDUMP_UNIT,_PID,_UID,MESSAGE_ID --lines=2049";
     let scans = [
         (
@@ -572,13 +573,18 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
         root.join("log-history-journal-windows"),
         windows
             .into_iter()
-            .chain([service_window])
+            .chain([warning_window, service_window])
             .collect::<Vec<_>>()
             .join("\n"),
     )
     .unwrap();
     fs::write(
         root.join("log-history-journal-window-5"),
+        "2026-07-01T00:07:35+0000 baseline warning\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("log-history-journal-window-6"),
         "2026-07-01T00:07:35+0000 baseline service event\n",
     )
     .unwrap();
@@ -682,7 +688,7 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
         commands,
         windows
             .into_iter()
-            .chain([windows[3], service_window])
+            .chain([warning_window, service_window])
             .map(|window| format!("{prefix} {window}"))
             .collect::<Vec<_>>()
     );
@@ -7810,7 +7816,7 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
         )
     );
     assert!(ranges.lines().any(|line| line.ends_with(&format!(
-        " --since=@1793521800 --until=@1793525399.999999 --unit='worker@demo.service' --boot={PREVIOUS_JOURNAL_BOOT}"
+        " --since=@1793521800 --until=@1793525399.999999 --unit='worker@demo.service' --priority=err --boot={PREVIOUS_JOURNAL_BOOT}"
     ))));
     let header = w11term::ssh::health::log_snapshot::Header::read(&mut std::io::BufReader::new(
         fs::File::open(state.path().join("journal snapshot.txt")).unwrap(),
@@ -7820,14 +7826,19 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
         header.severity,
         w11term::ssh::health::JournalSeverity::Warning
     );
+    use w11term::ssh::health::JournalSeverity;
     use w11term::ssh::health::log_snapshot::Scope;
-    for (name, is_range) in [("pinned recent.txt", false), ("pinned range.txt", true)] {
+    for (name, is_range, severity) in [
+        ("pinned recent.txt", false, JournalSeverity::All),
+        ("pinned range.txt", true, JournalSeverity::Error),
+    ] {
         let header = w11term::ssh::health::log_snapshot::Header::read(
             &mut std::io::BufReader::new(fs::File::open(state.path().join(name)).unwrap()),
         )
         .unwrap();
         assert_eq!(header.source, "Systemd journal for worker@demo.service");
         assert_eq!(header.boot.unwrap().as_str(), PREVIOUS_JOURNAL_BOOT);
+        assert_eq!(header.severity, severity);
         assert_eq!(matches!(header.scope, Scope::Range(_)), is_range);
     }
     server.abort();

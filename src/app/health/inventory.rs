@@ -158,7 +158,7 @@ impl LogSource {
             Self::SystemJournal(filter) => target.follow_journal(Journal::System(filter)),
             Self::Invocation(unit, id) => target.follow_journal(Journal::Invocation(unit, id)),
             Self::Target(InventoryTarget::Service(unit), filter) => {
-                target.follow_journal(Journal::Service(unit, filter.boot.as_ref()))
+                target.follow_journal(Journal::Service(unit, filter))
             }
             Self::Target(InventoryTarget::Container(id), _) => {
                 Ok(target.follow_container_logs(id.clone()))
@@ -183,11 +183,7 @@ impl LogSource {
                     &mut cancel,
                 ),
                 Self::Target(InventoryTarget::Service(unit), filter) => target
-                    .journal_range_blocking(
-                        Journal::Service(&unit, filter.boot.as_ref()),
-                        range,
-                        &mut cancel,
-                    ),
+                    .journal_range_blocking(Journal::Service(&unit, &filter), range, &mut cancel),
                 Self::Target(InventoryTarget::Container(id), _) => {
                     target.container_log_range_blocking(id, range, &mut cancel)
                 }
@@ -202,7 +198,7 @@ impl LogSource {
                     target.journal_blocking(Journal::Invocation(&unit, &id), cancel)
                 }
                 Self::Target(InventoryTarget::Service(unit), filter) => {
-                    target.journal_blocking(Journal::Service(&unit, filter.boot.as_ref()), cancel)
+                    target.journal_blocking(Journal::Service(&unit, &filter), cancel)
                 }
                 Self::Target(InventoryTarget::Container(id), _) => {
                     target.container_logs_blocking(id, cancel)

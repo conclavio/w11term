@@ -1066,6 +1066,8 @@ When each peak has a matching connected SSH pane in this window, **Compare peak 
 
 Choose **Find services in peak windows** to fill the service field from names seen in either journal. The suggestions identify which side recorded each unit. Type part of a name to narrow the list, or enter a full unit directly.
 
+Select a severity such as **Warnings and above** to apply the same cutoff to both journal queries before capture. This works for system and service journals. The comparison records the cutoff in both snapshots and restores the selector when you return to the Health comparison.
+
 Choose **Save reopenable SSH Health history comparison…** to keep both recordings and their displayed Before and After order in one JSON file. Reopen it from **Open saved diagnostic…**, recent diagnostics, or with `w11term --open-health-history-comparison PATH`. The archive still opens after the original files move.
 
 Choose **Export history comparison as Markdown…** to share the peak values, sample counts, and changes with the currently displayed Before and After order. The report covers every resource group and follows **Changes only**. It includes the source filenames and the Windows-local date, time, and offset of each peak.

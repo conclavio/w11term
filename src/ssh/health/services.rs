@@ -68,7 +68,7 @@ impl ServiceUnit {
 #[derive(Clone, Copy)]
 pub enum Journal<'a> {
     System(&'a JournalFilter),
-    Service(&'a ServiceUnit, Option<&'a JournalBootId>),
+    Service(&'a ServiceUnit, &'a JournalFilter),
     Invocation(&'a ServiceUnit, &'a InvocationId),
 }
 
@@ -124,6 +124,10 @@ impl JournalSeverity {
         }
     }
 
+    pub(crate) fn is_all(&self) -> bool {
+        *self == Self::All
+    }
+
     fn filter(self) -> &'static str {
         match self {
             Self::All => "",
@@ -136,17 +140,16 @@ impl JournalSeverity {
 }
 
 impl<'a> Journal<'a> {
-    fn boot(self) -> Option<&'a JournalBootId> {
+    fn filter(self) -> Option<&'a JournalFilter> {
         match self {
-            Self::System(filter) => filter.boot.as_ref(),
-            Self::Service(_, boot) => boot,
+            Self::System(filter) | Self::Service(_, filter) => Some(filter),
             Self::Invocation(..) => None,
         }
     }
 
     fn command(self, follow: bool) -> Result<String> {
         ensure!(
-            !follow || self.boot().is_none(),
+            !follow || self.filter().is_none_or(|filter| filter.boot.is_none()),
             "Live follow requires all journal boots"
         );
         let (exec, follow) = if follow {
@@ -159,7 +162,7 @@ impl<'a> Journal<'a> {
 
     fn query(self, exec: &str, options: &str) -> Result<String> {
         let mut restriction = match self {
-            Self::System(filter) => format!("--system{}", filter.severity.filter()),
+            Self::System(_) => "--system".to_owned(),
             Self::Service(unit, _) | Self::Invocation(unit, _) => {
                 ensure!(
                     unit.has_journal(),
@@ -178,9 +181,12 @@ impl<'a> Journal<'a> {
                 }
             }
         };
-        if let Some(boot) = self.boot() {
-            restriction.push_str(" --boot=");
-            restriction.push_str(boot.as_str());
+        if let Some(filter) = self.filter() {
+            restriction.push_str(filter.severity.filter());
+            if let Some(boot) = &filter.boot {
+                restriction.push_str(" --boot=");
+                restriction.push_str(boot.as_str());
+            }
         }
         Ok(format!(
             "{exec}LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso {options} {restriction}"
@@ -240,7 +246,7 @@ impl Target {
         unit: ServiceUnit,
         cancel: oneshot::Receiver<()>,
     ) -> Result<String> {
-        self.journal_blocking(Journal::Service(&unit, None), cancel)
+        self.journal_blocking(Journal::Service(&unit, &JournalFilter::default()), cancel)
     }
 
     pub fn process_service_blocking(
@@ -284,7 +290,11 @@ impl Target {
         range: LogRange,
         cancel: &mut oneshot::Receiver<()>,
     ) -> Result<std::fs::File> {
-        self.journal_range_blocking(Journal::Service(&unit, None), range, cancel)
+        self.journal_range_blocking(
+            Journal::Service(&unit, &JournalFilter::default()),
+            range,
+            cancel,
+        )
     }
 
     pub fn journal_range_blocking(
@@ -302,7 +312,7 @@ impl Target {
     }
 
     pub fn follow_service_journal(self, unit: ServiceUnit) -> Result<LogFollow> {
-        self.follow_journal(Journal::Service(&unit, None))
+        self.follow_journal(Journal::Service(&unit, &JournalFilter::default()))
     }
 
     pub fn follow_journal(self, journal: Journal<'_>) -> Result<LogFollow> {
@@ -508,7 +518,7 @@ mod tests {
         }
         let unit = ServiceUnit::parse(r"worker@mount\x2dapp.service")?;
         assert!(
-            Journal::Service(&unit, None)
+            Journal::Service(&unit, &JournalFilter::default())
                 .command(false)?
                 .ends_with(r"--unit='worker@mount\x2dapp.service'")
         );
@@ -516,12 +526,15 @@ mod tests {
     }
 
     #[test]
-    fn service_journal_at_a_captured_boot_preserves_the_unit_and_time_range() -> Result<()> {
+    fn service_journal_at_a_captured_boot_preserves_the_unit_priority_and_range() -> Result<()> {
         let id = JournalBootId::from_kernel_id("9bad41f7-3825-4cc5-b7e9-28eba53a1615").unwrap();
         let unit = ServiceUnit::parse(r"worker@mount\x2dapp.service")?;
-        let journal = Journal::Service(&unit, Some(&id));
-        let restriction =
-            r"--unit='worker@mount\x2dapp.service' --boot=9bad41f738254cc5b7e928eba53a1615";
+        let filter = JournalFilter {
+            severity: JournalSeverity::Error,
+            boot: Some(id),
+        };
+        let journal = Journal::Service(&unit, &filter);
+        let restriction = r"--unit='worker@mount\x2dapp.service' --priority=err --boot=9bad41f738254cc5b7e928eba53a1615";
         assert!(journal.command(false)?.ends_with(restriction));
         assert!(
             journal

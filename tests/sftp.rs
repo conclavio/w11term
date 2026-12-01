@@ -631,7 +631,11 @@ impl server::Handler for Peer {
             let repeated_window = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1793521800 --until=@1793525399.999999 --unit='worker@demo.service'";
             let repeated_hour = mode == "repeated-hour"
                 && (command == repeated_window
-                    || command == format!("{repeated_window} --boot={PREVIOUS_JOURNAL_BOOT}"));
+                    || command == format!("{repeated_window} --boot={PREVIOUS_JOURNAL_BOOT}")
+                    || command
+                        == format!(
+                            "{repeated_window} --priority=err --boot={PREVIOUS_JOURNAL_BOOT}"
+                        ));
             let journal = preset_journal
                 || command_journal
                 || repeated_hour
