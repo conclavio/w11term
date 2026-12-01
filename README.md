@@ -571,6 +571,8 @@ Enter a line number next to the displayed range and choose **Go to line** to hig
 
 Enter an incident time and choose **Go to time** to highlight the earliest captured timestamp at or after that instant. Use a Windows-local time such as `2026-06-30 17:05` or include a UTC offset to distinguish repeated local times. The jump searches the captured text and pauses follow.
 
+Choose **Copy log entry** when a line is highlighted to copy the SSH endpoint, remote path, original line number, and displayed entry as plain text.
+
 Choose **Follow log** to jump to the end and read appended bytes as the log grows. **Pause follow** keeps your current position while checks for new output continue. Paging or searching also pauses follow. A shorter file or a changed byte sample at the saved boundaries marks a log change. Resuming follow after such a change opens the current file and restarts line numbering. The viewer uses a temporary local file and supports up to 256 MiB. Very long lines are shortened for display, and lines over 64 KiB are skipped during search. The lightweight **Follow tail** view continues to work for larger files.
 
 Choose **Properties…** on a file, folder or symbolic link to read its current metadata. The dialog shows the remote path, entry type, size in bytes, octal permissions, numeric owner and group, and modification and access times in the Windows time zone. Unreported fields are marked **Not reported**. For a symbolic link, the dialog shows the link’s own attributes and asks the server for its target path. This also works for a dangling link.
@@ -1175,6 +1177,8 @@ From the results list, **Save with context…** exports the whole search with up
 Use **Go to line** to return to an original line number from an export. SSH Health and saved snapshots use the displayed line numbers, including the original numbering when earlier live output was dropped.
 
 Use **Go to time** beside the log navigation controls in SSH Health and saved logs. It resolves the timestamp across the whole capture and leaves the current page visible when no entry qualifies.
+
+Choose **Copy log entry** when a line is highlighted to copy the SSH endpoint, source, original line number, and displayed entry as plain text. For saved snapshots, the copied reference also includes the local path.
 
 Reopen the report from **Diagnostics overview → Open saved diagnostic…**, **Recent files**, or with `w11term --open-health-log PATH`. Add `--line N` to open a saved snapshot at an original line number from a report. The read-only viewer indexes the exported text and can search the full snapshot offline. By default it displays timestamps in the viewing machine’s Windows time zone. Clear **Windows local timestamps** to see the exact timestamps saved in the file.
 

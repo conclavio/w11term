@@ -92,6 +92,17 @@ struct Ready {
 }
 
 impl State {
+    pub(super) fn copy_entry(&mut self, visit: &Arc<()>) {
+        if let Phase::Ready(ready) = &mut self.phase {
+            ready.document.copy_entry(
+                visit,
+                &ready.header.endpoint,
+                &ready.header.source,
+                Some(&ready.path),
+            );
+        }
+    }
+
     pub(super) fn export_source(&self) -> Option<(&Header, &Document)> {
         match &self.phase {
             Phase::Ready(ready) => Some((&ready.header, &ready.document)),

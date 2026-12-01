@@ -102,18 +102,7 @@ impl Capture {
         }
         let (target, name) = browser.selected.as_ref()?;
         let content = browser.log.as_ref()?.capture(visit, kind)?;
-        let name = diagnostics::safe_text(name);
-        let (source, container_id) = match target {
-            LogSource::SystemJournal(_) => (SYSTEM_JOURNAL.into(), None),
-            LogSource::Target(InventoryTarget::Service(_), _) => {
-                (format!("Systemd journal for {name}"), None)
-            }
-            LogSource::Invocation(unit, id, _) => (invocation_source(unit, id), None),
-            LogSource::Target(InventoryTarget::Container(id), _) => (
-                format!("Docker logs for {name}"),
-                Some(id.full().to_owned()),
-            ),
-        };
+        let (source, container_id) = describe_source(target, name);
         Some(Self {
             endpoint: diagnostics::safe_text(endpoint),
             source,
@@ -141,6 +130,21 @@ impl Capture {
             saved_clock: Some(header.clock),
             content,
         }
+    }
+}
+
+fn describe_source(target: &LogSource, name: &str) -> (String, Option<String>) {
+    let name = diagnostics::safe_text(name);
+    match target {
+        LogSource::SystemJournal(_) => (SYSTEM_JOURNAL.into(), None),
+        LogSource::Target(InventoryTarget::Service(_), _) => {
+            (format!("Systemd journal for {name}"), None)
+        }
+        LogSource::Invocation(unit, id, _) => (invocation_source(unit, id), None),
+        LogSource::Target(InventoryTarget::Container(id), _) => (
+            format!("Docker logs for {name}"),
+            Some(id.full().to_owned()),
+        ),
     }
 }
 
@@ -288,6 +292,26 @@ impl Document {
 }
 
 impl TerminalApp {
+    pub(in crate::app::health::inventory) fn copy_health_log_entry(&mut self, visit: &Arc<()>) {
+        if let Some(saved::ViewState::Log(state)) = &mut self.health.saved {
+            state.copy_entry(visit);
+            return;
+        }
+        if self.health.saved.is_none()
+            && self.health.connection.is_some()
+            && let Some((browser, endpoint)) = self
+                .health
+                .inventory
+                .as_mut()
+                .zip(self.health.endpoint.as_deref())
+            && let Some((target, name)) = &browser.selected
+            && let Some(document) = &mut browser.log
+        {
+            let (source, _) = describe_source(target, name);
+            document.copy_entry(visit, endpoint, &source, None);
+        }
+    }
+
     pub(in crate::app::health::inventory) fn save_health_log(
         &mut self,
         visit: &Arc<()>,

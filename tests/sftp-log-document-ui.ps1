@@ -4,6 +4,12 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$verifyClipboard = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted'
+if ($verifyClipboard) {
+    . (Join-Path $PSScriptRoot 'support/clipboard.ps1')
+} else {
+    $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-log-entry.txt'
+}
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
@@ -105,6 +111,7 @@ try {
     Wait-Log 'end-of-log'
     Wait-Log ((Shown-Time $summer) + ' ERROR [redacted] late marker')
     Expect-LogStyle
+    if (Find-Element 'Copy log entry' $button) { throw 'Copy was offered before highlighting a log entry' }
     $null = Wait-Until 'last page has 10,000 lines' { Find-Element ("Lines 9985" + [char]0x2013 + "10000 of 10000") }
     $timestampField = Wait-Until 'log timestamp field' { Find-Element 'Log timestamp' }
     $value = [System.Windows.Automation.ValuePattern]::Pattern
@@ -115,6 +122,15 @@ try {
     }
     Wait-Log 'heartbeat number 9998'
     Wait-Log 'late marker'
+    $expectedEntry = @("SSH $endpoint", 'SFTP /shell directory/server.log', 'Line 9999',
+        ((Shown-Time $summer) + ' ERROR [redacted] late marker')) -join "`r`n"
+    if ($verifyClipboard) { $before = [FixtureClipboard]::GetClipboardSequenceNumber() }
+    Click 'Copy log entry'
+    $null = Wait-Until 'the clipboard has the remote path, original line and displayed text' {
+        $copied = if ($verifyClipboard) { [FixtureClipboard]::ReadNewText($before) } else { Read-ClipboardFixture }
+        $copied -ceq $expectedEntry
+    }
+    $null = Wait-Until 'the SFTP log reports that the entry was copied' { Find-Element 'Copied log entry at line 9999' }
     Go-ToLine 5000
     $null = Wait-Until 'the exact middle line opens directly' { Find-Element 'Showing line 5000' }
     Wait-Log 'heartbeat number 5000'

@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::log_text::{self, Query, TimestampFormat};
 use chrono::{DateTime, Utc};
-use std::{borrow::Cow, cell::OnceCell};
+use std::{borrow::Cow, cell::OnceCell, path::Path};
 use w11term::sftp::TransferCancel;
 use w11term::ssh::health::LogFollowState;
 
@@ -119,6 +119,7 @@ impl Lines {
 pub enum Action {
     StartFollow,
     Save(SaveKind),
+    CopyEntry,
     PauseFollow,
     LocalTimestamps(bool),
     Query(String),
@@ -273,6 +274,7 @@ pub(super) struct Document {
     line_input: String,
     time_input: String,
     selected_line: Option<usize>,
+    copy_status: Option<String>,
     error: Option<String>,
     first: usize,
     disk_page: Option<disk::Page>,
@@ -304,6 +306,7 @@ impl Document {
             line_input: String::new(),
             time_input: String::new(),
             selected_line: None,
+            copy_status: None,
             error: None,
             first,
             disk_page,
@@ -342,6 +345,7 @@ impl Document {
         self.page_request = None;
         self.page_error = None;
         self.selected_line = None;
+        self.copy_status = None;
         self.page_view.take();
         self.follow_status = Some("Starting live follow…".into());
         let sender = ctx.sender();
@@ -513,6 +517,53 @@ impl Document {
         }
     }
 
+    fn highlighted_line(&self) -> Option<usize> {
+        self.selected_line
+            .or_else(|| self.selected().map(|hit| hit.line))
+            .or(self.opened_entry)
+    }
+
+    fn copyable_line(&self) -> Option<usize> {
+        let line = self.highlighted_line()?;
+        (self.page_request.is_none()
+            && self.search.is_none()
+            && self.follow.is_none()
+            && !self.results.visible
+            && (self.first..self.first + PAGE_LINES).contains(&line)
+            && self.line(line).is_some())
+        .then_some(line)
+    }
+
+    fn display_entry(&self, line: usize) -> Option<Cow<'_, str>> {
+        let text = self.timestamps.for_line(self.line(line)?);
+        let focus = self
+            .matches
+            .as_ref()
+            .and_then(|matches| matches.focus(line, &text));
+        Some(display_line(text, focus))
+    }
+
+    fn copy_entry(
+        &mut self,
+        visit: &Arc<()>,
+        endpoint: &str,
+        source: &str,
+        snapshot: Option<&Path>,
+    ) {
+        if Arc::ptr_eq(&self.visit, visit)
+            && let Some(line) = self.copyable_line()
+            && let Some(text) = self.display_entry(line)
+        {
+            self.copy_status = Some(log_text::copy_entry(
+                endpoint,
+                source,
+                snapshot,
+                self.snapshot.first + line + 1,
+                &text,
+            ));
+        }
+    }
+
     pub(super) fn update(
         &mut self,
         visit: &Arc<()>,
@@ -540,6 +591,7 @@ impl Document {
                     TimestampFormat::Server
                 };
                 self.invalidate_search();
+                self.copy_status = None;
                 self.page_view.take();
                 self.scroll_to_end = self.follow.is_some();
             }
@@ -742,6 +794,7 @@ impl Document {
         }
         if before != (self.first, self.selected(), self.selected_line) {
             self.page_view.take();
+            self.copy_status = None;
         }
     }
 
@@ -989,22 +1042,28 @@ impl Document {
                 caption(&format!("Showing line {}", self.snapshot.first + line + 1)),
             ));
         }
-        let highlighted = self
-            .selected_line
-            .or_else(|| self.selected().map(|hit| hit.line))
-            .or(self.opened_entry);
+        if self.copyable_line().is_some() {
+            let mut row = vec![KeyedView::new(
+                "copy",
+                button("Copy log entry", true, Action::CopyEntry),
+            )];
+            if let Some(status) = &self.copy_status {
+                row.push(KeyedView::new("status", caption(status)));
+            }
+            body.push(KeyedView::new(
+                "log-copy",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .keyed_children(row),
+            ));
+        }
+        let highlighted = self.highlighted_line();
         body.push(KeyedView::new(
             format!("log-{}-{highlighted:?}", self.first),
             self.page_view
                 .get_or_init(|| {
-                    let displayed = (self.first..last).filter_map(|line| {
-                        let text = self.timestamps.for_line(self.line(line)?);
-                        let focus = self
-                            .matches
-                            .as_ref()
-                            .and_then(|matches| matches.focus(line, &text));
-                        Some(display_line(text, focus))
-                    });
+                    let displayed = (self.first..last).filter_map(|line| self.display_entry(line));
                     ScrollViewer::new()
                         .max_height(320.0)
                         .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)

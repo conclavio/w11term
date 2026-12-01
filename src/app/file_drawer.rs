@@ -3912,6 +3912,17 @@ impl TerminalApp {
                     outcome = TransferOutcome::Cancelled;
                 }
                 ClosePreview(_, _, serial) => files.close_preview(serial),
+                Log(_, generation, serial, log_document::Action::CopyEntry)
+                    if generation == files.generation && may_open_dialog =>
+                {
+                    if let Some(connection) = session.ssh_connection_at(generation) {
+                        let (host, user, port, _) = connection.verified_endpoint();
+                        files.copy_log_entry(
+                            serial,
+                            &w11term::diagnostic_text::ssh_endpoint(user, host, port),
+                        );
+                    }
+                }
                 Log(_, generation, serial, log_document::Action::SaveMatches(with_context))
                     if generation == files.generation
                         && may_open_dialog

@@ -1172,6 +1172,17 @@ impl FileDrawer {
             .capture_matches(endpoint, with_context)
     }
 
+    pub(super) fn copy_log_entry(&mut self, serial: u64, endpoint: &str) {
+        if let Some(log) = self
+            .preview
+            .as_mut()
+            .filter(|preview| preview.serial == serial)
+            .and_then(|preview| preview.log.as_mut())
+        {
+            log.copy_entry(endpoint);
+        }
+    }
+
     pub(super) fn finish_preview(&mut self, serial: u64, reply: Result<Value, String>) {
         let Some(current) = self.preview.as_ref().filter(|p| p.serial == serial) else {
             return;

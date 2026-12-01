@@ -1,6 +1,6 @@
 //! Shared search options and rendering for captured SSH log text.
 use chrono::{DateTime, Local, Utc};
-use std::sync::LazyLock;
+use std::{fmt::Write as _, path::Path, sync::LazyLock};
 use windows_reactor::{
     AutomationExt, Button, Callback, ChildrenControl, Color, ContentControl, Grid, GridChildExt,
     GridLength, LayoutControl, Orientation, RichText, RichTextBlock, RichTextInline, RichTextRun,
@@ -95,6 +95,39 @@ pub(super) fn line_navigation(
 
 pub(super) fn parse_time(text: &str) -> Result<DateTime<Utc>, String> {
     w11term::ssh::health::parse_log_time(text, &Local).map_err(|error| format!("{error:#}"))
+}
+
+pub(super) fn copy_entry(
+    endpoint: &str,
+    source: &str,
+    snapshot: Option<&Path>,
+    line: usize,
+    text: &str,
+) -> String {
+    match w11term::clipboard::write(&entry_reference(endpoint, source, snapshot, line, text)) {
+        Ok(()) => format!("Copied log entry at line {line}"),
+        Err(error) => format!("Could not copy the log entry. {error:#}"),
+    }
+}
+
+fn entry_reference(
+    endpoint: &str,
+    source: &str,
+    snapshot: Option<&Path>,
+    line: usize,
+    text: &str,
+) -> String {
+    use w11term::diagnostic_text::safe_text;
+    let mut reference = format!("SSH {}\r\n{}\r\n", safe_text(endpoint), safe_text(source));
+    if let Some(path) = snapshot {
+        let _ = write!(
+            reference,
+            "Snapshot {}\r\n",
+            safe_text(&path.to_string_lossy())
+        );
+    }
+    let _ = write!(reference, "Line {line}\r\n{}", safe_text(text));
+    reference
 }
 
 pub(super) fn time_navigation(
@@ -217,6 +250,35 @@ fn run(text: &str, is_bold: bool) -> RichTextRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copies_source_path_and_original_line_as_literal_text() {
+        let reference = entry_reference(
+            "dev@[2001:db8::1]:2222",
+            "System journal",
+            Some(Path::new(r"C:\Logs\worker log.txt")),
+            2003,
+            "2026-11-01T01:30:00-07:00 worker ready 雪",
+        );
+        assert_eq!(
+            reference,
+            concat!(
+                "SSH dev@[2001:db8::1]:2222\r\nSystem journal\r\n",
+                "Snapshot C:\\Logs\\worker log.txt\r\nLine 2003\r\n",
+                "2026-11-01T01:30:00-07:00 worker ready 雪",
+            )
+        );
+        assert_eq!(
+            entry_reference(
+                "dev@example:22",
+                "SFTP /var/log/a\nb",
+                None,
+                3,
+                "response\rtext"
+            ),
+            "SSH dev@example:22\r\nSFTP /var/log/a\\nb\r\nLine 3\r\nresponse\\rtext",
+        );
+    }
 
     #[test]
     fn validates_original_line_numbers_in_retained_and_complete_logs() {

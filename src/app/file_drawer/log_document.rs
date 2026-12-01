@@ -30,6 +30,7 @@ pub enum Action {
     MatchResultsReady(Result<Arc<ListedMatches>, String>),
     OpenMatchResult(usize),
     SaveMatches(bool),
+    CopyEntry,
     MatchesSaved(Option<String>),
     LineInput(String),
     GoToLine,
@@ -588,6 +589,30 @@ impl Document {
             && (self.has_current_match() || (self.show_match_list && self.match_list.is_some()))
     }
 
+    fn copyable_entry(&self) -> Option<(usize, &str)> {
+        if self.working || self.following || self.show_match_list {
+            return None;
+        }
+        let page = self.page.as_ref()?;
+        let line = self.selected_line.or(page.matched)?;
+        let text = page.lines.get(line.checked_sub(page.first)?)?;
+        Some((line + 1, text))
+    }
+
+    pub(super) fn copy_entry(&mut self, endpoint: &str) {
+        if let Some((number, text)) = self.copyable_entry() {
+            let text = self.timestamps.for_line(text);
+            self.status = Some(log_text::copy_entry(
+                endpoint,
+                &format!("SFTP {}", self.path),
+                None,
+                number,
+                &text,
+            ));
+            self.view.take();
+        }
+    }
+
     pub(super) fn capture_matches(
         &mut self,
         endpoint: String,
@@ -829,6 +854,12 @@ impl Document {
                                     )),
                             ),
                         ]);
+                        if self.copyable_entry().is_some() {
+                            fields.push(KeyedView::new(
+                                "copy-entry",
+                                button("Copy log entry", true, Action::CopyEntry),
+                            ));
+                        }
                     }
                     if snapshot.stats.long_lines != 0 {
                         fields.push(KeyedView::new(

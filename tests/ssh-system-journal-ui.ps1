@@ -83,6 +83,10 @@ try {
     $null = Wait-Until 'the in-memory journal opens the entry at the Windows-local time' {
         (Find-Element 'Showing line 1') -and (Read-DisplayedHealthLog $window) -like '*1  *kernel: recent system event*'
     }
+    $null = Wait-Until 'the highlighted entry can be copied from the live journal' {
+        $copy = Find-Element 'Copy log entry' $button
+        $copy -and $copy.Current.IsEnabled
+    }
 
     [IO.File]::WriteAllText($mode, 'denied')
     Select-NativeComboItem 'Journal severity' 'Warnings and above' -Close

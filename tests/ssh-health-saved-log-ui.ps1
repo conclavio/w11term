@@ -4,6 +4,12 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$verifyClipboard = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted'
+if ($verifyClipboard) {
+    . (Join-Path $PSScriptRoot 'support/clipboard.ps1')
+} else {
+    $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-log-entry.txt'
+}
 $env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 $saved = Join-Path $State 'saved-journal.txt'
@@ -242,6 +248,19 @@ try {
     $null = Wait-Until 'the viewer jumps to the second occurrence of the local hour' {
         (Find-Element 'Showing line 2001') -and (Read-DisplayedHealthLog $window) -like '*2001  *second occurrence*'
     }
+    $expectedEntry = (Local-LogTimestamp '2026-11-01T09:30:00Z') + ' second occurrence'
+    if ($verifyClipboard) { $before = [FixtureClipboard]::GetClipboardSequenceNumber() }
+    Click-Snapshot 'Copy log entry'
+    $null = Wait-Until 'the clipboard has the saved journal source, path, original line and displayed text' {
+        $copied = if ($verifyClipboard) { [FixtureClipboard]::ReadNewText($before) } else { Read-ClipboardFixture }
+        if (!$copied) { return }
+        $parts = $copied -split '\r\n'
+        $parts.Count -eq 5 -and $parts[0] -ceq 'SSH test@example:2222' -and
+            $parts[1] -ceq 'System journal' -and $parts[2].StartsWith('Snapshot ') -and
+            [FixtureDialog]::SameFile($timed, $parts[2].Substring(9)) -and
+            $parts[3] -ceq 'Line 2001' -and $parts[4] -ceq $expectedEntry
+    }
+    $null = Wait-Until 'the saved log reports that the entry was copied' { Find-Element 'Copied log entry at line 2001' }
     (Find-Element 'Log timestamp').GetCurrentPattern($value).SetValue('2026-11-02T00:00:00Z')
     Click-Snapshot 'Go to time'
     $null = Wait-Until 'an unavailable time leaves the current log page visible' {
