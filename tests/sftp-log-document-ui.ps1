@@ -71,13 +71,22 @@ function Save-MatchesTo([IntPtr]$Dialog, [string]$Path) {
     $saved = Wait-Until 'the complete match report exists' {
         if ([IO.File]::Exists($Path)) { [IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false, $true)) }
     }
-    $null = Wait-Until 'the log dialog reports the completed export' {
-        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-        $status = $root.FindFirst(
-            [System.Windows.Automation.TreeScope]::Descendants,
-            [System.Windows.Automation.PropertyCondition]::new(
-                [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'sftp-log-status'))
-        $status -and $status.Current.Name -ceq "Saved SSH log matches to $Path"
+    $notice = @{ Text = '' }
+    $prefix = 'Saved SSH log matches to '
+    try {
+        $null = Wait-Until 'the log dialog reports the completed export' {
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+            $status = $root.FindFirst(
+                [System.Windows.Automation.TreeScope]::Descendants,
+                [System.Windows.Automation.PropertyCondition]::new(
+                    [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'sftp-log-status'))
+            if (!$status) { return }
+            $notice.Text = $status.Current.Name
+            $notice.Text.StartsWith($prefix, [StringComparison]::Ordinal) -and
+                [FixtureDialog]::SameFile($Path, $notice.Text.Substring($prefix.Length))
+        }
+    } catch {
+        throw "$($_.Exception.Message). Expected the saved file '$Path'. Last observed status '$($notice.Text)'."
     }
     $saved
 }
