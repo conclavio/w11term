@@ -468,6 +468,7 @@ fn artifact_kind(artifact: &Artifact) -> &'static str {
         Kind::HealthHistoryComparison => "SSH Health history comparison",
         Kind::HealthProcessHandles => "SSH process handles",
         Kind::HealthProcessStorageHistory => "SSH process storage I/O history",
+        Kind::HealthProcessStorageComparison => "SSH process storage I/O comparison",
         Kind::CpuProfile => "Folded CPU profile",
         Kind::PacketCapture if artifact.packet_excerpt_pair().is_some() => "Packet excerpts",
         Kind::PacketCapture => "Packet capture",
@@ -656,7 +657,8 @@ impl TerminalApp {
             | Kind::HealthLogComparison
             | Kind::HealthHistoryComparison
             | Kind::HealthProcessHandles
-            | Kind::HealthProcessStorageHistory => self.health.snapshot_ticket(),
+            | Kind::HealthProcessStorageHistory
+            | Kind::HealthProcessStorageComparison => self.health.snapshot_ticket(),
             Kind::PacketCapture => self.packet_capture.pending.clone(),
             Kind::SyscallTrace => match &self.tabs.active()?.page {
                 Page::SyscallTrace(page) => page.pending.clone(),
@@ -908,6 +910,7 @@ impl TerminalApp {
             Kind::TriageComparisonBundle
             | Kind::HealthComparison
             | Kind::HealthHistoryComparison
+            | Kind::HealthProcessStorageComparison
             | Kind::HealthLogComparison => {
                 return;
             }
@@ -990,6 +993,9 @@ impl TerminalApp {
             }
             (Kind::HealthProcessStorageHistory, [path]) => {
                 self.open_saved_process_storage_history(path.clone(), ctx)
+            }
+            (Kind::HealthProcessStorageComparison, [path]) => {
+                self.open_archived_process_storage_comparison(path.clone(), ctx)
             }
             (Kind::HealthLog, [path]) => self.open_saved_health_log(path.clone(), ctx),
             (Kind::HealthLogComparison, [path]) => {
@@ -1313,6 +1319,7 @@ impl TerminalApp {
                 Kind::HealthHistoryComparison => "SSH Health history comparisons",
                 Kind::HealthProcessHandles => "SSH process handle reports",
                 Kind::HealthProcessStorageHistory => "SSH process storage I/O histories",
+                Kind::HealthProcessStorageComparison => "SSH process storage I/O comparisons",
                 Kind::CpuProfile => "CPU profiles",
                 Kind::PacketCapture => "Packet captures",
                 Kind::SyscallTrace => "Syscall traces",

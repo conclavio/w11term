@@ -2,6 +2,8 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 
 $before = Join-Path $State 'before.json'
 $after = Join-Path $State 'after.json'
@@ -33,6 +35,21 @@ try {
             (Find-Element "After storage write rate history${dot}Peak 2.0 KiB/s") -and
             (Find-Element '5-second buckets aligned by age within each history') -and
             ($texts | Where-Object { $_.Contains("Read unavailable${dot}Write 0 B/s over 5.00 s") })
+    }
+    $save = 'Save reopenable process storage comparison' + [char]0x2026
+    Invoke-Button (Wait-Until 'save the two-file comparison' { Find-Element $save $button -Visible })
+    $archive = Join-Path $State 'portable pair.json'
+    $dialog = Wait-OwnedDialog 'Save process storage I/O comparison'
+    $null = Wait-Until 'enter the portable pair path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $archive) -or
+            [FixtureDialog]::SetFilename($dialog, $archive, 'process-storage-comparison.json')
+    }
+    $null = Wait-Until 'save the two loaded histories' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the comparison archive is written' { [IO.File]::Exists($archive) }
+    $pair = [IO.File]::ReadAllText($archive) | ConvertFrom-Json
+    if ($pair.before.name -cne 'before.json' -or $pair.after.name -cne 'after.json' -or
+        $pair.before.history.process.pid -ne 42 -or $pair.after.history.process.pid -ne 84) {
+        throw 'The archive did not preserve the two saved histories in their displayed order'
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

@@ -136,6 +136,23 @@ try {
             (Find-Element "After storage read rate history${dot}Peak 1.0 KiB/s") -and $write
     }
     if ([IO.File]::Exists($file)) { throw 'Comparing required saving the current recording' }
+    $archive = Join-Path $State 'portable process comparison.json'
+    Click-Button ('Save reopenable process storage comparison' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save process storage I/O comparison'
+    $null = Wait-Until 'enter the comparison archive path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $archive) -or
+            [FixtureDialog]::SetFilename($dialog, $archive, 'process-storage-comparison.json')
+    }
+    $null = Wait-Until 'save the comparison archive' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the comparison archive is written' { [IO.File]::Exists($archive) }
+    $archiveText = [IO.File]::ReadAllText($archive)
+    $pair = $archiveText | ConvertFrom-Json
+    if ($archiveText.Contains($State) -or $pair.kind -cne 'w11term-ssh-process-storage-comparison-archive' -or
+        $pair.before.name -cne 'baseline storage.json' -or $pair.after.name -cne 'Timed recording' -or
+        $pair.before.history.process.pid -ne 84 -or $pair.after.history.process.pid -ne 42 -or
+        $pair.after.history.recording_seconds -ne 5) {
+        throw 'The archive differs from the displayed comparison or contains local paths'
+    }
     Click-Button $save
     $dialog = Wait-OwnedDialog 'Save process storage I/O history'
     $null = Wait-Until 'enter the process recording path' {
@@ -161,6 +178,22 @@ try {
     }
     Click-Button 'Dismiss process storage recording'
     $null = Wait-Until 'dismiss clears the completed recording' { !(Find-Element 'Process storage recording ready') }
+    Rename-Item -LiteralPath (Join-Path $State 'baseline storage.json') -NewName 'moved baseline.json'
+    Rename-Item -LiteralPath $file -NewName 'moved capture.json'
+    $budget = & $Cli check-ssh-process-storage-history $archive --min-samples 1 --max-write-peak-increase-bps 1023 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or $budget.outcome -cne 'exceeded' -or
+        $budget.checks[0].observed_peak_increase_bytes_per_second -ne 1024) {
+        throw 'The offline budget did not read the embedded comparison in Before/After order'
+    }
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $reopened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-storage-comparison','--file',$archive)
+    if (!$reopened.comparison) { throw 'Control did not recognize the archived comparison' }
+    $null = Wait-Until 'the archive opens with both histories after the source files move' {
+        (Find-Element 'Process storage I/O history comparison') -and (Find-Element 'Timed recording') -and
+            (Find-Element 'baseline storage.json') -and
+            (Find-Element "Before storage read rate history${dot}Peak 2.0 KiB/s") -and
+            (Find-Element "After storage write rate history${dot}Peak 2.0 KiB/s")
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

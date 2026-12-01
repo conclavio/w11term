@@ -10,13 +10,16 @@ use std::{
 };
 use w11term::ssh::health::{
     HISTORY_INTERVAL, HISTORY_SLOTS,
-    process_io::{StorageDirection, history::Report},
+    process_io::{
+        StorageDirection,
+        history::{Archive, Report},
+    },
     saved::Outcome,
 };
 
 pub(crate) const VERB: &str = "check-ssh-process-storage-history";
 pub(crate) const HELP: &str = concat!(
-    "w11term-cli check-ssh-process-storage-history BEFORE AFTER ",
+    "w11term-cli check-ssh-process-storage-history (BEFORE AFTER | ARCHIVE) ",
     "[--max-read-peak-increase-bps N] [--max-write-peak-increase-bps N] ",
     "[--min-samples N] [--output-file PATH]\n",
     "Specify at least one limit in bytes per second. Exit 0 passes, exit 2 exceeds a limit, ",
@@ -113,14 +116,16 @@ impl Evaluation {
 }
 
 pub(crate) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
-    let [before, after, flags @ ..] = args else {
-        bail!("Provide BEFORE and AFTER saved process storage I/O histories");
+    let [first, rest @ ..] = args else {
+        bail!("Provide two process storage I/O histories or a comparison archive");
+    };
+    let (after, flags) = match rest {
+        [after, flags @ ..] if !after.starts_with("--") => (Some(after), flags),
+        _ => (None, rest),
     };
     ensure!(
-        [before, after]
-            .into_iter()
-            .all(|path| !path.is_empty() && !path.starts_with("--")),
-        "Provide BEFORE and AFTER saved process storage I/O histories"
+        !first.is_empty() && !first.starts_with("--") && after.is_none_or(|path| !path.is_empty()),
+        "Provide two process storage I/O histories or a comparison archive"
     );
     let mut flags = flags.iter();
     let (mut read, mut write, mut min_samples, mut output_file) = (None, None, None, None);
@@ -167,10 +172,18 @@ pub(crate) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
             .filter(|count| (1..=HISTORY_SLOTS).contains(count))
             .with_context(|| format!("--min-samples requires a count from 1 to {HISTORY_SLOTS}"))
     })?;
-    let before = Report::open(Path::new(before))
-        .context("Opening the Before process storage I/O history")?;
-    let after =
-        Report::open(Path::new(after)).context("Opening the After process storage I/O history")?;
+    let [before, after] = if let Some(after) = after {
+        [
+            Report::open(Path::new(first))
+                .context("Opening the Before process storage I/O history")?,
+            Report::open(Path::new(after))
+                .context("Opening the After process storage I/O history")?,
+        ]
+    } else {
+        let archive = Archive::open(Path::new(first))
+            .context("Opening the process storage comparison archive")?;
+        [archive.before.history, archive.after.history]
+    };
     let checks = budgets
         .into_iter()
         .map(|(direction, limit)| Evaluation::new(direction, limit, [&before, &after], min_samples))

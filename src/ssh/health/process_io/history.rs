@@ -11,6 +11,9 @@ use std::{
     path::Path,
 };
 
+mod archive;
+pub use archive::{ARCHIVE_KIND, ARCHIVE_MAX_BYTES, Archive, ArchiveEntry};
+
 pub const KIND: &str = "w11term-ssh-process-storage-history";
 pub const MAX_BYTES: u64 = 48 * 1024;
 
@@ -63,20 +66,20 @@ pub struct Peak<'a> {
     pub sample: &'a Observation,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Endpoint {
     host: String,
     user: String,
     port: u16,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Process {
     pid: NonZeroU32,
     start_time_ticks: u64,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Report {
     kind: String,
     schema_version: u32,
@@ -174,33 +177,38 @@ impl Report {
     fn parse(bytes: &[u8]) -> Result<Self> {
         let report: Self =
             serde_json::from_slice(bytes).context("Invalid SSH process storage history")?;
+        report.validate()?;
+        Ok(report)
+    }
+
+    fn validate(&self) -> Result<()> {
         ensure!(
-            report.kind == KIND && report.schema_version == 1,
+            self.kind == KIND && self.schema_version == 1,
             "Unsupported SSH process storage history format"
         );
         ensure!(
-            report.bucket_seconds == HISTORY_INTERVAL.as_secs()
-                && !report.endpoint.host.is_empty()
-                && !report.endpoint.user.is_empty()
-                && report.endpoint.port != 0,
+            self.bucket_seconds == HISTORY_INTERVAL.as_secs()
+                && !self.endpoint.host.is_empty()
+                && !self.endpoint.user.is_empty()
+                && self.endpoint.port != 0,
             "Invalid SSH process storage history metadata"
         );
-        report.saved_at()?;
-        if let Some(seconds) = report.recording_seconds {
+        self.saved_at()?;
+        if let Some(seconds) = self.recording_seconds {
             validate_record_duration(seconds)?;
             ensure!(
-                matches!(report.status, Status::Stopped),
+                matches!(self.status, Status::Stopped),
                 "Invalid process storage recording status"
             );
         }
-        for sample in report.buckets.iter().flatten() {
+        for sample in self.buckets.iter().flatten() {
             sample.sample_time()?;
             ensure!(
                 sample.interval_seconds > 0.0 && sample.interval_seconds <= 30.0,
                 "Invalid storage rate interval"
             );
         }
-        Ok(report)
+        Ok(())
     }
 }
 

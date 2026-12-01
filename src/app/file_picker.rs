@@ -73,6 +73,7 @@ pub(super) enum Purpose {
     SshHealthSnapshot,
     SshProcessHandles(String),
     SshProcessStorageHistory(String),
+    SshProcessStorageComparison,
     SshHealthHistory,
     SshHealthComparison,
     SshHealthIntervalComparison,
@@ -473,6 +474,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             w!("Choose after process storage I/O history"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("SSH process storage I/O histories"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
+                        Kind::HealthProcessStorageComparison => (
+                            w!("Choose process storage I/O comparison"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("Process storage I/O comparisons"),
                                 pszSpec: w!("*.json"),
                             }),
                         ),
@@ -1136,6 +1144,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshHealthSnapshot
             | Purpose::SshProcessHandles(_)
             | Purpose::SshProcessStorageHistory(_)
+            | Purpose::SshProcessStorageComparison
             | Purpose::SshHealthHistory
             | Purpose::SshHealthComparison
             | Purpose::SshHealthIntervalComparison
@@ -1226,6 +1235,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshProcessStorageHistory(suggestion) => (
                         w!("Save process storage I/O history"),
                         suggestion.as_str(),
+                        w!("json"),
+                    ),
+                    Purpose::SshProcessStorageComparison => (
+                        w!("Save process storage I/O comparison"),
+                        "process-storage-comparison.json",
                         w!("json"),
                     ),
                     Purpose::SshHealthHistory => (

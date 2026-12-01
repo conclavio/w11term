@@ -75,6 +75,7 @@ pub enum Subject {
     SshLogComparisonArchive,
     SshHealthSnapshot,
     SshProcessStorageHistory(u32),
+    SshProcessStorageComparison,
     SshProcessHandles {
         pid: u32,
         comparison: bool,
@@ -126,6 +127,7 @@ impl Subject {
             Self::SshLogComparisonArchive => "SSH log comparison file".into(),
             Self::SshHealthSnapshot => "SSH Health snapshot".into(),
             Self::SshProcessStorageHistory(_) => "SSH process storage I/O history".into(),
+            Self::SshProcessStorageComparison => "SSH process storage I/O comparison".into(),
             Self::SshProcessHandles { comparison, .. } => if comparison {
                 "open-handle comparison"
             } else {
@@ -219,6 +221,7 @@ impl Subject {
             Self::SshProcessStorageHistory(pid) => file_picker::Purpose::SshProcessStorageHistory(
                 format!("ssh-process-storage-{pid}.json"),
             ),
+            Self::SshProcessStorageComparison => file_picker::Purpose::SshProcessStorageComparison,
             Self::SshProcessHandles { pid, comparison } => {
                 let kind = if comparison { "comparison" } else { "snapshot" };
                 file_picker::Purpose::SshProcessHandles(format!("ssh-handles-{kind}-{pid}.json"))
@@ -361,6 +364,9 @@ impl TerminalApp {
                 let artifact = match subject {
                     Subject::SshHealthSnapshot => Some(Kind::HealthSnapshot),
                     Subject::SshProcessStorageHistory(_) => Some(Kind::HealthProcessStorageHistory),
+                    Subject::SshProcessStorageComparison => {
+                        Some(Kind::HealthProcessStorageComparison)
+                    }
                     Subject::SshProcessHandles { .. } => Some(Kind::HealthProcessHandles),
                     Subject::SshHealthComparisonArchive => Some(Kind::HealthComparison),
                     Subject::SshHealthHistoryComparisonArchive => {

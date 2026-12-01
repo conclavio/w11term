@@ -1793,6 +1793,8 @@ Use `open-diagnostic --window ID --kind health-process-storage-history --file RE
 
 Add `--compare-with AFTER` to either command to show Before and After on a common chart scale. The comparison keeps each report’s process identity, displays the number of measured buckets for each direction, and shows the change between the observed peaks when both exist. Interval rows align by age within each report and keep their individual sample times.
 
+Choose **Save reopenable process storage comparison…** on either comparison view to write both histories in order in one `w11term-ssh-process-storage-comparison-archive` JSON file. The archive embeds the histories and their display names, so it opens after the original files move. Open it from Diagnostics, use `open-diagnostic --window ID --kind health-process-storage-comparison --file ARCHIVE`, or launch `w11term --open-health-process-storage-comparison ARCHIVE`. The control reply includes `comparison: true`.
+
 For a text report from **Save log snapshot**, use `open-diagnostic --window ID --kind health-log --file PATH` or launch `w11term --open-health-log PATH`. The read-only viewer restores the saved scope, pages through the captured log offline, and supports literal or regex search.
 
 For a reopenable SSH log comparison saved as one `.w11log` file, use `open-diagnostic --window ID --kind health-log-comparison --file PATH` or launch `w11term --open-health-log-comparison PATH`. The control reply reports `comparison: true`. The file includes both original snapshots in the saved Before and After order.
@@ -2276,6 +2278,8 @@ The direct request uses `verb: "ssh-process-storage-record"` with `pane`, `conne
 ### Check saved process storage history budgets
 
 Run `w11term-cli check-ssh-process-storage-history BEFORE AFTER` with one or both of `--max-read-peak-increase-bps N` and `--max-write-peak-increase-bps N`. Each limit is a whole number of bytes per second. A lower After peak counts as zero increase, and a peak exactly at the limit passes. Both captures can come from different process instances or hosts. Keep the workload and capture windows comparable.
+
+Pass one saved comparison archive in place of the two paths to check the embedded Before and After histories offline.
 
 Each checked direction needs two measured buckets in each history by default. Use `--min-samples N` to choose a minimum from 1 to 24. A measured zero counts and a missing rate leaves a gap. The check compares the highest observed rates over each full capture. The JSON includes both process identities, per-direction coverage, and each peak’s bucket age, actual sample interval, and timestamp in the viewing machine’s Windows time zone.
 

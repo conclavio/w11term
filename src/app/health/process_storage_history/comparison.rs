@@ -1,7 +1,7 @@
 use super::*;
 use w11term::ssh::health::process_io::history::Coverage;
 
-pub(super) fn view(baseline: &SavedHistory, after: &Report, after_path: Option<&Path>) -> View {
+pub(super) fn view(baseline: &SavedHistory, after: &Report, after_label: Option<&str>) -> View {
     let before = &baseline.report;
     let [before_read, before_write] = series(&before.buckets);
     let [after_read, after_write] = series(&after.buckets);
@@ -36,8 +36,8 @@ pub(super) fn view(baseline: &SavedHistory, after: &Report, after_path: Option<&
         KeyedView::new(
             "sources",
             pair(
-                side("Before", Some(&baseline.path), before),
-                side("After", after_path, after),
+                side("Before", Some(&baseline.label()), before),
+                side("After", after_label, after),
             ),
         ),
         KeyedView::new(
@@ -81,15 +81,15 @@ pub(super) fn view(baseline: &SavedHistory, after: &Report, after_path: Option<&
         .keyed_children(rows)
 }
 
-fn side(label: &str, path: Option<&Path>, report: &Report) -> View {
+fn side(label: &str, source: Option<&str>, report: &Report) -> View {
     let heading = KeyedView::new("side", TextBlock::new().text(label));
-    let source = path
+    let recording = source
         .is_none()
         .then(|| KeyedView::new("source", caption("Current recording")));
     StackPanel::new().spacing(4.0).keyed_children(
         std::iter::once(heading)
-            .chain(source)
-            .chain(metadata(path, report)),
+            .chain(recording)
+            .chain(metadata(source, report)),
     )
 }
 
