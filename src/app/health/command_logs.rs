@@ -80,6 +80,6 @@ impl TerminalApp {
         self.start_live_health(ctx);
         self.health.command_logs = Some(logs);
         self.health.select(Some(source), Some(endpoint));
-        self.open_health_inventory(destination.browser(range, "Back to command history"));
+        self.open_health_inventory(destination.browser(range, "Back to command history", None));
     }
 }

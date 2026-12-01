@@ -3,6 +3,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $trace = Join-Path $fixture 'log-history-trace'
@@ -10,6 +12,8 @@ $invariant = [Globalization.CultureInfo]::InvariantCulture
 $dot = ' ' + [char]0xb7 + ' '
 $menu = 'Logs around sample' + [char]0x2026
 $selector = 'SSH Health history interval'
+$bootId = '9bad41f738254cc5b7e928eba53a1615'
+$bootLabel = 'Boot ' + $bootId.Substring(0, 8)
 
 function Click-Interval([string]$Name) {
     $scroll = @{ scroll = $null }
@@ -95,9 +99,9 @@ try {
     Open-History 'summer.json'
     Open-LogMenu 'System journal'
     Check-Scope '2026-07-01T00:05:00Z' '2026-07-01T00:10:00Z'
-    $null = Wait-Until 'the sample opens the entire system journal directly' {
-        (Find-Element "System journal${dot}historical range") -and
-            (Read-DisplayedHealthLog $window) -like '*historical system event*'
+    $null = Wait-Until 'the sample opens its boot in the system journal directly' {
+        (Find-Element "System journal${dot}historical range") -and (Find-Element $bootLabel) -and
+            (Read-DisplayedHealthLog $window) -like '*command window journal event*'
     }
     if (([IO.File]::ReadAllLines((Join-Path $fixture 'services-trace'))).Count -ne 0) {
         throw 'Opening the system journal from an interval loaded the service list'
@@ -108,9 +112,40 @@ try {
     }
     Open-LogMenu 'Service journal'
     Check-Scope '2026-07-01T00:05:00Z' '2026-07-01T00:10:00Z'
+    Click-Interval 'System journal'
+    $null = Wait-Until 'the system journal opened from the service picker keeps the captured boot' {
+        (Find-Element $bootLabel) -and (Read-DisplayedHealthLog $window) -like '*command window journal event*'
+    }
+    Click-Interval 'Back to services'
     Click-Interval 'Journal for worker@demo.service'
-    $null = Wait-Until 'the selected unit returns the historical journal' {
-        (Read-DisplayedHealthLog $window) -like '*historical journal record*'
+    $null = Wait-Until 'the selected service journal shows the captured boot' {
+        (Find-Element $bootLabel) -and (Read-DisplayedHealthLog $window) -like '*command window journal event*'
+    }
+    $snapshot = Join-Path $State 'captured-boot-service.txt'
+    Click-Interval ('Save log snapshot' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH log snapshot'
+    $null = Wait-Until 'enter the service journal export path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $snapshot) -or
+            [FixtureDialog]::SetFilename($dialog, $snapshot, 'ssh-log-snapshot.txt')
+    }
+    $null = Wait-Until 'save the service journal' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the service log snapshot retains its captured boot' {
+        if (![IO.File]::Exists($snapshot)) { return }
+        $text = [IO.File]::ReadAllText($snapshot)
+        $text.Contains("Journal boot${dot}$bootId") -and $text.Contains('command window journal event')
+    }
+
+    Click-Interval 'Back to services'
+    Click-Interval 'Back to interval'
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$snapshot)
+    $null = Wait-Until 'the offline service snapshot shows its boot and contents' {
+        (Find-Element 'Saved SSH log snapshot') -and (Find-Element "Journal boot${dot}$bootId") -and
+            (Read-DisplayedHealthLog $window) -like '*command window journal event*'
+    }
+    Open-History 'legacy.json'
+    Open-LogMenu 'System journal'
+    $null = Wait-Until 'a legacy capture queries the time window across boots' {
+        (Find-Element 'Journal boots') -and (Read-DisplayedHealthLog $window) -like '*historical system event*'
     }
     $current = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','3')
     if ($current.connection_generation -ne $login.connection_generation) { throw 'Log navigation changed the SSH connection' }

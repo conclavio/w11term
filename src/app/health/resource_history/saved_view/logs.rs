@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::health::LogDestination;
+use w11term::ssh::health::JournalBootId;
 
 const MENU: &str = "Logs around sample…";
 
@@ -106,10 +107,16 @@ impl TerminalApp {
         else {
             return;
         };
+        let boot = loaded
+            .doc
+            .window
+            .boot_id
+            .as_deref()
+            .and_then(JournalBootId::from_kernel_id);
         self.open_saved_health_logs(
             request.source,
             loaded.doc.endpoint.label(),
-            request.destination.browser(range, "Back to interval"),
+            request.destination.browser(range, "Back to interval", boot),
         );
     }
 }

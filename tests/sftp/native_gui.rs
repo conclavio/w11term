@@ -503,7 +503,7 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
         unreachable!()
     };
     let root = remote.path();
-    fs::write(root.join("log-history-mode"), "comparison-peaks").unwrap();
+    fs::write(root.join("log-history-mode"), "journal-windows").unwrap();
     fs::write(root.join("log-history-trace"), "").unwrap();
     fs::write(root.join("pty-trace"), "").unwrap();
     let windows = [
@@ -511,11 +511,7 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
         "--since=@1782864310 --until=@1782864609.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6002",
         "--since=@1782864320 --until=@1782864619.999999 --system",
     ];
-    fs::write(
-        root.join("log-history-comparison-windows"),
-        windows.join("\n"),
-    )
-    .unwrap();
+    fs::write(root.join("log-history-journal-windows"), windows.join("\n")).unwrap();
 
     let state = tempfile::tempdir().unwrap();
     for (name, times, wait, boot, port) in [
@@ -7767,12 +7763,20 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
     };
     let root = remote.path();
     let selected = "a".repeat(64);
+    let boot = "9bad41f7-3825-4cc5-b7e9-28eba53a1615";
+    let system_window = "--since=@1782864300 --until=@1782864599.999999 --system --boot=9bad41f738254cc5b7e928eba53a1615";
+    let service_window = "--since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service' --boot=9bad41f738254cc5b7e928eba53a1615";
+    fs::write(
+        root.join("log-history-journal-windows"),
+        [system_window, service_window].join("\n"),
+    )
+    .unwrap();
     let container = json!({"ID":selected,"Names":"web","Image":"nginx","State":"running","Status":"Up","Ports":""});
     fs::write(root.join("docker-id"), &selected).unwrap();
     fs::write(root.join("docker-list"), container.to_string()).unwrap();
     for (name, value) in [
         ("system-journal-mode", "ok"),
-        ("log-history-mode", "ok"),
+        ("log-history-mode", "journal-windows"),
         ("log-history-trace", ""),
         ("pty-trace", ""),
         ("docker-mode", "ok"),
@@ -7788,7 +7792,7 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
     }
 
     let state = tempfile::tempdir().unwrap();
-    let write_history = |name: &str, older: &str, latest: &str, port| {
+    let write_history = |name: &str, older: &str, latest: &str, port, boot| {
         let buckets: Vec<_> = (0..24)
             .map(|index| {
                 let sample = match index {
@@ -7812,6 +7816,7 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
         let doc = json!({
             "kind": "w11term-ssh-health-history", "schema_version": 1,
             "endpoint": {"host": ssh.host, "user": ssh.user, "port": port},
+            "boot_id": boot,
             "sampled_at": latest, "stale": false, "bucket_seconds": 5, "buckets": buckets,
         });
         fs::write(state.path().join(name), serde_json::to_vec(&doc).unwrap()).unwrap();
@@ -7821,18 +7826,28 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
         "2026-01-01T00:07:30.700Z",
         "2026-01-01T00:07:40.700Z",
         ssh.port,
+        Some(boot),
     );
     write_history(
         "summer.json",
         "2026-07-01T00:07:20.400Z",
         "2026-07-01T00:07:30.400Z",
         ssh.port,
+        Some(boot),
+    );
+    write_history(
+        "legacy.json",
+        "2026-07-01T00:07:20.400Z",
+        "2026-07-01T00:07:30.400Z",
+        ssh.port,
+        None,
     );
     write_history(
         "other-port.json",
         "2026-01-01T00:07:30.700Z",
         "2026-01-01T00:07:40.700Z",
         ssh.port ^ 1,
+        Some(boot),
     );
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-health-interval-logs-ui.ps1", &ssh, state.path());
@@ -7851,12 +7866,15 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
     let docker = format!(
         "LC_ALL=C docker container logs --timestamps --since=2026-01-01T00:05:00Z --until=2026-01-01T00:09:59.999999999Z -- {selected}"
     );
+    let journal = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso";
     assert_eq!(
         commands,
         [
-            docker.as_str(),
-            "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --system",
-            "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service'",
+            docker,
+            format!("{journal} {system_window}"),
+            format!("{journal} {system_window}"),
+            format!("{journal} {service_window}"),
+            format!("{journal} --since=@1782864300 --until=@1782864599.999999 --system"),
         ]
     );
     server.abort();

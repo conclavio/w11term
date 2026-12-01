@@ -100,14 +100,14 @@ impl Capture {
         let name = diagnostics::safe_text(name);
         let (source, container_id) = match target {
             LogSource::SystemJournal(_) => (SYSTEM_JOURNAL.into(), None),
-            LogSource::Target(InventoryTarget::Service(_)) => {
+            LogSource::Target(InventoryTarget::Service(_), _) => {
                 (format!("Systemd journal for {name}"), None)
             }
             LogSource::Invocation(_, id) => (
                 format!("Systemd journal for {name} · Invocation {}", id.as_str()),
                 None,
             ),
-            LogSource::Target(InventoryTarget::Container(id)) => (
+            LogSource::Target(InventoryTarget::Container(id), _) => (
                 format!("Docker logs for {name}"),
                 Some(id.full().to_owned()),
             ),

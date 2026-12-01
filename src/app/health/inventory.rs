@@ -139,15 +139,17 @@ impl InventoryTarget {
 #[derive(Clone)]
 enum LogSource {
     SystemJournal(JournalFilter),
-    Target(InventoryTarget),
+    Target(InventoryTarget, JournalFilter),
     Invocation(ServiceUnit, InvocationId),
 }
 
 impl LogSource {
     fn journal_filter(&self) -> Option<&JournalFilter> {
         match self {
-            Self::SystemJournal(filter) => Some(filter),
-            Self::Target(_) | Self::Invocation(..) => None,
+            Self::SystemJournal(filter) | Self::Target(InventoryTarget::Service(_), filter) => {
+                Some(filter)
+            }
+            Self::Target(InventoryTarget::Container(_), _) | Self::Invocation(..) => None,
         }
     }
 
@@ -155,10 +157,10 @@ impl LogSource {
         match self {
             Self::SystemJournal(filter) => target.follow_journal(Journal::System(filter)),
             Self::Invocation(unit, id) => target.follow_journal(Journal::Invocation(unit, id)),
-            Self::Target(InventoryTarget::Service(unit)) => {
-                target.follow_service_journal(unit.clone())
+            Self::Target(InventoryTarget::Service(unit), filter) => {
+                target.follow_journal(Journal::Service(unit, filter.boot.as_ref()))
             }
-            Self::Target(InventoryTarget::Container(id)) => {
+            Self::Target(InventoryTarget::Container(id), _) => {
                 Ok(target.follow_container_logs(id.clone()))
             }
         }
@@ -180,10 +182,13 @@ impl LogSource {
                     range,
                     &mut cancel,
                 ),
-                Self::Target(InventoryTarget::Service(unit)) => {
-                    target.service_log_range_blocking(unit, range, &mut cancel)
-                }
-                Self::Target(InventoryTarget::Container(id)) => {
+                Self::Target(InventoryTarget::Service(unit), filter) => target
+                    .journal_range_blocking(
+                        Journal::Service(&unit, filter.boot.as_ref()),
+                        range,
+                        &mut cancel,
+                    ),
+                Self::Target(InventoryTarget::Container(id), _) => {
                     target.container_log_range_blocking(id, range, &mut cancel)
                 }
             }?;
@@ -196,10 +201,10 @@ impl LogSource {
                 Self::Invocation(unit, id) => {
                     target.journal_blocking(Journal::Invocation(&unit, &id), cancel)
                 }
-                Self::Target(InventoryTarget::Service(unit)) => {
-                    target.service_journal_blocking(unit, cancel)
+                Self::Target(InventoryTarget::Service(unit), filter) => {
+                    target.journal_blocking(Journal::Service(&unit, filter.boot.as_ref()), cancel)
                 }
-                Self::Target(InventoryTarget::Container(id)) => {
+                Self::Target(InventoryTarget::Container(id), _) => {
                     target.container_logs_blocking(id, cancel)
                 }
             }?;
@@ -371,6 +376,7 @@ pub(super) struct Browser {
     boots: boots::Picker,
     resume_follow_on_load: bool,
     start_range: Option<LogRange>,
+    start_boot: Option<JournalBootId>,
     return_label: &'static str,
     direct: bool,
     process: Option<(NonZeroU32, u64)>,
@@ -418,20 +424,29 @@ impl LogDestination {
         )
     }
 
-    pub(super) fn browser(self, range: LogRange, return_label: &'static str) -> Browser {
-        let kind = match self {
+    pub(super) fn browser(
+        self,
+        range: LogRange,
+        return_label: &'static str,
+        boot: Option<JournalBootId>,
+    ) -> Browser {
+        let (kind, start_boot) = match self {
             Self::SystemJournal => {
                 return Browser::historical_system_journal(
                     range,
                     return_label,
-                    JournalFilter::default(),
+                    JournalFilter {
+                        boot,
+                        ..JournalFilter::default()
+                    },
                 );
             }
-            Self::Service => Kind::Systemd,
-            Self::Docker => Kind::Docker,
+            Self::Service => (Kind::Systemd, boot),
+            Self::Docker => (Kind::Docker, None),
         };
         Browser {
             start_range: Some(range),
+            start_boot,
             return_label,
             ..Browser::new(kind)
         }
@@ -439,7 +454,7 @@ impl LogDestination {
 }
 
 impl Browser {
-    pub(super) fn historical_system_journal(
+    fn historical_system_journal(
         range: LogRange,
         return_label: &'static str,
         filter: JournalFilter,
@@ -468,6 +483,7 @@ impl Browser {
             boots: boots::Picker::default(),
             resume_follow_on_load: false,
             start_range: None,
+            start_boot: None,
             return_label: "Back to Health",
             direct: false,
             process: None,
@@ -504,6 +520,23 @@ impl Browser {
         self.history.requested = self.start_range;
         self.started = false;
         self.error = None;
+    }
+
+    fn select_target_log(&mut self, target: InventoryTarget, name: String) {
+        let boot = match &target {
+            InventoryTarget::Service(_) => self.start_boot.clone(),
+            InventoryTarget::Container(_) => None,
+        };
+        self.select_log(
+            LogSource::Target(
+                target,
+                JournalFilter {
+                    boot,
+                    ..JournalFilter::default()
+                },
+            ),
+            name,
+        );
     }
 
     fn change_journal_filter(&mut self, change: impl FnOnce(&mut JournalFilter)) {
@@ -705,7 +738,7 @@ impl Browser {
     }
 
     fn selected_row(&self, target: &InventoryTarget) -> Option<&Row> {
-        let (LogSource::Target(selected), _) = self.selected.as_ref()? else {
+        let (LogSource::Target(selected, _), _) = self.selected.as_ref()? else {
             return None;
         };
         if selected != target || !target.available() {
@@ -847,8 +880,14 @@ impl Browser {
                         body.push(KeyedView::new("displayed-filters", caption(&label)));
                     }
                 }
-                LogSource::Target(target) => {
+                LogSource::Target(target, filter) => {
                     body.push(KeyedView::new("selected", detail(&name, &count)));
+                    if let Some(boot) = &filter.boot {
+                        body.push(KeyedView::new(
+                            "service-journal-boot",
+                            caption(&self.boots.label(Some(boot))),
+                        ));
+                    }
                     self.selected_target_view(&mut body, target, change_allowed, ctx);
                     if target.available() && self.action_review.is_none() {
                         body.push(KeyedView::new(
@@ -885,7 +924,11 @@ impl Browser {
             }
             if let Some(log) = &self.log {
                 let empty = if self.loaded_filter.boot.is_some() {
-                    "No system journal entries match the selected boot and filters"
+                    if self.system_journal() {
+                        "No system journal entries match the selected boot and filters"
+                    } else {
+                        "No service journal entries match this boot"
+                    }
                 } else if self.loaded_filter.severity != JournalSeverity::All {
                     "No system journal entries match this severity"
                 } else {
@@ -1278,7 +1321,7 @@ impl TerminalApp {
                     && target.available() =>
             {
                 if let Some(row) = browser.rows.iter().find(|row| row.target == target) {
-                    browser.select_log(LogSource::Target(target), row.name.clone());
+                    browser.select_target_log(target, row.name.clone());
                 }
             }
             Action::Inspect(visit, target)
@@ -1300,7 +1343,7 @@ impl TerminalApp {
                         .selected
                         .as_ref()
                         .and_then(|(source, name)| match source {
-                            LogSource::Target(selected) if selected == &target => {
+                            LogSource::Target(selected, _) if selected == &target => {
                                 Some(name.as_str())
                             }
                             _ => None,
@@ -1329,7 +1372,10 @@ impl TerminalApp {
                     && browser.kind == Kind::Systemd =>
             {
                 browser.select_log(
-                    LogSource::SystemJournal(JournalFilter::default()),
+                    LogSource::SystemJournal(JournalFilter {
+                        boot: browser.start_boot.clone(),
+                        ..JournalFilter::default()
+                    }),
                     SYSTEM_JOURNAL.into(),
                 );
             }
@@ -1470,7 +1516,7 @@ impl TerminalApp {
                     }
                     Ok(Data::ProcessService(unit)) => {
                         let name = unit.name().to_owned();
-                        browser.select_log(LogSource::Target(InventoryTarget::Service(unit)), name);
+                        browser.select_target_log(InventoryTarget::Service(unit), name);
                     }
                     Err(error) => browser.error = Some(error),
                     Ok(

@@ -120,10 +120,10 @@ impl Header {
             .context("Invalid SSH log endpoint")?
             .to_owned();
         let source = line()?;
+        let system_journal = source == SYSTEM_JOURNAL_SOURCE;
+        let service_journal = source.starts_with("Systemd journal for ");
         ensure!(
-            source == SYSTEM_JOURNAL_SOURCE
-                || source.starts_with("Systemd journal for ")
-                || source.starts_with("Docker logs for "),
+            system_journal || service_journal || source.starts_with("Docker logs for "),
             "Invalid SSH log source"
         );
 
@@ -144,10 +144,7 @@ impl Header {
             None
         };
         let severity = if let Some(value) = label.strip_prefix(JOURNAL_SEVERITY_PREFIX) {
-            ensure!(
-                source == SYSTEM_JOURNAL_SOURCE,
-                "Unexpected journal severity"
-            );
+            ensure!(system_journal, "Unexpected journal severity");
             let severity = JournalSeverity::OPTIONS
                 .into_iter()
                 .find(|severity| severity.label() == value)
@@ -158,7 +155,7 @@ impl Header {
             JournalSeverity::All
         };
         let boot = if let Some(value) = label.strip_prefix(JOURNAL_BOOT_PREFIX) {
-            ensure!(source == SYSTEM_JOURNAL_SOURCE, "Unexpected journal boot");
+            ensure!(system_journal || service_journal, "Unexpected journal boot");
             let id = JournalBootId::parse(value)?;
             label = line()?;
             Some(id)
@@ -281,17 +278,22 @@ mod tests {
     #[test]
     fn reads_the_stable_boot_id_from_filtered_snapshots() {
         let id = "9bad41f738254cc5b7e928eba53a1615";
-        let read = |source: &str, boot: &str| {
+        let read = |source: &str, severity_line: &str, boot: &str| {
             let text = format!(
-                "{MAGIC}\nSSH test@example:22\n{source}\n{JOURNAL_SEVERITY_PREFIX}Warnings and above\n{JOURNAL_BOOT_PREFIX}{boot}\nRecent entries\n{}\n\nbody",
+                "{MAGIC}\nSSH test@example:22\n{source}\n{severity_line}{JOURNAL_BOOT_PREFIX}{boot}\nRecent entries\n{}\n\nbody",
                 Clock::Original.label()
             );
             Header::read(&mut text.as_bytes())
         };
-        let header = read(SYSTEM_JOURNAL_SOURCE, id).unwrap();
+        let severity = format!("{JOURNAL_SEVERITY_PREFIX}Warnings and above\n");
+        let header = read(SYSTEM_JOURNAL_SOURCE, &severity, id).unwrap();
         assert_eq!(header.boot.as_ref().map(JournalBootId::as_str), Some(id));
         assert_eq!(header.severity, JournalSeverity::Warning);
-        assert!(read(SYSTEM_JOURNAL_SOURCE, "previous").is_err());
+        assert!(read(SYSTEM_JOURNAL_SOURCE, &severity, "previous").is_err());
+        let header = read("Systemd journal for worker.service", "", id).unwrap();
+        assert_eq!(header.boot.as_ref().map(JournalBootId::as_str), Some(id));
+        assert_eq!(header.severity, JournalSeverity::All);
+        assert!(read("Docker logs for web", "", id).is_err());
     }
 
     #[test]

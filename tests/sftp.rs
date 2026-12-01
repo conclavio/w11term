@@ -619,8 +619,8 @@ impl server::Handler for Peer {
                 command,
                 "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --system",
             );
-            let comparison_system = mode == "comparison-peaks"
-                && fs::read_to_string(self.root.join("log-history-comparison-windows")).is_ok_and(
+            let fixture_journal = mode == "journal-windows"
+                && fs::read_to_string(self.root.join("log-history-journal-windows")).is_ok_and(
                     |windows| {
                         command
                             .strip_prefix(journal_prefix)
@@ -628,10 +628,9 @@ impl server::Handler for Peer {
                             .is_some_and(|suffix| windows.lines().any(|window| window == suffix))
                     },
                 );
-            let command_system = comparison_system
-                || journal_window
-                    .is_some_and(|window| command == format!("{journal_prefix} {window} --system"));
-            if !docker && !journal && system.is_none() && !command_system {
+            let command_system = journal_window
+                .is_some_and(|window| command == format!("{journal_prefix} {window} --system"));
+            if !docker && !journal && system.is_none() && !command_system && !fixture_journal {
                 s.channel_failure(c)?;
                 return Ok(());
             }
@@ -645,7 +644,7 @@ impl server::Handler for Peer {
                             return;
                         }
                     }
-                } else if command_system || command_journal {
+                } else if command_system || command_journal || fixture_journal {
                     let _ = handle
                         .data(c, b"command window journal event\n".to_vec())
                         .await;

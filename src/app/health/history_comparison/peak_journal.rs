@@ -1,5 +1,5 @@
 use super::*;
-use w11term::ssh::health::{JournalBootId, JournalFilter, LogRange, saved::history::Side};
+use w11term::ssh::health::{JournalBootId, LogRange, saved::history::Side};
 
 const LABELS: [&str; 2] = ["Journal around Before peak", "Journal around After peak"];
 
@@ -14,7 +14,7 @@ pub struct Request {
 struct Target {
     connection: Connection,
     range: LogRange,
-    filter: JournalFilter,
+    boot: Option<JournalBootId>,
 }
 
 fn target(browser: &Browser, session: &Session, row: usize, history: usize) -> Option<Target> {
@@ -31,10 +31,7 @@ fn target(browser: &Browser, session: &Session, row: usize, history: usize) -> O
     Some(Target {
         connection,
         range: saved_logs::range_around(time)?,
-        filter: JournalFilter {
-            boot,
-            ..JournalFilter::default()
-        },
+        boot,
     })
 }
 
@@ -91,10 +88,10 @@ impl TerminalApp {
         self.open_saved_health_logs(
             target.connection,
             endpoint,
-            inventory::Browser::historical_system_journal(
+            LogDestination::SystemJournal.browser(
                 target.range,
                 "Back to history comparison",
-                target.filter,
+                target.boot,
             ),
         );
     }
