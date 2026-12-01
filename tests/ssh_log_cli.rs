@@ -1253,6 +1253,143 @@ fn cli_checks_saved_timeline_cursors_and_reports_partial_sources() {
 }
 
 #[test]
+fn cli_relinks_several_moved_snapshots_and_resumes_the_new_report() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    prepare_timeline_for_cli_resume(path);
+    fs::create_dir(path.join("moved logs")).unwrap();
+    let moved = ["moved logs/first.txt", "moved logs/next.txt"];
+    fs::rename(path.join("first.txt"), path.join(moved[0])).unwrap();
+    fs::rename(path.join("next.txt"), path.join(moved[1])).unwrap();
+    let initial = path.join("initial.w11timeline");
+    let original = fs::read(&initial).unwrap();
+    let relink = |destination: &str| {
+        run_verb(
+            path,
+            "relink-ssh-log-timeline",
+            &[
+                "initial.w11timeline",
+                "--source",
+                "0",
+                moved[0],
+                "--source",
+                "1",
+                moved[1],
+                "--output-file",
+                destination,
+            ],
+        )
+    };
+    let receipt = report(relink("relinked.w11timeline"));
+    assert_eq!(receipt["result"]["has_more"], true);
+    assert_eq!(receipt["result"]["failed_files"], 0);
+    assert_eq!(fs::read(&initial).unwrap(), original);
+    let destination = Path::new(receipt["result"]["path"].as_str().unwrap());
+    assert!(destination.is_absolute());
+    let mut expected: Value = serde_json::from_slice(&original).unwrap();
+    for (index, moved) in moved.into_iter().enumerate() {
+        let source = &receipt["result"]["sources"][index];
+        assert_eq!(source["file_index"], index);
+        let local = Path::new(source["path"].as_str().unwrap());
+        assert!(local.is_absolute());
+        assert_eq!(
+            fs::canonicalize(local).unwrap(),
+            fs::canonicalize(path.join(moved)).unwrap()
+        );
+        expected["result"]["files"][index]["path"] = source["path"].clone();
+    }
+    expected["result"]["timeline"][0]["path"] = receipt["result"]["sources"][0]["path"].clone();
+    let saved = fs::read(destination).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&saved).unwrap(), expected);
+
+    let resumed = report(run_verb(
+        path,
+        "resume-ssh-log-timeline",
+        &["relinked.w11timeline"],
+    ));
+    assert_eq!(resumed["result"]["entry_offset"], 1);
+    assert_eq!(
+        resumed["result"]["timeline"][0]["text"],
+        "2026-11-01T08:30:00Z ERROR second"
+    );
+    assert_eq!(
+        resumed["result"]["timeline"][1]["text"],
+        "2026-11-01T08:30:00Z ERROR third"
+    );
+    assert_eq!(
+        resumed["result"]["timeline"][2]["text"],
+        "2026-11-01T08:30:04Z ERROR fourth"
+    );
+    assert!(resumed["result"]["next_after_entry"].is_null());
+
+    for (destination, before) in [
+        ("initial.w11timeline", original),
+        ("relinked.w11timeline", saved),
+    ] {
+        let duplicate = relink(destination);
+        assert_eq!(duplicate.status.code(), Some(1));
+        assert!(duplicate.stdout.is_empty());
+        assert_eq!(fs::read(path.join(destination)).unwrap(), before);
+    }
+}
+
+#[test]
+fn cli_relink_rejects_the_entire_batch_if_any_replacement_is_invalid() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    prepare_timeline_for_cli_resume(path);
+    write_snapshot(
+        &path.join("incomplete.txt"),
+        "",
+        "2026-11-01T08:30:00Z ERROR third",
+    );
+    let original = fs::read(path.join("initial.w11timeline")).unwrap();
+    let cases = [
+        (
+            &[
+                "--source",
+                "0",
+                "first.txt",
+                "--source",
+                "1",
+                "incomplete.txt",
+            ][..],
+            "Verifying replacement for timeline source index 1",
+        ),
+        (
+            &["--source", "0", "missing.txt", "--source", "0", "first.txt"][..],
+            "Specify timeline source index 0 only once",
+        ),
+        (
+            &["--source", "2", "missing.txt"][..],
+            "Timeline source index 2 is out of range",
+        ),
+        (&["--source", "1"][..], "--source requires a snapshot path"),
+    ];
+    for (changes, reason) in cases {
+        let mut args = vec![
+            "initial.w11timeline",
+            "--output-file",
+            "relinked.w11timeline",
+        ];
+        args.extend_from_slice(changes);
+        let output = run_verb(path, "relink-ssh-log-timeline", &args);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let diagnostic: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            diagnostic["error"].as_str().unwrap().contains(reason),
+            "{diagnostic}"
+        );
+        assert!(!path.join("relinked.w11timeline").exists());
+        assert_eq!(
+            fs::read(path.join("initial.w11timeline")).unwrap(),
+            original
+        );
+    }
+}
+
+#[test]
 fn compares_first_entry_timing_in_ranged_snapshots_and_archives() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

@@ -1,4 +1,5 @@
 use super::{BatchOutput, DEFAULT_LIMIT, Options};
+use crate::offline;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -11,7 +12,7 @@ use w11term::{
     sftp::TransferCancel,
     ssh::health::log_snapshot::{
         search::timeline::{Request, search},
-        timeline_report::{MAX_HITS, Report},
+        timeline_report::{MAX_HITS, MAX_SOURCES, Report},
     },
     transcript,
 };
@@ -74,6 +75,80 @@ pub(crate) fn resume(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode
     }
     page.write(BufWriter::new(stdout))?;
     Ok(ExitCode::from(u8::from(!ok)))
+}
+
+pub(crate) const RELINK_VERB: &str = "relink-ssh-log-timeline";
+pub(crate) const RELINK_HELP: &str = concat!(
+    "w11term-cli relink-ssh-log-timeline REPORT --source INDEX SNAPSHOT ",
+    "[--source INDEX SNAPSHOT ...] --output-file PATH\n",
+    "Locates moved snapshots using the report's zero-based file indices. ",
+    "Verifies each replacement and writes a new report with the updated paths."
+);
+
+pub(crate) fn relink(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let (input, flags) = args
+        .split_first()
+        .filter(|(input, _)| !input.is_empty() && !input.starts_with("--"))
+        .context("Provide a saved SSH log timeline report path")?;
+    let mut sources = Vec::new();
+    let mut destination = None;
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        match flag.as_str() {
+            "--source" => {
+                let index = flags
+                    .next()
+                    .and_then(|index| index.parse::<usize>().ok())
+                    .context("--source requires a zero-based file index and a snapshot path")?;
+                let snapshot = flags
+                    .next()
+                    .filter(|value| !value.is_empty() && !value.starts_with("--"))
+                    .context("--source requires a snapshot path after the file index")?;
+                ensure!(
+                    sources.len() < MAX_SOURCES,
+                    "Relink up to {MAX_SOURCES} sources at once"
+                );
+                sources.push((index, path::absolute(snapshot)?));
+            }
+            "--output-file" => {
+                ensure!(destination.is_none(), "Specify --output-file only once");
+                let path = flags
+                    .next()
+                    .filter(|value| !value.is_empty() && !value.starts_with("--"))
+                    .context("--output-file requires a destination path")?;
+                destination = Some(path::absolute(path)?);
+            }
+            _ => bail!("Unknown option {flag} for {RELINK_VERB}"),
+        }
+    }
+    ensure!(
+        !sources.is_empty(),
+        "Provide one or more --source INDEX SNAPSHOT replacements"
+    );
+    let destination = destination.context("Provide --output-file for the relinked report")?;
+    let report = Report::open(Path::new(input))?;
+    let relinked = report.relinked_sources(&sources, &TransferCancel::default())?;
+    transcript::save_with(&destination, false, |file| {
+        relinked.write(BufWriter::new(file))
+    })?;
+    let sources: Vec<_> = sources
+        .iter()
+        .map(|(index, path)| {
+            json!({
+                "file_index": index,
+                "path": path,
+            })
+        })
+        .collect();
+    offline::write_reply(
+        stdout,
+        json!({
+            "path": destination,
+            "sources": sources,
+            "has_more": relinked.continuation().is_some(),
+            "failed_files": relinked.failed_files,
+        }),
+    )
 }
 
 pub(super) fn run(

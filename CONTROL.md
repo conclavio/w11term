@@ -1963,6 +1963,19 @@ An unavailable non-cursor source is recorded as a file error, and the partial pa
 An exhausted report, unusable saved settings, or an unverifiable cursor produces an error before a new report
 is written.
 
+Use `relink-ssh-log-timeline REPORT --source INDEX SNAPSHOT [--source INDEX SNAPSHOT ...] --output-file PATH`
+to update moved snapshot paths before continuing from a script. Use the zero-based index from `result.files`
+or `file_index` on a timeline hit. Every replacement must pass the SSH source, coverage, and saved-hit
+checks before the command publishes the new report. The receipt includes the updated source indices and paths
+in `result.sources`, the report's `result.failed_files`, and `result.has_more`.
+
+```powershell
+$linked = w11term-cli relink-ssh-log-timeline 'incident.w11timeline' --source 0 'new location/journal.txt' --source 1 'new location/application.txt' --output-file 'incident-relinked.w11timeline' | ConvertFrom-Json
+if ($linked.ok -and $linked.result.has_more) {
+    w11term-cli resume-ssh-log-timeline $linked.result.path
+}
+```
+
 #### SSH log comparison JSON
 
 Generate the same report without a running window using `w11term-cli compare-ssh-logs BEFORE AFTER` or `w11term-cli compare-ssh-logs ARCHIVE`. Output goes to stdout by default. `--output-file PATH` saves a new file atomically and prints a JSON receipt. Exit code `1` reports errors on stderr.

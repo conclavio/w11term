@@ -11,6 +11,7 @@ use anyhow::{Context, Result, ensure};
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     io::{self, BufReader, Write},
     num::NonZeroUsize,
     path::{Path, PathBuf},
@@ -148,28 +149,56 @@ impl Report {
     }
 
     pub fn relinked(&self, index: usize, path: PathBuf, cancel: &TransferCancel) -> Result<Self> {
+        self.relinked_sources(&[(index, path)], cancel)
+    }
+
+    pub fn relinked_sources(
+        &self,
+        replacements: &[(usize, PathBuf)],
+        cancel: &TransferCancel,
+    ) -> Result<Self> {
         ensure!(
-            path.is_absolute(),
-            "Choose a saved snapshot by its local filesystem path"
+            !replacements.is_empty(),
+            "Choose at least one timeline source to relink"
         );
-        ensure!(
-            self.can_relink(index),
-            "This timeline source has no captured snapshot identity"
-        );
-        verify_replacement(
-            &path,
-            &self.files[index],
-            self.timeline.iter().filter(|hit| hit.file_index == index),
-            cancel,
-        )?;
+        let mut seen = HashSet::new();
+        for (index, path) in replacements {
+            ensure!(
+                *index < self.files.len(),
+                "Timeline source index {index} is out of range"
+            );
+            ensure!(
+                seen.insert(*index),
+                "Specify timeline source index {index} only once"
+            );
+            ensure!(
+                path.is_absolute(),
+                "Choose a saved snapshot by its local filesystem path"
+            );
+            ensure!(
+                self.can_relink(*index),
+                "Timeline source index {index} has no captured snapshot identity"
+            );
+        }
+        for (index, path) in replacements {
+            verify_replacement(
+                path,
+                &self.files[*index],
+                self.timeline.iter().filter(|hit| hit.file_index == *index),
+                cancel,
+            )
+            .with_context(|| format!("Verifying replacement for timeline source index {index}"))?;
+        }
         let mut report = self.clone();
-        report.files[index].path = path.clone();
-        for hit in report
-            .timeline
-            .iter_mut()
-            .filter(|hit| hit.file_index == index)
-        {
-            hit.path = path.clone();
+        for (index, path) in replacements {
+            report.files[*index].path.clone_from(path);
+            for hit in report
+                .timeline
+                .iter_mut()
+                .filter(|hit| hit.file_index == *index)
+            {
+                hit.path.clone_from(path);
+            }
         }
         Ok(report)
     }

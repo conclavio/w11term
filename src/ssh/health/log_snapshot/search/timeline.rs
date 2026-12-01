@@ -443,7 +443,7 @@ mod tests {
         assert_eq!(report.files[0].path, original);
         assert!(matches!(
             report.relinked(0, incomplete, &cancel),
-            Err(error) if error.to_string().contains("different retained coverage")
+            Err(error) if format!("{error:#}").contains("different retained coverage")
         ));
         Ok(())
     }

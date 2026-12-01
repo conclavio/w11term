@@ -409,6 +409,7 @@ async fn main() -> ExitCode {
         println!("{}", logs::search::HELP);
         println!("{}", logs::search::BATCH_HELP);
         println!("{}", logs::search::RESUME_HELP);
+        println!("{}", logs::search::RELINK_HELP);
         println!("{}", log_capture::SERVICE_RUNS_HELP);
         println!("{}", log_capture::COMPARE_SERVICE_RUNS_HELP);
         println!("{}", log_capture::HELP);
