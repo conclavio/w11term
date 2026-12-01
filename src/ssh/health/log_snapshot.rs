@@ -15,6 +15,7 @@ pub mod comparison;
 pub mod context;
 pub mod file;
 pub mod grouping;
+pub mod search;
 pub mod text;
 pub mod time_lookup;
 pub mod timeline_report;

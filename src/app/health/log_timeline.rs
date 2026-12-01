@@ -10,6 +10,8 @@ use w11term::{
     },
 };
 
+mod search;
+
 pub(super) const TITLE: &str = "Saved SSH log timeline";
 const PAGE_SIZE: usize = 12;
 
@@ -18,20 +20,27 @@ pub enum Action {
     Page(Arc<()>, bool),
     Select(Arc<()>, usize),
     OpenSource(Arc<()>, usize),
+    Search(search::Action),
 }
 
 pub(super) enum State {
     Loading(Arc<()>),
     Ready(Box<Browser>),
+    Search(Box<search::Form>),
     Failed(String),
 }
 
 pub struct Browser {
     visit: Arc<()>,
-    path: PathBuf,
     report: Report,
+    origin: Origin,
     first: usize,
     selected: Option<usize>,
+}
+
+enum Origin {
+    Saved(PathBuf),
+    Search(search::Batch),
 }
 
 pub(super) struct SourceLink {
@@ -59,6 +68,7 @@ impl State {
             Self::Loading(_) => caption("Opening SSH log timeline…").into(),
             Self::Failed(error) => caption(&diagnostics::safe_text(error)).into(),
             Self::Ready(browser) => browser.view(ctx),
+            Self::Search(form) => form.view(ctx),
         };
         Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
@@ -103,31 +113,63 @@ impl Browser {
     fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
         let end = self.next_index();
         let count = self.report.timeline.len();
+        let offset = match &self.origin {
+            Origin::Saved(_) => 0,
+            Origin::Search(batch) => batch.offset(),
+        };
         let range = if count == 0 {
             "No timeline hits".to_owned()
         } else {
-            format!("Entries {}–{end} of {count} saved", self.first + 1)
+            match &self.origin {
+                Origin::Saved(_) => format!("Entries {}–{end} of {count} saved", self.first + 1),
+                Origin::Search(_) => {
+                    format!("Entries {}–{}", offset + self.first + 1, offset + end)
+                }
+            }
         };
         let previous = self.visit.clone();
         let next = self.visit.clone();
         let mut rows = vec![
-            KeyedView::new(
-                "path",
-                caption(&diagnostics::safe_text(&self.path.to_string_lossy())),
-            ),
             KeyedView::new("query", caption(&visible(&self.report.query, 240))),
             KeyedView::new(
                 "coverage",
                 caption(&format!(
                     "{} matching entries · {} source files · {} failed",
-                    self.report.match_count,
+                    self.report.match_count + offset as u64,
                     self.report.files.len(),
                     self.report.failed_files,
                 )),
             ),
             KeyedView::new("range", caption(&range)),
         ];
-        if count > PAGE_SIZE {
+        match &self.origin {
+            Origin::Saved(path) => rows.insert(
+                0,
+                KeyedView::new(
+                    "path",
+                    caption(&diagnostics::safe_text(&path.to_string_lossy())),
+                ),
+            ),
+            Origin::Search(_) => {
+                let visit = self.visit.clone();
+                rows.insert(
+                    0,
+                    KeyedView::new(
+                        "edit",
+                        Button::new()
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::Search(search::Action::Edit(visit.clone())))
+                            }))
+                            .content("Edit SSH log search"),
+                    ),
+                );
+            }
+        }
+        let (has_earlier, has_later) = match &self.origin {
+            Origin::Saved(_) => (false, false),
+            Origin::Search(batch) => (batch.offset() > 0, batch.next.is_some()),
+        };
+        if count > PAGE_SIZE || has_earlier || has_later {
             rows.push(KeyedView::new(
                 "pages",
                 StackPanel::new()
@@ -135,7 +177,7 @@ impl Browser {
                     .spacing(6.0)
                     .children((
                         Button::new()
-                            .is_enabled(self.first > 0)
+                            .is_enabled(self.first > 0 || has_earlier)
                             .on_click(
                                 ctx.callback(move |_| {
                                     message(Action::Page(previous.clone(), false))
@@ -143,7 +185,7 @@ impl Browser {
                             )
                             .content("Previous timeline page"),
                         Button::new()
-                            .is_enabled(end < count)
+                            .is_enabled(end < count || has_later)
                             .on_click(
                                 ctx.callback(move |_| message(Action::Page(next.clone(), true))),
                             )
@@ -151,7 +193,7 @@ impl Browser {
                     )),
             ));
         }
-        if self.report.next_after_entry.is_some() {
+        if matches!(self.origin, Origin::Saved(_)) && self.report.next_after_entry.is_some() {
             rows.push(KeyedView::new(
                 "remaining",
                 caption("More hits are available in the CLI search"),
@@ -184,7 +226,7 @@ impl Browser {
                     .style(ButtonStyle::Subtle)
                     .horizontal_alignment(HorizontalAlignment::Stretch)
                     .horizontal_content_alignment(HorizontalAlignment::Stretch)
-                    .automation_name(format!("Inspect timeline entry {}", index + 1))
+                    .automation_name(format!("Inspect timeline entry {}", offset + index + 1))
                     .on_click(ctx.callback(move |_| message(Action::Select(visit.clone(), index))))
                     .content(StackPanel::new().spacing(2.0).children((
                         caption(&format!(
@@ -295,7 +337,7 @@ impl TerminalApp {
                         .map(|report| {
                             Some(Box::new(Browser {
                                 visit: Arc::new(()),
-                                path,
+                                origin: Origin::Saved(path),
                                 report,
                                 first: 0,
                                 selected: None,
@@ -324,7 +366,10 @@ impl TerminalApp {
             }
             match result {
                 Ok(Some(browser)) => {
-                    let path = browser.path.clone();
+                    let Origin::Saved(path) = &browser.origin else {
+                        return;
+                    };
+                    let path = path.clone();
                     *state = State::Ready(browser);
                     self.remember_diagnostic(Kind::HealthLogTimeline, [path], ctx);
                 }
@@ -335,20 +380,28 @@ impl TerminalApp {
             }
             return;
         }
+        if let Action::Search(action) = action {
+            self.health_timeline_search_action(action, ctx);
+            return;
+        }
         let Some(saved::ViewState::LogTimeline(State::Ready(browser))) = &mut self.health.saved
         else {
             return;
         };
         match action {
             Action::Page(visit, forward) if Arc::ptr_eq(&visit, &browser.visit) => {
-                let first = if forward && browser.next_index() < browser.report.timeline.len() {
-                    browser.next_index()
-                } else if !forward {
-                    browser.first.saturating_sub(PAGE_SIZE)
+                if forward && browser.next_index() < browser.report.timeline.len() {
+                    browser.first = browser.next_index();
+                } else if !forward && browser.first > 0 {
+                    browser.first = browser.first.saturating_sub(PAGE_SIZE);
                 } else {
+                    if let Origin::Search(batch) = &browser.origin
+                        && let Some(batch) = batch.adjacent(forward)
+                    {
+                        self.start_log_timeline_search(batch, !forward, ctx);
+                    }
                     return;
-                };
-                browser.first = first;
+                }
                 browser.selected = None;
             }
             Action::Select(visit, index)

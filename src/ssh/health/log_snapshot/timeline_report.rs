@@ -16,7 +16,7 @@ const MAX_REPORT_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Deserialize)]
 pub struct Report {
-    format: String,
+    pub(super) format: String,
     pub query: String,
     pub files: Vec<Source>,
     pub match_count: u64,
@@ -35,10 +35,10 @@ pub struct Source {
     pub context: Vec<ContextBlock>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Hit {
     pub timestamp: String,
-    path: PathBuf,
+    pub(super) path: PathBuf,
     pub file_index: usize,
     pub line: NonZeroUsize,
     pub text: String,

@@ -1188,6 +1188,8 @@ Use `w11term --open-health-log journal.txt --at-time '2026-11-01T01:30:00-07:00'
 
 Use `w11term-cli search-ssh-log journal.txt --regex 'request .* failed'` to search a saved snapshot without opening a window. It returns matching lines as JSON with the original line numbers you can pass to `--line`. Add `--context 3` to include nearby entries in the reply. [Saved log search options](CONTROL.md#search-a-saved-ssh-log)
 
+In **Diagnostics**, choose **More diagnostic file actions** → **Search saved SSH logs…** and select up to 32 snapshots. Search for text or a regex, optionally within a time window. The timeline merges timestamped hits in chronological order. Select a hit to see nearby lines or open its source at the original line.
+
 Use `w11term-cli search-ssh-logs journal.txt app-log.txt 'request failed'` to look for the same message across several saved logs. Add `--from` and `--before` for an incident window, using Windows-local times or explicit offsets. Add `--timeline` to read one chronological sequence across the captures, and add `--context 3` to include source lines around each hit. [Multi-file search options](CONTROL.md#search-several-saved-ssh-logs)
 
 Save a timeline page with `--timeline --output-file incident.w11timeline`. Open it in **Diagnostics** to browse the hits and their saved context, then jump to an original log line and return to the report.

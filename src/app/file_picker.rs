@@ -101,6 +101,7 @@ pub(super) enum Purpose {
         path: PathBuf,
         stage: DiagnosticStage,
     },
+    OpenLogTimelineSources(PathBuf),
     OpenTriageReport(PathBuf),
     CompareTriageReport(PathBuf),
     SaveTriageReport(PathBuf),
@@ -328,6 +329,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::CompareLocalFolder
                 | Purpose::OpenRecording
                 | Purpose::OpenDiagnostic { .. }
+                | Purpose::OpenLogTimelineSources(_)
                 | Purpose::OpenHealthBaseline
                 | Purpose::OpenHealthHistoryBaseline
                 | Purpose::OpenProcessStorageBaseline
@@ -369,6 +371,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             purpose,
             Purpose::UploadFiles
                 | Purpose::OpenSyscallTrace(_)
+                | Purpose::OpenLogTimelineSources(_)
                 | Purpose::OpenDiagnostic {
                     stage: DiagnosticStage::Open
                         | DiagnosticStage::Baseline
@@ -387,6 +390,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         let health_fixture_picker = matches!(
             &purpose,
             Purpose::OpenDiagnostic { .. }
+                | Purpose::OpenLogTimelineSources(_)
                 | Purpose::OpenHealthHistoryBaseline
                 | Purpose::OpenProcessStorageBaseline
         );
@@ -506,6 +510,17 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 if multiple {
                     options |= FOS_ALLOWMULTISELECT;
                 }
+                if let Some(folder) = path.parent() {
+                    local_folder(&dialog, folder);
+                }
+                None
+            }
+            Purpose::OpenLogTimelineSources(path) => {
+                dialog.SetTitle(w!("Choose saved SSH log snapshots"))?;
+                options |= FOS_FILEMUSTEXIST
+                    | FOS_PATHMUSTEXIST
+                    | FOS_DONTADDTORECENT
+                    | FOS_ALLOWMULTISELECT;
                 if let Some(folder) = path.parent() {
                     local_folder(&dialog, folder);
                 }

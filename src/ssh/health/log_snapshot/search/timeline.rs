@@ -1,0 +1,343 @@
+use super::{FileCoverage, SnapshotInput, SnapshotScan, TimeWindow, local_time, read_context};
+use crate::{
+    sftp::TransferCancel,
+    ssh::health::log_snapshot::{
+        text::{TimestampFormat, log_line},
+        timeline_report::{
+            ContextBlock, FORMAT, Hit, MAX_CONTEXT_LINES, MAX_HITS, MAX_SOURCES, Report, Source,
+        },
+    },
+};
+use anyhow::{Context, Result, ensure};
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use std::{
+    collections::BinaryHeap,
+    num::NonZeroUsize,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+pub struct Key {
+    instant: DateTime<Utc>,
+    file: usize,
+    line: usize,
+}
+
+impl Key {
+    pub fn parse(token: &str) -> Result<Self> {
+        let invalid = "Invalid --after-entry cursor";
+        let (instant, location) = token.split_once('/').context(invalid)?;
+        let (seconds, nanos) = instant.split_once('.').context(invalid)?;
+        let (file, line) = location.split_once(':').context(invalid)?;
+        let key = Self {
+            instant: DateTime::from_timestamp(
+                seconds.parse().context(invalid)?,
+                nanos.parse().context(invalid)?,
+            )
+            .context(invalid)?,
+            file: file.parse().context(invalid)?,
+            line: line.parse().context(invalid)?,
+        };
+        ensure!(key.file > 0 && key.line > 0, "{invalid}");
+        Ok(key)
+    }
+
+    pub fn token(self) -> String {
+        format!(
+            "{}.{:09}/{}:{}",
+            self.instant.timestamp(),
+            self.instant.timestamp_subsec_nanos(),
+            self.file,
+            self.line
+        )
+    }
+}
+
+#[derive(Serialize)]
+pub struct FileReport {
+    #[serde(flatten)]
+    coverage: FileCoverage,
+    pub match_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<Vec<ContextBlock>>,
+}
+
+struct ScannedFile {
+    report: FileReport,
+    input: Option<SnapshotInput>,
+}
+
+pub struct Request {
+    pub timestamps: TimestampFormat,
+    pub window: TimeWindow,
+    pub limit: usize,
+    pub context_lines: Option<usize>,
+    pub after_entry: Option<Key>,
+}
+
+pub struct Page {
+    pub files: Vec<(PathBuf, Result<FileReport>)>,
+    pub hits: Vec<Hit>,
+    pub next: Option<Key>,
+}
+
+impl Page {
+    pub fn into_report(self, query: String) -> Report {
+        let mut match_count = 0;
+        let mut failed_files = 0;
+        let files = self
+            .files
+            .into_iter()
+            .map(|(path, result)| match result {
+                Ok(file) => {
+                    match_count += file.match_count as u64;
+                    Source {
+                        path,
+                        endpoint: Some(file.coverage.endpoint),
+                        source: Some(file.coverage.source),
+                        error: None,
+                        context: file.context.unwrap_or_default(),
+                    }
+                }
+                Err(error) => {
+                    failed_files += 1;
+                    Source {
+                        path,
+                        endpoint: None,
+                        source: None,
+                        error: Some(format!("{error:#}")),
+                        context: Vec::new(),
+                    }
+                }
+            })
+            .collect();
+        Report {
+            format: FORMAT.into(),
+            query,
+            files,
+            match_count,
+            failed_files,
+            timeline: self.hits,
+            next_after_entry: self.next.map(Key::token),
+        }
+    }
+}
+
+type Matches = BinaryHeap<(Key, String)>;
+
+pub fn search(
+    paths: &[PathBuf],
+    request: &Request,
+    pattern: &regex::Regex,
+    cancel: &TransferCancel,
+) -> Result<Page> {
+    ensure!(
+        (1..=MAX_SOURCES).contains(&paths.len()),
+        "Choose 1 through {MAX_SOURCES} SSH log snapshots"
+    );
+    ensure!(
+        (1..=MAX_HITS).contains(&request.limit),
+        "Invalid timeline page size"
+    );
+    ensure!(
+        request
+            .context_lines
+            .is_none_or(|radius| (1..=MAX_CONTEXT_LINES).contains(&radius)),
+        "Invalid timeline context size"
+    );
+    ensure!(
+        request
+            .after_entry
+            .is_none_or(|key| key.file <= paths.len()),
+        "The --after-entry cursor references a file outside the input list"
+    );
+    request.window.validate()?;
+    let mut matches = Matches::new();
+    let mut files = Vec::with_capacity(paths.len());
+    for (index, path) in paths.iter().enumerate() {
+        let result = search_file(path, index + 1, request, pattern, cancel).map(|(file, local)| {
+            // Commit the candidates only after the entire file was read.
+            for (key, text) in local {
+                retain(&mut matches, request.limit, key, || text);
+            }
+            file
+        });
+        ensure!(!cancel.is_cancelled(), "SSH log search canceled");
+        files.push(result);
+    }
+
+    let matches = matches.into_sorted_vec();
+    if let Some(radius) = request.context_lines {
+        let mut anchors = vec![Vec::new(); paths.len()];
+        for (key, _) in &matches {
+            anchors[key.file - 1].push(key.line);
+        }
+        for ((file, path), mut anchors) in files.iter_mut().zip(paths).zip(anchors) {
+            if let Ok(file) = file {
+                anchors.sort_unstable();
+                let mut input = file
+                    .input
+                    .take()
+                    .context("The scanned snapshot is unavailable")?;
+                file.report.context = Some(
+                    read_context(
+                        &mut input,
+                        &file.report.coverage,
+                        &anchors,
+                        radius,
+                        request.timestamps,
+                    )
+                    .with_context(|| format!("Reading context in {}", path.display()))?,
+                );
+            }
+        }
+    }
+
+    ensure!(!cancel.is_cancelled(), "SSH log search canceled");
+    let files: Vec<_> = files
+        .into_iter()
+        .map(|result| result.map(|file| file.report))
+        .collect();
+    let total = files
+        .iter()
+        .filter_map(|file| file.as_ref().ok())
+        .map(|file| file.match_count as u64)
+        .sum::<u64>();
+    let next = matches
+        .last()
+        .filter(|_| total > matches.len() as u64)
+        .map(|(key, _)| *key);
+    let hits = matches
+        .into_iter()
+        .map(|(key, text)| {
+            let file_index = key.file - 1;
+            Hit {
+                timestamp: local_time(key.instant),
+                path: paths[file_index].clone(),
+                file_index,
+                line: NonZeroUsize::new(key.line).expect("snapshot line numbers start at one"),
+                text,
+            }
+        })
+        .collect();
+    Ok(Page {
+        files: paths.iter().cloned().zip(files).collect(),
+        hits,
+        next,
+    })
+}
+
+fn search_file(
+    path: &Path,
+    file: usize,
+    request: &Request,
+    pattern: &regex::Regex,
+    cancel: &TransferCancel,
+) -> Result<(ScannedFile, Matches)> {
+    let mut scan = SnapshotScan::open(path, request.window, true, cancel)?;
+    let mut matches = Matches::new();
+    let mut match_count = 0;
+    while let Some(entry) = scan.next_entry()? {
+        let key = Key {
+            instant: entry
+                .instant
+                .context("Timeline entry is missing its timestamp")?,
+            file,
+            line: entry.line,
+        };
+        if request.after_entry.is_some_and(|after| key <= after) {
+            continue;
+        }
+        let text = log_line(entry.bytes);
+        let text = request.timestamps.for_line(&text);
+        if pattern.is_match(&text) {
+            match_count += 1;
+            retain(&mut matches, request.limit, key, || text.into_owned());
+        }
+    }
+    Ok((
+        ScannedFile {
+            report: FileReport {
+                coverage: scan.coverage,
+                match_count,
+                context: None,
+            },
+            // Keep the opened file through context collection, even if its path is replaced.
+            input: request.context_lines.is_some().then_some(scan.input),
+        },
+        matches,
+    ))
+}
+
+// Keep the earliest page while scanning files that may be out of order.
+fn retain(matches: &mut Matches, limit: usize, key: Key, text: impl FnOnce() -> String) {
+    if matches.len() < limit {
+        matches.push((key, text()));
+    } else if let Some(mut latest) = matches.peek_mut()
+        && key < latest.0
+    {
+        *latest = (key, text());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh::health::log_snapshot::Header;
+    use std::fs;
+
+    #[test]
+    fn canceled_search_is_not_a_partial_timeline() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let paths = [directory.path().join("missing.txt")];
+        let request = Request {
+            timestamps: TimestampFormat::Windows,
+            window: TimeWindow::default(),
+            limit: 10,
+            context_lines: None,
+            after_entry: None,
+        };
+        let cancel = TransferCancel::default();
+        cancel.cancel();
+        let result = search(&paths, &request, &regex::Regex::new("ERROR")?, &cancel);
+        assert!(matches!(result, Err(error) if error.to_string() == "SSH log search canceled"));
+        Ok(())
+    }
+
+    #[test]
+    fn context_uses_the_scanned_file_even_if_the_path_is_replaced() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("log.txt");
+        let mut snapshot = Vec::new();
+        Header::write_sftp_preamble(&mut snapshot, "user@server:22", "/var/log/app.log")?;
+        snapshot.extend_from_slice(b"2026-11-01T10:30:00Z ERROR\noriginal detail\n");
+        fs::write(&path, snapshot)?;
+        let request = Request {
+            timestamps: TimestampFormat::Windows,
+            window: TimeWindow::default(),
+            limit: 50,
+            context_lines: Some(1),
+            after_entry: None,
+        };
+        let pattern = regex::Regex::new("ERROR")?;
+        let (file, matches) =
+            search_file(&path, 1, &request, &pattern, &TransferCancel::default())?;
+        fs::rename(&path, directory.path().join("moved.txt"))?;
+        fs::write(&path, b"replacement log")?;
+
+        let mut input = file.input.context("Missing context input")?;
+        let line = matches.peek().context("Missing match")?.0.line;
+        let blocks = read_context(
+            &mut input,
+            &file.report.coverage,
+            &[line],
+            1,
+            request.timestamps,
+        )?;
+        assert_eq!(blocks[0].lines[1].line, 2);
+        assert_eq!(blocks[0].lines[1].text, "original detail");
+        assert!(!blocks[0].lines[1].matched);
+        Ok(())
+    }
+}

@@ -8,6 +8,7 @@ pub enum Action {
     Browse,
     BrowseExcerptFolder,
     BrowseComparison,
+    BrowseLogTimelineSources,
     Picked(Arc<()>, Result<Option<Selection>, String>),
     Dropped(DroppedData),
     #[cfg(feature = "ui-smoke")]
@@ -23,6 +24,7 @@ pub enum Pick {
 pub enum Selection {
     Files(Pick, Artifact),
     ExcerptFolder(PathBuf),
+    LogTimelineSources(Vec<PathBuf>),
     ExcerptArchive(PathBuf),
     ImportArchive { archive: PathBuf, parent: PathBuf },
     ArchiveSaved(PathBuf),
@@ -34,6 +36,7 @@ fn message(action: Action) -> Message {
 
 const COMPARE: &str = "Compare saved diagnostics…";
 const OPEN_EXCERPTS: &str = "Open paired packet excerpts…";
+const SEARCH_LOGS: &str = "Search saved SSH logs…";
 
 fn artifact(paths: Vec<PathBuf>) -> Result<Artifact> {
     ensure!(
@@ -126,10 +129,12 @@ impl TerminalApp {
             .get_or_insert_with(|| {
                 Menu::new(
                     [
+                        MenuItem::item("search-logs", SEARCH_LOGS),
                         MenuItem::item("compare", COMPARE),
                         MenuItem::item("open-excerpts", OPEN_EXCERPTS),
                     ],
                     ctx.callback(|label: String| match label.as_str() {
+                        SEARCH_LOGS => message(Action::BrowseLogTimelineSources),
                         COMPARE => message(Action::BrowseComparison),
                         OPEN_EXCERPTS => message(Action::BrowseExcerptFolder),
                         _ => Message::ControlIdle,
@@ -192,7 +197,10 @@ impl TerminalApp {
             return;
         }
         let selection = match action {
-            Action::Browse | Action::BrowseComparison | Action::BrowseExcerptFolder => {
+            Action::Browse
+            | Action::BrowseComparison
+            | Action::BrowseExcerptFolder
+            | Action::BrowseLogTimelineSources => {
                 let path = self
                     .diagnostics_recent
                     .entries
@@ -202,6 +210,7 @@ impl TerminalApp {
                 match action {
                     Action::BrowseExcerptFolder => self.browse_packet_excerpts(path, ctx),
                     Action::BrowseComparison => self.browse_diagnostic(path, Pick::Baseline, ctx),
+                    Action::BrowseLogTimelineSources => self.browse_log_timeline_sources(path, ctx),
                     _ => self.browse_diagnostic(path, Pick::Open, ctx),
                 }
                 return;
@@ -267,6 +276,10 @@ impl TerminalApp {
                 self.diagnostics_recent.status = None;
                 self.open_diagnostic_artifact(&artifact, ctx);
             }
+            Ok(Some(Selection::LogTimelineSources(paths))) => {
+                self.diagnostics_recent.status = None;
+                self.open_log_timeline_search(paths);
+            }
             Ok(Some(Selection::ExcerptFolder(folder))) => {
                 self.diagnostics_recent.status = None;
                 let started = self.compare_saved_packet_captures(
@@ -320,6 +333,22 @@ impl TerminalApp {
                 return open_selection(paths);
             }
             Ok(picked_artifact(paths, stage)?.map(|artifact| Selection::Files(pick, artifact)))
+        });
+    }
+
+    fn browse_log_timeline_sources(&mut self, path: PathBuf, ctx: &ComponentContext<Self>) {
+        let Some(owner) = self.keyboard.hwnd().map(|hwnd| hwnd.0 as usize) else {
+            return;
+        };
+        self.resolve_diagnostic_selection(ctx, move || {
+            use w11term::ssh::health::log_snapshot::timeline_report::MAX_SOURCES;
+            let paths =
+                file_picker::pick_paths(owner, file_picker::Purpose::OpenLogTimelineSources(path))?;
+            ensure!(
+                paths.len() <= MAX_SOURCES && paths.iter().all(|path| path.is_absolute()),
+                "Choose up to {MAX_SOURCES} saved SSH log snapshots with local filesystem paths"
+            );
+            Ok((!paths.is_empty()).then_some(Selection::LogTimelineSources(paths)))
         });
     }
 

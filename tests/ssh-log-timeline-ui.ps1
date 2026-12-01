@@ -64,6 +64,75 @@ try {
     $null = Wait-Until 'the diagnostic picker reopens the timeline' {
         (Find-Element 'Saved SSH log timeline') -and (Find-Element "Entries 1${dash}12 of 13 saved")
     }
+    # Exercise the search workflow with two log types and enough hits to cross a scan batch.
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    [IO.File]::WriteAllText($source, $original, $utf8)
+    foreach ($second in 0..36) {
+        [IO.File]::AppendAllText($journal, ("2026-11-01T10:29:{0:00}Z ERROR journal extra {0}" -f $second) + [char]10, $utf8)
+    }
+    [IO.File]::AppendAllText($journal, "2026-11-01T10:30:13Z ERROR journal excluded" + [char]10, $utf8)
+    Copy-Item -LiteralPath $journal -Destination (Join-Path $State 'timeline-journal')
+    Copy-Item -LiteralPath $source -Destination (Join-Path $State 'timeline-application')
+    [IO.File]::WriteAllText((Join-Path $State 'timeline-invalid'), 'Not an SSH snapshot', $utf8)
+
+    Click-Timeline 'Return to diagnostics overview'
+    Invoke-NativeMenuAction 'More diagnostic file actions' ('Search saved SSH logs' + [char]0x2026)
+    $picker = Wait-OwnedDialog 'Choose saved SSH log snapshots'
+    Select-DialogItem $picker 'timeline-journal' -IncludeOffscreen
+    Select-DialogItem $picker 'timeline-application' -Add -IncludeOffscreen
+    Select-DialogItem $picker 'timeline-invalid' -Add -IncludeOffscreen
+    $null = Wait-Until 'open the picked snapshots' { [FixtureDialog]::ClickButton($picker, 1) }
+    $null = Wait-Until 'the search form has all three files' { Find-Element '3 selected snapshots' }
+
+    function Write-TimelineField([string]$Name, [string]$Text) {
+        $field = Wait-Until "editable '$Name'" {
+            $item = Find-Element $Name ([System.Windows.Automation.ControlType]::Edit)
+            if ($item -and $item.Current.IsEnabled) { $item }
+        }
+        $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
+    }
+    $regex = Wait-Until 'the regex option' { Find-Element 'Regex' ([System.Windows.Automation.ControlType]::CheckBox) }
+    $regex.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Write-TimelineField 'SSH log search text' '^.*ERROR (journal|application)'
+    Write-TimelineField 'From time' 'not a date'
+    Click-Timeline 'Search SSH logs'
+    $null = Wait-Until 'the rejected bound stays in the editor' {
+        @(Get-NativeTextLabels) -like 'Invalid From time*'
+    }
+    Write-TimelineField 'From time' '2026-11-01T10:29:00Z'
+    Write-TimelineField 'Before time' '2026-11-01T10:30:13Z'
+    Click-Timeline 'Search SSH logs'
+    $null = Wait-Until 'the first result page counts hits across both sources and reports the failed file' {
+        (Find-Element "Entries 1$($dash)12") -and (@(Get-NativeTextLabels) -like '50 matching entries*1 failed')
+    }
+    foreach ($page in 2..5) {
+        Click-Timeline 'Next timeline page'
+        $first = ($page - 1) * 12 + 1
+        $last = [Math]::Min($page * 12, 50)
+        $null = Wait-Until "search result page $page" { Find-Element "Entries $first$dash$last" }
+    }
+
+    Click-Timeline 'Inspect timeline entry 50'
+    $null = Wait-Until 'the final search hit exposes its local source context' {
+        (Read-NativeDocumentText (Find-Element 'Timeline source context')) -like '*untimestamped source context*application failure*retry detail*'
+    }
+    Click-Timeline 'Open original log line'
+    $null = Wait-Until 'a direct search opens the original line' {
+        (Find-Element 'Opened at line 2') -and (Read-DisplayedHealthLog $window) -like '*application failure*'
+    }
+    Click-Timeline 'Return to SSH log timeline'
+    $null = Wait-Until 'return restores the direct search result' {
+        (Find-Element "Entries 49$($dash)50") -and (Find-Element 'Open original log line' $button)
+    }
+    Click-Timeline 'Previous timeline page'
+    $null = Wait-Until 'travel back across the scan boundary' { Find-Element "Entries 37$($dash)48" }
+    Click-Timeline 'Edit SSH log search'
+    $search = Wait-Until 'the edited search retains its previous input' {
+        Find-Element 'SSH log search text' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    if ($search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne '^.*ERROR (journal|application)') {
+        throw 'Editing the search lost its text'
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {
