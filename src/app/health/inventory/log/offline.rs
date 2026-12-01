@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::health::log_comparison;
+use crate::app::health::{log_comparison, log_timeline};
 use chrono::{DateTime, Local, Utc};
 use std::{fs::File, num::NonZeroUsize, path::PathBuf};
 use w11term::{
@@ -8,6 +8,7 @@ use w11term::{
     ssh::health::log_snapshot::{
         Clock, Header, JOURNAL_BOOT_PREFIX, JOURNAL_SEVERITY_PREFIX, Scope,
         file::{open_snapshot_file, reopen_snapshot_source},
+        text::leading_timestamp,
     },
 };
 pub(in crate::app::health) const TITLE: &str = "Saved SSH log snapshot";
@@ -49,6 +50,38 @@ impl Loaded {
         )
     }
 
+    fn open_timeline(
+        link: log_timeline::SourceLink,
+        cancel: &TransferCancel,
+    ) -> anyhow::Result<Self> {
+        let (file, header) = open_snapshot_file(&link.path)?;
+        anyhow::ensure!(
+            header.endpoint == link.endpoint && header.source == link.source,
+            "The source snapshot no longer matches the timeline"
+        );
+        let opened = Self::index(
+            link.path,
+            file,
+            header,
+            Some(LogLocation::Line(link.line)),
+            cancel,
+        )?;
+        if let Some(expected) = link.instant
+            && let (Lines::Indexed(disk), Some(entry)) = (&opened.snapshot.lines, &opened.entry)
+        {
+            let actual = entry
+                .index
+                .checked_sub(disk.initial.first)
+                .and_then(|index| disk.initial.lines.get(index))
+                .and_then(|text| leading_timestamp(text.as_bytes()));
+            anyhow::ensure!(
+                actual.is_some_and(|time| time.to_utc() == expected),
+                "The source entry no longer matches the timeline timestamp"
+            );
+        }
+        Ok(opened)
+    }
+
     fn index(
         path: PathBuf,
         file: File,
@@ -75,7 +108,12 @@ impl Loaded {
 
 pub(in crate::app::health) struct State {
     phase: Phase,
-    comparison: Option<(Arc<()>, Box<log_comparison::Browser>)>,
+    origin: Option<(Arc<()>, Origin)>,
+}
+
+enum Origin {
+    Comparison(Box<log_comparison::Browser>),
+    Timeline(Box<log_timeline::Browser>),
 }
 
 enum Phase {
@@ -142,13 +180,16 @@ impl State {
             Phase::Failed(error) => caption(&diagnostics::safe_text(error)).into(),
             Phase::Ready(ready) => ready.view(export_idle, ctx),
         };
-        let back = self.comparison.as_ref().map(|(ticket, _)| {
+        let back = self.origin.as_ref().map(|(ticket, origin)| {
             let ticket = ticket.clone();
             (
-                "Return to SSH log comparison",
+                match origin {
+                    Origin::Comparison(_) => "Return to SSH log comparison",
+                    Origin::Timeline(_) => "Return to SSH log timeline",
+                },
                 ctx.callback(move |_| {
-                    Message::Health(crate::app::health::Action::LogComparison(
-                        log_comparison::Action::ReturnFromEntry(ticket.clone()),
+                    Message::Health(crate::app::health::Action::ReturnFromSavedLog(
+                        ticket.clone(),
                     ))
                 }),
             )
@@ -269,15 +310,28 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         self.load_saved_health_log(
-            Some(browser),
+            Some(Origin::Comparison(browser)),
             move |cancel| Loaded::inspect(entry, cancel),
+            ctx,
+        );
+    }
+
+    pub(in crate::app::health) fn inspect_log_timeline(
+        &mut self,
+        browser: Box<log_timeline::Browser>,
+        link: log_timeline::SourceLink,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.load_saved_health_log(
+            Some(Origin::Timeline(browser)),
+            move |cancel| Loaded::open_timeline(link, cancel),
             ctx,
         );
     }
 
     fn load_saved_health_log(
         &mut self,
-        comparison: Option<Box<log_comparison::Browser>>,
+        origin: Option<Origin>,
         load: impl FnOnce(&TransferCancel) -> anyhow::Result<Loaded> + Send + 'static,
         ctx: &ComponentContext<Self>,
     ) {
@@ -288,7 +342,7 @@ impl TerminalApp {
                 ticket: ticket.clone(),
                 cancel: cancel.clone(),
             }),
-            comparison: comparison.map(|browser| (ticket.clone(), browser)),
+            origin: origin.map(|origin| (ticket.clone(), origin)),
         }));
         let rejected = loaded(
             ticket.clone(),
@@ -309,17 +363,20 @@ impl TerminalApp {
         );
     }
 
-    pub(in crate::app::health) fn return_to_log_comparison(&mut self, ticket: &Arc<()>) {
+    pub(in crate::app::health) fn return_from_saved_log(&mut self, ticket: &Arc<()>) {
         if let Some(saved::ViewState::Log(state)) = &mut self.health.saved
-            && state
-                .comparison
-                .as_ref()
-                .is_some_and(|(current, _)| Arc::ptr_eq(current, ticket))
-            && let Some((_, browser)) = state.comparison.take()
+            && let Some((_, origin)) = state
+                .origin
+                .take_if(|(current, _)| Arc::ptr_eq(current, ticket))
         {
-            self.health.saved = Some(saved::ViewState::LogComparison(
-                log_comparison::State::Ready(browser),
-            ));
+            self.health.saved = Some(match origin {
+                Origin::Comparison(browser) => {
+                    saved::ViewState::LogComparison(log_comparison::State::Ready(browser))
+                }
+                Origin::Timeline(browser) => {
+                    saved::ViewState::LogTimeline(log_timeline::State::Ready(browser))
+                }
+            });
         }
     }
 
@@ -354,7 +411,7 @@ impl TerminalApp {
                     snapshot,
                     entry,
                 } = *loaded;
-                if state.comparison.is_none() {
+                if state.origin.is_none() {
                     remember = Some(path.clone());
                 }
                 let mut document = Document::new(snapshot);

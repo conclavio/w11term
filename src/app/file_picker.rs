@@ -463,7 +463,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.json"),
                             }),
                         ),
-                        Kind::HealthLog | Kind::HealthLogComparison => {
+                        Kind::HealthLog | Kind::HealthLogComparison | Kind::HealthLogTimeline => {
                             (w!("Choose after SSH log snapshot"), None)
                         }
                         Kind::HealthProcessHandles => (

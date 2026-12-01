@@ -1918,7 +1918,7 @@ With either bound, the per-file result includes `time_window`. Its `from` and `b
 
 #### Search several saved SSH logs
 
-`w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--limit N] [--context N] [--timeline [--after-entry TOKEN]] [--] TEXT` applies a single search to up to 32 saved logs offline. List the snapshot paths before the search options. In file order, the match limit and context apply separately to each capture.
+`w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--limit N] [--context N] [--timeline [--after-entry TOKEN] [--output-file PATH]] [--] TEXT` applies a single search to up to 32 saved logs offline. List the snapshot paths before the search options. In file order, the match limit and context apply separately to each capture.
 
 ```powershell
 $search = w11term-cli search-ssh-logs 'web journal.txt' 'app-log.txt' --from '2026-11-01 03:15' --before '2026-11-01 03:45' --regex --limit 5 --context 2 'request .* failed' | ConvertFrom-Json
@@ -1937,6 +1937,10 @@ Use `--timeline` to merge the matches chronologically across the captures. The l
 `result.files` gives coverage and match counts for the timeline search. Entries without a recognized timestamp are counted in each file's `time_window.untimestamped_lines`. Use the reported path and line to reopen a hit with its surrounding entries. If more results remain, repeat the command with the same file order and search options and pass `result.next_after_entry` verbatim to `--after-entry`.
 
 Combine `--timeline` and `--context N` to include excerpts around the current timeline page in each file's `context` array. Nearby entries stay in original line order, including stack traces without timestamps and lines outside the incident window. Overlapping or adjacent excerpts from the same file are combined. Only hits on the current timeline page have `matched: true`. A file with no hits on that page has an empty `context` array.
+
+Add `--output-file incident.w11timeline` to save the current timeline page and its requested context as a reopenable report. The command prints a JSON receipt with the absolute `result.path` and preserves any existing file at that destination. If some sources failed, the report contains their errors and the command exits with code 1.
+
+Open the report with `w11term --open-health-log-timeline incident.w11timeline`, **Open saved diagnostic…**, or the control command `open-diagnostic --kind health-log-timeline --file incident.w11timeline`. You can inspect the saved context without the original snapshots. **Open original log line** uses the recorded source path and line number.
 
 #### SSH log comparison JSON
 

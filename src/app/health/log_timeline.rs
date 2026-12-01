@@ -1,0 +1,373 @@
+use super::*;
+use crate::app::log_text;
+use chrono::{DateTime, Local, Utc};
+use std::{num::NonZeroUsize, path::PathBuf};
+use w11term::{
+    diagnostic_history::Kind,
+    ssh::health::log_snapshot::{
+        context::excerpt_text,
+        timeline_report::{MAX_CONTEXT_LINES, Report},
+    },
+};
+
+pub(super) const TITLE: &str = "Saved SSH log timeline";
+const PAGE_SIZE: usize = 12;
+
+pub enum Action {
+    Loaded(Arc<()>, Result<Option<Box<Browser>>, String>),
+    Page(Arc<()>, bool),
+    Select(Arc<()>, usize),
+    OpenSource(Arc<()>, usize),
+}
+
+pub(super) enum State {
+    Loading(Arc<()>),
+    Ready(Box<Browser>),
+    Failed(String),
+}
+
+pub struct Browser {
+    visit: Arc<()>,
+    path: PathBuf,
+    report: Report,
+    first: usize,
+    selected: Option<usize>,
+}
+
+pub(super) struct SourceLink {
+    pub(super) path: PathBuf,
+    pub(super) endpoint: String,
+    pub(super) source: String,
+    pub(super) line: NonZeroUsize,
+    pub(super) instant: Option<DateTime<Utc>>,
+}
+
+fn message(action: Action) -> Message {
+    Message::Health(super::Action::LogTimeline(action))
+}
+
+impl State {
+    pub(super) fn pending(&self) -> Option<Arc<()>> {
+        match self {
+            Self::Loading(ticket) => Some(ticket.clone()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        let body = match self {
+            Self::Loading(_) => caption("Opening SSH log timeline…").into(),
+            Self::Failed(error) => caption(&diagnostics::safe_text(error)).into(),
+            Self::Ready(browser) => browser.view(ctx),
+        };
+        Grid::new()
+            .rows([GridLength::Auto, GridLength::STAR])
+            .children((
+                Border::new()
+                    .margin(10.0)
+                    .content(diagnostics::header_with_action(
+                        TITLE,
+                        "Close SSH log timeline",
+                        ctx.callback(|_| Message::Health(super::Action::Close)),
+                        None,
+                        None,
+                        ctx,
+                    )),
+                Border::new()
+                    .grid_row(1)
+                    .padding(Thickness::new(10.0, 0.0, 10.0, 10.0))
+                    .content(ScrollViewer::new().content(body)),
+            ))
+    }
+}
+
+impl Browser {
+    fn next_index(&self) -> usize {
+        (self.first + PAGE_SIZE).min(self.report.timeline.len())
+    }
+
+    fn link(&self, index: usize) -> Option<SourceLink> {
+        let hit = self.report.timeline.get(index)?;
+        let source = &self.report.files[hit.file_index];
+        Some(SourceLink {
+            path: source.path.clone(),
+            endpoint: source.endpoint.clone()?,
+            source: source.source.clone()?,
+            line: hit.line,
+            instant: DateTime::parse_from_rfc3339(&hit.timestamp)
+                .ok()
+                .map(|stamp| stamp.to_utc()),
+        })
+    }
+
+    fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        let end = self.next_index();
+        let count = self.report.timeline.len();
+        let range = if count == 0 {
+            "No timeline hits".to_owned()
+        } else {
+            format!("Entries {}–{end} of {count} saved", self.first + 1)
+        };
+        let previous = self.visit.clone();
+        let next = self.visit.clone();
+        let mut rows = vec![
+            KeyedView::new(
+                "path",
+                caption(&diagnostics::safe_text(&self.path.to_string_lossy())),
+            ),
+            KeyedView::new("query", caption(&visible(&self.report.query, 240))),
+            KeyedView::new(
+                "coverage",
+                caption(&format!(
+                    "{} matching entries · {} source files · {} failed",
+                    self.report.match_count,
+                    self.report.files.len(),
+                    self.report.failed_files,
+                )),
+            ),
+            KeyedView::new("range", caption(&range)),
+        ];
+        if count > PAGE_SIZE {
+            rows.push(KeyedView::new(
+                "pages",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((
+                        Button::new()
+                            .is_enabled(self.first > 0)
+                            .on_click(
+                                ctx.callback(move |_| {
+                                    message(Action::Page(previous.clone(), false))
+                                }),
+                            )
+                            .content("Previous timeline page"),
+                        Button::new()
+                            .is_enabled(end < count)
+                            .on_click(
+                                ctx.callback(move |_| message(Action::Page(next.clone(), true))),
+                            )
+                            .content("Next timeline page"),
+                    )),
+            ));
+        }
+        if self.report.next_after_entry.is_some() {
+            rows.push(KeyedView::new(
+                "remaining",
+                caption("More hits are available in the CLI search"),
+            ));
+        }
+        for (index, source) in self.report.files.iter().enumerate() {
+            if let Some(error) = &source.error {
+                rows.push(KeyedView::new(
+                    format!("failure-{index}"),
+                    caption(&format!(
+                        "{} · {}",
+                        visible(&source.path.to_string_lossy(), 200),
+                        visible(error, 400),
+                    )),
+                ));
+            }
+        }
+        for index in self.first..end {
+            let hit = &self.report.timeline[index];
+            let source = &self.report.files[hit.file_index];
+            let timestamp = DateTime::parse_from_rfc3339(&hit.timestamp).map_or_else(
+                |_| visible(&hit.timestamp, 80),
+                |time| time.with_timezone(&Local).to_rfc3339(),
+            );
+            let name = source.path.file_name().unwrap_or(source.path.as_os_str());
+            let visit = self.visit.clone();
+            rows.push(KeyedView::new(
+                format!("hit-{index}"),
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                    .automation_name(format!("Inspect timeline entry {}", index + 1))
+                    .on_click(ctx.callback(move |_| message(Action::Select(visit.clone(), index))))
+                    .content(StackPanel::new().spacing(2.0).children((
+                        caption(&format!(
+                            "{timestamp} · {} · Line {}",
+                            visible(&name.to_string_lossy(), 140),
+                            hit.line
+                        )),
+                        caption(&visible(&hit.text, 180)),
+                    ))),
+            ));
+            if self.selected == Some(index) {
+                rows.push(KeyedView::new(
+                    "entry-details",
+                    self.selected_view(index, ctx),
+                ));
+            }
+        }
+        StackPanel::new().spacing(6.0).keyed_children(rows)
+    }
+
+    fn selected_view(&self, index: usize, ctx: &ViewContext<TerminalApp>) -> View {
+        let hit = &self.report.timeline[index];
+        let source = &self.report.files[hit.file_index];
+        let visit = self.visit.clone();
+        let text = source
+            .context
+            .iter()
+            .find(|block| (block.first_line..=block.last_line).contains(&hit.line.get()))
+            .map_or_else(
+                || {
+                    log_text::view(
+                        "Timeline source context",
+                        "timeline-source-context",
+                        hit.line.get() - 1,
+                        [bounded_line(&hit.text)],
+                        Some(hit.line.get() - 1),
+                    )
+                },
+                |block| {
+                    let line = hit.line.get();
+                    let first = block.first_line.max(line.saturating_sub(MAX_CONTEXT_LINES));
+                    let last = block.last_line.min(line.saturating_add(MAX_CONTEXT_LINES));
+                    let lines = &block.lines[first - block.first_line..=last - block.first_line];
+                    log_text::view(
+                        "Timeline source context",
+                        "timeline-source-context",
+                        first - 1,
+                        lines.iter().map(|line| bounded_line(&line.text)),
+                        Some(hit.line.get() - 1),
+                    )
+                },
+            );
+        StackPanel::new().spacing(5.0).children((
+            caption(&diagnostics::safe_text(&source.path.to_string_lossy())),
+            caption(&format!(
+                "SSH {} · {}",
+                visible(source.endpoint.as_deref().unwrap_or_default(), 200),
+                visible(source.source.as_deref().unwrap_or_default(), 300),
+            )),
+            ScrollViewer::new()
+                .max_height(210.0)
+                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                .content(text),
+            Button::new()
+                .on_click(ctx.callback(move |_| message(Action::OpenSource(visit.clone(), index))))
+                .content("Open original log line"),
+        ))
+    }
+}
+
+fn visible(text: &str, maximum: usize) -> String {
+    let end = text.floor_char_boundary(text.len().min(maximum));
+    let mut label = diagnostics::safe_text(&text[..end]);
+    if end < text.len() {
+        label.push('…');
+    }
+    label
+}
+
+fn bounded_line(text: &str) -> String {
+    excerpt_text(&visible(text, 2048), false).0
+}
+
+impl TerminalApp {
+    pub(in crate::app) fn open_saved_log_timeline(
+        &mut self,
+        path: PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.close_health();
+        self.command_reference.close();
+        self.set_diagnostics_drawer(None);
+        self.health.open = true;
+        let ticket = Arc::new(());
+        self.health.saved = Some(saved::ViewState::LogTimeline(State::Loading(
+            ticket.clone(),
+        )));
+        let rejected = message(Action::Loaded(
+            ticket.clone(),
+            Err("SSH log timeline worker unavailable".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |cancel| {
+                let result = if cancel.is_cancelled() {
+                    Ok(None)
+                } else {
+                    Report::open(&path)
+                        .map(|report| {
+                            Some(Box::new(Browser {
+                                visit: Arc::new(()),
+                                path,
+                                report,
+                                first: 0,
+                                selected: None,
+                            }))
+                        })
+                        .map_err(|error| format!("{error:#}"))
+                };
+                message(Action::Loaded(ticket, result))
+            },
+            rejected,
+        );
+    }
+
+    pub(super) fn health_log_timeline_action(
+        &mut self,
+        action: Action,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if let Action::Loaded(ticket, result) = action {
+            self.diagnostic_control.finish(&ticket, &result);
+            let Some(saved::ViewState::LogTimeline(state)) = &mut self.health.saved else {
+                return;
+            };
+            if !matches!(state, State::Loading(current) if Arc::ptr_eq(current, &ticket)) {
+                return;
+            }
+            match result {
+                Ok(Some(browser)) => {
+                    let path = browser.path.clone();
+                    *state = State::Ready(browser);
+                    self.remember_diagnostic(Kind::HealthLogTimeline, [path], ctx);
+                }
+                Ok(None) => {
+                    *state = State::Failed("Opening the SSH log timeline was canceled".into())
+                }
+                Err(error) => *state = State::Failed(error),
+            }
+            return;
+        }
+        let Some(saved::ViewState::LogTimeline(State::Ready(browser))) = &mut self.health.saved
+        else {
+            return;
+        };
+        match action {
+            Action::Page(visit, forward) if Arc::ptr_eq(&visit, &browser.visit) => {
+                let first = if forward && browser.next_index() < browser.report.timeline.len() {
+                    browser.next_index()
+                } else if !forward {
+                    browser.first.saturating_sub(PAGE_SIZE)
+                } else {
+                    return;
+                };
+                browser.first = first;
+                browser.selected = None;
+            }
+            Action::Select(visit, index)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && (browser.first..browser.next_index()).contains(&index) =>
+            {
+                browser.selected = (browser.selected != Some(index)).then_some(index);
+            }
+            Action::OpenSource(visit, index)
+                if Arc::ptr_eq(&visit, &browser.visit) && browser.selected == Some(index) =>
+            {
+                if let Some(link) = browser.link(index)
+                    && let Some(saved::ViewState::LogTimeline(State::Ready(browser))) =
+                        self.health.saved.take()
+                {
+                    self.inspect_log_timeline(browser, link, ctx);
+                }
+            }
+            _ => {}
+        }
+    }
+}

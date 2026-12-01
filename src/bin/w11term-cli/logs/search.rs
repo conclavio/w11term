@@ -7,7 +7,7 @@ use std::{
     fs::File,
     io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write},
     ops::RangeInclusive,
-    path::Path,
+    path::{self, Path, PathBuf},
     process::ExitCode,
 };
 use w11term::{
@@ -17,6 +17,9 @@ use w11term::{
             context::excerpt_text,
             file::open_snapshot_file,
             text::{LINE_LIMIT, Query, TimestampFormat, leading_timestamp, log_line, read_line},
+            timeline_report::{
+                ContextBlock, ContextLine, MAX_CONTEXT_LINES, MAX_HITS, MAX_SOURCES,
+            },
         },
         parse_log_time,
     },
@@ -37,15 +40,13 @@ pub(crate) const HELP: &str = concat!(
 pub(crate) const BATCH_VERB: &str = "search-ssh-logs";
 pub(crate) const BATCH_HELP: &str = concat!(
     "w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] ",
-    "[--from TIME] [--before TIME] [--limit N] [--context N] [--timeline [--after-entry TOKEN]] [--] TEXT\n",
+    "[--from TIME] [--before TIME] [--limit N] [--context N] [--timeline [--after-entry TOKEN] [--output-file PATH]] [--] TEXT\n",
     "Searches up to 32 saved SSH logs offline and reports each file's matches or error in input order. ",
     "With --timeline, the limit applies to the merged chronological result. ",
+    "Use --output-file PATH with --timeline to save a reopenable report. ",
     "--from is inclusive, --before is exclusive, and an omitted offset uses Windows local time."
 );
-const MAX_SNAPSHOTS: usize = 32;
 const DEFAULT_LIMIT: usize = 50;
-const MAX_LIMIT: usize = 200;
-const MAX_CONTEXT_LINES: usize = 20;
 
 struct Options {
     query: Query,
@@ -56,6 +57,7 @@ struct Options {
     context_lines: Option<usize>,
     timeline: bool,
     after_entry: Option<timeline::Key>,
+    output_file: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -102,6 +104,7 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
         context_lines: None,
         timeline: false,
         after_entry: None,
+        output_file: None,
     };
     let mut seen = HashSet::new();
     let mut flags = flags[..flags.len() - usize::from(quoted)].iter();
@@ -143,8 +146,8 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
             "--limit" => {
                 options.limit = positive_integer()?;
                 ensure!(
-                    options.limit <= MAX_LIMIT,
-                    "--limit cannot exceed {MAX_LIMIT}"
+                    options.limit <= MAX_HITS,
+                    "--limit cannot exceed {MAX_HITS}"
                 );
             }
             "--context" => {
@@ -155,6 +158,13 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
                 );
                 options.context_lines = Some(radius);
             }
+            "--output-file" if verb == BATCH_VERB => {
+                let value = flags
+                    .next()
+                    .filter(|value| !value.is_empty() && !value.starts_with("--"))
+                    .context("--output-file requires a destination path")?;
+                options.output_file = Some(path::absolute(value)?);
+            }
             _ => bail!("Unknown option {flag} for {verb}"),
         }
     }
@@ -164,6 +174,10 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
     ensure!(
         options.timeline || options.after_entry.is_none(),
         "--after-entry requires --timeline"
+    );
+    ensure!(
+        options.timeline || options.output_file.is_none(),
+        "--output-file requires --timeline"
     );
     Ok(options)
 }
@@ -205,21 +219,6 @@ struct Match {
     text: String,
 }
 
-#[derive(Serialize)]
-struct ContextBlock {
-    first_line: usize,
-    last_line: usize,
-    lines: Vec<ContextLine>,
-}
-
-#[derive(Serialize)]
-struct ContextLine {
-    line: usize,
-    text: String,
-    matched: bool,
-    shortened: bool,
-}
-
 pub(crate) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     let (path, rest) = args
         .split_first()
@@ -257,8 +256,8 @@ pub(crate) fn run_batch(args: &[String], stdout: &mut dyn Write) -> Result<ExitC
         "Provide SSH log snapshot paths before the search options"
     );
     ensure!(
-        paths.len() <= MAX_SNAPSHOTS,
-        "Search up to {MAX_SNAPSHOTS} SSH log snapshots per command"
+        paths.len() <= MAX_SOURCES,
+        "Search up to {MAX_SOURCES} SSH log snapshots per command"
     );
     let options = parse(text, flags, BATCH_VERB)?;
     let pattern = options.query.compile().context("Invalid log search")?;

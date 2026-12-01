@@ -45,6 +45,7 @@ pub(super) enum ViewState {
     HistoryComparison(history_comparison::State),
     Log(inventory::saved_log::State),
     LogComparison(log_comparison::State),
+    LogTimeline(log_timeline::State),
     ProcessStorageHistory(process_storage_history::State),
     Loading {
         ticket: Arc<()>,
@@ -80,6 +81,7 @@ impl ViewState {
             Self::HistoryComparison(state) => state.pending(),
             Self::Log(state) => state.pending(),
             Self::LogComparison(state) => state.pending(),
+            Self::LogTimeline(state) => state.pending(),
             Self::ProcessStorageHistory(state) => state.pending(),
             Self::Loading { ticket, .. } => Some(ticket.clone()),
             _ => None,
@@ -93,6 +95,7 @@ impl ViewState {
             Self::HistoryComparison(_) => return history_comparison::TITLE,
             Self::Log(_) => return inventory::saved_log::TITLE,
             Self::LogComparison(_) => return log_comparison::TITLE,
+            Self::LogTimeline(_) => return log_timeline::TITLE,
             Self::ProcessStorageHistory(state) => return state.title(),
             Self::Loading { comparison, .. } | Self::Failed { comparison, .. } => *comparison,
             Self::Ready { loaded, .. } => loaded.document.after.is_some(),
@@ -118,6 +121,9 @@ impl ViewState {
         if let Self::LogComparison(state) = self {
             return state.view(export_idle, app.health.journal_comparison, ctx);
         }
+        if let Self::LogTimeline(state) = self {
+            return state.view(ctx);
+        }
         if let Self::ProcessStorageHistory(state) = self {
             return state.view(export_idle, session, ctx);
         }
@@ -129,6 +135,7 @@ impl ViewState {
             | Self::HistoryComparison(_)
             | Self::Log(_)
             | Self::LogComparison(_)
+            | Self::LogTimeline(_)
             | Self::ProcessStorageHistory(_) => unreachable!(),
             Self::Loading { .. } => caption("Opening saved SSH Health data…").into(),
             Self::Failed { error, .. } => caption(&document::display(error)).into(),

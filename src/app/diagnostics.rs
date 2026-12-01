@@ -477,6 +477,7 @@ fn artifact_kind(artifact: &Artifact) -> &'static str {
         Kind::HealthHistory => "SSH Health history",
         Kind::HealthLog => "SSH log snapshot",
         Kind::HealthLogComparison => "SSH log comparison",
+        Kind::HealthLogTimeline => "SSH log timeline",
         Kind::HealthHistoryComparison => "SSH Health history comparison",
         Kind::HealthProcessHandles => "SSH process handles",
         Kind::HealthProcessStorageHistory => "SSH process storage I/O history",
@@ -671,6 +672,7 @@ impl TerminalApp {
             | Kind::HealthHistory
             | Kind::HealthLog
             | Kind::HealthLogComparison
+            | Kind::HealthLogTimeline
             | Kind::HealthHistoryComparison
             | Kind::HealthProcessHandles
             | Kind::HealthProcessStorageHistory
@@ -927,7 +929,8 @@ impl TerminalApp {
             | Kind::HealthComparison
             | Kind::HealthHistoryComparison
             | Kind::HealthProcessStorageComparison
-            | Kind::HealthLogComparison => {
+            | Kind::HealthLogComparison
+            | Kind::HealthLogTimeline => {
                 return;
             }
         };
@@ -1017,6 +1020,7 @@ impl TerminalApp {
             (Kind::HealthLogComparison, [path]) => {
                 self.open_archived_health_log_comparison(path.clone(), ctx);
             }
+            (Kind::HealthLogTimeline, [path]) => self.open_saved_log_timeline(path.clone(), ctx),
             (Kind::HealthHistoryComparison, [path]) => {
                 self.open_archived_health_history_comparison(path.clone(), ctx)
             }
@@ -1332,6 +1336,7 @@ impl TerminalApp {
                 Kind::HealthHistory => "SSH Health histories",
                 Kind::HealthLog => "SSH log snapshots",
                 Kind::HealthLogComparison => "SSH log comparisons",
+                Kind::HealthLogTimeline => "SSH log timelines",
                 Kind::HealthHistoryComparison => "SSH Health history comparisons",
                 Kind::HealthProcessHandles => "SSH process handle reports",
                 Kind::HealthProcessStorageHistory => "SSH process storage I/O histories",

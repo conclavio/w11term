@@ -5,8 +5,17 @@ use super::{
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use std::{collections::BinaryHeap, io::Write, path::Path, process::ExitCode};
-use w11term::ssh::health::log_snapshot::text::log_line;
+use std::{
+    collections::BinaryHeap,
+    io::{self, Write},
+    path::{self, Path},
+    process::ExitCode,
+};
+use w11term::{
+    control::{Reply, VERSION},
+    ssh::health::log_snapshot::{text::log_line, timeline_report::FORMAT},
+    transcript,
+};
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct Key {
@@ -82,6 +91,42 @@ pub(super) fn run(
             .is_none_or(|key| key.file <= paths.len()),
         "The --after-entry cursor references a file outside the input list"
     );
+    if let Some(destination) = &options.output_file {
+        let resolved = paths
+            .iter()
+            .map(|source| {
+                path::absolute(source).map(|source| source.to_string_lossy().into_owned())
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let mut status = ExitCode::SUCCESS;
+        transcript::save_with(destination, false, |file| {
+            status = write_timeline(&resolved, options, pattern, file).map_err(io::Error::other)?;
+            Ok(())
+        })?;
+        let ok = status == ExitCode::SUCCESS;
+        serde_json::to_writer(
+            &mut *stdout,
+            &Reply {
+                version: VERSION,
+                ok,
+                result: Some(serde_json::json!({ "path": destination })),
+                error: (!ok)
+                    .then(|| "Saved a partial timeline report. See its file errors.".into()),
+            },
+        )?;
+        writeln!(stdout)?;
+        stdout.flush()?;
+        return Ok(status);
+    }
+    write_timeline(paths, options, pattern, stdout)
+}
+
+fn write_timeline(
+    paths: &[String],
+    options: &Options,
+    pattern: &regex::Regex,
+    stdout: &mut dyn Write,
+) -> Result<ExitCode> {
     let mut matches = Matches::new();
     let mut files = Vec::with_capacity(paths.len());
     for (index, path) in paths.iter().enumerate() {
@@ -145,6 +190,12 @@ pub(super) fn run(
                 text,
             })
             .collect();
+        if options.output_file.is_some() {
+            output.write_all(br#","format":"#)?;
+            serde_json::to_writer(&mut *output, FORMAT)?;
+            output.write_all(br#","query":"#)?;
+            serde_json::to_writer(&mut *output, &options.query.text)?;
+        }
         output.write_all(br#","timeline":"#)?;
         serde_json::to_writer(&mut *output, &entries)?;
         output.write_all(br#","next_after_entry":"#)?;

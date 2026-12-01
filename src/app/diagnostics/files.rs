@@ -54,6 +54,7 @@ fn artifact(paths: Vec<PathBuf>) -> Result<Artifact> {
                 Some("pcap" | "pcapng" | "cap") => Kind::PacketCapture,
                 Some("strace") => Kind::SyscallTrace,
                 Some("w11log") => Kind::HealthLogComparison,
+                Some("w11timeline") => Kind::HealthLogTimeline,
                 _ if w11term::ssh::health::log_snapshot::archive::has_magic(path)
                     .unwrap_or(false) =>
                 {

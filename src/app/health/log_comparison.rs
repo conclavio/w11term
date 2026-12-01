@@ -31,7 +31,6 @@ pub enum Action {
     Export(Arc<()>, report::Export),
     SaveArchive(Arc<()>),
     InspectEntry(Arc<()>, usize, usize),
-    ReturnFromEntry(Arc<()>),
     ReturnToJournals(JournalOrigin),
 }
 
@@ -1065,7 +1064,6 @@ impl TerminalApp {
                     self.inspect_saved_health_log(browser, entry, ctx);
                 }
             }
-            Action::ReturnFromEntry(ticket) => self.return_to_log_comparison(&ticket),
             Action::ReturnToJournals(origin) => {
                 if self.health.journal_comparison == Some(origin)
                     && matches!(&self.health.saved, Some(saved::ViewState::LogComparison(_)))

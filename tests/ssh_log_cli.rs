@@ -913,6 +913,64 @@ fn validates_timeline_options_before_opening_files() {
 }
 
 #[test]
+fn saves_a_reopenable_partial_timeline_without_replacing_an_existing_report() {
+    use w11term::ssh::health::log_snapshot::timeline_report::Report;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_snapshot(
+        &path.join("journal.txt"),
+        "",
+        "2026-11-01T08:30:00Z ERROR service unavailable\nretry scheduled",
+    );
+    fs::create_dir(path.join("reports")).unwrap();
+    let relative = "reports/incident.w11timeline";
+    let args = [
+        "journal.txt",
+        "missing.txt",
+        "--timeline",
+        "--context",
+        "1",
+        "--output-file",
+        relative,
+        "ERROR",
+    ];
+    let output = run_verb(path, "search-ssh-logs", &args);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["ok"], false);
+    let report_path = Path::new(receipt["result"]["path"].as_str().unwrap());
+    assert!(report_path.is_absolute());
+    let saved = Report::open(report_path).unwrap();
+    assert_eq!(saved.query, "ERROR");
+    assert_eq!(saved.match_count, 1);
+    assert_eq!(saved.failed_files, 1);
+    assert!(saved.files[0].path.is_absolute());
+    assert_eq!(saved.files[0].path.file_name().unwrap(), "journal.txt");
+    assert!(saved.files[1].error.is_some());
+    assert_eq!(saved.timeline[0].line.get(), 1);
+    assert_eq!(saved.files[0].context[0].lines[1].text, "retry scheduled");
+
+    let original = fs::read(report_path).unwrap();
+    let output = run_verb(path, "search-ssh-logs", &args);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(fs::read(report_path).unwrap(), original);
+    let mut damaged: Value = serde_json::from_slice(&original).unwrap();
+    damaged["result"]["timeline"][0]["file_index"] = 100.into();
+    let damaged_path = path.join("damaged.w11timeline");
+    fs::write(&damaged_path, serde_json::to_vec(&damaged).unwrap()).unwrap();
+    assert!(
+        Report::open(&damaged_path)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("source index")
+    );
+}
+
+#[test]
 fn compares_first_entry_timing_in_ranged_snapshots_and_archives() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
