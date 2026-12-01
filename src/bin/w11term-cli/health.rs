@@ -26,6 +26,8 @@ pub(super) const CHECK_HISTORY_VERB: &str = "check-ssh-health-history";
 pub(super) const CHECK_HISTORY_HELP: &str = concat!(
     "w11term-cli check-ssh-health-history (BEFORE AFTER | ARCHIVE) [--max-cpu-peak-increase-pp N] ",
     "[--max-ram-peak-increase-pp N] [--max-io-full-peak-increase-pp N] ",
+    "[--disk MAJOR:MINOR] [--max-disk-read-wait-increase-ms N] ",
+    "[--max-disk-write-wait-increase-ms N] [--max-disk-queue-increase N] ",
     "[--min-samples N] [--output-file PATH]\n",
     "Specify at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
 );
@@ -281,11 +283,13 @@ pub(super) fn compare_histories(args: &[String], stdout: &mut dyn Write) -> Resu
 }
 
 pub(super) fn check_histories(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
-    use history::{PeakBudget, PeakMetric};
+    use history::{DiskBudgets, DiskPeakBudget, PeakBudget, PeakMetric};
 
     let (inputs, flags) = history_inputs(args)?;
     let mut flags = flags.iter().peekable();
     let mut budgets = Vec::<PeakBudget>::new();
+    let mut disk_number = None;
+    let mut disk_budgets = Vec::<DiskPeakBudget>::new();
     let mut min_samples = None;
     let mut output_file = None;
     while let Some(flag) = flags.next() {
@@ -294,10 +298,26 @@ pub(super) fn check_histories(args: &[String], stdout: &mut dyn Write) -> Result
                 .next_if(|arg| !arg.starts_with("--") && !arg.is_empty())
                 .with_context(|| format!("{flag} requires a value"))
         };
+        if let Some(metric) = disk_budget_metric(flag) {
+            ensure!(
+                disk_budgets.iter().all(|budget| budget.metric != metric),
+                "specify {flag} only once"
+            );
+            disk_budgets.push(DiskPeakBudget {
+                metric,
+                maximum_increase: disk_limit_thousandths(flag, value()?)?,
+            });
+            continue;
+        }
         let metric = match flag.as_str() {
             "--max-cpu-peak-increase-pp" => PeakMetric::TotalCpu,
             "--max-ram-peak-increase-pp" => PeakMetric::RamUsed,
             "--max-io-full-peak-increase-pp" => PeakMetric::IoFullStall,
+            "--disk" => {
+                ensure!(disk_number.is_none(), "specify {flag} only once");
+                disk_number = Some(parse_disk_number(value()?)?);
+                continue;
+            }
             "--min-samples" => {
                 ensure!(min_samples.is_none(), "specify {flag} only once");
                 min_samples = Some(
@@ -327,15 +347,75 @@ pub(super) fn check_histories(args: &[String], stdout: &mut dyn Write) -> Result
             maximum_basis_points: offline::parse_percentage_points(flag, value()?)?,
         });
     }
+    let disk = match (disk_number, disk_budgets.is_empty()) {
+        (Some(number), false) => Some(DiskBudgets {
+            number,
+            budgets: &disk_budgets,
+        }),
+        (Some(_), true) => bail!("--disk requires at least one disk timing limit"),
+        (None, false) => bail!("Disk timing limits require --disk MAJOR:MINOR"),
+        (None, true) => None,
+    };
     ensure!(
-        !budgets.is_empty(),
+        !budgets.is_empty() || disk.is_some(),
         "Specify at least one SSH Health history budget"
     );
     let comparison = open_history_comparison(inputs)?;
-    let report = comparison.check(
+    let report = comparison.check_with_disk(
         &budgets,
+        disk,
         min_samples.unwrap_or(history::DEFAULT_MIN_SAMPLES),
     )?;
     offline::write_report(stdout, output_file, |output| report.write(output))?;
     Ok(check_exit_code(report.outcome))
+}
+
+fn disk_budget_metric(flag: &str) -> Option<history::DiskPeakMetric> {
+    use history::DiskPeakMetric;
+    match flag {
+        "--max-disk-read-wait-increase-ms" => Some(DiskPeakMetric::ReadWait),
+        "--max-disk-write-wait-increase-ms" => Some(DiskPeakMetric::WriteWait),
+        "--max-disk-queue-increase" => Some(DiskPeakMetric::AverageQueue),
+        _ => None,
+    }
+}
+
+fn parse_disk_number(value: &str) -> Result<(u32, u32)> {
+    let parse = || {
+        let (major, minor) = value.split_once(':')?;
+        let component = |value: &str| {
+            value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit())
+                .then(|| value.parse::<u32>().ok())
+                .flatten()
+        };
+        Some((component(major)?, component(minor)?))
+    };
+    parse().context("--disk requires a device number MAJOR:MINOR")
+}
+
+fn disk_limit_thousandths(flag: &str, value: &str) -> Result<u64> {
+    let invalid =
+        || format!("{flag} requires a nonnegative number with up to three decimal places");
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    let (whole, fraction) = value
+        .split_once('.')
+        .map_or((value, None), |(whole, fraction)| (whole, Some(fraction)));
+    ensure!(
+        digits(whole) && fraction.is_none_or(|part| digits(part) && part.len() <= 3),
+        "{}",
+        invalid()
+    );
+    let whole = whole
+        .parse::<u64>()
+        .with_context(|| format!("{flag} is too large"))?;
+    let fraction = fraction.map_or(Ok(0), |part| {
+        part.parse::<u64>()
+            .map(|value| value * 10u64.pow((3 - part.len()) as u32))
+    })?;
+    whole
+        .checked_mul(1000)
+        .and_then(|value| value.checked_add(fraction))
+        .with_context(|| format!("{flag} is too large"))
 }

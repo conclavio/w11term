@@ -17,8 +17,9 @@ mod compare;
 pub(super) use archive::{ARCHIVE_FILE_LIMIT, ARCHIVE_KIND};
 pub use archive::{ComparisonArchive, TIMED_RECORDING_NAME};
 pub use compare::{
-    CheckReport, Comparison, DEFAULT_MIN_SAMPLES, HistoryHeader, Measurement, Metric, PeakBudget,
-    PeakMetric, PeakReport, RESOURCE_GROUPS, Resource, Side, Unit, format_sample_time,
+    CheckReport, Comparison, DEFAULT_MIN_SAMPLES, DiskBudgets, DiskPeakBudget, DiskPeakMetric,
+    HistoryHeader, Measurement, Metric, PeakBudget, PeakMetric, PeakReport, RESOURCE_GROUPS,
+    Resource, Side, Unit, format_sample_time,
 };
 
 pub const HISTORY_VERSION: u8 = 1;
@@ -27,6 +28,7 @@ pub struct SavedHistory {
     endpoint: Endpoint,
     pub sampled_at: DateTime<FixedOffset>,
     pub stale: bool,
+    pub boot_id: Option<Arc<str>>,
     pub measured: Vec<Reading>,
 }
 
@@ -74,6 +76,7 @@ struct Document {
     endpoint: Endpoint,
     sampled_at: String,
     stale: bool,
+    boot_id: Option<String>,
     bucket_seconds: u64,
     buckets: Vec<Bucket>,
 }
@@ -173,6 +176,12 @@ impl SavedHistory {
             doc.bucket_seconds == HISTORY_INTERVAL.as_secs() && doc.buckets.len() == HISTORY_SLOTS,
             "Invalid SSH Health history intervals"
         );
+        ensure!(
+            doc.boot_id
+                .as_deref()
+                .is_none_or(crate::linux_boot::valid_boot_id),
+            "Invalid Linux boot ID in SSH Health history"
+        );
         let sampled_at = timestamp(&doc.sampled_at)?;
         let mut measured = Vec::with_capacity(HISTORY_SLOTS);
         let latest = HISTORY_SLOTS as u64 - 1;
@@ -200,6 +209,7 @@ impl SavedHistory {
             endpoint: doc.endpoint,
             sampled_at,
             stale: doc.stale,
+            boot_id: doc.boot_id.map(Arc::from),
             measured,
         })
     }

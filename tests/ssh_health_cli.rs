@@ -726,6 +726,37 @@ fn rejects_invalid_history_budget_arguments() {
     assert!(check(&["--max-cpu-peak-increase-pp", "0.001"]).contains("two decimal places"));
     assert!(check(&["--min-samples", "0"]).contains("from 1 to 24"));
     assert!(check(&["--min-samples", "25"]).contains("from 1 to 24"));
+    assert!(check(&["--max-disk-queue-increase", "1"]).contains("require --disk"));
+    assert!(check(&["--disk", "8:0"]).contains("at least one disk timing limit"));
+    assert!(check(&["--disk", "8:4294967296"]).contains("MAJOR:MINOR"));
+    assert!(check(&["--disk", "+8:0"]).contains("MAJOR:MINOR"));
+    for invalid in ["-1", "0.0001", "1e3", "0."] {
+        assert!(
+            check(&["--disk", "8:0", "--max-disk-queue-increase", invalid])
+                .contains("up to three decimal places")
+        );
+    }
+    assert!(
+        check(&[
+            "--disk",
+            "8:0",
+            "--max-disk-queue-increase",
+            "18446744073709551.616"
+        ])
+        .contains("too large")
+    );
+    assert!(check(&["--disk", "8:0", "--disk", "8:1"]).contains("only once"));
+    assert!(
+        check(&[
+            "--disk",
+            "8:0",
+            "--max-disk-queue-increase",
+            "0",
+            "--max-disk-queue-increase",
+            "0"
+        ])
+        .contains("only once")
+    );
     assert!(
         check(&[
             "--max-ram-peak-increase-pp",
@@ -735,6 +766,216 @@ fn rejects_invalid_history_budget_arguments() {
         ])
         .contains("only once")
     );
+}
+
+fn disk_budget_history([early, late]: [Value; 2]) -> Value {
+    let timestamps = ["2026-11-01T08:59:55Z", "2026-11-01T09:00:00Z"];
+    let mut capture = history(
+        22,
+        timestamps,
+        [history_peaks(20, 0, 7), history_peaks(20, 0, 7)],
+    );
+    capture["boot_id"] = json!("0b95c6a7-b869-42c8-9a3c-061d23ac6001");
+    for (bucket, timing) in [(22, early), (23, late)] {
+        capture["buckets"][bucket]["peaks"]["block_io"]["devices"][0]["timing"] = timing;
+    }
+    capture
+}
+
+#[test]
+fn checks_disk_timing_budgets_from_files_or_a_comparison_archive() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let before = disk_budget_history([
+        json!({"read_wait_micros": 8333, "write_wait_micros": 12000, "average_queue_thousandths": 0}),
+        json!({"read_wait_micros": 8000, "write_wait_micros": 11000, "average_queue_thousandths": 0}),
+    ]);
+    let mut after = disk_budget_history([
+        json!({"read_wait_micros": 16000, "write_wait_micros": 0, "average_queue_thousandths": 1250}),
+        json!({"read_wait_micros": 16000, "write_wait_micros": 0, "average_queue_thousandths": 1200}),
+    ]);
+    for bucket in [22, 23] {
+        after["buckets"][bucket]["peaks"]["cpu"]["total_percent"] = Value::Null;
+    }
+    write(&dir.join("before.json"), &before);
+    write(&dir.join("after.json"), &after);
+    let flags = [
+        "--disk",
+        "8:0",
+        "--max-disk-read-wait-increase-ms",
+        "7.667",
+        "--max-disk-write-wait-increase-ms",
+        "0",
+        "--max-disk-queue-increase",
+        "1.250",
+    ];
+    let check = |inputs: &[&str], flags: &[&str], code| {
+        let result = check_history(dir, &[inputs, flags].concat());
+        assert_eq!(
+            result.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let inputs = ["before.json", "after.json"];
+    let passed = check(&inputs, &flags, 0);
+    assert_eq!(passed["kind"], "w11term-ssh-health-history-check");
+    assert_eq!(passed["checks"], json!([]));
+    assert_eq!(passed["outcome"], "passed");
+    let disk = &passed["disk"];
+    assert_eq!(disk["device_number"], "8:0");
+    assert_eq!(disk["before_boot_id"], before["boot_id"]);
+    assert_eq!(disk["after_boot_id"], after["boot_id"]);
+    assert_eq!(disk["before_identities"][0]["device_sequence"], 7);
+    assert_eq!(disk["before_identities"], disk["after_identities"]);
+    let checks = disk["checks"].as_array().unwrap();
+    assert_eq!(checks[0]["metric"], "read-wait");
+    assert_eq!(checks[0]["unit"], "microseconds");
+    assert_eq!(checks[0]["maximum_increase"], 7667);
+    assert_eq!(checks[0]["observed_increase"], 7667);
+    assert_eq!(checks[0]["after"]["measured_intervals"], 2);
+    assert_eq!(checks[0]["after"]["seconds_before_latest_interval"], 0);
+    assert_eq!(checks[1]["metric"], "write-wait");
+    assert_eq!(checks[1]["after"]["value"], 0);
+    assert_eq!(checks[1]["observed_increase"], 0);
+    assert_eq!(checks[2]["unit"], "thousandths_of_request");
+    assert_eq!(checks[2]["observed_increase"], 1250);
+
+    let failed = check(
+        &inputs,
+        &[
+            "--max-cpu-peak-increase-pp",
+            "0",
+            "--disk",
+            "8:0",
+            "--max-disk-read-wait-increase-ms",
+            "7.666",
+        ],
+        2,
+    );
+    assert_eq!(failed["checks"][0]["reason"], "missing-peak");
+    assert_eq!(failed["disk"]["checks"][0]["outcome"], "exceeded");
+    let archive = compare_history(
+        dir,
+        &[
+            "before.json",
+            "after.json",
+            "--archive",
+            "--output-file",
+            "pair.json",
+        ],
+    );
+    assert!(
+        archive.status.success(),
+        "{}",
+        String::from_utf8_lossy(&archive.stderr)
+    );
+    fs::remove_file(dir.join("before.json")).unwrap();
+    fs::remove_file(dir.join("after.json")).unwrap();
+    assert_eq!(check(&["pair.json"], &flags, 0), passed);
+    let receipt = check(
+        &["pair.json"],
+        &[
+            "--disk",
+            "8:0",
+            "--max-disk-queue-increase",
+            "1.249",
+            "--output-file",
+            "disk-budget.json",
+        ],
+        2,
+    );
+    assert_eq!(receipt["ok"], true);
+    let exported: Value =
+        serde_json::from_slice(&fs::read(dir.join("disk-budget.json")).unwrap()).unwrap();
+    assert_eq!(exported["disk"]["checks"][0]["observed_increase"], 1250);
+}
+
+#[test]
+fn disk_peak_checks_require_the_same_verified_device_and_per_metric_coverage() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let capture = disk_budget_history([
+        json!({"read_wait_micros": 1000}),
+        json!({"read_wait_micros": 1000}),
+    ]);
+    write(&dir.join("before.json"), &capture);
+    let flags = [
+        "before.json",
+        "after.json",
+        "--disk",
+        "8:0",
+        "--max-disk-read-wait-increase-ms",
+        "0",
+    ];
+    for reason in [
+        "different-endpoint",
+        "missing-boot-id",
+        "different-boot",
+        "ambiguous-device",
+        "missing-device",
+        "unknown-device-sequence",
+        "device-changed",
+        "missing-peak",
+        "insufficient-samples",
+        "stale-history",
+    ] {
+        let mut after = capture.clone();
+        match reason {
+            "different-endpoint" => after["endpoint"]["port"] = json!(22),
+            "missing-boot-id" => {
+                after.as_object_mut().unwrap().remove("boot_id");
+            }
+            "different-boot" => after["boot_id"] = json!("0b95c6a7-b869-42c8-9a3c-061d23ac6002"),
+            "ambiguous-device" => {
+                after["buckets"][22]["peaks"]["block_io"]["devices"][0]["device_sequence"] =
+                    json!(8);
+            }
+            "missing-device" | "unknown-device-sequence" | "device-changed" | "missing-peak" => {
+                for slot in [22, 23] {
+                    let devices = &mut after["buckets"][slot]["peaks"]["block_io"]["devices"];
+                    match reason {
+                        "missing-device" => *devices = json!([]),
+                        "unknown-device-sequence" => devices[0]["device_sequence"] = json!(0),
+                        "device-changed" => devices[0]["device_sequence"] = json!(8),
+                        _ => devices[0]["timing"] = Value::Null,
+                    }
+                }
+            }
+            "insufficient-samples" => {
+                after["buckets"][22]["peaks"]["block_io"]["devices"][0]["timing"] = Value::Null;
+            }
+            "stale-history" => after["stale"] = json!(true),
+            _ => unreachable!(),
+        }
+        write(&dir.join("after.json"), &after);
+        let output = check_history(dir, &flags);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{reason}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["outcome"], "inconclusive");
+        let check = &report["disk"]["checks"][0];
+        assert_eq!(check["reason"], reason);
+        assert!(check["observed_increase"].is_null());
+        if reason == "ambiguous-device" {
+            assert_eq!(
+                report["disk"]["after_identities"].as_array().unwrap().len(),
+                2
+            );
+            assert!(check["after"].is_null());
+        }
+        if reason == "insufficient-samples" {
+            assert_eq!(check["after"]["measured_intervals"], 1);
+            let args = [flags.as_slice(), &["--min-samples", "1"]].concat();
+            assert_eq!(check_history(dir, &args).status.code(), Some(0));
+        }
+    }
 }
 
 #[test]

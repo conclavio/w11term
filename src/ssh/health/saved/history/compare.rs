@@ -15,7 +15,10 @@ use std::{
 
 mod check;
 mod markdown;
-pub use check::{CheckReport, DEFAULT_MIN_SAMPLES, PeakBudget, PeakMetric};
+pub use check::{
+    CheckReport, DEFAULT_MIN_SAMPLES, DiskBudgets, DiskPeakBudget, DiskPeakMetric, PeakBudget,
+    PeakMetric,
+};
 
 pub const RESOURCE_GROUPS: [&str; 5] = ["CPU", "Memory", "Pressure stalls", "Network", "Disk I/O"];
 

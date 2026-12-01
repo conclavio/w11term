@@ -41,6 +41,8 @@ impl Report {
         cpu: CpuUsage,
         stale: bool,
     ) -> Self {
+        let previous =
+            previous.filter(|before| current.snapshot.can_compare_counters(&before.snapshot));
         Self {
             endpoint: Endpoint {
                 host: host.into(),

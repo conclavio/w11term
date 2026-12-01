@@ -1,10 +1,14 @@
 use super::{
-    Comparison, Coverage, Metric, Peak, PeakReport, SavedHistory, host_readings, local_timestamp,
+    Comparison, Coverage, Metric, Peak, PeakReport, Reading, SavedHistory, host_readings,
+    local_timestamp,
 };
 use crate::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS, saved::Outcome};
 use anyhow::{Result, ensure};
 use serde::Serialize;
 use std::io::{self, Write};
+
+mod disk;
+pub use disk::{DiskBudgets, DiskPeakBudget, DiskPeakMetric};
 
 pub const DEFAULT_MIN_SAMPLES: usize = 2;
 
@@ -37,8 +41,52 @@ pub struct PeakBudget {
 #[serde(rename_all = "kebab-case")]
 enum InconclusiveReason {
     StaleHistory,
+    DifferentEndpoint,
+    MissingBootId,
+    DifferentBoot,
+    AmbiguousDevice,
+    MissingDevice,
+    UnknownDeviceSequence,
+    DeviceChanged,
     MissingPeak,
     InsufficientSamples,
+}
+
+struct Decision {
+    observed: Option<u64>,
+    outcome: Outcome,
+    reason: Option<InconclusiveReason>,
+}
+
+impl Decision {
+    fn new(
+        readings: &[Option<PeakReport<String>>; 2],
+        maximum: u64,
+        min_samples: usize,
+        disqualified: Option<InconclusiveReason>,
+    ) -> Self {
+        let [before, after] = readings.each_ref().map(Option::as_ref);
+        let (observed, reason) = match (disqualified, before.zip(after)) {
+            (Some(reason), _) => (None, Some(reason)),
+            (_, None) => (None, Some(InconclusiveReason::MissingPeak)),
+            (_, Some((before, after)))
+                if before.measured_intervals.min(after.measured_intervals) < min_samples =>
+            {
+                (None, Some(InconclusiveReason::InsufficientSamples))
+            }
+            (_, Some((before, after))) => (Some(after.value.saturating_sub(before.value)), None),
+        };
+        let outcome = match observed {
+            None => Outcome::Inconclusive,
+            Some(increase) if increase > maximum => Outcome::Exceeded,
+            Some(_) => Outcome::Passed,
+        };
+        Self {
+            observed,
+            outcome,
+            reason,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -60,35 +108,29 @@ impl Evaluation {
         after: &SavedHistory,
         min_samples: usize,
     ) -> Self {
-        let readings = [before, after].map(|history| history.host_peak(budget.metric));
-        let [before_peak, after_peak] = &readings;
-        let stale = before.stale || after.stale;
-        let (observed, reason) = match before_peak.as_ref().zip(after_peak.as_ref()) {
-            _ if stale => (None, Some(InconclusiveReason::StaleHistory)),
-            None => (None, Some(InconclusiveReason::MissingPeak)),
-            Some((before, after))
-                if before.measured_intervals.min(after.measured_intervals) < min_samples =>
-            {
-                (None, Some(InconclusiveReason::InsufficientSamples))
-            }
-            Some((before, after)) => (Some(after.value.saturating_sub(before.value)), None),
-        };
-        let outcome = match observed {
-            None => Outcome::Inconclusive,
-            Some(increase) if increase > u64::from(budget.maximum_basis_points) => {
-                Outcome::Exceeded
-            }
-            Some(_) => Outcome::Passed,
-        };
+        let (metric, scale) = budget.metric.measurement();
+        let readings = [before, after].map(|history| {
+            history.peak(|sample| {
+                host_readings(sample)
+                    .find(|(candidate, _)| *candidate == metric)
+                    .map(|(_, value)| value * scale)
+            })
+        });
+        let decision = Decision::new(
+            &readings,
+            u64::from(budget.maximum_basis_points),
+            min_samples,
+            (before.stale || after.stale).then_some(InconclusiveReason::StaleHistory),
+        );
         let [before, after] = readings;
         Self {
             metric: budget.metric,
             maximum_increase_basis_points: budget.maximum_basis_points,
             before,
             after,
-            observed_increase_basis_points: observed,
-            outcome,
-            reason,
+            observed_increase_basis_points: decision.observed,
+            outcome: decision.outcome,
+            reason: decision.reason,
         }
     }
 }
@@ -105,6 +147,8 @@ pub struct CheckReport<'a> {
     before: Coverage<'a>,
     after: Coverage<'a>,
     checks: Vec<Evaluation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disk: Option<disk::Report>,
 }
 
 impl CheckReport<'_> {
@@ -117,9 +161,22 @@ impl CheckReport<'_> {
 
 impl Comparison {
     pub fn check(&self, budgets: &[PeakBudget], min_samples: usize) -> Result<CheckReport<'_>> {
+        self.check_with_disk(budgets, None, min_samples)
+    }
+
+    pub fn check_with_disk(
+        &self,
+        budgets: &[PeakBudget],
+        disk: Option<DiskBudgets<'_>>,
+        min_samples: usize,
+    ) -> Result<CheckReport<'_>> {
         ensure!(
-            !budgets.is_empty(),
+            !budgets.is_empty() || disk.is_some(),
             "Specify at least one SSH Health history budget"
+        );
+        ensure!(
+            disk.as_ref().is_none_or(|disk| !disk.budgets.is_empty()),
+            "Specify at least one disk timing limit"
         );
         ensure!(
             (1..=HISTORY_SLOTS).contains(&min_samples),
@@ -135,19 +192,17 @@ impl Comparison {
             .iter()
             .map(|&budget| Evaluation::new(budget, &self.before, &self.after, min_samples))
             .collect();
-        let outcome = if checks
+        let disk = disk
+            .map(|budgets| disk::Report::new([&self.before, &self.after], budgets, min_samples));
+        let outcome = checks
             .iter()
-            .any(|check| check.outcome == Outcome::Exceeded)
-        {
-            Outcome::Exceeded
-        } else if checks
-            .iter()
-            .any(|check| check.outcome == Outcome::Inconclusive)
-        {
-            Outcome::Inconclusive
-        } else {
-            Outcome::Passed
-        };
+            .map(|check| check.outcome)
+            .chain(disk.iter().flat_map(disk::Report::outcomes))
+            .fold(Outcome::Passed, |all, current| match (all, current) {
+                (Outcome::Exceeded, _) | (_, Outcome::Exceeded) => Outcome::Exceeded,
+                (Outcome::Inconclusive, _) | (_, Outcome::Inconclusive) => Outcome::Inconclusive,
+                _ => Outcome::Passed,
+            });
         Ok(CheckReport {
             kind: "w11term-ssh-health-history-check",
             schema_version: 1,
@@ -159,19 +214,17 @@ impl Comparison {
             before: self.before.coverage(),
             after: self.after.coverage(),
             checks,
+            disk,
         })
     }
 }
 
 impl SavedHistory {
-    fn host_peak(&self, budget_metric: PeakMetric) -> Option<PeakReport<String>> {
-        let (metric, scale) = budget_metric.measurement();
+    fn peak(&self, value: impl Fn(&Reading) -> Option<u64>) -> Option<PeakReport<String>> {
         let mut peak = None;
         for sample in &self.measured {
-            if let Some((_, value)) =
-                host_readings(sample).find(|(candidate, _)| *candidate == metric)
-            {
-                Peak::observe(&mut peak, value * scale, sample.number);
+            if let Some(value) = value(sample) {
+                Peak::observe(&mut peak, value, sample.number);
             }
         }
         let peak = peak?;

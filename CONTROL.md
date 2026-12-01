@@ -2267,6 +2267,14 @@ Each checked metric needs at least two measured intervals in both histories. Use
 
 The command exits **0** when all checks pass, **2** when a qualified increase exceeds a limit, and **1** when the result is inconclusive or an error occurs. A qualified failure still returns **2** if another metric is inconclusive. The versioned JSON report includes the basis-point limits and increases, peak intervals and local timestamps, sample counts, and reasons for inconclusive measurements. Use `--output-file PATH` to save the report to a new file, including a report that records a failed or inconclusive budget.
 
+#### Check saved disk timing budgets
+
+Use `--disk MAJOR:MINOR` with one or more of `--max-disk-read-wait-increase-ms N`, `--max-disk-write-wait-increase-ms N`, and `--max-disk-queue-increase N`. Take the device number from Disk I/O in the saved comparison. Wait limits are milliseconds and the queue limit counts average requests in flight. All three accept nonnegative decimals with up to three fractional digits. The limits can run alone or alongside the CPU, RAM, and stall checks. The same flags work with an archive.
+
+A disk check needs the same SSH endpoint, the same Linux `boot_id`, and one identity for the requested device number in each history. The raw name and nonzero Linux device sequence must agree. A missing device, changed identity, unavailable sequence, or multiple identities for the number makes the disk checks inconclusive. Histories from different boots or without a boot ID are also inconclusive for disk timing. Stale histories and incomplete timing coverage follow the same rules as host checks. A measured zero counts toward `--min-samples`.
+
+The optional `disk` object contains `device_number`, the Before and After boot IDs and identity lists, and `checks`. Each disk check identifies its metric and unit and reports the maximum and observed increases and peak evidence. Wait units are `microseconds` and queue units are `thousandths_of_request`. The top-level `checks` array and its `basis_points` unit remain the host metrics. The exit status reflects all requested checks.
+
 ### Record process storage I/O for a fixed duration
 
 In **SSH Health → Processes → Process I/O**, choose **Record process storage I/O** and select a duration. You can leave the inspector or close Health while it runs. Return to Health for the original endpoint, PID, progress, and cancellation. When the capture completes, **Inspect process storage recording** shows its charts and intervals before you save it. **Save process storage recording…** exports the same history format used by Diagnostics and the offline check.

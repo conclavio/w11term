@@ -464,6 +464,7 @@ impl Reading {
         connection: Connection,
         sender: LocalSender<Message>,
     ) -> Self {
+        let previous = previous.filter(|before| snapshot.can_compare_counters(&before.snapshot));
         let before = previous.map(|reading| &reading.snapshot);
         let network = snapshot
             .network

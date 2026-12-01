@@ -799,7 +799,8 @@ async fn native_ssh_health_snapshot_freezes_the_current_measurements() {
     };
     let root = remote.path();
     let start = concat!(
-        "w11term-health-v1\nuptime\t100.25\nload\t1.0\t0.5\t0.1\n",
+        "w11term-health-v1\nboot-id\t0b95c6a7-b869-42c8-9a3c-061d23ac6001\n",
+        "uptime\t100.25\nload\t1.0\t0.5\t0.1\n",
         "cpu\tcpu\t50\t0\t0\t150\ncpu\tcpu0\t50\t0\t0\t150\n",
         "memory\tMemTotal\t8192\nmemory\tMemFree\t4096\nmemory\tMemAvailable\t6144\n",
         "network\teth0\t2\t1024\t2048\t1\t3\t5\t7\nnetwork-end\t100.25\tcomplete\n",
@@ -808,7 +809,8 @@ async fn native_ssh_health_snapshot_freezes_the_current_measurements() {
     );
     let selected = [
         concat!(
-            "w11term-health-v1\nuptime\t105.50\nload\t1.5\t0.5\t0.1\n",
+            "w11term-health-v1\nboot-id\t0b95c6a7-b869-42c8-9a3c-061d23ac6001\n",
+            "uptime\t105.50\nload\t1.5\t0.5\t0.1\n",
             "cpu\tcpu\t100\t0\t0\t200\ncpu\tcpu0\t100\t0\t0\t200\n",
             "memory\tMemTotal\t8192\nmemory\tMemFree\t4096\nmemory\tMemAvailable\t6144\n",
             "pressure\tio\tsome avg10=2.50 avg60=1.00 avg300=0.25\n",
@@ -827,7 +829,8 @@ async fn native_ssh_health_snapshot_freezes_the_current_measurements() {
     ]
     .concat();
     let next = concat!(
-        "w11term-health-v1\nuptime\t110.75\nload\t4.0\t2.0\t0.1\n",
+        "w11term-health-v1\nboot-id\t0b95c6a7-b869-42c8-9a3c-061d23ac6001\n",
+        "uptime\t110.75\nload\t4.0\t2.0\t0.1\n",
         "cpu\tcpu\t130\t0\t0\t300\nmemory\tMemTotal\t16384\nmemory\tMemFree\t8192\nend\n"
     );
     for (name, data) in [

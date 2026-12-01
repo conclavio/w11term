@@ -4,6 +4,9 @@ LC_ALL=C
 export LC_ALL
 
 printf 'w11term-health-v1\n'
+if [ -r /proc/sys/kernel/random/boot_id ] && IFS= read -r boot_id < /proc/sys/kernel/random/boot_id; then
+    printf 'boot-id\t%s\n' "$boot_id"
+fi
 awk 'function network(    path, line, scan, row, separator, name, counters, index_path, ifindex, status) {
          path = "/proc/net/dev"
          for (row = 0; row < 2; row++) {

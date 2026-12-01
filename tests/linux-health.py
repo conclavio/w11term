@@ -35,6 +35,12 @@ class HealthProbe(unittest.TestCase):
             records.setdefault(kind, []).append(fields)
 
         self.assertGreaterEqual(float(records[b"uptime"][0][0]), 0)
+        try:
+            boot_id = Path("/proc/sys/kernel/random/boot_id").read_bytes().strip()
+        except OSError:
+            self.assertNotIn(b"boot-id", records)
+        else:
+            self.assertEqual(records[b"boot-id"], [[boot_id]])
         self.assertEqual(len(list(map(float, records[b"load"][0]))), 3)
         cpus = {fields[0]: list(map(int, fields[1:])) for fields in records[b"cpu"]}
         self.assertGreater(len(cpus), 1)

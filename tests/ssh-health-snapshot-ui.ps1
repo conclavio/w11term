@@ -159,11 +159,12 @@ try {
         $history = $reportBytes | ConvertFrom-Json
         $first = $history.buckets[-2]
         $second = $history.buckets[-1]
+        $bootId = '0b95c6a7-b869-42c8-9a3c-061d23ac6001'
         if ($recordingClock.Elapsed.TotalSeconds -lt 5 -or
             $receipt.connection_generation -ne $generation -or $receipt.successful_samples -ne 2 -or
             $receipt.missed_samples -ne 0 -or $receipt.stale -or
             !( [FixtureDialog]::SameFile($receipt.history_path, $recordedPath) ) -or
-            $history.kind -cne 'w11term-ssh-health-history' -or $history.buckets.Count -ne 24 -or
+            $history.kind -cne 'w11term-ssh-health-history' -or $history.boot_id -cne $bootId -or $history.buckets.Count -ne 24 -or
             $history.buckets[-3].peaks -ne $null -or $first.seconds_before_latest_interval -ne 5 -or
             $first.peaks.cpu.total_percent -ne $null -or $first.peaks.memory.ram_used_percent -ne 25 -or
             $second.last_sampled_at -cne $receipt.sampled_at -or $second.peaks.cpu.total_percent -ne 50 -or
@@ -171,6 +172,13 @@ try {
             $second.peaks.network.interfaces[0].receive_bytes_per_second -ne 2048 -or
             $second.peaks.block_io.devices[0].busy_percent -ne 60 -or (Find-Element 'SSH Health panel')) {
             throw 'Timed Health capture did not preserve adjacent intervals, resource rates, or the background pane'
+        }
+        $diskCheckArgs = @('check-ssh-health-history', $recordedPath, $recordedPath, '--disk', '259:0',
+            '--max-disk-read-wait-increase-ms', '0', '--min-samples', '1')
+        $diskCheck = & $Cli @diskCheckArgs | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or $diskCheck.disk.before_boot_id -cne $bootId -or
+            $diskCheck.disk.checks[0].before.value -ne 8333 -or $diskCheck.disk.checks[0].observed_increase -ne 0) {
+            throw 'Disk regression check did not use the boot and timing evidence from the recording'
         }
         $existing = & $Cli --pid $app.Id ssh-health-record --pane $remote --seconds 5 --output-file $recordedPath |
             ConvertFrom-Json

@@ -19,6 +19,7 @@ pub(super) struct History {
     origin: Option<Instant>,
     previous: Option<Instant>,
     uptime: Option<u64>,
+    boot_id: Option<Arc<str>>,
     slot: u64,
     measured: VecDeque<Arc<Slot>>,
 }
@@ -135,6 +136,7 @@ fn used_percentage(used: u64, total: u64) -> Option<u8> {
 pub(super) struct Window {
     latest: u64,
     measured: Arc<[Arc<Slot>]>,
+    boot_id: Option<Arc<str>>,
 }
 
 pub(super) struct Sample {
@@ -222,6 +224,7 @@ impl History {
         Window {
             latest: self.slot,
             measured: self.measured.iter().cloned().collect(),
+            boot_id: self.boot_id.clone(),
         }
     }
 
@@ -234,7 +237,11 @@ impl History {
         network: impl Iterator<Item = (&'a network::InterfaceId, (u64, u64))> + Clone,
         block: impl Iterator<Item = (&'a disk::Device, BlockIoUsage)> + Clone,
     ) -> Sample {
+        if self.boot_id != snapshot.boot_id {
+            *self = Self::default();
+        }
         let consecutive = self.advance(at, snapshot.uptime_seconds);
+        self.boot_id.clone_from(&snapshot.boot_id);
         let previous = previous.filter(|_| consecutive);
         let w11term::ssh::health::CpuUsage { total, cores } = snapshot.cpu_usage(previous);
         self.add(

@@ -76,6 +76,7 @@ impl Opened {
             window: Window {
                 latest: SLOTS as u64 - 1,
                 measured,
+                boot_id: history.boot_id,
             },
         }
     }

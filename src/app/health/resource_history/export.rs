@@ -13,6 +13,8 @@ struct Document<'a> {
     endpoint: Endpoint<'a>,
     sampled_at: String,
     stale: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    boot_id: Option<&'a str>,
     bucket_seconds: u64,
     buckets: Vec<Bucket>,
 }
@@ -56,7 +58,7 @@ impl Window {
     }
 
     fn report<'a>(
-        &self,
+        &'a self,
         (host, user, port): (&'a str, &'a str, u16),
         sampled_at: DateTime<FixedOffset>,
         stale: bool,
@@ -76,6 +78,7 @@ impl Window {
             endpoint: Endpoint { host, user, port },
             sampled_at: timestamp(sampled_at),
             stale,
+            boot_id: self.boot_id.as_deref(),
             bucket_seconds,
             buckets,
         }
