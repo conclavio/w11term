@@ -303,12 +303,9 @@ impl Browser {
                         ),
                     )
                 })),
-            if self.model.same_endpoint() {
-                View::empty()
-            } else {
-                caption("Different SSH endpoints · Device and core readings are shown separately")
-                    .into()
-            },
+            self.model
+                .resource_scope_notice()
+                .map_or_else(View::empty, |notice| caption(notice).into()),
             Grid::new()
                 .columns([GridLength::Star(1.0), GridLength::Auto])
                 .column_spacing(6.0)

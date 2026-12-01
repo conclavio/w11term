@@ -225,6 +225,13 @@ impl SavedHistory {
     pub fn endpoint_parts(&self) -> (&str, &str, u16) {
         (&self.endpoint.host, &self.endpoint.user, self.endpoint.port)
     }
+
+    fn same_boot(&self, other: &Self) -> Option<bool> {
+        self.boot_id
+            .as_ref()
+            .zip(other.boot_id.as_ref())
+            .map(|(before, after)| before == after)
+    }
 }
 
 impl Peaks {

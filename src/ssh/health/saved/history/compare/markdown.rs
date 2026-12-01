@@ -50,12 +50,12 @@ impl Comparison {
                 history.measured.len(),
                 history.missing_intervals(),
             )?;
+            if let Some(boot_id) = history.boot_id.as_deref() {
+                writeln!(output, "  - Linux boot {}", markdown_literal(boot_id))?;
+            }
         }
-        if !self.same_endpoint() {
-            writeln!(
-                output,
-                "- Device and core peaks are grouped by SSH endpoint."
-            )?;
+        if let Some(notice) = self.resource_scope_notice() {
+            writeln!(output, "- {notice}")?;
         }
 
         let mut group = None;

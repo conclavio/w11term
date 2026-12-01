@@ -147,6 +147,7 @@ pub struct Measurement {
     pub metric: Metric,
     pub resource: Option<Resource>,
     pub source: Option<Side>,
+    split_by_boot: bool,
     pub peaks: [Option<PeakReport<DateTime<FixedOffset>>>; 2],
 }
 
@@ -182,11 +183,14 @@ impl Measurement {
     pub fn name(&self, swapped: bool) -> String {
         let mut label = self.label();
         if let Some(source) = self.source {
-            label.push_str(if (source == Side::After) != swapped {
-                " · After endpoint"
-            } else {
-                " · Before endpoint"
-            });
+            label.push_str(
+                match (self.split_by_boot, (source == Side::After) != swapped) {
+                    (true, true) => " · After boot",
+                    (true, false) => " · Before boot",
+                    (false, true) => " · After endpoint",
+                    (false, false) => " · Before endpoint",
+                },
+            );
         }
         label
     }
@@ -251,6 +255,11 @@ struct Document<'a> {
     schema_version: u8,
     interval_seconds: u64,
     same_endpoint: bool,
+    same_boot: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    before_boot_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after_boot_id: Option<&'a str>,
     before: Coverage<'a>,
     after: Coverage<'a>,
     measurements: Vec<Row<'a>>,
@@ -286,8 +295,29 @@ impl Comparison {
         self.before.endpoint == self.after.endpoint
     }
 
+    pub fn same_boot(&self) -> Option<bool> {
+        self.before.same_boot(&self.after)
+    }
+
+    pub fn resource_scope_notice(&self) -> Option<&'static str> {
+        if !self.same_endpoint() {
+            return Some(
+                "Different SSH endpoints · Core, interface, and disk readings are shown separately.",
+            );
+        }
+        match self.same_boot() {
+            Some(true) => None,
+            Some(false) => Some(
+                "Different Linux boots · Core, interface, and disk readings are shown separately.",
+            ),
+            None => Some(
+                "Linux boot identity unavailable · Resource matches use the recorded identifiers.",
+            ),
+        }
+    }
+
     fn peak_pairs(&self) -> BTreeMap<Key<'_>, [Option<Peak>; 2]> {
-        let same_endpoint = self.same_endpoint();
+        let split_resources = !self.same_endpoint() || self.same_boot() == Some(false);
         let mut peaks = BTreeMap::<Key<'_>, [Option<Peak>; 2]>::new();
         for metric in HOST_METRICS {
             peaks.insert(
@@ -303,12 +333,13 @@ impl Comparison {
             .into_iter()
             .enumerate()
         {
-            history.collect_peaks(&mut peaks, index, (!same_endpoint).then_some(side));
+            history.collect_peaks(&mut peaks, index, split_resources.then_some(side));
         }
         peaks
     }
 
     pub fn measurements(&self) -> Vec<Measurement> {
+        let split_by_boot = self.same_endpoint() && self.same_boot() == Some(false);
         let histories = [&self.before, &self.after];
         let timestamps = histories.map(|history| {
             let mut slots = [history.sampled_at; HISTORY_SLOTS];
@@ -324,6 +355,7 @@ impl Comparison {
                 metric: key.metric,
                 resource: key.identity.map(Identity::resource),
                 source: key.source,
+                split_by_boot,
                 peaks: [
                     before.map(|peak| peak.report(timestamps[0][peak.number as usize])),
                     after.map(|peak| peak.report(timestamps[1][peak.number as usize])),
@@ -389,6 +421,9 @@ impl Comparison {
             schema_version: 1,
             interval_seconds: HISTORY_INTERVAL.as_secs(),
             same_endpoint: self.same_endpoint(),
+            same_boot: self.same_boot(),
+            before_boot_id: self.before.boot_id.as_deref(),
+            after_boot_id: self.after.boot_id.as_deref(),
             before: self.before.coverage(),
             after: self.after.coverage(),
             measurements,

@@ -181,12 +181,10 @@ fn eligibility(
     if before.endpoint != after.endpoint {
         return Some(DifferentEndpoint);
     }
-    let Some((before_boot, after_boot)) = before.boot_id.as_ref().zip(after.boot_id.as_ref())
-    else {
-        return Some(MissingBootId);
-    };
-    if before_boot != after_boot {
-        return Some(DifferentBoot);
+    match before.same_boot(after) {
+        Some(true) => {}
+        Some(false) => return Some(DifferentBoot),
+        None => return Some(MissingBootId),
     }
     if identities.iter().any(|ids| ids.len() > 1) {
         return Some(AmbiguousDevice);

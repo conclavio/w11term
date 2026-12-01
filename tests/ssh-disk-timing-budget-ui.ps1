@@ -107,6 +107,32 @@ try {
         (Find-Element 'Budgets passed') -and
             (Find-Element "Before 8.333 ms (2 measured)${dot}After 16.000 ms (2 measured)")
     }
+
+    $rebooted = Join-Path $State 'rebooted.json'
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history',
+        '--file',$before,'--compare-with',$rebooted)
+    Select-NativeComboItem 'History resource group' 'Disk I/O' -Close
+    Set-Field 'Filter history measurements' "nvme0n1${dot}Read wait"
+    $listItem = [System.Windows.Automation.ControlType]::ListItem
+    $row = "nvme0n1${dot}Read wait${dot}Device 259:0${dot}Seq 7"
+    $picked = Wait-Until 'different Linux boots keep separate rows with the same device identity' {
+        if ((Find-Element "Different Linux boots${dot}Core, interface, and disk readings are shown separately.") -and
+            (Find-Element "$row${dot}Before boot" $listItem)) {
+            Find-Element "$row${dot}After boot" $listItem
+        }
+    }
+    $picked.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $null = Wait-Until 'the selected after-boot row has no before chart or delta' {
+        (Find-Element 'Before peak unavailable') -and
+            (Find-Element "After history${dot}Peak 16.000 ms") -and
+            (Find-Element "Before Unavailable${dot}After 16.000 ms")
+    }
+    Invoke-Button (Wait-Until 'swap boot order' { Find-Element 'Swap Before and After histories' $button })
+    $null = Wait-Until 'swapping relabels the selected boot and leaves it one-sided' {
+        (Find-Element "$row${dot}Before boot" $listItem) -and
+            (Find-Element "Before history${dot}Peak 16.000 ms") -and
+            (Find-Element 'After peak unavailable')
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

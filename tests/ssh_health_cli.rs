@@ -567,6 +567,83 @@ fn scopes_resource_ids_to_their_endpoint_and_keeps_existing_reports() {
 }
 
 #[test]
+fn splits_resources_across_known_boots_and_keeps_legacy_pairing() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let boot = "0b95c6a7-b869-42c8-9a3c-061d23ac6001";
+    let rebooted = "0b95c6a7-b869-42c8-9a3c-061d23ac6002";
+    let timestamps = ["2026-01-01T07:59:55Z", "2026-01-01T08:00:00Z"];
+    let peaks = |cpu| {
+        let mut readings = history_peaks(cpu, 2048, 7);
+        readings["block_io"]["devices"][0]["timing"] = json!({"read_wait_micros": 4000});
+        readings
+    };
+    let mut before = history(22, timestamps, [peaks(40), peaks(40)]);
+    before["boot_id"] = json!(boot);
+    write(&dir.join("before.json"), &before);
+    let mut after = history(22, timestamps, [peaks(60), peaks(60)]);
+    after["boot_id"] = json!(rebooted);
+    write(&dir.join("after.json"), &after);
+    let report = |flags: &[&str]| {
+        let output = compare_history(dir, &[&["before.json", "after.json"][..], flags].concat());
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let split = report(&["--changes-only"]);
+    assert_eq!(split["same_endpoint"], true);
+    assert_eq!(split["same_boot"], false);
+    assert_eq!(split["before_boot_id"], boot);
+    assert_eq!(split["after_boot_id"], rebooted);
+    let scopes = |report: &Value, metric: &str| -> Vec<Value> {
+        report["measurements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["metric"] == metric)
+            .cloned()
+            .collect()
+    };
+    assert_eq!(scopes(&split, "total_cpu")[0]["delta"], "20");
+    let resources = ["cpu_core", "network_receive", "disk_busy", "disk_read_wait"];
+    for metric in resources {
+        let readings = scopes(&split, metric);
+        assert_eq!(readings.len(), 2, "{metric}");
+        assert_eq!(readings[0]["source"], "before");
+        assert_eq!(readings[1]["source"], "after");
+        assert!(readings[0]["after"].is_null() && readings[1]["before"].is_null());
+        assert!(readings.iter().all(|row| row["delta"].is_null()));
+    }
+    let output = compare_history(dir, &["before.json", "after.json", "--format", "markdown"]);
+    assert!(output.status.success());
+    let markdown = String::from_utf8(output.stdout).unwrap();
+    assert!(markdown.contains("Different Linux boots"));
+    assert!(markdown.contains("sda · Read wait · Device 8:0 · Seq 7 · Before boot"));
+    assert!(markdown.contains("sda · Read wait · Device 8:0 · Seq 7 · After boot"));
+    assert!(markdown.contains(boot) && markdown.contains(rebooted));
+
+    after["boot_id"] = json!(boot);
+    write(&dir.join("after.json"), &after);
+    let paired = report(&[]);
+    assert_eq!(paired["same_boot"], true);
+    for metric in resources {
+        let readings = scopes(&paired, metric);
+        assert_eq!(readings.len(), 1, "{metric}");
+        assert!(readings[0].get("source").is_none() && !readings[0]["delta"].is_null());
+    }
+
+    after.as_object_mut().unwrap().remove("boot_id");
+    write(&dir.join("after.json"), &after);
+    let legacy = report(&[]);
+    assert!(legacy["same_boot"].is_null());
+    assert!(legacy.get("after_boot_id").is_none());
+    assert_eq!(legacy["measurements"], paired["measurements"]);
+}
+
+#[test]
 fn checks_exact_peak_budgets_and_exports_a_failed_check() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();

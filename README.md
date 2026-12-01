@@ -1044,6 +1044,8 @@ Use `w11term-cli ssh-health-record --pane ID --seconds 30 --output-file health.j
 
 Use `w11term-cli compare-ssh-health-history before.json after.json --changes-only` to compare peak readings and sample coverage across two saved histories. The offline JSON report includes the Windows time and offset of each peak. Add `--format markdown` for a shareable report. [Compare saved SSH Health histories](CONTROL.md#compare-saved-ssh-health-histories)
 
+When the captures show different Linux boots, the comparison keeps core, interface, and disk readings on their original sides. Host-wide CPU, RAM, and pressure still show their changes. [Comparison scope](CONTROL.md#compare-saved-ssh-health-histories)
+
 Use `w11term-cli check-ssh-health-history before.json after.json --max-cpu-peak-increase-pp 5` to enforce a peak regression budget in a script. Checks can also cover RAM and I/O stalls. [Check saved SSH Health history budgets](CONTROL.md#check-saved-ssh-health-history-budgets)
 
 Add `--disk 259:0 --max-disk-read-wait-increase-ms 2.5` to check one disk's peak read wait. Write wait and average queue depth have separate limits. Both histories need matching SSH endpoint, Linux boot ID, and device identity. [Disk timing budgets](CONTROL.md#check-saved-disk-timing-budgets)

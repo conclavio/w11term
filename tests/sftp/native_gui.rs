@@ -438,17 +438,27 @@ fn native_saved_ssh_health_history_checks_disk_timing_budgets() {
     let state = tempfile::tempdir().unwrap();
     let path = state.path();
     fs::write(path.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
-    for (name, wait, second_sequence, timestamps) in [
+    let boot = "0b95c6a7-b869-42c8-9a3c-061d23ac6001";
+    for (name, wait, second_sequence, boot_id, timestamps) in [
         (
             "before.json",
             8333,
             8,
+            boot,
             ["2026-11-01T08:59:45Z", "2026-11-01T08:59:50Z"],
         ),
         (
             "after.json",
             16000,
             11,
+            boot,
+            ["2026-11-01T09:00:00Z", "2026-11-01T09:00:05Z"],
+        ),
+        (
+            "rebooted.json",
+            16000,
+            11,
+            "0b95c6a7-b869-42c8-9a3c-061d23ac6002",
             ["2026-11-01T09:00:00Z", "2026-11-01T09:00:05Z"],
         ),
     ] {
@@ -478,7 +488,7 @@ fn native_saved_ssh_health_history_checks_disk_timing_budgets() {
         let capture = json!({
             "kind":"w11term-ssh-health-history", "schema_version":1,
             "endpoint":{"host":"health-fixture.example","user":"test","port":2222},
-            "boot_id":"0b95c6a7-b869-42c8-9a3c-061d23ac6001",
+            "boot_id":boot_id,
             "sampled_at":timestamps[1], "stale":false, "bucket_seconds":5, "buckets":buckets,
         });
         fs::write(path.join(name), serde_json::to_vec(&capture).unwrap()).unwrap();
