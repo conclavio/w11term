@@ -151,7 +151,6 @@ impl Row {
                             .text(&self.preview),
                     )),
             )
-            .into()
     }
 }
 
@@ -244,7 +243,7 @@ pub(super) fn view(
             ));
         }
     }
-    StackPanel::new().spacing(5.0).keyed_children(body).into()
+    StackPanel::new().spacing(5.0).keyed_children(body)
 }
 
 #[cfg(test)]
