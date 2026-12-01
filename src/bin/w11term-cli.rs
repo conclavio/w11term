@@ -165,15 +165,19 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 );
                 return Ok(Invocation::new(pid, diagnostics::parse(args)?));
             }
-            log_capture::VERB if verb.is_none() => {
+            log_capture::VERB | log_capture::SERVICE_RUNS_VERB if verb.is_none() => {
                 ensure!(
                     payload.is_none()
                         && path.is_none()
                         && !no_paste
                         && connection_generation.is_none(),
-                    "SSH log capture accepts --pid and --pane before the command"
+                    "SSH log tools accept --pid and --pane before the command"
                 );
-                return log_capture::parse(args, pane).map(|request| Invocation::new(pid, request));
+                let request = match arg.as_str() {
+                    log_capture::SERVICE_RUNS_VERB => log_capture::parse_service_runs(args, pane)?,
+                    _ => log_capture::parse(args, pane)?,
+                };
+                return Ok(Invocation::new(pid, request));
             }
             command_reference::OPEN_VERB if verb.is_none() => {
                 ensure!(
@@ -398,6 +402,7 @@ async fn main() -> ExitCode {
         println!("{}", logs::HELP);
         println!("{}", logs::CHECK_HELP);
         println!("{}", logs::UNPACK_HELP);
+        println!("{}", log_capture::SERVICE_RUNS_HELP);
         println!("{}", log_capture::HELP);
         println!("{}", health::CHECK_HELP);
         println!("{}", health::CHECK_HISTORY_HELP);
@@ -588,6 +593,44 @@ mod tests {
     fn parse(args: impl IntoIterator<Item = String>) -> Result<(Option<u32>, Request)> {
         let invocation = parse_invocation(args)?;
         Ok((invocation.pid, invocation.request))
+    }
+
+    #[test]
+    fn service_run_discovery_pins_a_literal_unit_and_optional_connection() {
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        let (pid, request) = parse_line(
+            "--pid 27 --pane 4 ssh-health-service-runs --service api@tenant.service --connection-generation 6",
+        )
+        .unwrap();
+        assert_eq!(pid, Some(27));
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({
+                "verb": "ssh-health-service-runs",
+                "pane": 4,
+                "unit": "api@tenant.service",
+                "connection_generation": 6,
+            })
+        );
+        let (_, unpinned) =
+            parse_line("ssh-health-service-runs --pane 4 --service api.service").unwrap();
+        assert_eq!(
+            serde_json::to_value(unpinned).unwrap(),
+            serde_json::json!({"verb": "ssh-health-service-runs", "pane": 4, "unit": "api.service"})
+        );
+        for arguments in [
+            "--pane 4 ssh-health-service-runs --pane 5 --service api.service",
+            "ssh-health-service-runs --pane 0 --service api.service",
+            "ssh-health-service-runs --pane 4 --service api@.service",
+            "ssh-health-service-runs --pane 4 --service *.service",
+            "ssh-health-service-runs --pane 4 --service api.service --service other.service",
+            "ssh-health-service-runs --pane 4 --service api.service --connection-generation 0",
+            "ssh-health-service-runs --pane 4 --service api.service --limit 1",
+            "ssh-health-service-runs --pane 4",
+            "ssh-health-service-runs --service api.service",
+        ] {
+            assert!(parse_line(arguments).is_err(), "{arguments}");
+        }
     }
 
     #[test]

@@ -1447,6 +1447,13 @@ impl server::Handler for Peer {
             && command.starts_with("/bin/sh -c '# w11term-health-service-runs-v1")
             && command.ends_with(" w11term-health-service-runs 'worker@canonical.service' 21 2049")
         {
+            writeln!(
+                fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(self.root.join("service-runs-trace"))?,
+                "{c}"
+            )?;
             s.channel_success(c)?;
             s.data(c, body)?;
             s.exit_status_request(c, 0)?;

@@ -130,9 +130,60 @@ try {
 
     $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
-    $firstInvocation = 'ffffffffffffffffffffffffffffffff'
-    $secondInvocation = '0123456789abcdef0123456789abcdef'
-    $invocationSource = @('--service','worker@canonical.service','--severity','warning')
+    $unit = 'worker@canonical.service'
+    $discoveryArgs = @('ssh-health-service-runs','--pane',"$remote",'--service',$unit)
+    $discoveryJson = & $Cli --pid $app.Id @discoveryArgs --connection-generation $generation
+    $discovery = $discoveryJson | ConvertFrom-Json
+    $observed = $discovery.result
+    if ($LASTEXITCODE -ne 0 -or !$discovery.ok -or $observed.pane -ne $remote -or
+        $observed.connection_generation -ne $generation -or $observed.unit -cne $unit -or
+        $observed.scanned_records -ne 3 -or $observed.limited -or $observed.runs.Count -ne 2) {
+        throw "Unexpected service run metadata: $discoveryJson"
+    }
+    $firstInvocation = $observed.runs[1].invocation_id
+    $secondInvocation = $observed.runs[0].invocation_id
+    if ($firstInvocation -cne 'ffffffffffffffffffffffffffffffff' -or
+        $secondInvocation -cne '0123456789abcdef0123456789abcdef') {
+        throw "Service runs are missing or out of order: $discoveryJson"
+    }
+    foreach ($bound in @(
+        @{ Field = 'first_entry'; Second = 1793521800 },
+        @{ Field = 'first_entry'; Second = 1793525400 },
+        @{ Field = 'last_entry'; Second = 1793525410 }
+    )) {
+        $localTime = [DateTimeOffset]::FromUnixTimeSeconds($bound.Second).AddTicks(1234560).ToLocalTime()
+        $label = $localTime.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffffzzz", [Globalization.CultureInfo]::InvariantCulture)
+        $expectedField = '"' + $bound.Field + '"\s*:\s*"' + [regex]::Escape($label) + '"'
+        if (($discoveryJson -join "`n") -cnotmatch $expectedField) {
+            throw "Service run metadata lost the Windows offset or fractional timestamp for $label"
+        }
+    }
+    $runsPath = Join-Path $fixture 'service-runs-output'
+    $nativeRuns = @(
+        @{ invocation_id = $secondInvocation; first_entry = 1793525400123456L; last_entry = 1793525410123456L }
+        @{ invocation_id = $firstInvocation; first_entry = 1793521800123456L; last_entry = 1793521800123456L }
+        foreach ($index in 1..19) {
+            $timestamp = 1767225900000000L - $index * 1000000
+            @{ invocation_id = $index.ToString('x32'); first_entry = $timestamp; last_entry = $timestamp }
+        }
+    )
+    [IO.File]::WriteAllText($runsPath, "invocations`n" + (ConvertTo-Json -InputObject $nativeRuns -Compress))
+    $indexed = Control $discoveryArgs
+    if ($indexed.connection_generation -ne $generation -or !$indexed.limited -or
+        $null -ne $indexed.scanned_records -or $indexed.runs.Count -ne 20 -or
+        $indexed.runs[0].invocation_id -cne $secondInvocation -or
+        $indexed.runs[1].invocation_id -cne $firstInvocation) {
+        throw 'Unexpected native systemd invocation list or overflow status'
+    }
+    $stale = & $Cli --pid $app.Id @discoveryArgs --connection-generation ($generation + 1) | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $stale.ok -or $stale.error -notlike '*no longer has that authenticated SSH connection*') {
+        throw 'Service run discovery accepted a stale connection generation'
+    }
+    $shell = & $Cli --pid $app.Id ssh-health-service-runs --pane $local --service $unit | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $shell.ok -or $shell.error -notlike '*requires a Linux SSH pane*') {
+        throw 'Service run discovery accepted a local PowerShell pane'
+    }
+    $invocationSource = @('--service',$unit,'--severity','warning')
     $beforeRun = Join-Path $State 'before invocation.txt'
     $afterRun = Join-Path $State 'after invocation.txt'
     $historyMode = Join-Path $fixture 'log-history-mode'

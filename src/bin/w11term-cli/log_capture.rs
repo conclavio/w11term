@@ -4,12 +4,14 @@ use std::{collections::HashSet, path};
 use w11term::{
     control::Request,
     ssh::health::{
-        JournalSeverity, LogRange,
+        JournalSeverity, LogRange, ServiceUnit,
         log_snapshot::capture::{Bounds, Options, Source},
     },
 };
 
 pub(super) const VERB: &str = "ssh-health-log";
+pub(super) const SERVICE_RUNS_VERB: &str = "ssh-health-service-runs";
+pub(super) const SERVICE_RUNS_HELP: &str = "w11term-cli [--pid PID] ssh-health-service-runs --pane ID --service UNIT [--connection-generation N]";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] ssh-health-log --pane ID --output-file PATH ",
     "[--connection-generation N] [--journal | --service UNIT | --container FULL_ID] ",
@@ -20,6 +22,44 @@ pub(super) const HELP: &str = concat!(
     "Use --invocation with --service and a 32-digit hexadecimal invocation ID.\n",
     "Use an elapsed duration such as 15m, 2h, or 1d."
 );
+
+pub(super) fn parse_service_runs(
+    mut args: impl Iterator<Item = String>,
+    mut pane: Option<u64>,
+) -> Result<Request> {
+    let mut seen = HashSet::new();
+    let mut unit = None;
+    let mut connection_generation = None;
+    while let Some(flag) = args.next() {
+        ensure!(seen.insert(flag.clone()), "specify {flag} only once");
+        let mut value = || {
+            args.next()
+                .with_context(|| format!("{flag} requires a value"))
+        };
+        match flag.as_str() {
+            "--pane" => {
+                ensure!(pane.is_none(), "specify --pane only once");
+                pane = Some(value()?.parse().context("invalid --pane")?);
+            }
+            "--service" => unit = Some(value()?),
+            "--connection-generation" => {
+                connection_generation =
+                    Some(value()?.parse().context("invalid connection generation")?);
+            }
+            _ => bail!("Unknown option {flag} for {SERVICE_RUNS_VERB}"),
+        }
+    }
+    let pane = pane
+        .filter(|&pane| pane > 0)
+        .context("provide a positive --pane ID")?;
+    let unit = unit.context("--service UNIT is required")?;
+    ServiceUnit::parse_instance(&unit)?;
+    Ok(Request::SshHealthServiceRuns {
+        pane,
+        connection_generation,
+        unit,
+    })
+}
 
 pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -> Result<Request> {
     let mut args = args.peekable();

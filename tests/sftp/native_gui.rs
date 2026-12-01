@@ -7895,6 +7895,16 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
             ),
     );
     fs::write(root.join("log-history-journal-windows"), &invocation_range).unwrap();
+    fs::write(
+        root.join("service-runs-output"),
+        format!(
+            "records\n{}\n{}\n{}\n",
+            json!({"__REALTIME_TIMESTAMP":"1793525410123456","_SYSTEMD_INVOCATION_ID":CURRENT_INVOCATION}),
+            json!({"__REALTIME_TIMESTAMP":"1793525400123456","_SYSTEMD_INVOCATION_ID":CURRENT_INVOCATION}),
+            json!({"__REALTIME_TIMESTAMP":"1793521800123456","OBJECT_SYSTEMD_INVOCATION_ID":OLDER_INVOCATION}),
+        ),
+    )
+    .unwrap();
     for (name, value) in [
         ("log-history-mode", "repeated-hour"),
         ("log-history-trace", ""),
@@ -7939,6 +7949,9 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
 
     let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
     assert_eq!(shell.lines().count(), 1);
+    let invocations = fs::read_to_string(root.join("service-runs-trace")).unwrap();
+    assert_eq!(invocations.lines().count(), 2);
+    assert!(invocations.lines().all(|channel| channel != shell.trim()));
     let journal = fs::read_to_string(root.join("system-journal-trace")).unwrap();
     let ranges = fs::read_to_string(root.join("log-history-trace")).unwrap();
     assert_eq!(journal.lines().count(), 1);

@@ -2,11 +2,12 @@ use super::*;
 use crate::ssh::{
     CaptureStop, TriageReport, TriageTarget,
     health::{
-        ProcessScope, Target as HealthTarget, log_snapshot::capture as health_log,
+        ProcessScope, ServiceUnit, Target as HealthTarget, log_snapshot::capture as health_log,
         validate_record_duration,
     },
     triage::{cpu_profile::Recording, diagnostic_destination},
 };
+use chrono::{Local, SecondsFormat};
 use std::{
     io::Write,
     num::{NonZeroU32, NonZeroU64},
@@ -89,6 +90,37 @@ async fn publish_cpu_profile(
 }
 
 impl Registry {
+    pub(super) async fn ssh_health_service_runs(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+        unit: &str,
+    ) -> Result<Value> {
+        let unit = ServiceUnit::parse_instance(unit)?;
+        let target = self.ssh_health_target(pane, generation).await?;
+        let generation = target.connection_generation();
+        let result = target.service_runs(&unit).await?;
+        let runs: Vec<_> = result
+            .runs
+            .iter()
+            .map(|run| {
+                json!({
+                    "invocation_id": run.id.as_str(),
+                    "first_entry": run.first.with_timezone(&Local).to_rfc3339_opts(SecondsFormat::Micros, false),
+                    "last_entry": run.last.with_timezone(&Local).to_rfc3339_opts(SecondsFormat::Micros, false),
+                })
+            })
+            .collect();
+        Ok(json!({
+            "pane": pane,
+            "connection_generation": generation,
+            "unit": unit.name(),
+            "runs": runs,
+            "scanned_records": result.scanned_records,
+            "limited": result.limited,
+        }))
+    }
+
     pub(super) async fn ssh_health_log(
         &self,
         pane: u64,

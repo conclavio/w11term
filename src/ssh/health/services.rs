@@ -47,6 +47,15 @@ impl ServiceUnit {
         Ok(Self(name.into()))
     }
 
+    pub fn parse_instance(name: &str) -> Result<Self> {
+        let unit = Self::parse(name)?;
+        ensure!(
+            unit.has_journal(),
+            "Select a specific systemd service instance"
+        );
+        Ok(unit)
+    }
+
     pub fn name(&self) -> &str {
         &self.0
     }

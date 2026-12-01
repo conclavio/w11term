@@ -10,7 +10,7 @@ use crate::{
         LogRange, ServiceUnit, Target, parse_log_time,
     },
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -111,11 +111,7 @@ impl Source {
                 severity,
                 boot,
             } => {
-                let unit = ServiceUnit::parse(unit)?;
-                ensure!(
-                    unit.has_journal(),
-                    "Select a specific systemd service instance"
-                );
+                let unit = ServiceUnit::parse_instance(unit)?;
                 let filter = JournalFilter {
                     severity: *severity,
                     boot: boot_id(boot)?,

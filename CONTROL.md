@@ -1801,6 +1801,22 @@ For a reopenable SSH log comparison saved as one `.w11log` file, use `open-diagn
 
 For a Linux triage comparison bundle, use `open-diagnostic --window ID --kind triage-comparison-bundle --file PATH` or launch `w11term --open-triage-comparison PATH`. The control reply reports `comparison: true`.
 
+#### List systemd service runs
+
+Run `w11term-cli ssh-health-service-runs --pane ID --service UNIT` to discover invocation IDs on a connected Linux SSH pane. Use a literal `.service` name or a specific instance such as `worker@blue.service`. An optional `--connection-generation N` pins the query to the authenticated connection returned by `wait-ssh-connected`. The query uses a separate SSH channel and leaves the terminal and sidebar alone.
+
+The reply gives `pane`, `unit`, `connection_generation`, and up to 20 `runs`, newest first. Each run has an `invocation_id` and `first_entry` and `last_entry` timestamps with microsecond precision and the Windows client's offset at each instant. These are journal entry times. `scanned_records` is null for systemd's invocation index or the number of journal records searched on hosts that use the bounded metadata scan. A `limited` value of true means earlier runs or entries may be available. An empty `runs` array means no invocation was found in the queried records.
+
+```powershell
+$reply = w11term-cli ssh-health-service-runs --pane 4 --service worker.service | ConvertFrom-Json
+if ($reply.ok -and $reply.result.runs.Count -gt 0) {
+    $runs = $reply.result
+    w11term-cli ssh-health-log --pane 4 --connection-generation $runs.connection_generation --service $runs.unit --invocation $runs.runs[0].invocation_id --output-file latest-run.txt
+}
+```
+
+The direct request uses `verb: "ssh-health-service-runs"`, `pane`, `unit`, and optional `connection_generation`.
+
 #### Capture SSH log snapshots
 
 Run `w11term-cli ssh-health-log --pane ID --output-file PATH` against an already connected Linux SSH pane. It reads through a separate SSH channel and leaves focus and the sidebar alone. Use `--connection-generation N` to pin the request to the authenticated connection from `wait-ssh-connected`. The command writes a new UTF-8 snapshot atomically and returns `pane`, `connection_generation`, `endpoint`, `source`, and `snapshot_path`. Existing files are protected.

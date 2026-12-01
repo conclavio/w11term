@@ -89,6 +89,12 @@ pub enum Request {
         options: crate::ssh::health::log_snapshot::capture::Options,
         output_file: PathBuf,
     },
+    SshHealthServiceRuns {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<std::num::NonZeroU64>,
+        unit: String,
+    },
     SshHealthRecord {
         pane: u64,
         seconds: u64,
@@ -1644,6 +1650,14 @@ impl Registry {
                 )
                 .await
             }
+            Request::SshHealthServiceRuns {
+                pane,
+                connection_generation,
+                unit,
+            } => {
+                self.ssh_health_service_runs(pane, connection_generation, &unit)
+                    .await
+            }
             Request::SshHealthRecord {
                 pane,
                 connection_generation,
@@ -2773,6 +2787,7 @@ async fn serve(
                     Request::SshHealthSnapshot { .. }
                         | Request::SshHealthHistory { .. }
                         | Request::SshHealthLog { .. }
+                        | Request::SshHealthServiceRuns { .. }
                         | Request::SshHealthRecord { .. }
                         | Request::SshDescriptorRecord { .. }
                         | Request::SshProcessStorageRecord { .. }
@@ -3158,9 +3173,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
     tokio::time::timeout(
         Duration::from_secs(match request {
             Request::OpenDiagnostic { .. } => DIAGNOSTIC_OPEN_TIMEOUT.as_secs() + 5,
-            Request::SshHealthSnapshot { .. } | Request::SshHealthHistory { .. } => {
-                TIMEOUT.as_secs() + 20
-            }
+            Request::SshHealthSnapshot { .. }
+            | Request::SshHealthHistory { .. }
+            | Request::SshHealthServiceRuns { .. } => TIMEOUT.as_secs() + 20,
             Request::SshHealthLog { .. } => TIMEOUT.as_secs() + 55,
             Request::SshHealthRecord { seconds, .. }
             | Request::SshDescriptorRecord { seconds, .. }
