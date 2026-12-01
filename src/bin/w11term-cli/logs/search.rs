@@ -4,6 +4,7 @@ use serde::Serialize;
 use std::{
     collections::HashSet,
     io::{BufRead, BufReader, Seek, SeekFrom, Write},
+    ops::RangeInclusive,
     path::Path,
 };
 use w11term::{
@@ -17,12 +18,15 @@ use w11term::{
 pub(crate) const VERB: &str = "search-ssh-log";
 pub(crate) const HELP: &str = concat!(
     "w11term-cli search-ssh-log SNAPSHOT [--regex] [--match-case] [--original-timestamps] ",
-    "[--after-line N] [--limit N] [--] TEXT\n",
+    "[--after-line N] [--limit N] [--context N] [--] TEXT\n",
     "Searches a saved SSH log offline and returns JSON with original line numbers. ",
-    "The result limit defaults to 50 and accepts 1 through 200."
+    "The result limit defaults to 50 and accepts 1 through 200. ",
+    "Use --context with 1 through 20 lines on each side of a match."
 );
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 200;
+const MAX_CONTEXT_LINES: usize = 20;
+const CONTEXT_TEXT_LIMIT: usize = 2 * 1024;
 
 struct Options<'a> {
     path: &'a Path,
@@ -30,6 +34,7 @@ struct Options<'a> {
     timestamps: TimestampFormat,
     after_line: usize,
     limit: usize,
+    context_lines: Option<usize>,
 }
 
 fn parse(args: &[String]) -> Result<Options<'_>> {
@@ -52,6 +57,7 @@ fn parse(args: &[String]) -> Result<Options<'_>> {
         timestamps: TimestampFormat::Windows,
         after_line: 0,
         limit: DEFAULT_LIMIT,
+        context_lines: None,
     };
     let mut seen = HashSet::new();
     let mut flags = flags[..flags.len() - usize::from(quoted)].iter();
@@ -76,6 +82,14 @@ fn parse(args: &[String]) -> Result<Options<'_>> {
                     "--limit cannot exceed {MAX_LIMIT}"
                 );
             }
+            "--context" => {
+                let radius = positive_integer()?;
+                ensure!(
+                    radius <= MAX_CONTEXT_LINES,
+                    "--context cannot exceed {MAX_CONTEXT_LINES} lines per side"
+                );
+                options.context_lines = Some(radius);
+            }
             _ => bail!("Unknown option {flag} for {VERB}"),
         }
     }
@@ -93,12 +107,29 @@ struct SearchReport {
     match_count: usize,
     next_after_line: Option<usize>,
     matches: Vec<Match>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<Vec<ContextBlock>>,
 }
 
 #[derive(Serialize)]
 struct Match {
     line: usize,
     text: String,
+}
+
+#[derive(Serialize)]
+struct ContextBlock {
+    first_line: usize,
+    last_line: usize,
+    lines: Vec<ContextLine>,
+}
+
+#[derive(Serialize)]
+struct ContextLine {
+    line: usize,
+    text: String,
+    matched: bool,
+    shortened: bool,
 }
 
 pub(crate) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
@@ -118,6 +149,7 @@ pub(crate) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
         match_count: 0,
         next_after_line: None,
         matches: Vec::with_capacity(options.limit),
+        context: None,
     };
     let cancel = TransferCancel::default();
     let mut bytes = Vec::new();
@@ -149,5 +181,88 @@ pub(crate) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     if report.match_count > report.matches.len() {
         report.next_after_line = report.matches.last().map(|entry| entry.line);
     }
+    if let Some(radius) = options.context_lines {
+        reader.seek(SeekFrom::Start(header.body_offset))?;
+        report.context = Some(read_context(
+            &mut reader,
+            &report,
+            radius,
+            options.timestamps,
+            &cancel,
+        )?);
+    }
     offline::write_reply(stdout, report)
+}
+
+fn context_ranges(report: &SearchReport, radius: usize) -> Vec<RangeInclusive<usize>> {
+    let mut ranges: Vec<RangeInclusive<usize>> = Vec::new();
+    // The initial scan has already checked the last original line number.
+    let last = report.dropped_lines + report.retained_lines;
+    for entry in &report.matches {
+        let start = entry
+            .line
+            .saturating_sub(radius)
+            .max(report.dropped_lines + 1);
+        let end = entry.line.saturating_add(radius).min(last);
+        if let Some(previous) = ranges.last_mut()
+            && start <= previous.end().saturating_add(1)
+        {
+            *previous = *previous.start()..=end;
+        } else {
+            ranges.push(start..=end);
+        }
+    }
+    ranges
+}
+
+fn read_context(
+    reader: &mut impl BufRead,
+    report: &SearchReport,
+    radius: usize,
+    timestamps: TimestampFormat,
+    cancel: &TransferCancel,
+) -> Result<Vec<ContextBlock>> {
+    let mut context = Vec::new();
+    let mut bytes = Vec::new();
+    let mut consumed = report.dropped_lines;
+    for range in context_ranges(report, radius) {
+        let (first_line, last_line) = range.clone().into_inner();
+        for _ in consumed..first_line - 1 {
+            read_line(reader, &mut bytes, 0, cancel)?;
+        }
+        let mut lines = Vec::with_capacity(last_line - first_line + 1);
+        for line in range {
+            ensure!(
+                !reader.fill_buf()?.is_empty(),
+                "The captured log context is unavailable"
+            );
+            let clipped = read_line(reader, &mut bytes, LINE_LIMIT, cancel)?;
+            let text = log_line(&bytes);
+            let text = timestamps.for_line(&text);
+            let shortened = clipped || text.len() > CONTEXT_TEXT_LIMIT;
+            let text = if shortened {
+                let limit = (CONTEXT_TEXT_LIMIT - '…'.len_utf8()).min(text.len());
+                format!("{}…", &text[..text.floor_char_boundary(limit)])
+            } else {
+                text.into_owned()
+            };
+            let matched = report
+                .matches
+                .binary_search_by_key(&line, |entry| entry.line)
+                .is_ok();
+            lines.push(ContextLine {
+                line,
+                text,
+                matched,
+                shortened,
+            });
+        }
+        context.push(ContextBlock {
+            first_line,
+            last_line,
+            lines,
+        });
+        consumed = last_line;
+    }
+    Ok(context)
 }

@@ -147,6 +147,107 @@ fn saved_log_search_matches_the_selected_timestamp_display() {
         search(&["--", "--literal"]),
         serde_json::json!([{"line": 2, "text": "--literal option"}])
     );
+    let context = report(run_verb(
+        path,
+        "search-ssh-log",
+        &["snap.txt", "--context", "1", "--", "--literal"],
+    ));
+    assert_eq!(
+        context["result"]["context"][0]["lines"][0]["text"],
+        format!("{local} started")
+    );
+}
+
+#[test]
+fn saved_log_context_merges_windows_and_uses_the_returned_matches_as_anchors() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_snapshot(
+        &path.join("snap.txt"),
+        "10 earlier live lines dropped\n",
+        concat!(
+            "marker first\ncontext for two markers\nmarker second\nafter second\n",
+            "gap one\ngap two\ngap three\nbefore third\nmarker third\nafter third\nmarker last",
+        ),
+    );
+    let search = |args: &[&str]| {
+        let mut command = vec!["snap.txt", "--context"];
+        command.extend_from_slice(args);
+        report(run_verb(path, "search-ssh-log", &command))["result"].clone()
+    };
+    let first = search(&["1", "--limit", "3", "--regex", "^marker "]);
+    assert_eq!(first["match_count"], 4);
+    assert_eq!(first["next_after_line"], 19);
+    assert_eq!(first["matches"].as_array().unwrap().len(), 3);
+    let line = |line, text, matched| serde_json::json!({"line": line, "text": text, "matched": matched, "shortened": false});
+    assert_eq!(
+        first["context"],
+        serde_json::json!([
+            {"first_line": 11, "last_line": 14, "lines": [
+                line(11, "marker first", true), line(12, "context for two markers", false),
+                line(13, "marker second", true), line(14, "after second", false),
+            ]},
+            {"first_line": 18, "last_line": 20, "lines": [
+                line(18, "before third", false), line(19, "marker third", true),
+                line(20, "after third", false),
+            ]}
+        ])
+    );
+    let second = search(&["2", "--after-line", "19", "--regex", "^marker "]);
+    assert_eq!(second["match_count"], 1);
+    assert!(second["next_after_line"].is_null());
+    assert_eq!(
+        second["context"],
+        serde_json::json!([{"first_line": 19, "last_line": 21, "lines": [
+            line(19, "marker third", false), line(20, "after third", false),
+            line(21, "marker last", true),
+        ]}])
+    );
+    let empty = search(&["20", "absent"]);
+    assert_eq!(empty["context"], serde_json::json!([]));
+}
+
+#[test]
+fn saved_log_context_shortens_long_utf8_lines_without_affecting_exact_matches() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let oversized = "雪".repeat(30_000);
+    let full_match = format!("marker {}", "🛠".repeat(1_000));
+    write_snapshot(
+        &path.join("snap.txt"),
+        "",
+        &format!("{oversized}\r\n{full_match}\r\nshort\r\n"),
+    );
+    let reply = report(run_verb(
+        path,
+        "search-ssh-log",
+        &["snap.txt", "--context", "1", "marker"],
+    ));
+    let result = &reply["result"];
+    assert_eq!(result["match_count"], 1);
+    assert_eq!(result["oversized_lines"], 1);
+    assert_eq!(result["matches"][0]["text"], full_match);
+
+    let context = result["context"][0]["lines"].as_array().unwrap();
+    assert_eq!(context.len(), 3);
+    assert_eq!(context[0]["line"], 1);
+    assert_eq!(context[0]["matched"], false);
+    assert_eq!(context[0]["shortened"], true);
+    assert_eq!(
+        context[0]["text"].as_str().unwrap(),
+        format!("{}…", "雪".repeat(681))
+    );
+    assert_eq!(context[1]["line"], 2);
+    assert_eq!(context[1]["matched"], true);
+    assert_eq!(context[1]["shortened"], true);
+    assert_eq!(
+        context[1]["text"].as_str().unwrap(),
+        format!("marker {}…", "🛠".repeat(509))
+    );
+    assert_eq!(
+        context[2],
+        serde_json::json!({"line": 3, "text": "short", "matched": false, "shortened": false})
+    );
 }
 
 #[test]
@@ -162,6 +263,12 @@ fn saved_log_search_rejects_invalid_input_before_reporting_results() {
     );
     for (args, error) in [
         (&["snap.txt", "--regex", "["][..], "Invalid log search"),
+        (&["snap.txt", "--context", "0", "log"], "positive integer"),
+        (
+            &["snap.txt", "--context", "21", "log"],
+            "--context cannot exceed",
+        ),
+        (&["snap.txt", "--context", "log"], "positive integer"),
         (
             &["snap.txt", "--limit", "201", "log"],
             "--limit cannot exceed",

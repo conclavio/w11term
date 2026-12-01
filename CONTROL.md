@@ -1891,7 +1891,7 @@ The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connecti
 
 #### Search a saved SSH log
 
-`w11term-cli search-ssh-log SNAPSHOT [--regex] [--match-case] [--original-timestamps] [--after-line N] [--limit N] [--] TEXT` reads one saved SSH log offline. It searches the same text as the viewer, using case-insensitive literal matching and the Windows client's local time zone by default. Use `--original-timestamps` to search the timestamps as saved in the file. Use `--` before search text that starts with `--`.
+`w11term-cli search-ssh-log SNAPSHOT [--regex] [--match-case] [--original-timestamps] [--after-line N] [--limit N] [--context N] [--] TEXT` reads one saved SSH log offline. It searches the same text as the viewer, using case-insensitive literal matching and the Windows client's local time zone by default. Use `--original-timestamps` to search the timestamps as saved in the file. Use `--` before search text that starts with `--`.
 
 ```powershell
 $search = w11term-cli search-ssh-log journal.txt --regex 'request .* failed' | ConvertFrom-Json
@@ -1903,6 +1903,10 @@ if ($search.result.match_count -gt 0) {
 The JSON reply's `result` gives the source `endpoint` and `source`, `retained_lines`, `dropped_lines`, and `shortened` from the saved capture. `oversized_lines` counts the retained lines over the viewer's 64 KiB search limit. Those lines are skipped. Each row in `matches` has `line` and `text`. Line numbers include any earlier dropped live lines. The rows run in original file order.
 
 `match_count` counts all matching lines after the optional exclusive `--after-line` cursor. The response returns up to 50 rows by default. Set `--limit` between 1 and 200. If more rows remain, pass `next_after_line` as `--after-line` with the same file and search options. Otherwise the cursor is null. A search with zero matches exits successfully. Input and read errors exit with code 1 and a JSON error on stderr.
+
+Use `--context N` to include 1 to 20 lines before and after each returned match. The optional `context` array contains excerpts with `first_line`, `last_line`, and ordered `lines`. Excerpts on the same results page are combined when they overlap or touch. Each line includes `line`, `text`, `matched`, and `shortened`. Only matches returned in this page's `matches` array have `matched: true`. Surrounding lines can extend across the paging cursor and may reappear on another page. Excerpts stop at the edges of the capture.
+
+Excerpt text uses the selected timestamp format and is limited to 2 KiB per line, with an ellipsis and `shortened: true` if clipped. Lines over the search limit can appear as shortened context. The `matches` array and `next_after_line` keep their usual format. A search without matches returns an empty `context` array when requested.
 
 #### SSH log comparison JSON
 
