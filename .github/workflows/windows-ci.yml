@@ -196,6 +196,8 @@ jobs:
         run: python3 tests/linux-docker-inspect.py
       - name: Verify the systemd service inspector
         run: python3 tests/linux-systemd-inspect.py
+      - name: Verify recorder readiness and failure diagnostics
+        run: python3 -B -m unittest discover -s tests -p test_perf_data_fixture.py
       - name: Verify CPU profile identity, byte limits, deadline and cleanup
         run: python3 tests/linux-cpu-profile.py
       - name: Verify CPU command arguments, exit status and cleanup

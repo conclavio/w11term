@@ -8,7 +8,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
-from perf_data_fixture import split_perf_data, stop_recording
+from perf_data_fixture import LIVE_STARTUP_TIMEOUT, split_perf_data, stop_recording
 
 SCRIPTS = Path("src/ssh/triage")
 SUPERVISOR = (SCRIPTS / "cpu-profile-supervisor.sh").read_text()
@@ -175,7 +175,7 @@ int main(void) {
         capture = stop_recording(
             arguments(SUPERVISOR, "launch-raw", root, "./hotspot", reviewed, [],
                       "32768", "4096", seconds="20"),
-            root / "hotspot-ready", sample_time=0.5,
+            root / "hotspot-ready", sample_time=0.5, startup_timeout=LIVE_STARTUP_TIMEOUT,
         )
         assert capture.returncode == 0, capture.stderr
         recording, text = split_perf_data(capture.stdout)
