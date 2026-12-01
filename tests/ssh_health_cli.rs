@@ -54,11 +54,12 @@ fn checks_oom_kill_budgets_with_cumulative_counter_coverage() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        if output.stdout.is_empty() {
-            assert!(flags.contains(&"--output-file"));
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        if flags.contains(&"--output-file") {
+            assert_eq!(reply["ok"], true);
             serde_json::from_slice::<Value>(&fs::read(dir.join("report.json")).unwrap()).unwrap()
         } else {
-            serde_json::from_slice(&output.stdout).unwrap()
+            reply
         }
     };
     let report = check(&captured, &["--max-kills", "0"], 0);
@@ -103,6 +104,11 @@ fn checks_oom_kill_budgets_with_cumulative_counter_coverage() {
     assert_inconclusive(&changed, "missing-boot-id");
     changed = captured.clone();
     changed["buckets"][21]["oom_kills_since_boot"] = json!(3);
+    assert_inconclusive(&changed, "counter-regressed");
+    changed = captured.clone();
+    changed["buckets"][22]["last_sampled_at"] = json!("2026-11-01T01:00:01-08:00");
+    changed["buckets"][22]["peaks"] = history_peaks(15, 0, 1);
+    changed["buckets"][22]["oom_kills_since_boot"] = json!(3);
     assert_inconclusive(&changed, "counter-regressed");
     changed["buckets"][21]["last_sampled_at"] = changed["sampled_at"].clone();
     assert_inconclusive(&changed, "invalid-sample-order");
