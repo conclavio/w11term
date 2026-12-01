@@ -104,6 +104,7 @@ impl ViewState {
         &self,
         export_idle: bool,
         session: Option<&Session>,
+        back_to_history: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         if let Self::Handles(state) = self {
@@ -119,7 +120,7 @@ impl ViewState {
             return state.view(export_idle, ctx);
         }
         if let Self::LogComparison(state) = self {
-            return state.view(export_idle, ctx);
+            return state.view(export_idle, back_to_history, ctx);
         }
         if let Self::ProcessStorageHistory(state) = self {
             return state.view(export_idle, session, ctx);

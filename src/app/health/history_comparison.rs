@@ -36,6 +36,7 @@ pub enum Action {
     Save(Arc<()>, Export),
     SaveDiskBudget(Arc<()>, Arc<budgets::Request>),
     OpenPeakJournal(peak_journal::Request),
+    ComparePeakJournals(peak_journal::PairRequest),
 }
 
 pub enum Export {
@@ -477,6 +478,12 @@ impl Browser {
                     unit.format_value(scale, false)
                 )),
             ),
+            KeyedView::new(
+                "peak-journal-comparison",
+                session.map_or_else(View::empty, |session| {
+                    peak_journal::compare_button(self, session, id, export_idle, ctx)
+                }),
+            ),
         ];
         let sides = self.order.into_iter().enumerate().map(|(index, source)| {
             let label = SIDES[index];
@@ -852,6 +859,9 @@ impl TerminalApp {
                 );
             }
             Action::OpenPeakJournal(request) => self.open_comparison_peak_journal(request),
+            Action::ComparePeakJournals(request) => {
+                self.open_comparison_peak_journal_pair(request, ctx)
+            }
         }
     }
 }

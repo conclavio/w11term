@@ -3,6 +3,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 
 $separator = ' ' + [char]0xb7 + ' '
 $invariant = [Globalization.CultureInfo]::InvariantCulture
@@ -12,6 +14,7 @@ $select = [System.Windows.Automation.SelectionItemPattern]::Pattern
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 $beforePeak = 'Journal around Before peak'
 $afterPeak = 'Journal around After peak'
+$comparePeaks = 'Compare peak journals'
 $back = 'Back to history comparison'
 $limit = 'Max read wait increase (ms)'
 $filter = "nvme0n1${separator}Read wait"
@@ -68,14 +71,16 @@ try {
 
     Open-Comparison 'other-port.json'
     $null = Wait-Until 'only the matching endpoint offers its captured CPU peak' {
-        (Find-Element $beforePeak $button) -and !(Find-Element $afterPeak $button)
+        (Find-Element $beforePeak $button) -and !(Find-Element $afterPeak $button) -and
+            !(Find-Element $comparePeaks $button)
     }
 
     Open-Comparison 'after.json'
     Choose-Disk
     Select-Measurement "$measurement${separator}Before boot"
     $null = Wait-Until 'a boot-scoped disk measurement offers only its own peak' {
-        (Find-Element $beforePeak $button) -and !(Find-Element $afterPeak $button)
+        (Find-Element $beforePeak $button) -and !(Find-Element $afterPeak $button) -and
+            !(Find-Element $comparePeaks $button)
     }
     Set-NativeExpansion 'Disk timing budgets' $true
     $field = Wait-Until 'the disk timing budget limit' { Find-Element $limit $edit }
@@ -103,6 +108,44 @@ try {
     Assert-Journal '2026-07-01T00:05:10Z' '2026-07-01T00:10:10Z'
     Click-Comparison $back
 
+    Open-Comparison 'after.json'
+    $query = Wait-Until 'the CPU comparison filter' { Find-Element 'Filter history measurements' $edit }
+    $query.GetCurrentPattern($value).SetValue('Total CPU')
+    Click-Comparison 'Swap Before and After histories'
+    $null = Wait-Until 'the two CPU peaks are comparable in the swapped order' {
+        (Find-Element "Before${separator}after.json") -and (Find-Element $comparePeaks $button)
+    }
+    Click-Comparison $comparePeaks
+    $summary = "1 new${separator}1 missing${separator}0 frequency changes${separator}1 unchanged"
+    $null = Wait-Until 'the two journals open as a log comparison in the selected order' {
+        (Find-Element 'SSH log comparison') -and (Find-Element $summary) -and
+            (Find-Element "Before${separator}Before peak journal.txt") -and
+            (Find-Element "After${separator}After peak journal.txt") -and
+            (Find-Element 'baseline-only peak event')
+    }
+    Set-NativeExpansion 'baseline-only peak event' $true
+    Click-Comparison 'Open After log entry'
+    $null = Wait-Until 'entry inspection opens the original boot-scoped log' {
+        (Find-Element "Journal boot${separator}0b95c6a7b86942c89a3c061d23ac6001") -and
+            (Read-DisplayedHealthLog $window) -like '*baseline-only peak event*'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    $archive = Join-Path $State 'peak journals.w11log'
+    Invoke-NativeMenuAction 'Export log comparison' ('Save reopenable log comparison' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH log comparison'
+    $null = Wait-Until 'enter the peak journal archive path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $archive) -or
+            [FixtureDialog]::SetFilename($dialog, $archive, 'ssh-log-comparison.w11log')
+    }
+    $null = Wait-Until 'save the peak journal archive' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'both journal snapshots were archived' { [IO.File]::Exists($archive) }
+    Click-Comparison $back
+    $null = Wait-Until 'return restores the health comparison order and selected measurement' {
+        $query = Find-Element 'Filter history measurements' $edit
+        (Find-Element "Before${separator}after.json") -and (Find-Element $comparePeaks $button) -and
+            $query -and $query.GetCurrentPattern($value).Current.Value -ceq 'Total CPU'
+    }
+
     Open-Comparison 'legacy.json'
     Choose-Disk
     $null = Wait-Until 'a paired measurement has a peak for each capture' {
@@ -116,6 +159,11 @@ try {
     $null = Wait-Until 'switching panes returns to the comparison without journal actions' {
         (Find-Element 'SSH Health history comparison') -and (Find-Element "After${separator}legacy.json") -and
             !(Find-Element $beforePeak $button) -and !(Find-Element $afterPeak $button)
+    }
+    $receipt = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log-comparison','--file',$archive)
+    if (!$receipt.comparison) { throw 'The archived journal pair did not reopen' }
+    $null = Wait-Until 'the saved pair reopens with both logs while a local pane is active' {
+        (Find-Element $summary) -and (Find-Element 'baseline-only peak event')
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

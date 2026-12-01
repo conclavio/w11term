@@ -953,7 +953,12 @@ impl TerminalApp {
     fn health_view(&self, ctx: &ViewContext<Self>) -> View {
         let health = &self.health;
         if let Some(saved) = &health.saved {
-            return saved.view(self.export.pending.is_none(), self.triage_session(), ctx);
+            return saved.view(
+                self.export.pending.is_none(),
+                self.triage_session(),
+                self.health.log_inspection.is_some(),
+                ctx,
+            );
         }
         let inventory = health.inventory.as_ref();
         let processes = health.processes.as_ref();

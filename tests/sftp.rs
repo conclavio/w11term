@@ -642,18 +642,28 @@ impl server::Handler for Peer {
                 command,
                 "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --system",
             );
-            let fixture_journal = mode == "journal-windows"
-                && fs::read_to_string(self.root.join("log-history-journal-windows")).is_ok_and(
-                    |windows| {
-                        command
-                            .strip_prefix(journal_prefix)
-                            .and_then(|suffix| suffix.strip_prefix(' '))
-                            .is_some_and(|suffix| windows.lines().any(|window| window == suffix))
-                    },
-                );
+            let fixture_window = (mode == "journal-windows")
+                .then(|| fs::read_to_string(self.root.join("log-history-journal-windows")).ok())
+                .flatten()
+                .and_then(|windows| {
+                    let suffix = command.strip_prefix(journal_prefix)?.strip_prefix(' ')?;
+                    windows.lines().position(|window| window == suffix)
+                });
+            let fixture_output = fixture_window.and_then(|index| {
+                fs::read(
+                    self.root
+                        .join(format!("log-history-journal-window-{index}")),
+                )
+                .ok()
+            });
             let command_system = journal_window
                 .is_some_and(|window| command == format!("{journal_prefix} {window} --system"));
-            if !docker && !journal && system.is_none() && !command_system && !fixture_journal {
+            if !docker
+                && !journal
+                && system.is_none()
+                && !command_system
+                && fixture_window.is_none()
+            {
                 s.channel_failure(c)?;
                 return Ok(());
             }
@@ -667,9 +677,13 @@ impl server::Handler for Peer {
                             return;
                         }
                     }
-                } else if command_system || command_journal || fixture_journal {
+                } else if command_system || command_journal || fixture_window.is_some() {
                     let _ = handle
-                        .data(c, b"command window journal event\n".to_vec())
+                        .data(
+                            c,
+                            fixture_output
+                                .unwrap_or_else(|| b"command window journal event\n".to_vec()),
+                        )
                         .await;
                 } else if docker && mode == "command-window" {
                     let _ = handle

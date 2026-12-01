@@ -2260,6 +2260,8 @@ Host-wide peaks can be compared across endpoints and boots. Per-core, interface,
 
 The Windows comparison view offers **Journal around Before peak** and **Journal around After peak** for the selected measurement when the peak is available and the active SSH pane matches its recorded host, account, and port. Each action opens the system journal on that SSH connection in a five-minute range around the recorded peak time. Captures with a Linux boot ID limit the query to that boot. **Back to history comparison**, changing panes, or losing the connection restores the comparison, including the displayed order and disk timing budget inputs.
 
+**Compare peak journals** is available when both peaks match the active SSH connection. It reads each range in displayed order on separate SSH channels, using each capture's boot ID when present. The resulting log comparison supports message filtering, original entry inspection, and saving a portable `.w11log` bundle. **Back to history comparison** cancels an in-progress collection or restores the original measurement from a completed result.
+
 `same_boot` is true or false when both boot IDs were captured, and null when either is unavailable. The report includes `before_boot_id` and `after_boot_id` when known. With an older capture that lacks a boot ID, comparisons still use the recorded resource identifiers and the viewer and Markdown report identify the missing boot evidence.
 
 The JSON uses `disk_read_wait` and `disk_write_wait` in `microseconds`, and `disk_average_queue` in `thousandths_of_request`. The GUI and Markdown show waits in milliseconds and queue depth in requests.

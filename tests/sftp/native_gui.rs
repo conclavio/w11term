@@ -509,9 +509,21 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
     let windows = [
         "--since=@1782864300 --until=@1782864599.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6001",
         "--since=@1782864310 --until=@1782864609.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6002",
+        "--since=@1782864315 --until=@1782864614.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6002",
+        "--since=@1782864305 --until=@1782864604.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6001",
         "--since=@1782864320 --until=@1782864619.999999 --system",
     ];
     fs::write(root.join("log-history-journal-windows"), windows.join("\n")).unwrap();
+    fs::write(
+        root.join("log-history-journal-window-2"),
+        "2026-07-01T00:07:45+0000 higher-load peak event\n2026-07-01T00:07:46+0000 shared peak event\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("log-history-journal-window-3"),
+        "2026-07-01T00:07:35+0000 baseline-only peak event\n2026-07-01T00:07:36+0000 shared peak event\n",
+    )
+    .unwrap();
 
     let state = tempfile::tempdir().unwrap();
     for (name, times, wait, boot, port) in [

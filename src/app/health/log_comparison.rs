@@ -5,9 +5,15 @@ use w11term::{
     diagnostic_history::Kind,
     diagnostic_text::{safe_text, signed_delta},
     sftp::TransferCancel,
-    ssh::health::log_snapshot::{
-        Scope,
-        comparison::{Capture, Category, Comparison, Group, JsonRows, Row, Sort, Table},
+    ssh::health::{
+        Target,
+        log_snapshot::{
+            Scope,
+            capture::Options,
+            comparison::{
+                Capture, CaptureRequest, Category, Comparison, Group, JsonRows, Row, Sort, Table,
+            },
+        },
     },
 };
 
@@ -25,6 +31,7 @@ pub enum Action {
     SaveArchive(Arc<()>),
     InspectEntry(Arc<()>, usize, usize),
     ReturnFromEntry(Arc<()>),
+    ReturnToPeakHistory,
 }
 
 #[derive(Clone)]
@@ -52,11 +59,13 @@ pub(super) enum State {
 enum Source {
     Snapshots([PathBuf; 2]),
     Archive(PathBuf),
+    PeakJournals([CaptureRequest; 2]),
 }
 
 pub(super) struct Pending {
     ticket: Arc<()>,
     cancel: TransferCancel,
+    _journal_cancel: Option<[oneshot::Sender<()>; 2]>,
 }
 
 impl Pending {
@@ -64,6 +73,7 @@ impl Pending {
         Self {
             ticket: Arc::new(()),
             cancel: TransferCancel::default(),
+            _journal_cancel: None,
         }
     }
 }
@@ -82,8 +92,23 @@ impl State {
         }
     }
 
-    pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(
+        &self,
+        export_idle: bool,
+        back_to_history: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let back = back_to_history.then(|| {
+            (
+                "Back to history comparison",
+                ctx.callback(|_| message(Action::ReturnToPeakHistory)),
+            )
+        });
         let (body, action) = match self {
+            Self::Loading(_) if back_to_history => (
+                caption("Capturing journals around SSH Health peaks…").into(),
+                None,
+            ),
             Self::Loading(_) => (caption("Comparing SSH log snapshots…").into(), None),
             Self::Failed(error) => (caption(&safe_text(error)).into(), None),
             Self::Ready(browser) => (
@@ -117,7 +142,7 @@ impl State {
                         "Close SSH log comparison",
                         ctx.callback(|_| Message::Health(super::Action::Close)),
                         action,
-                        None,
+                        back,
                         ctx,
                     )),
                 Border::new()
@@ -197,6 +222,7 @@ impl Browser {
         let model = Arc::new(match source {
             Source::Snapshots(paths) => Comparison::open(paths, cancel)?,
             Source::Archive(path) => Comparison::open_archive(path, cancel)?,
+            Source::PeakJournals(requests) => Comparison::capture_peak_journals(requests, cancel)?,
         });
         let category = Category::ALL
             .into_iter()
@@ -794,7 +820,52 @@ impl TerminalApp {
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
         self.health.open = true;
-        let pending = Pending::new();
+        self.load_health_log_comparison(source, Pending::new(), ctx);
+        true
+    }
+
+    pub(super) fn compare_peak_health_logs(
+        &mut self,
+        targets: anyhow::Result<[Target; 2]>,
+        windows: [Options; 2],
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.health.log_inspection = self.health.saved.take();
+        let [before_target, after_target] = match targets {
+            Ok(targets) => targets,
+            Err(error) => {
+                self.health.saved = Some(saved::ViewState::LogComparison(State::Failed(format!(
+                    "{error:#}"
+                ))));
+                return;
+            }
+        };
+        let [(before, before_canceled), (after, after_canceled)] =
+            [oneshot::channel(), oneshot::channel()];
+        let mut pending = Pending::new();
+        pending._journal_cancel = Some([before, after]);
+        let [before_options, after_options] = windows;
+        let requests = [
+            CaptureRequest {
+                target: before_target,
+                options: before_options,
+                canceled: before_canceled,
+            },
+            CaptureRequest {
+                target: after_target,
+                options: after_options,
+                canceled: after_canceled,
+            },
+        ];
+        self.load_health_log_comparison(Source::PeakJournals(requests), pending, ctx);
+    }
+
+    fn load_health_log_comparison(
+        &mut self,
+        source: Source,
+        pending: Pending,
+        ctx: &ComponentContext<Self>,
+    ) {
         let ticket = pending.ticket.clone();
         let cancel = pending.cancel.clone();
         self.health.saved = Some(saved::ViewState::LogComparison(State::Loading(pending)));
@@ -815,7 +886,6 @@ impl TerminalApp {
             },
             rejected,
         );
-        true
     }
 
     pub(super) fn health_log_comparison_action(
@@ -832,6 +902,9 @@ impl TerminalApp {
                     return;
                 }
                 let state = match result {
+                    Ok(Some(browser)) if self.health.log_inspection.is_some() => {
+                        State::Ready(browser)
+                    }
                     Ok(Some(browser)) => {
                         if let Some(path) = browser.model.archive_path() {
                             self.remember_diagnostic(
@@ -905,6 +978,11 @@ impl TerminalApp {
                 }
             }
             Action::ReturnFromEntry(ticket) => self.return_to_log_comparison(&ticket),
+            Action::ReturnToPeakHistory => {
+                if matches!(&self.health.saved, Some(saved::ViewState::LogComparison(_))) {
+                    self.return_from_saved_health_logs();
+                }
+            }
         }
     }
 }

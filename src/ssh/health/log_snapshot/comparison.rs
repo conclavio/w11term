@@ -19,8 +19,10 @@ use std::{
 use tempfile::{NamedTempFile, TempDir, TempPath};
 mod check;
 mod json;
+mod live;
 pub use check::{CheckReport, Limits};
 pub use json::JsonRows;
+pub use live::CaptureRequest;
 
 const SORT_BYTES: usize = 8 * 1024 * 1024;
 const SORT_GROUPS: usize = 32_768;
@@ -200,11 +202,11 @@ pub struct Comparison {
     pub unchanged: usize,
     pub grouping: Option<String>,
     tables: [Arc<Table>; 3],
-    bundle: Option<Arc<Bundle>>,
+    temporary: Option<Arc<TemporarySnapshots>>,
 }
 
-struct Bundle {
-    path: PathBuf,
+struct TemporarySnapshots {
+    archive: Option<PathBuf>,
     _directory: TempDir,
 }
 
@@ -256,8 +258,8 @@ impl Comparison {
             // saved source names instead of the temporary filesystem paths.
             capture.path = PathBuf::from(name);
         }
-        model.bundle = Some(Arc::new(Bundle {
-            path,
+        model.temporary = Some(Arc::new(TemporarySnapshots {
+            archive: Some(path),
             _directory: directory,
         }));
         Ok(model)
@@ -271,12 +273,12 @@ impl Comparison {
             cancel,
             SORT_GROUPS,
         )?;
-        model.bundle = self.bundle.clone();
+        model.temporary = self.temporary.clone();
         Ok(model)
     }
 
     pub fn archive_path(&self) -> Option<&Path> {
-        self.bundle.as_ref().map(|bundle| bundle.path.as_path())
+        self.temporary.as_ref()?.archive.as_deref()
     }
 
     pub fn write_archive(&self, output: &mut impl Write, order: [usize; 2]) -> Result<()> {
@@ -348,7 +350,7 @@ impl Comparison {
                 Arc::new(missing.finish()?),
                 Arc::new(frequency.finish()?),
             ],
-            bundle: None,
+            temporary: None,
         })
     }
 
