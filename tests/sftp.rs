@@ -58,16 +58,20 @@ const OLDER_INVOCATION: &str = "ffffffffffffffffffffffffffffffff";
 const CURRENT_INVOCATION: &str = "0123456789abcdef0123456789abcdef";
 
 #[cfg(feature = "ui-smoke")]
+fn fixture_invocation_unit(root: &Path) -> String {
+    fs::read_to_string(root.join("invocation-journal-unit"))
+        .unwrap_or_else(|_| "worker@canonical.service".into())
+}
+
+#[cfg(feature = "ui-smoke")]
 fn invocation_fixture_severity(root: &Path, arguments: &str, id: &str) -> Option<&'static str> {
-    let (unit, expected) = INVOCATION_JOURNAL_FILTER.split_once(" -- ").unwrap();
+    let (_, expected) = INVOCATION_JOURNAL_FILTER.split_once(" -- ").unwrap();
     let (options, fields) = arguments.split_once(" -- ")?;
     if fields != expected.replace(CURRENT_INVOCATION, id) {
         return None;
     }
-    let override_unit = fs::read_to_string(root.join("invocation-journal-unit"))
-        .ok()
-        .map(|unit| format!(" --system --unit='{unit}'"));
-    match options.strip_prefix(override_unit.as_deref().unwrap_or(unit))? {
+    let unit = format!(" --system --unit='{}'", fixture_invocation_unit(root));
+    match options.strip_prefix(&unit)? {
         "" => Some(""),
         " --priority=warning" => Some("-warning"),
         " --priority=err" => Some("-error"),
@@ -1448,7 +1452,10 @@ impl server::Handler for Peer {
         if let Ok(body) = fs::read(self.root.join("service-runs-output"))
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("/bin/sh -c '# w11term-health-service-runs-v1")
-            && command.ends_with(" w11term-health-service-runs 'worker@canonical.service' 21 2049")
+            && command.ends_with(&format!(
+                " w11term-health-service-runs '{}' 21 2049",
+                fixture_invocation_unit(&self.root)
+            ))
         {
             writeln!(
                 fs::OpenOptions::new()

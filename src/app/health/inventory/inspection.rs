@@ -109,14 +109,14 @@ impl Inspection {
     pub fn service_run_comparison(
         &self,
         visit: &Arc<()>,
-    ) -> Option<(ServiceUnit, [InvocationId; 2], JournalSeverity)> {
+    ) -> Option<service_runs::ComparisonSelection> {
         let Section::Runs(picker) = &self.view else {
             return None;
         };
         if !Arc::ptr_eq(&picker.visit, visit) {
             return None;
         }
-        Some((picker.unit.clone(), picker.comparison()?, picker.severity))
+        picker.comparison()
     }
 
     pub fn open_service_dependencies(&mut self) {
@@ -193,10 +193,7 @@ impl Inspection {
     pub fn next_request(&mut self) -> Option<Request> {
         match &mut self.view {
             Section::Details => {}
-            Section::Runs(runs) => {
-                return std::mem::take(&mut runs.requested)
-                    .then(|| Request::ServiceRuns(runs.unit.clone()));
-            }
+            Section::Runs(runs) => return runs.next_request(),
             Section::Process(process) => {
                 return std::mem::take(&mut process.requested)
                     .then(|| Request::MainProcess(process.target.clone()));
@@ -250,6 +247,11 @@ impl Inspection {
                     _ => {}
                 }
             }
+            (Request::PeerServiceRuns(connection, unit), result)
+                if let Section::Runs(runs) = &mut self.view =>
+            {
+                runs.finish_peer(*connection, unit, result);
+            }
             (Request::ServiceDependencies(_), result)
                 if let Section::Dependencies(dependencies) = &mut self.view =>
             {
@@ -268,12 +270,13 @@ impl Inspection {
         pending: Option<&Request>,
         files_allowed: bool,
         can_navigate: bool,
+        app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let mut fields = vec![KeyedView::new("identity", self.identity())];
         let section = match &self.view {
             Section::Details => None,
-            Section::Runs(runs) => Some(runs.fields(&self.visit, pending.is_some(), ctx)),
+            Section::Runs(runs) => Some(runs.fields(&self.visit, pending, app, ctx)),
             Section::Process(process) => Some(process.fields(files_allowed, ctx)),
             Section::Dependencies(dependencies) => {
                 Some(dependencies.fields(pending.is_some(), can_navigate, ctx))

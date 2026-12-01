@@ -8098,6 +8098,99 @@ async fn native_ssh_log_cli_compares_service_runs_across_connections() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "selects a peer service run in SSH Health and reloads it on the peer's replacement connection"]
+async fn native_ssh_health_compares_service_runs_with_a_peer() {
+    let (Source::Ssh(before), before_remote, _, before_server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let (Source::Ssh(peer), peer_remote, _, peer_server) = fixture_connections(false, 2).await
+    else {
+        unreachable!()
+    };
+    let before_root = before_remote.path();
+    let peer_root = peer_remote.path();
+    fs::write(before_root.join("services-mode"), "ok").unwrap();
+    fs::write(before_root.join("service-details-mode"), "ok").unwrap();
+    fs::write(
+        before_root.join("services-output"),
+        "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded active running Background worker\ninstalled\nworker@demo.service enabled enabled\nend\n",
+    )
+    .unwrap();
+    fs::write(
+        before_root.join("service-details-output"),
+        "Id=worker@canonical.service\nNames=worker@canonical.service worker@demo.service\nLoadState=loaded\nActiveState=active\nSubState=running\nInvocationID=0123456789abcdef0123456789abcdef\n",
+    )
+    .unwrap();
+    let run = json!({"__REALTIME_TIMESTAMP":"1782864300000000","_SYSTEMD_INVOCATION_ID":CURRENT_INVOCATION});
+    let earlier = json!({"__REALTIME_TIMESTAMP":"1767225900000000","_SYSTEMD_INVOCATION_ID":OLDER_INVOCATION});
+    fs::write(
+        before_root.join("service-runs-output"),
+        format!("records\n{run}\n"),
+    )
+    .unwrap();
+    fs::write(
+        peer_root.join("service-runs-output"),
+        format!("records\n{run}\n{earlier}\n"),
+    )
+    .unwrap();
+    for root in [before_root, peer_root] {
+        fs::write(root.join("pty-trace"), "").unwrap();
+        fs::write(root.join("services-trace"), "").unwrap();
+    }
+    fs::write(
+        before_root.join("invocation-journal-warning-output"),
+        "baseline phase complete\n",
+    )
+    .unwrap();
+    fs::write(
+        peer_root.join("older-invocation-warning-output"),
+        "peer phase failed\n",
+    )
+    .unwrap();
+
+    let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": {"baseline-ssh": before, "peer-ssh": peer}}))
+            .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        state.path().join("peer-fixture-root"),
+        peer_root.to_str().unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-service-run-peer-ui.ps1", state.path());
+
+    for (root, reads, invocation, marker) in [
+        (before_root, 1, CURRENT_INVOCATION, "invocation-journal "),
+        (peer_root, 3, OLDER_INVOCATION, "older-invocation "),
+    ] {
+        let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+        let list = fs::read_to_string(root.join("service-runs-trace")).unwrap();
+        assert_eq!(list.lines().count(), reads);
+        assert!(
+            list.lines()
+                .all(|channel| !shell.lines().any(|pty| channel == pty))
+        );
+        let journal = fs::read_to_string(root.join("services-trace")).unwrap();
+        let captures: Vec<_> = journal
+            .lines()
+            .zip(journal.lines().skip(1))
+            .filter_map(|(line, query)| line.strip_prefix(marker).map(|channel| (channel, query)))
+            .collect();
+        let [(channel, query)] = captures.as_slice() else {
+            panic!("{journal}")
+        };
+        assert!(!shell.lines().any(|pty| *channel == pty));
+        assert!(query.contains(" --priority=warning -- "));
+        assert!(query.contains(&format!("_SYSTEMD_INVOCATION_ID={invocation}")));
+    }
+    before_server.abort();
+    peer_server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "reads manual and preset historical Docker and systemd log ranges in the Windows time zone"]
 async fn native_ssh_log_history_uses_absolute_ranges_and_bounds_output() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {

@@ -1009,6 +1009,7 @@ impl TerminalApp {
         } else if let Some(inventory) = inventory {
             body.extend(
                 inventory.view(
+                    self,
                     health.connection.is_some(),
                     self.control_connection().is_some() && !health.inventory_control.busy(),
                     can_export,

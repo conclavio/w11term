@@ -279,6 +279,7 @@ enum Request {
     Inspect(InventoryTarget),
     MainProcess(ServiceMainProcess),
     ServiceRuns(ServiceUnit),
+    PeerServiceRuns(Connection, ServiceUnit),
     ServiceDependencies(ServiceUnit),
     ContainerUsage(ContainerId),
 }
@@ -316,7 +317,7 @@ impl Request {
             Self::MainProcess(process) => target
                 .service_main_process_blocking(process, canceled)
                 .map(|details| Data::MainProcess(Box::new(details))),
-            Self::ServiceRuns(unit) => target
+            Self::ServiceRuns(unit) | Self::PeerServiceRuns(_, unit) => target
                 .service_runs_blocking(unit, canceled)
                 .map(Data::ServiceRuns),
             Self::ServiceDependencies(unit) => target
@@ -837,6 +838,7 @@ impl Browser {
 
     pub(super) fn view(
         &self,
+        app: &TerminalApp,
         eligible: bool,
         change_allowed: bool,
         save_allowed: bool,
@@ -885,6 +887,7 @@ impl Browser {
                 pending,
                 files_allowed,
                 self.inspection_path.len() < MAX_DEPENDENCY_DEPTH,
+                app,
                 ctx,
             ));
             return body;
@@ -1023,6 +1026,7 @@ impl Browser {
                 | Request::ContainerUsage(_)
                 | Request::MainProcess(_)
                 | Request::ServiceRuns(_)
+                | Request::PeerServiceRuns(..)
                 | Request::ServiceDependencies(_) => None,
             };
             if let Some(status) = status {
@@ -1692,7 +1696,7 @@ impl TerminalApp {
         use anyhow::Context;
         use w11term::ssh::health::log_snapshot::comparison::CaptureSource;
 
-        let Some((unit, invocations, severity)) = self
+        let Some(selection) = self
             .health
             .inventory
             .as_ref()
@@ -1711,10 +1715,12 @@ impl TerminalApp {
                 .health_log_session()
                 .filter(|session| session.pane_id == connection.pane)
                 .context("The service SSH pane is no longer active")?;
-            Ok([
-                session.health_target(connection.generation)?,
-                session.health_target(connection.generation)?,
-            ])
+            let before = session.health_target(connection.generation)?;
+            let after = match selection.peer {
+                Some(peer) => self.service_run_peer_target(peer)?,
+                None => session.health_target(connection.generation)?,
+            };
+            Ok([before, after])
         })();
         if let Some(log) = self
             .health
@@ -1727,7 +1733,9 @@ impl TerminalApp {
         self.compare_health_journals(
             log_comparison::JournalOrigin::ServiceRuns,
             targets,
-            invocations.map(|id| CaptureSource::ServiceRun(unit.clone(), id, severity)),
+            selection
+                .runs
+                .map(|(unit, id)| CaptureSource::ServiceRun(unit, id, selection.severity)),
             ctx,
         );
     }
@@ -1868,10 +1876,13 @@ impl TerminalApp {
         let Some(request) = browser.next_request() else {
             return;
         };
-        let target = self
-            .health_log_session()
-            .context("The SSH pane is closed")
-            .and_then(|session| session.health_target(connection.generation));
+        let target = match &request {
+            Request::PeerServiceRuns(peer, _) => self.service_run_peer_target(*peer),
+            _ => self
+                .health_log_session()
+                .context("The SSH pane is closed")
+                .and_then(|session| session.health_target(connection.generation)),
+        };
         let browser = self.health.inventory.as_mut().unwrap();
         let loading_boots = matches!(request, Request::JournalBoots);
         let target = match target {
