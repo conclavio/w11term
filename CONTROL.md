@@ -1817,6 +1817,21 @@ if ($reply.ok -and $reply.result.runs.Count -gt 0) {
 
 The direct request uses `verb: "ssh-health-service-runs"`, `pane`, `unit`, and optional `connection_generation`.
 
+#### Compare live systemd service runs
+
+Pass two distinct invocation IDs for one service to `compare-ssh-service-runs`. Both journal reads use the same authenticated pane and the same severity threshold. Each capture reads the latest 200 matching entries with a 256 KiB output limit. Use `ssh-health-log --invocation` for separately chosen time ranges or boot filters.
+
+```powershell
+w11term-cli compare-ssh-service-runs --pane 4 --service worker.service `
+  --before 89abcdef0123456789abcdef01234567 --after 0123456789abcdef0123456789abcdef `
+  --connection-generation 7 --severity warning --output-file worker-runs.w11log
+w11term-cli compare-ssh-logs worker-runs.w11log --category all
+```
+
+The first command saves a new `.w11log` bundle atomically once both captures succeed. Its JSON receipt includes `pane`, `connection_generation`, `unit`, `before`, `after`, `severity`, and the absolute `path`. Open the bundle in Diagnostics or use `compare-ssh-logs` and `check-ssh-logs` offline. With `--connection-generation`, use the value returned by `ssh-health-service-runs` or `wait-ssh-connected`.
+
+The direct request uses `verb: "compare-ssh-service-runs"`, `pane`, `unit`, `before`, `after`, and an absolute `output_file`. It accepts optional `connection_generation` and `severity`, which defaults to `all`.
+
 #### Capture SSH log snapshots
 
 Run `w11term-cli ssh-health-log --pane ID --output-file PATH` against an already connected Linux SSH pane. It reads through a separate SSH channel and leaves focus and the sidebar alone. Use `--connection-generation N` to pin the request to the authenticated connection from `wait-ssh-connected`. The command writes a new UTF-8 snapshot atomically and returns `pane`, `connection_generation`, `endpoint`, `source`, and `snapshot_path`. Existing files are protected.

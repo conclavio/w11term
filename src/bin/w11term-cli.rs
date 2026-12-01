@@ -165,7 +165,11 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 );
                 return Ok(Invocation::new(pid, diagnostics::parse(args)?));
             }
-            log_capture::VERB | log_capture::SERVICE_RUNS_VERB if verb.is_none() => {
+            log_capture::VERB
+            | log_capture::SERVICE_RUNS_VERB
+            | log_capture::COMPARE_SERVICE_RUNS_VERB
+                if verb.is_none() =>
+            {
                 ensure!(
                     payload.is_none()
                         && path.is_none()
@@ -174,8 +178,8 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                     "SSH log tools accept --pid and --pane before the command"
                 );
                 let request = match arg.as_str() {
-                    log_capture::SERVICE_RUNS_VERB => log_capture::parse_service_runs(args, pane)?,
-                    _ => log_capture::parse(args, pane)?,
+                    log_capture::VERB => log_capture::parse(args, pane)?,
+                    _ => log_capture::parse_service_runs(&arg, args, pane)?,
                 };
                 return Ok(Invocation::new(pid, request));
             }
@@ -403,6 +407,7 @@ async fn main() -> ExitCode {
         println!("{}", logs::CHECK_HELP);
         println!("{}", logs::UNPACK_HELP);
         println!("{}", log_capture::SERVICE_RUNS_HELP);
+        println!("{}", log_capture::COMPARE_SERVICE_RUNS_HELP);
         println!("{}", log_capture::HELP);
         println!("{}", health::CHECK_HELP);
         println!("{}", health::CHECK_HISTORY_HELP);
@@ -631,6 +636,48 @@ mod tests {
         ] {
             assert!(parse_line(arguments).is_err(), "{arguments}");
         }
+    }
+
+    #[test]
+    fn service_run_comparison_requires_distinct_exact_ids_and_a_destination() -> Result<()> {
+        let older = "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF";
+        let newer = "0123456789abcdef0123456789abcdef";
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        let command = "compare-ssh-service-runs --pane 4 --service worker.service";
+        let (_, request) = parse_line(&format!(
+            "--pid 27 {command} --before {older} --after {newer} --severity warning --connection-generation 8 --output-file runs.w11log"
+        ))?;
+        let wire = serde_json::to_value(request)?;
+        assert_eq!(wire["verb"], "compare-ssh-service-runs");
+        assert_eq!(wire["pane"], 4);
+        assert_eq!(wire["unit"], "worker.service");
+        assert_eq!(wire["before"], older);
+        assert_eq!(wire["after"], newer);
+        assert_eq!(wire["severity"], "warning");
+        assert_eq!(wire["connection_generation"], 8);
+        assert_eq!(
+            wire["output_file"],
+            serde_json::to_value(std::path::absolute("runs.w11log")?)?
+        );
+        for suffix in [
+            format!(
+                "--before {older} --after {} --output-file runs.w11log",
+                older.to_ascii_lowercase()
+            ),
+            format!("--before latest --after {newer} --output-file runs.w11log"),
+            format!(
+                "--before {older} --after 00000000000000000000000000000000 --output-file runs.w11log"
+            ),
+            format!("--before {older} --after {newer}"),
+            format!("--before {older} --output-file runs.w11log"),
+            format!("--before {older} --after {newer} --severity info --output-file runs.w11log"),
+        ] {
+            assert!(
+                parse_line(&format!("{command} {suffix}")).is_err(),
+                "{suffix}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

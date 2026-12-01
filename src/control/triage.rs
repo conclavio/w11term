@@ -1,8 +1,13 @@
 use super::*;
+use crate::sftp::TransferCancel;
 use crate::ssh::{
     CaptureStop, TriageReport, TriageTarget,
     health::{
-        ProcessScope, ServiceUnit, Target as HealthTarget, log_snapshot::capture as health_log,
+        InvocationId, JournalSeverity, ProcessScope, ServiceUnit, Target as HealthTarget,
+        log_snapshot::{
+            capture as health_log,
+            comparison::{CaptureRequest, CaptureSource, Comparison},
+        },
         validate_record_duration,
     },
     triage::{cpu_profile::Recording, diagnostic_destination},
@@ -90,6 +95,58 @@ async fn publish_cpu_profile(
 }
 
 impl Registry {
+    pub(super) async fn compare_ssh_service_runs(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+        unit: &str,
+        ids: [&str; 2],
+        severity: JournalSeverity,
+        output_file: PathBuf,
+    ) -> Result<Value> {
+        let unit = ServiceUnit::parse_instance(unit)?;
+        let [before, after] = InvocationId::parse_distinct_pair(ids)?;
+        diagnostic_destination(&output_file, "SSH log comparison bundle")?;
+        let before_target = self.ssh_health_target(pane, generation).await?;
+        let generation = NonZeroU64::new(before_target.connection_generation())
+            .context("Missing SSH connection generation")?;
+        let after_target = self.ssh_health_target(pane, Some(generation)).await?;
+        let (_before_cancel, before_canceled) = oneshot::channel();
+        let (_after_cancel, after_canceled) = oneshot::channel();
+        let receipt = json!({
+            "pane": pane,
+            "connection_generation": generation,
+            "unit": unit.name(),
+            "before": before.as_str(),
+            "after": after.as_str(),
+            "severity": severity,
+            "path": output_file,
+        });
+        let requests = [
+            CaptureRequest {
+                target: before_target,
+                source: CaptureSource::ServiceRun(unit.clone(), before, severity),
+                canceled: before_canceled,
+            },
+            CaptureRequest {
+                target: after_target,
+                source: CaptureSource::ServiceRun(unit, after, severity),
+                canceled: after_canceled,
+            },
+        ];
+        tokio::task::spawn_blocking(move || {
+            let comparison = Comparison::capture_journals(requests, &TransferCancel::default())?;
+            crate::transcript::save_with(&output_file, false, |file| {
+                comparison
+                    .write_archive(&mut std::io::BufWriter::new(file), [0, 1])
+                    .map_err(std::io::Error::other)
+            })
+        })
+        .await
+        .context("Saving the SSH log comparison bundle")??;
+        Ok(receipt)
+    }
+
     pub(super) async fn ssh_health_service_runs(
         &self,
         pane: u64,

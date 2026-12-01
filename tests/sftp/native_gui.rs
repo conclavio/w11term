@@ -7916,6 +7916,10 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
             "invocation-journal-warning-output",
             "later invocation warning\n",
         ),
+        (
+            "older-invocation-warning-output",
+            "earlier invocation warning\n",
+        ),
         ("docker-mode", "ok"),
         ("docker-trace", ""),
         ("services-mode", "ok"),
@@ -7982,17 +7986,26 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
             .count(),
         1
     );
-    let mut entries = recent.lines();
-    let channel = entries
-        .find_map(|line| line.strip_prefix("invocation-journal "))
-        .unwrap();
-    assert_ne!(channel, shell.trim());
-    assert!(
-        entries
-            .next()
-            .unwrap()
-            .ends_with(&INVOCATION_JOURNAL_FILTER.replacen(" -- ", " --priority=warning -- ", 1,))
-    );
+    for (prefix, id, expected) in [
+        ("invocation-journal ", CURRENT_INVOCATION, 3),
+        ("older-invocation ", OLDER_INVOCATION, 1),
+    ] {
+        let filter = INVOCATION_JOURNAL_FILTER
+            .replacen(" -- ", " --priority=warning -- ", 1)
+            .replace(CURRENT_INVOCATION, id);
+        let captures: Vec<_> = recent
+            .lines()
+            .zip(recent.lines().skip(1))
+            .filter_map(|(line, command)| {
+                line.strip_prefix(prefix).map(|channel| (channel, command))
+            })
+            .collect();
+        assert_eq!(captures.len(), expected, "{prefix}");
+        for (channel, command) in captures {
+            assert_ne!(channel, shell.trim());
+            assert!(command.ends_with(&filter), "{command}");
+        }
+    }
     let header = w11term::ssh::health::log_snapshot::Header::read(&mut std::io::BufReader::new(
         fs::File::open(state.path().join("journal snapshot.txt")).unwrap(),
     ))

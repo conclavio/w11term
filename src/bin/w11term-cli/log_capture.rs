@@ -4,7 +4,7 @@ use std::{collections::HashSet, path};
 use w11term::{
     control::Request,
     ssh::health::{
-        JournalSeverity, LogRange, ServiceUnit,
+        InvocationId, JournalSeverity, LogRange, ServiceUnit,
         log_snapshot::capture::{Bounds, Options, Source},
     },
 };
@@ -12,6 +12,12 @@ use w11term::{
 pub(super) const VERB: &str = "ssh-health-log";
 pub(super) const SERVICE_RUNS_VERB: &str = "ssh-health-service-runs";
 pub(super) const SERVICE_RUNS_HELP: &str = "w11term-cli [--pid PID] ssh-health-service-runs --pane ID --service UNIT [--connection-generation N]";
+pub(super) const COMPARE_SERVICE_RUNS_VERB: &str = "compare-ssh-service-runs";
+pub(super) const COMPARE_SERVICE_RUNS_HELP: &str = concat!(
+    "w11term-cli [--pid PID] compare-ssh-service-runs --pane ID --service UNIT ",
+    "--before ID --after ID --output-file PATH ",
+    "[--severity all|notice|warning|error|critical] [--connection-generation N]"
+);
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] ssh-health-log --pane ID --output-file PATH ",
     "[--connection-generation N] [--journal | --service UNIT | --container FULL_ID] ",
@@ -24,16 +30,23 @@ pub(super) const HELP: &str = concat!(
 );
 
 pub(super) fn parse_service_runs(
-    mut args: impl Iterator<Item = String>,
+    verb: &str,
+    args: impl Iterator<Item = String>,
     mut pane: Option<u64>,
 ) -> Result<Request> {
+    let compare = verb == COMPARE_SERVICE_RUNS_VERB;
+    let mut args = args.peekable();
     let mut seen = HashSet::new();
     let mut unit = None;
     let mut connection_generation = None;
+    let mut before = None;
+    let mut after = None;
+    let mut output_file = None;
+    let mut severity = JournalSeverity::All;
     while let Some(flag) = args.next() {
         ensure!(seen.insert(flag.clone()), "specify {flag} only once");
         let mut value = || {
-            args.next()
+            args.next_if(|value| !value.starts_with("--") && !value.is_empty())
                 .with_context(|| format!("{flag} requires a value"))
         };
         match flag.as_str() {
@@ -46,7 +59,11 @@ pub(super) fn parse_service_runs(
                 connection_generation =
                     Some(value()?.parse().context("invalid connection generation")?);
             }
-            _ => bail!("Unknown option {flag} for {SERVICE_RUNS_VERB}"),
+            "--before" if compare => before = Some(value()?),
+            "--after" if compare => after = Some(value()?),
+            "--output-file" if compare => output_file = Some(path::absolute(value()?)?),
+            "--severity" if compare => severity = parse_severity(value()?)?,
+            _ => bail!("Unknown option {flag} for {verb}"),
         }
     }
     let pane = pane
@@ -54,11 +71,30 @@ pub(super) fn parse_service_runs(
         .context("provide a positive --pane ID")?;
     let unit = unit.context("--service UNIT is required")?;
     ServiceUnit::parse_instance(&unit)?;
-    Ok(Request::SshHealthServiceRuns {
+    if !compare {
+        return Ok(Request::SshHealthServiceRuns {
+            pane,
+            connection_generation,
+            unit,
+        });
+    }
+    let before = before.context("--before ID is required")?;
+    let after = after.context("--after ID is required")?;
+    InvocationId::parse_distinct_pair([&before, &after])?;
+    Ok(Request::CompareSshServiceRuns {
         pane,
         connection_generation,
         unit,
+        before,
+        after,
+        severity,
+        output_file: output_file.context("--output-file PATH is required")?,
     })
+}
+
+fn parse_severity(value: String) -> Result<JournalSeverity> {
+    serde_json::from_value(value.into())
+        .context("--severity requires all, notice, warning, error, or critical")
 }
 
 pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -> Result<Request> {
@@ -112,12 +148,7 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
                 });
             }
             "--invocation" => invocation = Some(value()?),
-            "--severity" => {
-                severity = Some(
-                    serde_json::from_value::<JournalSeverity>(value()?.into())
-                        .context("--severity requires all, notice, warning, error, or critical")?,
-                );
-            }
+            "--severity" => severity = Some(parse_severity(value()?)?),
             "--boot" => boot = Some(value()?),
             "--from" => from = Some(value()?),
             "--before" => before = Some(value()?),

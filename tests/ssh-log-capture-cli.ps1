@@ -207,8 +207,46 @@ try {
         @($report.rows | Where-Object { $_.message -eq 'earlier invocation warning' -or $_.message -eq 'later invocation warning' }).Count -ne 2) {
         throw 'Comparing the CLI captures lost an invocation, filter, or message'
     }
+    $compareArgs = @('compare-ssh-service-runs','--pane',"$remote",'--service',$unit,'--severity','warning')
+    $selection = @('--before',$firstInvocation.ToUpperInvariant(),'--after',$secondInvocation)
+    $bundle = Join-Path $State 'live service runs.w11log'
+    $receipt = Control ($compareArgs + $selection + @('--connection-generation',"$generation",'--output-file',$bundle))
+    if ($receipt.pane -ne $remote -or $receipt.connection_generation -ne $generation -or
+        $receipt.unit -cne $unit -or $receipt.before -cne $firstInvocation -or
+        $receipt.after -cne $secondInvocation -or $receipt.severity -cne 'warning' -or $receipt.path -ne $bundle) {
+        throw 'The live comparison receipt did not pin both runs to the selected connection'
+    }
+    $archive = & $Cli compare-ssh-logs $bundle --category all | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $archive.metadata.before.source -cne $beforeName -or
+        $archive.metadata.after.source -cne $afterName -or $archive.metadata.before.scope.kind -cne 'recent' -or
+        $archive.metadata.after.scope.kind -cne 'recent' -or
+        $archive.metadata.before.journal_minimum_severity -cne 'warning' -or
+        $archive.metadata.after.journal_minimum_severity -cne 'warning' -or
+        $archive.rows.Count -ne 2 -or
+        ($archive.rows | Where-Object category -CEQ 'missing').message -cne 'earlier invocation warning' -or
+        ($archive.rows | Where-Object category -CEQ 'new').message -cne 'later invocation warning') {
+        throw 'The saved live comparison did not reopen with the requested Before and After logs'
+    }
+    $originalBundle = [IO.File]::ReadAllBytes($bundle)
+    $exists = & $Cli --pid $app.Id @compareArgs @selection --output-file $bundle | ConvertFrom-Json
+    $sameBundle = [Collections.StructuralComparisons]::StructuralEqualityComparer.Equals(
+        $originalBundle, [IO.File]::ReadAllBytes($bundle))
+    if ($LASTEXITCODE -ne 1 -or $exists.ok -or $exists.error -notlike '*destination already exists*' -or !$sameBundle) {
+        throw 'A second comparison could not preserve the existing bundle'
+    }
+    $failedBundle = Join-Path $State 'failed live comparison.w11log'
+    $stale = & $Cli --pid $app.Id @compareArgs @selection --connection-generation ($generation + 1) --output-file $failedBundle | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $stale.ok -or $stale.error -notlike '*no longer has that authenticated SSH connection*') {
+        throw 'The live comparison accepted a stale connection generation'
+    }
+    Remove-Item -LiteralPath (Join-Path $fixture 'older-invocation-warning-output')
+    $failed = & $Cli --pid $app.Id @compareArgs --before $secondInvocation --after $firstInvocation --output-file $failedBundle | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $failed.ok -or $failed.error -notlike '*Capturing the After service run journal*' -or
+        (Test-Path -LiteralPath $failedBundle)) {
+        throw 'A failed After capture left a live comparison bundle or hid the failing side'
+    }
     if (((Control @('list')).sessions | Where-Object active).id -ne $local) {
-        throw 'Capturing the invocation journals changed the active pane'
+        throw 'Capturing or comparing the invocation journals changed the active pane'
     }
     $commandPath = Join-Path $State 'command window.txt'
     $source = @('--service','worker@demo.service')

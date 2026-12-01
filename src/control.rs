@@ -95,6 +95,20 @@ pub enum Request {
         connection_generation: Option<std::num::NonZeroU64>,
         unit: String,
     },
+    CompareSshServiceRuns {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<std::num::NonZeroU64>,
+        unit: String,
+        before: String,
+        after: String,
+        #[serde(
+            default,
+            skip_serializing_if = "crate::ssh::health::JournalSeverity::is_all"
+        )]
+        severity: crate::ssh::health::JournalSeverity,
+        output_file: PathBuf,
+    },
     SshHealthRecord {
         pane: u64,
         seconds: u64,
@@ -1658,6 +1672,25 @@ impl Registry {
                 self.ssh_health_service_runs(pane, connection_generation, &unit)
                     .await
             }
+            Request::CompareSshServiceRuns {
+                pane,
+                connection_generation,
+                unit,
+                before,
+                after,
+                severity,
+                output_file,
+            } => {
+                self.compare_ssh_service_runs(
+                    pane,
+                    connection_generation,
+                    &unit,
+                    [&before, &after],
+                    severity,
+                    output_file,
+                )
+                .await
+            }
             Request::SshHealthRecord {
                 pane,
                 connection_generation,
@@ -2788,6 +2821,7 @@ async fn serve(
                         | Request::SshHealthHistory { .. }
                         | Request::SshHealthLog { .. }
                         | Request::SshHealthServiceRuns { .. }
+                        | Request::CompareSshServiceRuns { .. }
                         | Request::SshHealthRecord { .. }
                         | Request::SshDescriptorRecord { .. }
                         | Request::SshProcessStorageRecord { .. }
@@ -3177,6 +3211,7 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             | Request::SshHealthHistory { .. }
             | Request::SshHealthServiceRuns { .. } => TIMEOUT.as_secs() + 20,
             Request::SshHealthLog { .. } => TIMEOUT.as_secs() + 55,
+            Request::CompareSshServiceRuns { .. } => TIMEOUT.as_secs() + 35,
             Request::SshHealthRecord { seconds, .. }
             | Request::SshDescriptorRecord { seconds, .. }
             | Request::SshProcessStorageRecord { seconds, .. } => {

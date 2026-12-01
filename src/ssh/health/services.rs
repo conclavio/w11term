@@ -92,6 +92,17 @@ impl InvocationId {
         .then(|| Self(value.to_ascii_lowercase()))
     }
 
+    pub fn parse_distinct_pair(ids: [&str; 2]) -> Result<[Self; 2]> {
+        let [before, after] = ids;
+        let before = Self::parse(before).context("Invalid Before systemd invocation ID")?;
+        let after = Self::parse(after).context("Invalid After systemd invocation ID")?;
+        ensure!(
+            before != after,
+            "Choose two distinct systemd invocation IDs"
+        );
+        Ok([before, after])
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
