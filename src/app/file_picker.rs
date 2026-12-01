@@ -72,6 +72,7 @@ pub(super) enum Purpose {
     SshLogComparison,
     SshLogComparisonArchive,
     SshLogTimeline,
+    SshLogTimelineBundle,
     SshHealthSnapshot,
     SshProcessHandles(String),
     SshProcessStorageHistory(String),
@@ -104,6 +105,7 @@ pub(super) enum Purpose {
     },
     OpenLogTimelineSources(PathBuf),
     RelinkLogTimelineSource(PathBuf),
+    RestoreLogTimelineBundle(PathBuf),
     OpenTriageReport(PathBuf),
     CompareTriageReport(PathBuf),
     SaveTriageReport(PathBuf),
@@ -333,6 +335,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenLogTimelineSources(_)
                 | Purpose::RelinkLogTimelineSource(_)
+                | Purpose::RestoreLogTimelineBundle(_)
                 | Purpose::OpenHealthBaseline
                 | Purpose::OpenHealthHistoryBaseline
                 | Purpose::OpenProcessStorageBaseline
@@ -395,6 +398,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenLogTimelineSources(_)
                 | Purpose::RelinkLogTimelineSource(_)
+                | Purpose::RestoreLogTimelineBundle(_)
                 | Purpose::OpenHealthHistoryBaseline
                 | Purpose::OpenProcessStorageBaseline
         );
@@ -525,6 +529,15 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     | FOS_PATHMUSTEXIST
                     | FOS_DONTADDTORECENT
                     | FOS_ALLOWMULTISELECT;
+                if let Some(folder) = path.parent() {
+                    local_folder(&dialog, folder);
+                }
+                None
+            }
+            Purpose::RestoreLogTimelineBundle(path) => {
+                dialog.SetTitle(w!("Choose a folder for the SSH log timeline"))?;
+                dialog.SetOkButtonLabel(w!("Restore here"))?;
+                options |= FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 if let Some(folder) = path.parent() {
                     local_folder(&dialog, folder);
                 }
@@ -1173,6 +1186,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLogComparison
             | Purpose::SshLogComparisonArchive
             | Purpose::SshLogTimeline
+            | Purpose::SshLogTimelineBundle
             | Purpose::SshHealthSnapshot
             | Purpose::SshProcessHandles(_)
             | Purpose::SshProcessStorageHistory(_)
@@ -1250,6 +1264,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Export SSH log comparison"),
                         "ssh-log-comparison.md",
                         w!("md"),
+                    ),
+                    Purpose::SshLogTimelineBundle => (
+                        w!("Save portable SSH log timeline"),
+                        "ssh-log-timeline.w11timelinebundle",
+                        w!("w11timelinebundle"),
                     ),
                     Purpose::SshLogTimeline => (
                         w!("Save SSH log timeline"),
@@ -1403,12 +1422,23 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         pszSpec: w!("*.md"),
                     }])?;
                 }
-                if matches!(purpose, Purpose::SshLogTimeline) {
+                if matches!(
+                    purpose,
+                    Purpose::SshLogTimeline | Purpose::SshLogTimelineBundle
+                ) {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-                    dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-                        pszName: w!("SSH log timeline (*.w11timeline)"),
-                        pszSpec: w!("*.w11timeline"),
-                    }])?;
+                    let filter = if matches!(purpose, Purpose::SshLogTimelineBundle) {
+                        COMDLG_FILTERSPEC {
+                            pszName: w!("Portable SSH log timeline (*.w11timelinebundle)"),
+                            pszSpec: w!("*.w11timelinebundle"),
+                        }
+                    } else {
+                        COMDLG_FILTERSPEC {
+                            pszName: w!("SSH log timeline (*.w11timeline)"),
+                            pszSpec: w!("*.w11timeline"),
+                        }
+                    };
+                    dialog.SetFileTypes(&[filter])?;
                     options |= FOS_STRICTFILETYPES;
                 }
                 if matches!(purpose, Purpose::SshLogComparisonArchive) {
@@ -1459,6 +1489,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             | Purpose::SyscallSummaryComparison
                             | Purpose::TriageComparisonBundle
                             | Purpose::SshLogTimeline
+                            | Purpose::SshLogTimelineBundle
                     )
                 {
                     options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;

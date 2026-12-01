@@ -4,9 +4,10 @@ use chrono::{DateTime, Local, Utc};
 use std::{io::BufWriter, num::NonZeroUsize, path::PathBuf};
 use w11term::{
     diagnostic_history::Kind,
+    sftp::TransferCancel,
     ssh::health::log_snapshot::{
         context::excerpt_text,
-        timeline_report::{MAX_CONTEXT_LINES, Report},
+        timeline_report::{MAX_CONTEXT_LINES, Report, bundle},
     },
 };
 
@@ -22,6 +23,7 @@ pub enum Action {
     Select(Arc<()>, usize),
     OpenSource(Arc<()>, usize),
     Save(Arc<()>),
+    SaveBundle(Arc<()>),
     Continue(Arc<()>),
     ReturnSaved(Arc<()>),
     Search(search::Action),
@@ -79,7 +81,7 @@ impl State {
             Self::Search(form) => form.view(ctx),
         };
         let save = match self {
-            Self::Ready(browser) => browser.save_button(export_idle, ctx),
+            Self::Ready(browser) => browser.save_actions(export_idle, ctx),
             _ => None,
         };
         let back = match self {
@@ -130,6 +132,32 @@ impl Browser {
 
     fn can_save(&self) -> bool {
         !self.relink.busy() && (matches!(self.origin, Origin::Search(_)) || self.relink.changed())
+    }
+
+    fn save_actions(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> Option<View> {
+        let report = self.save_button(idle, ctx);
+        if !bundle::can_pack(&self.report) {
+            return report;
+        }
+        let visit = self.visit.clone();
+        let bundle = Button::new()
+            .automation_name("Save portable SSH log timeline")
+            .is_enabled(idle && !self.relink.busy())
+            .on_click(ctx.callback(move |_| message(Action::SaveBundle(visit.clone()))))
+            .content(if report.is_some() {
+                "Bundle…"
+            } else {
+                "Save portable bundle…"
+            });
+        match report {
+            Some(report) => Some(
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(4.0)
+                    .children((report, bundle)),
+            ),
+            None => Some(bundle),
+        }
     }
 
     fn save_button(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> Option<View> {
@@ -522,6 +550,25 @@ impl TerminalApp {
                 self.begin_text_export(
                     text_export::Subject::SshLogTimeline,
                     move |file| report.write(BufWriter::new(file)),
+                    ctx,
+                );
+            }
+            Action::SaveBundle(visit)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && !browser.relink.busy()
+                    && bundle::can_pack(&browser.report) =>
+            {
+                let report = browser.report.clone();
+                self.begin_text_export(
+                    text_export::Subject::SshLogTimelineBundle,
+                    move |file| {
+                        bundle::pack(
+                            &mut BufWriter::new(file),
+                            report.as_ref().clone(),
+                            &TransferCancel::default(),
+                        )
+                        .map_err(|error| std::io::Error::other(format!("{error:#}")))
+                    },
                     ctx,
                 );
             }

@@ -98,6 +98,7 @@ pub enum Subject {
     SshLogComparison,
     SshLogComparisonArchive,
     SshLogTimeline,
+    SshLogTimelineBundle,
     SshHealthSnapshot,
     SshProcessStorageHistory(u32),
     SshProcessStorageComparison,
@@ -166,6 +167,7 @@ impl Subject {
             Self::SshLogComparison => "SSH log comparison report".into(),
             Self::SshLogComparisonArchive => "SSH log comparison file".into(),
             Self::SshLogTimeline => "SSH log timeline".into(),
+            Self::SshLogTimelineBundle => "portable SSH log timeline".into(),
             Self::SshHealthSnapshot => "SSH Health snapshot".into(),
             Self::SshProcessStorageHistory(_) => "SSH process storage I/O history".into(),
             Self::SshProcessStorageComparison => "SSH process storage I/O comparison".into(),
@@ -274,6 +276,7 @@ impl Subject {
             Self::SshLogComparison => file_picker::Purpose::SshLogComparison,
             Self::SshLogComparisonArchive => file_picker::Purpose::SshLogComparisonArchive,
             Self::SshLogTimeline => file_picker::Purpose::SshLogTimeline,
+            Self::SshLogTimelineBundle => file_picker::Purpose::SshLogTimelineBundle,
             Self::SshHealthSnapshot => file_picker::Purpose::SshHealthSnapshot,
             Self::SshProcessStorageHistory(pid) => file_picker::Purpose::SshProcessStorageHistory(
                 format!("ssh-process-storage-{pid}.json"),

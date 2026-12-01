@@ -1976,6 +1976,10 @@ if ($linked.ok -and $linked.result.has_more) {
 }
 ```
 
+Choose **Save portable bundle…** or **Bundle…** in the timeline header to save a report and its original snapshots.
+Open the bundle with **Open saved diagnostic…** or drop it in Diagnostics, then choose a folder. w11term creates a
+new subfolder there and opens the restored timeline.
+
 Use `pack-ssh-log-timeline` to carry the timeline and its original snapshots in one `.w11timelinebundle` file.
 Packing requires the full set of original snapshots or verified replacements. Unpacking checks the stored
 checksums and restores the snapshots in source order with a timeline that can be opened in Diagnostics.

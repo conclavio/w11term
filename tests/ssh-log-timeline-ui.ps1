@@ -6,6 +6,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
+$dropFixture = Join-Path $State 'diagnostic-drop.json'
+$env:W11TERM_TEST_DIAGNOSTIC_DROP = $dropFixture
 $journal = Join-Path $State 'journal.txt'
 $source = Join-Path $State 'application.txt'
 $report = Join-Path $State 'incident.w11timeline'
@@ -56,12 +58,6 @@ $saved = & $Cli @searchArgs | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or !$saved.ok -or ![FixtureDialog]::SameFile($report, $saved.result.path)) {
     throw 'CLI did not save the timeline at the requested path'
 }
-$bundlePath = Join-Path $State 'incident.w11timelinebundle'
-$bundleReceipt = & $Cli pack-ssh-log-timeline $report --output-file $bundlePath | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0 -or !$bundleReceipt.ok) { throw 'Could not pack the saved timeline' }
-$restoreFolder = Join-Path $State 'restored incident'
-$restoreReceipt = & $Cli unpack-ssh-log-timeline $bundlePath --output-dir $restoreFolder | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0 -or !$restoreReceipt.ok) { throw 'Could not unpack the saved timeline' }
 $app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log-timeline',('"' + $report + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -70,6 +66,25 @@ try {
     }
     $null = Wait-Until 'the control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening a timeline created a terminal session' }
+
+    $bundlePath = Join-Path $State 'incident.w11timelinebundle'
+    Click-Timeline 'Save portable SSH log timeline'
+    $saveBundle = Wait-OwnedDialog 'Save portable SSH log timeline'
+    $bundleStem = Join-Path $State 'incident'
+    $null = Wait-Until 'enter the portable timeline destination' {
+        [FixtureDialog]::SetCommonDialogFilename($saveBundle, $bundleStem) -or
+            [FixtureDialog]::SetFilename($saveBundle, $bundleStem, 'ssh-log-timeline.w11timelinebundle')
+    }
+    $null = Wait-Until 'save the portable timeline' { [FixtureDialog]::ClickButton($saveBundle, 1) }
+    $null = Wait-Until 'the GUI publishes the bundle with its default extension' {
+        [IO.File]::Exists($bundlePath)
+    }
+
+    $cliFolder = Join-Path $State 'CLI timeline restore'
+    $cliRestored = & $Cli unpack-ssh-log-timeline $bundlePath --output-dir $cliFolder | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$cliRestored.ok -or ![IO.File]::Exists($cliRestored.result.report)) {
+        throw 'The CLI could not open a bundle saved by Diagnostics'
+    }
 
     Click-Timeline 'Next timeline page'
     $null = Wait-Until 'the last hit is on page two' { Find-Element "Entries 13${dash}13 of 13 saved" }
@@ -209,6 +224,9 @@ try {
     $null = Wait-Until 'the first result page counts hits across both sources and reports the failed file' {
         (Find-Element "Entries 1$($dash)12") -and (@(Get-NativeTextLabels) -like '50 matching entries*1 failed')
     }
+    if (Find-Element 'Save portable SSH log timeline' $button) {
+        throw 'A search with an invalid source offered a complete bundle'
+    }
     foreach ($page in 2..5) {
         Click-Timeline 'Next timeline page'
         $first = ($page - 1) * 12 + 1
@@ -279,15 +297,43 @@ try {
     $null = Wait-Until 'saved context remains available after moving the source' {
         (Read-NativeDocumentText (Find-Element 'Timeline source context')) -like '*untimestamped source context*application failure*retry detail*'
     }
+    $restoreParent = Join-Path $State 'native timeline imports'
+    $null = [IO.Directory]::CreateDirectory($restoreParent)
+    function Choose-TimelineRestoreFolder {
+        $folderPicker = Wait-OwnedDialog 'Choose a folder for the SSH log timeline'
+        Select-DialogItem $folderPicker 'native timeline imports'
+        $null = Wait-Until 'restore under the chosen folder' { [FixtureDialog]::ClickButton($folderPicker, 1) }
+    }
+
     Click-Timeline 'Return to diagnostics overview'
+    $corruptPath = Join-Path $State 'corrupt.w11timelinebundle'
+    $corrupt = [IO.File]::ReadAllBytes($bundlePath)
+    $corrupt[$corrupt.Length - 1] = $corrupt[$corrupt.Length - 1] -bxor 1
+    [IO.File]::WriteAllBytes($corruptPath, $corrupt)
+    [IO.File]::WriteAllText($dropFixture, (ConvertTo-Json -InputObject @($corruptPath) -Compress), $utf8)
+    Click-Timeline 'Drop fixture diagnostic'
+    Choose-TimelineRestoreFolder
+    $null = Wait-Until 'a dropped damaged bundle reports its checksum error' {
+        @(Get-NativeTextLabels) -like '*timeline bundle checksum does not match*'
+    }
+    if (@([IO.Directory]::GetFileSystemEntries($restoreParent)).Count -ne 0) {
+        throw 'Failed bundle import left files under the selected folder'
+    }
+
     Click-Timeline ('Open saved diagnostic' + [char]0x2026)
     $picker = Wait-OwnedDialog 'Open saved diagnostic'
-    Enter-OpenDialogPath $picker $restoreReceipt.result.report
-    $null = Wait-Until 'open the timeline from the portable bundle' { [FixtureDialog]::ClickButton($picker, 1) }
+    Enter-OpenDialogPath $picker $bundlePath
+    $null = Wait-Until 'open the portable bundle from Diagnostics' { [FixtureDialog]::ClickButton($picker, 1) }
+    Choose-TimelineRestoreFolder
     Click-Timeline 'Continue SSH log search'
     $null = Wait-Until 'the unpacked report continues through its own snapshots' {
         (Find-Element ("Entries 14{0}14" -f $dash)) -and
             (Find-Element ("14 matching entries {0} 2 source files {0} 0 failed" -f $dot))
+    }
+    $folders = @([IO.Directory]::GetDirectories($restoreParent, 'ssh-log-timeline-*'))
+    if ($folders.Count -ne 1 -or ![IO.File]::Exists((Join-Path $folders[0] 'timeline.w11timeline')) -or
+        ![IO.File]::Exists((Join-Path $folders[0] 'snapshot-02.txt'))) {
+        throw 'Diagnostics did not publish the report and snapshots under the selected folder'
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

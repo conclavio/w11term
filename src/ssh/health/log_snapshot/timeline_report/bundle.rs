@@ -60,7 +60,7 @@ impl Manifest {
 #[derive(Serialize)]
 pub struct Unpacked {
     directory: PathBuf,
-    report: PathBuf,
+    pub report: PathBuf,
     sources: Vec<PathBuf>,
 }
 
@@ -68,9 +68,15 @@ fn snapshot_name(index: usize) -> PathBuf {
     PathBuf::from(format!("snapshot-{:02}.txt", index + 1))
 }
 
+pub fn can_pack(report: &Report) -> bool {
+    !report.files.is_empty()
+        && report.failed_files == 0
+        && (0..report.files.len()).all(|index| report.can_relink(index))
+}
+
 fn check_sources(report: &Report) -> Result<()> {
     ensure!(
-        report.failed_files == 0 && (0..report.files.len()).all(|index| report.can_relink(index)),
+        can_pack(report),
         "A portable timeline needs all original snapshots with recorded source information"
     );
     Ok(())
@@ -127,14 +133,31 @@ pub fn unpack(bundle: &Path, destination: &Path, cancel: &TransferCancel) -> Res
         .parent()
         .context("The timeline bundle folder has no parent")?;
     ensure!(
-        parent.is_dir(),
-        "The timeline bundle folder's parent directory does not exist"
-    );
-    ensure!(
         !destination.try_exists()?,
         "The timeline bundle destination already exists"
     );
+    unpack_into(bundle, parent, Some(destination), cancel)
+}
 
+/// Restores into a fresh folder beneath the selected parent.
+pub fn unpack_in_parent(bundle: &Path, parent: &Path, cancel: &TransferCancel) -> Result<Unpacked> {
+    ensure!(
+        parent.is_absolute(),
+        "Choose an absolute parent folder for the SSH log timeline"
+    );
+    unpack_into(bundle, parent, None, cancel)
+}
+
+fn unpack_into(
+    bundle: &Path,
+    parent: &Path,
+    destination: Option<&Path>,
+    cancel: &TransferCancel,
+) -> Result<Unpacked> {
+    ensure!(
+        parent.is_dir(),
+        "The timeline bundle folder's parent directory does not exist"
+    );
     let archive = open_read_only(bundle).context("Opening the SSH log timeline bundle")?;
     let metadata = archive.metadata()?;
     ensure!(
@@ -147,6 +170,18 @@ pub fn unpack(bundle: &Path, destination: &Path, cancel: &TransferCancel) -> Res
     let stage = tempfile::Builder::new()
         .prefix(STAGING_PREFIX)
         .tempdir_in(parent)?;
+    let destination = match destination {
+        Some(path) => path.to_owned(),
+        None => {
+            let suffix = stage
+                .path()
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_prefix(STAGING_PREFIX))
+                .context("Naming the restored SSH log timeline folder")?;
+            parent.join(format!("ssh-log-timeline-{suffix}"))
+        }
+    };
     let mut report = {
         let mut encoded = tempfile::tempfile_in(stage.path())?;
         read_record(&mut input, &mut encoded, manifest.report_bytes, cancel)
@@ -192,7 +227,7 @@ pub fn unpack(bundle: &Path, destination: &Path, cancel: &TransferCancel) -> Res
         !cancel.is_cancelled(),
         "Unpacking the SSH log timeline bundle was canceled"
     );
-    publish_new_directory(stage.path(), destination).with_context(|| {
+    publish_new_directory(stage.path(), &destination).with_context(|| {
         format!(
             "Publishing the SSH log timeline in {}",
             destination.display()
@@ -200,8 +235,8 @@ pub fn unpack(bundle: &Path, destination: &Path, cancel: &TransferCancel) -> Res
     })?;
     let _ = stage.keep();
     Ok(Unpacked {
-        directory: destination.to_owned(),
         report: destination.join(REPORT_NAME),
+        directory: destination,
         sources,
     })
 }

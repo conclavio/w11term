@@ -2,7 +2,10 @@ use super::file_picker::{DiagnosticStage, PacketExcerptFolderMode};
 use super::*;
 use anyhow::{Result, bail, ensure};
 use std::path::PathBuf;
-use w11term::ssh::PacketCaptureExcerptPair;
+use w11term::{
+    sftp::TransferCancel,
+    ssh::{PacketCaptureExcerptPair, health::log_snapshot::timeline_report::bundle},
+};
 
 pub enum Action {
     Browse,
@@ -25,6 +28,8 @@ pub enum Selection {
     Files(Pick, Artifact),
     ExcerptFolder(PathBuf),
     LogTimelineSources(Vec<PathBuf>),
+    LogTimelineBundle(PathBuf),
+    RestoredLogTimeline(PathBuf),
     ExcerptArchive(PathBuf),
     ImportArchive { archive: PathBuf, parent: PathBuf },
     ArchiveSaved(PathBuf),
@@ -107,12 +112,13 @@ fn open_selection(paths: Vec<PathBuf>) -> Result<Option<Selection>> {
         if path.is_dir() {
             return Ok(Some(Selection::ExcerptFolder(path.clone())));
         }
-        if path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
-        {
-            return Ok(Some(Selection::ExcerptArchive(path.clone())));
+        if let Some(extension) = path.extension().and_then(|extension| extension.to_str()) {
+            if extension.eq_ignore_ascii_case("w11timelinebundle") {
+                return Ok(Some(Selection::LogTimelineBundle(path.clone())));
+            }
+            if extension.eq_ignore_ascii_case("zip") {
+                return Ok(Some(Selection::ExcerptArchive(path.clone())));
+            }
         }
     }
     Ok(picked_artifact(paths, DiagnosticStage::Open)?
@@ -280,6 +286,13 @@ impl TerminalApp {
                 self.diagnostics_recent.status = None;
                 self.open_log_timeline_search(paths);
             }
+            Ok(Some(Selection::LogTimelineBundle(path))) => {
+                self.restore_log_timeline_bundle(path, ctx);
+            }
+            Ok(Some(Selection::RestoredLogTimeline(path))) => {
+                self.diagnostics_recent.status = None;
+                self.open_saved_log_timeline(path, ctx);
+            }
             Ok(Some(Selection::ExcerptFolder(folder))) => {
                 self.diagnostics_recent.status = None;
                 let started = self.compare_saved_packet_captures(
@@ -310,7 +323,7 @@ impl TerminalApp {
                 self.diagnostics_recent.status = None;
                 self.compare_saved_diagnostics(&before, &after, ctx);
             }
-            Ok(None) => (),
+            Ok(None) => self.diagnostics_recent.status = None,
             Err(error) => self.diagnostics_recent.status = Some(error),
         }
     }
@@ -350,6 +363,22 @@ impl TerminalApp {
             );
             Ok((!paths.is_empty()).then_some(Selection::LogTimelineSources(paths)))
         });
+    }
+
+    fn restore_log_timeline_bundle(&mut self, archive: PathBuf, ctx: &ComponentContext<Self>) {
+        let Some(owner) = self.keyboard.hwnd().map(|hwnd| hwnd.0 as usize) else {
+            return;
+        };
+        self.resolve_diagnostic_selection(ctx, move || {
+            let purpose = file_picker::Purpose::RestoreLogTimelineBundle(archive.clone());
+            let Some(parent) = file_picker::pick(owner, purpose)? else {
+                return Ok(None);
+            };
+            let unpacked =
+                bundle::unpack_in_parent(&archive, &parent.path, &TransferCancel::default())?;
+            Ok(Some(Selection::RestoredLogTimeline(unpacked.report)))
+        });
+        self.diagnostics_recent.status = Some("Restoring portable SSH log timeline…".into());
     }
 
     fn browse_packet_excerpts(&mut self, path: PathBuf, ctx: &ComponentContext<Self>) {
