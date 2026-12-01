@@ -1976,6 +1976,19 @@ if ($linked.ok -and $linked.result.has_more) {
 }
 ```
 
+Use `pack-ssh-log-timeline` to carry the timeline and its original snapshots in one `.w11timelinebundle` file.
+Packing requires the full set of original snapshots or verified replacements. Unpacking checks the stored
+checksums and restores the snapshots in source order with a timeline that can be opened in Diagnostics.
+
+```powershell
+w11term-cli pack-ssh-log-timeline incident.w11timeline --output-file incident.w11timelinebundle
+$restored = w11term-cli unpack-ssh-log-timeline incident.w11timelinebundle --output-dir 'restored incident' | ConvertFrom-Json
+w11term --open-health-log-timeline $restored.result.report
+```
+
+The unpack receipt includes the new `result.directory`, `result.report`, and the ordered `result.sources`
+paths. Choose a new directory in an existing parent folder.
+
 #### SSH log comparison JSON
 
 Generate the same report without a running window using `w11term-cli compare-ssh-logs BEFORE AFTER` or `w11term-cli compare-ssh-logs ARCHIVE`. Output goes to stdout by default. `--output-file PATH` saves a new file atomically and prints a JSON receipt. Exit code `1` reports errors on stderr.

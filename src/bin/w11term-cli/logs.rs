@@ -17,6 +17,8 @@ use w11term::{
 
 #[path = "logs/search.rs"]
 pub(super) mod search;
+#[path = "logs/timeline_bundle.rs"]
+pub(super) mod timeline_bundle;
 
 pub(super) const VERB: &str = "compare-ssh-logs";
 pub(super) const HELP: &str = concat!(

@@ -150,6 +150,14 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         logs::UNPACK_VERB => (logs::UNPACK_HELP, logs::unpack),
         logs::search::VERB => (logs::search::HELP, logs::search::run),
         logs::search::RELINK_VERB => (logs::search::RELINK_HELP, logs::search::relink),
+        logs::timeline_bundle::PACK_VERB => (
+            logs::timeline_bundle::PACK_HELP,
+            logs::timeline_bundle::pack,
+        ),
+        logs::timeline_bundle::UNPACK_VERB => (
+            logs::timeline_bundle::UNPACK_HELP,
+            logs::timeline_bundle::unpack,
+        ),
         packet_capture::INSPECT_VERB => {
             (packet_capture::INSPECT_HELP, packet_capture::inspect_file)
         }

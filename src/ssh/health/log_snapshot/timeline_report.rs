@@ -12,10 +12,13 @@ use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    io::{self, BufReader, Write},
+    fs::File,
+    io::{self, BufReader, Read, Write},
     num::NonZeroUsize,
     path::{Path, PathBuf},
 };
+
+pub mod bundle;
 
 pub const FORMAT: &str = "w11term-ssh-log-timeline-v1";
 pub const MAX_SOURCES: usize = 32;
@@ -181,26 +184,36 @@ impl Report {
             );
         }
         for (index, path) in replacements {
-            verify_replacement(
-                path,
-                &self.files[*index],
-                self.timeline.iter().filter(|hit| hit.file_index == *index),
-                cancel,
-            )
-            .with_context(|| format!("Verifying replacement for timeline source index {index}"))?;
+            self.verified_source(*index, path, cancel)
+                .with_context(|| {
+                    format!("Verifying replacement for timeline source index {index}")
+                })?;
         }
         let mut report = self.clone();
         for (index, path) in replacements {
-            report.files[*index].path.clone_from(path);
-            for hit in report
-                .timeline
-                .iter_mut()
-                .filter(|hit| hit.file_index == *index)
-            {
-                hit.path.clone_from(path);
-            }
+            report.set_source_path(*index, path.clone());
         }
         Ok(report)
+    }
+
+    fn set_source_path(&mut self, index: usize, path: PathBuf) {
+        for hit in self
+            .timeline
+            .iter_mut()
+            .filter(|hit| hit.file_index == index)
+        {
+            hit.path.clone_from(&path);
+        }
+        self.files[index].path = path;
+    }
+
+    fn verified_source(&self, index: usize, path: &Path, cancel: &TransferCancel) -> Result<File> {
+        verify_replacement(
+            path,
+            &self.files[index],
+            self.timeline.iter().filter(|hit| hit.file_index == index),
+            cancel,
+        )
     }
 
     pub fn continuation(&self) -> Option<(&SavedSearch, Key)> {
@@ -243,7 +256,12 @@ impl Report {
         Ok(search(&paths, &request, &pattern, cancel)?.into_report(&query, &request, offset))
     }
 
-    pub fn write(&self, mut output: impl Write) -> io::Result<()> {
+    pub fn write(&self, output: impl Write) -> io::Result<()> {
+        self.validate().map_err(io::Error::other)?;
+        self.write_json(output)
+    }
+
+    fn write_json(&self, mut output: impl Write) -> io::Result<()> {
         #[derive(Serialize)]
         struct Envelope<'a> {
             version: u32,
@@ -253,7 +271,6 @@ impl Report {
             error: Option<&'static str>,
         }
 
-        self.validate().map_err(io::Error::other)?;
         let ok = self.failed_files == 0;
         serde_json::to_writer(
             &mut output,
@@ -269,24 +286,36 @@ impl Report {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
-        #[derive(Deserialize)]
-        struct Envelope {
-            result: Report,
-        }
-
         let file = open_read_only(path).context("Opening the SSH log timeline report")?;
         let metadata = file.metadata()?;
         ensure!(
             metadata.is_file() && metadata.len() <= MAX_REPORT_BYTES,
             "Choose a regular SSH log timeline report up to 256 MiB"
         );
-        let Envelope { result } = serde_json::from_reader(BufReader::new(file))
-            .context("Reading the SSH log timeline report")?;
+        let result = Self::read_json(BufReader::new(file))?;
         result.validate()?;
         Ok(result)
     }
 
+    fn read_json(input: impl Read) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct Envelope {
+            result: Report,
+        }
+        let Envelope { result } =
+            serde_json::from_reader(input).context("Reading the SSH log timeline report")?;
+        Ok(result)
+    }
+
     fn validate(&self) -> Result<()> {
+        ensure!(
+            self.files.iter().all(|file| file.path.is_absolute()),
+            "Timeline source paths must be absolute"
+        );
+        self.validate_content()
+    }
+
+    fn validate_content(&self) -> Result<()> {
         ensure!(
             self.format == FORMAT,
             "Unsupported SSH log timeline report format"
@@ -300,10 +329,6 @@ impl Report {
                 && self.timeline.len() as u64 <= self.match_count
                 && self.entry_offset.checked_add(self.timeline.len()).is_some(),
             "Invalid timeline match count"
-        );
-        ensure!(
-            self.files.iter().all(|file| file.path.is_absolute()),
-            "Timeline source paths must be absolute"
         );
         ensure!(
             self.failed_files

@@ -14,6 +14,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::{
     collections::BinaryHeap,
+    fs::File,
     num::NonZeroUsize,
     path::{Path, PathBuf},
 };
@@ -159,7 +160,7 @@ pub(in crate::ssh::health::log_snapshot) fn verify_replacement<'a>(
     source: &Source,
     hits: impl Iterator<Item = &'a Hit>,
     cancel: &TransferCancel,
-) -> Result<()> {
+) -> Result<File> {
     let mut scan = SnapshotScan::open(path, TimeWindow::default(), true, cancel)?;
     let coverage = &scan.coverage;
     ensure!(
@@ -211,7 +212,7 @@ pub(in crate::ssh::health::log_snapshot) fn verify_replacement<'a>(
             .is_none_or(|count| count == scan.coverage.retained_lines),
         "The chosen snapshot has different retained coverage"
     );
-    Ok(())
+    Ok(scan.input.reader.into_inner())
 }
 
 type Matches = BinaryHeap<(Key, String)>;

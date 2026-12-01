@@ -1390,6 +1390,170 @@ fn cli_relink_rejects_the_entire_batch_if_any_replacement_is_invalid() {
 }
 
 #[test]
+fn portable_timeline_restores_snapshot_bytes_and_resumes_in_a_new_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    prepare_timeline_for_cli_resume(path);
+    let initial = fs::read(path.join("initial.w11timeline")).unwrap();
+    let expected = ["first.txt", "next.txt"].map(|name| fs::read(path.join(name)).unwrap());
+
+    let pack = || {
+        run_verb(
+            path,
+            "pack-ssh-log-timeline",
+            &[
+                "initial.w11timeline",
+                "--output-file",
+                "incident.w11timelinebundle",
+            ],
+        )
+    };
+    let packed = report(pack());
+    assert_eq!(packed["result"]["source_count"], 2);
+    let archive = fs::read(path.join("incident.w11timelinebundle")).unwrap();
+    let original_path = path.join("first.txt");
+    let original_path = serde_json::to_string(&original_path).unwrap();
+    assert!(
+        !archive
+            .windows(original_path.len())
+            .any(|bytes| bytes == original_path.as_bytes())
+    );
+    assert_eq!(pack().status.code(), Some(1));
+    assert_eq!(
+        fs::read(path.join("incident.w11timelinebundle")).unwrap(),
+        archive
+    );
+
+    fs::rename(path.join("first.txt"), path.join("moved-first")).unwrap();
+    fs::rename(path.join("next.txt"), path.join("moved-next")).unwrap();
+    let unpack = || {
+        run_verb(
+            path,
+            "unpack-ssh-log-timeline",
+            &[
+                "incident.w11timelinebundle",
+                "--output-dir",
+                "new incident folder",
+            ],
+        )
+    };
+    let restored = report(unpack());
+    let result = &restored["result"];
+    let directory = Path::new(result["directory"].as_str().unwrap());
+    let timeline = Path::new(result["report"].as_str().unwrap());
+    assert_eq!(timeline, directory.join("timeline.w11timeline"));
+    let mut report_json: Value = serde_json::from_slice(&initial).unwrap();
+    for (index, bytes) in expected.into_iter().enumerate() {
+        let source = Path::new(result["sources"][index].as_str().unwrap());
+        assert_eq!(source.parent(), Some(directory));
+        assert_eq!(fs::read(source).unwrap(), bytes);
+        report_json["result"]["files"][index]["path"] = result["sources"][index].clone();
+    }
+    report_json["result"]["timeline"][0]["path"] = result["sources"][0].clone();
+    let restored_json = fs::read(timeline).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&restored_json).unwrap(),
+        report_json
+    );
+
+    let resumed = report(run_verb(
+        path,
+        "resume-ssh-log-timeline",
+        &[timeline.to_str().unwrap()],
+    ));
+    assert_eq!(resumed["result"]["entry_offset"], 1);
+    assert_eq!(
+        resumed["result"]["timeline"][0]["text"],
+        "2026-11-01T08:30:00Z ERROR second"
+    );
+    assert_eq!(
+        resumed["result"]["timeline"][1]["text"],
+        "2026-11-01T08:30:00Z ERROR third"
+    );
+    assert_eq!(
+        resumed["result"]["timeline"][2]["text"],
+        "2026-11-01T08:30:04Z ERROR fourth"
+    );
+    assert!(resumed["result"]["next_after_entry"].is_null());
+
+    assert_eq!(unpack().status.code(), Some(1));
+    assert_eq!(fs::read(timeline).unwrap(), restored_json);
+}
+
+#[test]
+fn portable_timeline_rejects_bad_archives_and_does_not_publish_partial_output() {
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path();
+    prepare_timeline_for_cli_resume(path);
+    report(run_verb(
+        path,
+        "pack-ssh-log-timeline",
+        &[
+            "initial.w11timeline",
+            "--output-file",
+            "valid.w11timelinebundle",
+        ],
+    ));
+    let valid = fs::read(path.join("valid.w11timelinebundle")).unwrap();
+    let mut corrupt = valid.clone();
+    *corrupt.last_mut().unwrap() ^= 0x01;
+    let mut trailing = valid.clone();
+    trailing.push(0);
+    for (bytes, expected) in [
+        (corrupt.as_slice(), "checksum does not match"),
+        (&valid[..valid.len() - 1], "length does not match"),
+        (trailing.as_slice(), "length does not match"),
+    ] {
+        fs::write(path.join("invalid.w11timelinebundle"), bytes).unwrap();
+        let output = run_verb(
+            path,
+            "unpack-ssh-log-timeline",
+            &["invalid.w11timelinebundle", "--output-dir", "restored"],
+        );
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            error["error"].as_str().unwrap().contains(expected),
+            "{error}"
+        );
+        assert!(!path.join("restored").exists());
+        assert!(fs::read_dir(path).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".w11term-log-timeline-")
+        }));
+    }
+
+    let anchor = path.join("first.txt");
+    let changed = fs::read_to_string(&anchor)
+        .unwrap()
+        .replace("ERROR first", "ERROR changed");
+    fs::write(anchor, changed).unwrap();
+    let output = run_verb(
+        path,
+        "pack-ssh-log-timeline",
+        &[
+            "initial.w11timeline",
+            "--output-file",
+            "rejected.w11timelinebundle",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("does not match the saved entry")
+    );
+    assert!(!path.join("rejected.w11timelinebundle").exists());
+}
+
+#[test]
 fn compares_first_entry_timing_in_ranged_snapshots_and_archives() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

@@ -56,6 +56,12 @@ $saved = & $Cli @searchArgs | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or !$saved.ok -or ![FixtureDialog]::SameFile($report, $saved.result.path)) {
     throw 'CLI did not save the timeline at the requested path'
 }
+$bundlePath = Join-Path $State 'incident.w11timelinebundle'
+$bundleReceipt = & $Cli pack-ssh-log-timeline $report --output-file $bundlePath | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$bundleReceipt.ok) { throw 'Could not pack the saved timeline' }
+$restoreFolder = Join-Path $State 'restored incident'
+$restoreReceipt = & $Cli unpack-ssh-log-timeline $bundlePath --output-dir $restoreFolder | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$restoreReceipt.ok) { throw 'Could not unpack the saved timeline' }
 $app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log-timeline',('"' + $report + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -272,6 +278,16 @@ try {
     Click-Timeline 'Inspect timeline entry 50'
     $null = Wait-Until 'saved context remains available after moving the source' {
         (Read-NativeDocumentText (Find-Element 'Timeline source context')) -like '*untimestamped source context*application failure*retry detail*'
+    }
+    Click-Timeline 'Return to diagnostics overview'
+    Click-Timeline ('Open saved diagnostic' + [char]0x2026)
+    $picker = Wait-OwnedDialog 'Open saved diagnostic'
+    Enter-OpenDialogPath $picker $restoreReceipt.result.report
+    $null = Wait-Until 'open the timeline from the portable bundle' { [FixtureDialog]::ClickButton($picker, 1) }
+    Click-Timeline 'Continue SSH log search'
+    $null = Wait-Until 'the unpacked report continues through its own snapshots' {
+        (Find-Element ("Entries 14{0}14" -f $dash)) -and
+            (Find-Element ("14 matching entries {0} 2 source files {0} 0 failed" -f $dot))
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
