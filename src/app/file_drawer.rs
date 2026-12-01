@@ -3678,6 +3678,7 @@ impl TerminalApp {
                         | log_document::Action::Read(..)
                         | log_document::Action::Jumped(_)
                         | log_document::Action::MatchesSaved(_)
+                        | log_document::Action::MatchResultsReady(_)
                 )
                 | Listed(..)
                 | LinkTargetListed(..)

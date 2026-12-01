@@ -1,6 +1,6 @@
 use super::{MATCH_CONTEXT, PAGE_LINES, Query, TimestampFormat, results::Cursor};
 use crate::app::{
-    log_index::{Index, LINE_LIMIT},
+    log_index::{Index, LINE_LIMIT, MatchLines},
     log_text,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -15,8 +15,6 @@ use w11term::{
     sftp::TransferCancel,
     ssh::health::log_snapshot::text::{log_line, write_log},
 };
-
-const WORD_BITS: usize = u64::BITS as usize;
 
 pub(super) struct Snapshot {
     index: Mutex<Index>,
@@ -100,8 +98,7 @@ impl Snapshot {
             .lock()
             .map_err(|_| anyhow::anyhow!("Log index unavailable"))?;
         let mut matches = Matches {
-            words: vec![0; self.len.div_ceil(WORD_BITS)],
-            count: 0,
+            lines: MatchLines::new(self.len),
             pattern,
         };
         index.visit_lines(0..self.len, LINE_LIMIT, cancel, |line, bytes, clipped| {
@@ -110,8 +107,7 @@ impl Snapshot {
                     .pattern
                     .is_match(&timestamps.for_line(&log_line(bytes)))
             {
-                matches.words[line / WORD_BITS] |= 1 << (line % WORD_BITS);
-                matches.count += 1;
+                matches.lines.insert(line);
             }
             Ok(())
         })?;
@@ -129,7 +125,7 @@ impl Snapshot {
             .lock()
             .map_err(|_| anyhow::anyhow!("Log index unavailable"))?;
         for cursor in cursors {
-            let line = cursor.hit.line;
+            let line = cursor.line;
             ensure!(line < self.len, "The matching log line is unavailable");
             index.visit_lines(line..line + 1, LINE_LIMIT, cancel, |_, bytes, clipped| {
                 ensure!(!clipped, "A matching log line was shortened");
@@ -173,7 +169,7 @@ impl Snapshot {
                 LINE_LIMIT,
                 &TransferCancel::default(),
                 |line, bytes, clipped| {
-                    if matches.contains(line) {
+                    if matches.lines.contains(line) {
                         ensure!(!clipped, "A matching log line was shortened");
                         let text = log_line(bytes);
                         writeln!(
@@ -188,7 +184,7 @@ impl Snapshot {
                 },
             )
             .map_err(io::Error::other)?;
-        if written != matches.count {
+        if written != matches.lines.len() {
             return Err(io::Error::other("The original log matches are unavailable"));
         }
         Ok(())
@@ -196,56 +192,8 @@ impl Snapshot {
 }
 
 pub struct Matches {
-    // A broad search can match every line. Keep one bit per line and recover
-    // the byte offset only for the match currently being displayed.
-    words: Vec<u64>,
-    pub(super) count: usize,
+    pub(super) lines: MatchLines,
     pub(super) pattern: Regex,
-}
-
-impl Matches {
-    fn contains(&self, line: usize) -> bool {
-        self.words
-            .get(line / WORD_BITS)
-            .is_some_and(|word| word & (1 << (line % WORD_BITS)) != 0)
-    }
-
-    pub(super) fn first(&self) -> Option<usize> {
-        self.next_from(0)
-    }
-
-    pub(super) fn adjacent(&self, line: usize, forward: bool) -> Option<usize> {
-        if forward {
-            return self.next_from(line + 1);
-        }
-        let before = line.checked_sub(1)?;
-        let block = before / WORD_BITS;
-        let mask = u64::MAX >> (WORD_BITS - 1 - before % WORD_BITS);
-        let word = self.words[block] & mask;
-        if word != 0 {
-            return Some(block * WORD_BITS + (WORD_BITS - 1 - word.leading_zeros() as usize));
-        }
-        self.words[..block]
-            .iter()
-            .rposition(|word| *word != 0)
-            .map(|block| {
-                block * WORD_BITS + (WORD_BITS - 1 - self.words[block].leading_zeros() as usize)
-            })
-    }
-
-    fn next_from(&self, start: usize) -> Option<usize> {
-        let block = start / WORD_BITS;
-        let word = self.words.get(block)? & (u64::MAX << (start % WORD_BITS));
-        if word != 0 {
-            return Some(block * WORD_BITS + word.trailing_zeros() as usize);
-        }
-        let next = block + 1;
-        self.words[next..]
-            .iter()
-            .position(|word| *word != 0)
-            .map(|offset| next + offset)
-            .map(|block| block * WORD_BITS + self.words[block].trailing_zeros() as usize)
-    }
 }
 
 fn read_page(index: &Index, first: usize, cancel: &TransferCancel) -> Result<Page> {
@@ -306,15 +254,15 @@ mod tests {
             match_case: true,
         };
         let matches = snapshot.find(&query, TimestampFormat::Windows, &cancel)?;
-        assert_eq!(matches.count, 4);
-        assert_eq!(matches.first(), Some(63));
-        assert_eq!(matches.adjacent(63, true), Some(64));
-        assert_eq!(matches.adjacent(64, true), Some(516_129));
-        assert_eq!(matches.adjacent(516_129, true), Some(LINES - 1));
-        assert_eq!(matches.adjacent(LINES - 1, true), None);
-        assert_eq!(matches.adjacent(516_129, false), Some(64));
-        assert_eq!(matches.adjacent(64, false), Some(63));
-        assert_eq!(matches.adjacent(63, false), None);
+        assert_eq!(matches.lines.len(), 4);
+        assert_eq!(matches.lines.first(), Some(63));
+        assert_eq!(matches.lines.adjacent(63, true), Some(64));
+        assert_eq!(matches.lines.adjacent(64, true), Some(516_129));
+        assert_eq!(matches.lines.adjacent(516_129, true), Some(LINES - 1));
+        assert_eq!(matches.lines.adjacent(LINES - 1, true), None);
+        assert_eq!(matches.lines.adjacent(516_129, false), Some(64));
+        assert_eq!(matches.lines.adjacent(64, false), Some(63));
+        assert_eq!(matches.lines.adjacent(63, false), None);
         cancel.cancel();
         assert!(
             snapshot

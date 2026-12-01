@@ -565,6 +565,8 @@ Choose **Open full log…** from the file actions, search results, or a paused t
 
 After finding a match, choose **Save matches…** beside **Find** to write a local UTF-8 report. It includes the SSH endpoint, remote path, search options, and matching lines from every page with their original line numbers. The report uses the selected timestamp format and the snapshot available when the save dialog opens. It records any lines skipped by the 64 KiB search limit.
 
+Choose **Show matches** to browse the captured file's matching lines. Select a line to see its surrounding entries, then choose **Back to matches** to return to the same results page. Resuming follow clears the list so a later search uses the new capture.
+
 Enter a line number next to the displayed range and choose **Go to line** to highlight that line. An out-of-range number leaves the current page visible and reports the available range. Like paging or searching, jumping to a line pauses follow.
 
 Choose **Follow log** to jump to the end and read appended bytes as the log grows. **Pause follow** keeps your current position while checks for new output continue. Paging or searching also pauses follow. A shorter file or a changed byte sample at the saved boundaries marks a log change. Resuming follow after such a change opens the current file and restarts line numbering. The viewer uses a temporary local file and supports up to 256 MiB. Very long lines are shortened for display, and lines over 64 KiB are skipped during search. The lightweight **Follow tail** view continues to work for larger files.

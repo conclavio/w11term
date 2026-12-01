@@ -17,6 +17,7 @@ $winter = '2026-01-01T00:05:00.001020300Z'
 $summer = '2026-07-01T00:05:00.001020300Z'
 $saveMatches = 'Save matches' + [char]0x2026
 $dot = ' ' + [char]0xb7 + ' '
+$dash = [char]0x2013
 $source = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
 $endpoint = "$($source.user)@$($source.host):$($source.port)"
 
@@ -148,6 +149,24 @@ try {
     Click 'Previous match'
     Wait-Log 'early marker'
 
+    Click 'Show matches'
+    $null = Wait-Until 'the results list includes both distant matches' {
+        (Find-Element "Matches 1${dash}2 of 2") -and (Find-Element 'Open matching line 1' $button) -and
+            (Find-Element 'Open matching line 9999' $button)
+    }
+    Click 'Open matching line 9999'
+    $null = Wait-Until 'selecting a result opens the matching line in context' {
+        Find-Element 'Match on line 9999'
+    }
+    Wait-Log 'heartbeat number 9998'
+    Wait-Log 'end-of-log'
+    Click 'Back to matches'
+    $null = Wait-Until 'the results remain available before export' {
+        Find-Element "Matches 1${dash}2 of 2"
+    }
+    Click 'Open matching line 1'
+    Wait-Log 'early marker'
+    Click 'Back to matches'
     Click $saveMatches
     $dialog = Wait-OwnedDialog 'Save SSH log matches'
     $delta = ((1..26 | ForEach-Object { "$summer live append $_" }) -join "`n") +
@@ -165,6 +184,7 @@ try {
     if ($rows -cne $expectedRows) {
         throw "The report omitted a match on another page or included live output: $rows"
     }
+    Click 'Back to log'
 
     Click 'Next page'
     Wait-Log 'heartbeat number 49'
@@ -177,6 +197,28 @@ try {
     Wait-Log 'early marker'
     if (Find-Element 'Pause follow' $button) { throw 'The log started following while paused' }
 
+    Search 'missing from the capture'
+    $null = Wait-Until 'an empty search leaves no browsable matches' {
+        $show = Find-Element 'Show matches' $button
+        $show -and !$show.Current.IsEnabled -and (Find-Element 'No matching line in this snapshot')
+    }
+    Search 'heartbeat number'
+    Click 'Show matches'
+    $null = Wait-Until 'a new search creates its own results list' {
+        (Find-Element "Matches 1${dash}12 of 9997") -and (Find-Element 'Open matching line 2' $button) -and
+            !(Find-Element 'Open matching line 1' $button)
+    }
+    Click 'Next results'
+    $null = Wait-Until 'the second match results page opens' {
+        Find-Element "Matches 13${dash}24 of 9997"
+    }
+    Click 'Open matching line 15'
+    Wait-Log 'heartbeat number 15'
+    Click 'Back to matches'
+    $null = Wait-Until 'back restores the same results page after opening context' {
+        (Find-Element "Matches 13${dash}24 of 9997") -and (Find-Element 'Open matching line 15' $button)
+    }
+    Click 'Back to log'
     Click 'Follow log'
     Wait-Log ((Shown-Time $summer) + ' live append 26')
     $null = Wait-Until 'the last line was brought into the viewport' {

@@ -37,6 +37,9 @@ struct Scan {
 
 type LogReader = Take<BufReader<File>>;
 
+mod matches;
+pub(super) use matches::MatchLines;
+
 impl Scan {
     fn consume(&mut self, bytes: &[u8], offsets: &mut Vec<u64>, reject_nul: bool) -> Result<()> {
         for (i, &byte) in bytes.iter().enumerate() {
@@ -207,12 +210,11 @@ impl Index {
     pub(super) fn visit_matching_prefix(
         &self,
         end: u64,
-        query: &Query,
+        pattern: &regex::Regex,
         timestamps: TimestampFormat,
         cancel: &TransferCancel,
         mut visit: impl FnMut(usize, &str) -> Result<()>,
     ) -> Result<()> {
-        let regex = query.compile()?;
         let mut reader = self.reader_prefix(end)?;
         let mut bytes = Vec::new();
         let mut line = 0;
@@ -221,7 +223,7 @@ impl Index {
             if !read_line(&mut reader, &mut bytes, LINE_LIMIT, cancel)? {
                 let decoded = String::from_utf8_lossy(&bytes);
                 let text = timestamps.for_line(&decoded);
-                if regex.is_match(&text) {
+                if pattern.is_match(&text) {
                     visit(line, &text)?;
                 }
             }
@@ -261,16 +263,7 @@ impl Index {
             // Replace stray non-UTF-8 and control bytes for display. Search
             // uses the source bytes decoded as UTF-8 with the same replacement.
             let text = String::from_utf8_lossy(&bytes);
-            let mut row = text
-                .chars()
-                .map(|ch| {
-                    if ch != '\t' && ch.is_control() {
-                        '�'
-                    } else {
-                        ch
-                    }
-                })
-                .collect::<String>();
+            let mut row = super::log_text::visible_text(&text);
             if clipped {
                 row.push('…');
             }
@@ -424,10 +417,16 @@ mod tests {
             Some(199)
         );
         let mut hits = Vec::new();
-        index.visit_matching_prefix(index.scan.bytes, &regex, timestamps, &cancel, |line, _| {
-            hits.push(line);
-            Ok(())
-        })?;
+        index.visit_matching_prefix(
+            index.scan.bytes,
+            &regex.compile()?,
+            timestamps,
+            &cancel,
+            |line, _| {
+                hits.push(line);
+                Ok(())
+            },
+        )?;
         assert_eq!(hits, [200, 999_999]);
         cancel.cancel();
         assert!(
@@ -459,7 +458,7 @@ mod tests {
         let mut rows = Vec::new();
         index.visit_matching_prefix(
             end,
-            &query,
+            &query.compile()?,
             TimestampFormat::Server,
             &cancel,
             |line, text| {

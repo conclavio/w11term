@@ -16,6 +16,18 @@ const INFO: Color = Color::rgb(131, 211, 181);
 
 pub(super) const LINE_CONTEXT: usize = 2;
 
+pub(super) fn visible_text(text: &str) -> String {
+    text.chars()
+        .map(|ch| {
+            if ch != '\t' && ch.is_control() {
+                '�'
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
 pub(super) fn line_index(text: &str, first: usize, len: usize) -> Result<usize, String> {
     let text = text.trim();
     let number = if text.bytes().all(|byte| byte.is_ascii_digit()) {

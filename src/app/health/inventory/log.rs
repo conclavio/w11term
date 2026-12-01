@@ -147,29 +147,30 @@ impl SearchHits {
     fn len(&self) -> usize {
         match self {
             Self::InMemory(hits) => hits.len(),
-            Self::Indexed(hits) => hits.count,
+            Self::Indexed(hits) => hits.lines.len(),
         }
     }
 
     fn first(&self) -> Option<results::Cursor> {
         let hit = match self {
             Self::InMemory(hits) => hits.first().copied(),
-            Self::Indexed(hits) => hits.first().map(Hit::at_line),
+            Self::Indexed(hits) => hits.lines.first().map(Hit::at_line),
         }?;
-        Some(results::Cursor { index: 0, hit })
+        Some(results::Cursor {
+            index: 0,
+            line: hit.line,
+            byte: hit.byte,
+        })
     }
 
     fn adjacent(&self, current: results::Cursor, forward: bool) -> Option<results::Cursor> {
-        let index = if forward {
-            current.index + 1
-        } else {
-            current.index.checked_sub(1)?
-        };
-        let hit = match self {
-            Self::InMemory(hits) => hits.get(index).copied(),
-            Self::Indexed(hits) => hits.adjacent(current.hit.line, forward).map(Hit::at_line),
-        }?;
-        Some(results::Cursor { index, hit })
+        current.adjacent(forward, |index| match self {
+            Self::InMemory(hits) => hits.get(index).map(|hit| (hit.line, hit.byte)),
+            Self::Indexed(hits) => hits
+                .lines
+                .adjacent(current.line, forward)
+                .map(|line| (line, 0)),
+        })
     }
 }
 
@@ -203,7 +204,11 @@ impl Matches {
     }
 
     fn focus(&self, line: usize, text: &str) -> Option<Hit> {
-        let mut hit = self.selected?.hit;
+        let cursor = self.selected?;
+        let mut hit = Hit {
+            line: cursor.line,
+            byte: cursor.byte,
+        };
         if hit.line != line {
             return None;
         }
@@ -361,7 +366,11 @@ impl Document {
     }
 
     fn selected(&self) -> Option<Hit> {
-        Some(self.matches.as_ref()?.selected?.hit)
+        let cursor = self.matches.as_ref()?.selected?;
+        Some(Hit {
+            line: cursor.line,
+            byte: cursor.byte,
+        })
     }
 
     fn reveal_match(&mut self, ctx: &ComponentContext<TerminalApp>) {
@@ -395,7 +404,7 @@ impl Document {
         let timestamps = self.timestamps;
         ctx.spawn_background_with_rejection(
             move |_| {
-                let page = results::Page::load(first, &hits, &lines, timestamps, &cancel)
+                let page = results::load(first, &hits, &lines, timestamps, &cancel)
                     .map_err(|error| format!("{error:#}"));
                 message(super::Action::Document(
                     visit,
@@ -823,7 +832,7 @@ impl Document {
                             "Match {} of {} · line {}",
                             selected.index + 1,
                             matches.hits.len(),
-                            self.snapshot.first + selected.hit.line + 1
+                            self.snapshot.first + selected.line + 1
                         )),
                         self.save_button(SaveKind::Matches, save_allowed, ctx),
                     )),

@@ -1,5 +1,6 @@
 use super::*;
-use crate::app::log_index::{Direction, Index, PAGE_LINES, Page, Stats};
+use crate::app::log_index::{Direction, Index, LINE_LIMIT, MatchLines, PAGE_LINES, Page, Stats};
+use crate::app::log_results::{self, Cursor};
 use crate::app::log_text::{self, Query, TimestampFormat};
 use std::{
     cell::OnceCell,
@@ -22,6 +23,11 @@ pub enum Action {
     MatchCase(bool),
     LocalTimestamps(bool),
     Find,
+    ShowMatchResults,
+    CloseMatchResults,
+    MatchResultsPage(bool),
+    MatchResultsReady(Result<Arc<ListedMatches>, String>),
+    OpenMatchResult(usize),
     SaveMatches,
     MatchesSaved(Option<String>),
     LineInput(String),
@@ -52,6 +58,16 @@ struct Snapshot {
     version: LogVersion,
 }
 
+pub struct ListedMatches {
+    matches: Arc<Matches>,
+    page: log_results::Page,
+}
+
+struct Matches {
+    lines: MatchLines,
+    pattern: regex::Regex,
+}
+
 pub(super) struct Document {
     path: String,
     snapshot: Option<Snapshot>,
@@ -61,6 +77,8 @@ pub(super) struct Document {
     selected_line: Option<usize>,
     query: Query,
     active_query: Option<Query>,
+    match_list: Option<Arc<ListedMatches>>,
+    show_match_list: bool,
     timestamps: TimestampFormat,
     working: bool,
     saving_matches: bool,
@@ -93,6 +111,8 @@ impl Document {
                 selected_line: None,
                 query: Query::default(),
                 active_query: None,
+                match_list: None,
+                show_match_list: false,
                 timestamps: TimestampFormat::default(),
                 working: true,
                 saving_matches: false,
@@ -222,6 +242,36 @@ impl Document {
         }
     }
 
+    fn clear_match_list(&mut self) {
+        self.match_list = None;
+        self.show_match_list = false;
+    }
+
+    fn read_match_list(
+        &mut self,
+        snapshot: Snapshot,
+        previous: Option<(Arc<Matches>, Cursor)>,
+        request: Request<'_>,
+    ) {
+        let query = self.query.clone();
+        let timestamps = self.timestamps;
+        self.pause_follow();
+        self.show_match_list = true;
+        self.working = true;
+        self.status = Some("Reading matching lines…".into());
+        request.spawn(
+            move |cancel| {
+                Action::MatchResultsReady(report(
+                    ListedMatches::read(&snapshot, &query, timestamps, previous, cancel)
+                        .map(Arc::new),
+                ))
+            },
+            Action::MatchResultsReady(Err(
+                "Log search results worker unavailable. Try again.".into()
+            )),
+        );
+    }
+
     fn accept(&mut self, loaded: &Loaded, request: &Request<'_>) {
         let initial = self.snapshot.is_none();
         let replaced = matches!(loaded.change, LogChange::Replaced | LogChange::Truncated);
@@ -279,10 +329,17 @@ impl Document {
                 self.saving_matches = false;
                 self.status = status;
             }
-            Action::Query(text) if text != self.query.text => self.query.text = text,
-            Action::Regex(value) if value != self.query.regex => self.query.regex = value,
+            Action::Query(text) if text != self.query.text => {
+                self.clear_match_list();
+                self.query.text = text;
+            }
+            Action::Regex(value) if value != self.query.regex => {
+                self.clear_match_list();
+                self.query.regex = value;
+            }
             Action::MatchCase(value) if value != self.query.match_case => {
-                self.query.match_case = value
+                self.clear_match_list();
+                self.query.match_case = value;
             }
             Action::Query(_) | Action::Regex(_) | Action::MatchCase(_) => return,
             Action::LineInput(text) if text != self.line_input => self.line_input = text,
@@ -296,6 +353,7 @@ impl Document {
                     TimestampFormat::Server
                 };
                 self.active_query = None;
+                self.clear_match_list();
                 self.status = None;
                 if let Some(page) = &mut self.page {
                     Arc::make_mut(page).matched = None;
@@ -312,6 +370,7 @@ impl Document {
                 self.following = enabled;
                 self.jump_pending = enabled;
                 if enabled {
+                    self.clear_match_list();
                     request
                         .context
                         .sender()
@@ -367,12 +426,46 @@ impl Document {
                     Err(error) => Some(error),
                 };
             }
+            Action::MatchResultsReady(result) => {
+                self.working = false;
+                self.status = None;
+                if self.show_match_list {
+                    match result {
+                        Ok(list) => self.match_list = Some(list),
+                        Err(error) => self.status = Some(error),
+                    }
+                }
+            }
             _ if self.working => return,
+            Action::CloseMatchResults => {
+                self.show_match_list = false;
+                self.status = self
+                    .page
+                    .as_ref()
+                    .and_then(|page| page.matched)
+                    .map(|line| format!("Match on line {}", line + 1));
+            }
+            Action::ShowMatchResults if self.has_current_match() || self.match_list.is_some() => {
+                if self.match_list.is_some() {
+                    self.show_match_list = true;
+                    self.status = None;
+                } else if let Some(snapshot) = self.snapshot.clone() {
+                    self.read_match_list(snapshot, None, request);
+                }
+            }
+            Action::MatchResultsPage(forward) if self.show_match_list => {
+                if let Some((snapshot, list)) = self.snapshot.clone().zip(self.match_list.as_ref())
+                    && let Some(cursor) = list.page.adjacent(forward)
+                {
+                    self.read_match_list(snapshot, Some((list.matches.clone(), cursor)), request);
+                }
+            }
             action => {
                 let (Some(snapshot), Some(page)) = (self.snapshot.as_ref(), self.page.as_ref())
                 else {
                     return;
                 };
+                let index = snapshot.index.clone();
                 let position = page.matched.unwrap_or(page.first);
                 let mut target = None;
                 let operation = match action {
@@ -398,7 +491,22 @@ impl Document {
                     Action::Find if !self.query.text.is_empty() => {
                         let query = self.query.clone();
                         self.active_query = Some(query.clone());
+                        self.clear_match_list();
+                        if let Some(page) = &mut self.page {
+                            Arc::make_mut(page).matched = None;
+                        }
                         Read::Find(query, Direction::First, 0)
+                    }
+                    Action::OpenMatchResult(index) if self.show_match_list => {
+                        let Some(cursor) = self
+                            .match_list
+                            .as_ref()
+                            .and_then(|list| list.page.cursor(index))
+                        else {
+                            return;
+                        };
+                        self.show_match_list = false;
+                        Read::Matched(cursor.line)
                     }
                     Action::PreviousMatch | Action::NextMatch => {
                         let Some(query) = self
@@ -417,28 +525,39 @@ impl Document {
                     }
                     _ => return,
                 };
-                let index = snapshot.index.clone();
-                let timestamps = self.timestamps;
-                self.following = false;
-                self.jump_pending = false;
-                self.scroll_pending = false;
-                self.working = true;
-                self.status = Some(
-                    match operation {
-                        Read::Page(_) => "Reading page…",
-                        Read::Find(..) => "Searching whole snapshot…",
-                    }
-                    .into(),
-                );
-                request.spawn(
-                    move |cancel| {
-                        Action::Read(report(operation.run(&index, timestamps, cancel)), target)
-                    },
-                    rejected_read(),
-                );
+                self.read(operation, target, index, request);
             }
         }
         self.view.take();
+    }
+
+    fn pause_follow(&mut self) {
+        self.following = false;
+        self.jump_pending = false;
+        self.scroll_pending = false;
+    }
+
+    fn read(
+        &mut self,
+        operation: Read,
+        target: Option<usize>,
+        index: Arc<Mutex<Index>>,
+        request: Request<'_>,
+    ) {
+        let timestamps = self.timestamps;
+        self.pause_follow();
+        self.working = true;
+        self.status = Some(
+            match operation {
+                Read::Page(_) | Read::Matched(_) => "Reading page…",
+                Read::Find(..) => "Searching whole snapshot…",
+            }
+            .into(),
+        );
+        request.spawn(
+            move |cancel| Action::Read(report(operation.run(&index, timestamps, cancel)), target),
+            rejected_read(),
+        );
     }
 
     fn has_current_match(&self) -> bool {
@@ -450,8 +569,14 @@ impl Document {
             && self.active_query.as_ref() == Some(&self.query)
     }
 
+    fn can_save_matches(&self) -> bool {
+        !self.working
+            && !self.saving_matches
+            && (self.has_current_match() || (self.show_match_list && self.match_list.is_some()))
+    }
+
     pub(super) fn capture_matches(&mut self, endpoint: String) -> Option<MatchExport> {
-        if self.saving_matches || !self.has_current_match() {
+        if !self.can_save_matches() {
             return None;
         }
         let snapshot = self.snapshot.clone()?;
@@ -484,6 +609,12 @@ impl Document {
                         .is_enabled(enabled)
                         .on_click(context.callback(move |_| dispatch(action.clone())))
                         .content(label)
+                };
+                let match_button = |label, glyph, enabled, action: Action| {
+                    crate::app::title_tools::button(label)
+                        .is_enabled(enabled)
+                        .on_click(context.callback(move |_| dispatch(action.clone())))
+                        .content(FontIcon::new().glyph(glyph))
                 };
                 let ready = self.snapshot.is_some() && !self.working;
                 let source = format!("{}@{}:{} · {}", ssh.user, ssh.host, ssh.port, self.path);
@@ -563,58 +694,105 @@ impl Document {
                                     ),
                                     button(
                                         SAVE_MATCHES,
-                                        more_matches && !self.saving_matches,
+                                        self.can_save_matches(),
                                         Action::SaveMatches,
                                     ),
                                 )),
                         ),
-                        KeyedView::new(
-                            "matches",
-                            StackPanel::new()
-                                .orientation(Orientation::Horizontal)
-                                .spacing(6.0)
-                                .children((
-                                    button("Previous match", more_matches, Action::PreviousMatch),
-                                    button("Next match", more_matches, Action::NextMatch),
-                                    button(
-                                        if self.following {
-                                            "Pause follow"
-                                        } else {
-                                            "Follow log"
-                                        },
-                                        self.timer.is_some() && (self.following || !self.working),
-                                        Action::SetFollow(!self.following),
-                                    ),
-                                )),
-                        ),
-                        KeyedView::new(
-                            "range",
-                            log_text::line_navigation(
-                                &summary,
-                                "sftp-log-range",
-                                &self.line_input,
-                                ready && snapshot.stats.lines != 0,
-                                context.callback(move |text| dispatch(Action::LineInput(text))),
-                                context.callback(move |_| dispatch(Action::GoToLine)),
-                            ),
-                        ),
-                        KeyedView::new(
-                            format!("page-{}-{:?}", page.first, self.selected_line),
-                            page_view(page, self.timestamps, self.selected_line, &self.end),
-                        ),
-                        KeyedView::new(
-                            "navigation",
-                            StackPanel::new()
-                                .orientation(Orientation::Horizontal)
-                                .spacing(6.0)
-                                .children((
-                                    button("First page", previous, Action::FirstPage),
-                                    button("Previous page", previous, Action::PreviousPage),
-                                    button("Next page", next, Action::NextPage),
-                                    button("Last page", next, Action::LastPage),
-                                )),
-                        ),
                     ]);
+                    if self.show_match_list {
+                        fields.push(KeyedView::new(
+                            "back-to-log",
+                            button("Back to log", ready, Action::CloseMatchResults),
+                        ));
+                        if let Some(list) = &self.match_list {
+                            fields.push(KeyedView::new(
+                                "matching-lines",
+                                list.page.view(
+                                    list.matches.lines.len(),
+                                    0,
+                                    ready,
+                                    move |index| dispatch(Action::OpenMatchResult(index)),
+                                    move |forward| dispatch(Action::MatchResultsPage(forward)),
+                                    context,
+                                ),
+                            ));
+                        } else if ready {
+                            fields.push(KeyedView::new(
+                                "retry-list",
+                                button("Retry", more_matches, Action::ShowMatchResults),
+                            ));
+                        }
+                    } else {
+                        fields.extend([
+                            KeyedView::new(
+                                "matches",
+                                StackPanel::new()
+                                    .orientation(Orientation::Horizontal)
+                                    .spacing(6.0)
+                                    .children((
+                                        match_button(
+                                            "Previous match",
+                                            "\u{e76b}",
+                                            more_matches,
+                                            Action::PreviousMatch,
+                                        ),
+                                        match_button(
+                                            "Next match",
+                                            "\u{e76c}",
+                                            more_matches,
+                                            Action::NextMatch,
+                                        ),
+                                        button(
+                                            if self.match_list.is_some() {
+                                                "Back to matches"
+                                            } else {
+                                                "Show matches"
+                                            },
+                                            more_matches || (ready && self.match_list.is_some()),
+                                            Action::ShowMatchResults,
+                                        ),
+                                        button(
+                                            if self.following {
+                                                "Pause follow"
+                                            } else {
+                                                "Follow log"
+                                            },
+                                            self.timer.is_some()
+                                                && (self.following || !self.working),
+                                            Action::SetFollow(!self.following),
+                                        ),
+                                    )),
+                            ),
+                            KeyedView::new(
+                                "range",
+                                log_text::line_navigation(
+                                    &summary,
+                                    "sftp-log-range",
+                                    &self.line_input,
+                                    ready && snapshot.stats.lines != 0,
+                                    context.callback(move |text| dispatch(Action::LineInput(text))),
+                                    context.callback(move |_| dispatch(Action::GoToLine)),
+                                ),
+                            ),
+                            KeyedView::new(
+                                format!("page-{}-{:?}", page.first, self.selected_line),
+                                page_view(page, self.timestamps, self.selected_line, &self.end),
+                            ),
+                            KeyedView::new(
+                                "navigation",
+                                StackPanel::new()
+                                    .orientation(Orientation::Horizontal)
+                                    .spacing(6.0)
+                                    .children((
+                                        button("First page", previous, Action::FirstPage),
+                                        button("Previous page", previous, Action::PreviousPage),
+                                        button("Next page", next, Action::NextPage),
+                                        button("Last page", next, Action::LastPage),
+                                    )),
+                            ),
+                        ]);
+                    }
                     if snapshot.stats.long_lines != 0 {
                         fields.push(KeyedView::new(
                             "long-lines",
@@ -676,6 +854,85 @@ impl Document {
     }
 }
 
+impl ListedMatches {
+    fn read(
+        snapshot: &Snapshot,
+        query: &Query,
+        timestamps: TimestampFormat,
+        previous: Option<(Arc<Matches>, Cursor)>,
+        cancel: &TransferCancel,
+    ) -> Result<Self> {
+        let index = snapshot
+            .index
+            .lock()
+            .map_err(|_| anyhow!("Log index unavailable"))?;
+        let (matches, first) = if let Some(previous) = previous {
+            previous
+        } else {
+            let pattern = query.compile()?;
+            let mut lines = MatchLines::new(snapshot.stats.lines);
+            index.visit_matching_prefix(
+                snapshot.version.bytes,
+                &pattern,
+                timestamps,
+                cancel,
+                |line, _| {
+                    ensure!(
+                        line <= snapshot.stats.lines,
+                        "The log changed during search"
+                    );
+                    lines.insert(line - 1);
+                    Ok(())
+                },
+            )?;
+            let line = lines.first().context("No matching line in this snapshot")?;
+            (
+                Arc::new(Matches { lines, pattern }),
+                Cursor {
+                    index: 0,
+                    line,
+                    byte: 0,
+                },
+            )
+        };
+        let page = log_results::Page::read(
+            first,
+            |current, forward| {
+                current.adjacent(forward, |_| {
+                    matches
+                        .lines
+                        .adjacent(current.line, forward)
+                        .map(|line| (line, 0))
+                })
+            },
+            |cursors| {
+                let mut rows = Vec::with_capacity(cursors.len());
+                for &cursor in cursors {
+                    let line = cursor.line;
+                    index.visit_lines(
+                        line..line + 1,
+                        LINE_LIMIT,
+                        cancel,
+                        |_, bytes, clipped| {
+                            ensure!(!clipped, "A matching log line was shortened");
+                            let decoded = String::from_utf8_lossy(bytes);
+                            let text = timestamps.for_line(&decoded);
+                            let hit = matches
+                                .pattern
+                                .find(&text)
+                                .context("The matching log line is unavailable")?;
+                            rows.push(log_results::Row::new(cursor, &text, hit.start()));
+                            Ok(())
+                        },
+                    )?;
+                }
+                Ok(rows)
+            },
+        )?;
+        Ok(Self { matches, page })
+    }
+}
+
 pub(super) struct MatchExport {
     endpoint: String,
     path: String,
@@ -727,7 +984,7 @@ impl MatchExport {
             .map_err(|_| anyhow!("Log index unavailable"))?
             .visit_matching_prefix(
                 self.snapshot.version.bytes,
-                &self.query,
+                &self.query.compile()?,
                 self.timestamps,
                 &TransferCancel::default(),
                 |line, text| {
@@ -770,6 +1027,7 @@ impl Request<'_> {
 
 enum Read {
     Page(usize),
+    Matched(usize),
     Find(Query, Direction, usize),
 }
 
@@ -783,6 +1041,11 @@ impl Read {
         let index = index.lock().map_err(|_| anyhow!("Log index unavailable"))?;
         let page = match self {
             Self::Page(line) => index.page(line, None, cancel)?,
+            Self::Matched(line) => index.page(
+                line.saturating_sub(log_text::LINE_CONTEXT),
+                Some(line),
+                cancel,
+            )?,
             Self::Find(query, direction, line) => {
                 let Some(hit) = index.find(&query, direction, line, timestamps, cancel)? else {
                     if matches!(direction, Direction::First) {
