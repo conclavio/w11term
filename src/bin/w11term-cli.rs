@@ -407,6 +407,7 @@ async fn main() -> ExitCode {
         println!("{}", logs::CHECK_HELP);
         println!("{}", logs::UNPACK_HELP);
         println!("{}", logs::search::HELP);
+        println!("{}", logs::search::BATCH_HELP);
         println!("{}", log_capture::SERVICE_RUNS_HELP);
         println!("{}", log_capture::COMPARE_SERVICE_RUNS_HELP);
         println!("{}", log_capture::HELP);

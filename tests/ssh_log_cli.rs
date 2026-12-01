@@ -5,7 +5,7 @@ use std::{
     path::Path,
     process::{Command, Output},
 };
-use w11term::ssh::health::log_snapshot::archive;
+use w11term::ssh::health::log_snapshot::{Header, archive};
 
 fn run(directory: &Path, args: &[&str]) -> Output {
     run_verb(directory, "compare-ssh-logs", args)
@@ -282,6 +282,155 @@ fn saved_log_search_rejects_invalid_input_before_reporting_results() {
         (&["overflow.txt", "log"], "line count is out of range"),
     ] {
         let output = run_verb(path, "search-ssh-log", args);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(reply["ok"], false);
+        assert!(reply["error"].as_str().unwrap().contains(error), "{reply}");
+    }
+}
+
+#[test]
+fn searches_journal_and_sftp_snapshots_together_with_per_file_context_and_cursors() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_snapshot(
+        &path.join("journal log.txt"),
+        "300 earlier live lines dropped\n",
+        "unrelated\n2026-11-01T08:30:00Z disk failed\nkeep this context\ndisk failed again",
+    );
+    let mut sftp = Vec::new();
+    Header::write_sftp_preamble(&mut sftp, "tester@peer:2222", "/var/log/app.log").unwrap();
+    sftp.extend(b"2026-11-01T09:30:00Z DISK FAILED\r\nsubsequent context");
+    fs::write(path.join("sftp.txt"), sftp).unwrap();
+    write_snapshot(&path.join("empty-results.txt"), "", "disk recovered");
+
+    let reply = report(run_verb(
+        path,
+        "search-ssh-logs",
+        &[
+            "journal log.txt",
+            "sftp.txt",
+            "empty-results.txt",
+            "--regex",
+            "--original-timestamps",
+            "--limit",
+            "1",
+            "--context",
+            "1",
+            "disk fail[ea]d",
+        ],
+    ));
+    assert_eq!(reply["version"], w11term::control::VERSION);
+    assert_eq!(reply["ok"], true);
+    let result = &reply["result"];
+    assert_eq!(result["match_count"], 3);
+    assert_eq!(result["failed_files"], 0);
+    let results = result["files"].as_array().unwrap();
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0]["path"], "journal log.txt");
+    assert_eq!(results[0]["dropped_lines"], 300);
+    assert_eq!(results[0]["match_count"], 2);
+    assert_eq!(results[0]["next_after_line"], 302);
+    assert_eq!(
+        results[0]["matches"],
+        serde_json::json!([
+            {"line": 302, "text": "2026-11-01T08:30:00Z disk failed"}
+        ])
+    );
+    assert_eq!(
+        results[0]["context"][0]["lines"][2]["text"],
+        "keep this context"
+    );
+    assert_eq!(results[1]["path"], "sftp.txt");
+    assert_eq!(results[1]["endpoint"], "tester@peer:2222");
+    assert_eq!(results[1]["source"], "SFTP log /var/log/app.log");
+    assert_eq!(
+        results[1]["matches"],
+        serde_json::json!([
+            {"line": 1, "text": "2026-11-01T09:30:00Z DISK FAILED"}
+        ])
+    );
+    assert!(results[1]["next_after_line"].is_null());
+    assert_eq!(
+        results[1]["context"][0]["lines"][1]["text"],
+        "subsequent context"
+    );
+    assert_eq!(results[2]["path"], "empty-results.txt");
+    assert_eq!(results[2]["matches"], serde_json::json!([]));
+    assert_eq!(results[2]["context"], serde_json::json!([]));
+}
+
+#[test]
+fn reports_unreadable_batch_inputs_and_continues_to_later_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    fs::write(path.join("raw.txt"), "missing snapshot header\n").unwrap();
+    write_snapshot(&path.join("later.txt"), "", "--disk failed\n--DISK failed");
+    let missing = r"missing folder\lost.txt";
+    let output = run_verb(
+        path,
+        "search-ssh-logs",
+        &[
+            missing,
+            "raw.txt",
+            "later.txt",
+            "--match-case",
+            "--",
+            "--disk",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["ok"], false);
+    assert!(reply["error"].is_string());
+    let result = &reply["result"];
+    assert_eq!(result["failed_files"], 2);
+    assert_eq!(result["match_count"], 1);
+    assert_eq!(result["files"][0]["path"], missing);
+    assert!(
+        result["files"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("Opening the SSH log snapshot")
+    );
+    assert_eq!(result["files"][1]["path"], "raw.txt");
+    assert!(
+        result["files"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("Choose an exported SSH log snapshot")
+    );
+    assert_eq!(result["files"][2]["path"], "later.txt");
+    assert_eq!(
+        result["files"][2]["matches"],
+        serde_json::json!([
+            {"line": 1, "text": "--disk failed"}
+        ])
+    );
+}
+
+#[test]
+fn validates_batch_search_options_before_writing_the_report() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut too_many = vec!["snapshot.txt"; 33];
+    too_many.push("test");
+    for (args, error) in [
+        (&["test"][..], "Provide SSH log snapshot paths"),
+        (&["snapshot.txt", "--regex", "["], "Invalid log search"),
+        (
+            &["snapshot.txt", "--after-line", "1", "test"],
+            "resume from --after-line",
+        ),
+        (
+            &["snapshot.txt", "--context", "21", "test"],
+            "--context cannot exceed",
+        ),
+        (too_many.as_slice(), "Search up to 32 SSH log snapshots"),
+    ] {
+        let output = run_verb(path, "search-ssh-logs", args);
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
         let reply: Value = serde_json::from_slice(&output.stderr).unwrap();

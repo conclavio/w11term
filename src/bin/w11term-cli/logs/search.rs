@@ -3,9 +3,10 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use std::{
     collections::HashSet,
-    io::{BufRead, BufReader, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write},
     ops::RangeInclusive,
     path::Path,
+    process::ExitCode,
 };
 use w11term::{
     sftp::TransferCancel,
@@ -24,12 +25,19 @@ pub(crate) const HELP: &str = concat!(
     "The result limit defaults to 50 and accepts 1 through 200. ",
     "Use --context with 1 through 20 lines on each side of a match."
 );
+pub(crate) const BATCH_VERB: &str = "search-ssh-logs";
+pub(crate) const BATCH_HELP: &str = concat!(
+    "w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] ",
+    "[--limit N] [--context N] [--] TEXT\n",
+    "Searches up to 32 saved SSH logs offline and reports each file's matches or error in input order. ",
+    "The match limit applies to each file."
+);
+const MAX_SNAPSHOTS: usize = 32;
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 200;
 const MAX_CONTEXT_LINES: usize = 20;
 
-struct Options<'a> {
-    path: &'a Path,
+struct Options {
     query: Query,
     timestamps: TimestampFormat,
     after_line: usize,
@@ -37,21 +45,15 @@ struct Options<'a> {
     context_lines: Option<usize>,
 }
 
-fn parse(args: &[String]) -> Result<Options<'_>> {
-    let (path, rest) = args
-        .split_first()
-        .filter(|(path, _)| !path.is_empty() && !path.starts_with("--"))
-        .context("Provide an SSH log snapshot path")?;
-    let (text, flags) = rest.split_last().context("Provide text to find")?;
+fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
     let quoted = flags.last().is_some_and(|flag| flag == "--");
     ensure!(
         !text.is_empty() && (quoted || !text.starts_with("--")),
         "Provide text to find, using -- before text starting with --"
     );
     let mut options = Options {
-        path: Path::new(path),
         query: Query {
-            text: text.clone(),
+            text: text.to_owned(),
             ..Query::default()
         },
         timestamps: TimestampFormat::Windows,
@@ -74,7 +76,8 @@ fn parse(args: &[String]) -> Result<Options<'_>> {
             "--regex" => options.query.regex = true,
             "--match-case" => options.query.match_case = true,
             "--original-timestamps" => options.timestamps = TimestampFormat::Server,
-            "--after-line" => options.after_line = positive_integer()?,
+            "--after-line" if verb == VERB => options.after_line = positive_integer()?,
+            "--after-line" => bail!("Use {VERB} with one snapshot to resume from --after-line"),
             "--limit" => {
                 options.limit = positive_integer()?;
                 ensure!(
@@ -90,7 +93,7 @@ fn parse(args: &[String]) -> Result<Options<'_>> {
                 );
                 options.context_lines = Some(radius);
             }
-            _ => bail!("Unknown option {flag} for {VERB}"),
+            _ => bail!("Unknown option {flag} for {verb}"),
         }
     }
     Ok(options)
@@ -133,9 +136,93 @@ struct ContextLine {
 }
 
 pub(crate) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
-    let options = parse(args)?;
+    let (path, rest) = args
+        .split_first()
+        .filter(|(path, _)| !path.is_empty() && !path.starts_with("--"))
+        .context("Provide an SSH log snapshot path")?;
+    let (text, flags) = rest.split_last().context("Provide text to find")?;
+    let options = parse(text, flags, VERB)?;
     let pattern = options.query.compile().context("Invalid log search")?;
-    let (file, header) = open_snapshot_file(options.path)?;
+    offline::write_reply(stdout, search_file(Path::new(path), &options, &pattern)?)
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum FileReport<'a> {
+    Searched {
+        path: &'a str,
+        #[serde(flatten)]
+        report: SearchReport,
+    },
+    Failed {
+        path: &'a str,
+        error: String,
+    },
+}
+
+pub(crate) fn run_batch(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
+    let (text, inputs) = args.split_last().context("Provide text to find")?;
+    let option_start = inputs
+        .iter()
+        .position(|arg| arg.starts_with("--"))
+        .unwrap_or(inputs.len());
+    let (paths, flags) = inputs.split_at(option_start);
+    ensure!(
+        !paths.is_empty() && paths.iter().all(|path| !path.is_empty()),
+        "Provide SSH log snapshot paths before the search options"
+    );
+    ensure!(
+        paths.len() <= MAX_SNAPSHOTS,
+        "Search up to {MAX_SNAPSHOTS} SSH log snapshots per command"
+    );
+    let options = parse(text, flags, BATCH_VERB)?;
+    let pattern = options.query.compile().context("Invalid log search")?;
+
+    // Serialize one file at a time so the result limit and context buffers
+    // do not multiply the memory requirement by the number of input files.
+    let mut output = BufWriter::new(stdout);
+    let version = w11term::control::VERSION;
+    write!(output, r#"{{"version":{version},"result":{{"files":["#)?;
+    let mut match_count = 0u64;
+    let mut failed_files = 0;
+    for (index, path) in paths.iter().enumerate() {
+        let file = match search_file(Path::new(path), &options, &pattern) {
+            Ok(report) => {
+                match_count += report.match_count as u64;
+                FileReport::Searched { path, report }
+            }
+            Err(error) => {
+                failed_files += 1;
+                FileReport::Failed {
+                    path,
+                    error: format!("{error:#}"),
+                }
+            }
+        };
+        if index != 0 {
+            output.write_all(b",")?;
+        }
+        serde_json::to_writer(&mut output, &file)?;
+    }
+    let ok = failed_files == 0;
+    write!(
+        output,
+        r#"],"match_count":{match_count},"failed_files":{failed_files}}},"ok":{ok}"#
+    )?;
+    if !ok {
+        output.write_all(br#","error":"One or more SSH log snapshots could not be searched""#)?;
+    }
+    writeln!(output, "}}")?;
+    output.flush()?;
+    Ok(if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+fn search_file(path: &Path, options: &Options, pattern: &regex::Regex) -> Result<SearchReport> {
+    let (file, header) = open_snapshot_file(path)?;
     let mut reader = BufReader::with_capacity(LINE_LIMIT, file);
     reader.seek(SeekFrom::Start(header.body_offset))?;
 
@@ -191,7 +278,7 @@ pub(crate) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
             &cancel,
         )?);
     }
-    offline::write_reply(stdout, report)
+    Ok(report)
 }
 
 fn context_ranges(report: &SearchReport, radius: usize) -> Vec<RangeInclusive<usize>> {

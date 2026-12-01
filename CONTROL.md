@@ -1912,6 +1912,22 @@ Use `--context N` to include 1 to 20 lines before and after each returned match.
 
 Excerpt text uses the selected timestamp format and is limited to 2 KiB per line, with an ellipsis and `shortened: true` if clipped. Lines over the search limit can appear as shortened context. The `matches` array and `next_after_line` keep their usual format. A search without matches returns an empty `context` array when requested.
 
+#### Search several saved SSH logs
+
+`w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] [--limit N] [--context N] [--] TEXT` applies a single search to up to 32 saved logs offline. List the snapshot paths before the search options. The match limit and context apply separately to each capture.
+
+```powershell
+$search = w11term-cli search-ssh-logs 'web journal.txt' 'app-log.txt' --regex --limit 5 --context 2 'request .* failed' | ConvertFrom-Json
+$hit = $search.result.files | Where-Object { $_.matches.Count -gt 0 } | Select-Object -First 1
+if ($hit) {
+    w11term --open-health-log $hit.path --line $hit.matches[0].line
+}
+```
+
+`result.files` lists each supplied `path` in input order, with the same matches, context, and coverage fields as the single-file search. A failed file has a `path` and an `error`. The command keeps searching later files. The completed report is written to stdout with `result.failed_files` and the total `result.match_count` from successful searches. Any failed file sets `ok` to false and exits with code 1. An invalid query or option exits with code 1 and reports the error on stderr before opening files.
+
+To continue a truncated result, run `search-ssh-log` on that file with its `next_after_line` as `--after-line`.
+
 #### SSH log comparison JSON
 
 Generate the same report without a running window using `w11term-cli compare-ssh-logs BEFORE AFTER` or `w11term-cli compare-ssh-logs ARCHIVE`. Output goes to stdout by default. `--output-file PATH` saves a new file atomically and prints a JSON receipt. Exit code `1` reports errors on stderr.
