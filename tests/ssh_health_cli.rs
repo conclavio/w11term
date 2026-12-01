@@ -33,6 +33,156 @@ fn check_history(directory: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn checks_saved_process_storage_peaks_with_directional_coverage() {
+    use std::{num::NonZeroU32, time::Duration};
+    use w11term::ssh::health::process_io::{
+        StorageInterval,
+        history::{Observation, Report, Status},
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let old = DateTime::parse_from_rfc3339("2026-11-01T01:59:58-07:00").unwrap();
+    let new = DateTime::parse_from_rfc3339("2026-11-01T01:00:08-08:00").unwrap();
+    let sample = |time, elapsed_ms, read, write| {
+        Some(Observation::new(
+            time,
+            StorageInterval {
+                elapsed: Duration::from_millis(elapsed_ms),
+                read,
+                write,
+            },
+        ))
+    };
+    let mut before = std::array::from_fn(|_| None);
+    before[19] = sample(old, 5000, Some(0), Some(8192));
+    before[21] = sample(old, 5000, Some(1024), None);
+    before[23] = sample(new, 5000, Some(1024), Some(4096));
+    Report::new(
+        ("before.example", "dev", 22),
+        (NonZeroU32::new(42).unwrap(), 700),
+        new,
+        Status::Paused,
+        before,
+    )
+    .write(fs::File::create(dir.join("before file.json")).unwrap())
+    .unwrap();
+    let mut after = std::array::from_fn(|_| None);
+    after[18] = sample(old, 5000, Some(0), None);
+    after[21] = sample(old, 5125, Some(4096), Some(0));
+    after[23] = sample(new, 5000, Some(2048), None);
+    Report::new(
+        ("after.example", "runner", 2222),
+        (NonZeroU32::new(43).unwrap(), 800),
+        new,
+        Status::Stopped,
+        after,
+    )
+    .write(fs::File::create(dir.join("after.json")).unwrap())
+    .unwrap();
+
+    let check = |flags: &[&str], code| {
+        let mut args = vec!["before file.json", "after.json"];
+        args.extend_from_slice(flags);
+        let result = run(dir, "check-ssh-process-storage-history", &args);
+        assert_eq!(
+            result.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let passed = check(&["--max-read-peak-increase-bps", "3072"], 0);
+    assert_eq!(passed["kind"], "w11term-ssh-process-storage-history-check");
+    assert_eq!(passed["schema_version"], 1);
+    assert_eq!(passed["bucket_count"], 24);
+    assert_eq!(passed["outcome"], "passed");
+    assert_eq!(passed["before"]["endpoint"]["host"], "before.example");
+    assert_eq!(passed["after"]["endpoint"]["port"], 2222);
+    assert_eq!(passed["after"]["process"]["start_time_ticks"], 800);
+    assert_eq!(passed["after"]["status"], "stopped");
+    let read = &passed["checks"][0];
+    assert_eq!(read["direction"], "read");
+    assert_eq!(read["before"]["measured_buckets"], 3);
+    assert_eq!(read["before"]["peak"]["seconds_before_latest_interval"], 0);
+    assert_eq!(read["after"]["measured_buckets"], 3);
+    assert_eq!(read["after"]["peak"]["seconds_before_latest_interval"], 10);
+    assert_eq!(read["after"]["peak"]["interval_seconds"], 5.125);
+    assert_eq!(read["after"]["peak"]["bytes_per_second"], 4096);
+    assert_eq!(read["observed_peak_increase_bytes_per_second"], 3072);
+    let peak = DateTime::parse_from_rfc3339(read["after"]["peak"]["sampled_at"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(peak, old);
+    assert_eq!(*peak.offset(), *old.with_timezone(&Local).offset());
+
+    let uncertain = check(&["--max-write-peak-increase-bps", "0"], 1);
+    assert_eq!(uncertain["outcome"], "inconclusive");
+    let write = &uncertain["checks"][0];
+    assert_eq!(write["after"]["measured_buckets"], 1);
+    assert_eq!(write["after"]["peak"]["bytes_per_second"], 0);
+    assert_eq!(write["reason"], "insufficient-samples");
+    assert_eq!(write["observed_peak_increase_bytes_per_second"], 0);
+    let one_sample = check(
+        &["--max-write-peak-increase-bps", "0", "--min-samples", "1"],
+        0,
+    );
+    assert_eq!(one_sample["outcome"], "passed");
+
+    let receipt = check(
+        &[
+            "--max-read-peak-increase-bps",
+            "3071",
+            "--max-write-peak-increase-bps",
+            "0",
+            "--output-file",
+            "budget result.json",
+        ],
+        2,
+    );
+    assert_eq!(receipt["ok"], true);
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.join("budget result.json")).unwrap()).unwrap();
+    assert_eq!(saved["outcome"], "exceeded");
+    assert_eq!(saved["checks"][0]["outcome"], "exceeded");
+    assert_eq!(saved["checks"][1]["outcome"], "inconclusive");
+}
+
+#[test]
+fn rejects_invalid_process_storage_limits_and_reports() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let args = ["before.json", "after.json"];
+    let invalid = |extra: &[&str], expected: &str| {
+        let mut args = args.to_vec();
+        args.extend_from_slice(extra);
+        let output = run(dir, "check-ssh-process-storage-history", &args);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let report: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(report["ok"], false);
+        assert!(
+            report["error"].as_str().unwrap().contains(expected),
+            "{report}"
+        );
+    };
+    invalid(&[], "Specify at least one peak increase limit");
+    invalid(
+        &["--max-read-peak-increase-bps", "0", "--min-samples", "0"],
+        "--min-samples requires a count from 1 to 24",
+    );
+    invalid(
+        &["--max-read-peak-increase-bps", "18446744073709551616"],
+        "--max-read-peak-increase-bps requires a nonnegative integer",
+    );
+    fs::write(dir.join("before.json"), b"{}").unwrap();
+    invalid(
+        &["--max-read-peak-increase-bps", "0"],
+        "Opening the Before process storage I/O history",
+    );
+}
+
+#[test]
 fn checks_saved_descriptor_history_from_separate_reports_and_a_bundle() {
     const BOOT: &str = "90a364b8-a5d7-405f-8d04-920a94650d99";
     const TIME: &str = "2026-11-01T01:00:08.000-08:00";

@@ -1,4 +1,4 @@
-use super::StorageInterval;
+use super::{StorageDirection, StorageInterval};
 use crate::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS, saved::read_bounded};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, FixedOffset, SecondsFormat};
@@ -33,6 +33,13 @@ impl Observation {
     pub fn sample_time(&self) -> Result<DateTime<FixedOffset>> {
         DateTime::parse_from_rfc3339(&self.sampled_at).context("Invalid storage sample time")
     }
+
+    pub fn rate(&self, direction: StorageDirection) -> Option<u64> {
+        match direction {
+            StorageDirection::Read => self.read_bytes_per_second,
+            StorageDirection::Write => self.write_bytes_per_second,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -41,6 +48,17 @@ pub enum Status {
     Running,
     Paused,
     Stopped,
+}
+
+pub struct Coverage<'a> {
+    pub measured_buckets: usize,
+    pub peak: Option<Peak<'a>>,
+}
+
+pub struct Peak<'a> {
+    pub bytes_per_second: u64,
+    pub seconds_before_latest_interval: u64,
+    pub sample: &'a Observation,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -105,6 +123,31 @@ impl Report {
 
     pub fn saved_at(&self) -> Result<DateTime<FixedOffset>> {
         DateTime::parse_from_rfc3339(&self.saved_at).context("Invalid storage history save time")
+    }
+
+    pub fn coverage(&self, direction: StorageDirection) -> Coverage<'_> {
+        let mut measured_buckets = 0;
+        // An equal peak in a later bucket takes precedence.
+        let peak = self
+            .buckets
+            .iter()
+            .enumerate()
+            .filter_map(|(index, bucket)| {
+                let sample = bucket.as_ref()?;
+                let bytes_per_second = sample.rate(direction)?;
+                measured_buckets += 1;
+                Some(Peak {
+                    bytes_per_second,
+                    seconds_before_latest_interval: (HISTORY_SLOTS - 1 - index) as u64
+                        * self.bucket_seconds,
+                    sample,
+                })
+            })
+            .max_by_key(|peak| peak.bytes_per_second);
+        Coverage {
+            measured_buckets,
+            peak,
+        }
     }
 
     pub fn write(&self, output: impl Write) -> io::Result<()> {

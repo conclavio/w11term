@@ -1,9 +1,17 @@
 use super::{Target, comparable_interval, triage, units_per_second};
 use anyhow::{Context, Result, ensure};
+use serde::Serialize;
 use std::{num::NonZeroU32, time::Duration};
 use tokio::sync::oneshot;
 
 pub mod history;
+
+#[derive(Clone, Copy, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageDirection {
+    Read,
+    Write,
+}
 
 const PROBE: &str = concat!(
     "# w11term-health-process-io-v1\n",

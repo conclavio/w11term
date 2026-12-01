@@ -8,6 +8,8 @@ use w11term::ssh::health::{
 
 #[path = "health/descriptor.rs"]
 pub(super) mod descriptor;
+#[path = "health/process_storage_history.rs"]
+pub(super) mod process_storage_history;
 
 pub(super) const COMPARE_VERB: &str = "compare-ssh-health";
 pub(super) const COMPARE_HELP: &str = "w11term-cli compare-ssh-health (BEFORE AFTER | COMPARISON) [--format markdown|json] [--changes-only] [--output-file PATH]";

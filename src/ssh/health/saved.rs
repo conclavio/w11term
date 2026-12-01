@@ -14,7 +14,7 @@ mod compare;
 pub mod history;
 mod markdown;
 mod process_storage;
-pub use process_storage::StorageDirection;
+pub use super::process_io::StorageDirection;
 
 const KIND: &str = "w11term-ssh-health";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;

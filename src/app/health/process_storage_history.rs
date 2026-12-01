@@ -4,7 +4,10 @@ use w11term::{
     diagnostic_history::Kind,
     ssh::health::{
         HISTORY_SLOTS,
-        process_io::history::{Observation, Report, Status},
+        process_io::{
+            StorageDirection,
+            history::{Observation, Report, Status},
+        },
     },
 };
 
@@ -188,10 +191,8 @@ fn format_rate(rate: u64) -> String {
 type Series = [Option<u64>; HISTORY_SLOTS];
 
 fn series(points: &[Option<Observation>; HISTORY_SLOTS]) -> [Series; 2] {
-    [
-        std::array::from_fn(|index| points[index].as_ref()?.read_bytes_per_second),
-        std::array::from_fn(|index| points[index].as_ref()?.write_bytes_per_second),
-    ]
+    [StorageDirection::Read, StorageDirection::Write]
+        .map(|direction| std::array::from_fn(|index| points[index].as_ref()?.rate(direction)))
 }
 
 fn plot(label: &str, points: Series, scale: u64) -> Option<View> {
