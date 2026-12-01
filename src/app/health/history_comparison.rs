@@ -36,7 +36,7 @@ pub enum Action {
     Save(Arc<()>, Export),
     SaveDiskBudget(Arc<()>, Arc<budgets::Request>),
     OpenPeakJournal(peak_journal::Request),
-    ComparePeakJournals(peak_journal::PairRequest),
+    ComparePeakJournals(peak_journal::PairRequest, Option<String>),
 }
 
 pub enum Export {
@@ -175,6 +175,7 @@ pub struct Browser {
     selected: Option<usize>,
     list_revision: u64,
     budget_draft: Arc<Mutex<budgets::Draft>>,
+    journal_draft: Arc<Mutex<peak_journal::Draft>>,
 }
 
 impl Browser {
@@ -206,6 +207,7 @@ impl Browser {
             selected: None,
             list_revision: 0,
             budget_draft: Arc::default(),
+            journal_draft: Arc::default(),
         };
         browser.refilter();
         Ok(Box::new(browser))
@@ -475,7 +477,7 @@ impl Browser {
             ),
             KeyedView::new(
                 "peak-journal-comparison",
-                peak_journal::compare_button(self, app, id, export_idle, ctx),
+                peak_journal::compare_controls(self, app, id, export_idle, ctx),
             ),
         ];
         let sides = self.order.into_iter().enumerate().map(|(index, source)| {
@@ -852,8 +854,8 @@ impl TerminalApp {
                 );
             }
             Action::OpenPeakJournal(request) => self.open_comparison_peak_journal(request),
-            Action::ComparePeakJournals(request) => {
-                self.open_comparison_peak_journal_pair(request, ctx)
+            Action::ComparePeakJournals(request, unit) => {
+                self.open_comparison_peak_journal_pair(request, unit, ctx)
             }
         }
     }

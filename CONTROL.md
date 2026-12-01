@@ -2262,6 +2262,8 @@ The Windows comparison view offers **Journal around Before peak** and **Journal 
 
 **Compare peak journals** matches each peak's recorded host, account, and port to a separate or shared connected pane in the current window. It uses the active pane for a matching endpoint, otherwise that endpoint needs exactly one matching background pane. Capture leaves the selected pane in place. The tool channels read each range in displayed order using each capture's boot ID when present. The resulting log comparison supports message filtering, original entry inspection, and saving a portable `.w11log` bundle. **Back to history comparison** cancels an in-progress collection or restores the original measurement from a completed result.
 
+Set **Peak journal source** to **Service journal** and enter an exact service instance, such as `worker@demo.service`, to query that unit on both sides. The history comparison keeps this choice when you return from the logs.
+
 `same_boot` is true or false when both boot IDs were captured, and null when either is unavailable. The report includes `before_boot_id` and `after_boot_id` when known. With an older capture that lacks a boot ID, comparisons still use the recorded resource identifiers and the viewer and Markdown report identify the missing boot evidence.
 
 The JSON uses `disk_read_wait` and `disk_write_wait` in `microseconds`, and `disk_average_queue` in `thousandths_of_request`. The GUI and Markdown show waits in milliseconds and queue depth in requests.

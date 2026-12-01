@@ -508,13 +508,23 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
     };
     let other_root = other_remote.path();
     let other_window = "--since=@1782864315 --until=@1782864614.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6003";
+    let other_service = "--since=@1782864315 --until=@1782864614.999999 --unit='worker@demo.service' --boot=0b95c6a7b86942c89a3c061d23ac6003";
     fs::write(other_root.join("log-history-mode"), "journal-windows").unwrap();
     fs::write(other_root.join("log-history-trace"), "").unwrap();
     fs::write(other_root.join("pty-trace"), "").unwrap();
-    fs::write(other_root.join("log-history-journal-windows"), other_window).unwrap();
+    fs::write(
+        other_root.join("log-history-journal-windows"),
+        [other_window, other_service].join("\n"),
+    )
+    .unwrap();
     fs::write(
         other_root.join("log-history-journal-window-0"),
         "2026-07-01T00:07:45+0000 cross-host journal event\n",
+    )
+    .unwrap();
+    fs::write(
+        other_root.join("log-history-journal-window-1"),
+        "2026-07-01T00:07:45+0000 cross-host service event\n",
     )
     .unwrap();
     fs::write(root.join("log-history-mode"), "journal-windows").unwrap();
@@ -527,7 +537,21 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
         "--since=@1782864305 --until=@1782864604.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6001",
         "--since=@1782864320 --until=@1782864619.999999 --system",
     ];
-    fs::write(root.join("log-history-journal-windows"), windows.join("\n")).unwrap();
+    let service_window = "--since=@1782864305 --until=@1782864604.999999 --unit='worker@demo.service' --boot=0b95c6a7b86942c89a3c061d23ac6001";
+    fs::write(
+        root.join("log-history-journal-windows"),
+        windows
+            .into_iter()
+            .chain([service_window])
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("log-history-journal-window-5"),
+        "2026-07-01T00:07:35+0000 baseline service event\n",
+    )
+    .unwrap();
     fs::write(
         root.join("log-history-journal-window-2"),
         "2026-07-01T00:07:45+0000 higher-load peak event\n2026-07-01T00:07:46+0000 shared peak event\n",
@@ -622,13 +646,13 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
             (command, channel)
         })
         .unzip();
-    assert_eq!(channels.len(), windows.len() + 1);
+    assert_eq!(channels.len(), windows.len() + 2);
     let prefix = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso";
     assert_eq!(
         commands,
         windows
             .into_iter()
-            .chain([windows[3]])
+            .chain([windows[3], service_window])
             .map(|window| format!("{prefix} {window}"))
             .collect::<Vec<_>>()
     );
@@ -636,10 +660,12 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
     assert_eq!(shell.lines().count(), 1);
     let trace = fs::read_to_string(other_root.join("log-history-trace")).unwrap();
     let lines: Vec<_> = trace.lines().collect();
-    assert_eq!(lines.len(), 1);
-    let (channel, command) = lines[0].split_once(' ').unwrap();
-    assert_ne!(channel, shell.trim());
-    assert_eq!(command, format!("{prefix} {other_window}"));
+    assert_eq!(lines.len(), 2);
+    for (line, expected) in lines.into_iter().zip([other_window, other_service]) {
+        let (channel, command) = line.split_once(' ').unwrap();
+        assert_ne!(channel, shell.trim());
+        assert_eq!(command, format!("{prefix} {expected}"));
+    }
     server.abort();
     other_server.abort();
 }

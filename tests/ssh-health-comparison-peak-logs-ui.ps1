@@ -189,6 +189,29 @@ try {
     $null = Wait-Until 'the two-host Health comparison returns with journal access' {
         (Find-Element "After${separator}other-port.json") -and (Find-Element $comparePeaks $button)
     }
+    Select-NativeComboItem 'Peak journal source' 'Service journal' -Close
+    $service = Wait-Until 'the service unit field is available' {
+        Find-Element 'Peak journal service unit' $edit
+    }
+    $service.GetCurrentPattern($value).SetValue('worker*.service')
+    $null = Wait-Until 'wildcards cannot start journal capture' {
+        $compare = Find-Element $comparePeaks $button
+        $compare -and !$compare.Current.IsEnabled -and
+            (Find-Element 'Enter an exact systemd service instance.')
+    }
+    $service.GetCurrentPattern($value).SetValue('worker@demo.service')
+    Click-Comparison $comparePeaks
+    $serviceSummary = "1 new${separator}1 missing${separator}0 frequency changes${separator}0 unchanged"
+    $null = Wait-Until 'both scoped service journals are compared' {
+        (Find-Element $serviceSummary) -and (Find-Element 'Systemd journal for worker@demo.service') -and
+            (Find-Element 'cross-host service event')
+    }
+    Click-Comparison $back
+    $null = Wait-Until 'the service and measurement are retained after returning' {
+        $service = Find-Element 'Peak journal service unit' $edit
+        (Find-Element "After${separator}other-port.json") -and $service -and
+            $service.GetCurrentPattern($value).Current.Value -ceq 'worker@demo.service'
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

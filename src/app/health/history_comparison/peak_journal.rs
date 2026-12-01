@@ -5,6 +5,9 @@ use w11term::ssh::health::{
     saved::history::Side,
 };
 
+mod controls;
+pub(super) use controls::Draft;
+
 const LABELS: [&str; 2] = ["Journal around Before peak", "Journal around After peak"];
 
 pub struct Request {
@@ -15,6 +18,7 @@ pub struct Request {
     connection: Connection,
 }
 
+#[derive(Clone)]
 pub struct PairRequest {
     visit: Arc<()>,
     row: usize,
@@ -70,7 +74,7 @@ fn choose_connection(
     })
 }
 
-pub(super) fn compare_button(
+pub(super) fn compare_controls(
     browser: &Browser,
     app: &TerminalApp,
     row: usize,
@@ -80,22 +84,40 @@ pub(super) fn compare_button(
     let Some(pair) = pair(browser, app, row) else {
         return View::empty();
     };
-    let connections = pair.map(|target| target.connection);
-    let visit = browser.visit.clone();
-    let order = browser.order;
-    Button::new()
-        .horizontal_alignment(HorizontalAlignment::Left)
-        .style(ButtonStyle::Subtle)
-        .is_enabled(enabled)
-        .on_click(ctx.callback(move |_| {
-            message(Action::ComparePeakJournals(PairRequest {
-                visit: visit.clone(),
-                row,
-                order,
-                connections,
-            }))
-        }))
-        .content("Compare peak journals")
+    controls::view(
+        PairRequest {
+            visit: browser.visit.clone(),
+            row,
+            order: browser.order,
+            connections: pair.map(|target| target.connection),
+        },
+        &browser.journal_draft,
+        enabled,
+        ctx,
+    )
+}
+
+fn journal_options(
+    unit: Option<&str>,
+    boot: Option<JournalBootId>,
+    range: Option<LogRange>,
+) -> Options {
+    let boot = boot.map(|boot| boot.as_str().into());
+    let source = match unit {
+        Some(unit) => Source::Service {
+            unit: unit.into(),
+            boot,
+        },
+        None => Source::Journal {
+            severity: Default::default(),
+            boot,
+        },
+    };
+    Options {
+        source,
+        range: range.map(Into::into),
+        original_timestamps: false,
+    }
 }
 
 pub(super) fn button(
@@ -153,6 +175,7 @@ impl TerminalApp {
     pub(super) fn open_comparison_peak_journal_pair(
         &mut self,
         request: PairRequest,
+        unit: Option<String>,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(saved::ViewState::HistoryComparison(State::Ready(browser))) = &self.health.saved
@@ -172,6 +195,11 @@ impl TerminalApp {
         else {
             return;
         };
+        let windows =
+            pair.map(|target| journal_options(unit.as_deref(), target.boot, Some(target.range)));
+        if windows.iter().any(|options| options.validate().is_err()) {
+            return;
+        }
         let capture = |connection: Connection| {
             self.peak_journal_sessions()
                 .find(|session| session.pane_id == connection.pane)
@@ -184,14 +212,6 @@ impl TerminalApp {
                 capture(request.connections[1])?,
             ])
         })();
-        let windows = pair.map(|target| Options {
-            source: Source::Journal {
-                severity: Default::default(),
-                boot: target.boot.map(|boot| boot.as_str().into()),
-            },
-            range: Some(target.range.into()),
-            original_timestamps: false,
-        });
         self.compare_peak_health_logs(targets, windows, ctx);
     }
 
