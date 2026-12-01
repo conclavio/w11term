@@ -1,0 +1,114 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
+
+$before = Join-Path $State 'before.json'
+$after = Join-Path $State 'after.json'
+$dot = ' ' + [char]0xb7 + ' '
+$editor = [System.Windows.Automation.ControlType]::Edit
+$readLimit = 'Max read wait increase (ms)'
+$writeLimit = 'Max write wait increase (ms)'
+$queueLimit = 'Max average queue increase'
+$save = 'Save disk timing budget report' + [char]0x2026
+
+function Set-Field([string]$Name, [string]$Value) {
+    $field = Wait-Until "'$Name' is available" { Find-Element $Name $editor }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Value)
+}
+
+function Open-Disk([string]$Filter) {
+    Select-NativeComboItem 'History resource group' 'Disk I/O' -Close
+    Set-Field 'Filter history measurements' $Filter
+    Set-NativeExpansion 'Disk timing budgets' $true
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),
+    '--demo','--cols','100') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history',
+        '--file',$before,'--compare-with',$after)
+    if (!$opened.comparison) { throw 'Control did not open the Health comparison' }
+    Open-Disk "nvme0n1${dot}Read wait"
+    $null = Wait-Until 'empty budget on the requested disk' {
+        (Find-Element 'Device 259:0') -and (Find-Element 'Enter at least one disk timing limit.')
+    }
+
+    Set-Field $readLimit '7.6661'
+    $null = Wait-Until 'invalid precision blocks export' {
+        (Find-Element "$readLimit${dot}Use a nonnegative number with up to three decimal places.") -and
+            !(Find-Element $save $button)
+    }
+    Set-Field $readLimit '7.667'
+    Set-Field $writeLimit '0'
+    Set-Field $queueLimit '0'
+    $null = Wait-Until 'read, write and queue pass at the exact limits' {
+        (Find-Element 'Budgets passed') -and (Find-Element "Read wait${dot}Passed") -and
+            (Find-Element "Write wait${dot}Passed") -and (Find-Element "Avg queue${dot}Passed")
+    }
+    Set-Field $readLimit '7.666'
+    $null = Wait-Until 'a one-microsecond increase exceeds the limit' {
+        (Find-Element 'Budget exceeded') -and (Find-Element "Increase 7.667 ms${dot}Limit 7.666 ms")
+    }
+    Invoke-Button (Wait-Until 'swap history order' { Find-Element 'Swap Before and After histories' $button })
+    $null = Wait-Until 'swap preserves the limits and evaluates the displayed order' {
+        (Find-Element 'Budgets passed') -and
+            (Find-Element "Before 16.000 ms (2 measured)${dot}After 8.333 ms (2 measured)") -and
+            (Find-Element "Increase 0.000 ms${dot}Limit 7.666 ms")
+    }
+
+    $guiReport = Join-Path $State 'gui-budget.json'
+    $cliReport = Join-Path $State 'cli-budget.json'
+    Invoke-Button (Wait-Until 'save the disk budget' { Find-Element $save $button })
+    $dialog = Wait-OwnedDialog 'Save disk timing budget report'
+    $null = Wait-Until 'enter the disk budget report path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $guiReport) -or
+            [FixtureDialog]::SetFilename($dialog, $guiReport, 'ssh-disk-timing-budget.json')
+    }
+    $null = Wait-Until 'confirm the budget report path' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the report was written and the result stayed open' {
+        [IO.File]::Exists($guiReport) -and (Find-Element 'Budgets passed')
+    }
+    $checkArgs = @('check-ssh-health-history', $after, $before, '--disk', '259:0',
+        '--max-disk-read-wait-increase-ms', '7.666', '--max-disk-write-wait-increase-ms', '0',
+        '--max-disk-queue-increase', '0', '--output-file', $cliReport)
+    $null = & $Cli @checkArgs
+    if ($LASTEXITCODE -ne 0 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($guiReport)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliReport))) {
+        throw 'The swapped GUI report differs from the CLI report'
+    }
+
+    Open-Disk "sdb${dot}Read wait"
+    $null = Wait-Until 'switching disks clears the previous limits' {
+        (Find-Element 'Device 8:16') -and (Find-Element 'Enter at least one disk timing limit.')
+    }
+    Set-Field $readLimit '0'
+    $null = Wait-Until 'a replacement disk is inconclusive with an explanation' {
+        (Find-Element 'Budget check inconclusive') -and
+            (Find-Element 'The device identity changed between captures.') -and (Find-Element $save $button)
+    }
+
+    $archive = Join-Path $State 'pair.json'
+    $null = & $Cli compare-ssh-health-history $before $after --archive --output-file $archive
+    if ($LASTEXITCODE -ne 0) { throw 'The CLI could not create the fixture archive' }
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history-comparison','--file',$archive)
+    Open-Disk "nvme0n1${dot}Read wait"
+    $null = Wait-Until 'the archive opens with a new disk budget draft' {
+        (Find-Element 'Device 259:0') -and (Find-Element 'Enter at least one disk timing limit.')
+    }
+    Set-Field $readLimit '7.667'
+    $null = Wait-Until 'the archive budget has the original capture order' {
+        (Find-Element 'Budgets passed') -and
+            (Find-Element "Before 8.333 ms (2 measured)${dot}After 16.000 ms (2 measured)")
+    }
+} catch {
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+} finally {
+    Close-FixtureApp $app
+}

@@ -305,7 +305,8 @@ pub(super) fn check_histories(args: &[String], stdout: &mut dyn Write) -> Result
             );
             disk_budgets.push(DiskPeakBudget {
                 metric,
-                maximum_increase: disk_limit_thousandths(flag, value()?)?,
+                maximum_increase: history::parse_disk_limit(value()?)
+                    .with_context(|| format!("Invalid {flag}"))?,
             });
             continue;
         }
@@ -393,29 +394,4 @@ fn parse_disk_number(value: &str) -> Result<(u32, u32)> {
         Some((component(major)?, component(minor)?))
     };
     parse().context("--disk requires a device number MAJOR:MINOR")
-}
-
-fn disk_limit_thousandths(flag: &str, value: &str) -> Result<u64> {
-    let invalid =
-        || format!("{flag} requires a nonnegative number with up to three decimal places");
-    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
-    let (whole, fraction) = value
-        .split_once('.')
-        .map_or((value, None), |(whole, fraction)| (whole, Some(fraction)));
-    ensure!(
-        digits(whole) && fraction.is_none_or(|part| digits(part) && part.len() <= 3),
-        "{}",
-        invalid()
-    );
-    let whole = whole
-        .parse::<u64>()
-        .with_context(|| format!("{flag} is too large"))?;
-    let fraction = fraction.map_or(Ok(0), |part| {
-        part.parse::<u64>()
-            .map(|value| value * 10u64.pow((3 - part.len()) as u32))
-    })?;
-    whole
-        .checked_mul(1000)
-        .and_then(|value| value.checked_add(fraction))
-        .with_context(|| format!("{flag} is too large"))
 }

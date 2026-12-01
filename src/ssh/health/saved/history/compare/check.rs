@@ -8,7 +8,7 @@ use serde::Serialize;
 use std::io::{self, Write};
 
 mod disk;
-pub use disk::{DiskBudgets, DiskPeakBudget, DiskPeakMetric};
+pub use disk::{DiskBudgets, DiskCheck, DiskPeakBudget, DiskPeakMetric, parse_disk_limit};
 
 pub const DEFAULT_MIN_SAMPLES: usize = 2;
 
@@ -152,6 +152,10 @@ pub struct CheckReport<'a> {
 }
 
 impl CheckReport<'_> {
+    pub fn disk_checks(&self) -> &[DiskCheck] {
+        self.disk.as_ref().map_or(&[], |report| &report.checks)
+    }
+
     pub fn write(&self, mut output: impl Write) -> io::Result<()> {
         serde_json::to_writer_pretty(&mut output, self).map_err(io::Error::other)?;
         writeln!(output)?;
@@ -169,6 +173,16 @@ impl Comparison {
         budgets: &[PeakBudget],
         disk: Option<DiskBudgets<'_>>,
         min_samples: usize,
+    ) -> Result<CheckReport<'_>> {
+        self.check_in_order(budgets, disk, min_samples, false)
+    }
+
+    pub fn check_in_order(
+        &self,
+        budgets: &[PeakBudget],
+        disk: Option<DiskBudgets<'_>>,
+        min_samples: usize,
+        swapped: bool,
     ) -> Result<CheckReport<'_>> {
         ensure!(
             !budgets.is_empty() || disk.is_some(),
@@ -188,12 +202,16 @@ impl Comparison {
                 .all(|budget| budget.maximum_basis_points <= 10_000),
             "SSH Health history budget limits must be at most 100 percentage points"
         );
+        let [before, after] = if swapped {
+            [&self.after, &self.before]
+        } else {
+            [&self.before, &self.after]
+        };
         let checks: Vec<_> = budgets
             .iter()
-            .map(|&budget| Evaluation::new(budget, &self.before, &self.after, min_samples))
+            .map(|&budget| Evaluation::new(budget, before, after, min_samples))
             .collect();
-        let disk = disk
-            .map(|budgets| disk::Report::new([&self.before, &self.after], budgets, min_samples));
+        let disk = disk.map(|budgets| disk::Report::new([before, after], budgets, min_samples));
         let outcome = checks
             .iter()
             .map(|check| check.outcome)
@@ -207,12 +225,12 @@ impl Comparison {
             kind: "w11term-ssh-health-history-check",
             schema_version: 1,
             outcome,
-            same_endpoint: self.before.endpoint == self.after.endpoint,
+            same_endpoint: before.endpoint == after.endpoint,
             interval_seconds: HISTORY_INTERVAL.as_secs(),
             unit: "basis_points",
             min_samples,
-            before: self.before.coverage(),
-            after: self.after.coverage(),
+            before: before.coverage(),
+            after: after.coverage(),
             checks,
             disk,
         })

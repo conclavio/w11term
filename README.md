@@ -1048,6 +1048,8 @@ Use `w11term-cli check-ssh-health-history before.json after.json --max-cpu-peak-
 
 Add `--disk 259:0 --max-disk-read-wait-increase-ms 2.5` to check one disk's peak read wait. Write wait and average queue depth have separate limits. Both histories need matching SSH endpoint, Linux boot ID, and device identity. [Disk timing budgets](CONTROL.md#check-saved-disk-timing-budgets)
 
+In an SSH Health history comparison, select a measurement in **Disk I/O** and expand **Disk timing budgets**. The panel checks the selected device against the displayed Before and After histories. **Save disk timing budget report…** exports the same JSON as the CLI. [Disk timing budgets](CONTROL.md#check-saved-disk-timing-budgets)
+
 Reopen a history from **Diagnostics overview → Open saved diagnostic…**, from recent diagnostics, or with `w11term --open-health-history PATH`. The sample heading and interval selector show the date, time, and offset in the viewing machine’s Windows time zone. Expand a resource to inspect its recorded peaks and gaps. If a device was replaced during the recording, its identities appear on separate rows.
 
 In an open recording or a saved history, choose **Logs around sample…** under **Inspect interval** when a matching SSH pane is active. Choose **System journal** for the whole host, or choose **Service journal** or **Docker logs** and select a specific source. The viewer opens a five-minute range centered on the selected sample. The bounds use Windows local time, and **Time range…** lets you adjust them. **Back to interval** restores your selected sample and baseline. Changing panes or losing the SSH connection returns you to the interval.

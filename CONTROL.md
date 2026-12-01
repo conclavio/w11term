@@ -2269,6 +2269,8 @@ The command exits **0** when all checks pass, **2** when a qualified increase ex
 
 #### Check saved disk timing budgets
 
+In an SSH Health history comparison, choose **Disk I/O**, select a device measurement, and expand **Disk timing budgets**. Enter one or more limits to see the measured peaks, sample counts, and result. Swapping Before and After recalculates the result using the same limits. Selecting another device starts a fresh draft. Choose **Save disk timing budget report…** to export the displayed check as JSON.
+
 Use `--disk MAJOR:MINOR` with one or more of `--max-disk-read-wait-increase-ms N`, `--max-disk-write-wait-increase-ms N`, and `--max-disk-queue-increase N`. Take the device number from Disk I/O in the saved comparison. Wait limits are milliseconds and the queue limit counts average requests in flight. All three accept nonnegative decimals with up to three fractional digits. The limits can run alone or alongside the CPU, RAM, and stall checks. The same flags work with an archive.
 
 A disk check needs the same SSH endpoint, the same Linux `boot_id`, and one identity for the requested device number in each history. The raw name and nonzero Linux device sequence must agree. A missing device, changed identity, unavailable sequence, or multiple identities for the number makes the disk checks inconclusive. Histories from different boots or without a boot ID are also inconclusive for disk timing. Stale histories and incomplete timing coverage follow the same rules as host checks. A measured zero counts toward `--min-samples`.

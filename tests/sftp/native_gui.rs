@@ -432,6 +432,60 @@ fn native_saved_process_storage_histories_compare_on_one_scale() {
     drive_gui("ssh-process-storage-comparison-ui.ps1", path);
 }
 
+#[test]
+#[ignore = "checks and exports per-disk timing budgets from the saved Health comparison UI"]
+fn native_saved_ssh_health_history_checks_disk_timing_budgets() {
+    let state = tempfile::tempdir().unwrap();
+    let path = state.path();
+    fs::write(path.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    for (name, wait, second_sequence, timestamps) in [
+        (
+            "before.json",
+            8333,
+            8,
+            ["2026-11-01T08:59:45Z", "2026-11-01T08:59:50Z"],
+        ),
+        (
+            "after.json",
+            16000,
+            11,
+            ["2026-11-01T09:00:00Z", "2026-11-01T09:00:05Z"],
+        ),
+    ] {
+        let buckets: Vec<_> = (0usize..24)
+            .map(|index| {
+                let interval = index.checked_sub(22);
+                let peaks = interval.map(|_| {
+                    let disk = |name, number, sequence| json!({
+                        "name":name, "device_number":number, "device_sequence":sequence,
+                        "busy_percent":10, "read_bytes_per_second":2048, "write_bytes_per_second":0,
+                        "timing":{"read_wait_micros":wait,"write_wait_micros":0,"average_queue_thousandths":1500}
+                    });
+                    json!({
+                        "cpu":{"logical_cpus":[]},
+                        "memory":{}, "pressure":{"window_seconds":10},
+                        "network":{"interfaces":[]},
+                        "block_io":{"devices":[disk("nvme0n1","259:0",7),disk("sdb","8:16",second_sequence)]}
+                    })
+                });
+                json!({
+                    "seconds_before_latest_interval": (23 - index) * 5,
+                    "last_sampled_at": interval.map(|index| timestamps[index]),
+                    "peaks":peaks,
+                })
+            })
+            .collect();
+        let capture = json!({
+            "kind":"w11term-ssh-health-history", "schema_version":1,
+            "endpoint":{"host":"health-fixture.example","user":"test","port":2222},
+            "boot_id":"0b95c6a7-b869-42c8-9a3c-061d23ac6001",
+            "sampled_at":timestamps[1], "stale":false, "bucket_seconds":5, "buckets":buckets,
+        });
+        fs::write(path.join(name), serde_json::to_vec(&capture).unwrap()).unwrap();
+    }
+    drive_gui("ssh-disk-timing-budget-ui.ps1", path);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens the system journal around the selected process storage peak on the matching SSH pane"]
 async fn native_ssh_process_storage_peaks_open_the_matching_system_journal() {

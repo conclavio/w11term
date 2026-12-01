@@ -17,9 +17,9 @@ mod compare;
 pub(super) use archive::{ARCHIVE_FILE_LIMIT, ARCHIVE_KIND};
 pub use archive::{ComparisonArchive, TIMED_RECORDING_NAME};
 pub use compare::{
-    CheckReport, Comparison, DEFAULT_MIN_SAMPLES, DiskBudgets, DiskPeakBudget, DiskPeakMetric,
-    HistoryHeader, Measurement, Metric, PeakBudget, PeakMetric, PeakReport, RESOURCE_GROUPS,
-    Resource, Side, Unit, format_sample_time,
+    CheckReport, Comparison, DEFAULT_MIN_SAMPLES, DiskBudgets, DiskCheck, DiskPeakBudget,
+    DiskPeakMetric, HistoryHeader, Measurement, Metric, PeakBudget, PeakMetric, PeakReport,
+    RESOURCE_GROUPS, Resource, Side, Unit, format_sample_time, parse_disk_limit,
 };
 
 pub const HISTORY_VERSION: u8 = 1;
