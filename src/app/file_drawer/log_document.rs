@@ -2,6 +2,7 @@ use super::*;
 use crate::app::log_index::{Direction, Index, LINE_LIMIT, MatchLines, PAGE_LINES, Page, Stats};
 use crate::app::log_results::{self, Cursor};
 use crate::app::log_text::{self, Query, TimestampFormat};
+use chrono::{DateTime, Utc};
 use std::{
     cell::OnceCell,
     io::{self, BufWriter, Write},
@@ -32,6 +33,8 @@ pub enum Action {
     MatchesSaved(Option<String>),
     LineInput(String),
     GoToLine,
+    TimeInput(String),
+    GoToTime,
     PreviousMatch,
     NextMatch,
     FirstPage,
@@ -41,7 +44,7 @@ pub enum Action {
     SetFollow(bool),
     Poll,
     Loaded(Result<Arc<Loaded>, String>),
-    Read(Result<Option<Arc<Page>>, String>, Option<usize>),
+    Read(Result<Option<ReadPage>, String>),
     Jumped(Result<Arc<Page>, String>),
 }
 
@@ -74,6 +77,7 @@ pub(super) struct Document {
     output: Option<LogOutput>,
     page: Option<Arc<Page>>,
     line_input: String,
+    time_input: String,
     selected_line: Option<usize>,
     query: Query,
     active_query: Option<Query>,
@@ -108,6 +112,7 @@ impl Document {
                 snapshot: None,
                 page: None,
                 line_input: String::new(),
+                time_input: String::new(),
                 selected_line: None,
                 query: Query::default(),
                 active_query: None,
@@ -344,6 +349,10 @@ impl Document {
             Action::Query(_) | Action::Regex(_) | Action::MatchCase(_) => return,
             Action::LineInput(text) if text != self.line_input => self.line_input = text,
             Action::LineInput(_) => return,
+            Action::TimeInput(text) if text != self.time_input => {
+                self.time_input = text;
+            }
+            Action::TimeInput(_) => return,
             Action::LocalTimestamps(local)
                 if !self.working && local != (self.timestamps == TimestampFormat::Windows) =>
             {
@@ -407,10 +416,10 @@ impl Document {
                     }
                 }
             }
-            Action::Read(result, target) => {
+            Action::Read(result) => {
                 self.working = false;
                 self.status = match result {
-                    Ok(Some(page)) => {
+                    Ok(Some(ReadPage { page, target })) => {
                         let status = target
                             .map(|line| format!("Showing line {}", line + 1))
                             .or_else(|| {
@@ -467,7 +476,6 @@ impl Document {
                 };
                 let index = snapshot.index.clone();
                 let position = page.matched.unwrap_or(page.first);
-                let mut target = None;
                 let operation = match action {
                     Action::FirstPage => Read::Page(0),
                     Action::PreviousPage => Read::Page(page.first.saturating_sub(PAGE_LINES)),
@@ -485,8 +493,18 @@ impl Document {
                                     return;
                                 }
                             };
-                        target = Some(line);
-                        Read::Page(line.saturating_sub(log_text::LINE_CONTEXT))
+                        Read::Line(line)
+                    }
+                    Action::GoToTime => {
+                        let time = match log_text::parse_time(&self.time_input) {
+                            Ok(time) => time,
+                            Err(error) => {
+                                self.status = Some(error);
+                                self.view.take();
+                                return;
+                            }
+                        };
+                        Read::AtTime(time, snapshot.version.bytes)
                     }
                     Action::Find if !self.query.text.is_empty() => {
                         let query = self.query.clone();
@@ -525,7 +543,7 @@ impl Document {
                     }
                     _ => return,
                 };
-                self.read(operation, target, index, request);
+                self.read(operation, index, request);
             }
         }
         self.view.take();
@@ -537,25 +555,20 @@ impl Document {
         self.scroll_pending = false;
     }
 
-    fn read(
-        &mut self,
-        operation: Read,
-        target: Option<usize>,
-        index: Arc<Mutex<Index>>,
-        request: Request<'_>,
-    ) {
+    fn read(&mut self, operation: Read, index: Arc<Mutex<Index>>, request: Request<'_>) {
         let timestamps = self.timestamps;
         self.pause_follow();
         self.working = true;
         self.status = Some(
             match operation {
-                Read::Page(_) | Read::Matched(_) => "Reading page…",
+                Read::Page(_) | Read::Line(_) | Read::Matched(_) => "Reading page…",
+                Read::AtTime(..) => "Looking up log timestamp…",
                 Read::Find(..) => "Searching whole snapshot…",
             }
             .into(),
         );
         request.spawn(
-            move |cancel| Action::Read(report(operation.run(&index, timestamps, cancel)), target),
+            move |cancel| Action::Read(report(operation.run(&index, timestamps, cancel))),
             rejected_read(),
         );
     }
@@ -788,6 +801,15 @@ impl Document {
                                     ready && snapshot.stats.lines != 0,
                                     context.callback(move |text| dispatch(Action::LineInput(text))),
                                     context.callback(move |_| dispatch(Action::GoToLine)),
+                                ),
+                            ),
+                            KeyedView::new(
+                                "time-navigation",
+                                log_text::time_navigation(
+                                    &self.time_input,
+                                    ready && snapshot.stats.lines != 0,
+                                    context.callback(move |text| dispatch(Action::TimeInput(text))),
+                                    context.callback(move |_| dispatch(Action::GoToTime)),
                                 ),
                             ),
                             KeyedView::new(
@@ -1067,8 +1089,16 @@ impl Request<'_> {
 
 enum Read {
     Page(usize),
+    Line(usize),
+    AtTime(DateTime<Utc>, u64),
     Matched(usize),
     Find(Query, Direction, usize),
+}
+
+#[derive(Clone)]
+pub struct ReadPage {
+    page: Arc<Page>,
+    target: Option<usize>,
 }
 
 impl Read {
@@ -1077,15 +1107,33 @@ impl Read {
         index: &Mutex<Index>,
         timestamps: TimestampFormat,
         cancel: &TransferCancel,
-    ) -> Result<Option<Arc<Page>>> {
+    ) -> Result<Option<ReadPage>> {
         let index = index.lock().map_err(|_| anyhow!("Log index unavailable"))?;
-        let page = match self {
-            Self::Page(line) => index.page(line, None, cancel)?,
-            Self::Matched(line) => index.page(
-                line.saturating_sub(log_text::LINE_CONTEXT),
+        let (page, target) = match self {
+            Self::Page(line) => (index.page(line, None, cancel)?, None),
+            Self::Line(line) => (
+                index.page(line.saturating_sub(log_text::LINE_CONTEXT), None, cancel)?,
                 Some(line),
-                cancel,
-            )?,
+            ),
+            Self::AtTime(time, end) => {
+                let (line, _) = w11term::ssh::health::log_snapshot::time_lookup::find_entry(
+                    &mut index.reader_prefix(end)?,
+                    time,
+                    cancel,
+                )?;
+                (
+                    index.page(line.saturating_sub(log_text::LINE_CONTEXT), None, cancel)?,
+                    Some(line),
+                )
+            }
+            Self::Matched(line) => (
+                index.page(
+                    line.saturating_sub(log_text::LINE_CONTEXT),
+                    Some(line),
+                    cancel,
+                )?,
+                None,
+            ),
             Self::Find(query, direction, line) => {
                 let Some(hit) = index.find(&query, direction, line, timestamps, cancel)? else {
                     if matches!(direction, Direction::First) {
@@ -1093,10 +1141,20 @@ impl Read {
                     }
                     return Ok(None);
                 };
-                index.page(hit.saturating_sub(2), Some(hit), cancel)?
+                (
+                    index.page(
+                        hit.saturating_sub(log_text::LINE_CONTEXT),
+                        Some(hit),
+                        cancel,
+                    )?,
+                    None,
+                )
             }
         };
-        Ok(Some(Arc::new(page)))
+        Ok(Some(ReadPage {
+            page: Arc::new(page),
+            target,
+        }))
     }
 }
 
@@ -1155,5 +1213,5 @@ fn read_latest(index: &Mutex<Index>, cancel: &TransferCancel) -> Result<Arc<Page
 }
 
 fn rejected_read() -> Action {
-    Action::Read(Err("Log reader unavailable. Try again.".into()), None)
+    Action::Read(Err("Log reader unavailable. Try again.".into()))
 }

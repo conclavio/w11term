@@ -120,6 +120,20 @@ impl Snapshot {
         read_page(&index, first, cancel)
     }
 
+    pub(super) fn page_at_time(
+        &self,
+        time: DateTime<Utc>,
+        cancel: &TransferCancel,
+    ) -> Result<(usize, Page)> {
+        let index = self
+            .index
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Log index unavailable"))?;
+        let (line, _) = time_lookup::find_entry(&mut index.reader()?, time, cancel)?;
+        let page = read_page(&index, line.saturating_sub(log_text::LINE_CONTEXT), cancel)?;
+        Ok((line, page))
+    }
+
     pub(super) fn find(
         &self,
         query: &Query,

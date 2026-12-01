@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::log_text::{self, Query, TimestampFormat};
+use chrono::{DateTime, Utc};
 use std::{borrow::Cow, cell::OnceCell};
 use w11term::sftp::TransferCancel;
 use w11term::ssh::health::LogFollowState;
@@ -88,6 +89,30 @@ impl Lines {
                 .map(|hits| SearchHits::Indexed(Arc::new(hits))),
         }
     }
+
+    fn page_at_time(
+        &self,
+        time: DateTime<Utc>,
+        cancel: &TransferCancel,
+    ) -> anyhow::Result<PageRead> {
+        match self {
+            Self::InMemory(lines) => {
+                let (line, _) = w11term::ssh::health::log_snapshot::time_lookup::find_in_lines(
+                    lines.iter().map(AsRef::as_ref),
+                    time,
+                    cancel,
+                )?;
+                Ok(PageRead::TimeEntry { line, page: None })
+            }
+            Self::Indexed(index) => {
+                let (line, page) = index.page_at_time(time, cancel)?;
+                Ok(PageRead::TimeEntry {
+                    line,
+                    page: Some(page),
+                })
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -109,9 +134,20 @@ pub enum Action {
     OpenMatchResult(usize),
     LineInput(String),
     GoToLine,
+    TimeInput(String),
+    GoToTime,
     Page(bool),
     Boundary(bool),
-    PageReady(Arc<()>, Result<disk::Page, String>),
+    PageReady(Arc<()>, Result<PageRead, String>),
+}
+
+#[derive(Clone)]
+pub enum PageRead {
+    Page(disk::Page),
+    TimeEntry {
+        line: usize,
+        page: Option<disk::Page>,
+    },
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -235,6 +271,7 @@ pub(super) struct Document {
     results: results::List,
     opened_entry: Option<usize>,
     line_input: String,
+    time_input: String,
     selected_line: Option<usize>,
     error: Option<String>,
     first: usize,
@@ -265,6 +302,7 @@ impl Document {
             results: results::List::default(),
             opened_entry: None,
             line_input: String::new(),
+            time_input: String::new(),
             selected_line: None,
             error: None,
             first,
@@ -301,6 +339,8 @@ impl Document {
 
     pub(super) fn start_follow(&mut self, stream: LogFollow, ctx: &ComponentContext<TerminalApp>) {
         self.invalidate_search();
+        self.page_request = None;
+        self.page_error = None;
         self.selected_line = None;
         self.page_view.take();
         self.follow_status = Some("Starting live follow…".into());
@@ -427,9 +467,20 @@ impl Document {
             return;
         };
 
+        self.request_page(ctx, move |cancel| {
+            index.page(first, cancel).map(PageRead::Page)
+        });
+    }
+
+    fn request_page(
+        &mut self,
+        ctx: &ComponentContext<TerminalApp>,
+        read: impl FnOnce(&TransferCancel) -> anyhow::Result<PageRead> + Send + 'static,
+    ) {
         let visit = self.visit.clone();
         let ticket = Arc::new(());
         let cancel = TransferCancel::default();
+        self.page_error = None;
         self.page_request = Some(Pending {
             ticket: ticket.clone(),
             cancel: cancel.clone(),
@@ -440,9 +491,7 @@ impl Document {
         ));
         ctx.spawn_background_with_rejection(
             move |_| {
-                let page = index
-                    .page(first, &cancel)
-                    .map_err(|error| format!("{error:#}"));
+                let page = read(&cancel).map_err(|error| format!("{error:#}"));
                 message(super::Action::Document(
                     visit,
                     Action::PageReady(ticket, page),
@@ -508,6 +557,10 @@ impl Document {
             }
             Action::LineInput(text) if text != self.line_input => {
                 self.line_input = text;
+                self.page_error = None;
+            }
+            Action::TimeInput(text) if text != self.time_input => {
+                self.time_input = text;
                 self.page_error = None;
             }
             Action::Find if self.search.is_none() && !self.query.text.is_empty() => {
@@ -631,6 +684,16 @@ impl Document {
                     Err(error) => self.page_error = Some(error),
                 }
             }
+            Action::GoToTime if self.search.is_none() && self.page_request.is_none() => {
+                match log_text::parse_time(&self.time_input) {
+                    Ok(time) => {
+                        self.pause_follow();
+                        let lines = self.snapshot.lines.clone();
+                        self.request_page(ctx, move |cancel| lines.page_at_time(time, cancel));
+                    }
+                    Err(error) => self.page_error = Some(error),
+                }
+            }
             Action::Page(forward) if self.page_request.is_none() => {
                 let first = if forward {
                     let next = self.first + PAGE_LINES;
@@ -663,9 +726,14 @@ impl Document {
             {
                 self.page_request = None;
                 match result {
-                    Ok(page) => {
+                    Ok(PageRead::Page(page)) => {
                         self.first = page.first;
                         self.disk_page = Some(page);
+                    }
+                    Ok(PageRead::TimeEntry { line, page }) => {
+                        self.first = line.saturating_sub(log_text::LINE_CONTEXT);
+                        self.disk_page = page;
+                        self.selected_line = Some(line);
                     }
                     Err(error) => self.page_error = Some(error),
                 }
@@ -896,6 +964,17 @@ impl Document {
                 self.search.is_none() && self.page_request.is_none(),
                 ctx.callback(move |text| edit_line(Action::LineInput(text))),
                 ctx.callback(move |_| jump(Action::GoToLine)),
+            ),
+        ));
+        let edit_time = dispatch();
+        let jump_time = dispatch();
+        body.push(KeyedView::new(
+            "log-time",
+            log_text::time_navigation(
+                &self.time_input,
+                self.search.is_none() && self.page_request.is_none(),
+                ctx.callback(move |text| edit_time(Action::TimeInput(text))),
+                ctx.callback(move |_| jump_time(Action::GoToTime)),
             ),
         ));
         if let Some(status) = self

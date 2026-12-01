@@ -76,6 +76,13 @@ try {
     Click-Journal 'Open matching line 2'
     Wait-Journal 'kernel: recent system event'
     Wait-Journal 'sshd[22]: recent system login'
+    $invariant = [Globalization.CultureInfo]::InvariantCulture
+    $firstTime = [DateTimeOffset]::Parse('2026-07-01T00:05:01Z', $invariant).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss', $invariant)
+    Set-Field 'Log timestamp' $firstTime
+    Click-Journal 'Go to time'
+    $null = Wait-Until 'the in-memory journal opens the entry at the Windows-local time' {
+        (Find-Element 'Showing line 1') -and (Read-DisplayedHealthLog $window) -like '*1  *kernel: recent system event*'
+    }
 
     [IO.File]::WriteAllText($mode, 'denied')
     Select-NativeComboItem 'Journal severity' 'Warnings and above' -Close

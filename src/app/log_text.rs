@@ -1,4 +1,5 @@
 //! Shared search options and rendering for captured SSH log text.
+use chrono::{DateTime, Local, Utc};
 use std::sync::LazyLock;
 use windows_reactor::{
     AutomationExt, Button, Callback, ChildrenControl, Color, ContentControl, Grid, GridChildExt,
@@ -89,6 +90,35 @@ pub(super) fn line_navigation(
                         .on_click(on_jump)
                         .content("Go to line"),
                 )),
+        ))
+}
+
+pub(super) fn parse_time(text: &str) -> Result<DateTime<Utc>, String> {
+    w11term::ssh::health::parse_log_time(text, &Local).map_err(|error| format!("{error:#}"))
+}
+
+pub(super) fn time_navigation(
+    input: &str,
+    enabled: bool,
+    on_input: Callback<String>,
+    on_jump: Callback<()>,
+) -> View {
+    Grid::new()
+        .columns([GridLength::Star(1.0), GridLength::Auto])
+        .column_spacing(6.0)
+        .children((
+            TextBox::new()
+                .automation_name("Log timestamp")
+                .placeholder_text("YYYY-MM-DD HH:MM")
+                .min_width(0.0)
+                .is_enabled(enabled)
+                .text(input)
+                .on_text_changed(on_input),
+            Button::new()
+                .grid_column(1)
+                .is_enabled(enabled && !input.trim().is_empty())
+                .on_click(on_jump)
+                .content("Go to time"),
         ))
 }
 

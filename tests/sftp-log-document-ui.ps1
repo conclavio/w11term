@@ -106,6 +106,15 @@ try {
     Wait-Log ((Shown-Time $summer) + ' ERROR [redacted] late marker')
     Expect-LogStyle
     $null = Wait-Until 'last page has 10,000 lines' { Find-Element ("Lines 9985" + [char]0x2013 + "10000 of 10000") }
+    $timestampField = Wait-Until 'log timestamp field' { Find-Element 'Log timestamp' }
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $timestampField.GetCurrentPattern($value).SetValue('2026-07-01T00:05:00Z')
+    Click 'Go to time'
+    $null = Wait-Until 'timestamp jump finds the closest qualifying entry in the out-of-order file' {
+        Find-Element 'Showing line 9999'
+    }
+    Wait-Log 'heartbeat number 9998'
+    Wait-Log 'late marker'
     Go-ToLine 5000
     $null = Wait-Until 'the exact middle line opens directly' { Find-Element 'Showing line 5000' }
     Wait-Log 'heartbeat number 5000'

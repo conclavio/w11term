@@ -236,6 +236,18 @@ try {
         (Find-Element 'Opened at line 2003') -and (Find-Element "Opened at timestamp $($openedTime.timestamp)") -and
             (Read-DisplayedHealthLog $window) -like '*2002  context between timestamped entries*2003  *first occurrence*'
     }
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    (Find-Element 'Log timestamp').GetCurrentPattern($value).SetValue('2026-11-01 01:30:00 -08:00')
+    Click-Snapshot 'Go to time'
+    $null = Wait-Until 'the viewer jumps to the second occurrence of the local hour' {
+        (Find-Element 'Showing line 2001') -and (Read-DisplayedHealthLog $window) -like '*2001  *second occurrence*'
+    }
+    (Find-Element 'Log timestamp').GetCurrentPattern($value).SetValue('2026-11-02T00:00:00Z')
+    Click-Snapshot 'Go to time'
+    $null = Wait-Until 'an unavailable time leaves the current log page visible' {
+        (Get-NativeTextLabels | Where-Object { $_ -like '*Latest captured timestamp*' }) -and
+            (Read-DisplayedHealthLog $window) -like '*2001  *second occurrence*'
+    }
     foreach ($case in @(@{Path=$timed; Error='Latest captured timestamp'},
                         @{Path=$retained; Error='no entries with a recognized timestamp'})) {
         $rejected = & $Cli --pid $app.Id open-diagnostic --window $windowId --kind health-log --file $case.Path --at-time 2026-11-02T00:00:00Z | ConvertFrom-Json

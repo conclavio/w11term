@@ -1,6 +1,6 @@
 use super::text::{read_line, split_timestamp};
 use crate::sftp::TransferCancel;
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use chrono::{DateTime, Local, Utc};
 use std::io::BufRead;
 
@@ -15,33 +15,73 @@ pub fn find_entry(
 ) -> Result<(usize, DateTime<Utc>)> {
     let mut prefix = Vec::new();
     let mut line = 0;
-    let mut best = None;
-    let mut latest = None;
+    let mut lookup = Lookup::new(requested);
     while !reader.fill_buf()?.is_empty() {
         read_line(reader, &mut prefix, PREFIX_BYTES, cancel)?;
-        if let (_, Some(stamp)) = split_timestamp(&String::from_utf8_lossy(&prefix)) {
-            let instant = stamp.to_utc();
-            if instant == requested {
-                return Ok((line, instant));
-            }
-            if instant > requested && best.is_none_or(|(_, current)| instant < current) {
-                best = Some((line, instant));
-            }
-            latest = Some(latest.map_or(instant, |current: DateTime<Utc>| current.max(instant)));
+        if lookup.record(line, &String::from_utf8_lossy(&prefix)) {
+            break;
         }
         line += 1;
     }
-    if let Some(entry) = best {
-        return Ok(entry);
+    lookup.finish()
+}
+
+/// Resolve the same timestamp against a retained, in-memory capture.
+pub fn find_in_lines<'a>(
+    lines: impl IntoIterator<Item = &'a str>,
+    requested: DateTime<Utc>,
+    cancel: &TransferCancel,
+) -> Result<(usize, DateTime<Utc>)> {
+    let mut lookup = Lookup::new(requested);
+    for (line, text) in lines.into_iter().enumerate() {
+        ensure!(!cancel.is_cancelled(), "Log request cancelled");
+        if lookup.record(line, text) {
+            break;
+        }
     }
-    if let Some(latest) = latest {
-        bail!(
-            "No timestamped entry at or after {}. Latest captured timestamp is {}.",
-            requested.with_timezone(&Local).to_rfc3339(),
-            latest.with_timezone(&Local).to_rfc3339()
-        );
+    lookup.finish()
+}
+
+struct Lookup {
+    requested: DateTime<Utc>,
+    best: Option<(usize, DateTime<Utc>)>,
+    latest: Option<DateTime<Utc>>,
+}
+
+impl Lookup {
+    fn new(requested: DateTime<Utc>) -> Self {
+        Self {
+            requested,
+            best: None,
+            latest: None,
+        }
     }
-    bail!("The SSH log snapshot has no entries with a recognized timestamp and UTC offset");
+
+    fn record(&mut self, line: usize, text: &str) -> bool {
+        let (_, Some(stamp)) = split_timestamp(text) else {
+            return false;
+        };
+        let instant = stamp.to_utc();
+        if instant >= self.requested && self.best.is_none_or(|(_, current)| instant < current) {
+            self.best = Some((line, instant));
+        }
+        self.latest = Some(self.latest.map_or(instant, |current| current.max(instant)));
+        instant == self.requested
+    }
+
+    fn finish(self) -> Result<(usize, DateTime<Utc>)> {
+        if let Some(entry) = self.best {
+            return Ok(entry);
+        }
+        if let Some(latest) = self.latest {
+            bail!(
+                "No timestamped entry at or after {}. Latest captured timestamp is {}.",
+                self.requested.with_timezone(&Local).to_rfc3339(),
+                latest.with_timezone(&Local).to_rfc3339()
+            );
+        }
+        bail!("The SSH log snapshot has no entries with a recognized timestamp and UTC offset");
+    }
 }
 
 #[cfg(test)]
@@ -72,6 +112,14 @@ mod tests {
         assert_eq!(find("2026-11-01T08:30:00.25Z")?.0, 1);
         assert_eq!(find("2026-11-01T01:30:00-08:00")?.0, 0);
         assert_eq!(find("2026-11-01T08:30:00.251Z")?.0, 2);
+        assert_eq!(
+            find_in_lines(
+                capture.lines(),
+                stamp("2026-11-01T08:30:00.251Z"),
+                &TransferCancel::default()
+            )?,
+            find("2026-11-01T08:30:00.251Z")?
+        );
         assert!(
             find("2026-11-01T10:00:00Z")
                 .unwrap_err()

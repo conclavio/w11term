@@ -196,7 +196,7 @@ impl Index {
         self.reader_prefix(self.scan.bytes)
     }
 
-    fn reader_prefix(&self, end: u64) -> Result<LogReader> {
+    pub(super) fn reader_prefix(&self, end: u64) -> Result<LogReader> {
         let start = self.offsets[0];
         ensure!(
             (start..=self.scan.bytes).contains(&end),
