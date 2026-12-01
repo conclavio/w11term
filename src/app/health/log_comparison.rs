@@ -60,7 +60,7 @@ pub(super) enum State {
 enum Source {
     Snapshots([PathBuf; 2]),
     Archive(PathBuf),
-    Journals([CaptureRequest; 2]),
+    Journals(Box<[CaptureRequest; 2]>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -245,7 +245,7 @@ impl Browser {
         let model = Arc::new(match source {
             Source::Snapshots(paths) => Comparison::open(paths, cancel)?,
             Source::Archive(path) => Comparison::open_archive(path, cancel)?,
-            Source::Journals(requests) => Comparison::capture_journals(requests, cancel)?,
+            Source::Journals(requests) => Comparison::capture_journals(*requests, cancel)?,
         });
         let category = Category::ALL
             .into_iter()
@@ -896,7 +896,7 @@ impl TerminalApp {
                 canceled: after_canceled,
             },
         ];
-        self.load_health_log_comparison(Source::Journals(requests), pending, ctx);
+        self.load_health_log_comparison(Source::Journals(Box::new(requests)), pending, ctx);
     }
 
     fn load_health_log_comparison(
