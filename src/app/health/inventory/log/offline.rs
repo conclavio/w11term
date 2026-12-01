@@ -1,8 +1,10 @@
 use super::*;
 use crate::app::health::log_comparison;
-use std::{fs::File, path::PathBuf};
+use chrono::{DateTime, Local, Utc};
+use std::{fs::File, num::NonZeroUsize, path::PathBuf};
 use w11term::{
     diagnostic_history::Kind as DiagnosticKind,
+    options::LogLocation,
     ssh::health::log_snapshot::{
         Clock, Header, JOURNAL_BOOT_PREFIX, JOURNAL_SEVERITY_PREFIX, Scope,
         file::{open_snapshot_file, reopen_snapshot_source},
@@ -14,7 +16,7 @@ pub struct Loaded {
     path: PathBuf,
     header: Header,
     snapshot: Snapshot,
-    entry: Option<usize>,
+    entry: Option<disk::ResolvedEntry>,
 }
 
 pub(in crate::app::health) struct Entry {
@@ -25,29 +27,37 @@ pub(in crate::app::health) struct Entry {
 }
 
 impl Loaded {
-    fn open(path: PathBuf, line: Option<usize>, cancel: &TransferCancel) -> anyhow::Result<Self> {
+    fn open(
+        path: PathBuf,
+        location: Option<LogLocation>,
+        cancel: &TransferCancel,
+    ) -> anyhow::Result<Self> {
         let (file, header) = open_snapshot_file(&path)?;
-        Self::index(path, file, header, line, cancel)
+        Self::index(path, file, header, location, cancel)
     }
 
     fn inspect(entry: Entry, cancel: &TransferCancel) -> anyhow::Result<Self> {
         let file = reopen_snapshot_source(&entry.source)?;
-        Self::index(entry.path, file, entry.header, Some(entry.number), cancel)
+        let line =
+            NonZeroUsize::new(entry.number).context("The compared entry has no line number")?;
+        Self::index(
+            entry.path,
+            file,
+            entry.header,
+            Some(LogLocation::Line(line)),
+            cancel,
+        )
     }
 
     fn index(
         path: PathBuf,
         file: File,
         header: Header,
-        line: Option<usize>,
+        location: Option<LogLocation>,
         cancel: &TransferCancel,
     ) -> anyhow::Result<Self> {
         let (disk, entry) =
-            disk::Snapshot::reopen(file, header.body_offset, header.dropped, line, cancel)?;
-        anyhow::ensure!(
-            header.dropped.checked_add(disk.len).is_some(),
-            "The SSH log snapshot line count is out of range"
-        );
+            disk::Snapshot::reopen(file, header.body_offset, header.dropped, location, cancel)?;
         let snapshot = Snapshot {
             lines: Lines::Indexed(Arc::new(disk)),
             first: header.dropped,
@@ -78,6 +88,7 @@ struct Ready {
     path: PathBuf,
     header: Header,
     document: Document,
+    opened_timestamp: Option<DateTime<Utc>>,
 }
 
 impl State {
@@ -199,6 +210,15 @@ impl Ready {
                 caption(&format!("Opened at line {number}")),
             ));
         }
+        if let Some(timestamp) = self.opened_timestamp {
+            rows.push(KeyedView::new(
+                "opened-timestamp",
+                caption(&format!(
+                    "Opened at timestamp {}",
+                    timestamp.with_timezone(&Local).to_rfc3339()
+                )),
+            ));
+        }
         rows.extend(self.document.view(
             "SSH log snapshot",
             "No log entries in this snapshot",
@@ -213,14 +233,18 @@ impl TerminalApp {
     pub(in crate::app) fn open_saved_health_log(
         &mut self,
         path: PathBuf,
-        line: Option<usize>,
+        location: Option<LogLocation>,
         ctx: &ComponentContext<Self>,
     ) {
         self.close_health();
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
         self.health.open = true;
-        self.load_saved_health_log(None, move |cancel| Loaded::open(path, line, cancel), ctx);
+        self.load_saved_health_log(
+            None,
+            move |cancel| Loaded::open(path, location, cancel),
+            ctx,
+        );
     }
 
     pub(in crate::app::health) fn inspect_saved_health_log(
@@ -290,7 +314,15 @@ impl TerminalApp {
         result: Result<Option<Box<Loaded>>, String>,
         ctx: &ComponentContext<Self>,
     ) {
-        self.diagnostic_control.finish(&ticket, &result);
+        self.diagnostic_control
+            .finish_with(&ticket, &result, |receipt, loaded| {
+                if let Some(entry) = &loaded.entry {
+                    receipt["line"] = (loaded.header.dropped + entry.index + 1).into();
+                    if let Some(timestamp) = entry.timestamp {
+                        receipt["timestamp"] = timestamp.with_timezone(&Local).to_rfc3339().into();
+                    }
+                }
+            });
         let Some(saved::ViewState::Log(state)) = &mut self.health.saved else {
             return;
         };
@@ -311,11 +343,12 @@ impl TerminalApp {
                     remember = Some(path.clone());
                 }
                 let mut document = Document::new(snapshot);
-                document.opened_entry = entry;
+                document.opened_entry = entry.as_ref().map(|entry| entry.index);
                 Phase::Ready(Box::new(Ready {
                     path,
                     header,
                     document,
+                    opened_timestamp: entry.and_then(|entry| entry.timestamp),
                 }))
             }
             Ok(None) => Phase::Failed("Opening the SSH log snapshot was canceled".into()),
@@ -362,7 +395,9 @@ mod tests {
             },
             &TransferCancel::default(),
         )?;
-        assert_eq!(loaded.entry, Some(39));
+        let entry = loaded.entry.context("Missing the compared entry")?;
+        assert_eq!(entry.index, 39);
+        assert!(entry.timestamp.is_none());
         let document = Document::new(loaded.snapshot);
         assert_eq!(document.first, 36);
         assert_eq!(document.line(39), Some("Captured entry 40"));

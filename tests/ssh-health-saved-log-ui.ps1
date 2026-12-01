@@ -223,9 +223,37 @@ try {
     $null = Wait-Until 'returning from results preserves the selected match' {
         Find-Element "Match 15 of 60${dot}line 1015"
     }
+    $timed = Join-Path $State 'timed-journal.txt'
+    $openedTime = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$timed,
+        '--at-time','2026-11-01 01:30:00 -07:00')
+    $resolved = [DateTimeOffset]::Parse($openedTime.timestamp, $invariant)
+    $expected = [DateTimeOffset]::Parse('2026-11-01T08:30:00.250Z', $invariant).ToLocalTime()
+    if ($openedTime.line -ne 2003 -or $resolved.UtcDateTime -ne $expected.UtcDateTime -or
+        $resolved.Offset -ne $expected.Offset) {
+        throw "Time selection did not return the first occurrence: $($openedTime | ConvertTo-Json -Compress)"
+    }
+    $null = Wait-Until 'the time-targeted control request opens the resolved line and nearby context' {
+        (Find-Element 'Opened at line 2003') -and (Find-Element "Opened at timestamp $($openedTime.timestamp)") -and
+            (Read-DisplayedHealthLog $window) -like '*2002  context between timestamped entries*2003  *first occurrence*'
+    }
+    foreach ($case in @(@{Path=$timed; Error='Latest captured timestamp'},
+                        @{Path=$retained; Error='no entries with a recognized timestamp'})) {
+        $rejected = & $Cli --pid $app.Id open-diagnostic --window $windowId --kind health-log --file $case.Path --at-time 2026-11-02T00:00:00Z | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 1 -or $rejected.ok -or $rejected.error -notlike "*$($case.Error)*") {
+            throw "Unexpected result for an unavailable timestamp: $($rejected | ConvertTo-Json -Compress)"
+        }
+    }
+    Close-FixtureApp $app
+    $app = $null
+    $app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log',('"' + $timed + '"'),'--at-time','2026-11-01T01:30:00-08:00') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+    $window = Wait-InputWindow
+    $null = Wait-Until 'the offline launch opens the second occurrence by its UTC offset' {
+        (Find-Element 'Opened at line 2001') -and (Read-DisplayedHealthLog $window) -like '*2001  *second occurrence*'
+    }
+    $null = Wait-Until 'the restarted control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening saved logs created a terminal session' }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {
-    Close-FixtureApp $app
+    if ($app) { Close-FixtureApp $app }
 }

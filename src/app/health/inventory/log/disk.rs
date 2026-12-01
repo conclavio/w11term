@@ -4,6 +4,7 @@ use crate::app::{
     log_text,
 };
 use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, Utc};
 use regex::Regex;
 use std::{
     fs::File,
@@ -12,10 +13,12 @@ use std::{
 };
 use tokio::sync::oneshot;
 use w11term::{
+    options::LogLocation,
     sftp::TransferCancel,
     ssh::health::log_snapshot::{
         context::MatchContext,
         text::{log_line, write_log},
+        time_lookup,
     },
 };
 
@@ -30,6 +33,11 @@ pub(super) struct Snapshot {
 pub struct Page {
     pub(super) first: usize,
     pub(super) lines: Arc<[String]>,
+}
+
+pub(super) struct ResolvedEntry {
+    pub(super) index: usize,
+    pub(super) timestamp: Option<DateTime<Utc>>,
 }
 
 impl Snapshot {
@@ -48,9 +56,9 @@ impl Snapshot {
         file: File,
         start: u64,
         dropped: usize,
-        number: Option<usize>,
+        location: Option<LogLocation>,
         cancel: &TransferCancel,
-    ) -> Result<(Self, Option<usize>)> {
+    ) -> Result<(Self, Option<ResolvedEntry>)> {
         let index = Index::build_log_range(Arc::new(file), start, || {
             anyhow::ensure!(
                 !cancel.is_cancelled(),
@@ -58,11 +66,34 @@ impl Snapshot {
             );
             Ok(())
         })?;
-        let entry = number
-            .map(|number| log_text::original_line_index(Some(number), dropped, index.stats().lines))
-            .transpose()
-            .map_err(anyhow::Error::msg)?;
-        Ok((Self::prepare(index, entry, cancel)?, entry))
+        let len = index.stats().lines;
+        ensure!(
+            dropped.checked_add(len).is_some(),
+            "The SSH log snapshot line count is out of range"
+        );
+        let entry = match location {
+            None => None,
+            Some(LogLocation::Line(number)) => {
+                let index = log_text::original_line_index(Some(number.get()), dropped, len)
+                    .map_err(anyhow::Error::msg)?;
+                Some(ResolvedEntry {
+                    index,
+                    timestamp: None,
+                })
+            }
+            Some(LogLocation::Time(requested)) => {
+                let (index, timestamp) =
+                    time_lookup::find_entry(&mut index.reader()?, requested, cancel)?;
+                Some(ResolvedEntry {
+                    index,
+                    timestamp: Some(timestamp),
+                })
+            }
+        };
+        Ok((
+            Self::prepare(index, entry.as_ref().map(|entry| entry.index), cancel)?,
+            entry,
+        ))
     }
 
     fn prepare(index: Index, entry: Option<usize>, cancel: &TransferCancel) -> Result<Self> {

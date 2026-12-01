@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, num::NonZeroUsize, path, path::PathBuf};
 use w11term::{
     control::Request,
     diagnostic_history::{Artifact, Kind},
+    options::LogLocation,
 };
 
 pub(super) const HELP: &str = concat!(
@@ -11,7 +12,7 @@ pub(super) const HELP: &str = concat!(
     "--file PATH [--file PATH ...] [--compare-with PATH ...]\n",
     "Syscall capture reports: [--working-report PATH] [--failing-report PATH]\n",
     "CPU or packet capture reports: [--before-report PATH] [--after-report PATH]\n",
-    "Open a single SSH log snapshot at an original line with --kind health-log --line N",
+    "Open a single SSH log snapshot with --kind health-log (--line N | --at-time TIME)",
 );
 
 pub(super) struct CaptureFlags {
@@ -51,6 +52,7 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
     let mut reports = [None, None];
     let mut capture_reports = [None, None];
     let mut line = None;
+    let mut at_time = None;
     while let Some(flag) = args.next() {
         let mut value = || {
             args.next()
@@ -95,6 +97,10 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
                         .context("Provide a positive --line number")?,
                 );
             }
+            "--at-time" => {
+                ensure!(at_time.is_none(), "Specify --at-time only once");
+                at_time = Some(value()?);
+            }
             "--working-report" | "--failing-report" => {
                 capture_report_arg(&flag, &value()?, &mut reports)?
             }
@@ -107,15 +113,23 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
     ensure!(!paths.is_empty(), "Provide at least one --file PATH");
     let kind = kind.context("Provide --kind")?;
     ensure!(
-        line.is_none() || (kind == Kind::HealthLog && paths.len() == 1 && compare_with.is_empty()),
-        "--line requires a single saved SSH log snapshot"
+        (line.is_none() && at_time.is_none())
+            || (kind == Kind::HealthLog && paths.len() == 1 && compare_with.is_empty()),
+        "--line and --at-time require a single saved SSH log snapshot"
     );
+    let at_time = match LogLocation::from_args(line, at_time.as_deref())? {
+        Some(LogLocation::Time(instant)) => {
+            Some(instant.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
+        }
+        _ => None,
+    };
     let [working_report, failing_report] = reports;
     let [before_report, after_report] = capture_reports;
     Ok(Request::OpenDiagnostic {
         window_id: window.context("Provide --window ID from list-windows")?,
         artifact: Artifact { kind, paths },
         line,
+        at_time,
         compare_with,
         working_report,
         failing_report,
@@ -206,6 +220,40 @@ mod tests {
                 "--line",
                 "2",
             ],
+        ] {
+            assert!(request(args).is_err(), "{args:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn open_diagnostic_sends_an_unambiguous_time_for_one_saved_log() -> Result<()> {
+        let request = |args: &[&str]| {
+            parse(
+                [
+                    "--window",
+                    "7",
+                    "--kind",
+                    "health-log",
+                    "--file",
+                    "journal.txt",
+                ]
+                .into_iter()
+                .chain(args.iter().copied())
+                .map(str::to_owned),
+            )
+        };
+        let time = "2026-11-01 01:30:00 -08:00";
+        let value = serde_json::to_value(request(&["--at-time", time])?)?;
+        assert_eq!(value["verb"], "open-diagnostic");
+        assert_eq!(value["at_time"], "2026-11-01T09:30:00Z");
+        assert!(value.get("line").is_none());
+        for args in [
+            &["--at-time", "tomorrow"][..],
+            &["--at-time", time, "--line", "1"],
+            &["--at-time", time, "--at-time", time],
+            &["--at-time", time, "--file", "other.txt"],
+            &["--at-time", time, "--compare-with", "other.txt"],
         ] {
             assert!(request(args).is_err(), "{args:?}");
         }
@@ -305,6 +353,7 @@ mod tests {
             window_id,
             artifact,
             line: None,
+            at_time: None,
             compare_with,
             working_report: None,
             failing_report: None,

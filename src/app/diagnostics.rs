@@ -103,9 +103,21 @@ impl ControlOpen {
     }
 
     pub(super) fn finish<T>(&mut self, ticket: &Arc<()>, result: &Result<Option<T>, String>) {
-        if let Some(open) = self.0.take_if(|open| Arc::ptr_eq(&open.ticket, ticket)) {
+        self.finish_with(ticket, result, |_, _| {});
+    }
+
+    pub(super) fn finish_with<T>(
+        &mut self,
+        ticket: &Arc<()>,
+        result: &Result<Option<T>, String>,
+        complete: impl FnOnce(&mut serde_json::Value, &T),
+    ) {
+        if let Some(mut open) = self.0.take_if(|open| Arc::ptr_eq(&open.ticket, ticket)) {
             let reply = match result {
-                Ok(Some(_)) => Ok(open.receipt),
+                Ok(Some(value)) => {
+                    complete(&mut open.receipt, value);
+                    Ok(open.receipt)
+                }
                 Ok(None) => Err("Opening the diagnostic was canceled".into()),
                 Err(error) => Err(error.clone()),
             };
@@ -564,7 +576,6 @@ impl TerminalApp {
         }
         let kind = launch.kind();
         let comparison = launch.is_comparison();
-        let line = launch.log_line();
         let busy = self
             .diagnostic_control
             .0
@@ -582,14 +593,11 @@ impl TerminalApp {
             let _ = reply.send(Err("The diagnostic viewer did not start loading".into()));
             return;
         };
-        let mut receipt = serde_json::json!({
+        let receipt = serde_json::json!({
             "window_id": self.registry.window_id(),
             "kind": kind,
             "comparison": comparison,
         });
-        if let Some(line) = line {
-            receipt["line"] = line.get().into();
-        }
         self.diagnostic_control.0 = Some(PendingOpen {
             ticket,
             receipt,
@@ -604,8 +612,8 @@ impl TerminalApp {
     ) {
         match launch {
             DiagnosticLaunch::Open(artifact) => self.open_diagnostic_artifact(&artifact, ctx),
-            DiagnosticLaunch::HealthLogAt { path, line } => {
-                self.open_saved_health_log(path, Some(line.get()), ctx)
+            DiagnosticLaunch::HealthLogAt { path, location } => {
+                self.open_saved_health_log(path, Some(location), ctx)
             }
             DiagnosticLaunch::Compare { before, after } => {
                 self.compare_saved_diagnostics(&before, &after, ctx)

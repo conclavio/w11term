@@ -410,6 +410,8 @@ pub enum Request {
         artifact: Artifact,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         line: Option<std::num::NonZeroUsize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_time: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         compare_with: Vec<PathBuf>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2193,6 +2195,7 @@ impl Registry {
                 window_id,
                 artifact,
                 line,
+                at_time,
                 compare_with,
                 working_report,
                 failing_report,
@@ -2207,7 +2210,10 @@ impl Registry {
                         capture: [before_report, after_report],
                     },
                 )?
-                .with_log_line(line)?;
+                .with_log_location(crate::options::LogLocation::from_args(
+                    line,
+                    at_time.as_deref(),
+                )?)?;
                 let ui = self.window_ui(window_id)?;
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::OpenDiagnostic { launch, reply });

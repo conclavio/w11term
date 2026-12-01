@@ -7813,6 +7813,19 @@ fn native_saved_ssh_log_snapshot_opens_and_searches_offline() {
     }
     drop(retained);
     fs::write(
+        state.path().join("timed-journal.txt"),
+        concat!(
+            "w11term SSH log snapshot\nSSH test@example:2222\nSystem journal\n",
+            "Retained live output\nOriginal log timestamps\n2000 earlier live lines dropped\n\n",
+            "2026-11-01T01:30:00-08:00 second occurrence\n",
+            "context between timestamped entries\n",
+            "[2026-11-01 01:30:00.250-0700] first occurrence\n",
+            "2026-11-01T08:40:00Z later entry from the first hour\n",
+            "2026-11-01T01:30:00.25-07:00 duplicate timestamp\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
         state.path().join("invalid-log.txt"),
         b"w11term SSH log snapshot\n",
     )

@@ -1799,6 +1799,10 @@ For a text report from **Save log snapshot**, use `open-diagnostic --window ID -
 
 Add `--line N` to either command to open one SSH log snapshot at a specific original line. Numbering includes any earlier entries dropped from retained live output. The control request uses a positive integer `line` and echoes the resolved line in a successful reply. If the requested line is unavailable, the command fails with the available range. Open a single snapshot when specifying a line.
 
+Use `--at-time TIME` with either command to open the earliest captured timestamp at or after that instant. The lookup uses absolute timestamps, even when entries are out of order. Equal timestamps select the first entry in file order. Use RFC 3339 or Windows-local `YYYY-MM-DD HH:MM[:SS]`. Include an offset when the local hour repeats. The command skips entries without a recognized leading timestamp and offset, and fails if the snapshot has no qualifying entry.
+
+Send the time as the optional `at_time` string on a direct control request. Specify one snapshot and choose between `line` and `at_time`. A successful timed open returns the resolved original `line` and its `timestamp` in RFC 3339 with the Windows client's offset at that instant.
+
 For a reopenable SSH log comparison saved as one `.w11log` file, use `open-diagnostic --window ID --kind health-log-comparison --file PATH` or launch `w11term --open-health-log-comparison PATH`. The control reply reports `comparison: true`. The file includes both original snapshots in the saved Before and After order.
 
 For a Linux triage comparison bundle, use `open-diagnostic --window ID --kind triage-comparison-bundle --file PATH` or launch `w11term --open-triage-comparison PATH`. The control reply reports `comparison: true`.
