@@ -1,9 +1,12 @@
 use super::{
     file::open_read_only,
-    search::{TimeCoverage, timeline::Key},
+    search::{
+        TimeCoverage,
+        timeline::{Key, verify_replacement},
+    },
     text::{QUERY_LIMIT, TimestampFormat},
 };
-use crate::control::VERSION;
+use crate::{control::VERSION, sftp::TransferCancel};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -19,7 +22,7 @@ pub const MAX_CONTEXT_LINES: usize = 20;
 // A full page can include 64 KiB log lines expanded by display and JSON escapes.
 const MAX_REPORT_BYTES: u64 = 256 * 1024 * 1024;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Report {
     pub(super) format: String,
     pub query: String,
@@ -38,7 +41,7 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct SavedSearch {
     pub regex: bool,
     pub match_case: bool,
@@ -48,7 +51,7 @@ pub struct SavedSearch {
     pub context_lines: Option<usize>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Source {
     pub path: PathBuf,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -79,7 +82,7 @@ impl Source {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Hit {
     pub timestamp: String,
     pub(super) path: PathBuf,
@@ -88,14 +91,14 @@ pub struct Hit {
     pub text: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct ContextBlock {
     pub first_line: usize,
     pub last_line: usize,
     pub lines: Vec<ContextLine>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct ContextLine {
     pub line: usize,
     pub text: String,
@@ -104,6 +107,43 @@ pub struct ContextLine {
 }
 
 impl Report {
+    pub fn can_relink(&self, index: usize) -> bool {
+        self.files.get(index).is_some_and(|file| {
+            file.error.is_none()
+                && file.endpoint.is_some()
+                && file.source.is_some()
+                && (file.retained_lines.is_some()
+                    || self.timeline.iter().any(|hit| hit.file_index == index))
+        })
+    }
+
+    pub fn relinked(&self, index: usize, path: PathBuf, cancel: &TransferCancel) -> Result<Self> {
+        ensure!(
+            path.is_absolute(),
+            "Choose a saved snapshot by its local filesystem path"
+        );
+        ensure!(
+            self.can_relink(index),
+            "This timeline source has no captured snapshot identity"
+        );
+        verify_replacement(
+            &path,
+            &self.files[index],
+            self.timeline.iter().filter(|hit| hit.file_index == index),
+            cancel,
+        )?;
+        let mut report = self.clone();
+        report.files[index].path = path.clone();
+        for hit in report
+            .timeline
+            .iter_mut()
+            .filter(|hit| hit.file_index == index)
+        {
+            hit.path = path.clone();
+        }
+        Ok(report)
+    }
+
     pub fn continuation(&self) -> Option<(&SavedSearch, Key)> {
         let search = self.search.as_ref()?;
         let token = self.next_after_entry.as_deref()?;

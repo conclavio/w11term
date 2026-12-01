@@ -62,7 +62,7 @@ pub struct FileCoverage {
     time_window: Option<TimeCoverage>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(super) struct TimeCoverage {
     from: Option<String>,
     before: Option<String>,

@@ -2,7 +2,7 @@ use super::{FileCoverage, SnapshotInput, SnapshotScan, TimeWindow, local_time, r
 use crate::{
     sftp::TransferCancel,
     ssh::health::log_snapshot::{
-        text::{Query, TimestampFormat, log_line},
+        text::{Query, TimestampFormat, log_line, without_timestamp},
         timeline_report::{
             ContextBlock, FORMAT, Hit, MAX_CONTEXT_LINES, MAX_HITS, MAX_SOURCES, Report,
             SavedSearch, Source,
@@ -152,6 +152,66 @@ impl Page {
             }),
         }
     }
+}
+
+pub(in crate::ssh::health::log_snapshot) fn verify_replacement<'a>(
+    path: &Path,
+    source: &Source,
+    hits: impl Iterator<Item = &'a Hit>,
+    cancel: &TransferCancel,
+) -> Result<()> {
+    let mut scan = SnapshotScan::open(path, TimeWindow::default(), true, cancel)?;
+    let coverage = &scan.coverage;
+    ensure!(
+        source.endpoint.as_deref() == Some(coverage.endpoint.as_str())
+            && source.source.as_deref() == Some(coverage.source.as_str()),
+        "The chosen snapshot is from a different SSH source"
+    );
+    ensure!(
+        source
+            .dropped_lines
+            .is_none_or(|count| count == coverage.dropped_lines)
+            && source
+                .shortened
+                .is_none_or(|shortened| shortened == coverage.shortened),
+        "The chosen snapshot has different retained coverage"
+    );
+
+    let mut hits: Vec<_> = hits.collect();
+    hits.sort_unstable_by_key(|hit| hit.line);
+    let mut hits = hits.into_iter().peekable();
+    while let Some(entry) = scan.next_entry()? {
+        let Some(hit) = hits.peek().filter(|hit| hit.line.get() <= entry.line) else {
+            continue;
+        };
+        let expected = DateTime::parse_from_rfc3339(&hit.timestamp)
+            .context("The saved timeline entry has an invalid timestamp")?;
+        ensure!(
+            hit.line.get() == entry.line
+                && entry.instant.is_some_and(|stamp| stamp == expected)
+                && without_timestamp(&log_line(entry.bytes)) == without_timestamp(&hit.text),
+            "The chosen snapshot does not match the saved entry at line {}",
+            hit.line
+        );
+        hits.next();
+    }
+    ensure!(
+        !cancel.is_cancelled(),
+        "Relinking the SSH log snapshot was canceled"
+    );
+    if let Some(hit) = hits.next() {
+        anyhow::bail!(
+            "The chosen snapshot does not contain the saved entry at line {}",
+            hit.line
+        );
+    }
+    ensure!(
+        source
+            .retained_lines
+            .is_none_or(|count| count == scan.coverage.retained_lines),
+        "The chosen snapshot has different retained coverage"
+    );
+    Ok(())
 }
 
 type Matches = BinaryHeap<(Key, String)>;
@@ -342,6 +402,51 @@ mod tests {
     use super::*;
     use crate::ssh::health::log_snapshot::Header;
     use std::fs;
+
+    #[test]
+    fn relinking_a_source_without_hits_checks_retained_coverage() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let original = folder.path().join("original");
+        let moved = folder.path().join("moved");
+        let incomplete = folder.path().join("incomplete");
+        let mut snapshot = Vec::new();
+        Header::write_sftp_preamble(&mut snapshot, "user@server:22", "/var/log/app.log")?;
+        snapshot.extend_from_slice(b"2026-11-01T10:30:00Z INFO background activity\n");
+        fs::write(&incomplete, &snapshot)?;
+        snapshot.extend_from_slice(b"2026-11-01T10:30:01Z INFO still running\n");
+        fs::write(&original, snapshot)?;
+        let query = Query {
+            text: "ERROR".into(),
+            ..Query::default()
+        };
+        let request = Request {
+            timestamps: TimestampFormat::Windows,
+            window: TimeWindow::default(),
+            limit: 10,
+            context_lines: None,
+            after_entry: None,
+            verify_after_entry: false,
+        };
+        let cancel = TransferCancel::default();
+        let page = search(
+            std::slice::from_ref(&original),
+            &request,
+            &query.compile()?,
+            &cancel,
+        )?;
+        let report = page.into_report(&query, &request, 0);
+        assert!(report.timeline.is_empty());
+
+        fs::rename(&original, &moved)?;
+        let relocated = report.relinked(0, moved.clone(), &cancel)?;
+        assert_eq!(relocated.files[0].path, moved);
+        assert_eq!(report.files[0].path, original);
+        assert!(matches!(
+            report.relinked(0, incomplete, &cancel),
+            Err(error) if error.to_string().contains("different retained coverage")
+        ));
+        Ok(())
+    }
 
     #[test]
     fn canceled_search_is_not_a_partial_timeline() -> Result<()> {

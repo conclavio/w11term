@@ -23,6 +23,23 @@ function Click-Timeline([string]$Name) {
 }
 
 $utf8 = [Text.UTF8Encoding]::new($false)
+function Save-TimelineReport([string]$Path) {
+    Click-Timeline 'Save SSH log timeline'
+    $dialog = Wait-OwnedDialog 'Save SSH log timeline'
+    $null = Wait-Until 'enter the timeline destination' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) -or
+            [FixtureDialog]::SetFilename($dialog, $Path, 'ssh-log-timeline.w11timeline')
+    }
+    $null = Wait-Until 'accept the timeline destination' { [FixtureDialog]::ClickButton($dialog, 1) }
+}
+
+function Locate-TimelineSource([int]$Index, [string]$Path) {
+    Click-Timeline "Locate timeline source $Index"
+    $picker = Wait-OwnedDialog 'Locate SSH log snapshot'
+    Enter-OpenDialogPath $picker $Path
+    $null = Wait-Until 'accept the candidate snapshot' { [FixtureDialog]::ClickButton($picker, 1) }
+}
+
 $extra = @(
     '2026-11-01T10:30:13Z error journal lowercase decoy',
     '2026-11-01T10:30:14Z ERROR journal continuation',
@@ -92,6 +109,49 @@ try {
     $null = Wait-Until 'saved context remains available after the failed resume' {
         (Read-NativeDocumentText (Find-Element 'Timeline source context')) -like '*application failure*'
     }
+
+    $relocated = Join-Path $State 'relocated-original-app'
+    $wrong = Join-Path $State 'wrong-original-app'
+    [IO.File]::WriteAllText($source, $original, $utf8)
+    Move-Item -LiteralPath $source -Destination $relocated
+    [IO.File]::WriteAllText($wrong, $original.Replace('application failure', 'different application failure'), $utf8)
+    $expander = Wait-Until 'the timeline source list' { Find-Element 'Timeline sources' }
+    $expander.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Locate-TimelineSource 2 $wrong
+    $null = Wait-Until 'a different message at the same timestamp is rejected' {
+        @(Get-NativeTextLabels) -like '*The chosen snapshot does not match the saved entry at line 2*'
+    }
+    Locate-TimelineSource 2 $relocated
+    $null = Wait-Until 'the timeline links to the moved snapshot' {
+        @(Get-NativeTextLabels) -like '*SSH log snapshot linked*relocated-original-app'
+    }
+    Click-Timeline 'Open original log line'
+    $null = Wait-Until 'original line navigation works with the replacement' {
+        !(Test-Path -LiteralPath $source) -and (Find-Element 'Opened at line 2') -and
+            (Read-DisplayedHealthLog $window) -like '*application failure*'
+    }
+    Click-Timeline 'Return to SSH log timeline'
+    $relinkedReport = Join-Path $State 'relinked-incident.w11timeline'
+    $originalBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($report))
+    Save-TimelineReport $relinkedReport
+    $null = Wait-Until 'the relinked copy is saved' { [IO.File]::Exists($relinkedReport) }
+    $relinked = ([IO.File]::ReadAllText($relinkedReport) | ConvertFrom-Json).result
+    if (![FixtureDialog]::SameFile($relocated, $relinked.files[1].path) -or
+        ![FixtureDialog]::SameFile($relocated, $relinked.timeline[12].path) -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($report)) -cne $originalBytes) {
+        throw 'The saved copy did not consistently relink the source and its hit'
+    }
+    Click-Timeline 'Return to diagnostics overview'
+    Click-Timeline ('Open saved diagnostic' + [char]0x2026)
+    $picker = Wait-OwnedDialog 'Open saved diagnostic'
+    Enter-OpenDialogPath $picker $relinkedReport
+    $null = Wait-Until 'open the relinked copy' { [FixtureDialog]::ClickButton($picker, 1) }
+    Click-Timeline 'Continue SSH log search'
+    $null = Wait-Until 'the saved copy resumes using the relocated snapshot' {
+        (Find-Element ("Entries 14{0}14" -f $dash)) -and
+            (Find-Element ("14 matching entries {0} 2 source files {0} 0 failed" -f $dot))
+    }
+    Click-Timeline 'Return to saved SSH log timeline'
 
     Click-Timeline 'Return to diagnostics overview'
     Click-Timeline ('Open saved diagnostic' + [char]0x2026)
@@ -163,17 +223,7 @@ try {
         (Find-Element "Entries 49$($dash)50") -and (Find-Element 'Open original log line' $button)
     }
     $localReport = Join-Path $State 'search-results.w11timeline'
-    function Save-TimelineResults {
-        Click-Timeline 'Save SSH log timeline'
-        $dialog = Wait-OwnedDialog 'Save SSH log timeline'
-        $name = Join-Path $State 'search-results'
-        $null = Wait-Until 'enter the timeline destination without an extension' {
-            [FixtureDialog]::SetCommonDialogFilename($dialog, $name) -or
-                [FixtureDialog]::SetFilename($dialog, $name, 'ssh-log-timeline.w11timeline')
-        }
-        $null = Wait-Until 'accept the timeline destination' { [FixtureDialog]::ClickButton($dialog, 1) }
-    }
-    Save-TimelineResults
+    Save-TimelineReport (Join-Path $State 'search-results')
     $null = Wait-Until 'the timeline is saved with its default extension' { [IO.File]::Exists($localReport) }
     $originalReport = [Convert]::ToBase64String([IO.File]::ReadAllBytes($localReport))
     $export = [IO.File]::ReadAllText($localReport) | ConvertFrom-Json
@@ -189,7 +239,7 @@ try {
         @($application[0].context[0].lines | Where-Object { $_.text -eq 'retry detail' }).Count -ne 1) {
         throw "Unexpected timeline export $([IO.File]::ReadAllText($localReport))"
     }
-    Save-TimelineResults
+    Save-TimelineReport (Join-Path $State 'search-results')
     $exportStatus = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'text-export-status')
     $null = Wait-Until 'saving again reports that the existing report was kept' {

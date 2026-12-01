@@ -103,6 +103,7 @@ pub(super) enum Purpose {
         stage: DiagnosticStage,
     },
     OpenLogTimelineSources(PathBuf),
+    RelinkLogTimelineSource(PathBuf),
     OpenTriageReport(PathBuf),
     CompareTriageReport(PathBuf),
     SaveTriageReport(PathBuf),
@@ -331,6 +332,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::OpenRecording
                 | Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenLogTimelineSources(_)
+                | Purpose::RelinkLogTimelineSource(_)
                 | Purpose::OpenHealthBaseline
                 | Purpose::OpenHealthHistoryBaseline
                 | Purpose::OpenProcessStorageBaseline
@@ -392,6 +394,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             &purpose,
             Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenLogTimelineSources(_)
+                | Purpose::RelinkLogTimelineSource(_)
                 | Purpose::OpenHealthHistoryBaseline
                 | Purpose::OpenProcessStorageBaseline
         );
@@ -522,6 +525,14 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     | FOS_PATHMUSTEXIST
                     | FOS_DONTADDTORECENT
                     | FOS_ALLOWMULTISELECT;
+                if let Some(folder) = path.parent() {
+                    local_folder(&dialog, folder);
+                }
+                None
+            }
+            Purpose::RelinkLogTimelineSource(path) => {
+                dialog.SetTitle(w!("Locate SSH log snapshot"))?;
+                options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 if let Some(folder) = path.parent() {
                     local_folder(&dialog, folder);
                 }

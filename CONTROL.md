@@ -1943,7 +1943,9 @@ Add `--output-file incident.w11timeline` to save the current timeline page and i
 Open the report with `w11term --open-health-log-timeline incident.w11timeline`, **Open saved diagnostic…**, or the control command `open-diagnostic --kind health-log-timeline --file incident.w11timeline`. You can inspect the saved context without the original snapshots. **Open original log line** uses the recorded source path and line number.
 Reports with stored search options offer **Continue SSH log search** when more hits remain. Continuation uses the
 original source order, query, match options, time bounds, and context size. It verifies the last saved line's
-position and timestamp in the original snapshot before returning later hits.
+position and timestamp in the original snapshot before returning later hits. In **Timeline sources**, use
+**Locate…** to select a moved snapshot. w11term checks its SSH source, retained coverage, and the report's
+saved entries for that file. **Save relinked copy…** saves the updated locations in a separate report.
 
 #### SSH log comparison JSON
 

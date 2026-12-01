@@ -396,6 +396,7 @@ impl TerminalApp {
                             origin: Origin::Search(batch),
                             first,
                             selected: None,
+                            relink: sources::Relink::default(),
                         }));
                     }
                     Err(error) => form.error = Some(error),
