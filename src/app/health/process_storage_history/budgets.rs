@@ -1,35 +1,44 @@
 use super::*;
 use w11term::ssh::health::{
-    process_io::history::budget::{self, Check, PeakSummary},
+    process_io::history::budget::BudgetReport,
     saved::{Outcome, history::DEFAULT_MIN_SAMPLES},
 };
 
 const TITLE: &str = "Peak budgets";
+const SAVE: &str = "Save budget report…";
 const LIMITS: [&str; 2] = [
     "Max read peak increase (B/s)",
     "Max write peak increase (B/s)",
 ];
 const DIRECTIONS: [&str; 2] = ["Read", "Write"];
+const STORAGE_DIRECTIONS: [StorageDirection; 2] = [StorageDirection::Read, StorageDirection::Write];
 const MINIMUM: &str = "Minimum measured buckets per capture";
 
-pub(super) fn view(visit: &Arc<()>, reports: [&Report; 2]) -> View {
-    let readings = [StorageDirection::Read, StorageDirection::Write]
-        .map(|direction| reports.map(|report| PeakSummary::from(&report.coverage(direction))));
+pub(super) fn view(
+    visit: &Arc<()>,
+    reports: [&Arc<Report>; 2],
+    export_idle: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
     View::component::<Panel>(Input {
         visit: visit.clone(),
-        readings,
+        reports: reports.map(Arc::clone),
+        export_idle,
+        sender: ctx.sender(),
     })
 }
 
 #[derive(Clone)]
 struct Input {
     visit: Arc<()>,
-    readings: [[PeakSummary; 2]; 2],
+    reports: [Arc<Report>; 2],
+    export_idle: bool,
+    sender: LocalSender<Message>,
 }
 
 impl PartialEq for Input {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.visit, &other.visit) && self.readings == other.readings
+        Arc::ptr_eq(&self.visit, &other.visit) && self.export_idle == other.export_idle
     }
 }
 
@@ -40,14 +49,16 @@ enum Action {
 }
 
 struct Panel {
+    visit: Arc<()>,
     expanded: bool,
     limits: [String; 2],
     minimum: String,
 }
 
-impl Default for Panel {
-    fn default() -> Self {
+impl Panel {
+    fn new(visit: Arc<()>) -> Self {
         Self {
+            visit,
             expanded: false,
             limits: Default::default(),
             minimum: DEFAULT_MIN_SAMPLES.to_string(),
@@ -59,12 +70,14 @@ impl Component for Panel {
     type Input = Input;
     type Message = Action;
 
-    fn create(_: &Input, _: &ComponentContext<Self>) -> Self {
-        Self::default()
+    fn create(input: &Input, _: &ComponentContext<Self>) -> Self {
+        Self::new(input.visit.clone())
     }
 
-    fn input_changed(&mut self, _: &Input, _: &ComponentContext<Self>) {
-        *self = Self::default();
+    fn input_changed(&mut self, input: &Input, _: &ComponentContext<Self>) {
+        if !Arc::ptr_eq(&self.visit, &input.visit) {
+            *self = Self::new(input.visit.clone());
+        }
     }
 
     fn update(&mut self, action: Action, _: &ComponentContext<Self>) {
@@ -105,48 +118,68 @@ impl Component for Panel {
 
 impl Panel {
     fn result(&self, input: &Input) -> View {
-        let checks = match self.checks(input) {
-            Ok(checks) if checks.is_empty() => {
-                return caption("Enter a read or write limit.").into();
-            }
-            Ok(checks) => checks,
+        let report = match self.report(input) {
+            Ok(None) => return caption("Enter a read or write limit.").into(),
+            Ok(Some(report)) => Arc::new(report),
             Err(error) => return caption(&error).into(),
         };
-        let outcome = budget::combined_outcome(checks.iter().map(|entry| entry.check.outcome));
-        let overall = match outcome {
+        let overall = match report.outcome {
             Outcome::Passed => "Budgets passed",
             Outcome::Exceeded => "Budget exceeded",
             Outcome::Inconclusive => "Budget check inconclusive",
         };
         let heading = KeyedView::new("outcome", TextBlock::new().text(overall));
-        let reasons = checks.into_iter().map(|entry| {
-            let [before, after] = entry.coverage;
-            let label = match entry.check.outcome {
+        let reasons = report.checks.iter().map(|entry| {
+            let direction = match entry.direction {
+                StorageDirection::Read => DIRECTIONS[0],
+                StorageDirection::Write => DIRECTIONS[1],
+            };
+            let label = match entry.outcome {
                 Outcome::Passed => "Passed",
                 Outcome::Exceeded => "Exceeded",
                 Outcome::Inconclusive => "Inconclusive",
             };
-            let increase = entry.check.observed_increase.map_or_else(
+            let increase = entry.observed_peak_increase_bytes_per_second.map_or_else(
                 || "Increase unavailable".into(),
                 |increase| format!("Increase {increase} B/s"),
             );
             KeyedView::new(
-                entry.direction,
+                direction,
                 StackPanel::new().spacing(2.0).children((
-                    caption(&format!("{} · {label}", entry.direction)),
+                    caption(&format!("{direction} · {label}")),
                     caption(&format!(
                         "{increase} · Limit {} B/s · Before {} measured · After {} measured",
-                        entry.limit, before.measured_buckets, after.measured_buckets,
+                        entry.maximum_peak_increase_bytes_per_second,
+                        entry.before.measured_buckets,
+                        entry.after.measured_buckets,
                     )),
                 )),
             )
         });
-        StackPanel::new()
-            .spacing(6.0)
-            .keyed_children(std::iter::once(heading).chain(reasons))
+        let visit = input.visit.clone();
+        let captured = report.clone();
+        let save = KeyedView::new(
+            "save",
+            Button::new()
+                .automation_name(SAVE)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .is_enabled(input.export_idle)
+                .on_click(input.sender.callback(move |_| {
+                    history_message(HistoryAction::SaveBudgetReport(
+                        visit.clone(),
+                        captured.clone(),
+                    ))
+                }))
+                .content(SAVE),
+        );
+        StackPanel::new().spacing(6.0).keyed_children(
+            std::iter::once(heading)
+                .chain(reasons)
+                .chain(std::iter::once(save)),
+        )
     }
 
-    fn checks(&self, input: &Input) -> Result<Vec<Entry>, String> {
+    fn report(&self, input: &Input) -> Result<Option<BudgetReport>, String> {
         let minimum = self
             .minimum
             .trim()
@@ -156,7 +189,8 @@ impl Panel {
             .ok_or_else(|| {
                 format!("Minimum measured buckets must be from 1 to {HISTORY_SLOTS}.")
             })?;
-        self.limits
+        let limits = self
+            .limits
             .iter()
             .enumerate()
             .filter(|(_, text)| !text.trim().is_empty())
@@ -167,23 +201,16 @@ impl Panel {
                         DIRECTIONS[index]
                     )
                 })?;
-                let coverage = input.readings[index];
-                Ok(Entry {
-                    direction: DIRECTIONS[index],
-                    limit,
-                    coverage,
-                    check: budget::check_peak(coverage, limit, minimum),
-                })
+                Ok((STORAGE_DIRECTIONS[index], limit))
             })
-            .collect()
+            .collect::<Result<Vec<_>, String>>()?;
+        if limits.is_empty() {
+            return Ok(None);
+        }
+        BudgetReport::new(input.reports.each_ref().map(Arc::as_ref), &limits, minimum)
+            .map(Some)
+            .map_err(|error| format!("{error:#}"))
     }
-}
-
-struct Entry {
-    direction: &'static str,
-    limit: u64,
-    coverage: [PeakSummary; 2],
-    check: Check,
 }
 
 fn field(label: &str, value: &str, placeholder: &str, changed: Callback<String>) -> View {

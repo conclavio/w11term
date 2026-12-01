@@ -74,6 +74,7 @@ pub(super) enum Purpose {
     SshProcessHandles(String),
     SshProcessStorageHistory(String),
     SshProcessStorageComparison,
+    SshProcessStorageBudget,
     SshHealthHistory,
     SshHealthComparison,
     SshHealthIntervalComparison,
@@ -1145,6 +1146,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshProcessHandles(_)
             | Purpose::SshProcessStorageHistory(_)
             | Purpose::SshProcessStorageComparison
+            | Purpose::SshProcessStorageBudget
             | Purpose::SshHealthHistory
             | Purpose::SshHealthComparison
             | Purpose::SshHealthIntervalComparison
@@ -1240,6 +1242,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshProcessStorageComparison => (
                         w!("Save process storage I/O comparison"),
                         "process-storage-comparison.json",
+                        w!("json"),
+                    ),
+                    Purpose::SshProcessStorageBudget => (
+                        w!("Save process storage I/O budget report"),
+                        "process-storage-budget-check.json",
                         w!("json"),
                     ),
                     Purpose::SshHealthHistory => (

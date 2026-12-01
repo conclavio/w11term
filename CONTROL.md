@@ -2279,6 +2279,8 @@ The direct request uses `verb: "ssh-process-storage-record"` with `pane`, `conne
 
 In a process storage comparison, expand **Peak budgets** and enter a read limit, a write limit, or both. The viewer updates the results as you edit and shows the exact increase in bytes per second and the measured bucket counts on each side. The minimum defaults to two buckets per direction in each capture. Limits belong to the open comparison. Set them again when reopening an archive.
 
+Choose **Save budget report…** to write the current result, thresholds, and source details in the same versioned JSON format as the CLI. The report is available for passed, exceeded, and inconclusive checks.
+
 Run `w11term-cli check-ssh-process-storage-history BEFORE AFTER` with one or both of `--max-read-peak-increase-bps N` and `--max-write-peak-increase-bps N`. Each limit is a whole number of bytes per second. A lower After peak counts as zero increase, and a peak exactly at the limit passes. Both captures can come from different process instances or hosts. Keep the workload and capture windows comparable.
 
 Pass one saved comparison archive in place of the two paths to check the embedded Before and After histories offline.

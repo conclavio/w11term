@@ -4,8 +4,10 @@ use w11term::ssh::health::process_io::history::Coverage;
 pub(super) fn view(
     visit: &Arc<()>,
     baseline: &SavedHistory,
-    after: &Report,
+    after: &Arc<Report>,
     after_label: Option<&str>,
+    export_idle: bool,
+    ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let before = &baseline.report;
     let [before_read, before_write] = series(&before.buckets);
@@ -45,7 +47,10 @@ pub(super) fn view(
                 side("After", after_label, after),
             ),
         ),
-        KeyedView::new("budgets", budgets::view(visit, [before, after])),
+        KeyedView::new(
+            "budgets",
+            budgets::view(visit, [before, after], export_idle, ctx),
+        ),
         KeyedView::new(
             "scale",
             caption(&format!("Shared chart scale · 0–{}", format_rate(scale))),

@@ -1,20 +1,12 @@
 use super::{check_exit_code, history, offline};
 use anyhow::{Context, Result, bail, ensure};
-use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
-use serde::Serialize;
-use serde_json::{Value, json};
-use std::{
-    io::{self, Write},
-    path::Path,
-    process::ExitCode,
-};
+use std::{io::Write, path::Path, process::ExitCode};
 use w11term::ssh::health::{
-    HISTORY_INTERVAL, HISTORY_SLOTS,
+    HISTORY_SLOTS,
     process_io::{
         StorageDirection,
-        history::{Archive, Coverage, Report, budget},
+        history::{Archive, Report, budget::BudgetReport},
     },
-    saved::Outcome,
 };
 
 pub(crate) const VERB: &str = "check-ssh-process-storage-history";
@@ -25,78 +17,6 @@ pub(crate) const HELP: &str = concat!(
     "Specify at least one limit in bytes per second. Exit 0 passes, exit 2 exceeds a limit, ",
     "and exit 1 is inconclusive or an error."
 );
-
-#[derive(Serialize)]
-struct PeakReading {
-    bytes_per_second: u64,
-    sampled_at: String,
-    seconds_before_latest_interval: u64,
-    interval_seconds: f64,
-}
-
-#[derive(Serialize)]
-struct Reading {
-    measured_buckets: usize,
-    peak: Option<PeakReading>,
-}
-
-impl Reading {
-    fn summarize(coverage: Coverage<'_>) -> Result<Self> {
-        let peak = coverage
-            .peak
-            .map(|peak| {
-                Ok::<_, anyhow::Error>(PeakReading {
-                    bytes_per_second: peak.bytes_per_second,
-                    sampled_at: local_stamp(peak.sample.sample_time()?),
-                    seconds_before_latest_interval: peak.seconds_before_latest_interval,
-                    interval_seconds: peak.sample.interval_seconds,
-                })
-            })
-            .transpose()?;
-        Ok(Self {
-            measured_buckets: coverage.measured_buckets,
-            peak,
-        })
-    }
-}
-
-#[derive(Serialize)]
-struct Evaluation {
-    direction: StorageDirection,
-    maximum_peak_increase_bytes_per_second: u64,
-    before: Reading,
-    after: Reading,
-    observed_peak_increase_bytes_per_second: Option<u64>,
-    outcome: Outcome,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<&'static str>,
-}
-
-impl Evaluation {
-    fn new(
-        direction: StorageDirection,
-        limit: u64,
-        reports: [&Report; 2],
-        min_samples: usize,
-    ) -> Result<Self> {
-        let coverage = reports.map(|report| report.coverage(direction));
-        let check = budget::check_peak(
-            coverage.each_ref().map(budget::PeakSummary::from),
-            limit,
-            min_samples,
-        );
-        let [before, after] = coverage.map(Reading::summarize);
-        Ok(Self {
-            direction,
-            maximum_peak_increase_bytes_per_second: limit,
-            before: before?,
-            after: after?,
-            observed_peak_increase_bytes_per_second: check.observed_increase,
-            outcome: check.outcome,
-            reason: (check.outcome == Outcome::Inconclusive).then_some("insufficient-samples"),
-        })
-    }
-}
 
 pub(crate) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
     let [first, rest @ ..] = args else {
@@ -167,46 +87,7 @@ pub(crate) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
             .context("Opening the process storage comparison archive")?;
         [archive.before.history, archive.after.history]
     };
-    let checks = budgets
-        .into_iter()
-        .map(|(direction, limit)| Evaluation::new(direction, limit, [&before, &after], min_samples))
-        .collect::<Result<Vec<_>>>()?;
-    let outcome = budget::combined_outcome(checks.iter().map(|check| check.outcome));
-    let result = json!({
-        "kind": "w11term-ssh-process-storage-history-check",
-        "schema_version": 1,
-        "outcome": outcome,
-        "bucket_seconds": HISTORY_INTERVAL.as_secs(),
-        "bucket_count": HISTORY_SLOTS,
-        "min_samples": min_samples,
-        "before": source(&before)?,
-        "after": source(&after)?,
-        "checks": checks,
-    });
-    offline::write_report(stdout, output_file, |mut output| {
-        serde_json::to_writer_pretty(&mut output, &result).map_err(io::Error::other)?;
-        writeln!(output)?;
-        output.flush()
-    })?;
-    Ok(check_exit_code(outcome))
-}
-
-fn source(report: &Report) -> Result<Value> {
-    let (host, user, port) = report.endpoint();
-    let (pid, start) = report.identity();
-    let mut source = json!({
-        "endpoint": {"host": host, "user": user, "port": port},
-        "process": {"pid": pid, "start_time_ticks": start},
-        "saved_at": local_stamp(report.saved_at()?),
-        "status": report.status,
-    });
-    if let Some(seconds) = report.recording_seconds {
-        source["recording_seconds"] = json!(seconds);
-    }
-    Ok(source)
-}
-
-fn local_stamp(time: DateTime<FixedOffset>) -> String {
-    time.with_timezone(&Local)
-        .to_rfc3339_opts(SecondsFormat::Millis, false)
+    let report = BudgetReport::new([&before, &after], &budgets, min_samples)?;
+    offline::write_report(stdout, output_file, |output| report.write(output))?;
+    Ok(check_exit_code(report.outcome))
 }

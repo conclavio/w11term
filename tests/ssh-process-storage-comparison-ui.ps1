@@ -57,6 +57,26 @@ try {
         (Find-Element 'Budget exceeded') -and (Find-Element "Read${dot}Exceeded") -and
             (Find-Element "Increase 7168 B/s${dot}Limit 7167 B/s${dot}Before 2 measured${dot}After 2 measured")
     }
+    $saveBudget = 'Save budget report' + [char]0x2026
+    $guiReport = Join-Path $State 'gui-budget.json'
+    $cliReport = Join-Path $State 'cli-budget.json'
+    Invoke-Button (Wait-Until 'save the budget result' { Find-Element $saveBudget $button -Visible })
+    $dialog = Wait-OwnedDialog 'Save process storage I/O budget report'
+    $null = Wait-Until 'enter the budget report path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $guiReport) -or
+            [FixtureDialog]::SetFilename($dialog, $guiReport, 'process-storage-budget-check.json')
+    }
+    $null = Wait-Until 'confirm the budget report path' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the budget report is written and the result is still visible' {
+        [IO.File]::Exists($guiReport) -and (Find-Element 'Budget exceeded')
+    }
+    $checkArgs = @('check-ssh-process-storage-history', $before, $after, '--max-read-peak-increase-bps', '7167',
+        '--max-write-peak-increase-bps', '0', '--output-file', $cliReport)
+    $null = & $Cli @checkArgs
+    if ($LASTEXITCODE -ne 2) { throw 'The CLI did not report an exceeded budget' }
+    if ((Get-FileHash -LiteralPath $guiReport).Hash -cne (Get-FileHash -LiteralPath $cliReport).Hash) {
+        throw 'The Diagnostics export differs from the CLI budget report'
+    }
     Set-Budget $minimum '3'
     $null = Wait-Until 'insufficient coverage is inconclusive even with an observed increase' {
         (Find-Element 'Budget check inconclusive') -and (Find-Element "Read${dot}Inconclusive")
@@ -70,7 +90,7 @@ try {
     Set-Budget $readLimit '-1'
     $null = Wait-Until 'a negative rate is rejected' {
         (Find-Element 'Read limit must be a nonnegative whole number of bytes per second.') -and
-            !(Find-Element 'Budgets passed')
+            !(Find-Element 'Budgets passed') -and !(Find-Element $saveBudget $button -Visible)
     }
     Set-NativeExpansion 'Peak budgets' $false
     $save = 'Save reopenable process storage comparison' + [char]0x2026

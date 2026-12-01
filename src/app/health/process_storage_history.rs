@@ -9,7 +9,7 @@ use w11term::{
         HISTORY_SLOTS,
         process_io::{
             StorageDirection,
-            history::{Archive, ArchiveEntry, Observation, Report, Status},
+            history::{Archive, ArchiveEntry, Observation, Report, Status, budget::BudgetReport},
         },
     },
 };
@@ -31,7 +31,7 @@ enum Location {
 
 pub struct SavedHistory {
     location: Location,
-    report: Report,
+    report: Arc<Report>,
 }
 
 impl SavedHistory {
@@ -39,14 +39,14 @@ impl SavedHistory {
         let report = Report::open(&path)?;
         Ok(Self {
             location: Location::File(path),
-            report,
+            report: Arc::new(report),
         })
     }
 
     fn embedded(entry: ArchiveEntry) -> Self {
         Self {
             location: Location::Embedded(entry.name),
-            report: entry.history,
+            report: Arc::new(entry.history),
         }
     }
 
@@ -122,6 +122,7 @@ pub enum HistoryAction {
     Selected(Arc<()>, Result<Option<Box<SavedHistory>>, String>),
     Back(Arc<()>),
     SaveComparison(Arc<()>),
+    SaveBudgetReport(Arc<()>, Arc<BudgetReport>),
 }
 
 #[derive(Clone)]
@@ -161,6 +162,14 @@ impl State {
         }
     }
 
+    fn comparison_visit(&self) -> Option<&Arc<()>> {
+        match self {
+            Self::Ready(visit, loaded) if loaded.after.is_some() => Some(visit),
+            Self::Compared { visit, .. } => Some(visit),
+            _ => None,
+        }
+    }
+
     pub(super) fn pending(&self) -> Option<Arc<()>> {
         match self {
             Self::Loading(ticket, _) => Some(ticket.clone()),
@@ -191,9 +200,14 @@ impl State {
             Self::Loading(_, _) => caption("Opening saved process storage I/O data…").into(),
             Self::Failed(error, _) => caption(&diagnostics::safe_text(error)).into(),
             Self::Ready(visit, loaded) => match &loaded.after {
-                Some(after) => {
-                    comparison::view(visit, &loaded.before, &after.report, Some(&after.label()))
-                }
+                Some(after) => comparison::view(
+                    visit,
+                    &loaded.before,
+                    &after.report,
+                    Some(&after.label()),
+                    export_idle,
+                    ctx,
+                ),
                 None => report_view(Some(&loaded.before.label()), &loaded.before.report, None),
             },
             Self::Recording(recording) => {
@@ -208,7 +222,7 @@ impl State {
                 visit,
                 baseline,
                 recording,
-            } => comparison::view(visit, baseline, &recording.report, None),
+            } => comparison::view(visit, baseline, &recording.report, None, export_idle, ctx),
         };
         let (action, back, close) = match self {
             Self::Recording(recording) => {
@@ -503,6 +517,19 @@ impl TerminalApp {
             HistoryAction::SaveComparison(visit) => {
                 self.save_process_storage_comparison(&visit, ctx)
             }
+            HistoryAction::SaveBudgetReport(visit, report) => {
+                if let Some(saved::ViewState::ProcessStorageHistory(state)) = &self.health.saved
+                    && state
+                        .comparison_visit()
+                        .is_some_and(|current| Arc::ptr_eq(current, &visit))
+                {
+                    self.begin_text_export(
+                        text_export::Subject::SshProcessStorageBudget,
+                        move |file| report.write(file),
+                        ctx,
+                    );
+                }
+            }
         }
     }
 
@@ -512,7 +539,7 @@ impl TerminalApp {
                 if Arc::ptr_eq(current, visit) =>
             {
                 let Some(after) = &loaded.after else { return };
-                (&loaded.before, &after.report, after.name())
+                (&loaded.before, after.report.as_ref(), after.name())
             }
             Some(saved::ViewState::ProcessStorageHistory(State::Compared {
                 visit: current,

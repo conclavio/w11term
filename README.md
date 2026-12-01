@@ -954,7 +954,7 @@ While inspecting a completed capture, choose **Compare with saved process storag
 
 Choose **Save reopenable process storage comparison…** to keep both histories in one JSON file. Open it from Diagnostics or use it directly with the offline budget checker after the original files move. [Process storage archives](CONTROL.md#check-saved-process-storage-history-budgets)
 
-Expand **Peak budgets** in the comparison to enter read or write increase limits. The viewer shows each result and how many buckets were measured in Before and After. [Process storage history budgets](CONTROL.md#check-saved-process-storage-history-budgets)
+Expand **Peak budgets** in the comparison to enter read or write increase limits. The viewer shows each result and how many buckets were measured in Before and After. Choose **Save budget report…** to export the result in the CLI's JSON format. [Process storage history budgets](CONTROL.md#check-saved-process-storage-history-budgets)
 
 Use `w11term-cli ssh-process-storage-record` to capture a process’s I/O rates for a fixed duration from a script. It samples over the pane’s existing SSH connection with the sidebar closed and writes the same history format as the toolbar. [Timed process storage recordings](CONTROL.md#record-process-storage-io-for-a-fixed-duration)
 
