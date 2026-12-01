@@ -14,7 +14,7 @@ command -v vim >/dev/null
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 archive=zmx-1.0.1-linux-$arch.tar.gz
-curl -fsSL --retry 2 "https://github.com/neurosnap/zmx/releases/download/v1.0.1/$archive" -o "$tmp/$archive"
-(cd "$tmp" && printf '%s  %s\n' "$sha" "$archive" | sha256sum -c -)
+sh "$here/../support/download-release.sh" \
+    "https://github.com/neurosnap/zmx/releases/download/v1.0.1/$archive" "$sha" "$tmp/$archive"
 tar -xzf "$tmp/$archive" -C "$tmp" zmx
 python3 "$here/zmx_recovery.py" --zmx "$tmp/zmx"

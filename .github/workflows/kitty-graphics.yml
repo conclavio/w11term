@@ -67,9 +67,9 @@ jobs:
       - name: Verify Ghostty 1.4.0 and install its X11 capture environment
         run: |
           deb="$RUNNER_TEMP/$GHOSTTY_DEB"
-          curl --fail --silent --show-error --location --retry 4 --retry-all-errors --max-time 90 \
-            --output "$deb" "https://github.com/mkasberg/ghostty-ubuntu/releases/download/1.4.0-0-ppa2/$GHOSTTY_DEB"
-          printf '%s  %s\n' "$GHOSTTY_SHA256" "$deb" | sha256sum --check --strict
+          sh tests/support/download-release.sh \
+            "https://github.com/mkasberg/ghostty-ubuntu/releases/download/1.4.0-0-ppa2/$GHOSTTY_DEB" \
+            "$GHOSTTY_SHA256" "$deb"
           test "$(dpkg-deb -f "$deb" Package)" = ghostty
           test "$(dpkg-deb -f "$deb" Version)" = '1.4.0-0~ppa2'
           test "$(dpkg-deb -f "$deb" Architecture)" = amd64

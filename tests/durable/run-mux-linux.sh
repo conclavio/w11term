@@ -13,8 +13,7 @@ trap cleanup EXIT
 
 fetch() {
     local url=$1 sha=$2 name=$3
-    curl -fsSL --retry 3 "$url" -o "$tmp/$name.tgz"
-    echo "$sha  $tmp/$name.tgz" | sha256sum --check
+    sh "$here/../support/download-release.sh" "$url" "$sha" "$tmp/$name.tgz"
     mkdir "$tmp/$name-bin"
     tar -xzf "$tmp/$name.tgz" -C "$tmp/$name-bin"
 }
