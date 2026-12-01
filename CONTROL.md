@@ -1895,7 +1895,7 @@ The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connecti
 
 #### Search a saved SSH log
 
-`w11term-cli search-ssh-log SNAPSHOT [--regex] [--match-case] [--original-timestamps] [--after-line N] [--limit N] [--context N] [--] TEXT` reads one saved SSH log offline, including snapshots from the SFTP full-log viewer. It searches the same text as the viewer, using case-insensitive literal matching and the Windows client's local time zone by default. Use `--original-timestamps` to search the timestamps as saved in the file. Use `--` before search text that starts with `--`.
+`w11term-cli search-ssh-log SNAPSHOT [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--after-line N] [--limit N] [--context N] [--] TEXT` reads one saved SSH log offline, including snapshots from the SFTP full-log viewer. It searches the same text as the viewer, using case-insensitive literal matching and the Windows client's local time zone by default. Use `--original-timestamps` to search the timestamps as saved in the file. Use `--` before search text that starts with `--`.
 
 ```powershell
 $search = w11term-cli search-ssh-log journal.txt --regex 'request .* failed' | ConvertFrom-Json
@@ -1912,12 +1912,16 @@ Use `--context N` to include 1 to 20 lines before and after each returned match.
 
 Excerpt text uses the selected timestamp format and is limited to 2 KiB per line, with an ellipsis and `shortened: true` if clipped. Lines over the search limit can appear as shortened context. The `matches` array and `next_after_line` keep their usual format. A search without matches returns an empty `context` array when requested.
 
+Use an inclusive `--from TIME`, an exclusive `--before TIME`, or both to limit matches to an incident window. Enter a Windows-local time such as `2026-11-01 03:15`, or give an offset to distinguish repeated local hours. Each entry is compared by its leading timestamp with an explicit offset, regardless of its display format. Lines without a recognized timestamp can still appear in context, as can surrounding lines outside the window.
+
+With either bound, the per-file result includes `time_window`. Its `from` and `before` fields give the resolved bounds in Windows local time, with `null` at an open end. `lines_in_window` and `untimestamped_lines` describe the full retained capture, including any oversized lines. The match count and cursor still apply to searchable lines after the cursor within the window.
+
 #### Search several saved SSH logs
 
-`w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] [--limit N] [--context N] [--] TEXT` applies a single search to up to 32 saved logs offline. List the snapshot paths before the search options. The match limit and context apply separately to each capture.
+`w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--limit N] [--context N] [--] TEXT` applies a single search to up to 32 saved logs offline. List the snapshot paths before the search options. The match limit and context apply separately to each capture.
 
 ```powershell
-$search = w11term-cli search-ssh-logs 'web journal.txt' 'app-log.txt' --regex --limit 5 --context 2 'request .* failed' | ConvertFrom-Json
+$search = w11term-cli search-ssh-logs 'web journal.txt' 'app-log.txt' --from '2026-11-01 03:15' --before '2026-11-01 03:45' --regex --limit 5 --context 2 'request .* failed' | ConvertFrom-Json
 $hit = $search.result.files | Where-Object { $_.matches.Count -gt 0 } | Select-Object -First 1
 if ($hit) {
     w11term --open-health-log $hit.path --line $hit.matches[0].line

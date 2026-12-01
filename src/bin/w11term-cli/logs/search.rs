@@ -1,5 +1,6 @@
 use crate::offline;
 use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, Local, Utc};
 use serde::Serialize;
 use std::{
     collections::HashSet,
@@ -10,27 +11,32 @@ use std::{
 };
 use w11term::{
     sftp::TransferCancel,
-    ssh::health::log_snapshot::{
-        context::excerpt_text,
-        file::open_snapshot_file,
-        text::{LINE_LIMIT, Query, TimestampFormat, log_line, read_line},
+    ssh::health::{
+        log_snapshot::{
+            context::excerpt_text,
+            file::open_snapshot_file,
+            text::{LINE_LIMIT, Query, TimestampFormat, leading_timestamp, log_line, read_line},
+        },
+        parse_log_time,
     },
 };
 
 pub(crate) const VERB: &str = "search-ssh-log";
 pub(crate) const HELP: &str = concat!(
     "w11term-cli search-ssh-log SNAPSHOT [--regex] [--match-case] [--original-timestamps] ",
-    "[--after-line N] [--limit N] [--context N] [--] TEXT\n",
+    "[--from TIME] [--before TIME] [--after-line N] [--limit N] [--context N] [--] TEXT\n",
     "Searches a saved SSH log offline and returns JSON with original line numbers. ",
     "The result limit defaults to 50 and accepts 1 through 200. ",
-    "Use --context with 1 through 20 lines on each side of a match."
+    "Use --context with 1 through 20 lines on each side of a match. ",
+    "--from is inclusive, --before is exclusive, and an omitted offset uses Windows local time."
 );
 pub(crate) const BATCH_VERB: &str = "search-ssh-logs";
 pub(crate) const BATCH_HELP: &str = concat!(
     "w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] ",
-    "[--limit N] [--context N] [--] TEXT\n",
+    "[--from TIME] [--before TIME] [--limit N] [--context N] [--] TEXT\n",
     "Searches up to 32 saved SSH logs offline and reports each file's matches or error in input order. ",
-    "The match limit applies to each file."
+    "The match limit applies to each file. ",
+    "--from is inclusive, --before is exclusive, and an omitted offset uses Windows local time."
 );
 const MAX_SNAPSHOTS: usize = 32;
 const DEFAULT_LIMIT: usize = 50;
@@ -40,9 +46,33 @@ const MAX_CONTEXT_LINES: usize = 20;
 struct Options {
     query: Query,
     timestamps: TimestampFormat,
+    window: TimeWindow,
     after_line: usize,
     limit: usize,
     context_lines: Option<usize>,
+}
+
+#[derive(Default)]
+struct TimeWindow {
+    from: Option<DateTime<Utc>>,
+    before: Option<DateTime<Utc>>,
+}
+
+impl TimeWindow {
+    fn coverage(&self) -> Option<TimeCoverage> {
+        let local = |instant: DateTime<Utc>| instant.with_timezone(&Local).to_rfc3339();
+        (self.from.is_some() || self.before.is_some()).then(|| TimeCoverage {
+            from: self.from.map(local),
+            before: self.before.map(local),
+            lines_in_window: 0,
+            untimestamped_lines: 0,
+        })
+    }
+
+    fn contains(&self, instant: DateTime<Utc>) -> bool {
+        self.from.is_none_or(|from| instant >= from)
+            && self.before.is_none_or(|before| instant < before)
+    }
 }
 
 fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
@@ -57,6 +87,7 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
             ..Query::default()
         },
         timestamps: TimestampFormat::Windows,
+        window: TimeWindow::default(),
         after_line: 0,
         limit: DEFAULT_LIMIT,
         context_lines: None,
@@ -76,6 +107,19 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
             "--regex" => options.query.regex = true,
             "--match-case" => options.query.match_case = true,
             "--original-timestamps" => options.timestamps = TimestampFormat::Server,
+            "--from" | "--before" => {
+                let value = flags
+                    .next()
+                    .filter(|value| !value.is_empty() && !value.starts_with("--"))
+                    .with_context(|| format!("{flag} requires a date and time"))?;
+                let instant = parse_log_time(value, &Local)
+                    .with_context(|| format!("Invalid {flag} timestamp"))?;
+                if flag == "--from" {
+                    options.window.from = Some(instant);
+                } else {
+                    options.window.before = Some(instant);
+                }
+            }
             "--after-line" if verb == VERB => options.after_line = positive_integer()?,
             "--after-line" => bail!("Use {VERB} with one snapshot to resume from --after-line"),
             "--limit" => {
@@ -96,6 +140,9 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
             _ => bail!("Unknown option {flag} for {verb}"),
         }
     }
+    if let (Some(from), Some(before)) = (options.window.from, options.window.before) {
+        ensure!(from < before, "--from must be earlier than --before");
+    }
     Ok(options)
 }
 
@@ -107,11 +154,21 @@ struct SearchReport {
     shortened: bool,
     retained_lines: usize,
     oversized_lines: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    time_window: Option<TimeCoverage>,
     match_count: usize,
     next_after_line: Option<usize>,
     matches: Vec<Match>,
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<Vec<ContextBlock>>,
+}
+
+#[derive(Serialize)]
+struct TimeCoverage {
+    from: Option<String>,
+    before: Option<String>,
+    lines_in_window: usize,
+    untimestamped_lines: usize,
 }
 
 #[derive(Serialize)]
@@ -233,6 +290,7 @@ fn search_file(path: &Path, options: &Options, pattern: &regex::Regex) -> Result
         shortened: header.shortened,
         retained_lines: 0,
         oversized_lines: 0,
+        time_window: options.window.coverage(),
         match_count: 0,
         next_after_line: None,
         matches: Vec::with_capacity(options.limit),
@@ -246,11 +304,19 @@ fn search_file(path: &Path, options: &Options, pattern: &regex::Regex) -> Result
             .dropped
             .checked_add(report.retained_lines)
             .context("The SSH log snapshot line count is out of range")?;
-        if read_line(&mut reader, &mut bytes, LINE_LIMIT, &cancel)? {
-            report.oversized_lines += 1;
-            continue;
+        let oversized = read_line(&mut reader, &mut bytes, LINE_LIMIT, &cancel)?;
+        report.oversized_lines += usize::from(oversized);
+        if let Some(window) = &mut report.time_window {
+            let Some(stamp) = leading_timestamp(&bytes) else {
+                window.untimestamped_lines += 1;
+                continue;
+            };
+            if !options.window.contains(stamp.to_utc()) {
+                continue;
+            }
+            window.lines_in_window += 1;
         }
-        if line <= options.after_line {
+        if oversized || line <= options.after_line {
             continue;
         }
         let text = log_line(&bytes);

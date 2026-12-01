@@ -1,11 +1,8 @@
-use super::text::{read_line, split_timestamp};
+use super::text::{TIMESTAMP_PREFIX_BYTES, leading_timestamp, read_line};
 use crate::sftp::TransferCancel;
 use anyhow::{Result, bail, ensure};
 use chrono::{DateTime, Local, Utc};
 use std::io::BufRead;
-
-// The longest supported leading timestamp, including its delimiter, fits here.
-const PREFIX_BYTES: usize = 64;
 
 /// Resolve a timestamp to its zero-based position in the captured body.
 pub fn find_entry(
@@ -17,8 +14,8 @@ pub fn find_entry(
     let mut line = 0;
     let mut lookup = Lookup::new(requested);
     while !reader.fill_buf()?.is_empty() {
-        read_line(reader, &mut prefix, PREFIX_BYTES, cancel)?;
-        if lookup.record(line, &String::from_utf8_lossy(&prefix)) {
+        read_line(reader, &mut prefix, TIMESTAMP_PREFIX_BYTES, cancel)?;
+        if lookup.record(line, &prefix) {
             break;
         }
         line += 1;
@@ -35,7 +32,7 @@ pub fn find_in_lines<'a>(
     let mut lookup = Lookup::new(requested);
     for (line, text) in lines.into_iter().enumerate() {
         ensure!(!cancel.is_cancelled(), "Log request cancelled");
-        if lookup.record(line, text) {
+        if lookup.record(line, text.as_bytes()) {
             break;
         }
     }
@@ -57,8 +54,8 @@ impl Lookup {
         }
     }
 
-    fn record(&mut self, line: usize, text: &str) -> bool {
-        let (_, Some(stamp)) = split_timestamp(text) else {
+    fn record(&mut self, line: usize, text: &[u8]) -> bool {
+        let Some(stamp) = leading_timestamp(text) else {
             return false;
         };
         let instant = stamp.to_utc();

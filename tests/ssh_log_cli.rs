@@ -1,4 +1,4 @@
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, TimeZone};
 use serde_json::Value;
 use std::{
     fs::{self, File},
@@ -436,6 +436,173 @@ fn validates_batch_search_options_before_writing_the_report() {
         let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
         assert_eq!(reply["ok"], false);
         assert!(reply["error"].as_str().unwrap().contains(error), "{reply}");
+    }
+}
+
+#[test]
+fn restricts_matches_to_absolute_time_without_losing_original_lines_or_context() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let lower = "[2026-11-01 01:30:00.250-0700] disk failed at the lower bound";
+    let upper = "2026-11-01T01:30:00-08:00 disk failed at the upper bound";
+    let untimestamped = "2026-11-01 01:30:00 disk failed without an offset";
+    let followup = "2026-11-01T08:31:00Z disk failed again";
+    let oversized = "x".repeat(70_000);
+    write_snapshot(
+        &path.join("journal.txt"),
+        "500 earlier live lines dropped\n",
+        &format!(
+            "{upper}\n{untimestamped}\n{lower}\n2026-11-01T08:30:00.249999999Z disk failed too early\n{followup}\n2026-11-01T09:29:59Z ready\n2026-11-01T08:32:00Z disk failed {oversized}\nstack trace"
+        ),
+    );
+    let from = "2026-11-01T01:30:00.250-07:00";
+    let before = "2026-11-01T09:30:00Z";
+    let search = |options: &[&str]| {
+        let mut args = vec![
+            "journal.txt",
+            "--from",
+            from,
+            "--before",
+            before,
+            "--original-timestamps",
+        ];
+        args.extend_from_slice(options);
+        args.push("disk failed");
+        report(run_verb(path, "search-ssh-log", &args))["result"].clone()
+    };
+    let first = search(&["--limit", "1", "--context", "2"]);
+    assert_eq!(first["match_count"], 2);
+    assert_eq!(first["retained_lines"], 8);
+    assert_eq!(first["oversized_lines"], 1);
+    assert_eq!(first["next_after_line"], 503);
+    assert_eq!(
+        first["matches"],
+        serde_json::json!([{"line": 503, "text": lower}])
+    );
+    assert_eq!(first["context"][0]["first_line"], 501);
+    assert_eq!(first["context"][0]["lines"][0]["text"], upper);
+    assert_eq!(first["context"][0]["lines"][0]["matched"], false);
+    assert_eq!(first["context"][0]["lines"][1]["text"], untimestamped);
+    assert_eq!(first["context"][0]["lines"][2]["matched"], true);
+    let local = |instant| {
+        DateTime::parse_from_rfc3339(instant)
+            .unwrap()
+            .with_timezone(&Local)
+            .to_rfc3339()
+    };
+    assert_eq!(
+        first["time_window"],
+        serde_json::json!({
+            "from": local(from),
+            "before": local(before),
+            "lines_in_window": 4,
+            "untimestamped_lines": 2,
+        })
+    );
+
+    let next = search(&["--after-line", "503"]);
+    assert_eq!(next["match_count"], 1);
+    assert_eq!(
+        next["matches"],
+        serde_json::json!([{"line": 505, "text": followup}])
+    );
+    assert!(next["next_after_line"].is_null());
+    assert_eq!(next["time_window"], first["time_window"]);
+}
+
+#[test]
+fn batch_search_resolves_local_bounds_and_reports_files_without_timestamps() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let cutoff = Local
+        .with_ymd_and_hms(2026, 6, 15, 12, 0, 0)
+        .single()
+        .unwrap();
+    let earlier = (cutoff - chrono::Duration::seconds(1))
+        .to_utc()
+        .to_rfc3339();
+    let boundary = cutoff.to_utc().to_rfc3339();
+    let mut sftp = Vec::new();
+    Header::write_sftp_preamble(&mut sftp, "tester@peer:2222", "/var/log/app.log").unwrap();
+    sftp.extend(format!("{earlier} incident\r\n{boundary} incident").bytes());
+    fs::write(path.join("sftp.txt"), sftp).unwrap();
+    write_snapshot(
+        &path.join("undated.txt"),
+        "",
+        "incident without a timestamp",
+    );
+
+    for (bound, expected_line, from, before) in [
+        ("--before", 1, None, Some(cutoff.to_rfc3339())),
+        ("--from", 2, Some(cutoff.to_rfc3339()), None),
+    ] {
+        let reply = report(run_verb(
+            path,
+            "search-ssh-logs",
+            &[
+                "sftp.txt",
+                "undated.txt",
+                bound,
+                "2026-06-15 12:00",
+                "incident",
+            ],
+        ));
+        assert_eq!(reply["result"]["match_count"], 1);
+        let results = &reply["result"]["files"];
+        assert_eq!(results[0]["match_count"], 1);
+        assert_eq!(results[0]["matches"][0]["line"], expected_line);
+        assert_eq!(
+            results[0]["time_window"],
+            serde_json::json!({
+                "from": from,
+                "before": before,
+                "lines_in_window": 1,
+                "untimestamped_lines": 0,
+            })
+        );
+        assert_eq!(results[1]["match_count"], 0);
+        assert_eq!(results[1]["time_window"]["lines_in_window"], 0);
+        assert_eq!(results[1]["time_window"]["untimestamped_lines"], 1);
+    }
+}
+
+#[test]
+fn rejects_invalid_time_windows_before_opening_snapshots() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    for verb in ["search-ssh-log", "search-ssh-logs"] {
+        for (args, message) in [
+            (
+                &["--from", "yesterday", "incident"][..],
+                "Invalid --from timestamp",
+            ),
+            (
+                &["--before", "incident"],
+                "--before requires a date and time",
+            ),
+            (
+                &[
+                    "--from",
+                    "2026-11-01T01:30:00-08:00",
+                    "--before",
+                    "2026-11-01T09:30:00Z",
+                    "incident",
+                ],
+                "--from must be earlier than --before",
+            ),
+        ] {
+            let mut command = vec!["absent.txt"];
+            command.extend_from_slice(args);
+            let output = run_verb(path, verb, &command);
+            assert_eq!(output.status.code(), Some(1));
+            assert!(output.stdout.is_empty());
+            let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(reply["ok"], false);
+            assert!(
+                reply["error"].as_str().unwrap().contains(message),
+                "{reply}"
+            );
+        }
     }
 }
 
