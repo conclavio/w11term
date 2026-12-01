@@ -838,22 +838,30 @@ try {
     $null = Wait-Until 'the full comparison returns without choosing the files again' {
         (Find-Element 'IP conversation changes 3') -and !(Find-Element 'Compare whole captures' $button)
     }
-    $ending = Wait-CaptureCombo 'Compared timeline range end'
-    $ending.SetFocus()
-    $ending.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    $boundary = Wait-Until 'an end boundary several buckets later is selectable' {
-        Find-Element '+3.145728 s' ([System.Windows.Automation.ControlType]::ListItem)
+    Select-NativeComboItem 'Compared timeline range end' '+3.145728 s' -Close
+    $beforeRangeStart = Format-PacketTime 17864320
+    $beforeRangeEnd = Format-PacketTime 41457280
+    $filterPath = $conversationCapture + '.filter'
+    if ([IO.File]::Exists($filterPath)) { Remove-Item -LiteralPath $filterPath }
+    $scroll = @{ scroll = $null }
+    $openRange = Wait-Until 'the exact elapsed range is rendered and can be opened' {
+        if (!(Find-Element "Before local time${dot}$beforeRangeStart to before $beforeRangeEnd") -or
+            !(Find-Element "Before interval${dot}3 packets${dot}106 captured bytes") -or
+            !(Find-Element "After interval${dot}1 packets${dot}38 captured bytes")) { return }
+        $open = Find-Element 'Open Before interval in Wireshark' $button
+        if (!$open -or !$open.Current.IsEnabled) { return }
+        if ($open.Current.IsOffscreen) { Move-NativeControlIntoView $open $scroll }
+        else { $open }
     }
-    $boundary.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    $null = Wait-Until 'the selected range sums all covered packets on both charts' {
-        (Find-Element "Before interval${dot}3 packets${dot}106 captured bytes") -and
-        (Find-Element "After interval${dot}1 packets${dot}38 captured bytes")
-    }
-    Click 'Open Before interval in Wireshark'
-    $null = Wait-Until 'Wireshark receives the whole elapsed range on the Before clock' {
-        $filterPath = $conversationCapture + '.filter'
-        [IO.File]::ReadAllText($filterPath) -ceq
-            'frame.time >= "1970-01-01T00:00:01.786432000Z" && frame.time < "1970-01-01T00:00:04.145728000Z"'
+    Invoke-Button $openRange
+    $expectedRangeFilter = 'frame.time >= "1970-01-01T00:00:01.786432000Z" && frame.time < "1970-01-01T00:00:04.145728000Z"'
+    try {
+        $null = Wait-Until 'Wireshark receives the whole elapsed range on the Before clock' {
+            Test-ViewerMarker $filterPath $expectedRangeFilter
+        }
+    } catch {
+        $received = Get-Content -LiteralPath $filterPath -Raw -ErrorAction SilentlyContinue
+        throw "$($_.Exception.Message). Received filter: '$received'."
     }
     $beforeExcerpt = Join-Path $State 'before range.pcap'
     Save-CaptureExcerpt ('Save Before excerpt' + [char]0x2026) $beforeExcerpt
