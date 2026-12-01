@@ -1158,6 +1158,19 @@ impl FileDrawer {
         }
     }
 
+    pub(super) fn capture_log_matches(
+        &mut self,
+        serial: u64,
+        endpoint: String,
+    ) -> Option<log_document::MatchExport> {
+        self.preview
+            .as_mut()
+            .filter(|preview| preview.serial == serial)?
+            .log
+            .as_mut()?
+            .capture_matches(endpoint)
+    }
+
     pub(super) fn finish_preview(&mut self, serial: u64, reply: Result<Value, String>) {
         let Some(current) = self.preview.as_ref().filter(|p| p.serial == serial) else {
             return;

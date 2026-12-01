@@ -1,10 +1,19 @@
 use super::*;
 use crate::app::log_index::{Direction, Index, PAGE_LINES, Page, Stats};
 use crate::app::log_text::{self, Query, TimestampFormat};
-use std::{cell::OnceCell, sync::Mutex};
-use w11term::sftp::{LogChange, LogOutput, LogReport, LogVersion};
+use std::{
+    cell::OnceCell,
+    io::{self, BufWriter, Write},
+    sync::Mutex,
+};
+use w11term::{
+    diagnostic_text::safe_text,
+    sftp::{LogChange, LogOutput, LogReport, LogVersion},
+    ssh::health::log_snapshot::Clock,
+};
 
 const POLL_MS: u32 = 1500;
+const SAVE_MATCHES: &str = "Save matches…";
 
 #[derive(Clone)]
 pub enum Action {
@@ -13,6 +22,8 @@ pub enum Action {
     MatchCase(bool),
     LocalTimestamps(bool),
     Find,
+    SaveMatches,
+    MatchesSaved(Option<String>),
     PreviousMatch,
     NextMatch,
     FirstPage,
@@ -48,6 +59,7 @@ pub(super) struct Document {
     active_query: Option<Query>,
     timestamps: TimestampFormat,
     working: bool,
+    saving_matches: bool,
     status: Option<String>,
     view: OnceCell<View>,
     timer: Option<crate::ui_timer::RetryTimer>,
@@ -77,6 +89,7 @@ impl Document {
                 active_query: None,
                 timestamps: TimestampFormat::default(),
                 working: true,
+                saving_matches: false,
                 status: Some("Capturing log…".into()),
                 view: OnceCell::new(),
                 timer: None,
@@ -255,6 +268,10 @@ impl Document {
     }
     pub(super) fn act(&mut self, action: Action, request: Request<'_>) {
         match action {
+            Action::MatchesSaved(status) => {
+                self.saving_matches = false;
+                self.status = status;
+            }
             Action::Query(text) if text != self.query.text => self.query.text = text,
             Action::Regex(value) if value != self.query.regex => self.query.regex = value,
             Action::MatchCase(value) if value != self.query.match_case => {
@@ -394,6 +411,32 @@ impl Document {
         self.view.take();
     }
 
+    fn has_current_match(&self) -> bool {
+        !self.working
+            && self
+                .page
+                .as_ref()
+                .is_some_and(|page| page.matched.is_some())
+            && self.active_query.as_ref() == Some(&self.query)
+    }
+
+    pub(super) fn capture_matches(&mut self, endpoint: String) -> Option<MatchExport> {
+        if self.saving_matches || !self.has_current_match() {
+            return None;
+        }
+        let snapshot = self.snapshot.clone()?;
+        self.saving_matches = true;
+        self.status = Some("Saving log matches…".into());
+        self.view.take();
+        Some(MatchExport {
+            endpoint,
+            path: self.path.clone(),
+            snapshot,
+            query: self.query.clone(),
+            timestamps: self.timestamps,
+        })
+    }
+
     pub(super) fn dialog(
         &self,
         pane: u64,
@@ -431,9 +474,7 @@ impl Document {
                 if let (Some(snapshot), Some(page)) = (&self.snapshot, &self.page) {
                     let previous = ready && page.first > 0;
                     let next = ready && page.first + page.lines.len() < snapshot.stats.lines;
-                    let more_matches = ready
-                        && page.matched.is_some()
-                        && self.active_query.as_ref() == Some(&self.query);
+                    let more_matches = ready && self.has_current_match();
                     let summary = if page.lines.is_empty() {
                         "Empty log".to_owned()
                     } else {
@@ -489,6 +530,11 @@ impl Document {
                                         "Find",
                                         ready && !self.query.text.is_empty(),
                                         Action::Find,
+                                    ),
+                                    button(
+                                        SAVE_MATCHES,
+                                        more_matches && !self.saving_matches,
+                                        Action::SaveMatches,
                                     ),
                                 )),
                         ),
@@ -592,6 +638,70 @@ impl Document {
                     )
             })
             .clone()
+    }
+}
+
+pub(super) struct MatchExport {
+    endpoint: String,
+    path: String,
+    snapshot: Snapshot,
+    query: Query,
+    timestamps: TimestampFormat,
+}
+
+impl MatchExport {
+    pub(super) fn write(self, output: impl Write) -> io::Result<()> {
+        self.write_matches(BufWriter::new(output))
+            .map_err(io::Error::other)
+    }
+
+    fn write_matches(&self, mut output: impl Write) -> Result<()> {
+        let clock = match self.timestamps {
+            TimestampFormat::Windows => Clock::Windows,
+            TimestampFormat::Server => Clock::Original,
+        };
+        writeln!(output, "w11term SSH log matches")?;
+        writeln!(output, "SSH {}", safe_text(&self.endpoint))?;
+        writeln!(output, "SFTP log {}", safe_text(&self.path))?;
+        writeln!(
+            output,
+            "Captured {} lines · {} bytes",
+            self.snapshot.stats.lines, self.snapshot.version.bytes,
+        )?;
+        writeln!(output, "{}", clock.label())?;
+        writeln!(
+            output,
+            "Search · {} · {}",
+            self.query.mode_label(),
+            self.query.case_label(),
+        )?;
+        writeln!(output, "Query {}", safe_text(&self.query.text))?;
+        if self.snapshot.stats.long_lines != 0 {
+            writeln!(
+                output,
+                "Search skipped {} lines over 64 KiB",
+                self.snapshot.stats.long_lines
+            )?;
+        }
+        writeln!(output, "\nLine\tText")?;
+        // Appends can extend this same temporary file after the dialog opens.
+        // Read only the prefix and search options captured at the click.
+        self.snapshot
+            .index
+            .lock()
+            .map_err(|_| anyhow!("Log index unavailable"))?
+            .visit_matching_prefix(
+                self.snapshot.version.bytes,
+                &self.query,
+                self.timestamps,
+                &TransferCancel::default(),
+                |line, text| {
+                    writeln!(output, "{line}\t{text}")?;
+                    Ok(())
+                },
+            )?;
+        output.flush()?;
+        Ok(())
     }
 }
 

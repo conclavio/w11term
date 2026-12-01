@@ -3,8 +3,10 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 $profiles = Join-Path $State 'profiles.json'
 $button = [System.Windows.Automation.ControlType]::Button
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
@@ -13,6 +15,10 @@ $utf8 = [Text.UTF8Encoding]::new($false)
 $invariant = [Globalization.CultureInfo]::InvariantCulture
 $winter = '2026-01-01T00:05:00.001020300Z'
 $summer = '2026-07-01T00:05:00.001020300Z'
+$saveMatches = 'Save matches' + [char]0x2026
+$dot = ' ' + [char]0xb7 + ' '
+$source = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
+$endpoint = "$($source.user)@$($source.host):$($source.port)"
 
 function Shown-Time([string]$Stamp) {
     $instant = [DateTimeOffset]::Parse($Stamp.Substring(0, 19) + 'Z', $invariant)
@@ -51,6 +57,25 @@ function Search([string]$Text) {
     Click 'Find'
 }
 
+function Save-MatchesTo([IntPtr]$Dialog, [string]$Path) {
+    $null = Wait-Until 'choose the match report destination' {
+        [FixtureDialog]::SetFilename($Dialog, $Path, 'ssh-log-matches.txt')
+    }
+    $null = Wait-Until 'accept the match report destination' { [FixtureDialog]::ClickButton($Dialog, 1) }
+    $saved = Wait-Until 'the complete match report exists' {
+        if ([IO.File]::Exists($Path)) { [IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false, $true)) }
+    }
+    $null = Wait-Until 'the log dialog reports the completed export' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $status = $root.FindFirst(
+            [System.Windows.Automation.TreeScope]::Descendants,
+            [System.Windows.Automation.PropertyCondition]::new(
+                [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'sftp-log-status'))
+        $status -and $status.Current.Name -ceq "Saved SSH log matches to $Path"
+    }
+    $saved
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -75,6 +100,19 @@ try {
     $null = Wait-Until 'the old search result is cleared' { !(Find-Element 'Match on line 1') }
     Search $winter
     $null = Wait-Until 'search uses the original timestamp while local time is off' { Find-Element 'Match on line 1' }
+    Click $saveMatches
+    $raw = Save-MatchesTo (Wait-OwnedDialog 'Save SSH log matches') (Join-Path $State 'original-matches.txt')
+    $header, $rows = $raw -split "\n\n", 2
+    if (!$header.Contains('Original log timestamps') -or $rows -cne "Line`tText`n1`t$winter ERROR [redacted] early marker`n") {
+        throw 'The export changed the original timestamp or selected the wrong rows'
+    }
+    Click $saveMatches
+    $cancelled = Wait-OwnedDialog 'Save SSH log matches'
+    $null = Wait-Until 'cancel the match report destination' { [FixtureDialog]::ClickButton($cancelled, 2) }
+    $null = Wait-Until 'save is available again after cancelling' {
+        $item = Find-Element $saveMatches $button
+        $item -and $item.Current.IsEnabled
+    }
     $clock = Find-Element 'Windows local timestamps' ([System.Windows.Automation.ControlType]::CheckBox)
     $clock.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     Wait-Log ((Shown-Time $winter) + ' ERROR [redacted] early marker')
@@ -86,15 +124,32 @@ try {
     Wait-Log 'late marker'
     Click 'Previous match'
     Wait-Log 'early marker'
+
+    Click $saveMatches
+    $dialog = Wait-OwnedDialog 'Save SSH log matches'
+    $delta = ((1..26 | ForEach-Object { "$summer live append $_" }) -join "`n") +
+        "`n$summer ERROR [redacted] arrived during save`n"
+    [IO.File]::AppendAllText($disk, $delta, $utf8)
+    $export = Save-MatchesTo $dialog (Join-Path $State 'local-matches.txt')
+    $header, $rows = $export -split "\n\n", 2
+    foreach ($expected in 'w11term SSH log matches', "SSH $endpoint", 'SFTP log /shell directory/server.log',
+              'Captured 10000 lines', 'Log timestamps in Windows local time',
+              "Search${dot}Literal${dot}Ignore case", 'Query [redacted]') {
+        if (!$header.Contains($expected)) { throw "Match report omitted '$expected': $header" }
+    }
+    $expectedRows = "Line`tText`n1`t" + (Shown-Time $winter) + " ERROR [redacted] early marker`n" +
+        "9999`t" + (Shown-Time $summer) + " ERROR [redacted] late marker`n"
+    if ($rows -cne $expectedRows) {
+        throw "The report omitted a match on another page or included live output: $rows"
+    }
+
     Click 'Next page'
     Wait-Log 'heartbeat number 49'
     Click 'Last page'
     Wait-Log 'end-of-log'
     Click 'First page'
     Wait-Log 'early marker'
-    $delta = (1..26 | ForEach-Object { "$summer live append $_" }) -join "`n"
-    [IO.File]::AppendAllText($disk, "$delta`n", $utf8)
-    $notice = 'New log output (' + $utf8.GetByteCount("$delta`n") + ' bytes). Follow to see it.'
+    $notice = 'New log output (' + $utf8.GetByteCount($delta) + ' bytes). Follow to see it.'
     $null = Wait-Until 'paused log notices new bytes' { Find-Element $notice }
     Wait-Log 'early marker'
     if (Find-Element 'Pause follow' $button) { throw 'The log started following while paused' }
