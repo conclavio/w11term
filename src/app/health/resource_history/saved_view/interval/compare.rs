@@ -100,12 +100,33 @@ impl Mode {
             "Write",
             pair.map(|usage| usage.map(|usage| usage.write_bytes_per_second)),
         );
-        join([busy, read, write])
+        let timing =
+            pair.map(|usage| usage.map_or_else(BlockIoTiming::default, |usage| usage.timing));
+        let read_wait = self.metric(
+            "Read wait",
+            timing.map(|timing| timing.read_wait_micros),
+            Unit::Wait,
+        );
+        let write_wait = self.metric(
+            "Write wait",
+            timing.map(|timing| timing.write_wait_micros),
+            Unit::Wait,
+        );
+        let queue = self.metric(
+            "Avg queue",
+            timing.map(|timing| timing.average_queue_thousandths),
+            Unit::Queue,
+        );
+        join([busy, read, write, read_wait, write_wait, queue])
     }
 
     fn rate(self, name: &str, pair: Pair<u64>) -> Option<String> {
-        visible(&pair, self.changes_only)
-            .then(|| format!("{name} {}", Unit::Throughput.reading(pair, self.comparing)))
+        self.metric(name, pair, Unit::Throughput)
+    }
+
+    fn metric(self, name: &str, pair: Pair<u64>, unit: Unit) -> Option<String> {
+        (pair.iter().any(Option::is_some) && visible(&pair, self.changes_only))
+            .then(|| format!("{name} {}", unit.reading(pair, self.comparing)))
     }
 }
 
@@ -118,6 +139,8 @@ enum Unit {
     Percent,
     Pressure,
     Throughput,
+    Wait,
+    Queue,
 }
 
 impl Unit {
@@ -127,6 +150,8 @@ impl Unit {
             Self::Percent => format!("{value}{suffix}"),
             Self::Pressure => format!("{}{suffix}", pressure_decimal(value)),
             Self::Throughput => format!("{}/s", bytes(value)),
+            Self::Wait => BlockIoTiming::format_wait(value),
+            Self::Queue => BlockIoTiming::format_queue(value),
         }
     }
 

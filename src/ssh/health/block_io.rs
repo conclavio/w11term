@@ -38,7 +38,6 @@ pub struct BlockDeviceReading<'a> {
     pub name: &'a [u8],
     pub in_flight: u32,
     pub usage: Option<BlockIoUsage>,
-    pub timing: Option<BlockIoTiming>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +45,7 @@ pub struct BlockIoUsage {
     pub read_bytes_per_second: u64,
     pub write_bytes_per_second: u64,
     pub busy_percent: u8,
+    pub timing: BlockIoTiming,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -56,6 +56,12 @@ pub struct BlockIoTiming {
 }
 
 impl BlockIoTiming {
+    pub fn has_values(self) -> bool {
+        self.read_wait_micros.is_some()
+            || self.write_wait_micros.is_some()
+            || self.average_queue_thousandths.is_some()
+    }
+
     pub fn summary(self) -> String {
         format!(
             "Read wait {} · Write wait {} · Avg queue {}",
@@ -86,16 +92,8 @@ impl BlockIoSample {
             comparable_interval(self.uptime, previous.uptime).map(|elapsed| (previous, elapsed))
         });
         self.devices.iter().map(move |(&identifier, device)| {
-            let interval = baseline.and_then(|(previous, elapsed)| {
-                Some((previous.devices.get(&identifier)?, elapsed))
-            });
-            let usage = interval.and_then(|(before, elapsed)| device.usage(before, elapsed));
-            let timing = interval.and_then(|(before, elapsed)| {
-                usage?;
-                device
-                    .timing
-                    .as_ref()?
-                    .measurement(before.timing.as_ref()?, elapsed)
+            let usage = baseline.and_then(|(previous, elapsed)| {
+                device.usage(previous.devices.get(&identifier)?, elapsed)
             });
             BlockDeviceReading {
                 identifier,
@@ -103,7 +101,6 @@ impl BlockIoSample {
                 name: &device.name,
                 in_flight: device.in_flight,
                 usage,
-                timing,
             }
         })
     }
@@ -121,14 +118,14 @@ impl TimingCounters {
         rest.next().is_none().then_some(counters)
     }
 
-    fn measurement(&self, before: &Self, elapsed: Duration) -> Option<BlockIoTiming> {
+    fn measurement(&self, before: &Self, elapsed: Duration) -> BlockIoTiming {
         let wait = |ms: u64, previous_ms, completed: u64, previous_completed| {
             rounded_ratio(
                 u128::from(ms.checked_sub(previous_ms)?) * 1_000,
                 u128::from(completed.checked_sub(previous_completed)?),
             )
         };
-        let timing = BlockIoTiming {
+        BlockIoTiming {
             read_wait_micros: wait(
                 self.read_ms,
                 before.read_ms,
@@ -147,8 +144,7 @@ impl TimingCounters {
                 .and_then(|delta| {
                     rounded_ratio(u128::from(delta) * 1_000_000_000, elapsed.as_nanos())
                 }),
-        };
-        (timing != BlockIoTiming::default()).then_some(timing)
+        }
     }
 }
 
@@ -167,10 +163,18 @@ impl Device {
         };
         let busy_nanos = u128::from(self.busy_ms.checked_sub(before.busy_ms)?) * 1_000_000;
         let elapsed_nanos = elapsed.as_nanos();
+        let timing = self
+            .timing
+            .as_ref()
+            .zip(before.timing.as_ref())
+            .map_or_else(BlockIoTiming::default, |(after, before)| {
+                after.measurement(before, elapsed)
+            });
         Some(BlockIoUsage {
             read_bytes_per_second: rate(self.read_sectors, before.read_sectors)?,
             write_bytes_per_second: rate(self.written_sectors, before.written_sectors)?,
             busy_percent: ((100 * busy_nanos + elapsed_nanos / 2) / elapsed_nanos).min(100) as u8,
+            timing,
         })
     }
 }
@@ -275,6 +279,7 @@ mod tests {
                 read_bytes_per_second: 2048,
                 write_bytes_per_second: 4096,
                 busy_percent: 60,
+                timing: BlockIoTiming::default(),
             })
         );
         let idle = decode(
@@ -287,6 +292,7 @@ mod tests {
                 read_bytes_per_second: 0,
                 write_bytes_per_second: 0,
                 busy_percent: 0,
+                timing: BlockIoTiming::default(),
             })
         );
         assert!(after.readings(None).next().unwrap().usage.is_none());
@@ -322,20 +328,26 @@ mod tests {
     #[test]
     fn times_completed_requests_and_weights_queue_depth_by_the_sample_interval() {
         let sample = |data| decode(data).unwrap();
+        let timing = |reading: BlockDeviceReading<'_>| {
+            reading
+                .usage
+                .map(|usage| usage.timing)
+                .filter(|timing| timing.has_values())
+        };
         let before = sample(b"block-io\t259\t0\tnvme0n1\t15\t100\t200\t8000\t7\t10\t100\t20\t200\t10000\nblock-io-end\t100.25\tcomplete");
         let after = sample(b"block-io\t259\t0\tnvme0n1\t15\t121\t242\t11150\t2\t13\t125\t27\t284\t23125\nblock-io-end\t105.50\tcomplete");
         assert_eq!(
-            after.readings(Some(&before)).next().unwrap().timing,
+            timing(after.readings(Some(&before)).next().unwrap()),
             Some(BlockIoTiming {
                 read_wait_micros: Some(8333),
                 write_wait_micros: Some(12000),
                 average_queue_thousandths: Some(2500),
             })
         );
-        assert!(after.readings(None).next().unwrap().timing.is_none());
+        assert!(timing(after.readings(None).next().unwrap()).is_none());
         let idle = sample(b"block-io\t259\t0\tnvme0n1\t15\t121\t242\t11150\t0\t13\t125\t27\t284\t23125\nblock-io-end\t110.75\tcomplete");
         assert_eq!(
-            idle.readings(Some(&after)).next().unwrap().timing,
+            timing(idle.readings(Some(&after)).next().unwrap()),
             Some(BlockIoTiming {
                 average_queue_thousandths: Some(0),
                 ..Default::default()
@@ -345,7 +357,7 @@ mod tests {
         let reading = reset.readings(Some(&after)).next().unwrap();
         assert!(reading.usage.is_some());
         assert_eq!(
-            reading.timing,
+            timing(reading),
             Some(BlockIoTiming {
                 write_wait_micros: Some(0),
                 ..Default::default()
@@ -353,12 +365,12 @@ mod tests {
         );
         let replaced = sample(b"block-io\t259\t0\tnvme0n1\t16\t130\t250\t11200\t1\t14\t150\t28\t290\t26000\nblock-io-end\t110.75\tcomplete");
         let reading = replaced.readings(Some(&after)).next().unwrap();
-        assert!(reading.timing.is_none());
+        assert!(timing(reading).is_none());
         let incomplete = sample(b"block-io\t259\t0\tnvme0n1\t15\t130\t250\t11200\t1\t14\tbad\nblock-io-end\t110.75\tcomplete");
         assert!(incomplete.partial);
         let reading = incomplete.readings(Some(&after)).next().unwrap();
         assert!(reading.usage.is_some());
-        assert!(reading.timing.is_none());
+        assert!(timing(reading).is_none());
     }
 
     #[test]

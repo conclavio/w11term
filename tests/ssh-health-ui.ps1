@@ -203,7 +203,10 @@ try {
     $null = Wait-Until 'Disk I/O history plots busy time, reads, and writes' {
         (Find-Element $diskPeak) -and
             (Find-Element "nvme0n1 Read history${dot}Peak 2.0 KiB/s") -and
-            (Find-Element "nvme0n1 Write history${dot}Peak 4.0 KiB/s")
+            (Find-Element "nvme0n1 Write history${dot}Peak 4.0 KiB/s") -and
+            (Find-Element "nvme0n1 Read wait history${dot}Peak 8.333 ms") -and
+            (Find-Element "nvme0n1 Write wait history${dot}Peak 12.000 ms") -and
+            (Find-Element "nvme0n1 Avg queue history${dot}Peak 2.500")
     }
     Set-NativeExpansion 'Disk I/O' $false
     $null = Wait-Until 'the pressure summary names all three resources' {
@@ -291,7 +294,9 @@ try {
     Set-NativeExpansion 'Disk' $false
     Set-NativeExpansion 'Disk I/O' $true
     $null = Wait-Until 'Disk I/O history retains the previous peak after cooling' {
-        (Find-Element $diskPeak) -and !(Find-Element "nvme0n1${dot}60% busy${dot}2 in flight")
+        (Find-Element $diskPeak) -and
+            (Find-Element "nvme0n1 Read wait history${dot}Peak 8.333 ms") -and
+            !(Find-Element "nvme0n1${dot}60% busy${dot}2 in flight")
     }
     Click-Health 'Browse mountpoints for nvme0n1'
     $null = Wait-Until 'the device browser shows its bind mounts and excludes other filesystems' {

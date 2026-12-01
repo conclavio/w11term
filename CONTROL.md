@@ -2227,6 +2227,8 @@ Open **SSH Health** on a connected pane and wait for a sample. Run `w11term-cli 
 
 The reply includes `pane`, `connection_generation`, `sampled_at`, and `stale`. It includes the offline viewer’s versioned `history` object by default. With `--output-file`, it saves a new JSON file and returns `history_path`. A stale report contains the last good readings and their original Windows-local offsets. The command fails clearly when the pane has no retained sample or the destination already exists.
 
+Each bucket keeps the largest measured read wait, write wait, and average queue depth for each block device in the optional `peaks.block_io.devices[].timing` object. The fields use the same units as snapshot timing. Missing readings remain gaps. Older history files open with the disk rates and busy time they captured.
+
 The direct request uses `verb: "ssh-health-history"` with `pane`, optional `connection_generation`, and optional absolute `output_file`.
 
 ### Record SSH Health for a fixed duration
@@ -2250,6 +2252,8 @@ Run `w11term-cli compare-ssh-health-history (BEFORE AFTER | ARCHIVE) [--format j
 The versioned `w11term-ssh-health-history-comparison` JSON gives each input's endpoint, sample times, stale flag and measured intervals. `missing_intervals_within_span` counts gaps between the first and last recorded intervals. Each metric reports its peak, the most recent interval that reached it, and how many intervals measured it. Dates and offsets use the Windows time zone. Whole percentages use `percent`, pressure uses `basis_points` with 100 basis points per percentage point, and transfer rates use `bytes_per_second`. `delta` is After minus Before as a signed decimal string in the same scale, or `null` when either reading is missing.
 
 Host-wide peaks can be compared across endpoints. Per-core, interface, and device readings pair only when the SSH user, host, and port match and the resource identity matches. On different endpoints those rows carry a `source` of `before` or `after`. Interfaces use their raw name and index, and block devices use their raw name, number, and device sequence.
+
+The JSON uses `disk_read_wait` and `disk_write_wait` in `microseconds`, and `disk_average_queue` in `thousandths_of_request`. The GUI and Markdown show waits in milliseconds and queue depth in requests.
 
 Use `w11term-cli compare-ssh-health-history BEFORE AFTER --archive --output-file PATH` to save both validated recordings together. The versioned `w11term-ssh-health-history-comparison-archive` format carries each original filename and history under `before` and `after`. The Windows viewer saves the histories it loaded in the displayed order. Give `compare-ssh-health-history ARCHIVE` a single archive to generate the peak comparison again, or open it in Diagnostics.
 

@@ -1,6 +1,6 @@
 use super::{ComparisonArchive, DeviceId, Endpoint, InterfaceId, Reading, SavedHistory};
 use crate::diagnostic_text::bytes;
-use crate::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS};
+use crate::ssh::health::{BlockIoTiming, BlockIoUsage, HISTORY_INTERVAL, HISTORY_SLOTS};
 use anyhow::Result;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
@@ -42,6 +42,9 @@ pub enum Metric {
     DiskBusy,
     DiskRead,
     DiskWrite,
+    DiskReadWait,
+    DiskWriteWait,
+    DiskAverageQueue,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -50,6 +53,8 @@ pub enum Unit {
     Percent,
     BasisPoints,
     BytesPerSecond,
+    Microseconds,
+    ThousandthsOfRequest,
 }
 
 const HOST_METRICS: [Metric; 8] = [
@@ -61,6 +66,15 @@ const HOST_METRICS: [Metric; 8] = [
     Metric::MemoryFullStall,
     Metric::IoSomeStall,
     Metric::IoFullStall,
+];
+
+const DISK_METRICS: [Metric; 6] = [
+    Metric::DiskBusy,
+    Metric::DiskRead,
+    Metric::DiskWrite,
+    Metric::DiskReadWait,
+    Metric::DiskWriteWait,
+    Metric::DiskAverageQueue,
 ];
 
 fn host_readings(sample: &Reading) -> impl Iterator<Item = (Metric, u64)> {
@@ -437,9 +451,11 @@ impl SavedHistory {
             }
             for (id, usage) in &sample.block {
                 let identity = Some(Identity::Device(id));
-                observe(Metric::DiskBusy, identity, u64::from(usage.busy_percent));
-                observe(Metric::DiskRead, identity, usage.read_bytes_per_second);
-                observe(Metric::DiskWrite, identity, usage.write_bytes_per_second);
+                for metric in DISK_METRICS {
+                    if let Some(value) = metric.disk_reading(usage) {
+                        observe(metric, identity, value);
+                    }
+                }
             }
         }
     }
@@ -487,6 +503,9 @@ impl Metric {
             Self::DiskBusy => (4, "Busy"),
             Self::DiskRead => (4, "Read"),
             Self::DiskWrite => (4, "Write"),
+            Self::DiskReadWait => (4, "Read wait"),
+            Self::DiskWriteWait => (4, "Write wait"),
+            Self::DiskAverageQueue => (4, "Avg queue"),
         }
     }
 
@@ -503,6 +522,20 @@ impl Metric {
             Self::NetworkReceive | Self::NetworkTransmit | Self::DiskRead | Self::DiskWrite => {
                 Unit::BytesPerSecond
             }
+            Self::DiskReadWait | Self::DiskWriteWait => Unit::Microseconds,
+            Self::DiskAverageQueue => Unit::ThousandthsOfRequest,
+        }
+    }
+
+    fn disk_reading(self, usage: &BlockIoUsage) -> Option<u64> {
+        match self {
+            Self::DiskBusy => Some(u64::from(usage.busy_percent)),
+            Self::DiskRead => Some(usage.read_bytes_per_second),
+            Self::DiskWrite => Some(usage.write_bytes_per_second),
+            Self::DiskReadWait => usage.timing.read_wait_micros,
+            Self::DiskWriteWait => usage.timing.write_wait_micros,
+            Self::DiskAverageQueue => usage.timing.average_queue_thousandths,
+            _ => None,
         }
     }
 }
@@ -514,6 +547,8 @@ impl Unit {
             Self::Percent => format!("{value}{suffix}"),
             Self::BasisPoints => format!("{}.{:02}{suffix}", value / 100, value % 100),
             Self::BytesPerSecond => format!("{}/s", bytes(value)),
+            Self::Microseconds => BlockIoTiming::format_wait(value),
+            Self::ThousandthsOfRequest => BlockIoTiming::format_queue(value),
         }
     }
 }
@@ -530,18 +565,7 @@ impl Measurement {
             (Metric::NetworkTransmit, Some(Resource::Interface(id))) => {
                 sample.network.get(id).map(|rates| rates.1)
             }
-            (Metric::DiskBusy, Some(Resource::Device(id))) => sample
-                .block
-                .get(id)
-                .map(|usage| u64::from(usage.busy_percent)),
-            (Metric::DiskRead, Some(Resource::Device(id))) => sample
-                .block
-                .get(id)
-                .map(|usage| usage.read_bytes_per_second),
-            (Metric::DiskWrite, Some(Resource::Device(id))) => sample
-                .block
-                .get(id)
-                .map(|usage| usage.write_bytes_per_second),
+            (metric, Some(Resource::Device(id))) => metric.disk_reading(sample.block.get(id)?),
             (metric, None) => host_readings(sample)
                 .find_map(|(reading, value)| (reading == metric).then_some(value)),
             _ => None,

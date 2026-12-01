@@ -47,20 +47,38 @@ pub(super) fn catalog(window: &Window) -> Arc<[Jump]> {
             disk_peak(
                 window,
                 "Busy",
-                |usage| u64::from(usage.busy_percent),
+                |usage| Some(u64::from(usage.busy_percent)),
                 |value| format!("{value}%"),
             ),
             disk_peak(
                 window,
                 "Read",
-                |usage| usage.read_bytes_per_second,
+                |usage| Some(usage.read_bytes_per_second),
                 bytes_per_second,
             ),
             disk_peak(
                 window,
                 "Write",
-                |usage| usage.write_bytes_per_second,
+                |usage| Some(usage.write_bytes_per_second),
                 bytes_per_second,
+            ),
+            disk_peak(
+                window,
+                "Read wait",
+                |usage| usage.timing.read_wait_micros,
+                BlockIoTiming::format_wait,
+            ),
+            disk_peak(
+                window,
+                "Write wait",
+                |usage| usage.timing.write_wait_micros,
+                BlockIoTiming::format_wait,
+            ),
+            disk_peak(
+                window,
+                "Avg queue",
+                |usage| usage.timing.average_queue_thousandths,
+                BlockIoTiming::format_queue,
             ),
         ]
         .into_iter()
@@ -115,7 +133,7 @@ fn link_peak(window: &Window, direction: &str, measurement: fn((u64, u64)) -> u6
 fn disk_peak(
     window: &Window,
     activity: &str,
-    measurement: fn(&BlockIoUsage) -> u64,
+    measurement: fn(&BlockIoUsage) -> Option<u64>,
     format_value: impl FnOnce(u64) -> String,
 ) -> Option<Jump> {
     peak(
@@ -123,7 +141,7 @@ fn disk_peak(
         |slot| {
             slot.block
                 .iter()
-                .map(|(disk, usage)| (measurement(usage), disk))
+                .filter_map(|(disk, usage)| Some((measurement(usage)?, disk)))
                 .max_by_key(|&(value, _)| value)
         },
         |value, disk| {

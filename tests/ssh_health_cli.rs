@@ -345,7 +345,7 @@ fn compares_recorded_peaks_coverage_and_exact_device_identities_offline() {
     let dir = directory.path();
     let before_times = ["2026-11-01T08:59:45Z", "2026-11-01T08:59:55Z"];
     let after_times = ["2026-11-01T09:00:00Z", "2026-11-01T09:00:05Z"];
-    let before = history(
+    let mut before = history(
         21,
         before_times,
         [history_peaks(40, u64::MAX, 7), history_peaks(40, 0, 7)],
@@ -358,6 +358,36 @@ fn compares_recorded_peaks_coverage_and_exact_device_identities_offline() {
     after["buckets"][23]["peaks"]["memory"]["swap_used_percent"] = json!(0);
     after["buckets"][23]["peaks"]["pressure"]["io_full_percent"] = json!(2.75);
     after["stale"] = json!(true);
+    let add_disk = |capture: &mut Value, bucket, timing| {
+        capture["buckets"][bucket]["peaks"]["block_io"]["devices"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "name": "sdb", "device_number": "8:16", "device_sequence": 9,
+                "busy_percent": 0, "read_bytes_per_second": 0, "write_bytes_per_second": 0,
+                "timing": timing
+            }));
+    };
+    before["buckets"][23]["peaks"]["block_io"]["devices"][0]["timing"] =
+        json!({"read_wait_micros": 2500});
+    after["buckets"][22]["peaks"]["block_io"]["devices"][0]["timing"] =
+        json!({"read_wait_micros": 3000});
+    add_disk(
+        &mut before,
+        23usize,
+        json!({
+            "read_wait_micros": 8333, "write_wait_micros": 0, "average_queue_thousandths": 0
+        }),
+    );
+    for bucket in [22usize, 23] {
+        add_disk(
+            &mut after,
+            bucket,
+            json!({
+                "read_wait_micros": 16000, "average_queue_thousandths": 1250
+            }),
+        );
+    }
     write(&dir.join("before file.json"), &before);
     write(&dir.join("after.json"), &after);
 
@@ -408,12 +438,40 @@ fn compares_recorded_peaks_coverage_and_exact_device_identities_offline() {
     assert_eq!(network["delta"], "-18446744073709551615");
     let disks: Vec<_> = rows
         .iter()
-        .filter(|row| row["metric"] == "disk_busy")
+        .filter(|row| row["metric"] == "disk_busy" && row["identity"]["name"] == "sda")
         .collect();
     assert_eq!(disks.len(), 2);
     assert_eq!(disks[0]["identity"]["device_sequence"], 7);
     assert_eq!(disks[1]["identity"]["device_sequence"], 8);
     assert!(disks.iter().all(|row| row["delta"].is_null()));
+    let waits: Vec<_> = rows
+        .iter()
+        .filter(|row| row["metric"] == "disk_read_wait")
+        .collect();
+    assert_eq!(waits.len(), 3);
+    assert!(
+        waits
+            .iter()
+            .filter(|row| row["identity"]["name"] == "sda")
+            .all(|row| row["delta"].is_null())
+    );
+    let paired = waits
+        .iter()
+        .find(|row| row["identity"]["name"] == "sdb")
+        .unwrap();
+    assert_eq!(paired["unit"], "microseconds");
+    assert_eq!(paired["before"]["measured_intervals"], 1);
+    assert_eq!(paired["after"]["measured_intervals"], 2);
+    assert_eq!(paired["after"]["seconds_before_latest_interval"], 0);
+    assert_eq!(paired["delta"], "7667");
+    let write = metric("disk_write_wait");
+    assert_eq!(write["before"]["value"], 0);
+    assert!(write["after"].is_null());
+    assert!(write["delta"].is_null());
+    let queue = metric("disk_average_queue");
+    assert_eq!(queue["unit"], "thousandths_of_request");
+    assert_eq!(queue["before"]["value"], 0);
+    assert_eq!(queue["delta"], "1250");
 
     let markdown = compare_history(
         dir,
@@ -439,6 +497,8 @@ fn compares_recorded_peaks_coverage_and_exact_device_identities_offline() {
     assert!(markdown.contains(&format!("After 60% · 2 intervals measured · {peak_stamp}")));
     assert!(markdown.contains("Change +20 pp"));
     assert!(markdown.contains("Change +0.25 pp"));
+    assert!(markdown.contains("Change +7.667 ms"));
+    assert!(markdown.contains("Change +1.250"));
     assert!(markdown.contains("Swap used"));
     assert!(markdown.contains("Before unavailable\n  - After 0%"));
     assert!(markdown.contains("Device 8:0 · Seq 7"));

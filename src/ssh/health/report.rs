@@ -142,8 +142,8 @@ impl Report {
                         "write_bytes_per_second": usage.write_bytes_per_second,
                         "busy_percent": usage.busy_percent
                     });
-                    if let Some(timing) = device.timing {
-                        interval["timing"] = json!(timing);
+                    if usage.timing.has_values() {
+                        interval["timing"] = json!(usage.timing);
                     }
                     interval
                 });

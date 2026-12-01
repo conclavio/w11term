@@ -2,8 +2,8 @@ use super::{Endpoint, HISTORY_KIND, display, read_history};
 use crate::{
     diagnostic_text::ssh_endpoint,
     ssh::health::{
-        BlockIoUsage, HISTORY_INTERVAL, HISTORY_SLOTS, MAX_BLOCK_DEVICES, MAX_CPUS, MAX_INTERFACES,
-        Snapshot,
+        BlockIoTiming, BlockIoUsage, HISTORY_INTERVAL, HISTORY_SLOTS, MAX_BLOCK_DEVICES, MAX_CPUS,
+        MAX_INTERFACES, Snapshot,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -150,6 +150,7 @@ struct Device {
     busy_percent: u8,
     read_bytes_per_second: u64,
     write_bytes_per_second: u64,
+    timing: Option<BlockIoTiming>,
 }
 
 impl SavedHistory {
@@ -283,6 +284,7 @@ impl Peaks {
                     busy_percent: percent(device.busy_percent)?,
                     read_bytes_per_second: device.read_bytes_per_second,
                     write_bytes_per_second: device.write_bytes_per_second,
+                    timing: device.timing.unwrap_or_default(),
                 },
             ))
         }))?;
