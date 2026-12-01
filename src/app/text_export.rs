@@ -1,6 +1,10 @@
 use super::*;
 use std::{fs::File, io, io::Write, path::PathBuf};
 use tokio::sync::oneshot;
+use w11term::ssh::health::log_snapshot::timeline_report::{
+    Report,
+    bundle::{self, Progress as BundleProgress},
+};
 
 pub(super) const SCROLLBACK_LABEL: &str = "Save scrollback as text…";
 pub(super) const COPY_PANE_IMAGE_LABEL: &str = "Copy pane as image";
@@ -306,6 +310,7 @@ impl Subject {
 pub(super) struct Export {
     pub pending: Option<Subject>,
     pub status: Option<String>,
+    pub bundle_job: Option<timeline_bundle_job::Job>,
     folder_feedback: Option<(FolderComparisonTarget, String)>,
 }
 
@@ -317,6 +322,8 @@ pub enum Action {
     CopiedPane(Subject, Result<bool, String>),
     Captured(u64, Result<String, String>),
     Finished(Subject, Result<Option<PathBuf>, String>),
+    BundleProgress(Arc<timeline_bundle_job::Worker>, BundleProgress),
+    CancelBundle(Arc<timeline_bundle_job::Worker>),
     Dismiss,
 }
 
@@ -465,6 +472,16 @@ impl TerminalApp {
                     );
                 }
             }
+            Action::BundleProgress(worker, progress) => {
+                if let Some(job) = &mut self.export.bundle_job {
+                    job.update(&worker, progress);
+                }
+            }
+            Action::CancelBundle(worker) => {
+                if let Some(job) = &self.export.bundle_job {
+                    job.cancel(&worker);
+                }
+            }
             Action::Dismiss => {
                 self.export.status = None;
                 self.export.folder_feedback = None;
@@ -587,6 +604,37 @@ impl TerminalApp {
         );
     }
 
+    pub(super) fn begin_timeline_bundle_export(
+        &mut self,
+        report: Arc<Report>,
+        context: &ComponentContext<Self>,
+    ) {
+        if self.export.pending.is_some() {
+            return;
+        }
+        let sender = context.sender();
+        let job = timeline_bundle_job::Job::new(timeline_bundle_job::Kind::Save).with_updates(
+            move |worker, progress| {
+                sender.send(Message::Export(Action::BundleProgress(worker, progress)));
+            },
+        );
+        let worker = job.worker();
+        self.export.bundle_job = Some(job);
+        self.begin_text_export(
+            Subject::SshLogTimelineBundle,
+            move |file| {
+                bundle::pack_reporting(
+                    &mut io::BufWriter::new(file),
+                    report.as_ref().clone(),
+                    worker.token(),
+                    |progress| worker.observe(progress),
+                )
+                .map_err(|error| io::Error::other(format!("{error:#}")))
+            },
+            context,
+        );
+    }
+
     pub(super) fn begin_text_export(
         &mut self,
         subject: Subject,
@@ -693,6 +741,12 @@ impl Export {
 
     fn finish(&mut self, subject: Subject, result: Result<Option<PathBuf>, String>) {
         self.pending = None;
+        if subject == Subject::SshLogTimelineBundle
+            && self.bundle_job.take().is_some_and(|job| job.canceled())
+        {
+            self.status = Some("Portable timeline save canceled".into());
+            return;
+        }
         self.status = match result {
             Ok(Some(path)) => Some(format!("Saved {} to {}", subject.label(), path.display())),
             Ok(None) => None,

@@ -2,10 +2,7 @@ use super::file_picker::{DiagnosticStage, PacketExcerptFolderMode};
 use super::*;
 use anyhow::{Result, bail, ensure};
 use std::path::PathBuf;
-use w11term::{
-    sftp::TransferCancel,
-    ssh::{PacketCaptureExcerptPair, health::log_snapshot::timeline_report::bundle},
-};
+use w11term::ssh::{PacketCaptureExcerptPair, health::log_snapshot::timeline_report::bundle};
 
 pub enum Action {
     Browse,
@@ -13,6 +10,8 @@ pub enum Action {
     BrowseComparison,
     BrowseLogTimelineSources,
     Picked(Arc<()>, Result<Option<Selection>, String>),
+    BundleProgress(Arc<timeline_bundle_job::Worker>, bundle::Progress),
+    CancelBundle(Arc<timeline_bundle_job::Worker>),
     Dropped(DroppedData),
     #[cfg(feature = "ui-smoke")]
     DropFixture(PathBuf),
@@ -221,6 +220,18 @@ impl TerminalApp {
                 }
                 return;
             }
+            Action::BundleProgress(worker, progress) => {
+                if let Some(job) = &mut self.diagnostics_recent.bundle_job {
+                    job.update(&worker, progress);
+                }
+                return;
+            }
+            Action::CancelBundle(worker) => {
+                if let Some(job) = &self.diagnostics_recent.bundle_job {
+                    job.cancel(&worker);
+                }
+                return;
+            }
             Action::Picked(ticket, result) => {
                 if self
                     .diagnostics_recent
@@ -228,6 +239,16 @@ impl TerminalApp {
                     .take_if(|pending| Arc::ptr_eq(pending, &ticket))
                     .is_none()
                 {
+                    return;
+                }
+                if self
+                    .diagnostics_recent
+                    .bundle_job
+                    .take()
+                    .is_some_and(|job| job.canceled())
+                {
+                    self.diagnostics_recent.status =
+                        Some("Portable timeline restore canceled".into());
                     return;
                 }
                 result
@@ -366,19 +387,33 @@ impl TerminalApp {
     }
 
     fn restore_log_timeline_bundle(&mut self, archive: PathBuf, ctx: &ComponentContext<Self>) {
+        if self.diagnostics_recent.file_picker.is_some() {
+            return;
+        }
         let Some(owner) = self.keyboard.hwnd().map(|hwnd| hwnd.0 as usize) else {
             return;
         };
+        let sender = ctx.sender();
+        let job = timeline_bundle_job::Job::new(timeline_bundle_job::Kind::Restore).with_updates(
+            move |worker, progress| {
+                sender.send(message(Action::BundleProgress(worker, progress)));
+            },
+        );
+        let worker = job.worker();
         self.resolve_diagnostic_selection(ctx, move || {
             let purpose = file_picker::Purpose::RestoreLogTimelineBundle(archive.clone());
             let Some(parent) = file_picker::pick(owner, purpose)? else {
                 return Ok(None);
             };
-            let unpacked =
-                bundle::unpack_in_parent(&archive, &parent.path, &TransferCancel::default())?;
+            let unpacked = bundle::unpack_in_parent_reporting(
+                &archive,
+                &parent.path,
+                worker.token(),
+                |progress| worker.observe(progress),
+            )?;
             Ok(Some(Selection::RestoredLogTimeline(unpacked.report)))
         });
-        self.diagnostics_recent.status = Some("Restoring portable SSH log timeline…".into());
+        self.diagnostics_recent.bundle_job = Some(job);
     }
 
     fn browse_packet_excerpts(&mut self, path: PathBuf, ctx: &ComponentContext<Self>) {

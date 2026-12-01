@@ -77,6 +77,7 @@ pub(super) struct Recent {
     status: Option<String>,
     catalog_error: Option<String>,
     file_picker: Option<Arc<()>>,
+    bundle_job: Option<timeline_bundle_job::Job>,
     file_menu: RefCell<Option<Menu>>,
 }
 
@@ -689,6 +690,7 @@ impl TerminalApp {
         self.diagnostics_open = drawer == Some(Drawer::Overview);
         if !self.diagnostics_open {
             self.diagnostics_recent.file_picker = None;
+            self.diagnostics_recent.bundle_job = None;
         }
         self.triage.open = drawer == Some(Drawer::Triage);
         self.flame_graph.open = drawer == Some(Drawer::FlameGraph);
@@ -706,6 +708,7 @@ impl TerminalApp {
             Action::Close => {
                 self.diagnostics_open = false;
                 self.diagnostics_recent.file_picker = None;
+                self.diagnostics_recent.bundle_job = None;
                 self.close_empty_diagnostics_window(ctx);
             }
             Action::Files(action) => self.diagnostic_files_action(action, ctx),
@@ -1253,6 +1256,15 @@ impl TerminalApp {
             )
         });
         let history = &self.diagnostics_recent;
+        let bundle_progress = self.diagnostics_recent.bundle_job.as_ref().map(|job| {
+            let worker = job.worker();
+            KeyedView::new(
+                "timeline-bundle-restore-progress",
+                job.view(ctx.callback(move |_| {
+                    Message::Diagnostics(Action::Files(files::Action::CancelBundle(worker.clone())))
+                })),
+            )
+        });
         let status = [
             ("recent-catalog-error", history.catalog_error.as_deref()),
             ("recent-status", history.status.as_deref()),
@@ -1304,7 +1316,9 @@ impl TerminalApp {
                     .content(
                         ScrollViewer::new().content(
                             StackPanel::new().spacing(5.0).keyed_children(
-                                status
+                                bundle_progress
+                                    .into_iter()
+                                    .chain(status)
                                     .chain(baseline)
                                     .chain(activity)
                                     .chain(self.diagnostics_comparison_rows(ctx))

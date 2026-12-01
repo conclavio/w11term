@@ -8,6 +8,8 @@ $env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 $dropFixture = Join-Path $State 'diagnostic-drop.json'
 $env:W11TERM_TEST_DIAGNOSTIC_DROP = $dropFixture
+$bundlePause = Join-Path $State 'pause-bundle'
+$env:W11TERM_TEST_TIMELINE_BUNDLE_PAUSE = $bundlePause
 $journal = Join-Path $State 'journal.txt'
 $source = Join-Path $State 'application.txt'
 $report = Join-Path $State 'incident.w11timeline'
@@ -67,15 +69,33 @@ try {
     $null = Wait-Until 'the control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening a timeline created a terminal session' }
 
-    $bundlePath = Join-Path $State 'incident.w11timelinebundle'
-    Click-Timeline 'Save portable SSH log timeline'
-    $saveBundle = Wait-OwnedDialog 'Save portable SSH log timeline'
-    $bundleStem = Join-Path $State 'incident'
-    $null = Wait-Until 'enter the portable timeline destination' {
-        [FixtureDialog]::SetCommonDialogFilename($saveBundle, $bundleStem) -or
-            [FixtureDialog]::SetFilename($saveBundle, $bundleStem, 'ssh-log-timeline.w11timelinebundle')
+    function Save-TimelineBundle([string]$Stem) {
+        Click-Timeline 'Save portable SSH log timeline'
+        $saveBundle = Wait-OwnedDialog 'Save portable SSH log timeline'
+        $null = Wait-Until 'enter the portable timeline destination' {
+            [FixtureDialog]::SetCommonDialogFilename($saveBundle, $Stem) -or
+                [FixtureDialog]::SetFilename($saveBundle, $Stem, 'ssh-log-timeline.w11timelinebundle')
+        }
+        $null = Wait-Until 'save the portable timeline' { [FixtureDialog]::ClickButton($saveBundle, 1) }
     }
-    $null = Wait-Until 'save the portable timeline' { [FixtureDialog]::ClickButton($saveBundle, 1) }
+    $cancelSaveFolder = Join-Path $State 'canceled save output'
+    $null = [IO.Directory]::CreateDirectory($cancelSaveFolder)
+    [IO.File]::WriteAllText($bundlePause, 'pause', $utf8)
+    Save-TimelineBundle (Join-Path $cancelSaveFolder 'canceled')
+    $null = Wait-Until 'bundle save reports copying progress' {
+        @(Get-NativeTextLabels) -like 'Saving portable SSH log timeline*Copying 0%'
+    }
+    Click-Timeline 'Cancel portable timeline save'
+    $null = Wait-Until 'the canceled bundle save finishes' {
+        Find-Element 'Portable timeline save canceled' $button
+    }
+    [IO.File]::Delete($bundlePause)
+    if (@([IO.Directory]::GetFileSystemEntries($cancelSaveFolder)).Count -ne 0) {
+        throw 'A canceled bundle save left an output or staging file'
+    }
+
+    $bundlePath = Join-Path $State 'incident.w11timelinebundle'
+    Save-TimelineBundle (Join-Path $State 'incident')
     $null = Wait-Until 'the GUI publishes the bundle with its default extension' {
         [IO.File]::Exists($bundlePath)
     }
@@ -305,7 +325,29 @@ try {
         $null = Wait-Until 'restore under the chosen folder' { [FixtureDialog]::ClickButton($folderPicker, 1) }
     }
 
+    function Open-TimelineBundle([string]$Path) {
+        Click-Timeline ('Open saved diagnostic' + [char]0x2026)
+        $picker = Wait-OwnedDialog 'Open saved diagnostic'
+        Enter-OpenDialogPath $picker $Path
+        $null = Wait-Until 'open the portable bundle from Diagnostics' { [FixtureDialog]::ClickButton($picker, 1) }
+        Choose-TimelineRestoreFolder
+    }
+
     Click-Timeline 'Return to diagnostics overview'
+    [IO.File]::WriteAllText($bundlePause, 'pause', $utf8)
+    Open-TimelineBundle $bundlePath
+    $null = Wait-Until 'bundle restore reports copying progress' {
+        @(Get-NativeTextLabels) -like 'Restoring portable SSH log timeline*Copying 0%'
+    }
+    Click-Timeline 'Cancel portable timeline restore'
+    $null = Wait-Until 'the canceled bundle restore finishes' {
+        Find-Element 'Portable timeline restore canceled'
+    }
+    [IO.File]::Delete($bundlePause)
+    if (@([IO.Directory]::GetFileSystemEntries($restoreParent)).Count -ne 0) {
+        throw 'A canceled bundle restore left output or a staging folder'
+    }
+
     $corruptPath = Join-Path $State 'corrupt.w11timelinebundle'
     $corrupt = [IO.File]::ReadAllBytes($bundlePath)
     $corrupt[$corrupt.Length - 1] = $corrupt[$corrupt.Length - 1] -bxor 1
@@ -320,11 +362,7 @@ try {
         throw 'Failed bundle import left files under the selected folder'
     }
 
-    Click-Timeline ('Open saved diagnostic' + [char]0x2026)
-    $picker = Wait-OwnedDialog 'Open saved diagnostic'
-    Enter-OpenDialogPath $picker $bundlePath
-    $null = Wait-Until 'open the portable bundle from Diagnostics' { [FixtureDialog]::ClickButton($picker, 1) }
-    Choose-TimelineRestoreFolder
+    Open-TimelineBundle $bundlePath
     Click-Timeline 'Continue SSH log search'
     $null = Wait-Until 'the unpacked report continues through its own snapshots' {
         (Find-Element ("Entries 14{0}14" -f $dash)) -and

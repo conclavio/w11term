@@ -57,6 +57,54 @@ impl Manifest {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    Verifying { current: usize, total: usize },
+    Copying { percent: u8 },
+    Publishing,
+}
+
+type Observer<'a> = &'a mut dyn FnMut(Progress) -> Result<()>;
+
+struct CopyProgress<'a> {
+    observe: Observer<'a>,
+    copied: u64,
+    total: u64,
+    percent: u8,
+}
+
+impl<'a> CopyProgress<'a> {
+    fn start(observe: Observer<'a>, manifest: &Manifest) -> Result<Self> {
+        (observe)(Progress::Copying { percent: 0 })?;
+        Ok(Self {
+            observe,
+            copied: 0,
+            total: manifest.report_bytes + manifest.snapshots.iter().sum::<u64>(),
+            percent: 0,
+        })
+    }
+
+    fn copied(&mut self, bytes: usize) -> Result<()> {
+        self.copied += bytes as u64;
+        let percent = (self.copied * 100 / self.total) as u8;
+        if percent != self.percent {
+            self.percent = percent;
+            (self.observe)(Progress::Copying { percent })?;
+        }
+        Ok(())
+    }
+
+    fn copying(&mut self) -> Result<()> {
+        (self.observe)(Progress::Copying {
+            percent: self.percent,
+        })
+    }
+
+    fn verifying(&mut self, current: usize, total: usize) -> Result<()> {
+        (self.observe)(Progress::Verifying { current, total })
+    }
+}
+
 #[derive(Serialize)]
 pub struct Unpacked {
     directory: PathBuf,
@@ -83,12 +131,25 @@ fn check_sources(report: &Report) -> Result<()> {
 }
 
 /// Packages the exact snapshot bytes read from the verified file handles.
-pub fn pack(output: &mut impl Write, mut report: Report, cancel: &TransferCancel) -> Result<()> {
+pub fn pack(output: &mut impl Write, report: Report, cancel: &TransferCancel) -> Result<()> {
+    pack_reporting(output, report, cancel, |_| Ok(()))
+}
+
+pub fn pack_reporting(
+    output: &mut impl Write,
+    mut report: Report,
+    cancel: &TransferCancel,
+    mut observe: impl FnMut(Progress) -> Result<()>,
+) -> Result<()> {
     report.validate()?;
     check_sources(&report)?;
     let mut snapshots = Vec::with_capacity(report.files.len());
     let mut sizes = Vec::with_capacity(report.files.len());
     for (index, source) in report.files.iter().enumerate() {
+        observe(Progress::Verifying {
+            current: index + 1,
+            total: report.files.len(),
+        })?;
         let file = report
             .verified_source(index, &source.path, cancel)
             .with_context(|| format!("Verifying timeline source index {index}"))?;
@@ -111,15 +172,23 @@ pub fn pack(output: &mut impl Write, mut report: Report, cancel: &TransferCancel
     output.write_all(MAGIC)?;
     serde_json::to_writer(&mut *output, &manifest)?;
     writeln!(output)?;
-    write_record(&mut encoded, output, manifest.report_bytes, cancel)?;
+    let mut progress = CopyProgress::start(&mut observe, &manifest)?;
+    write_record(
+        &mut encoded,
+        output,
+        manifest.report_bytes,
+        cancel,
+        &mut progress,
+    )?;
     for (file, bytes) in snapshots.iter_mut().zip(manifest.snapshots) {
-        write_record(file, output, bytes, cancel)?;
+        write_record(file, output, bytes, cancel, &mut progress)?;
     }
     ensure!(
         !cancel.is_cancelled(),
         "Packing the SSH log timeline bundle was canceled"
     );
     output.flush()?;
+    observe(Progress::Publishing)?;
     Ok(())
 }
 
@@ -136,16 +205,21 @@ pub fn unpack(bundle: &Path, destination: &Path, cancel: &TransferCancel) -> Res
         !destination.try_exists()?,
         "The timeline bundle destination already exists"
     );
-    unpack_into(bundle, parent, Some(destination), cancel)
+    unpack_into(bundle, parent, Some(destination), cancel, &mut |_| Ok(()))
 }
 
 /// Restores into a fresh folder beneath the selected parent.
-pub fn unpack_in_parent(bundle: &Path, parent: &Path, cancel: &TransferCancel) -> Result<Unpacked> {
+pub fn unpack_in_parent_reporting(
+    bundle: &Path,
+    parent: &Path,
+    cancel: &TransferCancel,
+    mut observe: impl FnMut(Progress) -> Result<()>,
+) -> Result<Unpacked> {
     ensure!(
         parent.is_absolute(),
         "Choose an absolute parent folder for the SSH log timeline"
     );
-    unpack_into(bundle, parent, None, cancel)
+    unpack_into(bundle, parent, None, cancel, &mut observe)
 }
 
 fn unpack_into(
@@ -153,6 +227,7 @@ fn unpack_into(
     parent: &Path,
     destination: Option<&Path>,
     cancel: &TransferCancel,
+    observe: Observer<'_>,
 ) -> Result<Unpacked> {
     ensure!(
         parent.is_dir(),
@@ -182,10 +257,17 @@ fn unpack_into(
             parent.join(format!("ssh-log-timeline-{suffix}"))
         }
     };
+    let mut progress = CopyProgress::start(observe, &manifest)?;
     let mut report = {
         let mut encoded = tempfile::tempfile_in(stage.path())?;
-        read_record(&mut input, &mut encoded, manifest.report_bytes, cancel)
-            .context("Reading the bundled timeline report")?;
+        read_record(
+            &mut input,
+            &mut encoded,
+            manifest.report_bytes,
+            cancel,
+            &mut progress,
+        )
+        .context("Reading the bundled timeline report")?;
         encoded.rewind()?;
         Report::read_json(BufReader::new(encoded))?
     };
@@ -201,15 +283,20 @@ fn unpack_into(
         "Invalid source layout in the bundled timeline report"
     );
 
-    let mut sources = Vec::with_capacity(manifest.snapshots.len());
+    let total_sources = manifest.snapshots.len();
+    let mut sources = Vec::with_capacity(total_sources);
     for (index, bytes) in manifest.snapshots.into_iter().enumerate() {
+        if index > 0 {
+            progress.copying()?;
+        }
         let name = snapshot_name(index);
         let staged_path = stage.path().join(&name);
         let mut snapshot = BufWriter::new(File::create_new(&staged_path)?);
-        read_record(&mut input, &mut snapshot, bytes, cancel)
+        read_record(&mut input, &mut snapshot, bytes, cancel, &mut progress)
             .with_context(|| format!("Extracting timeline source index {index}"))?;
         snapshot.flush()?;
         drop(snapshot);
+        progress.verifying(index + 1, total_sources)?;
         report
             .verified_source(index, &staged_path, cancel)
             .with_context(|| format!("Validating bundled timeline source index {index}"))?;
@@ -227,6 +314,7 @@ fn unpack_into(
         !cancel.is_cancelled(),
         "Unpacking the SSH log timeline bundle was canceled"
     );
+    observe(Progress::Publishing)?;
     publish_new_directory(stage.path(), &destination).with_context(|| {
         format!(
             "Publishing the SSH log timeline in {}",
@@ -268,9 +356,10 @@ fn write_record(
     output: &mut impl Write,
     bytes: u64,
     cancel: &TransferCancel,
+    progress: &mut CopyProgress<'_>,
 ) -> Result<()> {
     file.rewind()?;
-    let digest = copy_record(file, output, bytes, cancel)?;
+    let digest = copy_record(file, output, bytes, cancel, progress)?;
     output.write_all(&digest)?;
     Ok(())
 }
@@ -280,8 +369,9 @@ fn read_record(
     output: &mut impl Write,
     bytes: u64,
     cancel: &TransferCancel,
+    progress: &mut CopyProgress<'_>,
 ) -> Result<()> {
-    let actual = copy_record(input, output, bytes, cancel)?;
+    let actual = copy_record(input, output, bytes, cancel, progress)?;
     let mut stored = [0; HASH_BYTES];
     input.read_exact(&mut stored)?;
     ensure!(
@@ -296,6 +386,7 @@ fn copy_record(
     output: &mut impl Write,
     mut remaining: u64,
     cancel: &TransferCancel,
+    progress: &mut CopyProgress<'_>,
 ) -> Result<[u8; HASH_BYTES]> {
     let mut hash = Sha256::new();
     let mut buffer = [0; 64 * 1024];
@@ -310,6 +401,7 @@ fn copy_record(
         output.write_all(chunk)?;
         hash.update(chunk);
         remaining -= size as u64;
+        progress.copied(size)?;
     }
     Ok(hash.finalize().into())
 }

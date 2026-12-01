@@ -4,7 +4,6 @@ use chrono::{DateTime, Local, Utc};
 use std::{io::BufWriter, num::NonZeroUsize, path::PathBuf};
 use w11term::{
     diagnostic_history::Kind,
-    sftp::TransferCancel,
     ssh::health::log_snapshot::{
         context::excerpt_text,
         timeline_report::{MAX_CONTEXT_LINES, Report, bundle},
@@ -559,18 +558,7 @@ impl TerminalApp {
                     && bundle::can_pack(&browser.report) =>
             {
                 let report = browser.report.clone();
-                self.begin_text_export(
-                    text_export::Subject::SshLogTimelineBundle,
-                    move |file| {
-                        bundle::pack(
-                            &mut BufWriter::new(file),
-                            report.as_ref().clone(),
-                            &TransferCancel::default(),
-                        )
-                        .map_err(|error| std::io::Error::other(format!("{error:#}")))
-                    },
-                    ctx,
-                );
+                self.begin_timeline_bundle_export(report, ctx);
             }
             Action::OpenSource(visit, index)
                 if Arc::ptr_eq(&visit, &browser.visit)
