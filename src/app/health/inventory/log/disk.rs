@@ -1,4 +1,4 @@
-use super::{MATCH_CONTEXT, PAGE_LINES, Query, TimestampFormat};
+use super::{MATCH_CONTEXT, PAGE_LINES, Query, TimestampFormat, results::Cursor};
 use crate::app::{
     log_index::{Index, LINE_LIMIT},
     log_text,
@@ -116,6 +116,27 @@ impl Snapshot {
             Ok(())
         })?;
         Ok(matches)
+    }
+
+    pub(super) fn visit_matching_lines(
+        &self,
+        cursors: impl Iterator<Item = Cursor>,
+        cancel: &TransferCancel,
+        mut visit: impl FnMut(Cursor, &str) -> Result<()>,
+    ) -> Result<()> {
+        let index = self
+            .index
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Log index unavailable"))?;
+        for cursor in cursors {
+            let line = cursor.hit.line;
+            ensure!(line < self.len, "The matching log line is unavailable");
+            index.visit_lines(line..line + 1, LINE_LIMIT, cancel, |_, bytes, clipped| {
+                ensure!(!clipped, "A matching log line was shortened");
+                visit(cursor, &log_line(bytes))
+            })?;
+        }
+        Ok(())
     }
 
     pub(super) fn write(

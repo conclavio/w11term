@@ -69,6 +69,13 @@ try {
     $null = Wait-Until 'whole-journal search includes the SSH daemon entry' {
         Find-Element "Match 1 of 1${dot}line 2"
     }
+    Click-Journal 'Show matches'
+    $null = Wait-Until 'the live journal lists only the matching entry' {
+        (Find-Element 'Open matching line 2' $button) -and !(Find-Element 'Open matching line 1' $button)
+    }
+    Click-Journal 'Open matching line 2'
+    Wait-Journal 'kernel: recent system event'
+    Wait-Journal 'sshd[22]: recent system login'
 
     [IO.File]::WriteAllText($mode, 'denied')
     Select-NativeComboItem 'Journal severity' 'Warnings and above' -Close

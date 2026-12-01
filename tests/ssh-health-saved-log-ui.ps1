@@ -79,6 +79,16 @@ try {
     $null = Wait-Until 'search jumps from the first page to the last match' {
         (Find-Element "Match 2 of 2${dot}line 20001") -and (Read-DisplayedHealthLog $window) -like '*last archived event*'
     }
+    Click-Snapshot 'Show matches'
+    $null = Wait-Until 'the results list shows widely separated matches together' {
+        (Find-Element "Matches 1${dash}2 of 2") -and (Find-Element 'Open matching line 1' $button) -and
+            (Find-Element 'Open matching line 20001' $button)
+    }
+    Click-Snapshot 'Open matching line 1'
+    $null = Wait-Until 'opening a result restores its original log context' {
+        (Find-Element "Match 1 of 2${dot}line 1") -and (Find-Element "Lines 1${dash}32 of 20001") -and
+            (Read-DisplayedHealthLog $window) -like '*INFO first archived event*'
+    }
 
     $clock = Wait-Until 'local timestamp toggle before saving matches' {
         Find-Element 'Windows local timestamps' $checkbox
@@ -161,6 +171,34 @@ try {
     $null = Wait-Until 'a dropped line is rejected without moving the page' {
         (Find-Element 'Enter a line number from 1001 to 1060.') -and
             (Read-DisplayedHealthLog $window) -like '*1042  retained record 1042*'
+    }
+    $field = Wait-Until 'retained log search field' { Find-Element 'Find in ssh log snapshot' }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('retained record')
+    Click-Snapshot 'Find'
+    Click-Snapshot 'Show matches'
+    $null = Wait-Until 'the first retained results page uses original line numbers' {
+        (Find-Element "Matches 1${dash}12 of 60") -and (Find-Element 'Open matching line 1001' $button)
+    }
+    Click-Snapshot 'Next results'
+    $null = Wait-Until 'the second results page is loaded' {
+        (Find-Element "Matches 13${dash}24 of 60") -and (Find-Element 'Open matching line 1013' $button)
+    }
+    Click-Snapshot 'Open matching line 1015'
+    $null = Wait-Until 'opening a paged result retains the match position and shows nearby entries' {
+        (Find-Element "Match 15 of 60${dot}line 1015") -and
+            (Read-DisplayedHealthLog $window) -like '*1014  retained record 1014*1015  retained record 1015*1016  retained record 1016*'
+    }
+    Click-Snapshot 'Back to matches'
+    $null = Wait-Until 'back restores the same match results page' {
+        (Find-Element "Matches 13${dash}24 of 60") -and (Find-Element 'Open matching line 1015' $button)
+    }
+    Click-Snapshot 'Previous results'
+    $null = Wait-Until 'the first match results page can be reopened' {
+        (Find-Element "Matches 1${dash}12 of 60") -and (Find-Element 'Open matching line 1001' $button)
+    }
+    Click-Snapshot 'Back to log'
+    $null = Wait-Until 'returning from results preserves the selected match' {
+        Find-Element "Match 15 of 60${dot}line 1015"
     }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening saved logs created a terminal session' }
 } catch {

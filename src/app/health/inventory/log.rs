@@ -7,6 +7,7 @@ use w11term::ssh::health::LogFollowState;
 mod disk;
 mod export;
 pub(in crate::app::health) mod offline;
+mod results;
 
 const PAGE_LINES: usize = 32;
 const DISPLAY_COLUMNS: usize = 2048;
@@ -101,6 +102,11 @@ pub enum Action {
     Find,
     Found(Arc<()>, Result<SearchHits, String>),
     Match(bool),
+    ShowMatchResults,
+    CloseMatchResults,
+    MatchResultsPage(bool),
+    MatchResultsReady(Arc<()>, Result<results::Page, String>),
+    OpenMatchResult(usize),
     LineInput(String),
     GoToLine,
     Page(bool),
@@ -127,8 +133,8 @@ impl Drop for Pending {
 
 struct Matches {
     hits: SearchHits,
-    index: usize,
-    selected: Option<Hit>,
+    first: Option<results::Cursor>,
+    selected: Option<results::Cursor>,
 }
 
 #[derive(Clone)]
@@ -143,6 +149,27 @@ impl SearchHits {
             Self::InMemory(hits) => hits.len(),
             Self::Indexed(hits) => hits.count,
         }
+    }
+
+    fn first(&self) -> Option<results::Cursor> {
+        let hit = match self {
+            Self::InMemory(hits) => hits.first().copied(),
+            Self::Indexed(hits) => hits.first().map(Hit::at_line),
+        }?;
+        Some(results::Cursor { index: 0, hit })
+    }
+
+    fn adjacent(&self, current: results::Cursor, forward: bool) -> Option<results::Cursor> {
+        let index = if forward {
+            current.index + 1
+        } else {
+            current.index.checked_sub(1)?
+        };
+        let hit = match self {
+            Self::InMemory(hits) => hits.get(index).copied(),
+            Self::Indexed(hits) => hits.adjacent(current.hit.line, forward).map(Hit::at_line),
+        }?;
+        Some(results::Cursor { index, hit })
     }
 }
 
@@ -159,38 +186,27 @@ pub struct Hit {
 
 impl Matches {
     fn new(hits: SearchHits) -> Self {
-        let selected = match &hits {
-            SearchHits::InMemory(hits) => hits.first().copied(),
-            SearchHits::Indexed(hits) => hits.first().map(Hit::at_line),
-        };
+        let first = hits.first();
         Self {
             hits,
-            index: 0,
-            selected,
+            first,
+            selected: first,
         }
     }
 
     fn move_to_adjacent(&mut self, forward: bool) {
-        let Some(current) = self.selected else { return };
-        let index = if forward {
-            self.index + 1
-        } else if let Some(index) = self.index.checked_sub(1) {
-            index
-        } else {
-            return;
-        };
-        let hit = match &self.hits {
-            SearchHits::InMemory(hits) => hits.get(index).copied(),
-            SearchHits::Indexed(hits) => hits.adjacent(current.line, forward).map(Hit::at_line),
-        };
-        if let Some(hit) = hit {
-            self.index = index;
-            self.selected = Some(hit);
+        if let Some(current) = self.selected
+            && let Some(adjacent) = self.hits.adjacent(current, forward)
+        {
+            self.selected = Some(adjacent);
         }
     }
 
     fn focus(&self, line: usize, text: &str) -> Option<Hit> {
-        let mut hit = self.selected.filter(|hit| hit.line == line)?;
+        let mut hit = self.selected?.hit;
+        if hit.line != line {
+            return None;
+        }
         if let SearchHits::Indexed(hits) = &self.hits {
             hit.byte = hits.pattern.find(text)?.start();
         }
@@ -210,6 +226,7 @@ pub(super) struct Document {
     query: Query,
     search: Option<Pending>,
     matches: Option<Matches>,
+    results: results::List,
     opened_entry: Option<usize>,
     line_input: String,
     selected_line: Option<usize>,
@@ -239,6 +256,7 @@ impl Document {
             query: Query::default(),
             search: None,
             matches: None,
+            results: results::List::default(),
             opened_entry: None,
             line_input: String::new(),
             selected_line: None,
@@ -338,11 +356,12 @@ impl Document {
     fn invalidate_search(&mut self) {
         self.search = None;
         self.matches = None;
+        self.results = results::List::default();
         self.error = None;
     }
 
     fn selected(&self) -> Option<Hit> {
-        self.matches.as_ref().and_then(|matches| matches.selected)
+        Some(self.matches.as_ref()?.selected?.hit)
     }
 
     fn reveal_match(&mut self, ctx: &ComponentContext<TerminalApp>) {
@@ -350,6 +369,41 @@ impl Document {
             self.selected_line = None;
             self.show_page(hit.line.saturating_sub(MATCH_CONTEXT), ctx);
         }
+    }
+
+    fn load_match_results(&mut self, first: results::Cursor, ctx: &ComponentContext<TerminalApp>) {
+        let Some(matches) = &self.matches else {
+            return;
+        };
+        let visit = self.visit.clone();
+        let ticket = Arc::new(());
+        let cancel = TransferCancel::default();
+        let rejected = message(super::Action::Document(
+            visit.clone(),
+            Action::MatchResultsReady(
+                ticket.clone(),
+                Err("Log search results worker is unavailable".into()),
+            ),
+        ));
+        self.results.error = None;
+        self.results.request = Some(Pending {
+            ticket: ticket.clone(),
+            cancel: cancel.clone(),
+        });
+        let hits = matches.hits.clone();
+        let lines = self.snapshot.lines.clone();
+        let timestamps = self.timestamps;
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                let page = results::Page::load(first, &hits, &lines, timestamps, &cancel)
+                    .map_err(|error| format!("{error:#}"));
+                message(super::Action::Document(
+                    visit,
+                    Action::MatchResultsReady(ticket, page),
+                ))
+            },
+            rejected,
+        );
     }
 
     fn show_page(&mut self, first: usize, ctx: &ComponentContext<TerminalApp>) {
@@ -497,6 +551,61 @@ impl Document {
                 };
                 matches.move_to_adjacent(forward);
                 self.reveal_match(ctx);
+            }
+            Action::ShowMatchResults
+                if self
+                    .matches
+                    .as_ref()
+                    .is_some_and(|matches| matches.selected.is_some()) =>
+            {
+                self.results.visible = true;
+                if self.results.page.is_none()
+                    && self.results.request.is_none()
+                    && let Some(first) = self.matches.as_ref().and_then(|matches| matches.first)
+                {
+                    self.load_match_results(first, ctx);
+                }
+            }
+            Action::CloseMatchResults => self.results.visible = false,
+            Action::MatchResultsPage(forward)
+                if self.results.visible && self.results.request.is_none() =>
+            {
+                if let Some(first) = self
+                    .results
+                    .page
+                    .as_ref()
+                    .and_then(|page| page.adjacent(forward))
+                {
+                    self.load_match_results(first, ctx);
+                }
+            }
+            Action::MatchResultsReady(ticket, result)
+                if self
+                    .results
+                    .request
+                    .as_ref()
+                    .is_some_and(|pending| Arc::ptr_eq(&pending.ticket, &ticket)) =>
+            {
+                self.results.request = None;
+                match result {
+                    Ok(page) => self.results.page = Some(page),
+                    Err(error) => self.results.error = Some(error),
+                }
+            }
+            Action::OpenMatchResult(index)
+                if self.results.visible && self.results.request.is_none() =>
+            {
+                if let Some(cursor) = self
+                    .results
+                    .page
+                    .as_ref()
+                    .and_then(|page| page.cursor(index))
+                    && let Some(matches) = self.matches.as_mut()
+                {
+                    matches.selected = Some(cursor);
+                    self.results.visible = false;
+                    self.reveal_match(ctx);
+                }
             }
             Action::GoToLine if self.search.is_none() && self.page_request.is_none() => {
                 match log_text::line_index(
@@ -695,8 +804,15 @@ impl Document {
             ),
         ]);
         if let Some(matches) = &self.matches
-            && let Some(hit) = matches.selected
+            && let Some(selected) = matches.selected
         {
+            if self.results.visible {
+                body.push(KeyedView::new(
+                    "log-match-results",
+                    results::view(self, matches.hits.len(), save_allowed, ctx),
+                ));
+                return body;
+            }
             body.push(KeyedView::new(
                 "log-match",
                 Grid::new()
@@ -705,9 +821,9 @@ impl Document {
                     .children((
                         caption(&format!(
                             "Match {} of {} · line {}",
-                            matches.index + 1,
+                            selected.index + 1,
                             matches.hits.len(),
-                            self.snapshot.first + hit.line + 1
+                            self.snapshot.first + selected.hit.line + 1
                         )),
                         self.save_button(SaveKind::Matches, save_allowed, ctx),
                     )),
@@ -718,11 +834,26 @@ impl Document {
                     .spacing(6.0)
                     .orientation(Orientation::Horizontal)
                     .children((
-                        button("Previous match", matches.index > 0, Action::Match(false)),
-                        button(
+                        page_button(
+                            "Previous match",
+                            "\u{e76b}",
+                            selected.index > 0,
+                            Action::Match(false),
+                        ),
+                        page_button(
                             "Next match",
-                            matches.index + 1 < matches.hits.len(),
+                            "\u{e76c}",
+                            selected.index + 1 < matches.hits.len(),
                             Action::Match(true),
+                        ),
+                        button(
+                            if self.results.page.is_some() {
+                                "Back to matches"
+                            } else {
+                                "Show matches"
+                            },
+                            self.page_request.is_none(),
+                            Action::ShowMatchResults,
                         ),
                     )),
             ));
