@@ -37,6 +37,8 @@ pub enum Action {
     SaveDiskBudget(Arc<()>, Arc<budgets::Request>),
     OpenPeakJournal(peak_journal::Request),
     ComparePeakJournals(peak_journal::PairRequest, Option<String>),
+    FindPeakServices(peak_journal::PairRequest),
+    PeakServicesFinished(Arc<()>, peak_journal::ServiceScan),
 }
 
 pub enum Export {
@@ -176,6 +178,7 @@ pub struct Browser {
     list_revision: u64,
     budget_draft: Arc<Mutex<budgets::Draft>>,
     journal_draft: Arc<Mutex<peak_journal::Draft>>,
+    service_discovery: peak_journal::ServiceDiscovery,
 }
 
 impl Browser {
@@ -208,6 +211,7 @@ impl Browser {
             list_revision: 0,
             budget_draft: Arc::default(),
             journal_draft: Arc::default(),
+            service_discovery: peak_journal::ServiceDiscovery::default(),
         };
         browser.refilter();
         Ok(Box::new(browser))
@@ -856,6 +860,14 @@ impl TerminalApp {
             Action::OpenPeakJournal(request) => self.open_comparison_peak_journal(request),
             Action::ComparePeakJournals(request, unit) => {
                 self.open_comparison_peak_journal_pair(request, unit, ctx)
+            }
+            Action::FindPeakServices(request) => self.find_peak_journal_services(request, ctx),
+            Action::PeakServicesFinished(ticket, scan) => {
+                if let Some(saved::ViewState::HistoryComparison(State::Ready(browser))) =
+                    &mut self.health.saved
+                {
+                    browser.service_discovery.finish(&ticket, scan);
+                }
             }
         }
     }

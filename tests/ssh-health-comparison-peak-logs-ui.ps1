@@ -199,7 +199,20 @@ try {
         $compare -and !$compare.Current.IsEnabled -and
             (Find-Element 'Enter an exact systemd service instance.')
     }
-    $service.GetCurrentPattern($value).SetValue('worker@demo.service')
+    $service.GetCurrentPattern($value).SetValue('')
+    Click-Comparison 'Find services in peak windows'
+    Invoke-Button (Get-ScrollableMenuAction 'Services found in peak windows' "peer-only.service${separator}Seen in After" -VisibleItem)
+    $null = Wait-Until 'the After-only suggestion fills the exact unit field' {
+        $picked = Find-Element 'Peak journal service unit' $edit
+        $picked -and $picked.GetCurrentPattern($value).Current.Value -ceq 'peer-only.service'
+    }
+    $service = Find-Element 'Peak journal service unit' $edit
+    $service.GetCurrentPattern($value).SetValue('worker@')
+    Invoke-Button (Get-ScrollableMenuAction 'Services found in peak windows' "worker@demo.service${separator}Seen in both" -VisibleItem)
+    $null = Wait-Until 'the shared suggestion fills the exact unit field' {
+        $picked = Find-Element 'Peak journal service unit' $edit
+        $picked -and $picked.GetCurrentPattern($value).Current.Value -ceq 'worker@demo.service'
+    }
     Click-Comparison $comparePeaks
     $serviceSummary = "1 new${separator}1 missing${separator}0 frequency changes${separator}0 unchanged"
     $null = Wait-Until 'both scoped service journals are compared' {
@@ -210,10 +223,12 @@ try {
     $null = Wait-Until 'the service and measurement are retained after returning' {
         $service = Find-Element 'Peak journal service unit' $edit
         (Find-Element "After${separator}other-port.json") -and $service -and
+            (Find-Element 'Services found in peak windows') -and
             $service.GetCurrentPattern($value).Current.Value -ceq 'worker@demo.service'
     }
 } catch {
-    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+    $labels = (Get-NativeTextLabels) -join ' | '
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $labels"
 } finally {
     Close-FixtureApp $app
 }

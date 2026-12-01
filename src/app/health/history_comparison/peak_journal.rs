@@ -6,7 +6,10 @@ use w11term::ssh::health::{
 };
 
 mod controls;
+mod discovery;
 pub(super) use controls::Draft;
+pub(super) use discovery::Discovery as ServiceDiscovery;
+pub use discovery::Scan as ServiceScan;
 
 const LABELS: [&str; 2] = ["Journal around Before peak", "Journal around After peak"];
 
@@ -24,6 +27,12 @@ pub struct PairRequest {
     row: usize,
     order: [usize; 2],
     connections: [Connection; 2],
+}
+
+impl PairRequest {
+    fn same_selection(&self, other: &Self) -> bool {
+        self.row == other.row && self.order == other.order && self.connections == other.connections
+    }
 }
 
 struct Target {
@@ -84,17 +93,14 @@ pub(super) fn compare_controls(
     let Some(pair) = pair(browser, app, row) else {
         return View::empty();
     };
-    controls::view(
-        PairRequest {
-            visit: browser.visit.clone(),
-            row,
-            order: browser.order,
-            connections: pair.map(|target| target.connection),
-        },
-        &browser.journal_draft,
-        enabled,
-        ctx,
-    )
+    let request = PairRequest {
+        visit: browser.visit.clone(),
+        row,
+        order: browser.order,
+        connections: pair.map(|target| target.connection),
+    };
+    let suggestions = browser.service_discovery.view(&request);
+    controls::view(request, &browser.journal_draft, suggestions, enabled, ctx)
 }
 
 fn journal_options(
@@ -172,15 +178,10 @@ impl TerminalApp {
         choose_connection(active, matching)
     }
 
-    pub(super) fn open_comparison_peak_journal_pair(
-        &mut self,
-        request: PairRequest,
-        unit: Option<String>,
-        ctx: &ComponentContext<Self>,
-    ) {
+    fn matched_peak_journal_pair(&self, request: &PairRequest) -> Option<[Target; 2]> {
         let Some(saved::ViewState::HistoryComparison(State::Ready(browser))) = &self.health.saved
         else {
-            return;
+            return None;
         };
         if !self.health.open
             || self.export.pending.is_some()
@@ -188,11 +189,40 @@ impl TerminalApp {
             || browser.selected != Some(request.row)
             || browser.order != request.order
         {
-            return;
+            return None;
         }
-        let Some(pair) = pair(browser, self, request.row)
+        pair(browser, self, request.row)
             .filter(|pair| [pair[0].connection, pair[1].connection] == request.connections)
-        else {
+    }
+
+    fn peak_journal_targets(
+        &self,
+        [before, after]: [Connection; 2],
+    ) -> anyhow::Result<[w11term::ssh::health::Target; 2]> {
+        let capture = |connection: Connection| {
+            self.peak_journal_sessions()
+                .find(|session| session.pane_id == connection.pane)
+                .context("The matching SSH pane closed")?
+                .health_target(connection.generation)
+        };
+        Ok([capture(before)?, capture(after)?])
+    }
+
+    fn cancel_peak_service_discovery(&mut self) {
+        if let Some(saved::ViewState::HistoryComparison(State::Ready(browser))) =
+            &mut self.health.saved
+        {
+            browser.service_discovery.cancel_pending();
+        }
+    }
+
+    pub(super) fn open_comparison_peak_journal_pair(
+        &mut self,
+        request: PairRequest,
+        unit: Option<String>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(pair) = self.matched_peak_journal_pair(&request) else {
             return;
         };
         let windows =
@@ -200,18 +230,8 @@ impl TerminalApp {
         if windows.iter().any(|options| options.validate().is_err()) {
             return;
         }
-        let capture = |connection: Connection| {
-            self.peak_journal_sessions()
-                .find(|session| session.pane_id == connection.pane)
-                .context("The matching SSH pane closed")?
-                .health_target(connection.generation)
-        };
-        let targets = (|| {
-            Ok([
-                capture(request.connections[0])?,
-                capture(request.connections[1])?,
-            ])
-        })();
+        let targets = self.peak_journal_targets(request.connections);
+        self.cancel_peak_service_discovery();
         self.compare_peak_health_logs(targets, windows, ctx);
     }
 
@@ -236,6 +256,7 @@ impl TerminalApp {
             return;
         };
         let endpoint = browser.headers[request.history].endpoint.clone();
+        self.cancel_peak_service_discovery();
         self.open_saved_health_logs(
             target.connection,
             endpoint,

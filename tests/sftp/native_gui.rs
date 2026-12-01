@@ -538,6 +538,36 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
         "--since=@1782864320 --until=@1782864619.999999 --system",
     ];
     let service_window = "--since=@1782864305 --until=@1782864604.999999 --unit='worker@demo.service' --boot=0b95c6a7b86942c89a3c061d23ac6001";
+    let scan_prefix = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --system --no-pager --quiet --reverse --output=json --output-fields=_SYSTEMD_UNIT,UNIT,OBJECT_SYSTEMD_UNIT,COREDUMP_UNIT,_PID,_UID,MESSAGE_ID --lines=2049";
+    let scans = [
+        (
+            root,
+            "--since=@1782864305 --until=@1782864604.999999 --boot=0b95c6a7b86942c89a3c061d23ac6001",
+            "baseline-only.service",
+        ),
+        (
+            other_root,
+            "--since=@1782864315 --until=@1782864614.999999 --boot=0b95c6a7b86942c89a3c061d23ac6003",
+            "peer-only.service",
+        ),
+    ];
+    for (path, range, unit) in scans {
+        let records = [
+            json!({"_SYSTEMD_UNIT":unit}),
+            json!({"_SYSTEMD_UNIT":"worker@demo.service"}),
+        ];
+        fs::write(
+            path.join("journal-services-command"),
+            format!("{scan_prefix} {range}"),
+        )
+        .unwrap();
+        fs::write(path.join("journal-services-trace"), "").unwrap();
+        fs::write(
+            path.join("journal-services-output"),
+            records.map(|record| record.to_string()).join("\n"),
+        )
+        .unwrap();
+    }
     fs::write(
         root.join("log-history-journal-windows"),
         windows
@@ -665,6 +695,15 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
         let (channel, command) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell.trim());
         assert_eq!(command, format!("{prefix} {expected}"));
+    }
+    for (path, range, _) in scans {
+        let trace = fs::read_to_string(path.join("journal-services-trace")).unwrap();
+        let shell = fs::read_to_string(path.join("pty-trace")).unwrap();
+        let lines: Vec<_> = trace.lines().collect();
+        assert_eq!(lines.len(), 1);
+        let (channel, command) = lines[0].split_once(' ').unwrap();
+        assert_ne!(channel, shell.trim());
+        assert_eq!(command, format!("{scan_prefix} {range}"));
     }
     server.abort();
     other_server.abort();

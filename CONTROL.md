@@ -2264,6 +2264,8 @@ The Windows comparison view offers **Journal around Before peak** and **Journal 
 
 Set **Peak journal source** to **Service journal** and enter an exact service instance, such as `worker@demo.service`, to query that unit on both sides. The history comparison keeps this choice when you return from the logs.
 
+**Find services in peak windows** scans the newest 2,048 journal entries for each peak's range and boot. Each suggestion identifies the side or sides where it was seen. The picker indicates when a scan reaches its limit or a source is unavailable. An exact service name can still be entered manually.
+
 `same_boot` is true or false when both boot IDs were captured, and null when either is unavailable. The report includes `before_boot_id` and `after_boot_id` when known. With an older capture that lacks a boot ID, comparisons still use the recorded resource identifiers and the viewer and Markdown report identify the missing boot evidence.
 
 The JSON uses `disk_read_wait` and `disk_write_wait` in `microseconds`, and `disk_average_queue` in `thousandths_of_request`. The GUI and Markdown show waits in milliseconds and queue depth in requests.
