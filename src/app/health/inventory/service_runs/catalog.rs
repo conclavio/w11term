@@ -228,6 +228,6 @@ impl Catalog {
             }
             State::Closed => {}
         }
-        StackPanel::new().spacing(4.0).keyed_children(body).into()
+        StackPanel::new().spacing(4.0).keyed_children(body)
     }
 }
