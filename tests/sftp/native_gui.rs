@@ -8196,11 +8196,21 @@ async fn native_ssh_health_compares_service_runs_with_a_peer() {
         "baseline phase complete\n",
     )
     .unwrap();
-    fs::write(
-        peer_root.join("older-invocation-warning-output"),
-        "peer phase failed\n",
-    )
-    .unwrap();
+    let filter = INVOCATION_JOURNAL_FILTER.replacen(" -- ", " --priority=warning -- ", 1);
+    let peer_filter = filter
+        .replace(CURRENT_INVOCATION, OLDER_INVOCATION)
+        .replace("worker@canonical.service", "worker@peer.service");
+    let before_range = format!("--since=@1793521800 --until=@1793521859.999999{filter}");
+    let after_range = format!("--since=@1793525400 --until=@1793525459.999999{peer_filter}");
+    for (root, command, line) in [
+        (before_root, &before_range, "baseline window complete\n"),
+        (peer_root, &after_range, "peer window failed\n"),
+    ] {
+        fs::write(root.join("log-history-mode"), "journal-windows").unwrap();
+        fs::write(root.join("log-history-trace"), "").unwrap();
+        fs::write(root.join("log-history-journal-windows"), command).unwrap();
+        fs::write(root.join("log-history-journal-window-0"), line).unwrap();
+    }
 
     let state = tempfile::tempdir().unwrap();
     fs::write(
@@ -8216,9 +8226,9 @@ async fn native_ssh_health_compares_service_runs_with_a_peer() {
     .unwrap();
     drive_gui("ssh-service-run-peer-ui.ps1", state.path());
 
-    for (root, inventories, reads, invocation, marker) in [
-        (before_root, 1, 1, CURRENT_INVOCATION, "invocation-journal "),
-        (peer_root, 3, 3, OLDER_INVOCATION, "older-invocation "),
+    for (root, inventories, reads, range, ranges, recent) in [
+        (before_root, 1, 1, &before_range, 2, 1),
+        (peer_root, 3, 3, &after_range, 1, 0),
     ] {
         let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
         let list = fs::read_to_string(root.join("service-runs-trace")).unwrap();
@@ -8241,14 +8251,23 @@ async fn native_ssh_health_compares_service_runs_with_a_peer() {
         let captures: Vec<_> = journal
             .lines()
             .zip(journal.lines().skip(1))
-            .filter_map(|(line, query)| line.strip_prefix(marker).map(|channel| (channel, query)))
+            .filter_map(|(line, query)| {
+                line.strip_prefix("invocation-journal ")
+                    .map(|channel| (channel, query))
+            })
             .collect();
-        let [(channel, query)] = captures.as_slice() else {
-            panic!("{journal}")
-        };
-        assert!(!shell.lines().any(|pty| *channel == pty));
-        assert!(query.contains(" --priority=warning -- "));
-        assert!(query.contains(&format!("_SYSTEMD_INVOCATION_ID={invocation}")));
+        assert_eq!(captures.len(), recent, "{journal}");
+        for (channel, query) in captures {
+            assert!(!shell.lines().any(|pty| channel == pty));
+            assert!(query.ends_with(&filter), "{query}");
+        }
+        let windows = fs::read_to_string(root.join("log-history-trace")).unwrap();
+        assert_eq!(windows.lines().count(), ranges, "{windows}");
+        for line in windows.lines() {
+            let (channel, query) = line.split_once(' ').unwrap();
+            assert!(!shell.lines().any(|pty| channel == pty));
+            assert!(query.ends_with(range.as_str()), "{query}");
+        }
     }
     before_server.abort();
     peer_server.abort();

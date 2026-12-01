@@ -1,6 +1,9 @@
+use self::windows::{Edit, Side, Window};
 use super::*;
+use chrono::DateTime;
 
 mod catalog;
+mod windows;
 
 pub(super) struct Picker {
     pub visit: Arc<()>,
@@ -12,6 +15,7 @@ pub(super) struct Picker {
     list: Option<ServiceRunList>,
     selected: [Option<InvocationId>; 2],
     peer: Option<Box<Peer>>,
+    windows: [Window; 2],
 }
 
 #[derive(Clone)]
@@ -30,19 +34,20 @@ struct Peer {
 }
 
 pub(super) struct ComparisonSelection {
-    pub runs: [(ServiceUnit, InvocationId); 2],
+    pub runs: [(ServiceUnit, InvocationId, Option<LogRange>); 2],
     pub peer: Option<Connection>,
     pub severity: JournalSeverity,
 }
 
 pub enum Change {
-    Run(usize, InvocationId),
+    Run(Side, InvocationId),
     Severity(JournalSeverity),
     Peer(Option<PeerChoice>),
     Unit(String),
     LoadPeer(PeerChoice),
     FindPeerServices(PeerChoice),
     Catalog(catalog::Update),
+    Window(Side, Edit),
 }
 
 impl Peer {
@@ -119,10 +124,12 @@ impl Picker {
             list: None,
             selected: [None, None],
             peer: None,
+            windows: Default::default(),
         }
     }
 
     pub fn loaded(&mut self, list: ServiceRunList) {
+        let previous = self.selected.clone();
         if self.list.as_ref().is_none_or(|old| old.runs.len() < 2)
             && let Some(latest) = list.runs.first()
         {
@@ -136,6 +143,13 @@ impl Picker {
             .selected
             .each_ref()
             .map(|id| id.as_ref().filter(|id| self.contains(id)).cloned());
+        for side in Side::BOTH {
+            if (side == Side::Before || self.peer.is_none())
+                && previous[side.index()] != self.selected[side.index()]
+            {
+                self.windows[side.index()] = Window::default();
+            }
+        }
         self.error = None;
     }
 
@@ -146,28 +160,32 @@ impl Picker {
     }
 
     pub fn change(&mut self, change: Change) {
-        if self.requested {
+        if self.requested || (self.editing_window() && !matches!(change, Change::Window(..))) {
             return;
         }
         match change {
-            Change::Run(1, id) if let Some(peer) = &mut self.peer => {
-                if peer
-                    .list()
-                    .is_some_and(|list| list.runs.iter().any(|run| run.id == id))
+            Change::Run(Side::After, id) if let Some(peer) = &mut self.peer => {
+                if peer.selected.as_ref() != Some(&id)
+                    && peer
+                        .list()
+                        .is_some_and(|list| list.runs.iter().any(|run| run.id == id))
                 {
                     peer.selected = Some(id);
+                    self.windows[Side::After.index()] = Window::default();
                 }
             }
-            Change::Run(side, id) if self.contains(&id) => {
-                if let Some(selected) = self.selected.get_mut(side) {
-                    *selected = Some(id);
-                }
+            Change::Run(side, id)
+                if self.selected[side.index()].as_ref() != Some(&id) && self.contains(&id) =>
+            {
+                self.selected[side.index()] = Some(id);
+                self.windows[side.index()] = Window::default();
             }
             Change::Severity(severity) => self.severity = severity,
             Change::Peer(choice) => {
                 if self.peer.as_ref().map(|peer| peer.choice.connection)
                     != choice.as_ref().map(|choice| choice.connection)
                 {
+                    self.windows[Side::After.index()] = Window::default();
                     self.peer = choice.map(|choice| {
                         Box::new(Peer {
                             choice,
@@ -186,6 +204,7 @@ impl Picker {
             {
                 peer.unit = unit;
                 peer.clear_runs();
+                self.windows[Side::After.index()] = Window::default();
             }
             Change::LoadPeer(choice)
                 if let Some(peer) = &mut self.peer
@@ -193,11 +212,15 @@ impl Picker {
                     && let Ok(unit) = ServiceUnit::parse_instance(peer.unit.trim()) =>
             {
                 peer.load(choice, unit);
+                self.windows[Side::After.index()] = Window::default();
             }
             Change::FindPeerServices(choice)
                 if let Some(peer) = &mut self.peer
                     && choice.connection.pane == peer.choice.connection.pane =>
             {
+                if peer.choice.connection != choice.connection {
+                    self.windows[Side::After.index()] = Window::default();
+                }
                 peer.use_connection(choice);
                 peer.catalog.request();
             }
@@ -208,14 +231,46 @@ impl Picker {
                 if let Some(unit) = peer.catalog.edit(edit) {
                     peer.unit = unit.name().into();
                     peer.load(peer.choice.clone(), unit);
+                    self.windows[Side::After.index()] = Window::default();
                 }
             }
+            Change::Window(side, edit) => self.edit_window(side, edit),
             Change::Unit(_)
             | Change::LoadPeer(_)
             | Change::FindPeerServices(_)
             | Change::Catalog(..) => {}
             Change::Run(..) => {}
         }
+    }
+
+    fn choices(&self, side: Side) -> (Option<&ServiceRunList>, Option<&InvocationId>) {
+        match (side, &self.peer) {
+            (Side::After, Some(peer)) => (peer.list(), peer.selected.as_ref()),
+            _ => (self.list.as_ref(), self.selected[side.index()].as_ref()),
+        }
+    }
+
+    pub(super) fn editing_window(&self) -> bool {
+        self.windows.iter().any(Window::editing)
+    }
+
+    fn edit_window(&mut self, side: Side, edit: Edit) {
+        if self.editing_window() && !self.windows[side.index()].editing() {
+            return;
+        }
+        let mut initial = None;
+        if matches!(edit, Edit::Open) {
+            let (list, selected) = self.choices(side);
+            let Some(run) =
+                list.and_then(|list| list.runs.iter().find(|run| Some(&run.id) == selected))
+            else {
+                return;
+            };
+            initial = DateTime::from_timestamp(run.first.timestamp(), 0)
+                .zip(DateTime::from_timestamp(run.last.timestamp() + 1, 0))
+                .and_then(|(from, until)| LogRange::new(from, until).ok());
+        }
+        self.windows[side.index()].update(edit, initial);
     }
 
     pub fn next_request(&mut self) -> Option<Request> {
@@ -268,9 +323,10 @@ impl Picker {
     }
 
     pub fn comparison(&self) -> Option<ComparisonSelection> {
-        if self.requested {
+        if self.requested || self.editing_window() {
             return None;
         }
+        let [before_window, after_window] = self.windows.each_ref().map(Window::range);
         let before = self.selected[0].as_ref().filter(|id| self.contains(id))?;
         let (unit, after, peer) = if let Some(peer) = &self.peer {
             (
@@ -280,13 +336,16 @@ impl Picker {
             )
         } else {
             let after = self.selected[1].as_ref()?;
-            if before == after || !self.contains(after) {
+            if (before == after && before_window == after_window) || !self.contains(after) {
                 return None;
             }
             (self.unit.clone(), after, None)
         };
         Some(ComparisonSelection {
-            runs: [(self.unit.clone(), before.clone()), (unit, after.clone())],
+            runs: [
+                (self.unit.clone(), before.clone(), before_window),
+                (unit, after.clone(), after_window),
+            ],
             peer,
             severity: self.severity,
         })
@@ -344,12 +403,10 @@ impl Picker {
             || pending.is_some()
             || reading_peer
             || self.peer.as_ref().is_some_and(|peer| peer.catalog.queued());
-        if list.runs.len() >= 2
-            || (!list.runs.is_empty() && (!peers.is_empty() || self.peer.is_some()))
-        {
+        if !list.runs.is_empty() {
             body.push(KeyedView::new(
                 "compare-runs",
-                self.comparison_controls(list, peers, busy, reading_peer, ctx),
+                self.comparison_controls(peers, busy, reading_peer, ctx),
             ));
         }
         body.extend(list.runs.iter().map(|run| {
@@ -386,7 +443,6 @@ impl Picker {
 
     fn comparison_controls(
         &self,
-        list: &ServiceRunList,
         peers: Vec<PeerChoice>,
         loading: bool,
         reading_peer: bool,
@@ -403,12 +459,12 @@ impl Picker {
                 .as_ref()
                 .is_some_and(|choice| choice.connection == peer.choice.connection)
         });
-        let peer_fields = self.peer_fields(peers, live_peer, loading, reading_peer, ctx);
-        let [before, after] = [(0, "Before"), (1, "After")].map(|(side, label)| {
-            let (list, selection) = match (side, &self.peer) {
-                (1, Some(peer)) => (peer.list(), peer.selected.as_ref()),
-                _ => (Some(list), self.selected[side].as_ref()),
-            };
+        let editing = self.editing_window();
+        let locked = loading || editing;
+        let peer_fields = self.peer_fields(peers, live_peer, locked, reading_peer, ctx);
+        let [before, after] = Side::BOTH.map(|side| {
+            let label = side.label();
+            let (list, selection) = self.choices(side);
             let runs = list.map_or(&[][..], |list| list.runs.as_slice());
             let ids: Vec<_> = runs.iter().map(|run| run.id.clone()).collect();
             let selected = ids.iter().position(|id| selection == Some(id));
@@ -416,6 +472,13 @@ impl Picker {
                 .iter()
                 .map(|run| format!("{} · {}", inspection::local_time(run.last), run.id.as_str()));
             let visit = self.visit.clone();
+            let available = !locked && (side == Side::Before || peer_ready);
+            let window = self.windows[side.index()].view(
+                side,
+                available && selected.is_some(),
+                &self.visit,
+                ctx,
+            );
             StackPanel::new().spacing(3.0).children((
                 caption(label),
                 ComboBox::new()
@@ -424,7 +487,7 @@ impl Picker {
                     .selected_index(selected)
                     .placeholder_text("Choose a service run")
                     .horizontal_alignment(HorizontalAlignment::Stretch)
-                    .is_enabled(!loading && !ids.is_empty() && (side == 0 || peer_ready))
+                    .is_enabled(available && !ids.is_empty())
                     .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                         index
                             .and_then(|index| ids.get(index))
@@ -435,6 +498,7 @@ impl Picker {
                                 ))
                             })
                     })),
+                window,
             ))
         });
         let visit = self.visit.clone();
@@ -446,7 +510,7 @@ impl Picker {
             journal_severity_combo(self.severity)
                 .automation_name("Service run severity")
                 .horizontal_alignment(HorizontalAlignment::Stretch)
-                .is_enabled(!loading)
+                .is_enabled(!locked)
                 .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                     index
                         .and_then(|index| JournalSeverity::OPTIONS.get(index).copied())

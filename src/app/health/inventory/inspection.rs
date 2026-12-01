@@ -89,6 +89,10 @@ impl Inspection {
         matches!(self.view, Section::Runs(_))
     }
 
+    pub fn editing_service_run_window(&self) -> bool {
+        matches!(&self.view, Section::Runs(runs) if runs.editing_window())
+    }
+
     pub fn open_service_runs(&mut self) {
         if let Some(details) = self.current_service() {
             self.view = Section::Runs(service_runs::Picker::new(

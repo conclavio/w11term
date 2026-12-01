@@ -768,7 +768,12 @@ impl Browser {
     }
 
     pub(super) fn can_refresh(&self) -> bool {
-        !self.pending() && !self.history.editing()
+        !self.pending()
+            && !self.history.editing()
+            && !self
+                .inspection
+                .as_ref()
+                .is_some_and(inspection::Inspection::editing_service_run_window)
     }
 
     fn can_filter_journal(&self) -> bool {
@@ -1741,11 +1746,11 @@ impl TerminalApp {
             targets,
             selection
                 .runs
-                .map(|(unit, invocation)| CaptureSource::ServiceRun {
+                .map(|(unit, invocation, range)| CaptureSource::ServiceRun {
                     unit,
                     invocation,
                     severity: selection.severity,
-                    range: None,
+                    range,
                 }),
             ctx,
         );

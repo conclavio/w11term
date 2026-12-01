@@ -15,6 +15,12 @@ $dot = ' ' + [char]0xb7 + ' '
 $earlierTime = [DateTimeOffset]::FromUnixTimeSeconds(1767225900).ToLocalTime().ToString(
     'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
 $earlierChoice = "$earlierTime${dot}$older"
+$ellipsis = [char]0x2026
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$beforeFrom = '2026-11-01 01:30:00 -07:00'
+$beforeUntil = '2026-11-01 01:31:00 -07:00'
+$afterFrom = '2026-11-01 01:30:00 -08:00'
+$afterUntil = '2026-11-01 01:31:00 -08:00'
 
 function Click-Ready([string]$Name) {
     $scroll = @{ scroll = $null }
@@ -37,6 +43,21 @@ function Can-Compare {
     $compare -and $compare.Current.IsEnabled
 }
 
+function Window-Label([string]$From, [string]$Until) {
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $start = [DateTimeOffset]::Parse($From, $culture).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $culture)
+    $end = [DateTimeOffset]::Parse($Until, $culture).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $culture)
+    "From $start${dot}Before $end"
+}
+
+function Edit-Window([string]$Side, [string]$From, [string]$Until) {
+    Click-Ready "$Side time window$ellipsis"
+    $start = Wait-Until "$Side start field" { Find-Element "$Side window from" }
+    $end = Wait-Until "$Side exclusive end field" { Find-Element "$Side window until" }
+    $start.GetCurrentPattern($value).SetValue($From)
+    $end.GetCurrentPattern($value).SetValue($Until)
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','baseline-ssh') `
     -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -44,18 +65,42 @@ try {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $baseline = (Control @('list')).sessions[0].id
     $null = Control @('wait-ssh-connected','--pane',"$baseline",'--timeout','15')
-    $peer = (Control @('open','--profile','peer-ssh')).pane
-    $generation = (Control @('wait-ssh-connected','--pane',"$peer",'--timeout','15')).connection_generation
-    $label = "$afterEndpoint${dot}Pane $peer"
 
     Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
     Click-Ready 'Systemd services'
     Click-Ready 'Inspect service worker@demo.service'
     Click-Ready 'Recent service runs'
-    $null = Wait-Until 'the only Before run is selected and the After pane can be chosen' {
+    $null = Wait-Until 'a single run can be selected on both sides' {
         (Get-Selection 'Before service run') -like "*$current" -and
-            (Get-Selection 'After SSH pane') -ceq 'This pane' -and !(Can-Compare)
+            (Get-Selection 'After service run') -like "*$current" -and !(Can-Compare)
     }
+    $beforeLabel = Window-Label $beforeFrom $beforeUntil
+    $afterLabel = Window-Label $afterFrom $afterUntil
+    Edit-Window 'Before' $beforeFrom $beforeUntil
+    Click-Ready 'Apply Before window'
+    $null = Wait-Until 'one ranged side and one recent side are comparable' {
+        (Find-Element $beforeLabel) -and (Can-Compare)
+    }
+    Edit-Window 'After' $beforeFrom $beforeUntil
+    Click-Ready 'Apply After window'
+    $null = Wait-Until 'the same invocation and same window cannot be compared' {
+        (Find-Element 'Use recent After entries' $button) -and !(Can-Compare)
+    }
+    Click-Ready 'Use recent After entries'
+    Select-NativeComboItem 'Service run severity' 'Warnings and above' -Close
+    Click-Ready 'Compare run journals'
+    $null = Wait-Until 'the result shows one selected window and recent entries from the same run' {
+        (Find-Element $beforeLabel) -and (Find-Element 'Recent entries') -and
+            (Find-Element 'baseline phase complete')
+    }
+    Click-Ready 'Back to service runs'
+    $null = Wait-Until 'Back restores only the Before window' {
+        (Find-Element 'Use recent Before entries' $button) -and !(Find-Element 'Use recent After entries' $button)
+    }
+
+    $peer = (Control @('open','--profile','peer-ssh')).pane
+    $generation = (Control @('wait-ssh-connected','--pane',"$peer",'--timeout','15')).connection_generation
+    $label = "$afterEndpoint${dot}Pane $peer"
     Select-NativeComboItem 'After SSH pane' $label -Close
     $null = Wait-Until 'the matching peer service loads by default' {
         (Get-Selection 'After SSH pane') -ceq $label -and
@@ -63,7 +108,6 @@ try {
     }
 
     $draft = Wait-Until 'After service unit field' { Find-Element 'After service unit' }
-    $value = [System.Windows.Automation.ValuePattern]::Pattern
     $draft.GetCurrentPattern($value).SetValue('unresolved')
     $null = Wait-Until 'changing the unit invalidates the previously read runs' { !(Can-Compare) }
     Click-Ready 'Find peer services'
@@ -89,20 +133,28 @@ try {
             !(Find-Element 'Filter peer services') -and (Can-Compare)
     }
     Select-NativeComboItem 'After service run' $earlierChoice -Close
-    Select-NativeComboItem 'Service run severity' 'Warnings and above' -Close
+    Edit-Window 'After' $afterUntil $afterFrom
+    Click-Ready 'Apply After window'
+    $null = Wait-Until 'a reversed window reports a validation error in the editor' {
+        (Find-Element 'From must be earlier than Before') -and !(Can-Compare)
+    }
+    Click-Ready 'Cancel After window'
+    Edit-Window 'After' $afterFrom $afterUntil
+    Click-Ready 'Apply After window'
     Click-Ready 'Compare run journals'
     $null = Wait-Until 'both endpoint headers and selected runs are visible in the comparison' {
         (Find-Element "SSH $beforeEndpoint") -and (Find-Element "SSH $afterEndpoint") -and
             (Find-Element "Systemd journal for $unit${dot}Invocation $current") -and
             (Find-Element "Systemd journal for $otherUnit${dot}Invocation $older") -and
-            (Find-Element 'peer phase failed')
+        (Find-Element $beforeLabel) -and (Find-Element $afterLabel) -and (Find-Element 'peer window failed')
     }
     Click-Ready 'Back to service runs'
     $null = Wait-Until 'Back restores the chosen peer, run, and severity' {
         (Get-Selection 'Before service run') -like "*$current" -and
             (Get-Selection 'After SSH pane') -ceq $label -and
             (Get-Selection 'After service run') -ceq $earlierChoice -and
-            (Get-Selection 'Service run severity') -ceq 'Warnings and above'
+            (Get-Selection 'Service run severity') -ceq 'Warnings and above' -and
+            (Find-Element $beforeLabel) -and (Find-Element $afterLabel)
     }
 
     Click-Ready 'Find peer services'
@@ -123,7 +175,8 @@ try {
     Click-Ready 'Load peer service runs'
     $null = Wait-Until 'reloading the peer enables comparison with the same baseline' {
         (Can-Compare) -and (Get-Selection 'After service run') -like "*$current" -and
-            (Get-Selection 'Before service run') -like "*$current"
+            (Get-Selection 'Before service run') -like "*$current" -and
+            (Find-Element $beforeLabel) -and !(Find-Element 'Use recent After entries' $button)
     }
     if (((Control @('list')).sessions | Where-Object active).id -ne $baseline) {
         throw 'The peer picker activated the After tab'
