@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::log_text;
 use chrono::{DateTime, Local, Utc};
-use std::{num::NonZeroUsize, path::PathBuf};
+use std::{io::BufWriter, num::NonZeroUsize, path::PathBuf};
 use w11term::{
     diagnostic_history::Kind,
     ssh::health::log_snapshot::{
@@ -20,6 +20,7 @@ pub enum Action {
     Page(Arc<()>, bool),
     Select(Arc<()>, usize),
     OpenSource(Arc<()>, usize),
+    Save(Arc<()>),
     Search(search::Action),
 }
 
@@ -32,7 +33,7 @@ pub(super) enum State {
 
 pub struct Browser {
     visit: Arc<()>,
-    report: Report,
+    report: Arc<Report>,
     origin: Origin,
     first: usize,
     selected: Option<usize>,
@@ -63,12 +64,16 @@ impl State {
         }
     }
 
-    pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let body = match self {
             Self::Loading(_) => caption("Opening SSH log timeline…").into(),
             Self::Failed(error) => caption(&diagnostics::safe_text(error)).into(),
             Self::Ready(browser) => browser.view(ctx),
             Self::Search(form) => form.view(ctx),
+        };
+        let save = match self {
+            Self::Ready(browser) => browser.save_button(export_idle, ctx),
+            _ => None,
         };
         Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
@@ -79,7 +84,7 @@ impl State {
                         TITLE,
                         "Close SSH log timeline",
                         ctx.callback(|_| Message::Health(super::Action::Close)),
-                        None,
+                        save,
                         None,
                         ctx,
                     )),
@@ -92,6 +97,27 @@ impl State {
 }
 
 impl Browser {
+    fn save_button(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> Option<View> {
+        let Origin::Search(batch) = &self.origin else {
+            return None;
+        };
+        let count = self.report.timeline.len();
+        let offset = batch.offset();
+        let label = if count > 0 && (offset > 0 || batch.next.is_some()) {
+            format!("Save entries {}–{}…", offset + 1, offset + count)
+        } else {
+            "Save timeline…".into()
+        };
+        let visit = self.visit.clone();
+        Some(
+            Button::new()
+                .automation_name("Save SSH log timeline")
+                .is_enabled(idle)
+                .on_click(ctx.callback(move |_| message(Action::Save(visit.clone()))))
+                .content(label),
+        )
+    }
+
     fn next_index(&self) -> usize {
         (self.first + PAGE_SIZE).min(self.report.timeline.len())
     }
@@ -252,7 +278,7 @@ impl Browser {
         let source = &self.report.files[hit.file_index];
         let visit = self.visit.clone();
         let text = source
-            .context
+            .context()
             .iter()
             .find(|block| (block.first_line..=block.last_line).contains(&hit.line.get()))
             .map_or_else(
@@ -338,7 +364,7 @@ impl TerminalApp {
                             Some(Box::new(Browser {
                                 visit: Arc::new(()),
                                 origin: Origin::Saved(path),
-                                report,
+                                report: Arc::new(report),
                                 first: 0,
                                 selected: None,
                             }))
@@ -409,6 +435,17 @@ impl TerminalApp {
                     && (browser.first..browser.next_index()).contains(&index) =>
             {
                 browser.selected = (browser.selected != Some(index)).then_some(index);
+            }
+            Action::Save(visit)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && matches!(browser.origin, Origin::Search(_)) =>
+            {
+                let report = browser.report.clone();
+                self.begin_text_export(
+                    text_export::Subject::SshLogTimeline,
+                    move |file| report.write(BufWriter::new(file)),
+                    ctx,
+                );
             }
             Action::OpenSource(visit, index)
                 if Arc::ptr_eq(&visit, &browser.visit) && browser.selected == Some(index) =>

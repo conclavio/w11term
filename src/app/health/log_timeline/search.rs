@@ -335,7 +335,7 @@ impl TerminalApp {
                         };
                         *state = State::Ready(Box::new(Browser {
                             visit,
-                            report,
+                            report: Arc::new(report),
                             origin: Origin::Search(batch),
                             first,
                             selected: None,

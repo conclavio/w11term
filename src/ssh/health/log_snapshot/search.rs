@@ -7,7 +7,7 @@ use super::{
 use crate::sftp::TransferCancel;
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Local, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
     io::{BufRead, BufReader, Seek, SeekFrom},
@@ -62,8 +62,8 @@ pub struct FileCoverage {
     time_window: Option<TimeCoverage>,
 }
 
-#[derive(Serialize)]
-struct TimeCoverage {
+#[derive(Deserialize, Serialize)]
+pub(super) struct TimeCoverage {
     from: Option<String>,
     before: Option<String>,
     lines_in_window: usize,

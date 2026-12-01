@@ -97,7 +97,13 @@ impl Page {
                         endpoint: Some(file.coverage.endpoint),
                         source: Some(file.coverage.source),
                         error: None,
-                        context: file.context.unwrap_or_default(),
+                        match_count: Some(file.match_count),
+                        dropped_lines: Some(file.coverage.dropped_lines),
+                        shortened: Some(file.coverage.shortened),
+                        retained_lines: Some(file.coverage.retained_lines),
+                        oversized_lines: Some(file.coverage.oversized_lines),
+                        time_window: file.coverage.time_window,
+                        context: file.context,
                     }
                 }
                 Err(error) => {
@@ -107,7 +113,13 @@ impl Page {
                         endpoint: None,
                         source: None,
                         error: Some(format!("{error:#}")),
-                        context: Vec::new(),
+                        match_count: None,
+                        dropped_lines: None,
+                        shortened: None,
+                        retained_lines: None,
+                        oversized_lines: None,
+                        time_window: None,
+                        context: None,
                     }
                 }
             })

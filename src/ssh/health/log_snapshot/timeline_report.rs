@@ -1,8 +1,9 @@
-use super::file::open_read_only;
+use super::{file::open_read_only, search::TimeCoverage};
+use crate::control::VERSION;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    io::BufReader,
+    io::{self, BufReader, Write},
     num::NonZeroUsize,
     path::{Path, PathBuf},
 };
@@ -14,7 +15,7 @@ pub const MAX_CONTEXT_LINES: usize = 20;
 // A full page can include 64 KiB log lines expanded by display and JSON escapes.
 const MAX_REPORT_BYTES: u64 = 256 * 1024 * 1024;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Report {
     pub(super) format: String,
     pub query: String,
@@ -25,14 +26,35 @@ pub struct Report {
     pub next_after_entry: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Source {
     pub path: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    #[serde(default)]
-    pub context: Vec<ContextBlock>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) match_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) dropped_lines: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) shortened: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) retained_lines: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) oversized_lines: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) time_window: Option<TimeCoverage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) context: Option<Vec<ContextBlock>>,
+}
+
+impl Source {
+    pub fn context(&self) -> &[ContextBlock] {
+        self.context.as_deref().unwrap_or_default()
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -60,6 +82,31 @@ pub struct ContextLine {
 }
 
 impl Report {
+    pub fn write(&self, mut output: impl Write) -> io::Result<()> {
+        #[derive(Serialize)]
+        struct Envelope<'a> {
+            version: u32,
+            result: &'a Report,
+            ok: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            error: Option<&'static str>,
+        }
+
+        self.validate().map_err(io::Error::other)?;
+        let ok = self.failed_files == 0;
+        serde_json::to_writer(
+            &mut output,
+            &Envelope {
+                version: VERSION,
+                result: self,
+                ok,
+                error: (!ok).then_some("One or more SSH log snapshots could not be searched"),
+            },
+        )?;
+        writeln!(output)?;
+        output.flush()
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         #[derive(Deserialize)]
         struct Envelope {
@@ -105,7 +152,7 @@ impl Report {
             "Invalid timeline failure count"
         );
         let mut context_lines = 0;
-        for block in self.files.iter().flat_map(|file| &file.context) {
+        for block in self.files.iter().flat_map(Source::context) {
             let length = block.lines.len();
             context_lines += length;
             ensure!(

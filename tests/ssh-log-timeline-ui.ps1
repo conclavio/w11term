@@ -5,6 +5,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 $journal = Join-Path $State 'journal.txt'
 $source = Join-Path $State 'application.txt'
 $report = Join-Path $State 'incident.w11timeline'
@@ -124,6 +125,45 @@ try {
     $null = Wait-Until 'return restores the direct search result' {
         (Find-Element "Entries 49$($dash)50") -and (Find-Element 'Open original log line' $button)
     }
+    $localReport = Join-Path $State 'search-results.w11timeline'
+    function Save-TimelineResults {
+        Click-Timeline 'Save SSH log timeline'
+        $dialog = Wait-OwnedDialog 'Save SSH log timeline'
+        $name = Join-Path $State 'search-results'
+        $null = Wait-Until 'enter the timeline destination without an extension' {
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $name) -or
+                [FixtureDialog]::SetFilename($dialog, $name, 'ssh-log-timeline.w11timeline')
+        }
+        $null = Wait-Until 'accept the timeline destination' { [FixtureDialog]::ClickButton($dialog, 1) }
+    }
+    Save-TimelineResults
+    $null = Wait-Until 'the timeline is saved with its default extension' { [IO.File]::Exists($localReport) }
+    $originalReport = [Convert]::ToBase64String([IO.File]::ReadAllBytes($localReport))
+    $export = [IO.File]::ReadAllText($localReport) | ConvertFrom-Json
+    $payload = $export.result
+    $application = @($payload.files | Where-Object { $_.source -eq 'SFTP log /var/log/app.log' })
+    if ($export.ok -or $payload.format -ne 'w11term-ssh-log-timeline-v1' -or
+        $payload.query -cne '^.*ERROR (journal|application)' -or
+        $payload.failed_files -ne 1 -or $payload.match_count -ne 2 -or
+        $payload.timeline.Count -ne 2 -or $payload.timeline[1].line -ne 2 -or
+        $payload.timeline[1].text -notlike '*application failure*' -or
+        $application.Count -ne 1 -or $application[0].retained_lines -ne 3 -or
+        $application[0].time_window.untimestamped_lines -ne 2 -or
+        @($application[0].context[0].lines | Where-Object { $_.text -eq 'retry detail' }).Count -ne 1) {
+        throw "Unexpected timeline export $([IO.File]::ReadAllText($localReport))"
+    }
+    Save-TimelineResults
+    $exportStatus = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'text-export-status')
+    $null = Wait-Until 'saving again reports that the existing report was kept' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $exportStatus)
+        $item -and $item.Current.Name.StartsWith('Could not save SSH log timeline.')
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($localReport)) -cne $originalReport) {
+        throw 'Saving the timeline replaced an existing report'
+    }
+
     Click-Timeline 'Previous timeline page'
     $null = Wait-Until 'travel back across the scan boundary' { Find-Element "Entries 37$($dash)48" }
     Click-Timeline 'Edit SSH log search'
@@ -132,6 +172,19 @@ try {
     }
     if ($search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne '^.*ERROR (journal|application)') {
         throw 'Editing the search lost its text'
+    }
+    Move-Item -LiteralPath (Join-Path $State 'timeline-application') -Destination (Join-Path $State 'moved-application')
+    Click-Timeline 'Return to diagnostics overview'
+    Click-Timeline ('Open saved diagnostic' + [char]0x2026)
+    $picker = Wait-OwnedDialog 'Open saved diagnostic'
+    Enter-OpenDialogPath $picker $localReport
+    $null = Wait-Until 'reopen the GUI-written report' { [FixtureDialog]::ClickButton($picker, 1) }
+    $null = Wait-Until 'the GUI-written report opens as a two-entry timeline' {
+        Find-Element ("Entries 1" + $dash + "2 of 2 saved")
+    }
+    Click-Timeline 'Inspect timeline entry 2'
+    $null = Wait-Until 'saved context remains available after moving the source' {
+        (Read-NativeDocumentText (Find-Element 'Timeline source context')) -like '*untimestamped source context*application failure*retry detail*'
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

@@ -950,14 +950,23 @@ fn saves_a_reopenable_partial_timeline_without_replacing_an_existing_report() {
     assert_eq!(saved.files[0].path.file_name().unwrap(), "journal.txt");
     assert!(saved.files[1].error.is_some());
     assert_eq!(saved.timeline[0].line.get(), 1);
-    assert_eq!(saved.files[0].context[0].lines[1].text, "retry scheduled");
+    assert_eq!(saved.files[0].context()[0].lines[1].text, "retry scheduled");
 
     let original = fs::read(report_path).unwrap();
+    let mut damaged: Value = serde_json::from_slice(&original).unwrap();
+    assert_eq!(damaged["version"], w11term::control::VERSION);
+    assert_eq!(damaged["ok"], false);
+    let files = &damaged["result"]["files"];
+    assert_eq!(files[0]["match_count"], 1);
+    assert_eq!(files[0]["retained_lines"], 2);
+    assert_eq!(files[0]["time_window"]["untimestamped_lines"], 1);
+    assert!(files[1].get("time_window").is_none());
+    assert!(files[1].get("context").is_none());
+
     let output = run_verb(path, "search-ssh-logs", &args);
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert_eq!(fs::read(report_path).unwrap(), original);
-    let mut damaged: Value = serde_json::from_slice(&original).unwrap();
     damaged["result"]["timeline"][0]["file_index"] = 100.into();
     let damaged_path = path.join("damaged.w11timeline");
     fs::write(&damaged_path, serde_json::to_vec(&damaged).unwrap()).unwrap();

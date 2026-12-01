@@ -71,6 +71,7 @@ pub(super) enum Purpose {
     SshLogMatchContext,
     SshLogComparison,
     SshLogComparisonArchive,
+    SshLogTimeline,
     SshHealthSnapshot,
     SshProcessHandles(String),
     SshProcessStorageHistory(String),
@@ -1160,6 +1161,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLogMatchContext
             | Purpose::SshLogComparison
             | Purpose::SshLogComparisonArchive
+            | Purpose::SshLogTimeline
             | Purpose::SshHealthSnapshot
             | Purpose::SshProcessHandles(_)
             | Purpose::SshProcessStorageHistory(_)
@@ -1237,6 +1239,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Export SSH log comparison"),
                         "ssh-log-comparison.md",
                         w!("md"),
+                    ),
+                    Purpose::SshLogTimeline => (
+                        w!("Save SSH log timeline"),
+                        "ssh-log-timeline.w11timeline",
+                        w!("w11timeline"),
                     ),
                     Purpose::SshLogComparisonArchive => (
                         w!("Save SSH log comparison"),
@@ -1385,6 +1392,14 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         pszSpec: w!("*.md"),
                     }])?;
                 }
+                if matches!(purpose, Purpose::SshLogTimeline) {
+                    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                    dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                        pszName: w!("SSH log timeline (*.w11timeline)"),
+                        pszSpec: w!("*.w11timeline"),
+                    }])?;
+                    options |= FOS_STRICTFILETYPES;
+                }
                 if matches!(purpose, Purpose::SshLogComparisonArchive) {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                     dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
@@ -1432,6 +1447,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         Purpose::CpuComparison
                             | Purpose::SyscallSummaryComparison
                             | Purpose::TriageComparisonBundle
+                            | Purpose::SshLogTimeline
                     )
                 {
                     options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;

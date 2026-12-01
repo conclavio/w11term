@@ -97,6 +97,7 @@ pub enum Subject {
     },
     SshLogComparison,
     SshLogComparisonArchive,
+    SshLogTimeline,
     SshHealthSnapshot,
     SshProcessStorageHistory(u32),
     SshProcessStorageComparison,
@@ -164,6 +165,7 @@ impl Subject {
             } => "SSH log matches with context".into(),
             Self::SshLogComparison => "SSH log comparison report".into(),
             Self::SshLogComparisonArchive => "SSH log comparison file".into(),
+            Self::SshLogTimeline => "SSH log timeline".into(),
             Self::SshHealthSnapshot => "SSH Health snapshot".into(),
             Self::SshProcessStorageHistory(_) => "SSH process storage I/O history".into(),
             Self::SshProcessStorageComparison => "SSH process storage I/O comparison".into(),
@@ -271,6 +273,7 @@ impl Subject {
             } => file_picker::Purpose::SshLogMatchContext,
             Self::SshLogComparison => file_picker::Purpose::SshLogComparison,
             Self::SshLogComparisonArchive => file_picker::Purpose::SshLogComparisonArchive,
+            Self::SshLogTimeline => file_picker::Purpose::SshLogTimeline,
             Self::SshHealthSnapshot => file_picker::Purpose::SshHealthSnapshot,
             Self::SshProcessStorageHistory(pid) => file_picker::Purpose::SshProcessStorageHistory(
                 format!("ssh-process-storage-{pid}.json"),
@@ -435,6 +438,7 @@ impl TerminalApp {
                         ..
                     } => Some(Kind::HealthLog),
                     Subject::SshLogComparisonArchive => Some(Kind::HealthLogComparison),
+                    Subject::SshLogTimeline => Some(Kind::HealthLogTimeline),
                     Subject::TriageComparisonBundle => Some(Kind::TriageComparisonBundle),
                     _ => None,
                 };
