@@ -1,26 +1,39 @@
 use super::*;
 
 pub(super) struct Picker {
+    pub visit: Arc<()>,
     pub unit: ServiceUnit,
     pub requested: bool,
     pub error: Option<String>,
     current: Option<InvocationId>,
     list: Option<ServiceRunList>,
+    selected: [Option<InvocationId>; 2],
 }
 
 impl Picker {
     pub fn new(unit: ServiceUnit, current: Option<InvocationId>) -> Self {
         Self {
+            visit: Arc::new(()),
             unit,
             current,
             requested: true,
             error: None,
             list: None,
+            selected: [None, None],
         }
     }
 
     pub fn loaded(&mut self, list: ServiceRunList) {
+        if self.list.as_ref().is_none_or(|old| old.runs.len() < 2)
+            && let [latest, previous, ..] = list.runs.as_slice()
+        {
+            self.selected = [Some(previous.id.clone()), Some(latest.id.clone())];
+        }
         self.list = Some(list);
+        self.selected = self
+            .selected
+            .each_ref()
+            .map(|id| id.as_ref().filter(|id| self.contains(id)).cloned());
         self.error = None;
     }
 
@@ -28,6 +41,23 @@ impl Picker {
         self.list
             .as_ref()
             .is_some_and(|list| list.runs.iter().any(|run| run.id == *id))
+    }
+
+    pub fn select(&mut self, side: usize, id: InvocationId) {
+        if !self.requested
+            && self.contains(&id)
+            && let Some(selected) = self.selected.get_mut(side)
+        {
+            *selected = Some(id);
+        }
+    }
+
+    pub fn comparison(&self) -> Option<[InvocationId; 2]> {
+        let [Some(before), Some(after)] = &self.selected else {
+            return None;
+        };
+        (!self.requested && before != after && self.contains(before) && self.contains(after))
+            .then(|| [before.clone(), after.clone()])
     }
 
     pub fn fields(
@@ -71,6 +101,12 @@ impl Picker {
                 caption("No recorded service runs found"),
             ));
         }
+        if list.runs.len() >= 2 {
+            body.push(KeyedView::new(
+                "compare-runs",
+                self.comparison_controls(list, loading, ctx),
+            ));
+        }
         body.extend(list.runs.iter().map(|run| {
             let first = inspection::local_time(run.first);
             let last = inspection::local_time(run.last);
@@ -101,5 +137,52 @@ impl Picker {
             )
         }));
         body
+    }
+
+    fn comparison_controls(
+        &self,
+        list: &ServiceRunList,
+        loading: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let [before, after] = [(0, "Before"), (1, "After")].map(|(side, label)| {
+            let ids: Vec<_> = list.runs.iter().map(|run| run.id.clone()).collect();
+            let selected = ids
+                .iter()
+                .position(|id| self.selected[side].as_ref() == Some(id));
+            let labels = list
+                .runs
+                .iter()
+                .map(|run| format!("{} · {}", inspection::local_time(run.last), run.id.as_str()));
+            let visit = self.visit.clone();
+            StackPanel::new().spacing(3.0).children((
+                caption(label),
+                ComboBox::new()
+                    .automation_name(format!("{label} service run"))
+                    .items_source(labels)
+                    .selected_index(selected)
+                    .placeholder_text("Choose a service run")
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .is_enabled(!loading)
+                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                        index
+                            .and_then(|index| ids.get(index))
+                            .map_or(Message::ControlIdle, |id| {
+                                message(Action::SelectServiceRun(visit.clone(), side, id.clone()))
+                            })
+                    })),
+            ))
+        });
+        let visit = self.visit.clone();
+        StackPanel::new().spacing(4.0).children((
+            before,
+            after,
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .is_enabled(!loading && self.comparison().is_some())
+                .on_click(ctx.callback(move |_| message(Action::CompareServiceRuns(visit.clone()))))
+                .content("Compare run journals"),
+        ))
     }
 }

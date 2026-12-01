@@ -220,6 +220,8 @@ pub enum Action {
     OpenUnitFile(Arc<()>, String),
     OpenInvocation(Arc<()>, InvocationId),
     OpenServiceRuns(Arc<()>),
+    SelectServiceRun(Arc<()>, usize, InvocationId),
+    CompareServiceRuns(Arc<()>),
     OpenServiceDependencies(Arc<()>),
     ServiceDependencies(Arc<()>, service_dependencies::Action),
     InspectMainProcess(Arc<()>, ServiceMainProcess),
@@ -1320,6 +1322,9 @@ impl TerminalApp {
             }
             return;
         }
+        if self.health.saved.is_some() {
+            return;
+        }
         if let Action::Open(kind) = action {
             if self.health.saved.is_none()
                 && self.health.log_inspection.is_none()
@@ -1337,6 +1342,9 @@ impl TerminalApp {
         }
         if let Action::OpenInvocation(visit, id) = action {
             return self.open_invocation_journal(&visit, id);
+        }
+        if let Action::CompareServiceRuns(visit) = action {
+            return self.compare_service_runs(&visit, ctx);
         }
         if let Action::OpenTimerJournal(visit, timer, service) = action {
             return self.open_timer_journal(&visit, &timer, service);
@@ -1535,6 +1543,12 @@ impl TerminalApp {
             {
                 inspection.open_service_runs();
             }
+            Action::SelectServiceRun(visit, side, id)
+                if !browser.pending()
+                    && let Some(inspection) = &mut browser.inspection =>
+            {
+                inspection.select_service_run(&visit, side, id);
+            }
             Action::OpenServiceDependencies(visit)
                 if !browser.pending()
                     && let Some(inspection) = &mut browser.inspection
@@ -1672,6 +1686,50 @@ impl TerminalApp {
             }
             _ => {}
         }
+    }
+
+    fn compare_service_runs(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
+        use anyhow::Context;
+        use w11term::ssh::health::log_snapshot::comparison::CaptureSource;
+
+        let Some((unit, invocations)) = self
+            .health
+            .inventory
+            .as_ref()
+            .filter(|browser| !browser.pending())
+            .and_then(|browser| browser.inspection.as_ref())
+            .and_then(|inspection| inspection.service_run_comparison(visit))
+        else {
+            return;
+        };
+        let targets = (|| {
+            let connection = self
+                .health
+                .connection
+                .context("The service SSH connection closed")?;
+            let session = self
+                .health_log_session()
+                .filter(|session| session.pane_id == connection.pane)
+                .context("The service SSH pane is no longer active")?;
+            Ok([
+                session.health_target(connection.generation)?,
+                session.health_target(connection.generation)?,
+            ])
+        })();
+        if let Some(log) = self
+            .health
+            .inventory
+            .as_mut()
+            .and_then(|browser| browser.log.as_mut())
+        {
+            log.pause_follow();
+        }
+        self.compare_health_journals(
+            log_comparison::JournalOrigin::ServiceRuns,
+            targets,
+            invocations.map(|id| CaptureSource::ServiceRun(unit.clone(), id)),
+            ctx,
+        );
     }
 
     fn open_invocation_journal(&mut self, visit: &Arc<()>, id: InvocationId) {

@@ -131,6 +131,7 @@ pub(super) struct Panel {
     pub(super) open: bool,
     saved: Option<saved::ViewState>,
     log_inspection: Option<saved::ViewState>,
+    journal_comparison: Option<log_comparison::JournalOrigin>,
     command_logs: Option<command_logs::Context>,
     baseline_picker: Option<Arc<()>>,
     baseline_error: Option<String>,
@@ -215,6 +216,7 @@ impl Panel {
         self.open = false;
         self.saved = None;
         self.log_inspection = None;
+        self.journal_comparison = None;
         self.command_logs = None;
         self.resize.close();
         self.timer = None;

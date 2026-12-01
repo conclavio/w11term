@@ -157,7 +157,7 @@ pub(super) fn buttons(
 
 impl TerminalApp {
     pub(super) fn control_connection(&self) -> Option<(Connection, &Session)> {
-        if self.health.log_inspection.is_some() {
+        if self.health.log_inspection.is_some() || self.health.saved.is_some() {
             return None;
         }
         let connection = self.health.connection.filter(|_| self.health.open)?;

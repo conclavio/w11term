@@ -1,6 +1,6 @@
 use super::*;
 use std::io::{self, BufWriter, Write};
-use w11term::ssh::health::log_snapshot::{Clock, Header, MAGIC, Scope};
+use w11term::ssh::health::log_snapshot::{Clock, Header, MAGIC, Scope, invocation_source};
 
 impl SaveKind {
     fn label(self) -> &'static str {
@@ -103,10 +103,7 @@ impl Capture {
             LogSource::Target(InventoryTarget::Service(_), _) => {
                 (format!("Systemd journal for {name}"), None)
             }
-            LogSource::Invocation(_, id) => (
-                format!("Systemd journal for {name} · Invocation {}", id.as_str()),
-                None,
-            ),
+            LogSource::Invocation(unit, id) => (invocation_source(unit, id), None),
             LogSource::Target(InventoryTarget::Container(id), _) => (
                 format!("Docker logs for {name}"),
                 Some(id.full().to_owned()),

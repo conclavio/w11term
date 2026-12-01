@@ -6,8 +6,8 @@ use super::{
 use crate::{
     diagnostic_text::{safe_text, ssh_endpoint},
     ssh::health::{
-        ContainerId, Journal, JournalBootId, JournalFilter, JournalSeverity, LogRange, ServiceUnit,
-        Target, parse_log_time,
+        ContainerId, InvocationId, Journal, JournalBootId, JournalFilter, JournalSeverity,
+        LogRange, ServiceUnit, Target, parse_log_time,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -90,6 +90,7 @@ impl From<LogRange> for Bounds {
 enum Destination {
     Journal(JournalFilter),
     Service(ServiceUnit, JournalFilter),
+    Invocation(ServiceUnit, InvocationId),
     Container(ContainerId),
 }
 
@@ -147,10 +148,41 @@ impl Snapshot {
     pub(crate) fn collect(
         target: Target,
         options: Options,
-        mut cancel: oneshot::Receiver<()>,
+        cancel: oneshot::Receiver<()>,
     ) -> Result<Self> {
         let destination = options.source.destination()?;
         let range = options.range.map(Bounds::range).transpose()?;
+        Self::collect_destination(
+            target,
+            destination,
+            range,
+            options.original_timestamps,
+            cancel,
+        )
+    }
+
+    pub(crate) fn collect_invocation(
+        target: Target,
+        unit: ServiceUnit,
+        invocation: InvocationId,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<Self> {
+        Self::collect_destination(
+            target,
+            Destination::Invocation(unit, invocation),
+            None,
+            false,
+            cancel,
+        )
+    }
+
+    fn collect_destination(
+        target: Target,
+        destination: Destination,
+        range: Option<LogRange>,
+        original_timestamps: bool,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<Self> {
         let (host, user, port, _) = target.link.verified_endpoint();
         let endpoint = safe_text(&ssh_endpoint(user, host, port));
         let (source, container_id, filter) = match &destination {
@@ -159,6 +191,11 @@ impl Snapshot {
                 format!("Systemd journal for {}", safe_text(unit.name())),
                 None,
                 filter.clone(),
+            ),
+            Destination::Invocation(unit, id) => (
+                super::invocation_source(unit, id),
+                None,
+                JournalFilter::default(),
             ),
             Destination::Container(id) => (
                 format!("Docker logs for {}", id.full()),
@@ -176,6 +213,11 @@ impl Snapshot {
                     range,
                     &mut cancel,
                 )?,
+                Destination::Invocation(unit, id) => target.journal_range_blocking(
+                    Journal::Invocation(&unit, &id),
+                    range,
+                    &mut cancel,
+                )?,
                 Destination::Container(id) => {
                     target.container_log_range_blocking(id, range, &mut cancel)?
                 }
@@ -188,6 +230,9 @@ impl Snapshot {
                 Destination::Service(unit, filter) => {
                     target.journal_blocking(Journal::Service(&unit, &filter), cancel)?
                 }
+                Destination::Invocation(unit, id) => {
+                    target.journal_blocking(Journal::Invocation(&unit, &id), cancel)?
+                }
                 Destination::Container(id) => target.container_logs_blocking(id, cancel)?,
             })
         };
@@ -199,7 +244,7 @@ impl Snapshot {
                 severity: filter.severity,
                 boot: filter.boot,
                 scope: range.map_or(Scope::Recent, Scope::Range),
-                clock: if options.original_timestamps {
+                clock: if original_timestamps {
                     Clock::Original
                 } else {
                     Clock::Windows

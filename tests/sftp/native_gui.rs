@@ -7374,7 +7374,7 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             .lines()
             .filter(|line| line.starts_with("invocation-journal "))
             .count(),
-        2
+        3
     );
     assert_follow_channels(root, shell, 5);
     let live = fs::read_to_string(root.join("live-log-trace")).unwrap();
@@ -7408,8 +7408,29 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             .lines()
             .filter(|line| line.starts_with("older-invocation "))
             .count(),
-        1
+        2
     );
+    let runs: Vec<_> = trace
+        .lines()
+        .filter_map(|line| line.split_once(' ').map(|(kind, _)| kind))
+        .filter(|kind| matches!(*kind, "invocation-journal" | "older-invocation"))
+        .collect();
+    assert!(runs.ends_with(&["invocation-journal", "older-invocation"]));
+    let comparison = w11term::ssh::health::log_snapshot::comparison::Comparison::open_archive(
+        state.path().join("service run comparison.w11log"),
+        &w11term::sftp::TransferCancel::default(),
+    )
+    .unwrap();
+    let [before, after] = comparison.captures.each_ref();
+    assert_eq!(
+        before.header.source,
+        "Systemd journal for worker@canonical.service · Invocation 0123456789abcdef0123456789abcdef"
+    );
+    assert_eq!(
+        after.header.source,
+        format!("Systemd journal for worker@canonical.service · Invocation {OLDER_INVOCATION}")
+    );
+    assert_eq!([before.compared, after.compared], [1, 1]);
     for (kind, expected) in [
         ("dependencies ", 1),
         ("related-details ", 2),

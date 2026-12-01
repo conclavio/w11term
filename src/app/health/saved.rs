@@ -116,7 +116,7 @@ impl ViewState {
             return state.view(export_idle, ctx);
         }
         if let Self::LogComparison(state) = self {
-            return state.view(export_idle, app.health.log_inspection.is_some(), ctx);
+            return state.view(export_idle, app.health.journal_comparison, ctx);
         }
         if let Self::ProcessStorageHistory(state) = self {
             return state.view(export_idle, session, ctx);

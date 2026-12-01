@@ -1,6 +1,6 @@
 //! Header of an exported SSH Health log snapshot.
 
-use super::{JournalBootId, JournalSeverity, LogRange};
+use super::{InvocationId, JournalBootId, JournalSeverity, LogRange, ServiceUnit};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Local};
 use std::{
@@ -23,6 +23,14 @@ pub const JOURNAL_BOOT_PREFIX: &str = "Journal boot · ";
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 // Display escapes can expand otherwise single-byte control characters sixfold.
 pub const MAX_BYTES: u64 = super::LOG_RANGE_MAX_BYTES as u64 * 6 + MAX_HEADER_BYTES as u64 + 1;
+
+pub fn invocation_source(unit: &ServiceUnit, id: &InvocationId) -> String {
+    format!(
+        "Systemd journal for {} · Invocation {}",
+        unit.name(),
+        id.as_str()
+    )
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Clock {

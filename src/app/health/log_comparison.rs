@@ -11,7 +11,8 @@ use w11term::{
             Scope,
             capture::Options,
             comparison::{
-                Capture, CaptureRequest, Category, Comparison, Group, JsonRows, Row, Sort, Table,
+                Capture, CaptureRequest, CaptureSource, Category, Comparison, Group, JsonRows, Row,
+                Sort, Table,
             },
         },
     },
@@ -31,7 +32,7 @@ pub enum Action {
     SaveArchive(Arc<()>),
     InspectEntry(Arc<()>, usize, usize),
     ReturnFromEntry(Arc<()>),
-    ReturnToPeakHistory,
+    ReturnToJournals(JournalOrigin),
 }
 
 #[derive(Clone)]
@@ -59,7 +60,29 @@ pub(super) enum State {
 enum Source {
     Snapshots([PathBuf; 2]),
     Archive(PathBuf),
-    PeakJournals([CaptureRequest; 2]),
+    Journals([CaptureRequest; 2]),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum JournalOrigin {
+    HealthPeaks,
+    ServiceRuns,
+}
+
+impl JournalOrigin {
+    fn back_label(self) -> &'static str {
+        match self {
+            Self::HealthPeaks => "Back to history comparison",
+            Self::ServiceRuns => "Back to service runs",
+        }
+    }
+
+    fn loading(self) -> &'static str {
+        match self {
+            Self::HealthPeaks => "Capturing journals around SSH Health peaks…",
+            Self::ServiceRuns => "Capturing the selected service run journals…",
+        }
+    }
 }
 
 pub(super) struct Pending {
@@ -95,21 +118,21 @@ impl State {
     pub(super) fn view(
         &self,
         export_idle: bool,
-        back_to_history: bool,
+        origin: Option<JournalOrigin>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let back = back_to_history.then(|| {
+        let back = origin.map(|origin| {
             (
-                "Back to history comparison",
-                ctx.callback(|_| message(Action::ReturnToPeakHistory)),
+                origin.back_label(),
+                ctx.callback(move |_| message(Action::ReturnToJournals(origin))),
             )
         });
         let (body, action) = match self {
-            Self::Loading(_) if back_to_history => (
-                caption("Capturing journals around SSH Health peaks…").into(),
+            Self::Loading(_) => (
+                caption(origin.map_or("Comparing SSH log snapshots…", JournalOrigin::loading))
+                    .into(),
                 None,
             ),
-            Self::Loading(_) => (caption("Comparing SSH log snapshots…").into(), None),
             Self::Failed(error) => (caption(&safe_text(error)).into(), None),
             Self::Ready(browser) => (
                 browser.view(ctx),
@@ -222,7 +245,7 @@ impl Browser {
         let model = Arc::new(match source {
             Source::Snapshots(paths) => Comparison::open(paths, cancel)?,
             Source::Archive(path) => Comparison::open_archive(path, cancel)?,
-            Source::PeakJournals(requests) => Comparison::capture_peak_journals(requests, cancel)?,
+            Source::Journals(requests) => Comparison::capture_journals(requests, cancel)?,
         });
         let category = Category::ALL
             .into_iter()
@@ -831,6 +854,22 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         self.health.log_inspection = self.health.saved.take();
+        self.compare_health_journals(
+            JournalOrigin::HealthPeaks,
+            targets,
+            windows.map(CaptureSource::PeakJournal),
+            ctx,
+        );
+    }
+
+    pub(super) fn compare_health_journals(
+        &mut self,
+        origin: JournalOrigin,
+        targets: anyhow::Result<[Target; 2]>,
+        sources: [CaptureSource; 2],
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.health.journal_comparison = Some(origin);
         let [before_target, after_target] = match targets {
             Ok(targets) => targets,
             Err(error) => {
@@ -844,20 +883,20 @@ impl TerminalApp {
             [oneshot::channel(), oneshot::channel()];
         let mut pending = Pending::new();
         pending._journal_cancel = Some([before, after]);
-        let [before_options, after_options] = windows;
+        let [before_source, after_source] = sources;
         let requests = [
             CaptureRequest {
                 target: before_target,
-                options: before_options,
+                source: before_source,
                 canceled: before_canceled,
             },
             CaptureRequest {
                 target: after_target,
-                options: after_options,
+                source: after_source,
                 canceled: after_canceled,
             },
         ];
-        self.load_health_log_comparison(Source::PeakJournals(requests), pending, ctx);
+        self.load_health_log_comparison(Source::Journals(requests), pending, ctx);
     }
 
     fn load_health_log_comparison(
@@ -902,7 +941,7 @@ impl TerminalApp {
                     return;
                 }
                 let state = match result {
-                    Ok(Some(browser)) if self.health.log_inspection.is_some() => {
+                    Ok(Some(browser)) if self.health.journal_comparison.is_some() => {
                         State::Ready(browser)
                     }
                     Ok(Some(browser)) => {
@@ -978,9 +1017,17 @@ impl TerminalApp {
                 }
             }
             Action::ReturnFromEntry(ticket) => self.return_to_log_comparison(&ticket),
-            Action::ReturnToPeakHistory => {
-                if matches!(&self.health.saved, Some(saved::ViewState::LogComparison(_))) {
-                    self.return_from_saved_health_logs();
+            Action::ReturnToJournals(origin) => {
+                if self.health.journal_comparison == Some(origin)
+                    && matches!(&self.health.saved, Some(saved::ViewState::LogComparison(_)))
+                {
+                    self.health.journal_comparison = None;
+                    match origin {
+                        JournalOrigin::HealthPeaks => {
+                            self.return_from_saved_health_logs();
+                        }
+                        JournalOrigin::ServiceRuns => self.health.saved = None,
+                    }
                 }
             }
         }

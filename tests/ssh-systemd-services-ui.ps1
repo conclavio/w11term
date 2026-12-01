@@ -46,6 +46,14 @@ function Get-ServiceDetails([string]$Section) {
     if ($element) { $element.Current.Name }
 }
 
+function Get-ServiceRunSelection([string]$Side) {
+    $combo = [System.Windows.Automation.ControlType]::ComboBox
+    $selection = [System.Windows.Automation.SelectionPattern]::Pattern
+    if ($field = Find-Element "$Side service run" $combo) {
+        $field.GetCurrentPattern($selection).Current.GetSelection() | ForEach-Object { $_.Current.Name }
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -266,6 +274,42 @@ try {
     Click-Service 'Back to service runs'
     $null = Wait-Until 'Back restores the service run picker' {
         Find-Element "Journal for invocation $older" $button
+    }
+    $latest = '0123456789abcdef0123456789abcdef'
+    $olderChoice = "$started${dot}$older"
+    $latestChoice = "$finished${dot}$latest"
+    $null = Wait-Until 'the preceding run is Before and the latest run is After by default' {
+        (Get-ServiceRunSelection 'Before') -ceq $olderChoice -and
+            (Get-ServiceRunSelection 'After') -ceq $latestChoice
+    }
+    Select-NativeComboItem 'Before service run' $latestChoice -Close
+    $null = Wait-Until 'comparing the same run is disabled' {
+        $compare = Find-Element 'Compare run journals' $button
+        $compare -and !$compare.Current.IsEnabled -and (Get-ServiceRunSelection 'Before') -ceq $latestChoice
+    }
+    Select-NativeComboItem 'After service run' $olderChoice -Close
+    Click-Service 'Compare run journals'
+    $null = Wait-Until 'the comparison displays the two exact runs in the chosen order' {
+        (Find-Element "Before${dot}Before service run journal.txt") -and
+            (Find-Element "After${dot}After service run journal.txt") -and
+            (Find-Element "Systemd journal for worker@canonical.service${dot}Invocation $latest") -and
+            (Find-Element "Systemd journal for worker@canonical.service${dot}Invocation $older") -and
+            (Find-Element 'older service run fixture')
+    }
+    Assert-LiveShell 'shell-after-service-run-comparison/'
+    $archive = Join-Path $State 'service run comparison.w11log'
+    Invoke-Button (Get-ScrollableMenuAction 'Export log comparison' ('Save reopenable log comparison' + [char]0x2026) -VisibleItem)
+    $dialog = Wait-OwnedDialog 'Save SSH log comparison'
+    $null = Wait-Until 'choose the service run comparison archive path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $archive) -or
+            [FixtureDialog]::SetFilename($dialog, $archive, 'ssh-log-comparison.w11log')
+    }
+    $null = Wait-Until 'save the service run comparison archive' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the service run comparison archive is written' { [IO.File]::Exists($archive) }
+    Click-Service 'Back to service runs'
+    $null = Wait-Until 'the selected run order survives returning from the comparison' {
+        (Get-ServiceRunSelection 'Before') -ceq $latestChoice -and
+            (Get-ServiceRunSelection 'After') -ceq $olderChoice
     }
     Click-Service 'Back to service details'
     Click-Service 'Dependencies'
