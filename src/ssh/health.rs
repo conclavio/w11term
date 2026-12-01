@@ -13,6 +13,7 @@ mod journal_boots;
 mod log_range;
 pub mod log_snapshot;
 mod network;
+mod oom;
 pub use block_io::{
     BlockDeviceReading, BlockIoSample, BlockIoTiming, BlockIoUsage,
     MAX_DEVICES as MAX_BLOCK_DEVICES,
@@ -24,6 +25,7 @@ pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use journal_boots::{JournalBoot, JournalBootId};
 pub use log_range::{LOG_RANGE_MAX_BYTES, LogRange, parse_time as parse_log_time};
 pub use network::{MAX_INTERFACES, NetworkSample, PacketProblemReading, PacketProblems};
+pub use oom::OomIncrease;
 mod pressure;
 mod process_details;
 pub mod process_handles;

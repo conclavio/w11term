@@ -63,6 +63,7 @@ impl Opened {
                         ram: sample.ram,
                         swap: sample.swap,
                     },
+                    oom_increase: sample.oom_increase,
                     pressure: sample.pressure,
                     network: sample.network,
                     block: sample.block,

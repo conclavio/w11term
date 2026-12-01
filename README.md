@@ -1046,6 +1046,8 @@ Use `check-ssh-health` with `--max-process-read-increase-bps` or `--max-process-
 
 Choose **Save SSH Health history…** beside **Last sampled** to export the last two minutes of chart data as JSON. The `w11term-ssh-health-history` report includes the verified SSH endpoint, a stale flag, and 24 five-second buckets ordered oldest to newest. Each bucket identifies its age relative to the latest interval. Sampled buckets include the last accepted timestamp with its Windows offset and the chart peaks for CPU, RAM, swap, pressure, network, and block I/O. A bucket with no sample has `null` peaks. The report freezes when the Save dialog opens.
 
+Rolling and timed Health histories preserve observed kernel OOM increases. In **Inspect interval**, select a bucket marked with OOM kills or use **Jump to last OOM increase**. The saved count and sample window are available offline. From a matching connected SSH pane, use **Kernel journal for this OOM increase** to open that window on the recorded boot.
+
 Use `w11term-cli ssh-health-history --pane ID` to collect the same retained report in a script. Add `--output-file PATH` to save it as a new file. [SSH Health control commands](CONTROL.md#save-retained-ssh-health-history)
 
 Choose **Record SSH Health history** beside **Last sampled**, then pick a duration of 5, 15, 30, 60, or 115 seconds. The recording takes a sample every five seconds from the SSH pane you started on. You can keep typing, switch panes, or close the sidebar. Return to SSH Health to see progress or choose **Save SSH Health recording…** when the recording is ready. **Cancel SSH Health recording** stops collection, and **Dismiss SSH Health recording** clears the result. Losing the original SSH connection ends the recording.

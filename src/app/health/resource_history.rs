@@ -2,8 +2,8 @@ use super::*;
 use chrono::{DateTime, FixedOffset};
 use std::collections::{BTreeSet, VecDeque};
 use w11term::ssh::health::{
-    BlockIoTiming, BlockIoUsage, MAX_BLOCK_DEVICES, MAX_INTERFACES, Memory, PressureStalls,
-    saved::history::HISTORY_VERSION,
+    BlockIoTiming, BlockIoUsage, MAX_BLOCK_DEVICES, MAX_INTERFACES, Memory, OomIncrease,
+    PressureStalls, saved::history::HISTORY_VERSION,
 };
 
 const SLOTS: usize = w11term::ssh::health::HISTORY_SLOTS;
@@ -31,6 +31,7 @@ struct Slot {
     total: Option<u8>,
     cores: BTreeMap<u32, u8>,
     memory: MemoryUsage,
+    oom_increase: Option<OomIncrease>,
     network: BTreeMap<network::InterfaceId, (u64, u64)>,
     block: BTreeMap<disk::Device, BlockIoUsage>,
     pressure: [Option<u16>; pressure::METRICS.len()],
@@ -195,6 +196,7 @@ impl History {
                 total,
                 cores: cores.collect(),
                 memory,
+                oom_increase: None,
                 network: BTreeMap::new(),
                 block: BTreeMap::new(),
                 pressure: [None; pressure::METRICS.len()],
@@ -231,7 +233,7 @@ impl History {
     pub(super) fn observe<'a>(
         &mut self,
         at: Instant,
-        timestamp: DateTime<FixedOffset>,
+        (timestamp, oom_increase): (DateTime<FixedOffset>, Option<OomIncrease>),
         snapshot: &Snapshot,
         previous: Option<&Snapshot>,
         network: impl Iterator<Item = (&'a network::InterfaceId, (u64, u64))> + Clone,
@@ -253,6 +255,12 @@ impl History {
         );
         if let Some(slot) = self.current_slot() {
             slot.last_sampled_at = Some(timestamp);
+            if let Some(increase) = oom_increase {
+                slot.oom_increase = match slot.oom_increase {
+                    Some(before) => before.combine(increase),
+                    None => Some(increase),
+                };
+            }
             slot.add_pressure(&snapshot.pressure);
             if consecutive {
                 slot.add_network(network);
@@ -318,7 +326,7 @@ pub(super) fn from_recording(
             .collect();
         let ready = history.observe(
             recording.start + POLL * index as u32,
-            sample.timestamp,
+            (sample.timestamp, sample.oom_increase),
             snapshot,
             previous,
             network.iter().map(|(id, rates)| (id, *rates)),

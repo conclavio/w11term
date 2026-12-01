@@ -18,7 +18,13 @@ pub(super) fn view(
     let intervals: Vec<_> = window.intervals().collect();
     let labels: Vec<_> = intervals
         .iter()
-        .map(|&(age, slot)| interval_label(age, slot.and_then(|slot| slot.last_sampled_at)))
+        .map(|&(age, slot)| {
+            let mut label = interval_label(age, slot.and_then(|slot| slot.last_sampled_at));
+            if let Some(increase) = slot.and_then(|slot| slot.oom_increase) {
+                label.push_str(&format!(" · {} OOM kills", increase.kills));
+            }
+            label
+        })
         .collect();
     let slot = |index| {
         intervals
@@ -34,6 +40,35 @@ pub(super) fn view(
     } else {
         caption("No readings were recorded in this interval.").into()
     };
+    let oom = current.and_then(|slot| slot.oom_increase).map_or_else(
+        || {
+            intervals
+                .iter()
+                .rposition(|(_, slot)| slot.is_some_and(|slot| slot.oom_increase.is_some()))
+                .map_or_else(View::empty, |index| {
+                    let visit = visit.clone();
+                    Button::new()
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .style(ButtonStyle::Subtle)
+                        .on_click(ctx.callback(move |_| {
+                            Message::Health(Action::SavedHistoryInterval(visit.clone(), index))
+                        }))
+                        .content("Jump to last OOM increase")
+                })
+        },
+        |increase| {
+            let range = increase
+                .range()
+                .map_or_else(View::empty, |range| inventory::range_caption(range).into());
+            StackPanel::new().children((
+                caption(&format!("Observed kernel OOM kills · {}", increase.kills)),
+                range,
+                source.map_or_else(View::empty, |source| {
+                    logs::oom_button(source, inspection.selected, visit, ctx)
+                }),
+            ))
+        },
+    );
     let interval_visit = visit.clone();
     let selector = ComboBox::new()
         .automation_name(SELECTOR)
@@ -66,6 +101,7 @@ pub(super) fn view(
             (Some(source), Some(_)) => logs::button(source, inspection.selected, visit, ctx),
             _ => View::empty(),
         },
+        oom,
         content,
     ))
 }

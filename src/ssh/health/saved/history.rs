@@ -3,14 +3,14 @@ use crate::{
     diagnostic_text::ssh_endpoint,
     ssh::health::{
         BlockIoTiming, BlockIoUsage, HISTORY_INTERVAL, HISTORY_SLOTS, MAX_BLOCK_DEVICES, MAX_CPUS,
-        MAX_INTERFACES, Snapshot,
+        MAX_INTERFACES, OomIncrease, Snapshot,
     },
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use chrono::{DateTime, FixedOffset};
-use serde::Deserialize;
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use chrono::{DateTime, FixedOffset, SecondsFormat};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, num::NonZeroU64, path::Path, sync::Arc};
 
 mod archive;
 mod compare;
@@ -39,6 +39,7 @@ pub struct Reading {
     pub cores: BTreeMap<u32, u8>,
     pub ram: Option<u8>,
     pub swap: Option<u8>,
+    pub oom_increase: Option<OomIncrease>,
     pub pressure: [Option<u16>; 5],
     pub network: BTreeMap<InterfaceId, (u64, u64)>,
     pub block: BTreeMap<DeviceId, BlockIoUsage>,
@@ -86,6 +87,26 @@ struct Bucket {
     seconds_before_latest_interval: u64,
     last_sampled_at: Option<String>,
     peaks: Option<Peaks>,
+    oom_increase: Option<SavedOomIncrease>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct SavedOomIncrease {
+    kills: NonZeroU64,
+    from: String,
+    observed_at: String,
+}
+
+impl From<OomIncrease> for SavedOomIncrease {
+    fn from(increase: OomIncrease) -> Self {
+        let format =
+            |time: DateTime<FixedOffset>| time.to_rfc3339_opts(SecondsFormat::Millis, false);
+        Self {
+            kills: increase.kills,
+            from: format(increase.from),
+            observed_at: format(increase.observed_at),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -193,9 +214,23 @@ impl SavedHistory {
             );
             match (bucket.last_sampled_at, bucket.peaks) {
                 (Some(sample), Some(peaks)) => {
-                    measured.push(peaks.reading(number, timestamp(&sample)?)?)
+                    let sampled_at = timestamp(&sample)?;
+                    let mut reading = peaks.reading(number, sampled_at)?;
+                    if let Some(saved) = bucket.oom_increase {
+                        let increase = OomIncrease {
+                            kills: saved.kills,
+                            from: timestamp(&saved.from)?,
+                            observed_at: timestamp(&saved.observed_at)?,
+                        };
+                        ensure!(
+                            doc.boot_id.is_some() && increase.range().is_some(),
+                            "Invalid OOM increase in SSH Health history"
+                        );
+                        reading.oom_increase = Some(increase);
+                    }
+                    measured.push(reading);
                 }
-                (None, None) => (),
+                (None, None) if bucket.oom_increase.is_none() => (),
                 _ => anyhow::bail!("A recorded SSH Health interval requires a timestamp and peaks"),
             }
         }
@@ -312,6 +347,7 @@ impl Peaks {
             cores,
             ram: self.memory.ram_used_percent.map(percent).transpose()?,
             swap: self.memory.swap_used_percent.map(percent).transpose()?,
+            oom_increase: None,
             pressure,
             network,
             block,

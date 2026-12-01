@@ -115,7 +115,7 @@ struct Reading {
     cpu: Option<u8>,
     core_usage: Arc<[(u32, Option<u8>)]>,
     history: resource_history::Window,
-    oom_increase: Option<oom::Increase>,
+    oom_increase: Option<w11term::ssh::health::OomIncrease>,
     cores: VirtualSource,
     mounts: disk::MountRows,
     network: Option<network::Rows>,
@@ -495,10 +495,10 @@ impl Reading {
             .as_ref()
             .map(|sample| block_io::Rows::new(sample, &mounts, previous));
         let timestamp = chrono::Local::now().fixed_offset();
-        let oom_increase = oom::observe(&snapshot, previous, started_at, timestamp);
+        let (current_oom, oom_increase) = oom::observe(&snapshot, previous, started_at, timestamp);
         let sample = history.observe(
             now,
-            timestamp,
+            (timestamp, current_oom),
             &snapshot,
             before.map(Arc::as_ref),
             network.iter().flat_map(network::Rows::measurements),

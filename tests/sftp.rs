@@ -1680,6 +1680,8 @@ impl server::Handler for Peer {
             let release = self.root.join("health-release");
             if mode == "hold" {
                 fs::write(self.root.join("health-ready"), [])?;
+            } else if mode == "oom-record" {
+                fs::write(self.root.join("oom-record-sampled"), [])?;
             }
             tokio::spawn(async move {
                 if mode == "hold"

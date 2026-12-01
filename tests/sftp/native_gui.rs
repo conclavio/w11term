@@ -7579,29 +7579,31 @@ async fn native_ssh_health_oom_increase_opens_its_kernel_journal() {
     let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
     assert_eq!(shell.lines().count(), 1);
     let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
-    assert_eq!(trace.lines().count(), 1);
-    let (channel, query) = trace.trim_end().split_once(' ').unwrap();
-    assert_ne!(channel, shell.trim());
-    assert!(query.ends_with(&format!(
-        " --system --boot={PREVIOUS_JOURNAL_BOOT} -- _TRANSPORT=kernel"
-    )));
-    let seconds = |flag: &str| -> i64 {
-        query
-            .split_whitespace()
-            .find_map(|argument| argument.strip_prefix(flag))
-            .unwrap()
-            .split('.')
-            .next()
-            .unwrap()
-            .parse()
-            .unwrap()
-    };
-    let from = seconds("--since=@");
-    let through = seconds("--until=@");
-    assert!(
-        started <= from && from <= through && through <= finished,
-        "{query}"
-    );
+    assert_eq!(trace.lines().count(), 2);
+    for line in trace.lines() {
+        let (channel, query) = line.split_once(' ').unwrap();
+        assert_ne!(channel, shell.trim());
+        assert!(query.ends_with(&format!(
+            " --system --boot={PREVIOUS_JOURNAL_BOOT} -- _TRANSPORT=kernel"
+        )));
+        let seconds = |flag: &str| -> i64 {
+            query
+                .split_whitespace()
+                .find_map(|argument| argument.strip_prefix(flag))
+                .unwrap()
+                .split('.')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let from = seconds("--since=@");
+        let through = seconds("--until=@");
+        assert!(
+            started <= from && from <= through && through <= finished,
+            "{query}"
+        );
+    }
     server.abort();
 }
 

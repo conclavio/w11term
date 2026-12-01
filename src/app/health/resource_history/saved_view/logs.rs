@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::health::LogDestination;
-use w11term::ssh::health::JournalBootId;
+use w11term::ssh::health::{HostJournal, JournalBootId};
 
 const MENU: &str = "Logs around sample…";
 
@@ -8,7 +8,33 @@ pub struct Request {
     visit: Arc<()>,
     source: Connection,
     interval: usize,
-    destination: LogDestination,
+    destination: Destination,
+}
+
+enum Destination {
+    AroundSample(LogDestination),
+    OomIncrease,
+}
+
+pub(super) fn oom_button(
+    source: Connection,
+    interval: usize,
+    visit: &Arc<()>,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let visit = visit.clone();
+    Button::new()
+        .horizontal_alignment(HorizontalAlignment::Left)
+        .style(ButtonStyle::Subtle)
+        .on_click(ctx.callback(move |_| {
+            Message::Health(Action::SavedIntervalLogs(Request {
+                visit: visit.clone(),
+                source,
+                interval,
+                destination: Destination::OomIncrease,
+            }))
+        }))
+        .content("Kernel journal for this OOM increase")
 }
 
 pub(super) fn button(
@@ -68,7 +94,7 @@ impl Component for LogMenu {
                     visit: visit.clone(),
                     source,
                     interval,
-                    destination,
+                    destination: Destination::AroundSample(destination),
                 }))
             }))
     }
@@ -97,13 +123,12 @@ impl TerminalApp {
         {
             return;
         }
-        let Some(range) = loaded
+        let Some(slot) = loaded
             .doc
             .window
             .intervals()
             .nth(request.interval)
-            .and_then(|(_, slot)| slot?.last_sampled_at)
-            .and_then(saved_logs::range_around)
+            .and_then(|(_, slot)| slot)
         else {
             return;
         };
@@ -113,10 +138,22 @@ impl TerminalApp {
             .boot_id
             .as_deref()
             .and_then(JournalBootId::from_kernel_id);
+        let (destination, range) = match request.destination {
+            Destination::AroundSample(destination) => (
+                destination,
+                slot.last_sampled_at.and_then(saved_logs::range_around),
+            ),
+            Destination::OomIncrease if boot.is_some() => (
+                LogDestination::Host(HostJournal::Kernel),
+                slot.oom_increase.and_then(OomIncrease::range),
+            ),
+            Destination::OomIncrease => return,
+        };
+        let Some(range) = range else { return };
         self.open_saved_health_logs(
             request.source,
             loaded.doc.endpoint.label(),
-            request.destination.interval_browser(range, boot),
+            destination.interval_browser(range, boot),
         );
     }
 }

@@ -8,6 +8,8 @@ $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $samplePath = Join-Path $fixture 'health-sample'
 $boot = '9bad41f7-3825-4cc5-b7e9-28eba53a1615'
 $journal = 'Kernel journal for last OOM increase'
+$recording = $null
+$dot = ' ' + [char]0xb7 + ' '
 
 function Set-Sample([string]$BootId, [int]$Uptime, [int]$Kills) {
     $records = @(
@@ -29,6 +31,16 @@ function Find-Reading([string]$Name, [string]$Value) {
     $labels = @(Get-NativeTextLabels)
     $index = [Array]::IndexOf($labels, $Name)
     $index -ge 0 -and $index + 1 -lt $labels.Count -and $labels[$index + 1] -ceq $Value
+}
+
+function Click-OomControl([string]$Name) {
+    $scroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $item = Find-Element $Name $button
+        if (!$item -or !$item.Current.IsEnabled) { return }
+        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
+        else { $item }
+    })
 }
 
 Set-Sample $boot 100 7
@@ -68,13 +80,16 @@ try {
         throw 'The saved snapshot omitted the sampled OOM counters'
     }
 
-    $scroll = @{ scroll = $null }
-    Invoke-Button (Wait-Until 'open the journal for the retained increase' {
-        $item = Find-Element $journal $button
-        if (!$item -or !$item.Current.IsEnabled) { return }
-        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
-        else { $item }
-    })
+    $rolling = Join-Path $State 'oom-rolling.json'
+    $null = Control @('ssh-health-history','--pane',"$pane",'--connection-generation',"$generation",
+        '--output-file',$rolling)
+    $rollingReport = Get-Content -Raw -LiteralPath $rolling | ConvertFrom-Json
+    $liveIncreases = @($rollingReport.buckets | Where-Object oom_increase)
+    if ($liveIncreases.Count -ne 1 -or $liveIncreases[0].oom_increase.kills -ne 2) {
+        throw 'The rolling history lost the increase or counted it again on a quiet refresh'
+    }
+
+    Click-OomControl $journal
     $null = Wait-Until 'the kernel journal shows the OOM evidence' {
         (Find-Element 'Back to SSH Health' $button) -and
             (Read-DisplayedHealthLog $window) -like '*Out of memory: Killed process 891*'
@@ -93,8 +108,46 @@ try {
     if ((Control @('wait-ssh-connected','--pane',"$pane",'--timeout','3')).connection_generation -ne $generation) {
         throw 'The OOM workflow replaced the SSH connection'
     }
+
+    Click-OomControl 'Close SSH Health'
+    Set-Sample $boot 100 12
+    $sampled = Join-Path $fixture 'oom-record-sampled'
+    [IO.File]::WriteAllText((Join-Path $fixture 'health-mode'), 'oom-record')
+    $timed = Join-Path $State 'oom-timed.json'
+    $recordingArgs = @('--pid',"$($app.Id)",'ssh-health-record','--pane',"$pane",
+        '--connection-generation',"$generation",'--seconds','5','--output-file',('"' + $timed + '"'))
+    $recordingOutput = Join-Path $State 'recording.json'
+    $recording = Start-Process -FilePath $Cli -ArgumentList $recordingArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput $recordingOutput
+    $null = Wait-Until 'the recording captured its first count' { Test-Path -LiteralPath $sampled }
+    Set-Sample $boot 105 18
+    if (!$recording.WaitForExit(20000)) { throw 'The timed recording did not return' }
+    $recordingReply = Get-Content -Raw -LiteralPath $recordingOutput | ConvertFrom-Json
+    if (!$recordingReply.ok -or $recordingReply.result.successful_samples -ne 2 -or ![IO.File]::Exists($timed)) {
+        throw "Timed OOM recording failed: $($recordingReply | ConvertTo-Json -Compress)"
+    }
+    $timedReport = Get-Content -Raw -LiteralPath $timed | ConvertFrom-Json
+    $timedIncreases = @($timedReport.buckets | Where-Object oom_increase)
+    if ($timedIncreases.Count -ne 1 -or $timedReport.buckets[-1].oom_increase.kills -ne 6) {
+        throw 'The timed recording did not place the increase in its ending bucket'
+    }
+
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',$timed)
+    Set-NativeExpansion 'Inspect interval' $true
+    $savedJournal = 'Kernel journal for this OOM increase'
+    $null = Wait-Until 'the reopened recording shows the event and its journal link' {
+        (Find-Element ('Observed kernel OOM kills' + $dot + '6')) -and (Find-Element $savedJournal $button)
+    }
+    Click-OomControl $savedJournal
+    $null = Wait-Until 'the reopened recording opens the captured boot window' {
+        (Find-Element 'Back to interval' $button) -and
+            (Read-DisplayedHealthLog $window) -like '*Out of memory: Killed process 891*'
+    }
+    Click-OomControl 'Back to interval'
+    $null = Wait-Until 'return restores the OOM interval' { Find-Element ('Observed kernel OOM kills' + $dot + '6') }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $((Get-NativeTextLabels) -join ' | ')"
 } finally {
+    if ($recording -and !$recording.HasExited) { $recording.Kill(); $recording.WaitForExit() }
     Close-FixtureApp $app
 }

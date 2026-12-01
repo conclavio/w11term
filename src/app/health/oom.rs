@@ -1,18 +1,11 @@
 use super::*;
 use chrono::{DateTime, FixedOffset};
-use w11term::ssh::health::{HostJournal, JournalBootId, LogRange};
-
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct Increase {
-    kills: u64,
-    range: LogRange,
-    boot: JournalBootId,
-}
+use w11term::ssh::health::{HostJournal, JournalBootId, OomIncrease};
 
 #[derive(Clone)]
 pub struct Request {
     source: Connection,
-    increase: Increase,
+    increase: OomIncrease,
 }
 
 pub(super) fn observe(
@@ -20,23 +13,22 @@ pub(super) fn observe(
     previous: Option<&Reading>,
     started_at: DateTime<FixedOffset>,
     at: DateTime<FixedOffset>,
-) -> Option<Increase> {
-    let previous = previous?;
-    let kills = snapshot.oom_kill_delta(&previous.snapshot)?;
-    if kills == 0 {
-        return previous.oom_increase.clone();
-    }
-    if started_at < previous.timestamp || at < started_at {
-        return None;
-    }
-    // The remote counter is read sometime after the probe is sent.
-    let from = DateTime::from_timestamp(previous.started_at.timestamp(), 0)?;
-    let before = DateTime::from_timestamp(at.timestamp().checked_add(1)?, 0)?;
-    Some(Increase {
-        kills,
-        range: LogRange::new(from, before).ok()?,
-        boot: JournalBootId::from_kernel_id(snapshot.boot_id.as_deref()?)?,
-    })
+) -> (Option<OomIncrease>, Option<OomIncrease>) {
+    let Some(previous) = previous else {
+        return (None, None);
+    };
+    let delta = snapshot.oom_kill_delta(&previous.snapshot);
+    let current = OomIncrease::observe(
+        delta,
+        [previous.started_at, previous.timestamp],
+        [started_at, at],
+    );
+    let latest = if delta == Some(0) {
+        previous.oom_increase
+    } else {
+        current
+    };
+    (current, latest)
 }
 
 pub(super) fn view(
@@ -55,7 +47,7 @@ pub(super) fn view(
         (Some(source), Some(increase)) => {
             let request = Request {
                 source,
-                increase: increase.clone(),
+                increase: *increase,
             };
             StackPanel::new().children((
                 detail(
@@ -101,10 +93,18 @@ impl TerminalApp {
         {
             return;
         }
-        self.open_health_inventory(LogDestination::Host(HostJournal::Kernel).browser(
-            increase.range,
-            "Back to SSH Health",
-            Some(increase.boot),
-        ));
+        let boot = self
+            .health
+            .reading
+            .as_ref()
+            .and_then(|reading| reading.snapshot.boot_id.as_deref())
+            .and_then(JournalBootId::from_kernel_id);
+        if let (Some(range), Some(boot)) = (increase.range(), boot) {
+            self.open_health_inventory(LogDestination::Host(HostJournal::Kernel).browser(
+                range,
+                "Back to SSH Health",
+                Some(boot),
+            ));
+        }
     }
 }
