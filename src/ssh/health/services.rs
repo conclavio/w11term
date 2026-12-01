@@ -98,7 +98,7 @@ impl InvocationId {
         let after = Self::parse(after).context("Invalid After systemd invocation ID")?;
         ensure!(
             !same_source || before != after,
-            "Choose two distinct systemd invocation IDs for the same pane and service"
+            "Choose two distinct invocation IDs when the pane, service, and capture window match"
         );
         Ok([before, after])
     }

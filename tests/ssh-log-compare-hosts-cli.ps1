@@ -34,6 +34,14 @@ function Assert-Comparison([string]$Path, [string]$AfterUnit, [string[]]$ExtraOp
     }
 }
 
+function Assert-Window($Scope, [long]$From, [long]$Until) {
+    if ($Scope.kind -cne 'time_range' -or
+        [DateTimeOffset]::Parse($Scope.from).ToUnixTimeSeconds() -ne $From -or
+        [DateTimeOffset]::Parse($Scope.before).ToUnixTimeSeconds() -ne $Until) {
+        throw "The offline comparison lost the selected window: $($Scope | ConvertTo-Json -Compress)"
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','baseline-ssh') `
     -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -64,8 +72,49 @@ try {
     Assert-Comparison (Join-Path $State 'same unit.w11log') $baselineUnit @()
 
     [IO.File]::WriteAllText((Join-Path $peerRoot 'invocation-journal-unit'), $peerUnit)
-    Assert-Comparison (Join-Path $State 'different units.w11log') $peerUnit @(
-        '--after-service',$peerUnit,'--after-connection-generation',"$peerGeneration")
+    $peerOptions = @('--after-service',$peerUnit,'--after-connection-generation',"$peerGeneration")
+    Assert-Comparison (Join-Path $State 'different units.w11log') $peerUnit $peerOptions
+
+    $beforeWindow = @('--before-from','2026-11-01T01:30:00-07:00','--before-until','2026-11-01T01:31:00-07:00')
+    $afterWindow = @('--after-from','2026-11-01T01:30:00-08:00','--after-until','2026-11-01T01:31:00-08:00')
+    $bundle = Join-Path $State 'two time windows.w11log'
+    $reply = Control ($options + $peerOptions + $beforeWindow + $afterWindow + @('--output-file',$bundle))
+    if ($reply.before_range.from -ne 1793521800 -or $reply.before_range.before -ne 1793521860 -or
+        $reply.after_range.from -ne 1793525400 -or $reply.after_range.before -ne 1793525460 -or
+        $reply.connection_generation -ne $baselineGeneration -or $reply.after_connection_generation -ne $peerGeneration) {
+        throw "Incorrect live windows or connection generations: $($reply | ConvertTo-Json -Compress)"
+    }
+    $report = & $Cli compare-ssh-logs $bundle --category all | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $report.metadata.before.ssh_endpoint -cne $beforeEndpoint -or
+        $report.metadata.after.ssh_endpoint -cne $afterEndpoint -or
+        $report.metadata.before.source -cne "Systemd journal for $baselineUnit${dot}Invocation $invocation" -or
+        $report.metadata.after.source -cne "Systemd journal for $peerUnit${dot}Invocation $invocation" -or
+        $report.metadata.before.journal_minimum_severity -cne 'warning' -or
+        $report.metadata.after.journal_minimum_severity -cne 'warning' -or $report.rows.Count -ne 2 -or
+        ($report.rows | Where-Object message -CEQ 'baseline window warning').before_count -ne 205 -or
+        ($report.rows | Where-Object message -CEQ 'peer window warning').after_count -ne 206) {
+        throw 'The ranged comparison changed the source or capped the requested window at the recent tail'
+    }
+    Assert-Window $report.metadata.before.scope 1793521800 1793521860
+    Assert-Window $report.metadata.after.scope 1793525400 1793525460
+
+    $mixed = Join-Path $State 'window and recent.w11log'
+    $sameRun = @('compare-ssh-service-runs','--pane',"$baseline",'--service',$baselineUnit,
+        '--before',$invocation,'--after',$invocation,'--severity','warning','--output-file',$mixed)
+    $reply = Control ($sameRun + $beforeWindow)
+    $report = & $Cli compare-ssh-logs $mixed --category all | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $null -ne $reply.after_range -or $report.metadata.after.scope.kind -cne 'recent' -or
+        ($report.rows | Where-Object message -CEQ 'baseline invocation warning').after_count -ne 1) {
+        throw 'Comparing a window with recent entries from the same run lost a capture scope'
+    }
+    Assert-Window $report.metadata.before.scope 1793521800 1793521860
+
+    $failedPath = Join-Path $State 'rejected time window.w11log'
+    $failed = & $Cli --pid $app.Id @options @peerOptions @beforeWindow --after-from '2026-11-01T09:31:00Z' --after-until '2026-11-01T09:32:00Z' --output-file $failedPath | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $failed.ok -or $failed.error -notlike '*Capturing the After service run journal*' -or
+        (Test-Path -LiteralPath $failedPath)) {
+        throw 'The rejected After window left a comparison archive or hid the failed side'
+    }
     if (((Control @('list')).sessions | Where-Object active).id -ne $local) {
         throw 'Capturing both journals moved focus from PowerShell'
     }

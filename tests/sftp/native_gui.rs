@@ -8043,6 +8043,10 @@ async fn native_ssh_log_cli_compares_service_runs_across_connections() {
         unreachable!()
     };
     assert_ne!(before.port, after.port);
+    let warning = INVOCATION_JOURNAL_FILTER.replacen(" -- ", " --priority=warning -- ", 1);
+    let peer_unit = warning.replace("worker@canonical.service", "worker@peer.service");
+    let before_window = format!("--since=@1793521800 --until=@1793521859.999999{warning}");
+    let after_window = format!("--since=@1793525400 --until=@1793525459.999999{peer_unit}");
     for (root, message) in [
         (before_remote.path(), "baseline invocation warning\n"),
         (after_remote.path(), "peer invocation warning\n"),
@@ -8050,6 +8054,29 @@ async fn native_ssh_log_cli_compares_service_runs_across_connections() {
         fs::write(root.join("pty-trace"), "").unwrap();
         fs::write(root.join("services-trace"), "").unwrap();
         fs::write(root.join("invocation-journal-warning-output"), message).unwrap();
+    }
+    for (root, window, message, lines) in [
+        (
+            before_remote.path(),
+            &before_window,
+            "baseline window warning\n",
+            205,
+        ),
+        (
+            after_remote.path(),
+            &after_window,
+            "peer window warning\n",
+            206,
+        ),
+    ] {
+        fs::write(root.join("log-history-mode"), "journal-windows").unwrap();
+        fs::write(root.join("log-history-trace"), "").unwrap();
+        fs::write(root.join("log-history-journal-windows"), window).unwrap();
+        fs::write(
+            root.join("log-history-journal-window-0"),
+            message.repeat(lines),
+        )
+        .unwrap();
     }
     let state = tempfile::tempdir().unwrap();
     fs::write(
@@ -8073,11 +8100,20 @@ async fn native_ssh_log_cli_compares_service_runs_across_connections() {
     .unwrap();
     drive_gui("ssh-log-compare-hosts-cli.ps1", state.path());
 
-    let warning = INVOCATION_JOURNAL_FILTER.replacen(" -- ", " --priority=warning -- ", 1);
-    let peer_unit = warning.replace("worker@canonical.service", "worker@peer.service");
-    for (root, shells, queries) in [
-        (before_remote.path(), 1, [&warning, &warning]),
-        (after_remote.path(), 2, [&warning, &peer_unit]),
+    let missing_window = format!("--since=@1793525460 --until=@1793525519.999999{peer_unit}");
+    for (root, shells, queries, windows) in [
+        (
+            before_remote.path(),
+            1,
+            &[&warning, &warning, &warning][..],
+            &[&before_window, &before_window, &before_window][..],
+        ),
+        (
+            after_remote.path(),
+            2,
+            &[&warning, &peer_unit][..],
+            &[&after_window, &missing_window][..],
+        ),
     ] {
         let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
         assert_eq!(shell.lines().count(), shells);
@@ -8089,9 +8125,17 @@ async fn native_ssh_log_cli_compares_service_runs_across_connections() {
                 .and_then(|line| line.strip_prefix("invocation-journal "))
                 .unwrap();
             assert!(shell.lines().all(|shell_channel| channel != shell_channel));
-            assert!(trace.next().unwrap().ends_with(query), "{log}");
+            assert!(trace.next().unwrap().ends_with(query.as_str()), "{log}");
         }
         assert!(trace.next().is_none(), "{log}");
+        let log = fs::read_to_string(root.join("log-history-trace")).unwrap();
+        assert_eq!(log.lines().count(), windows.len(), "{log}");
+        for (line, window) in log.lines().zip(windows) {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert!(shell.lines().all(|shell_channel| channel != shell_channel));
+            assert!(command.ends_with(window.as_str()), "{command}");
+            assert!(!command.contains("--lines="), "{command}");
+        }
     }
     before_server.abort();
     after_server.abort();

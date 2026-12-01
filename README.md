@@ -1110,7 +1110,7 @@ Choose **Journal for this invocation** to see entries from the selected service 
 
 Use `w11term-cli ssh-health-service-runs --pane ID --service UNIT` to discover recent invocation IDs without opening SSH Health. Pass a returned ID and connection generation to `ssh-health-log` to capture that run. [Service run discovery](CONTROL.md#list-systemd-service-runs)
 
-Use `w11term-cli compare-ssh-service-runs` with two invocation IDs to save a `.w11log` comparison for offline inspection. Add `--after-pane` to compare against a second connected host and `--after-service` when its systemd unit has a different name. [Live comparison options](CONTROL.md#compare-live-systemd-service-runs)
+Use `w11term-cli compare-ssh-service-runs` with two invocation IDs to save a `.w11log` comparison for offline inspection. Add `--after-pane` to compare against a second connected host and `--after-service` when its systemd unit has a different name. Set an independent journal window for either side with its `--before-from` and `--before-until` or `--after-from` and `--after-until` options. [Live comparison options](CONTROL.md#compare-live-systemd-service-runs)
 
 Choose **Recent service runs** to open an earlier invocation’s journal. The picker lists up to 20 runs with journal times in the Windows client’s time zone and shows the offset in effect at each timestamp. On hosts without a usable invocation list, it groups the latest 2,048 journal records and labels those times as observations. Select a run to open its journal, then choose **Back to service runs** to return to the picker. [journalctl invocation listing](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)
 

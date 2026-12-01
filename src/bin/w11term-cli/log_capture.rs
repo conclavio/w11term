@@ -17,8 +17,29 @@ pub(super) const COMPARE_SERVICE_RUNS_HELP: &str = concat!(
     "w11term-cli [--pid PID] compare-ssh-service-runs --pane ID --service UNIT ",
     "--before ID --after ID --output-file PATH ",
     "[--severity all|notice|warning|error|critical] [--connection-generation N] ",
-    "[--after-pane ID] [--after-service UNIT] [--after-connection-generation N]"
+    "[--after-pane ID] [--after-service UNIT] [--after-connection-generation N] ",
+    "[--before-from TIME --before-until TIME] [--after-from TIME --after-until TIME]"
 );
+
+#[derive(Default)]
+struct WindowArgs {
+    from: Option<String>,
+    until: Option<String>,
+}
+
+impl WindowArgs {
+    fn resolve(self, side: &str) -> Result<Option<Bounds>> {
+        match (self.from, self.until) {
+            (None, None) => Ok(None),
+            (Some(from), Some(until)) => {
+                Bounds::parse(&from, &until).map(Some).with_context(|| {
+                    format!("Invalid capture window for --{side}-from and --{side}-until")
+                })
+            }
+            _ => bail!("Specify both --{side}-from and --{side}-until"),
+        }
+    }
+}
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] ssh-health-log --pane ID --output-file PATH ",
     "[--connection-generation N] [--journal | --service UNIT | --container FULL_ID] ",
@@ -42,6 +63,8 @@ pub(super) fn parse_service_runs(
     let mut connection_generation = None;
     let mut before = None;
     let mut after = None;
+    let mut before_window = WindowArgs::default();
+    let mut after_window = WindowArgs::default();
     let mut after_pane = None::<NonZeroU64>;
     let mut after_connection_generation = None;
     let mut after_unit = None;
@@ -65,6 +88,10 @@ pub(super) fn parse_service_runs(
             }
             "--before" if compare => before = Some(value()?),
             "--after" if compare => after = Some(value()?),
+            "--before-from" if compare => before_window.from = Some(value()?),
+            "--before-until" if compare => before_window.until = Some(value()?),
+            "--after-from" if compare => after_window.from = Some(value()?),
+            "--after-until" if compare => after_window.until = Some(value()?),
             "--after-pane" if compare => {
                 after_pane = Some(value()?.parse().context("invalid --after-pane")?);
             }
@@ -95,13 +122,16 @@ pub(super) fn parse_service_runs(
     }
     let before = before.context("--before ID is required")?;
     let after = after.context("--after ID is required")?;
+    let before_range = before_window.resolve("before")?;
+    let after_range = after_window.resolve("after")?;
     let after_service = after_unit
         .as_deref()
         .map(ServiceUnit::parse_instance)
         .transpose()
         .context("Invalid --after-service")?;
     let same_source = after_pane.is_none_or(|other| other.get() == pane)
-        && after_service.is_none_or(|other| other == before_unit);
+        && after_service.is_none_or(|other| other == before_unit)
+        && before_range == after_range;
     InvocationId::parse_pair([&before, &after], same_source)?;
     Ok(Request::CompareSshServiceRuns {
         pane,
@@ -109,6 +139,8 @@ pub(super) fn parse_service_runs(
         unit,
         before,
         after,
+        before_range,
+        after_range,
         after_pane,
         after_connection_generation,
         after_unit,

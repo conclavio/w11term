@@ -1,8 +1,8 @@
-use super::{Comparison, TemporarySnapshots};
+use super::{Comparison, TemporarySnapshots, archive};
 use crate::{
     sftp::TransferCancel,
     ssh::health::{
-        InvocationId, JournalSeverity, ServiceUnit, Target,
+        InvocationId, JournalSeverity, LogRange, ServiceUnit, Target,
         log_snapshot::capture::{Options, Snapshot},
     },
 };
@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use std::{
     fs::File,
     io::{self, BufWriter, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 use tokio::sync::oneshot;
@@ -23,14 +23,19 @@ pub struct CaptureRequest {
 
 pub enum CaptureSource {
     PeakJournal(Options),
-    ServiceRun(ServiceUnit, InvocationId, JournalSeverity),
+    ServiceRun {
+        unit: ServiceUnit,
+        invocation: InvocationId,
+        severity: JournalSeverity,
+        range: Option<LogRange>,
+    },
 }
 
 impl CaptureSource {
     fn name(&self) -> &'static str {
         match self {
             Self::PeakJournal(_) => "peak journal",
-            Self::ServiceRun(..) => "service run journal",
+            Self::ServiceRun { .. } => "service run journal",
         }
     }
 }
@@ -40,34 +45,8 @@ impl Comparison {
         requests: [CaptureRequest; 2],
         cancel: &TransferCancel,
     ) -> Result<Self> {
-        let directory = tempfile::tempdir()?;
-        let sides = ["Before", "After"];
-        let names = std::array::from_fn(|index| {
-            format!("{} {}.txt", sides[index], requests[index].source.name())
-        });
-        let paths = names.each_ref().map(|name| directory.path().join(name));
-        for ((request, path), side) in requests.into_iter().zip(&paths).zip(sides) {
-            ensure!(
-                !cancel.is_cancelled(),
-                "SSH journal comparison was canceled"
-            );
-            let label = request.source.name();
-            let mut capture = match request.source {
-                CaptureSource::PeakJournal(options) => {
-                    Snapshot::collect(request.target, options, request.canceled)
-                }
-                CaptureSource::ServiceRun(unit, id, severity) => Snapshot::collect_invocation(
-                    request.target,
-                    unit,
-                    id,
-                    severity,
-                    request.canceled,
-                ),
-            }
-            .with_context(|| format!("Capturing the {side} {label}"))?;
-            let output = BufWriter::new(File::create(path)?);
-            capture.write(CaptureWriter { output, cancel })?;
-        }
+        let (directory, paths) = capture_journal_files(requests, cancel)?;
+        let names = paths.each_ref().map(|path| archive::snapshot_name(path));
         let mut model = Self::open(paths, cancel)?;
         for (capture, name) in model.captures.iter_mut().zip(names) {
             capture.path = PathBuf::from(name);
@@ -78,6 +57,65 @@ impl Comparison {
         }));
         Ok(model)
     }
+}
+
+pub(crate) fn save_journal_archive(requests: [CaptureRequest; 2], output: &Path) -> Result<()> {
+    let cancel = TransferCancel::default();
+    let (_directory, paths) = capture_journal_files(requests, &cancel)?;
+    crate::transcript::save_with(output, false, |file| {
+        archive::pack(
+            &mut BufWriter::new(file),
+            archive::PackInput::Snapshots(paths.each_ref().map(PathBuf::as_path)),
+            archive::Grouping::Keep,
+            false,
+            &cancel,
+        )
+        .map_err(io::Error::other)
+    })
+}
+
+fn capture_journal_files(
+    requests: [CaptureRequest; 2],
+    cancel: &TransferCancel,
+) -> Result<(tempfile::TempDir, [PathBuf; 2])> {
+    let directory = tempfile::tempdir()?;
+    let sides = ["Before", "After"];
+    let paths = std::array::from_fn(|index| {
+        directory.path().join(format!(
+            "{} {}.txt",
+            sides[index],
+            requests[index].source.name()
+        ))
+    });
+    for ((request, path), side) in requests.into_iter().zip(&paths).zip(sides) {
+        ensure!(
+            !cancel.is_cancelled(),
+            "SSH journal comparison was canceled"
+        );
+        let label = request.source.name();
+        let mut capture = match request.source {
+            CaptureSource::PeakJournal(options) => {
+                Snapshot::collect(request.target, options, request.canceled)
+            }
+            CaptureSource::ServiceRun {
+                unit,
+                invocation,
+                severity,
+                range,
+            } => Snapshot::collect_invocation(
+                request.target,
+                unit,
+                invocation,
+                severity,
+                range,
+                request.canceled,
+            ),
+        }
+        .with_context(|| format!("Capturing the {side} {label}"))?;
+        let output = BufWriter::new(File::create(path)?);
+        capture.write(CaptureWriter { output, cancel })?;
+    }
+    Ok((directory, paths))
 }
 
 struct CaptureWriter<'a> {

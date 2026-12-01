@@ -1,12 +1,11 @@
 use super::*;
-use crate::sftp::TransferCancel;
 use crate::ssh::{
     CaptureStop, TriageReport, TriageTarget,
     health::{
         InvocationId, JournalSeverity, ProcessScope, ServiceUnit, Target as HealthTarget,
         log_snapshot::{
             capture as health_log,
-            comparison::{CaptureRequest, CaptureSource, Comparison},
+            comparison::{CaptureRequest, CaptureSource, save_journal_archive},
         },
         validate_record_duration,
     },
@@ -28,6 +27,7 @@ pub(super) struct ServiceRunSelection<'a> {
     pub generation: Option<NonZeroU64>,
     pub unit: &'a str,
     pub invocation: &'a str,
+    pub range: Option<health_log::Bounds>,
 }
 
 pub(super) struct CpuCommandReview<'a> {
@@ -112,10 +112,20 @@ impl Registry {
             ServiceUnit::parse_instance(before.unit).context("Invalid Before service")?;
         let after_unit =
             ServiceUnit::parse_instance(after.unit).context("Invalid After service")?;
+        let before_range = before
+            .range
+            .map(health_log::Bounds::range)
+            .transpose()
+            .context("Invalid Before capture window")?;
+        let after_range = after
+            .range
+            .map(health_log::Bounds::range)
+            .transpose()
+            .context("Invalid After capture window")?;
         let same_pane = before.pane == after.pane;
         let [before_id, after_id] = InvocationId::parse_pair(
             [before.invocation, after.invocation],
-            same_pane && before_unit == after_unit,
+            same_pane && before_unit == after_unit && before_range == after_range,
         )?;
         diagnostic_destination(&output_file, "SSH log comparison bundle")?;
         let before_target = self
@@ -141,7 +151,7 @@ impl Registry {
             .context("Selecting the After SSH pane")?;
         let (_before_cancel, before_canceled) = oneshot::channel();
         let (_after_cancel, after_canceled) = oneshot::channel();
-        let receipt = json!({
+        let mut receipt = json!({
             "pane": before.pane,
             "connection_generation": generation,
             "unit": before_unit.name(),
@@ -153,28 +163,37 @@ impl Registry {
             "severity": severity,
             "path": output_file,
         });
+        if let Some(range) = before.range {
+            receipt["before_range"] = json!(range);
+        }
+        if let Some(range) = after.range {
+            receipt["after_range"] = json!(range);
+        }
         let requests = [
             CaptureRequest {
                 target: before_target,
-                source: CaptureSource::ServiceRun(before_unit, before_id, severity),
+                source: CaptureSource::ServiceRun {
+                    unit: before_unit,
+                    invocation: before_id,
+                    severity,
+                    range: before_range,
+                },
                 canceled: before_canceled,
             },
             CaptureRequest {
                 target: after_target,
-                source: CaptureSource::ServiceRun(after_unit, after_id, severity),
+                source: CaptureSource::ServiceRun {
+                    unit: after_unit,
+                    invocation: after_id,
+                    severity,
+                    range: after_range,
+                },
                 canceled: after_canceled,
             },
         ];
-        tokio::task::spawn_blocking(move || {
-            let comparison = Comparison::capture_journals(requests, &TransferCancel::default())?;
-            crate::transcript::save_with(&output_file, false, |file| {
-                comparison
-                    .write_archive(&mut std::io::BufWriter::new(file), [0, 1])
-                    .map_err(std::io::Error::other)
-            })
-        })
-        .await
-        .context("Saving the SSH log comparison bundle")??;
+        tokio::task::spawn_blocking(move || save_journal_archive(requests, &output_file))
+            .await
+            .context("Saving the SSH log comparison bundle")??;
         Ok(receipt)
     }
 

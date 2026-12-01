@@ -714,6 +714,47 @@ mod tests {
     }
 
     #[test]
+    fn service_run_comparison_resolves_each_window_to_absolute_seconds() -> Result<()> {
+        let id = "0123456789abcdef0123456789abcdef";
+        let command = format!(
+            "compare-ssh-service-runs --pane 4 --service worker.service --before {id} --after {id} --output-file runs.w11log"
+        );
+        let parse_line = |flags: &str| {
+            let arguments = format!("{command} {flags}");
+            parse(arguments.split_whitespace().map(str::to_owned))
+        };
+        let before =
+            "--before-from 2026-11-01T01:30:00-07:00 --before-until 2026-11-01T01:31:00-07:00";
+        let after =
+            "--after-from 2026-11-01T01:30:00-08:00 --after-until 2026-11-01T01:31:00-08:00";
+        let (_, both) = parse_line(&format!("{before} {after}"))?;
+        let wire = serde_json::to_value(both)?;
+        assert_eq!(
+            wire["before_range"],
+            serde_json::json!({"from": 1793521800, "before": 1793521860})
+        );
+        assert_eq!(
+            wire["after_range"],
+            serde_json::json!({"from": 1793525400, "before": 1793525460})
+        );
+        let (_, mixed) = parse_line(after)?;
+        let wire = serde_json::to_value(mixed)?;
+        assert!(wire.get("before_range").is_none());
+        assert_eq!(wire["after_range"]["from"], 1793525400);
+        for flags in [
+            "--before-from 2026-11-01T08:30:00Z".to_owned(),
+            "--after-from 2026-11-01T09:31:00Z --after-until 2026-11-01T09:30:00Z".to_owned(),
+            "--after-from 2026-11-01T09:30:00.1Z --after-until 2026-11-01T09:31:00Z".to_owned(),
+            format!(
+                "{before} --after-from 2026-11-01T08:30:00Z --after-until 2026-11-01T08:31:00Z"
+            ),
+        ] {
+            assert!(parse_line(&flags).is_err(), "{flags}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn lists_windows_and_targets_a_specific_gui_window() {
         let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
         let (pid, request) = parse_line("--pid 7 list-windows").unwrap();

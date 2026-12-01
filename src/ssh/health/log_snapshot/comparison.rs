@@ -22,6 +22,7 @@ mod json;
 mod live;
 pub use check::{CheckReport, Limits};
 pub use json::JsonRows;
+pub(crate) use live::save_journal_archive;
 pub use live::{CaptureRequest, CaptureSource};
 
 const SORT_BYTES: usize = 8 * 1024 * 1024;

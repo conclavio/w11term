@@ -1741,7 +1741,12 @@ impl TerminalApp {
             targets,
             selection
                 .runs
-                .map(|(unit, id)| CaptureSource::ServiceRun(unit, id, selection.severity)),
+                .map(|(unit, invocation)| CaptureSource::ServiceRun {
+                    unit,
+                    invocation,
+                    severity: selection.severity,
+                    range: None,
+                }),
             ctx,
         );
     }

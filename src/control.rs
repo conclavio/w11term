@@ -103,6 +103,10 @@ pub enum Request {
         before: String,
         after: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        before_range: Option<crate::ssh::health::log_snapshot::capture::Bounds>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_range: Option<crate::ssh::health::log_snapshot::capture::Bounds>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         after_pane: Option<std::num::NonZeroU64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after_connection_generation: Option<std::num::NonZeroU64>,
@@ -1684,6 +1688,8 @@ impl Registry {
                 unit,
                 before,
                 after,
+                before_range,
+                after_range,
                 after_pane,
                 after_connection_generation,
                 after_unit,
@@ -1697,12 +1703,14 @@ impl Registry {
                             generation: connection_generation,
                             unit: &unit,
                             invocation: &before,
+                            range: before_range,
                         },
                         triage::ServiceRunSelection {
                             pane: after_pane.map_or(pane, std::num::NonZeroU64::get),
                             generation: after_connection_generation,
                             unit: after_unit.as_deref().unwrap_or(&unit),
                             invocation: &after,
+                            range: after_range,
                         },
                     ],
                     severity,
@@ -3230,6 +3238,14 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             | Request::SshHealthHistory { .. }
             | Request::SshHealthServiceRuns { .. } => TIMEOUT.as_secs() + 20,
             Request::SshHealthLog { .. } => TIMEOUT.as_secs() + 55,
+            Request::CompareSshServiceRuns {
+                before_range: Some(_),
+                ..
+            }
+            | Request::CompareSshServiceRuns {
+                after_range: Some(_),
+                ..
+            } => 180,
             Request::CompareSshServiceRuns { .. } => TIMEOUT.as_secs() + 35,
             Request::SshHealthRecord { seconds, .. }
             | Request::SshDescriptorRecord { seconds, .. }
