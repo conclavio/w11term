@@ -57,6 +57,12 @@ function Search([string]$Text) {
     Click 'Find'
 }
 
+function Go-ToLine([string]$Number) {
+    $field = Wait-Until 'log line number field' { Find-Element 'Log line number' }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Number)
+    Click 'Go to line'
+}
+
 function Save-MatchesTo([IntPtr]$Dialog, [string]$Path) {
     $null = Wait-Until 'choose the match report destination' {
         [FixtureDialog]::SetFilename($Dialog, $Path, 'ssh-log-matches.txt')
@@ -89,6 +95,14 @@ try {
     Wait-Log ((Shown-Time $summer) + ' ERROR [redacted] late marker')
     Expect-LogStyle
     $null = Wait-Until 'last page has 10,000 lines' { Find-Element ("Lines 9985" + [char]0x2013 + "10000 of 10000") }
+    Go-ToLine 5000
+    $null = Wait-Until 'the exact middle line opens directly' { Find-Element 'Showing line 5000' }
+    Wait-Log 'heartbeat number 5000'
+    Go-ToLine 10001
+    $null = Wait-Until 'a line outside the capture reports the available numbers' {
+        Find-Element 'Enter a line number from 1 to 10000.'
+    }
+    Wait-Log 'heartbeat number 5000'
     Search (Shown-Time $winter)
     $null = Wait-Until 'search uses the displayed winter offset and date' { Find-Element 'Match on line 1' }
     Wait-Log ((Shown-Time $winter) + ' ERROR [redacted] early marker')
@@ -163,8 +177,10 @@ try {
             $scroll -and $scroll.Current.VerticalScrollPercent -ge 99.5
         }
     }
-    Click 'Pause follow'
-    Click 'First page'
+    Go-ToLine 2
+    $null = Wait-Until 'jumping to a line pauses follow' {
+        (Find-Element 'Showing line 2') -and (Find-Element 'Follow log' $button)
+    }
     Wait-Log 'early marker'
     [IO.File]::WriteAllText($disk, "new log file`n", $utf8)
     $null = Wait-Until 'shorter file while paused' {

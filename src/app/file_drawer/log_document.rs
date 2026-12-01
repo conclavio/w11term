@@ -24,6 +24,8 @@ pub enum Action {
     Find,
     SaveMatches,
     MatchesSaved(Option<String>),
+    LineInput(String),
+    GoToLine,
     PreviousMatch,
     NextMatch,
     FirstPage,
@@ -33,7 +35,7 @@ pub enum Action {
     SetFollow(bool),
     Poll,
     Loaded(Result<Arc<Loaded>, String>),
-    Read(Result<Option<Arc<Page>>, String>),
+    Read(Result<Option<Arc<Page>>, String>, Option<usize>),
     Jumped(Result<Arc<Page>, String>),
 }
 
@@ -55,6 +57,8 @@ pub(super) struct Document {
     snapshot: Option<Snapshot>,
     output: Option<LogOutput>,
     page: Option<Arc<Page>>,
+    line_input: String,
+    selected_line: Option<usize>,
     query: Query,
     active_query: Option<Query>,
     timestamps: TimestampFormat,
@@ -85,6 +89,8 @@ impl Document {
                 output: Some(output),
                 snapshot: None,
                 page: None,
+                line_input: String::new(),
+                selected_line: None,
                 query: Query::default(),
                 active_query: None,
                 timestamps: TimestampFormat::default(),
@@ -239,6 +245,7 @@ impl Document {
             match &loaded.page {
                 Ok(page) => {
                     self.page = Some(page.clone());
+                    self.selected_line = None;
                     self.status = None;
                     self.jump_pending = false;
                     self.scroll_pending = self.following;
@@ -278,6 +285,8 @@ impl Document {
                 self.query.match_case = value
             }
             Action::Query(_) | Action::Regex(_) | Action::MatchCase(_) => return,
+            Action::LineInput(text) if text != self.line_input => self.line_input = text,
+            Action::LineInput(_) => return,
             Action::LocalTimestamps(local)
                 if !self.working && local != (self.timestamps == TimestampFormat::Windows) =>
             {
@@ -331,6 +340,7 @@ impl Document {
                     match result {
                         Ok(page) => {
                             self.page = Some(page);
+                            self.selected_line = None;
                             self.scroll_pending = true;
                             self.status = None;
                         }
@@ -338,14 +348,18 @@ impl Document {
                     }
                 }
             }
-            Action::Read(result) => {
+            Action::Read(result, target) => {
                 self.working = false;
                 self.status = match result {
                     Ok(Some(page)) => {
-                        let status = page
-                            .matched
-                            .map(|line| format!("Match on line {}", line + 1));
+                        let status = target
+                            .map(|line| format!("Showing line {}", line + 1))
+                            .or_else(|| {
+                                page.matched
+                                    .map(|line| format!("Match on line {}", line + 1))
+                            });
                         self.page = Some(page);
+                        self.selected_line = target;
 
                         status
                     }
@@ -360,12 +374,26 @@ impl Document {
                     return;
                 };
                 let position = page.matched.unwrap_or(page.first);
+                let mut target = None;
                 let operation = match action {
                     Action::FirstPage => Read::Page(0),
                     Action::PreviousPage => Read::Page(page.first.saturating_sub(PAGE_LINES)),
                     Action::NextPage => Read::Page(page.first.saturating_add(PAGE_LINES)),
                     Action::LastPage => {
                         Read::Page(snapshot.stats.lines.saturating_sub(1) / PAGE_LINES * PAGE_LINES)
+                    }
+                    Action::GoToLine => {
+                        let line =
+                            match log_text::line_index(&self.line_input, 0, snapshot.stats.lines) {
+                                Ok(line) => line,
+                                Err(error) => {
+                                    self.status = Some(error);
+                                    self.view.take();
+                                    return;
+                                }
+                            };
+                        target = Some(line);
+                        Read::Page(line.saturating_sub(log_text::LINE_CONTEXT))
                     }
                     Action::Find if !self.query.text.is_empty() => {
                         let query = self.query.clone();
@@ -403,7 +431,9 @@ impl Document {
                     .into(),
                 );
                 request.spawn(
-                    move |cancel| Action::Read(report(operation.run(&index, timestamps, cancel))),
+                    move |cancel| {
+                        Action::Read(report(operation.run(&index, timestamps, cancel)), target)
+                    },
                     rejected_read(),
                 );
             }
@@ -559,13 +589,18 @@ impl Document {
                         ),
                         KeyedView::new(
                             "range",
-                            TextBlock::new()
-                                .automation_id("sftp-log-range")
-                                .text(summary),
+                            log_text::line_navigation(
+                                &summary,
+                                "sftp-log-range",
+                                &self.line_input,
+                                ready && snapshot.stats.lines != 0,
+                                context.callback(move |text| dispatch(Action::LineInput(text))),
+                                context.callback(move |_| dispatch(Action::GoToLine)),
+                            ),
                         ),
                         KeyedView::new(
-                            format!("page-{}", page.first),
-                            page_view(page, self.timestamps, &self.end),
+                            format!("page-{}-{:?}", page.first, self.selected_line),
+                            page_view(page, self.timestamps, self.selected_line, &self.end),
                         ),
                         KeyedView::new(
                             "navigation",
@@ -766,7 +801,12 @@ fn report<T>(result: Result<T>) -> Result<T, String> {
     result.map_err(|error| format!("{error:#}"))
 }
 
-fn page_view(page: &Page, timestamps: TimestampFormat, end: &ElementRef<Grid>) -> View {
+fn page_view(
+    page: &Page,
+    timestamps: TimestampFormat,
+    selected_line: Option<usize>,
+    end: &ElementRef<Grid>,
+) -> View {
     ScrollViewer::new()
         .max_height(320.0)
         .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
@@ -778,7 +818,7 @@ fn page_view(page: &Page, timestamps: TimestampFormat, end: &ElementRef<Grid>) -
                     "sftp-log-lines",
                     page.first,
                     page.lines.iter().map(|line| timestamps.for_line(line)),
-                    page.matched,
+                    selected_line.or(page.matched),
                 ),
                 Grid::new()
                     .element_ref(end)
@@ -812,5 +852,5 @@ fn read_latest(index: &Mutex<Index>, cancel: &TransferCancel) -> Result<Arc<Page
 }
 
 fn rejected_read() -> Action {
-    Action::Read(Err("Log reader unavailable. Try again.".into()))
+    Action::Read(Err("Log reader unavailable. Try again.".into()), None)
 }

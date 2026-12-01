@@ -565,6 +565,8 @@ Choose **Open full log…** from the file actions, search results, or a paused t
 
 After finding a match, choose **Save matches…** beside **Find** to write a local UTF-8 report. It includes the SSH endpoint, remote path, search options, and matching lines from every page with their original line numbers. The report uses the selected timestamp format and the snapshot available when the save dialog opens. It records any lines skipped by the 64 KiB search limit.
 
+Enter a line number next to the displayed range and choose **Go to line** to highlight that line. An out-of-range number leaves the current page visible and reports the available range. Like paging or searching, jumping to a line pauses follow.
+
 Choose **Follow log** to jump to the end and read appended bytes as the log grows. **Pause follow** keeps your current position while checks for new output continue. Paging or searching also pauses follow. A shorter file or a changed byte sample at the saved boundaries marks a log change. Resuming follow after such a change opens the current file and restarts line numbering. The viewer uses a temporary local file and supports up to 256 MiB. Very long lines are shortened for display, and lines over 64 KiB are skipped during search. The lightweight **Follow tail** view continues to work for larger files.
 
 Choose **Properties…** on a file, folder or symbolic link to read its current metadata. The dialog shows the remote path, entry type, size in bytes, octal permissions, numeric owner and group, and modification and access times in the Windows time zone. Unreported fields are marked **Not reported**. For a symbolic link, the dialog shows the link’s own attributes and asks the server for its target path. This also works for a dangling link.
@@ -1161,6 +1163,8 @@ Under **Time range…**, use **Quick range…** to load the last 15 minutes, hou
 Use the **Save log snapshot** button next to **Time range…** to write a UTF-8 text report with the SSH endpoint, log source, and every line retained when you open the dialog. The report uses the timestamp format selected in the viewer and includes the loaded time range or any limits that affected retained live output. Search and paging leave the export scope unchanged. Live follow continues while the dialog is open.
 
 After **Find** returns results, choose **Save matches…** beside the match count to save only the matching lines from the whole search. The text report includes the source, search options, and the line numbers and timestamp format shown in the viewer. This also works when searching a saved snapshot offline.
+
+Use **Go to line** to return to an original line number from an export. SSH Health and saved snapshots use the displayed line numbers, including the original numbering when earlier live output was dropped.
 
 Reopen the report from **Diagnostics overview → Open saved diagnostic…**, **Recent files**, or with `w11term --open-health-log PATH`. The read-only viewer indexes the exported text and can search the full snapshot offline. By default it displays timestamps in the viewing machine’s Windows time zone. Clear **Windows local timestamps** to see the exact timestamps saved in the file.
 

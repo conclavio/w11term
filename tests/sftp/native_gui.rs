@@ -7797,6 +7797,16 @@ fn native_saved_ssh_log_snapshot_opens_and_searches_offline() {
     file.flush().unwrap();
     drop(file);
     assert!(fs::metadata(&path).unwrap().len() > 1024 * 1024);
+    let mut retained = fs::File::create(state.path().join("retained-journal.txt")).unwrap();
+    writeln!(
+        retained,
+        "w11term SSH log snapshot\nSSH test@example:2222\nSystem journal\nRetained live output\nOriginal log timestamps\n1000 earlier live lines dropped\n"
+    )
+    .unwrap();
+    for line in 1001..=1060 {
+        writeln!(retained, "retained record {line}").unwrap();
+    }
+    drop(retained);
     fs::write(
         state.path().join("invalid-log.txt"),
         b"w11term SSH log snapshot\n",

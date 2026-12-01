@@ -3675,7 +3675,7 @@ impl TerminalApp {
                     _,
                     _,
                     log_document::Action::Loaded(_)
-                        | log_document::Action::Read(_)
+                        | log_document::Action::Read(..)
                         | log_document::Action::Jumped(_)
                         | log_document::Action::MatchesSaved(_)
                 )

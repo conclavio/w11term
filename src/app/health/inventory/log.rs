@@ -101,6 +101,8 @@ pub enum Action {
     Find,
     Found(Arc<()>, Result<SearchHits, String>),
     Match(bool),
+    LineInput(String),
+    GoToLine,
     Page(bool),
     Boundary(bool),
     PageReady(Arc<()>, Result<disk::Page, String>),
@@ -209,6 +211,8 @@ pub(super) struct Document {
     search: Option<Pending>,
     matches: Option<Matches>,
     opened_entry: Option<usize>,
+    line_input: String,
+    selected_line: Option<usize>,
     error: Option<String>,
     first: usize,
     disk_page: Option<disk::Page>,
@@ -236,6 +240,8 @@ impl Document {
             search: None,
             matches: None,
             opened_entry: None,
+            line_input: String::new(),
+            selected_line: None,
             error: None,
             first,
             disk_page,
@@ -271,6 +277,7 @@ impl Document {
 
     pub(super) fn start_follow(&mut self, stream: LogFollow, ctx: &ComponentContext<TerminalApp>) {
         self.invalidate_search();
+        self.selected_line = None;
         self.page_view.take();
         self.follow_status = Some("Starting live follow…".into());
         let sender = ctx.sender();
@@ -340,6 +347,7 @@ impl Document {
 
     fn reveal_match(&mut self, ctx: &ComponentContext<TerminalApp>) {
         if let Some(hit) = self.selected() {
+            self.selected_line = None;
             self.show_page(hit.line.saturating_sub(MATCH_CONTEXT), ctx);
         }
     }
@@ -408,7 +416,7 @@ impl Document {
         if !self.can_search() {
             return;
         }
-        let before = (self.first, self.selected());
+        let before = (self.first, self.selected(), self.selected_line);
         match action {
             Action::LocalTimestamps(windows)
                 if windows != (self.timestamps == TimestampFormat::Windows) =>
@@ -433,6 +441,10 @@ impl Document {
             Action::MatchCase(value) if value != self.query.match_case => {
                 self.query.match_case = value;
                 self.invalidate_search();
+            }
+            Action::LineInput(text) if text != self.line_input => {
+                self.line_input = text;
+                self.page_error = None;
             }
             Action::Find if self.search.is_none() && !self.query.text.is_empty() => {
                 self.pause_follow();
@@ -486,6 +498,20 @@ impl Document {
                 matches.move_to_adjacent(forward);
                 self.reveal_match(ctx);
             }
+            Action::GoToLine if self.search.is_none() && self.page_request.is_none() => {
+                match log_text::line_index(
+                    &self.line_input,
+                    self.snapshot.first,
+                    self.snapshot.len(),
+                ) {
+                    Ok(line) => {
+                        self.pause_follow();
+                        self.selected_line = Some(line);
+                        self.show_page(line.saturating_sub(log_text::LINE_CONTEXT), ctx);
+                    }
+                    Err(error) => self.page_error = Some(error),
+                }
+            }
             Action::Page(forward) if self.page_request.is_none() => {
                 let first = if forward {
                     let next = self.first + PAGE_LINES;
@@ -497,10 +523,12 @@ impl Document {
                     self.first.saturating_sub(PAGE_LINES)
                 };
                 self.pause_follow();
+                self.selected_line = None;
                 self.show_page(first, ctx);
             }
             Action::Boundary(latest) if self.page_request.is_none() => {
                 self.pause_follow();
+                self.selected_line = None;
                 let first = if latest {
                     self.snapshot.len().saturating_sub(PAGE_LINES)
                 } else {
@@ -525,7 +553,7 @@ impl Document {
             }
             _ => {}
         }
-        if before != (self.first, self.selected()) {
+        if before != (self.first, self.selected(), self.selected_line) {
             self.page_view.take();
         }
     }
@@ -711,14 +739,23 @@ impl Document {
                 caption("No matching lines in this snapshot"),
             ));
         }
+        let edit_line = dispatch();
+        let jump = dispatch();
         body.push(KeyedView::new(
             "log-range",
-            caption(&format!(
-                "Lines {}–{} of {}",
-                self.snapshot.first + self.first + 1,
-                self.snapshot.first + last,
-                self.snapshot.first + self.snapshot.len()
-            )),
+            log_text::line_navigation(
+                &format!(
+                    "Lines {}–{} of {}",
+                    self.snapshot.first + self.first + 1,
+                    self.snapshot.first + last,
+                    self.snapshot.first + self.snapshot.len()
+                ),
+                "ssh-log-range",
+                &self.line_input,
+                self.search.is_none() && self.page_request.is_none(),
+                ctx.callback(move |text| edit_line(Action::LineInput(text))),
+                ctx.callback(move |_| jump(Action::GoToLine)),
+            ),
         ));
         if let Some(status) = self
             .page_error
@@ -726,8 +763,16 @@ impl Document {
             .or(self.page_request.as_ref().map(|_| "Reading log page…"))
         {
             body.push(KeyedView::new("log-page-status", caption(status)));
+        } else if let Some(line) = self.selected_line {
+            body.push(KeyedView::new(
+                "log-page-status",
+                caption(&format!("Showing line {}", self.snapshot.first + line + 1)),
+            ));
         }
-        let highlighted = self.selected().map(|hit| hit.line).or(self.opened_entry);
+        let highlighted = self
+            .selected_line
+            .or_else(|| self.selected().map(|hit| hit.line))
+            .or(self.opened_entry);
         body.push(KeyedView::new(
             format!("log-{}-{highlighted:?}", self.first),
             self.page_view

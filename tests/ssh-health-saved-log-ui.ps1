@@ -120,6 +120,27 @@ try {
     $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$saved)
     if ($opened.kind -cne 'health-log' -or $opened.comparison) { throw 'The control surface misidentified the saved log' }
     Check-LastPage
+
+    $retained = Join-Path $State 'retained-journal.txt'
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$retained)
+    $null = Wait-Until 'the retained snapshot uses its original numbering' {
+        (Find-Element 'Older lines dropped from the live buffer') -and
+            (Find-Element "Lines 1029${dash}1060 of 1060")
+    }
+    $line = Wait-Until 'the retained log line field' { Find-Element 'Log line number' }
+    $line.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('1015')
+    Click-Snapshot 'Go to line'
+    $null = Wait-Until 'the jump accounts for the 1,000 earlier lines' {
+        (Find-Element 'Showing line 1015') -and
+            (Read-DisplayedHealthLog $window) -like '*1015  retained record 1015*'
+    }
+    $line = Find-Element 'Log line number'
+    $line.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('1000')
+    Click-Snapshot 'Go to line'
+    $null = Wait-Until 'a dropped line is rejected without moving the page' {
+        (Find-Element 'Enter a line number from 1001 to 1060.') -and
+            (Read-DisplayedHealthLog $window) -like '*1015  retained record 1015*'
+    }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening saved logs created a terminal session' }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

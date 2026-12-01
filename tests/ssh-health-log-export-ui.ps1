@@ -89,6 +89,14 @@ try {
     }
     if ($docker.Contains('arrived after the dialog opened')) { throw 'The saved snapshot changed after opening the dialog' }
 
+    Set-RangeField 'Log line number' '3'
+    Click-Log 'Go to line'
+    $null = Wait-Until 'jumping to an in-memory line returns to the start of the live buffer' {
+        (Find-Element 'Showing line 3') -and (Find-Element 'Live follow paused') -and
+            (Read-DisplayedHealthLog $window) -like '*3  retained event 2*'
+    }
+    Wait-LiveLogClose $followTrace $channel
+
     $regex = Wait-Until 'regex checkbox' {
         Find-Element 'Regex' ([System.Windows.Automation.ControlType]::CheckBox)
     }
@@ -98,7 +106,6 @@ try {
     $null = Wait-Until 'live search spans both ends of the buffer' {
         Find-Element "Match 1 of 2${dot}line 3"
     }
-    Wait-LiveLogClose $followTrace $channel
     Click-Log ('Save matches' + [char]0x2026)
     $matchDialog = Wait-OwnedDialog 'Save SSH log matches'
     $matching = Save-To $matchDialog (Join-Path $State 'docker-matches.txt') 'ssh-log-matches.txt'

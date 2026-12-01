@@ -1,7 +1,9 @@
 //! Shared search options and rendering for captured SSH log text.
 use std::sync::LazyLock;
 use windows_reactor::{
-    AutomationExt, Color, RichText, RichTextBlock, RichTextInline, RichTextRun, TextWrapping,
+    AutomationExt, Button, Callback, ChildrenControl, Color, ContentControl, Grid, GridChildExt,
+    GridLength, LayoutControl, Orientation, RichText, RichTextBlock, RichTextInline, RichTextRun,
+    StackPanel, TextBlock, TextBox, TextWrapping, VerticalAlignment, View,
 };
 
 pub(super) use w11term::ssh::health::log_snapshot::text::{Query, TimestampFormat};
@@ -11,6 +13,60 @@ const MATCH: Color = Color::rgb(134, 199, 255);
 const ERROR: Color = Color::rgb(255, 157, 161);
 const WARNING: Color = Color::rgb(247, 203, 119);
 const INFO: Color = Color::rgb(131, 211, 181);
+
+pub(super) const LINE_CONTEXT: usize = 2;
+
+pub(super) fn line_index(text: &str, first: usize, len: usize) -> Result<usize, String> {
+    let Some(last) = first.checked_add(len).filter(|_| len > 0) else {
+        return Err("No line numbers are available in this snapshot.".into());
+    };
+    let text = text.trim();
+    if text.bytes().all(|byte| byte.is_ascii_digit())
+        && let Ok(number) = text.parse::<usize>()
+        && (first + 1..=last).contains(&number)
+    {
+        return Ok(number - first - 1);
+    }
+    Err(format!("Enter a line number from {} to {last}.", first + 1))
+}
+
+pub(super) fn line_navigation(
+    summary: &str,
+    summary_id: &str,
+    input: &str,
+    enabled: bool,
+    on_input: Callback<String>,
+    on_jump: Callback<()>,
+) -> View {
+    Grid::new()
+        .columns([GridLength::Star(1.0), GridLength::Auto])
+        .column_spacing(6.0)
+        .children((
+            TextBlock::new()
+                .automation_id(summary_id)
+                .text(summary)
+                .text_wrapping(TextWrapping::Wrap)
+                .vertical_alignment(VerticalAlignment::Center),
+            StackPanel::new()
+                .grid_column(1)
+                .orientation(Orientation::Horizontal)
+                .spacing(4.0)
+                .children((
+                    TextBox::new()
+                        .automation_name("Log line number")
+                        .placeholder_text("Line")
+                        .width(82.0)
+                        .min_width(0.0)
+                        .is_enabled(enabled)
+                        .text(input)
+                        .on_text_changed(on_input),
+                    Button::new()
+                        .is_enabled(enabled && !input.trim().is_empty())
+                        .on_click(on_jump)
+                        .content("Go to line"),
+                )),
+        ))
+}
 
 pub(super) fn view(
     name: &str,
@@ -107,6 +163,21 @@ fn run(text: &str, is_bold: bool) -> RichTextRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_original_line_numbers_in_retained_and_complete_logs() {
+        assert_eq!(line_index(" 1 ", 0, 10), Ok(0));
+        assert_eq!(line_index("1001", 1000, 60), Ok(0));
+        assert_eq!(line_index("1060", 1000, 60), Ok(59));
+        for input in ["1000", "1061", "0", "+1001", "1.5", "18446744073709551616"] {
+            assert_eq!(
+                line_index(input, 1000, 60).unwrap_err(),
+                "Enter a line number from 1001 to 1060."
+            );
+        }
+        assert!(line_index("1", 0, 0).is_err());
+        assert!(line_index("1", usize::MAX, 2).is_err());
+    }
 
     #[test]
     fn styles_timestamps_and_log_levels_and_preserves_the_original_text() {
