@@ -1,7 +1,12 @@
 use super::*;
 use w11term::ssh::health::process_io::history::Coverage;
 
-pub(super) fn view(baseline: &SavedHistory, after: &Report, after_label: Option<&str>) -> View {
+pub(super) fn view(
+    visit: &Arc<()>,
+    baseline: &SavedHistory,
+    after: &Report,
+    after_label: Option<&str>,
+) -> View {
     let before = &baseline.report;
     let [before_read, before_write] = series(&before.buckets);
     let [after_read, after_write] = series(&after.buckets);
@@ -40,6 +45,7 @@ pub(super) fn view(baseline: &SavedHistory, after: &Report, after_label: Option<
                 side("After", after_label, after),
             ),
         ),
+        KeyedView::new("budgets", budgets::view(visit, [before, after])),
         KeyedView::new(
             "scale",
             caption(&format!("Shared chart scale · 0–{}", format_rate(scale))),
@@ -93,7 +99,7 @@ fn side(label: &str, source: Option<&str>, report: &Report) -> View {
     )
 }
 
-fn pair(left: View, right: View) -> View {
+pub(super) fn pair(left: View, right: View) -> View {
     Grid::new()
         .columns([GridLength::STAR; 2])
         .column_spacing(16.0)

@@ -12,7 +12,7 @@ use w11term::ssh::health::{
     HISTORY_INTERVAL, HISTORY_SLOTS,
     process_io::{
         StorageDirection,
-        history::{Archive, Report},
+        history::{Archive, Coverage, Report, budget},
     },
     saved::Outcome,
 };
@@ -41,8 +41,7 @@ struct Reading {
 }
 
 impl Reading {
-    fn summarize(report: &Report, direction: StorageDirection) -> Result<Self> {
-        let coverage = report.coverage(direction);
+    fn summarize(coverage: Coverage<'_>) -> Result<Self> {
         let peak = coverage
             .peak
             .map(|peak| {
@@ -80,37 +79,21 @@ impl Evaluation {
         reports: [&Report; 2],
         min_samples: usize,
     ) -> Result<Self> {
-        let [before, after] = reports.map(|report| Reading::summarize(report, direction));
-        let (before, after) = (before?, after?);
-        let observed = before
-            .peak
-            .as_ref()
-            .zip(after.peak.as_ref())
-            .map(|(before, after)| {
-                after
-                    .bytes_per_second
-                    .saturating_sub(before.bytes_per_second)
-            });
-        let enough_samples = before.measured_buckets.min(after.measured_buckets) >= min_samples;
-        let (outcome, reason) = match observed {
-            Some(increase) if enough_samples => {
-                let outcome = if increase > limit {
-                    Outcome::Exceeded
-                } else {
-                    Outcome::Passed
-                };
-                (outcome, None)
-            }
-            _ => (Outcome::Inconclusive, Some("insufficient-samples")),
-        };
+        let coverage = reports.map(|report| report.coverage(direction));
+        let check = budget::check_peak(
+            coverage.each_ref().map(budget::PeakSummary::from),
+            limit,
+            min_samples,
+        );
+        let [before, after] = coverage.map(Reading::summarize);
         Ok(Self {
             direction,
             maximum_peak_increase_bytes_per_second: limit,
-            before,
-            after,
-            observed_peak_increase_bytes_per_second: observed,
-            outcome,
-            reason,
+            before: before?,
+            after: after?,
+            observed_peak_increase_bytes_per_second: check.observed_increase,
+            outcome: check.outcome,
+            reason: (check.outcome == Outcome::Inconclusive).then_some("insufficient-samples"),
         })
     }
 }
@@ -188,19 +171,7 @@ pub(crate) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
         .into_iter()
         .map(|(direction, limit)| Evaluation::new(direction, limit, [&before, &after], min_samples))
         .collect::<Result<Vec<_>>>()?;
-    let outcome = if checks
-        .iter()
-        .any(|check| check.outcome == Outcome::Exceeded)
-    {
-        Outcome::Exceeded
-    } else if checks
-        .iter()
-        .any(|check| check.outcome == Outcome::Inconclusive)
-    {
-        Outcome::Inconclusive
-    } else {
-        Outcome::Passed
-    };
+    let outcome = budget::combined_outcome(checks.iter().map(|check| check.outcome));
     let result = json!({
         "kind": "w11term-ssh-process-storage-history-check",
         "schema_version": 1,

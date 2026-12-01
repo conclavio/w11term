@@ -8,6 +8,16 @@ $env:W11TERM_EXPORT_SMOKE_DIR = $State
 $before = Join-Path $State 'before.json'
 $after = Join-Path $State 'after.json'
 $dot = ' ' + [char]0xb7 + ' '
+$readLimit = 'Max read peak increase (B/s)'
+$writeLimit = 'Max write peak increase (B/s)'
+$minimum = 'Minimum measured buckets per capture'
+
+function Set-Budget([string]$Name, [string]$Value) {
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $field = Wait-Until "the '$Name' field is visible" { Find-Element $Name $edit -Visible }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Value)
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--demo','--cols','100') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -36,6 +46,33 @@ try {
             (Find-Element '5-second buckets aligned by age within each history') -and
             ($texts | Where-Object { $_.Contains("Read unavailable${dot}Write 0 B/s over 5.00 s") })
     }
+    Set-NativeExpansion 'Peak budgets' $true
+    Set-Budget $readLimit '7168'
+    Set-Budget $writeLimit '0'
+    $null = Wait-Until 'both directional budgets pass at the limit' {
+        (Find-Element 'Budgets passed') -and (Find-Element "Read${dot}Passed") -and (Find-Element "Write${dot}Passed")
+    }
+    Set-Budget $readLimit '7167'
+    $null = Wait-Until 'a one-byte increase over the budget is a regression' {
+        (Find-Element 'Budget exceeded') -and (Find-Element "Read${dot}Exceeded") -and
+            (Find-Element "Increase 7168 B/s${dot}Limit 7167 B/s${dot}Before 2 measured${dot}After 2 measured")
+    }
+    Set-Budget $minimum '3'
+    $null = Wait-Until 'insufficient coverage is inconclusive even with an observed increase' {
+        (Find-Element 'Budget check inconclusive') -and (Find-Element "Read${dot}Inconclusive")
+    }
+    Set-Budget $minimum '25'
+    $null = Wait-Until 'invalid minimum clears the previous result' {
+        (Find-Element 'Minimum measured buckets must be from 1 to 24.') -and
+            !(Find-Element 'Budget check inconclusive')
+    }
+    Set-Budget $minimum '2'
+    Set-Budget $readLimit '-1'
+    $null = Wait-Until 'a negative rate is rejected' {
+        (Find-Element 'Read limit must be a nonnegative whole number of bytes per second.') -and
+            !(Find-Element 'Budgets passed')
+    }
+    Set-NativeExpansion 'Peak budgets' $false
     $save = 'Save reopenable process storage comparison' + [char]0x2026
     Invoke-Button (Wait-Until 'save the two-file comparison' { Find-Element $save $button -Visible })
     $archive = Join-Path $State 'portable pair.json'
@@ -51,6 +88,13 @@ try {
         $pair.before.history.process.pid -ne 42 -or $pair.after.history.process.pid -ne 84) {
         throw 'The archive did not preserve the two saved histories in their displayed order'
     }
+    $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-storage-comparison','--file',$archive)
+    if (!$opened.comparison) { throw 'Control did not reopen the exported comparison' }
+    $null = Wait-Until 'the archive comparison is ready' { Find-Element 'before.json' }
+    Set-NativeExpansion 'Peak budgets' $true
+    $null = Wait-Until 'the reopened archive has fresh budget fields' { Find-Element 'Enter a read or write limit.' }
+    Set-Budget $readLimit '7168'
+    $null = Wait-Until 'the archive can be checked offline in the GUI' { Find-Element 'Budgets passed' }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

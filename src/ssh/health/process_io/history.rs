@@ -12,6 +12,7 @@ use std::{
 };
 
 mod archive;
+pub mod budget;
 pub use archive::{ARCHIVE_KIND, ARCHIVE_MAX_BYTES, Archive, ArchiveEntry};
 
 pub const KIND: &str = "w11term-ssh-process-storage-history";

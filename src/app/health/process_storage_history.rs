@@ -14,6 +14,7 @@ use w11term::{
     },
 };
 
+mod budgets;
 mod comparison;
 
 const TITLE: &str = "Saved process storage I/O history";
@@ -189,9 +190,9 @@ impl State {
         let body = match self {
             Self::Loading(_, _) => caption("Opening saved process storage I/O data…").into(),
             Self::Failed(error, _) => caption(&diagnostics::safe_text(error)).into(),
-            Self::Ready(_, loaded) => match &loaded.after {
+            Self::Ready(visit, loaded) => match &loaded.after {
                 Some(after) => {
-                    comparison::view(&loaded.before, &after.report, Some(&after.label()))
+                    comparison::view(visit, &loaded.before, &after.report, Some(&after.label()))
                 }
                 None => report_view(Some(&loaded.before.label()), &loaded.before.report, None),
             },
@@ -204,10 +205,10 @@ impl State {
                 report_view(None, &recording.report, notice)
             }
             Self::Compared {
+                visit,
                 baseline,
                 recording,
-                ..
-            } => comparison::view(baseline, &recording.report, None),
+            } => comparison::view(visit, baseline, &recording.report, None),
         };
         let (action, back, close) = match self {
             Self::Recording(recording) => {
