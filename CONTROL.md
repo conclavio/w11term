@@ -1805,7 +1805,7 @@ For a Linux triage comparison bundle, use `open-diagnostic --window ID --kind tr
 
 Run `w11term-cli ssh-health-log --pane ID --output-file PATH` against an already connected Linux SSH pane. It reads through a separate SSH channel and leaves focus and the sidebar alone. Use `--connection-generation N` to pin the request to the authenticated connection from `wait-ssh-connected`. The command writes a new UTF-8 snapshot atomically and returns `pane`, `connection_generation`, `endpoint`, `source`, and `snapshot_path`. Existing files are protected.
 
-The default source is the system journal. Use `--service UNIT` for a specific systemd service or `--container FULL_ID` for Docker. The system journal also accepts `--severity all|notice|warning|error|critical` and `--boot BOOT_ID` with a 32-digit hexadecimal boot ID.
+The default source is the system journal. Use `--service UNIT` for a specific systemd service or `--container FULL_ID` for Docker. Both journal sources accept `--boot BOOT_ID`. Supply the 32-digit hexadecimal ID from the journal or the hyphenated `boot_id` from an SSH Health capture. The snapshot records the ID in hexadecimal without hyphens. The system journal also accepts `--severity all|notice|warning|error|critical`.
 
 The default query asks for the latest 200 entries with a 256 KiB output limit. Supply both `--from` and `--before` for an inclusive start and exclusive end. A range has a 30-second deadline and a 128 MiB output limit. Plain dates and times use the Windows client's time zone. Include an offset for an hour that occurs twice. Recognized log timestamps and both range bounds carry the offset Windows applied at each instant. Use `--original-timestamps` to keep the server's log entry timestamps.
 
@@ -1817,11 +1817,12 @@ For a completed shell command, use `--command-id ID` with the pane and connectio
 w11term-cli ssh-health-log --pane 4 --journal --severity warning --output-file recent.txt
 w11term-cli ssh-health-log --pane 4 --journal --severity warning --last 15m --output-file last-15m.txt
 w11term-cli ssh-health-log --pane 4 --service worker.service --today --output-file today.txt
+w11term-cli ssh-health-log --pane 4 --service worker.service --boot 9bad41f7-3825-4cc5-b7e9-28eba53a1615 --output-file previous-boot.txt
 w11term-cli ssh-health-log --pane 4 --service worker.service --from '2026-11-01 01:30:00 -07:00' --before '2026-11-01 01:30:00 -08:00' --output-file fallback.txt
 w11term-cli ssh-health-log --pane 4 --connection-generation 2 --command-id 37 --service worker.service --output-file deploy-37.txt
 ```
 
-The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connection_generation`, an absolute `output_file`, and `options`. The `options.source` object has a `kind` of `journal`, `service`, or `container`, with optional `severity` and `boot` for the journal, `unit` for a service, or `id` for a container. The optional `options.range` object takes absolute Unix seconds in `from` and `before`. The CLI resolves `--last` and `--today` into this same object. To use a command, pass `command_id` and `connection_generation` on the request and omit `options.range`. The optional `options.original_timestamps` defaults to false.
+The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connection_generation`, an absolute `output_file`, and `options`. The `options.source` object has a `kind` of `journal`, `service`, or `container`. The `service` source requires `unit`, and the `container` source requires `id`. Both journal sources accept optional `boot`, and `journal` accepts optional `severity`. The optional `options.range` object takes absolute Unix seconds in `from` and `before`. The CLI resolves `--last` and `--today` into this same object. To use a command, pass `command_id` and `connection_generation` on the request and omit `options.range`. The optional `options.original_timestamps` defaults to false.
 
 #### SSH log comparison JSON
 

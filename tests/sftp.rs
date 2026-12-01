@@ -628,9 +628,10 @@ impl server::Handler for Peer {
                         matches!((from.parse::<i64>(), through.parse::<i64>()),
                             (Ok(from), Ok(through)) if from >= 0 && from <= through)
                     });
+            let repeated_window = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1793521800 --until=@1793525399.999999 --unit='worker@demo.service'";
             let repeated_hour = mode == "repeated-hour"
-                && command
-                    == "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1793521800 --until=@1793525399.999999 --unit='worker@demo.service'";
+                && (command == repeated_window
+                    || command == format!("{repeated_window} --boot={PREVIOUS_JOURNAL_BOOT}"));
             let journal = preset_journal
                 || command_journal
                 || repeated_hour
@@ -1447,7 +1448,18 @@ impl server::Handler for Peer {
                 || command.starts_with("LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl "))
         {
             let journal = !command.starts_with("/bin/sh");
-            let kind = if journal { "journal" } else { "services" };
+            let pinned = self.root.join("pinned-service-output").is_file()
+                && command
+                    == format!(
+                        "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --unit='worker@demo.service' --boot={PREVIOUS_JOURNAL_BOOT}"
+                    );
+            let kind = if pinned {
+                "pinned-service"
+            } else if journal {
+                "journal"
+            } else {
+                "services"
+            };
             let mut trace = fs::OpenOptions::new()
                 .append(true)
                 .open(self.root.join("services-trace"))?;
@@ -1455,7 +1467,9 @@ impl server::Handler for Peer {
             if journal {
                 writeln!(trace, "{command}")?;
             }
-            if mode == "reject" || (journal && !command.ends_with("--unit='worker@demo.service'")) {
+            if mode == "reject"
+                || (journal && !pinned && !command.ends_with("--unit='worker@demo.service'"))
+            {
                 s.channel_failure(c)?;
                 return Ok(());
             }

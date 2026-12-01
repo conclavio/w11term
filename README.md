@@ -1154,6 +1154,8 @@ Run `w11term-cli compare-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle to pr
 
 Run `w11term-cli ssh-health-log --pane ID --output-file snapshot.txt` to capture logs from an already connected SSH pane. Use `--last 15m` for an elapsed window or `--today` for the Windows client's local calendar day. Pass `--command-id` and its connection generation to use the time window of a completed shell command. The capture uses a separate SSH channel and leaves the window and sidebar alone. Log entries and range bounds use the Windows client’s time zone by default, with the offset for each date. The output opens in Diagnostics and works with the offline comparison and check commands. [Capture options](CONTROL.md#capture-ssh-log-snapshots)
 
+Add `--boot BOOT_ID` to either a system journal or `--service UNIT` capture to select a Linux boot. You can pass the boot ID from a saved SSH Health history directly.
+
 Use `w11term-cli check-ssh-logs` in CI to limit new or missing messages and increases or decreases in message frequency. [Exit codes and capture coverage](CONTROL.md#check-ssh-log-limits)
 
 Choose **Save reopenable log comparison** from the same menu to save one `.w11log` file with both original snapshots in the displayed Before and After order. From a script, use `w11term-cli compare-ssh-logs BEFORE AFTER --archive --output-file comparison.w11log`. The file includes the full log contents. Open it offline with **Open saved diagnostic…**, from recent diagnostics, or with `w11term --open-health-log-comparison PATH`. You can still open a changed message in its source snapshot. [Bundle options](CONTROL.md#save-an-ssh-log-comparison-bundle)

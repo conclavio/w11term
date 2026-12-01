@@ -7651,6 +7651,10 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
         ("services-mode", "ok"),
         ("services-trace", ""),
         (
+            "pinned-service-output",
+            "2026-11-01T08:55:00+0000 recent boot-scoped service event\n",
+        ),
+        (
             "services-output",
             "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded active running Demo worker\ninstalled\nworker@demo.service enabled enabled\nend\n",
         ),
@@ -7678,11 +7682,26 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
     let journal = fs::read_to_string(root.join("system-journal-trace")).unwrap();
     let ranges = fs::read_to_string(root.join("log-history-trace")).unwrap();
     assert_eq!(journal.lines().count(), 1);
-    assert_eq!(ranges.lines().count(), 8);
+    assert_eq!(ranges.lines().count(), 9);
     for line in journal.lines().chain(ranges.lines()) {
         let (channel, _) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell.trim());
     }
+    let recent = fs::read_to_string(root.join("services-trace")).unwrap();
+    let mut lines = recent.lines();
+    let channel = lines
+        .find_map(|line| line.strip_prefix("pinned-service "))
+        .unwrap();
+    assert_ne!(channel, shell.trim());
+    assert_eq!(
+        lines.next().unwrap(),
+        format!(
+            "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --unit='worker@demo.service' --boot={PREVIOUS_JOURNAL_BOOT}"
+        )
+    );
+    assert!(ranges.lines().any(|line| line.ends_with(&format!(
+        " --since=@1793521800 --until=@1793525399.999999 --unit='worker@demo.service' --boot={PREVIOUS_JOURNAL_BOOT}"
+    ))));
     let header = w11term::ssh::health::log_snapshot::Header::read(&mut std::io::BufReader::new(
         fs::File::open(state.path().join("journal snapshot.txt")).unwrap(),
     ))
@@ -7691,6 +7710,16 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
         header.severity,
         w11term::ssh::health::JournalSeverity::Warning
     );
+    use w11term::ssh::health::log_snapshot::Scope;
+    for (name, is_range) in [("pinned recent.txt", false), ("pinned range.txt", true)] {
+        let header = w11term::ssh::health::log_snapshot::Header::read(
+            &mut std::io::BufReader::new(fs::File::open(state.path().join(name)).unwrap()),
+        )
+        .unwrap();
+        assert_eq!(header.source, "Systemd journal for worker@demo.service");
+        assert_eq!(header.boot.unwrap().as_str(), PREVIOUS_JOURNAL_BOOT);
+        assert_eq!(matches!(header.scope, Scope::Range(_)), is_range);
+    }
     server.abort();
 }
 

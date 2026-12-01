@@ -16,6 +16,7 @@ pub(super) const HELP: &str = concat!(
     "[--severity all|notice|warning|error|critical] [--boot BOOT_ID] ",
     "[--from TIME --before TIME | --last DURATION | --today | --command-id ID] ",
     "[--original-timestamps]\n",
+    "Use --boot with --journal or --service. --severity applies to the system journal.\n",
     "Use an elapsed duration such as 15m, 2h, or 1d."
 );
 
@@ -55,7 +56,10 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
             "--journal" | "--service" | "--container" => {
                 ensure!(source.is_none(), "Choose one SSH log source");
                 source = Some(match flag.as_str() {
-                    "--service" => Source::Service { unit: value()? },
+                    "--service" => Source::Service {
+                        unit: value()?,
+                        boot: None,
+                    },
                     "--container" => Source::Container { id: value()? },
                     _ => Source::Journal {
                         severity: JournalSeverity::All,
@@ -90,10 +94,15 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
             severity: severity.unwrap_or_default(),
             boot,
         },
-        Some(source) => {
+        Some(Source::Service { unit, .. }) => {
+            ensure!(severity.is_none(), "--severity requires the system journal");
+            Source::Service { unit, boot }
+        }
+        Some(source @ Source::Container { .. }) => {
+            ensure!(severity.is_none(), "--severity requires the system journal");
             ensure!(
-                severity.is_none() && boot.is_none(),
-                "--severity and --boot require the system journal"
+                boot.is_none(),
+                "--boot requires the system or service journal"
             );
             source
         }
@@ -219,6 +228,8 @@ mod tests {
                 "log.txt",
                 "--service",
                 "worker@demo.service",
+                "--boot",
+                "9bad41f7-3825-4cc5-b7e9-28eba53a1615",
                 "--from",
                 "2026-11-01 01:30:00 -07:00",
                 "--before",
@@ -234,6 +245,10 @@ mod tests {
         assert_eq!(value["pane"], 8);
         assert_eq!(value["connection_generation"], 7);
         assert_eq!(value["options"]["source"]["unit"], "worker@demo.service");
+        assert_eq!(
+            value["options"]["source"]["boot"],
+            "9bad41f7-3825-4cc5-b7e9-28eba53a1615"
+        );
         assert_eq!(value["options"]["original_timestamps"], true);
         let range = &value["options"]["range"];
         assert_eq!(
@@ -245,12 +260,20 @@ mod tests {
 
     #[test]
     fn rejects_invalid_sources_and_partial_ranges() {
+        let container_id = "a".repeat(64);
         for extra in [
             vec!["--service", "worker;other.service"],
             vec!["--container", "aabbcc"],
             vec!["--service", "worker@.service"],
             vec!["--journal", "--container", "aabbcc"],
             vec!["--service", "worker.service", "--severity", "warning"],
+            vec!["--service", "worker.service", "--boot", "previous"],
+            vec![
+                "--container",
+                container_id.as_str(),
+                "--boot",
+                "9bad41f738254cc5b7e928eba53a1615",
+            ],
             vec!["--from", "2026-11-01T08:30:00Z"],
             vec!["--today", "--last", "15m"],
             vec!["--today", "--from", "2026-11-01T08:30:00Z"],

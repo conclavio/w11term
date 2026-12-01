@@ -86,6 +86,24 @@ try {
         if (($serviceText -split '\r?\n') -cnotcontains $entry) { throw "Missing service line '$entry'" }
     }
 
+    $boot = '9bad41f738254cc5b7e928eba53a1615'
+    $recent = Join-Path $State 'pinned recent.txt'
+    $null = Capture $recent @('--boot',$boot,'--service','worker@demo.service','--original-timestamps')
+    $recentLines = [IO.File]::ReadAllLines($recent)
+    if ($recentLines -cnotcontains "Journal boot${dot}$boot" -or $recentLines -cnotcontains 'Recent entries' -or
+        $recentLines -cnotcontains '2026-11-01T08:55:00+0000 recent boot-scoped service event') {
+        throw 'The recent service snapshot lost its captured boot or log data'
+    }
+    $pinnedRange = Join-Path $State 'pinned range.txt'
+    $null = Capture $pinnedRange @('--service','worker@demo.service','--boot','9BAD41F7-3825-4CC5-B7E9-28EBA53A1615',
+        '--from','2026-11-01 01:30:00 -07:00','--before','2026-11-01 01:30:00 -08:00','--original-timestamps')
+    $pinnedLines = [IO.File]::ReadAllLines($pinnedRange)
+    if ($pinnedLines -cnotcontains "Journal boot${dot}$boot" -or
+        $pinnedLines -cnotcontains "From $from${dot}Before $before" -or
+        $pinnedLines -cnotcontains '2026-11-01T08:50:00+0000 historical service event') {
+        throw 'The ranged service snapshot lost its captured boot, range, or log data'
+    }
+
     $docker = Join-Path $State 'docker.txt'
     $id = 'a' * 64
     $invariant = [Globalization.CultureInfo]::InvariantCulture

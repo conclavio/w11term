@@ -21,9 +21,18 @@ impl JournalBootId {
             value.len() == 32
                 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
                 && value.bytes().any(|byte| byte != b'0'),
-            "Invalid system journal boot ID"
+            "Invalid journal boot ID"
         );
         Ok(Self(value.to_ascii_lowercase()))
+    }
+
+    pub(super) fn parse_input(value: &str) -> Result<Self> {
+        if value.len() == 36
+            && let Some(id) = Self::from_kernel_id(&value.to_ascii_lowercase())
+        {
+            return Ok(id);
+        }
+        Self::parse(value)
     }
 
     pub fn as_str(&self) -> &str {
