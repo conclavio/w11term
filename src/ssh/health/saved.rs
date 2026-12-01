@@ -1,4 +1,4 @@
-use super::Report;
+use super::{BlockIoTiming, Report};
 use crate::diagnostic_history::Kind;
 use crate::diagnostic_text::{bytes, safe_text, ssh_endpoint};
 use anyhow::{Context, Result, ensure};
@@ -128,6 +128,7 @@ struct DiskInterval {
     read_bytes_per_second: u64,
     write_bytes_per_second: u64,
     busy_percent: u8,
+    timing: Option<BlockIoTiming>,
 }
 
 #[derive(Deserialize)]
@@ -531,12 +532,17 @@ impl Snapshot {
                 let io = disk.interval.as_ref().map_or_else(
                     || "Interval unavailable".into(),
                     |interval| {
-                        format!(
+                        let mut text = format!(
                             "{}% busy · Read {}/s · Write {}/s",
                             interval.busy_percent,
                             bytes(interval.read_bytes_per_second),
                             bytes(interval.write_bytes_per_second)
-                        )
+                        );
+                        if let Some(timing) = interval.timing {
+                            text.push('\n');
+                            text.push_str(&timing.summary());
+                        }
+                        text
                     },
                 );
                 (

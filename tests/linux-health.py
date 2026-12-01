@@ -136,14 +136,20 @@ class HealthProbe(unittest.TestCase):
             lines = subprocess.run(
                 ["/bin/sh"], input=probe, capture_output=True, check=True, timeout=7
             ).stdout.splitlines()
+            stats.write_bytes(b" 259 0 nvme0n1 10 21 123 1 44 7 456 43 3 789 invalid\n")
+            partial = subprocess.run(
+                ["/bin/sh"], input=probe, capture_output=True, check=True, timeout=7
+            ).stdout.splitlines()
             stats.unlink()
             missing = subprocess.run(
                 ["/bin/sh"], input=probe, capture_output=True, check=True, timeout=7
             ).stdout.splitlines()
-        self.assertIn(b"block-io\t259\t0\tnvme0n1\t71\t123\t456\t789\t3", lines)
-        self.assertIn(b"block-io\t259\t1\tnvme0n1p1\t71\t30\t70\t110\t9", lines)
+        self.assertIn(b"block-io\t259\t0\tnvme0n1\t71\t123\t456\t789\t3\t10\t1\t44\t43\t99", lines)
+        self.assertIn(b"block-io\t259\t1\tnvme0n1p1\t71\t30\t70\t110\t9\t1\t4\t5\t8\t11", lines)
         uptime = next(line.split(b"\t")[1] for line in lines if line.startswith(b"uptime\t"))
         self.assertIn(b"block-io-end\t" + uptime + b"\tcomplete", lines)
+        self.assertIn(b"block-io\t259\t0\tnvme0n1\t71\t123\t456\t789\t3", partial)
+        self.assertTrue(any(line.startswith(b"block-io-end\t") and line.endswith(b"\tpartial") for line in partial))
         self.assertEqual(missing[-1], b"end")
         self.assertFalse(any(line.startswith(b"block-io") for line in missing))
 

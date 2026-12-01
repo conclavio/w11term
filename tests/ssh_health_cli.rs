@@ -1004,8 +1004,30 @@ fn reports_deltas_and_coverage_without_starting_w11term() {
         "interfaces": [{"name": "eth0", "receive_bytes_per_second": 0,
             "packet_problems": {"state": "unavailable"}}]
     });
+    let mut after = sample(8, timestamp);
+    for (snapshot, timing) in [
+        (
+            &mut before,
+            json!({"read_wait_micros": 8333, "average_queue_thousandths": 2500}),
+        ),
+        (
+            &mut after,
+            json!({"read_wait_micros": 16000, "write_wait_micros": 0, "average_queue_thousandths": 0}),
+        ),
+    ] {
+        snapshot["block_io"] = json!({
+            "partial": false,
+            "devices": [{
+                "name": "nvme0n1", "device_number": "259:0", "in_flight": 0,
+                "interval": {
+                    "read_bytes_per_second": 2048, "write_bytes_per_second": 4096,
+                    "busy_percent": 60, "timing": timing
+                }
+            }]
+        });
+    }
     write(&directory.path().join("before file.json"), &before);
-    write(&directory.path().join("after.json"), &sample(8, timestamp));
+    write(&directory.path().join("after.json"), &after);
 
     let full = compare(directory.path(), &["before file.json", "after.json"]);
     assert!(
@@ -1037,6 +1059,9 @@ fn reports_deltas_and_coverage_without_starting_w11term() {
     assert!(changed.contains("Before 6.0 MiB · After 8.0 MiB · Change +2.0 MiB"));
     assert!(changed.contains("RX · Before 0 B/s · After Unavailable"));
     assert!(changed.contains("Reported only in Before"));
+    assert!(changed.contains("Read wait · Before 8.333 ms · After 16.000 ms · Change +7.667 ms"));
+    assert!(changed.contains("Write wait · Before Unavailable · After 0.000 ms"));
+    assert!(changed.contains("Avg queue · Before 2.500 · After 0.000 · Change −2.500"));
     assert!(!changed.contains("Swap total"));
     assert!(!changed.contains("## CPU"));
 

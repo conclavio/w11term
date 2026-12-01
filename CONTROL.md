@@ -2213,6 +2213,8 @@ $comparisonExit = $LASTEXITCODE
 
 ### Collect an SSH Health snapshot
 
+When the host supplies comparable timing counters, each block device's `interval.timing` object includes `read_wait_micros` and `write_wait_micros` for completed requests, and `average_queue_thousandths` for the mean requests in flight over the interval. Unavailable readings are `null`, including wait times when no request of that direction completed. Older snapshots and intervals without any timing omit the object.
+
 Run `w11term-cli ssh-health-snapshot --pane ID [--connection-generation N] [--processes] [--process-io] [--output-file PATH]` against a connected Linux SSH pane. The command takes two bounded readings on sibling SSH channels and waits one second between them. The interactive pane remains available and the command leaves focus and the sidebar alone. Add `--processes` to include process CPU and resident memory, or use `--process-io` to include those readings and process storage I/O.
 
 The reply includes `pane` and `connection_generation`. It includes the versioned `snapshot` object by default. With `--output-file`, it writes the snapshot to a new JSON file and returns `snapshot_path`. The file opens in the SSH Health viewer and uses Windows-local offsets for both sample timestamps. A requested generation must match the pane's current authenticated connection. Closing or replacing that connection interrupts collection.

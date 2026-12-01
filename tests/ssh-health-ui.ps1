@@ -67,8 +67,10 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced) {
     $inFlight = if ($Second -or $Cooled) { 2 } else { 7 }
     $seq = if ($Second -or $Cooled) { 22 } else { 20 }
     $nvmeSequence = if ($Replaced) { 16 } else { 15 }
+    $timing = if ($Second -or $Cooled) { @(13,125,27,284,23125) } else { @(10,100,20,200,10000) }
+    $timingFields = $timing -join $tick
     $lines += @(
-        "block-io${tick}259${tick}0${tick}nvme0n1${tick}${nvmeSequence}${tick}${readSectors}${tick}${writtenSectors}${tick}${busyMs}${tick}${inFlight}",
+        "block-io${tick}259${tick}0${tick}nvme0n1${tick}${nvmeSequence}${tick}${readSectors}${tick}${writtenSectors}${tick}${busyMs}${tick}${inFlight}${tick}${timingFields}",
         "block-io${tick}8${tick}0${tick}sda${tick}18${tick}0${tick}0${tick}0${tick}0",
         "block-io${tick}8${tick}16${tick}sdb${tick}${seq}${tick}${readSectors}${tick}${writtenSectors}${tick}${busyMs}${tick}3",
         "block-io-end${tick}${sampleTime}${tick}complete"
@@ -192,6 +194,7 @@ try {
         (Find-Element "3 devices${dot}Busiest 60%") -and
             (Find-Element "nvme0n1${dot}60% busy${dot}2 in flight") -and
             (Find-Element "nvme0n1${dot}Read 2.0 KiB/s${dot}Write 4.0 KiB/s") -and
+            (Find-Element "nvme0n1${dot}Read wait 8.333 ms${dot}Write wait 12.000 ms${dot}Avg queue 2.500") -and
             (Find-Element "sda${dot}0% busy${dot}0 in flight") -and
             (Find-Element "sdb${dot}$measuringIo${dot}3 in flight")
     }

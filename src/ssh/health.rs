@@ -14,7 +14,8 @@ mod log_range;
 pub mod log_snapshot;
 mod network;
 pub use block_io::{
-    BlockDeviceReading, BlockIoSample, BlockIoUsage, MAX_DEVICES as MAX_BLOCK_DEVICES,
+    BlockDeviceReading, BlockIoSample, BlockIoTiming, BlockIoUsage,
+    MAX_DEVICES as MAX_BLOCK_DEVICES,
 };
 pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
 pub use disk::{RemotePath, Usage as DiskUsage};

@@ -484,6 +484,13 @@ try {
     Set-NativeExpansion 'CPU' $true
     $null = Wait-Until 'loaded per-core values are accessible' { Find-Element 'CPU 0' }
     Set-NativeExpansion 'CPU' $false
+    Set-NativeExpansion 'Disk I/O' $true
+    $null = Wait-Until 'the reopened snapshot shows disk timing' {
+        Get-NativeTextLabels | Where-Object {
+            $_.Contains("Read wait 8.333 ms${dot}Write wait 12.000 ms${dot}Avg queue 2.500")
+        }
+    }
+    Set-NativeExpansion 'Disk I/O' $false
     Set-NativeExpansion 'Processes' $true
     $null = Wait-Until 'the saved process CPU reading and partial coverage are visible' {
         (Find-Element 'worker (PID 42)') -and

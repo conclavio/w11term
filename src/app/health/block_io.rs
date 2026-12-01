@@ -1,5 +1,5 @@
 use super::*;
-use w11term::ssh::health::{BlockIoSample, BlockIoUsage};
+use w11term::ssh::health::{BlockIoSample, BlockIoTiming, BlockIoUsage};
 
 const UNAVAILABLE: &str = "Device counters unavailable";
 
@@ -7,6 +7,7 @@ struct Row {
     id: disk::Device,
     name: String,
     usage: Option<BlockIoUsage>,
+    timing: Option<BlockIoTiming>,
     in_flight: u32,
     mounted: bool,
 }
@@ -48,6 +49,12 @@ impl Row {
             caption(&self.name),
             caption(&activity).automation_name(format!("{} · {activity}", self.name)),
             rate,
+            self.timing.map_or_else(View::empty, |timing| {
+                let text = timing.summary();
+                caption(&text)
+                    .automation_name(format!("{} · {text}", self.name))
+                    .into()
+            }),
         ));
         let mounts = if self.mounted {
             let device = self.id.clone();
@@ -126,6 +133,7 @@ impl Rows {
                 },
                 name: diagnostics::safe_text(&String::from_utf8_lossy(reading.name)),
                 usage: reading.usage,
+                timing: reading.timing,
                 in_flight: reading.in_flight,
                 mounted: mounts.for_device(reading.identifier).is_some(),
             })

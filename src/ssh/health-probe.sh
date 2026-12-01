@@ -56,8 +56,14 @@ awk 'function network(    path, line, scan, row, separator, name, counters, inde
                  if ((getline seq < seq_path) <= 0 || seq !~ /^[0-9]+$/) seq = 0
              }
              close(seq_path)
-             printf "block-io\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+             printf "block-io\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s",
                  fields[1], fields[2], fields[3], seq, fields[6], fields[10], fields[13], fields[12]
+             if (fields[4] ~ /^[0-9]+$/ && fields[7] ~ /^[0-9]+$/ &&
+                 fields[8] ~ /^[0-9]+$/ && fields[11] ~ /^[0-9]+$/ && fields[14] ~ /^[0-9]+$/)
+                 printf "\t%s\t%s\t%s\t%s\t%s", fields[4], fields[7], fields[8], fields[11], fields[14]
+             else
+                 status = "partial"
+             print ""
          }
          close(path)
          if (row > 0 || scan == 0)

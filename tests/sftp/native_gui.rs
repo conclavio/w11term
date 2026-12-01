@@ -803,7 +803,7 @@ async fn native_ssh_health_snapshot_freezes_the_current_measurements() {
         "cpu\tcpu\t50\t0\t0\t150\ncpu\tcpu0\t50\t0\t0\t150\n",
         "memory\tMemTotal\t8192\nmemory\tMemFree\t4096\nmemory\tMemAvailable\t6144\n",
         "network\teth0\t2\t1024\t2048\t1\t3\t5\t7\nnetwork-end\t100.25\tcomplete\n",
-        "block-io\t259\t0\tnvme0n1\t15\t100\t200\t8000\t7\nblock-io-end\t100.25\tcomplete\n",
+        "block-io\t259\t0\tnvme0n1\t15\t100\t200\t8000\t7\t10\t100\t20\t200\t10000\nblock-io-end\t100.25\tcomplete\n",
         "end\n"
     );
     let selected = [
@@ -820,7 +820,7 @@ async fn native_ssh_health_snapshot_freezes_the_current_measurements() {
         concat!(
             "space\t10240\t5120\t5120\t/data archive\n",
             "network\teth0\t2\t11776\t2048\t3\t10\t5\t10\nnetwork-end\t105.50\tcomplete\n",
-            "block-io\t259\t0\tnvme0n1\t15\t121\t242\t11150\t2\nblock-io-end\t105.50\tcomplete\n",
+            "block-io\t259\t0\tnvme0n1\t15\t121\t242\t11150\t2\t13\t125\t27\t284\t23125\nblock-io-end\t105.50\tcomplete\n",
             "end\n"
         )
         .as_bytes(),
@@ -882,7 +882,12 @@ async fn native_ssh_health_snapshot_freezes_the_current_measurements() {
         json!({
             "read_bytes_per_second": 2048,
             "write_bytes_per_second": 4096,
-            "busy_percent": 60
+            "busy_percent": 60,
+            "timing": {
+                "read_wait_micros": 8333,
+                "write_wait_micros": 12000,
+                "average_queue_thousandths": 2500
+            }
         })
     );
     let network = &report["network"]["interfaces"][0];
