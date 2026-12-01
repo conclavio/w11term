@@ -21,6 +21,7 @@ $beforeFrom = '2026-11-01 01:30:00 -07:00'
 $beforeUntil = '2026-11-01 01:31:00 -07:00'
 $afterFrom = '2026-11-01 01:30:00 -08:00'
 $afterUntil = '2026-11-01 01:31:00 -08:00'
+$matchWindows = "Match run windows$ellipsis"
 
 function Click-Ready([string]$Name) {
     $scroll = @{ scroll = $null }
@@ -71,8 +72,10 @@ try {
     Click-Ready 'Inspect service worker@demo.service'
     Click-Ready 'Recent service runs'
     $null = Wait-Until 'a single run can be selected on both sides' {
+        $match = Find-Element $matchWindows $button
         (Get-Selection 'Before service run') -like "*$current" -and
-            (Get-Selection 'After service run') -like "*$current" -and !(Can-Compare)
+            (Get-Selection 'After service run') -like "*$current" -and !(Can-Compare) -and
+            $match -and !$match.Current.IsEnabled
     }
     $beforeLabel = Window-Label $beforeFrom $beforeUntil
     $afterLabel = Window-Label $afterFrom $afterUntil
@@ -133,6 +136,33 @@ try {
             !(Find-Element 'Filter peer services') -and (Can-Compare)
     }
     Select-NativeComboItem 'After service run' $earlierChoice -Close
+    $null = Wait-Until 'the older peer run is selected for the preset' {
+        (Get-Selection 'After service run') -ceq $earlierChoice
+    }
+    Click-Ready $matchWindows
+    Invoke-Button (Wait-Until 'first-minute preset' {
+        Find-Element 'First minute' ([System.Windows.Automation.ControlType]::MenuItem) -Visible
+    })
+    $presetBeforeLabel = Window-Label '2026-07-01T00:05:00Z' '2026-07-01T00:06:00Z'
+    $presetAfterLabel = Window-Label '2026-01-01T00:04:35Z' '2026-01-01T00:05:35Z'
+    $null = Wait-Until 'the preset anchors each window to its own first listed entry' {
+        (Find-Element $presetBeforeLabel) -and (Find-Element $presetAfterLabel) -and (Can-Compare)
+    }
+    Click-Ready 'Compare run journals'
+    $null = Wait-Until 'the preset result displays the peer change and both ranges' {
+        (Find-Element $presetBeforeLabel) -and (Find-Element $presetAfterLabel) -and
+            (Find-Element 'peer first minute failed')
+    }
+    Select-NativeComboItem 'Log change category' 'Missing messages' -Close
+    $null = Wait-Until 'the preset result includes the baseline entry' {
+        Find-Element 'baseline first minute complete'
+    }
+    Click-Ready 'Back to service runs'
+    $null = Wait-Until 'Back restores both preset windows' {
+        (Find-Element $presetBeforeLabel) -and (Find-Element $presetAfterLabel)
+    }
+    Edit-Window 'Before' $beforeFrom $beforeUntil
+    Click-Ready 'Apply Before window'
     Edit-Window 'After' $afterUntil $afterFrom
     Click-Ready 'Apply After window'
     $null = Wait-Until 'a reversed window reports a validation error in the editor' {
@@ -164,8 +194,9 @@ try {
     $null = Control @('restart','--pane',"$peer",'--exit-token',"$token")
     $null = Control @('wait-ssh-connected','--pane',"$peer",'--after-generation',"$generation",'--timeout','15')
     $null = Wait-Until 'comparison stays disabled until the new peer generation is loaded' {
+        $match = Find-Element $matchWindows $button
         !(Can-Compare) -and (Find-Element 'The After pane disconnected or reconnected. Load its service runs again.') -and
-            !(Find-Element 'Filter peer services')
+            !(Find-Element 'Filter peer services') -and $match -and !$match.Current.IsEnabled
     }
     Click-Ready 'Find peer services'
     $null = Wait-Until 'finding services reloads the catalog on the replacement connection' {

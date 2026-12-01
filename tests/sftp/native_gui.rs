@@ -8175,16 +8175,18 @@ async fn native_ssh_health_compares_service_runs_with_a_peer() {
         "Id=worker@canonical.service\nNames=worker@canonical.service worker@demo.service\nLoadState=loaded\nActiveState=active\nSubState=running\nInvocationID=0123456789abcdef0123456789abcdef\n",
     )
     .unwrap();
-    let run = json!({"__REALTIME_TIMESTAMP":"1782864300000000","_SYSTEMD_INVOCATION_ID":CURRENT_INVOCATION});
+    let run = json!({"__REALTIME_TIMESTAMP":"1782864300012345","_SYSTEMD_INVOCATION_ID":CURRENT_INVOCATION});
+    let later = json!({"__REALTIME_TIMESTAMP":"1782864450000000","_SYSTEMD_INVOCATION_ID":CURRENT_INVOCATION});
     let earlier = json!({"__REALTIME_TIMESTAMP":"1767225900000000","_SYSTEMD_INVOCATION_ID":OLDER_INVOCATION});
+    let first_earlier = json!({"__REALTIME_TIMESTAMP":"1767225875123456","_SYSTEMD_INVOCATION_ID":OLDER_INVOCATION});
     fs::write(
         before_root.join("service-runs-output"),
-        format!("records\n{run}\n"),
+        format!("records\n{later}\n{run}\n"),
     )
     .unwrap();
     fs::write(
         peer_root.join("service-runs-output"),
-        format!("records\n{run}\n{earlier}\n"),
+        format!("records\n{later}\n{run}\n{earlier}\n{first_earlier}\n"),
     )
     .unwrap();
     for root in [before_root, peer_root] {
@@ -8202,14 +8204,29 @@ async fn native_ssh_health_compares_service_runs_with_a_peer() {
         .replace("worker@canonical.service", "worker@peer.service");
     let before_range = format!("--since=@1793521800 --until=@1793521859.999999{filter}");
     let after_range = format!("--since=@1793525400 --until=@1793525459.999999{peer_filter}");
-    for (root, command, line) in [
-        (before_root, &before_range, "baseline window complete\n"),
-        (peer_root, &after_range, "peer window failed\n"),
+    let before_first = format!("--since=@1782864300 --until=@1782864359.999999{filter}");
+    let after_first = format!("--since=@1767225875 --until=@1767225934.999999{peer_filter}");
+    for (root, window, first) in [
+        (
+            before_root,
+            (&before_range, "baseline window complete\n"),
+            (&before_first, "baseline first minute complete\n"),
+        ),
+        (
+            peer_root,
+            (&after_range, "peer window failed\n"),
+            (&after_first, "peer first minute failed\n"),
+        ),
     ] {
         fs::write(root.join("log-history-mode"), "journal-windows").unwrap();
         fs::write(root.join("log-history-trace"), "").unwrap();
-        fs::write(root.join("log-history-journal-windows"), command).unwrap();
-        fs::write(root.join("log-history-journal-window-0"), line).unwrap();
+        fs::write(
+            root.join("log-history-journal-windows"),
+            format!("{}\n{}", window.0, first.0),
+        )
+        .unwrap();
+        fs::write(root.join("log-history-journal-window-0"), window.1).unwrap();
+        fs::write(root.join("log-history-journal-window-1"), first.1).unwrap();
     }
 
     let state = tempfile::tempdir().unwrap();
@@ -8226,9 +8243,15 @@ async fn native_ssh_health_compares_service_runs_with_a_peer() {
     .unwrap();
     drive_gui("ssh-service-run-peer-ui.ps1", state.path());
 
-    for (root, inventories, reads, range, ranges, recent) in [
-        (before_root, 1, 1, &before_range, 2, 1),
-        (peer_root, 3, 3, &after_range, 1, 0),
+    for (root, inventories, reads, ranges, recent) in [
+        (
+            before_root,
+            1,
+            1,
+            [&before_range, &before_first, &before_range].as_slice(),
+            1,
+        ),
+        (peer_root, 3, 3, [&after_first, &after_range].as_slice(), 0),
     ] {
         let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
         let list = fs::read_to_string(root.join("service-runs-trace")).unwrap();
@@ -8262,8 +8285,8 @@ async fn native_ssh_health_compares_service_runs_with_a_peer() {
             assert!(query.ends_with(&filter), "{query}");
         }
         let windows = fs::read_to_string(root.join("log-history-trace")).unwrap();
-        assert_eq!(windows.lines().count(), ranges, "{windows}");
-        for line in windows.lines() {
+        assert_eq!(windows.lines().count(), ranges.len(), "{windows}");
+        for (line, range) in windows.lines().zip(ranges) {
             let (channel, query) = line.split_once(' ').unwrap();
             assert!(!shell.lines().any(|pty| channel == pty));
             assert!(query.ends_with(range.as_str()), "{query}");

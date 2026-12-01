@@ -1,6 +1,6 @@
-use self::windows::{Edit, Side, Window};
+use self::windows::{Edit, Preset, Side, Window};
 use super::*;
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 
 mod catalog;
 mod windows;
@@ -48,6 +48,7 @@ pub enum Change {
     FindPeerServices(PeerChoice),
     Catalog(catalog::Update),
     Window(Side, Edit),
+    MatchWindows(Preset),
 }
 
 impl Peer {
@@ -235,6 +236,13 @@ impl Picker {
                 }
             }
             Change::Window(side, edit) => self.edit_window(side, edit),
+            Change::MatchWindows(preset) => {
+                if let Some(ranges) = self.matched_ranges(preset) {
+                    for (window, range) in self.windows.iter_mut().zip(ranges) {
+                        window.set_range(range);
+                    }
+                }
+            }
             Change::Unit(_)
             | Change::LoadPeer(_)
             | Change::FindPeerServices(_)
@@ -250,6 +258,23 @@ impl Picker {
         }
     }
 
+    fn observed_span(&self, side: Side) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+        let (list, selected) = self.choices(side);
+        let run = list?.runs.iter().find(|run| Some(&run.id) == selected)?;
+        Some((run.first, run.last))
+    }
+
+    fn matched_ranges(&self, preset: Preset) -> Option<[LogRange; 2]> {
+        if self.peer.is_none() && self.selected[0] == self.selected[1] {
+            return None;
+        }
+        let range = |side| {
+            let (first, _) = self.observed_span(side)?;
+            preset.range(first)
+        };
+        Some([range(Side::Before)?, range(Side::After)?])
+    }
+
     pub(super) fn editing_window(&self) -> bool {
         self.windows.iter().any(Window::editing)
     }
@@ -260,14 +285,11 @@ impl Picker {
         }
         let mut initial = None;
         if matches!(edit, Edit::Open) {
-            let (list, selected) = self.choices(side);
-            let Some(run) =
-                list.and_then(|list| list.runs.iter().find(|run| Some(&run.id) == selected))
-            else {
+            let Some((first, last)) = self.observed_span(side) else {
                 return;
             };
-            initial = DateTime::from_timestamp(run.first.timestamp(), 0)
-                .zip(DateTime::from_timestamp(run.last.timestamp() + 1, 0))
+            initial = DateTime::from_timestamp(first.timestamp(), 0)
+                .zip(DateTime::from_timestamp(last.timestamp() + 1, 0))
                 .and_then(|(from, until)| LogRange::new(from, until).ok());
         }
         self.windows[side.index()].update(edit, initial);
@@ -507,6 +529,12 @@ impl Picker {
             before,
             peer_fields,
             after,
+            Preset::menu(
+                &self.visit,
+                Preset::OPTIONS
+                    .map(|preset| !locked && peer_ready && self.matched_ranges(preset).is_some()),
+                ctx,
+            ),
             journal_severity_combo(self.severity)
                 .automation_name("Service run severity")
                 .horizontal_alignment(HorizontalAlignment::Stretch)
