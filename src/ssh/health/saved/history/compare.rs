@@ -291,6 +291,13 @@ impl Comparison {
         &self.archive
     }
 
+    pub fn history(&self, side: Side) -> &SavedHistory {
+        match side {
+            Side::Before => &self.before,
+            Side::After => &self.after,
+        }
+    }
+
     pub fn same_endpoint(&self) -> bool {
         self.before.endpoint == self.after.endpoint
     }

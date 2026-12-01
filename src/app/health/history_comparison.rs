@@ -1,6 +1,9 @@
 use super::*;
 use super::{report::RecordedHistory, resource_history::saved_view};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 use w11term::{
     diagnostic_history::Kind,
     diagnostic_text::signed_delta,
@@ -14,6 +17,7 @@ use w11term::{
 };
 
 mod budgets;
+mod peak_journal;
 
 pub(super) const TITLE: &str = "SSH Health history comparison";
 const SWAP: &str = "Swap Before and After histories";
@@ -31,6 +35,7 @@ pub enum Action {
     Change(Arc<()>, Change),
     Save(Arc<()>, Export),
     SaveDiskBudget(Arc<()>, Arc<budgets::Request>),
+    OpenPeakJournal(peak_journal::Request),
 }
 
 pub enum Export {
@@ -62,7 +67,18 @@ impl State {
         }
     }
 
-    pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn renew_log_visit(&mut self) {
+        if let Self::Ready(browser) = self {
+            browser.visit = Arc::new(());
+        }
+    }
+
+    pub(super) fn view(
+        &self,
+        export_idle: bool,
+        session: Option<&Session>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let mut back = None;
         let (body, action) = match self {
             Self::Loading(_) => (caption("Opening SSH Health histories…").into(), None),
@@ -103,7 +119,7 @@ impl State {
                             }),
                         ),
                     ));
-                (browser.view(export_idle, ctx), Some(actions))
+                (browser.view(export_idle, session, ctx), Some(actions))
             }
         };
         Grid::new()
@@ -157,6 +173,7 @@ pub struct Browser {
     page: usize,
     selected: Option<usize>,
     list_revision: u64,
+    budget_draft: Arc<Mutex<budgets::Draft>>,
 }
 
 impl Browser {
@@ -187,6 +204,7 @@ impl Browser {
             page: 0,
             selected: None,
             list_revision: 0,
+            budget_draft: Arc::default(),
         };
         browser.refilter();
         Ok(Box::new(browser))
@@ -269,7 +287,12 @@ impl Browser {
         }
     }
 
-    fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    fn view(
+        &self,
+        export_idle: bool,
+        session: Option<&Session>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let group = self.visit.clone();
         let filter = self.visit.clone();
         let toggle = self.visit.clone();
@@ -341,13 +364,15 @@ impl Browser {
             budgets::view(
                 &self.visit,
                 &self.model,
+                &self.budget_draft,
                 self.selected_disk(),
                 self.order[0] == 1,
                 export_idle,
                 ctx,
             ),
-            self.selected
-                .map_or_else(View::empty, |id| self.selection(&self.rows[id])),
+            self.selected.map_or_else(View::empty, |id| {
+                self.selection(id, session, export_idle, ctx)
+            }),
         ))
     }
 
@@ -415,7 +440,14 @@ impl Browser {
         ))
     }
 
-    fn selection(&self, row: &Row) -> View {
+    fn selection(
+        &self,
+        id: usize,
+        session: Option<&Session>,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let row = &self.rows[id];
         let unit = row.measurement.metric.unit();
         let points = self.model.series(&row.measurement);
         let peak = points
@@ -464,9 +496,13 @@ impl Browser {
             });
             KeyedView::new(
                 label,
-                StackPanel::new()
-                    .spacing(2.0)
-                    .children((caption(&evidence), chart.unwrap_or_else(View::empty))),
+                StackPanel::new().spacing(2.0).children((
+                    caption(&evidence),
+                    session.map_or_else(View::empty, |session| {
+                        peak_journal::button(self, session, id, index, export_idle, ctx)
+                    }),
+                    chart.unwrap_or_else(View::empty),
+                )),
             )
         });
         Border::new()
@@ -815,6 +851,7 @@ impl TerminalApp {
                     ctx,
                 );
             }
+            Action::OpenPeakJournal(request) => self.open_comparison_peak_journal(request),
         }
     }
 }

@@ -420,26 +420,40 @@ impl LogDestination {
 
     pub(super) fn browser(self, range: LogRange, return_label: &'static str) -> Browser {
         let kind = match self {
-            Self::SystemJournal | Self::Service => Kind::Systemd,
+            Self::SystemJournal => {
+                return Browser::historical_system_journal(
+                    range,
+                    return_label,
+                    JournalFilter::default(),
+                );
+            }
+            Self::Service => Kind::Systemd,
             Self::Docker => Kind::Docker,
         };
-        let mut browser = Browser {
+        Browser {
             start_range: Some(range),
             return_label,
             ..Browser::new(kind)
-        };
-        if matches!(self, Self::SystemJournal) {
-            browser.direct = true;
-            browser.select_log(
-                LogSource::SystemJournal(JournalFilter::default()),
-                SYSTEM_JOURNAL.into(),
-            );
         }
-        browser
     }
 }
 
 impl Browser {
+    pub(super) fn historical_system_journal(
+        range: LogRange,
+        return_label: &'static str,
+        filter: JournalFilter,
+    ) -> Self {
+        let mut browser = Self {
+            start_range: Some(range),
+            return_label,
+            direct: true,
+            ..Self::new(Kind::Systemd)
+        };
+        browser.select_log(LogSource::SystemJournal(filter), SYSTEM_JOURNAL.into());
+        browser
+    }
+
     pub(super) fn new(kind: Kind) -> Self {
         Self {
             kind,

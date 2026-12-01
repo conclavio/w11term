@@ -2253,6 +2253,8 @@ The versioned `w11term-ssh-health-history-comparison` JSON gives each input's en
 
 Host-wide peaks can be compared across endpoints and boots. Per-core, interface, and device readings pair when the SSH endpoint and resource identity match. If the captures identify different Linux boots, the resource rows stay separate even when those identifiers match. Rows scoped to one endpoint or boot carry a `source` of `before` or `after` and a null delta. Interfaces use their raw name and index, and block devices use their raw name, number, and device sequence.
 
+The Windows comparison view offers **Journal around Before peak** and **Journal around After peak** for the selected measurement when the peak is available and the active SSH pane matches its recorded host, account, and port. Each action opens the system journal on that SSH connection in a five-minute range around the recorded peak time. Captures with a Linux boot ID limit the query to that boot. **Back to history comparison**, changing panes, or losing the connection restores the comparison, including the displayed order and disk timing budget inputs.
+
 `same_boot` is true or false when both boot IDs were captured, and null when either is unavailable. The report includes `before_boot_id` and `after_boot_id` when known. With an older capture that lacks a boot ID, comparisons still use the recorded resource identifiers and the viewer and Markdown report identify the missing boot evidence.
 
 The JSON uses `disk_read_wait` and `disk_write_wait` in `microseconds`, and `disk_average_queue` in `thousandths_of_request`. The GUI and Markdown show waits in milliseconds and queue depth in requests.

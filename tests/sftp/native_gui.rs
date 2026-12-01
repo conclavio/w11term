@@ -497,6 +497,113 @@ fn native_saved_ssh_health_history_checks_disk_timing_budgets() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens the selected SSH Health comparison peak's time and boot on the matching pane"]
+async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    fs::write(root.join("log-history-mode"), "comparison-peaks").unwrap();
+    fs::write(root.join("log-history-trace"), "").unwrap();
+    fs::write(root.join("pty-trace"), "").unwrap();
+    let windows = [
+        "--since=@1782864300 --until=@1782864599.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6001",
+        "--since=@1782864310 --until=@1782864609.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6002",
+        "--since=@1782864320 --until=@1782864619.999999 --system",
+    ];
+    fs::write(
+        root.join("log-history-comparison-windows"),
+        windows.join("\n"),
+    )
+    .unwrap();
+
+    let state = tempfile::tempdir().unwrap();
+    for (name, times, wait, boot, port) in [
+        (
+            "before.json",
+            ["2026-07-01T00:07:30.700Z", "2026-07-01T00:07:35.700Z"],
+            8333,
+            Some("0b95c6a7-b869-42c8-9a3c-061d23ac6001"),
+            ssh.port,
+        ),
+        (
+            "after.json",
+            ["2026-07-01T00:07:40.400Z", "2026-07-01T00:07:45.400Z"],
+            16000,
+            Some("0b95c6a7-b869-42c8-9a3c-061d23ac6002"),
+            ssh.port,
+        ),
+        (
+            "legacy.json",
+            ["2026-07-01T00:07:50.400Z", "2026-07-01T00:07:55.400Z"],
+            12000,
+            None,
+            ssh.port,
+        ),
+        (
+            "other-port.json",
+            ["2026-07-01T00:07:40.400Z", "2026-07-01T00:07:45.400Z"],
+            16000,
+            None,
+            ssh.port ^ 1,
+        ),
+    ] {
+        let buckets: Vec<_> = (0usize..24)
+            .map(|index| {
+                let interval = index.checked_sub(22);
+                let peaks = interval.map(|index| json!({
+                    "cpu":{"total_percent":50, "logical_cpus":[]},
+                    "memory":{}, "pressure":{"window_seconds":10},
+                    "network":{"interfaces":[]},
+                    "block_io":{"devices":[{
+                        "name":"nvme0n1", "device_number":"259:0", "device_sequence":7,
+                        "busy_percent":10, "read_bytes_per_second":2048, "write_bytes_per_second":0,
+                        "timing":{"read_wait_micros":if index == 0 { wait } else { 1000 }}
+                    }]}
+                }));
+                json!({
+                    "seconds_before_latest_interval": (23 - index) * 5,
+                    "last_sampled_at": interval.map(|index| times[index]),
+                    "peaks":peaks,
+                })
+            })
+            .collect();
+        let capture = json!({
+            "kind":"w11term-ssh-health-history", "schema_version":1,
+            "endpoint":{"host":ssh.host,"user":ssh.user,"port":port},
+            "boot_id":boot,
+            "sampled_at":times[1], "stale":false, "bucket_seconds":5, "buckets":buckets,
+        });
+        fs::write(
+            state.path().join(name),
+            serde_json::to_vec(&capture).unwrap(),
+        )
+        .unwrap();
+    }
+    drive_mixed_gui("ssh-health-comparison-peak-logs-ui.ps1", &ssh, state.path());
+
+    let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(shell.lines().count(), 1);
+    let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    let (commands, channels): (Vec<_>, std::collections::BTreeSet<_>) = trace
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            (command, channel)
+        })
+        .unzip();
+    assert_eq!(channels.len(), windows.len());
+    assert_eq!(
+        commands,
+        windows.map(|window| format!(
+            "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso {window}"
+        ))
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens the system journal around the selected process storage peak on the matching SSH pane"]
 async fn native_ssh_process_storage_peaks_open_the_matching_system_journal() {
     use std::num::NonZeroU32;

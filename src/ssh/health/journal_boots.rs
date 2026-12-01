@@ -12,6 +12,10 @@ const MAX_BOOTS: usize = 64;
 pub struct JournalBootId(String);
 
 impl JournalBootId {
+    pub fn from_kernel_id(value: &str) -> Option<Self> {
+        crate::linux_boot::valid_boot_id(value).then(|| Self(value.replace('-', "")))
+    }
+
     pub(super) fn parse(value: &str) -> Result<Self> {
         ensure!(
             value.len() == 32
