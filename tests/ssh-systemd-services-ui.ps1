@@ -3,6 +3,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $trace = Join-Path $fixture 'services-trace'
@@ -12,9 +14,12 @@ $followTrace = Join-Path $fixture 'live-log-trace'
 $followOutput = Join-Path $fixture 'live-log-output'
 
 function Click-Service([string]$Name) {
+    $scroll = @{ scroll = $null }
     Invoke-Button (Wait-Until "enabled '$Name'" {
-        $item = Find-Element $Name $button -Visible
-        if ($item -and $item.Current.IsEnabled) { $item }
+        $item = Find-Element $Name $button
+        if (!$item -or !$item.Current.IsEnabled) { return }
+        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
+        else { $item }
     })
 }
 
@@ -327,8 +332,47 @@ try {
             $text.Contains('new entry while paused') -and [regex]::Matches($text, 'appended journal entry').Count -eq 1
         }
     }
-    Click-Service 'Back to services'
+    Select-NativeComboItem 'Journal severity' 'Warnings and above' -Close
     Wait-LiveLogClose $followTrace $secondChannel
+    $null = Wait-Until 'a rejected cutoff retains and labels the unfiltered result' {
+        (Find-Element "Displayed result${dot}All severities") -and
+            (Find-Element "Previous result${dot}The server rejected the SSH exec request for SSH service journal") -and
+            (Has-JournalText 'new entry while paused')
+    }
+    [IO.File]::WriteAllText($mode, 'ok')
+    Click-Service 'Refresh service journal'
+    $null = Wait-Until 'recent service entries use the warning cutoff' {
+        (Has-JournalText 'worker: recent warning') -and !(Has-JournalText 'new entry while paused')
+    }
+    Click-Service 'Follow log'
+    $warningChannel = Wait-LiveLogChannel $followTrace 4
+    $null = Wait-Until 'the live service journal receives warnings' { Has-JournalText 'initial warning on follow' }
+    Select-NativeComboItem 'Journal severity' 'Errors and above' -Close
+    Wait-LiveLogClose $followTrace $warningChannel
+    $errorChannel = Wait-LiveLogChannel $followTrace 5
+    $null = Wait-Until 'the live service journal switches to errors' {
+        (Has-JournalText 'initial error on follow') -and !(Has-JournalText 'initial warning on follow')
+    }
+    Assert-LiveShell 'shell-during-filtered-journal-follow/'
+    Click-Service ('Time range' + [char]0x2026)
+    Wait-LiveLogClose $followTrace $errorChannel
+    $rangeValue = [System.Windows.Automation.ValuePattern]::Pattern
+    (Wait-Until 'the service journal range start' { Find-Element 'Log range from' }).GetCurrentPattern($rangeValue).SetValue('2026-07-01T00:05:00Z')
+    (Wait-Until 'the service journal range end' { Find-Element 'Log range before' }).GetCurrentPattern($rangeValue).SetValue('2026-07-01T00:10:00Z')
+    Click-Service 'Load range'
+    $null = Wait-Until 'the historical service range receives errors' {
+        (Has-JournalText 'worker: historical error') -and !(Has-JournalText 'initial error on follow')
+    }
+    $snapshot = Join-Path $State 'filtered service journal.txt'
+    Click-Service ('Save log snapshot' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH log snapshot'
+    $null = Wait-Until 'choose the filtered service journal snapshot path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $snapshot) -or
+            [FixtureDialog]::SetFilename($dialog, $snapshot, 'ssh-log-snapshot.txt')
+    }
+    $null = Wait-Until 'save the filtered service snapshot' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the filtered service snapshot was written' { [IO.File]::Exists($snapshot) }
+    Click-Service 'Back to services'
     $null = Wait-Until 'return to the same service filter' { Find-Element '1 of 4 services' }
     Click-Service 'Inspect service worker@demo.service'
     Click-Service 'Open unit file in Files'

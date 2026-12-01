@@ -7270,6 +7270,24 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         "initial journal follow line\n",
     )
     .unwrap();
+    for (name, body) in [
+        ("journal-warning-output", "worker: recent warning\n"),
+        ("journal-error-output", "worker: recent error\n"),
+        (
+            "live-log-warning-output",
+            "worker: initial warning on follow\n",
+        ),
+        ("live-log-error-output", "worker: initial error on follow\n"),
+        ("log-history-mode", "journal-windows"),
+        ("log-history-trace", ""),
+        (
+            "log-history-journal-windows",
+            "--since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service' --priority=err",
+        ),
+        ("log-history-journal-window-0", "worker: historical error\n"),
+    ] {
+        fs::write(root.join(name), body).unwrap();
+    }
     fs::write(
         root.join("services-output"),
         concat!(
@@ -7326,8 +7344,15 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             .lines()
             .filter(|line| line.starts_with("journal "))
             .count(),
-        3
+        6
     );
+    for (level, expected) in [("warning", 2), ("err", 1)] {
+        let suffix = format!("--lines=200 --unit='worker@demo.service' --priority={level}");
+        assert_eq!(
+            trace.lines().filter(|line| line.ends_with(&suffix)).count(),
+            expected,
+        );
+    }
     assert_eq!(
         trace
             .lines()
@@ -7351,7 +7376,33 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             .count(),
         2
     );
-    assert_follow_channels(root, shell, 3);
+    assert_follow_channels(root, shell, 5);
+    let live = fs::read_to_string(root.join("live-log-trace")).unwrap();
+    for level in ["warning", "err"] {
+        let suffix =
+            format!("--lines=200 --follow --unit='worker@demo.service' --priority={level}");
+        assert_eq!(
+            live.lines().filter(|line| line.ends_with(&suffix)).count(),
+            1
+        );
+    }
+    let history = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    let (channel, command) = history.trim().split_once(' ').unwrap();
+    assert_ne!(channel, shell);
+    assert!(command.ends_with(
+        "--since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service' --priority=err"
+    ));
+    use w11term::ssh::health::{
+        JournalSeverity,
+        log_snapshot::{Header, Scope},
+    };
+    let mut reader = std::io::BufReader::new(
+        fs::File::open(state.path().join("filtered service journal.txt")).unwrap(),
+    );
+    let saved = Header::read(&mut reader).unwrap();
+    assert_eq!(saved.source, "Systemd journal for worker@demo.service");
+    assert_eq!(saved.severity, JournalSeverity::Error);
+    assert!(matches!(saved.scope, Scope::Range(_)));
     assert_eq!(
         trace
             .lines()

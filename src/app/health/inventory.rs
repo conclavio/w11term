@@ -562,7 +562,12 @@ impl Browser {
     }
 
     fn change_journal_filter(&mut self, change: impl FnOnce(&mut JournalFilter)) {
-        let Some((LogSource::SystemJournal(current), _)) = &mut self.selected else {
+        let Some((
+            LogSource::SystemJournal(current)
+            | LogSource::Target(InventoryTarget::Service(_), current),
+            _,
+        )) = &mut self.selected
+        else {
             return;
         };
         let previous = current.clone();
@@ -755,6 +760,10 @@ impl Browser {
         !self.pending() && !self.history.editing()
     }
 
+    fn can_filter_journal(&self) -> bool {
+        self.can_refresh() && self.inspection.is_none() && self.action_review.is_none()
+    }
+
     fn service_dependencies(&mut self, visit: &Arc<()>, action: service_dependencies::Action) {
         use service_dependencies::Action;
         let can_open = !self.pending() && self.inspection_path.len() < MAX_DEPENDENCY_DEPTH;
@@ -895,13 +904,19 @@ impl Browser {
                 format!("up to {} recent entries", log_labels.lines)
             };
             let count = format!("{} · {scope}", log_labels.name);
-            match source {
-                LogSource::SystemJournal(filter) => {
-                    body.push(KeyedView::new("selected", caption(&count)));
-                    body.push(KeyedView::new(
-                        "journal-severity",
-                        self.severity_control(filter.severity, ctx),
-                    ));
+            let system = self.system_journal();
+            let heading = if system {
+                caption(&count).into()
+            } else {
+                detail(&name, &count)
+            };
+            body.push(KeyedView::new("selected", heading));
+            if let Some(filter) = source.journal_filter() {
+                body.push(KeyedView::new(
+                    "journal-severity",
+                    self.severity_control(filter.severity, ctx),
+                ));
+                if system {
                     body.push(KeyedView::new(
                         "journal-boots",
                         self.boots.view(
@@ -912,24 +927,25 @@ impl Browser {
                             ctx,
                         ),
                     ));
-                    if self.log.is_some() && filter != &self.loaded_filter {
-                        let mut label =
-                            format!("Displayed result · {}", self.loaded_filter.severity.label());
-                        if filter.boot != self.loaded_filter.boot {
-                            label.push_str(" · ");
-                            label.push_str(&self.boots.label(self.loaded_filter.boot.as_ref()));
-                        }
-                        body.push(KeyedView::new("displayed-filters", caption(&label)));
-                    }
+                } else if let Some(boot) = &filter.boot {
+                    body.push(KeyedView::new(
+                        "service-journal-boot",
+                        caption(&self.boots.label(Some(boot))),
+                    ));
                 }
-                LogSource::Target(target, filter) => {
-                    body.push(KeyedView::new("selected", detail(&name, &count)));
-                    if let Some(boot) = &filter.boot {
-                        body.push(KeyedView::new(
-                            "service-journal-boot",
-                            caption(&self.boots.label(Some(boot))),
-                        ));
+                if self.log.is_some() && filter != &self.loaded_filter {
+                    let mut label =
+                        format!("Displayed result · {}", self.loaded_filter.severity.label());
+                    if filter.boot != self.loaded_filter.boot {
+                        label.push_str(" · ");
+                        label.push_str(&self.boots.label(self.loaded_filter.boot.as_ref()));
                     }
+                    body.push(KeyedView::new("displayed-filters", caption(&label)));
+                }
+            }
+            match source {
+                LogSource::SystemJournal(_) => {}
+                LogSource::Target(target, _) => {
                     self.selected_target_view(&mut body, target, change_allowed, ctx);
                     if target.available()
                         && self.action_review.is_none()
@@ -942,7 +958,6 @@ impl Browser {
                     }
                 }
                 LogSource::Invocation(_, id) => {
-                    body.push(KeyedView::new("selected", detail(&name, &count)));
                     body.push(KeyedView::new(
                         "invocation-id",
                         caption(&format!("Invocation ID {}", id.as_str()))
@@ -968,16 +983,21 @@ impl Browser {
                 ));
             }
             if let Some(log) = &self.log {
-                let empty = if self.loaded_filter.boot.is_some() {
-                    if self.system_journal() {
+                let empty = match (
+                    system,
+                    self.loaded_filter.boot.is_some(),
+                    self.loaded_filter.severity != JournalSeverity::All,
+                ) {
+                    (true, true, _) => {
                         "No system journal entries match the selected boot and filters"
-                    } else {
-                        "No service journal entries match this boot"
                     }
-                } else if self.loaded_filter.severity != JournalSeverity::All {
-                    "No system journal entries match this severity"
-                } else {
-                    log_labels.empty
+                    (false, true, false) => "No service journal entries match this boot",
+                    (false, true, true) => {
+                        "No service journal entries match this boot and severity"
+                    }
+                    (true, false, true) => "No system journal entries match this severity",
+                    (false, false, true) => "No service journal entries match this severity",
+                    (_, false, false) => log_labels.empty,
                 };
                 body.extend(log.view(log_labels.name, empty, can_save, ctx));
             }
@@ -1020,7 +1040,7 @@ impl Browser {
         ComboBox::new()
             .automation_name("Journal severity")
             .horizontal_alignment(HorizontalAlignment::Stretch)
-            .is_enabled(self.can_refresh())
+            .is_enabled(self.can_filter_journal())
             .items_source(JournalSeverity::OPTIONS.map(JournalSeverity::label))
             .selected_index(
                 JournalSeverity::OPTIONS
@@ -1526,7 +1546,7 @@ impl TerminalApp {
                 browser.service_dependencies(&visit, action);
             }
             Action::JournalSeverity(visit, severity)
-                if Arc::ptr_eq(&visit, &browser.visit) && browser.can_refresh() =>
+                if Arc::ptr_eq(&visit, &browser.visit) && browser.can_filter_journal() =>
             {
                 browser.change_journal_filter(|filter| filter.severity = severity);
             }

@@ -71,6 +71,15 @@ fn system_journal_fixture(root: &Path, command: &str, base: &str) -> Option<&'st
     }
 }
 
+#[cfg(feature = "ui-smoke")]
+fn service_journal_severity(command: &str, base: &str) -> Option<&'static str> {
+    match command.strip_prefix(base)? {
+        " --priority=warning" => Some("-warning"),
+        " --priority=err" => Some("-error"),
+        _ => None,
+    }
+}
+
 const PERF_DATA_FIXTURE: &[u8] = b"PERFILE2\0\xff\r\nraw perf fixture\0";
 static CONTROL_PIPE_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const SYSCALL_FIXTURE: &[u8] =
@@ -444,6 +453,13 @@ impl server::Handler for Peer {
                 command,
                 "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow --system",
             );
+            let service_follow = "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow --unit='worker@demo.service'";
+            let service_severity =
+                service_journal_severity(command, service_follow).filter(|severity| {
+                    self.root
+                        .join(format!("live-log{severity}-output"))
+                        .is_file()
+                });
             let exact = if docker {
                 let selected = fs::read_to_string(self.root.join("docker-id"))?;
                 command
@@ -451,8 +467,8 @@ impl server::Handler for Peer {
                         "exec env LC_ALL=C docker container logs --timestamps --tail=200 --follow -- {selected}"
                     )
             } else {
-                command
-                    == "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow --unit='worker@demo.service'"
+                command == service_follow
+                    || service_severity.is_some()
                     || system.is_some()
                     || invocation
             };
@@ -468,7 +484,7 @@ impl server::Handler for Peer {
                 let suffix = if invocation {
                     "-invocation"
                 } else {
-                    system.unwrap_or_default()
+                    system.or(service_severity).unwrap_or_default()
                 };
                 let output = root.join(format!("live-log{suffix}-output"));
                 let _ = tokio::time::timeout(Duration::from_secs(20), async {
@@ -1466,11 +1482,10 @@ impl server::Handler for Peer {
                 || command.starts_with("LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl "))
         {
             let journal = !command.starts_with("/bin/sh");
+            let service_recent = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --unit='worker@demo.service'";
+            let severity = service_journal_severity(command, service_recent).unwrap_or_default();
             let pinned = self.root.join("pinned-service-output").is_file()
-                && command
-                    == format!(
-                        "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --unit='worker@demo.service' --boot={PREVIOUS_JOURNAL_BOOT}"
-                    );
+                && command == format!("{service_recent} --boot={PREVIOUS_JOURNAL_BOOT}");
             let kind = if pinned {
                 "pinned-service"
             } else if journal {
@@ -1486,7 +1501,10 @@ impl server::Handler for Peer {
                 writeln!(trace, "{command}")?;
             }
             if mode == "reject"
-                || (journal && !pinned && !command.ends_with("--unit='worker@demo.service'"))
+                || (journal
+                    && !pinned
+                    && severity.is_empty()
+                    && !command.ends_with("--unit='worker@demo.service'"))
             {
                 s.channel_failure(c)?;
                 return Ok(());
@@ -1494,7 +1512,7 @@ impl server::Handler for Peer {
             s.channel_success(c)?;
             let handle = s.handle();
             let release = self.root.join("services-release");
-            let response = fs::read(self.root.join(format!("{kind}-output")))?;
+            let response = fs::read(self.root.join(format!("{kind}{severity}-output")))?;
             tokio::spawn(async move {
                 if mode == "hold"
                     && tokio::time::timeout(Duration::from_secs(10), async {
