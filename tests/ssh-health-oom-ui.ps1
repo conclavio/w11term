@@ -130,6 +130,11 @@ try {
     if ($timedIncreases.Count -ne 1 -or $timedReport.buckets[-1].oom_increase.kills -ne 6) {
         throw 'The timed recording did not place the increase in its ending bucket'
     }
+    $check = & $Cli check-ssh-health-oom $timed --max-kills 6 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $check.outcome -cne 'passed' -or $check.observed_kills -ne 6 -or
+        $check.first_sample.oom_kills_since_boot -ne 12 -or $check.last_sample.oom_kills_since_boot -ne 18) {
+        throw "Unexpected recorded OOM budget: $($check | ConvertTo-Json -Depth 6 -Compress)"
+    }
 
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',$timed)

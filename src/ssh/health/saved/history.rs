@@ -14,6 +14,7 @@ use std::{collections::BTreeMap, num::NonZeroU64, path::Path, sync::Arc};
 
 mod archive;
 mod compare;
+pub mod oom;
 pub(super) use archive::{ARCHIVE_FILE_LIMIT, ARCHIVE_KIND};
 pub use archive::{ComparisonArchive, TIMED_RECORDING_NAME};
 pub use compare::{
@@ -39,6 +40,7 @@ pub struct Reading {
     pub cores: BTreeMap<u32, u8>,
     pub ram: Option<u8>,
     pub swap: Option<u8>,
+    pub oom_kills_since_boot: Option<u64>,
     pub oom_increase: Option<OomIncrease>,
     pub pressure: [Option<u16>; 5],
     pub network: BTreeMap<InterfaceId, (u64, u64)>,
@@ -87,6 +89,7 @@ struct Bucket {
     seconds_before_latest_interval: u64,
     last_sampled_at: Option<String>,
     peaks: Option<Peaks>,
+    oom_kills_since_boot: Option<u64>,
     oom_increase: Option<SavedOomIncrease>,
 }
 
@@ -216,6 +219,7 @@ impl SavedHistory {
                 (Some(sample), Some(peaks)) => {
                     let sampled_at = timestamp(&sample)?;
                     let mut reading = peaks.reading(number, sampled_at)?;
+                    reading.oom_kills_since_boot = bucket.oom_kills_since_boot;
                     if let Some(saved) = bucket.oom_increase {
                         let increase = OomIncrease {
                             kills: saved.kills,
@@ -230,7 +234,11 @@ impl SavedHistory {
                     }
                     measured.push(reading);
                 }
-                (None, None) if bucket.oom_increase.is_none() => (),
+                (None, None)
+                    if bucket.oom_increase.is_none() && bucket.oom_kills_since_boot.is_none() =>
+                {
+                    ()
+                }
                 _ => anyhow::bail!("A recorded SSH Health interval requires a timestamp and peaks"),
             }
         }
@@ -347,6 +355,7 @@ impl Peaks {
             cores,
             ram: self.memory.ram_used_percent.map(percent).transpose()?,
             swap: self.memory.swap_used_percent.map(percent).transpose()?,
+            oom_kills_since_boot: None,
             oom_increase: None,
             pressure,
             network,

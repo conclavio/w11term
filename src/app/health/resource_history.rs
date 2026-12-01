@@ -31,6 +31,7 @@ struct Slot {
     total: Option<u8>,
     cores: BTreeMap<u32, u8>,
     memory: MemoryUsage,
+    oom_kills_since_boot: Option<u64>,
     oom_increase: Option<OomIncrease>,
     network: BTreeMap<network::InterfaceId, (u64, u64)>,
     block: BTreeMap<disk::Device, BlockIoUsage>,
@@ -196,6 +197,7 @@ impl History {
                 total,
                 cores: cores.collect(),
                 memory,
+                oom_kills_since_boot: None,
                 oom_increase: None,
                 network: BTreeMap::new(),
                 block: BTreeMap::new(),
@@ -255,6 +257,7 @@ impl History {
         );
         if let Some(slot) = self.current_slot() {
             slot.last_sampled_at = Some(timestamp);
+            slot.oom_kills_since_boot = snapshot.oom_kills;
             if let Some(increase) = oom_increase {
                 slot.oom_increase = match slot.oom_increase {
                     Some(before) => before.combine(increase),

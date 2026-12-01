@@ -32,6 +32,8 @@ struct Bucket {
     last_sampled_at: Option<String>,
     peaks: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    oom_kills_since_boot: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     oom_increase: Option<SavedOomIncrease>,
 }
 
@@ -72,6 +74,7 @@ impl Window {
                 seconds_before_latest_interval: age,
                 last_sampled_at: slot.and_then(|slot| slot.last_sampled_at).map(timestamp),
                 peaks: slot.map(|slot| measurements(slot)),
+                oom_kills_since_boot: slot.and_then(|slot| slot.oom_kills_since_boot),
                 oom_increase: slot.and_then(|slot| slot.oom_increase).map(Into::into),
             })
             .collect();

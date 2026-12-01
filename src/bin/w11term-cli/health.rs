@@ -8,6 +8,8 @@ use w11term::ssh::health::{
 
 #[path = "health/descriptor.rs"]
 pub(super) mod descriptor;
+#[path = "health/oom.rs"]
+pub(super) mod oom;
 #[path = "health/process_storage_history.rs"]
 pub(super) mod process_storage_history;
 

@@ -417,6 +417,7 @@ async fn main() -> ExitCode {
         println!("{}", log_capture::HELP);
         println!("{}", health::CHECK_HELP);
         println!("{}", health::CHECK_HISTORY_HELP);
+        println!("{}", health::oom::HELP);
         println!("{}", health::descriptor::HELP);
         println!("{}", health::process_storage_history::HELP);
         println!("{}", triage::COMPARE_HELP);

@@ -2474,6 +2474,14 @@ A disk check needs the same SSH endpoint, the same Linux `boot_id`, and one iden
 
 The optional `disk` object contains `device_number`, the Before and After boot IDs and identity lists, and `checks`. Each disk check identifies its metric and unit and reports the maximum and observed increases and peak evidence. Wait units are `microseconds` and queue units are `thousandths_of_request`. The top-level `checks` array and its `basis_points` unit remain the host metrics. The exit status reflects all requested checks.
 
+### Check OOM kills in a saved SSH Health history
+
+Run `w11term-cli check-ssh-health-oom HISTORY --max-kills N` against a saved Health history or the JSON from `ssh-health-record`. The limit is inclusive. Use zero to require a capture with no OOM kills. The CLI reads the file locally and returns a versioned JSON report on stdout. Use `--output-file PATH` to save it to a new file.
+
+The count is the difference between the first and last retained samples' cumulative Linux OOM counters. The report includes both times with their Windows local offsets. A gap between samples is covered when both endpoints are readable on the same known boot and the available counters are nondecreasing. The count covers the reported time span, beginning at the first retained sample.
+
+Exit 0 indicates the limit passed, exit 2 indicates it was exceeded, and exit 1 indicates an inconclusive check or an error. An inconclusive report includes a reason and a null `observed_kills`. It covers stale histories, older histories without the required counters, histories without a boot ID, fewer than two samples, and inconsistent sample times or counters.
+
 ### Record process storage I/O for a fixed duration
 
 In **SSH Health → Processes → Process I/O**, choose **Record process storage I/O** and select a duration. You can leave the inspector or close Health while it runs. Return to Health for the original endpoint, PID, progress, and cancellation. When the capture completes, **Inspect process storage recording** shows its charts and intervals before you save it. **Save process storage recording…** exports the same history format used by Diagnostics and the offline check.
