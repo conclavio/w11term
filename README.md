@@ -968,7 +968,7 @@ Choose **Save reopenable process storage comparison…** to keep both histories 
 
 Expand **Peak budgets** in the comparison to enter read or write increase limits. The viewer shows each result and how many buckets were measured in Before and After. Choose **Save budget report…** to export the result in the CLI's JSON format. [Process storage history budgets](CONTROL.md#check-saved-process-storage-history-budgets)
 
-Choose **Journal around storage peak…** to read the system journal around the recorded read or write peak. The menu offers peaks from the captures that match the active SSH pane. **Back to storage history** restores the recording or comparison with its budget inputs. [Process storage peak logs](CONTROL.md#read-the-journal-around-a-process-storage-peak)
+Choose **Journal around storage peak…** to read the system or kernel journal around the recorded read or write peak. The menu offers peaks from the captures that match the active SSH pane. **Back to storage history** restores the recording or comparison with its budget inputs. [Process storage peak logs](CONTROL.md#read-the-journal-around-a-process-storage-peak)
 
 Use `w11term-cli ssh-process-storage-record` to capture a process’s I/O rates for a fixed duration from a script. It samples over the pane’s existing SSH connection with the sidebar closed and writes the same history format as the toolbar. [Timed process storage recordings](CONTROL.md#record-process-storage-io-for-a-fixed-duration)
 
@@ -1072,13 +1072,13 @@ The interval's **Service journal** picker looks for services in the newest 2,048
 
 Choose **Compare saved diagnostics…** and select two histories to see their peak changes and sample coverage in one view. Choose a resource group or filter by name, then select a measurement to see both histories on a shared scale. **Changes only** shows peaks or coverage that changed. The comparison remembers the order you choose in recent diagnostics.
 
-When the active SSH pane matches one of the captures, choose **Journal around Before peak** or **Journal around After peak** beneath its selected measurement. The system journal opens a five-minute range around that peak and uses the Linux boot ID when the capture recorded one. **Back to history comparison** restores the selected measurement and any disk timing budget inputs.
+When the active SSH pane matches one of the captures, choose **Journal around Before peak** or **Journal around After peak** beneath its selected measurement. Choose **System journal** or **Kernel journal** to open a five-minute range around that peak, scoped to the recorded Linux boot when its ID is available. **Back to history comparison** restores the selected measurement and any disk timing budget inputs.
 
-When each peak has a matching connected SSH pane in this window, **Compare peak journals** reads the two windows into the SSH log comparison. Choose **Service journal** and enter an exact systemd unit to compare that service on both sides. The comparison can use background panes or two different hosts. If several panes match one capture, focus the pane you want to use. Inspect individual entries, export the message changes, or save a reopenable comparison. The log comparison uses the displayed Before and After order.
+When each peak has a matching connected SSH pane in this window, **Compare peak journals** reads the two windows into the SSH log comparison. Choose **Kernel journal** to compare kernel records or **Service journal** with an exact systemd unit to compare that service on both sides. The comparison can use background panes or two different hosts. If several panes match one capture, focus the pane you want to use. Inspect individual entries, export the message changes, or save a reopenable comparison. The log comparison uses the displayed Before and After order.
 
 Choose **Find services in peak windows** to fill the service field from names seen in either journal. The suggestions identify which side recorded each unit. Type part of a name to narrow the list, or enter a full unit directly.
 
-Select a severity such as **Warnings and above** to apply the same cutoff to both journal queries before capture. This works for system and service journals. The comparison records the cutoff in both snapshots and restores the selector when you return to the Health comparison.
+Select a severity such as **Warnings and above** to apply the same cutoff to both journal queries before capture. This works for system, kernel, and service journals. The comparison records the cutoff in both snapshots and restores the selector when you return to the Health comparison.
 
 Choose **Save reopenable SSH Health history comparison…** to keep both recordings and their displayed Before and After order in one JSON file. Reopen it from **Open saved diagnostic…**, recent diagnostics, or with `w11term --open-health-history-comparison PATH`. The archive still opens after the original files move.
 

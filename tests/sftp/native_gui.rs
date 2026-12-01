@@ -508,13 +508,14 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
     };
     let other_root = other_remote.path();
     let other_window = "--since=@1782864315 --until=@1782864614.999999 --system --priority=warning --boot=0b95c6a7b86942c89a3c061d23ac6003";
+    let other_kernel = format!("{other_window} -- _TRANSPORT=kernel");
     let other_service = "--since=@1782864315 --until=@1782864614.999999 --unit='worker@demo.service' --priority=err --boot=0b95c6a7b86942c89a3c061d23ac6003";
     fs::write(other_root.join("log-history-mode"), "journal-windows").unwrap();
     fs::write(other_root.join("log-history-trace"), "").unwrap();
     fs::write(other_root.join("pty-trace"), "").unwrap();
     fs::write(
         other_root.join("log-history-journal-windows"),
-        [other_window, other_service].join("\n"),
+        [other_window, &other_kernel, other_service].join("\n"),
     )
     .unwrap();
     fs::write(
@@ -524,6 +525,11 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
     .unwrap();
     fs::write(
         other_root.join("log-history-journal-window-1"),
+        "2026-07-01T00:07:45+0000 after kernel warning\n",
+    )
+    .unwrap();
+    fs::write(
+        other_root.join("log-history-journal-window-2"),
         "2026-07-01T00:07:45+0000 cross-host service event\n",
     )
     .unwrap();
@@ -532,12 +538,13 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
     fs::write(root.join("pty-trace"), "").unwrap();
     let windows = [
         "--since=@1782864300 --until=@1782864599.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6001",
-        "--since=@1782864310 --until=@1782864609.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6002",
+        "--since=@1782864310 --until=@1782864609.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6002 -- _TRANSPORT=kernel",
         "--since=@1782864315 --until=@1782864614.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6002",
         "--since=@1782864305 --until=@1782864604.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6001",
         "--since=@1782864320 --until=@1782864619.999999 --system",
     ];
     let warning_window = "--since=@1782864305 --until=@1782864604.999999 --system --priority=warning --boot=0b95c6a7b86942c89a3c061d23ac6001";
+    let kernel_window = format!("{warning_window} -- _TRANSPORT=kernel");
     let service_window = "--since=@1782864305 --until=@1782864604.999999 --unit='worker@demo.service' --priority=err --boot=0b95c6a7b86942c89a3c061d23ac6001";
     let scan_prefix = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --system --no-pager --quiet --reverse --output=json --output-fields=_SYSTEMD_UNIT,UNIT,OBJECT_SYSTEMD_UNIT,COREDUMP_UNIT,_PID,_UID,MESSAGE_ID --lines=2049";
     let scans = [
@@ -573,7 +580,7 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
         root.join("log-history-journal-windows"),
         windows
             .into_iter()
-            .chain([warning_window, service_window])
+            .chain([warning_window, kernel_window.as_str(), service_window])
             .collect::<Vec<_>>()
             .join("\n"),
     )
@@ -585,7 +592,17 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
     .unwrap();
     fs::write(
         root.join("log-history-journal-window-6"),
+        "2026-07-01T00:07:35+0000 before kernel warning\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("log-history-journal-window-7"),
         "2026-07-01T00:07:35+0000 baseline service event\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("log-history-journal-window-1"),
+        "2026-07-01T00:07:40+0000 kernel: NVMe controller reset\n",
     )
     .unwrap();
     fs::write(
@@ -682,13 +699,13 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
             (command, channel)
         })
         .unzip();
-    assert_eq!(channels.len(), windows.len() + 2);
+    assert_eq!(channels.len(), windows.len() + 3);
     let prefix = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso";
     assert_eq!(
         commands,
         windows
             .into_iter()
-            .chain([warning_window, service_window])
+            .chain([warning_window, kernel_window.as_str(), service_window])
             .map(|window| format!("{prefix} {window}"))
             .collect::<Vec<_>>()
     );
@@ -696,8 +713,11 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
     assert_eq!(shell.lines().count(), 1);
     let trace = fs::read_to_string(other_root.join("log-history-trace")).unwrap();
     let lines: Vec<_> = trace.lines().collect();
-    assert_eq!(lines.len(), 2);
-    for (line, expected) in lines.into_iter().zip([other_window, other_service]) {
+    assert_eq!(lines.len(), 3);
+    for (line, expected) in lines
+        .into_iter()
+        .zip([other_window, &other_kernel, other_service])
+    {
         let (channel, command) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell.trim());
         assert_eq!(command, format!("{prefix} {expected}"));
@@ -716,7 +736,7 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "opens the system journal around the selected process storage peak on the matching SSH pane"]
+#[ignore = "opens system and kernel journals around process storage peaks on the matching SSH pane"]
 async fn native_ssh_process_storage_peaks_open_the_matching_system_journal() {
     use std::num::NonZeroU32;
     use w11term::ssh::health::{
@@ -733,10 +753,19 @@ async fn native_ssh_process_storage_peaks_open_the_matching_system_journal() {
     let root = remote.path();
     for (name, value) in [
         ("system-journal-mode", "ok"),
-        ("log-history-mode", "command-window"),
+        ("log-history-mode", "journal-windows"),
         (
-            "log-history-command-windows",
-            "--since=@1767225900 --until=@1767226199.999999\n",
+            "log-history-journal-windows",
+            "--since=@1767225900 --until=@1767226199.999999 --system\n\
+             --since=@1767225900 --until=@1767226199.999999 --system -- _TRANSPORT=kernel\n",
+        ),
+        (
+            "log-history-journal-window-0",
+            "2026-01-01T00:07:35+0000 command window journal event\n",
+        ),
+        (
+            "log-history-journal-window-1",
+            "2026-01-01T00:07:35+0000 kernel: block device timeout\n",
         ),
         ("log-history-trace", ""),
         ("pty-trace", ""),
@@ -815,7 +844,11 @@ async fn native_ssh_process_storage_peaks_open_the_matching_system_journal() {
     let winter = journal(1767225900, 1767226199);
     assert_eq!(
         commands,
-        [summer.as_str(), winter.as_str(), winter.as_str()]
+        [
+            summer.as_str(),
+            &format!("{winter} -- _TRANSPORT=kernel"),
+            winter.as_str(),
+        ]
     );
     server.abort();
 }

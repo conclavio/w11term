@@ -1,6 +1,6 @@
 use super::*;
 use w11term::ssh::health::{
-    HostJournal, JournalBootId, LogRange,
+    JournalBootId, LogRange,
     log_snapshot::capture::{Options, Source},
     saved::history::Side,
 };
@@ -13,6 +13,7 @@ pub use discovery::Scan as ServiceScan;
 
 const LABELS: [&str; 2] = ["Journal around Before peak", "Journal around After peak"];
 
+#[derive(Clone)]
 pub struct Request {
     visit: Arc<()>,
     row: usize,
@@ -103,26 +104,35 @@ pub(super) fn compare_controls(
     controls::view(request, &browser.journal_draft, suggestions, enabled, ctx)
 }
 
-fn journal_options(
-    unit: Option<&str>,
-    severity: JournalSeverity,
-    boot: Option<JournalBootId>,
-    range: Option<LogRange>,
-) -> Options {
-    let boot = boot.map(|boot| boot.as_str().into());
-    let source = match unit {
-        Some(unit) => Source::Service {
-            unit: unit.into(),
-            invocation: None,
-            severity,
-            boot,
-        },
-        None => Source::Journal { severity, boot },
-    };
-    Options {
-        source,
-        range: range.map(Into::into),
-        original_timestamps: false,
+#[derive(Clone)]
+pub enum CaptureChoice {
+    Host(HostJournal),
+    Service(String),
+}
+
+impl CaptureChoice {
+    fn options(
+        &self,
+        severity: JournalSeverity,
+        boot: Option<JournalBootId>,
+        range: Option<LogRange>,
+    ) -> Options {
+        let boot = boot.map(|boot| boot.as_str().into());
+        let source = match self {
+            Self::Host(HostJournal::System) => Source::Journal { severity, boot },
+            Self::Host(HostJournal::Kernel) => Source::Kernel { severity, boot },
+            Self::Service(unit) => Source::Service {
+                unit: unit.clone(),
+                invocation: None,
+                severity,
+                boot,
+            },
+        };
+        Options {
+            source,
+            range: range.map(Into::into),
+            original_timestamps: false,
+        }
     }
 }
 
@@ -140,21 +150,67 @@ pub(super) fn button(
     }) else {
         return View::empty();
     };
-    let visit = browser.visit.clone();
-    Button::new()
-        .horizontal_alignment(HorizontalAlignment::Left)
-        .style(ButtonStyle::Subtle)
-        .is_enabled(enabled)
-        .on_click(ctx.callback(move |_| {
-            message(Action::OpenPeakJournal(Request {
-                visit: visit.clone(),
-                row,
-                position,
-                history,
-                connection: target.connection,
-            }))
-        }))
-        .content(LABELS[position])
+    View::component::<PeakMenu>(MenuInput {
+        request: Request {
+            visit: browser.visit.clone(),
+            row,
+            position,
+            history,
+            connection: target.connection,
+        },
+        enabled,
+        sender: ctx.sender(),
+    })
+}
+
+#[derive(Clone)]
+struct MenuInput {
+    request: Request,
+    enabled: bool,
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for MenuInput {
+    fn eq(&self, other: &Self) -> bool {
+        let (left, right) = (&self.request, &other.request);
+        Arc::ptr_eq(&left.visit, &right.visit)
+            && left.row == right.row
+            && left.position == right.position
+            && left.history == right.history
+            && left.connection == right.connection
+            && self.enabled == other.enabled
+    }
+}
+
+struct PeakMenu;
+
+impl Component for PeakMenu {
+    type Input = MenuInput;
+    type Message = ();
+
+    fn create(_: &MenuInput, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &MenuInput, _: &mut ViewContext<Self>) -> View {
+        let request = input.request.clone();
+        Button::new()
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .style(ButtonStyle::Subtle)
+            .is_enabled(input.enabled)
+            .content(LABELS[request.position])
+            .menu(Menu::new(
+                HostJournal::OPTIONS.map(|scope| MenuItem::item(scope.label(), scope.label())),
+                input.sender.callback(move |label: String| {
+                    HostJournal::OPTIONS
+                        .into_iter()
+                        .find(|scope| scope.label() == label)
+                        .map_or(Message::ControlIdle, |scope| {
+                            message(Action::OpenPeakJournal(request.clone(), scope))
+                        })
+                }),
+            ))
+    }
 }
 
 impl TerminalApp {
@@ -219,16 +275,14 @@ impl TerminalApp {
     pub(super) fn open_comparison_peak_journal_pair(
         &mut self,
         request: PairRequest,
-        unit: Option<String>,
+        source: CaptureChoice,
         severity: JournalSeverity,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(pair) = self.matched_peak_journal_pair(&request) else {
             return;
         };
-        let windows = pair.map(|target| {
-            journal_options(unit.as_deref(), severity, target.boot, Some(target.range))
-        });
+        let windows = pair.map(|target| source.options(severity, target.boot, Some(target.range)));
         if windows.iter().any(|options| options.validate().is_err()) {
             return;
         }
@@ -237,7 +291,7 @@ impl TerminalApp {
         self.compare_peak_health_logs(targets, windows, ctx);
     }
 
-    pub(super) fn open_comparison_peak_journal(&mut self, request: Request) {
+    pub(super) fn open_comparison_peak_journal(&mut self, request: Request, scope: HostJournal) {
         let (Some(saved::ViewState::HistoryComparison(State::Ready(browser))), Some(session)) =
             (&self.health.saved, self.triage_session())
         else {
@@ -262,7 +316,7 @@ impl TerminalApp {
         self.open_saved_health_logs(
             target.connection,
             endpoint,
-            LogDestination::Host(HostJournal::System).browser(
+            LogDestination::Host(scope).browser(
                 target.range,
                 "Back to history comparison",
                 target.boot,

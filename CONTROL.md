@@ -2434,11 +2434,11 @@ The versioned `w11term-ssh-health-history-comparison` JSON gives each input's en
 
 Host-wide peaks can be compared across endpoints and boots. Per-core, interface, and device readings pair when the SSH endpoint and resource identity match. If the captures identify different Linux boots, the resource rows stay separate even when those identifiers match. Rows scoped to one endpoint or boot carry a `source` of `before` or `after` and a null delta. Interfaces use their raw name and index, and block devices use their raw name, number, and device sequence.
 
-The Windows comparison view offers **Journal around Before peak** and **Journal around After peak** for the selected measurement when the peak is available and the active SSH pane matches its recorded host, account, and port. Each action opens the system journal on that SSH connection in a five-minute range around the recorded peak time. Captures with a Linux boot ID limit the query to that boot. **Back to history comparison**, changing panes, or losing the connection restores the comparison, including the displayed order and disk timing budget inputs.
+The Windows comparison view offers **Journal around Before peak** and **Journal around After peak** for the selected measurement when the peak is available and the active SSH pane matches its recorded host, account, and port. Choose **System journal** or **Kernel journal** to open a five-minute window around the recorded peak on that SSH connection. Captures with a Linux boot ID limit the query to that boot. **Back to history comparison**, changing panes, or losing the connection restores the comparison, including the displayed order and disk timing budget inputs.
 
 **Compare peak journals** matches each peak's recorded host, account, and port to a separate or shared connected pane in the current window. It uses the active pane for a matching endpoint, otherwise that endpoint needs exactly one matching background pane. Capture leaves the selected pane in place. The tool channels read each range in displayed order using each capture's boot ID when present. The resulting log comparison supports message filtering, original entry inspection, and saving a portable `.w11log` bundle. **Back to history comparison** cancels an in-progress collection or restores the original measurement from a completed result.
 
-Set **Peak journal source** to **Service journal** and enter an exact service instance, such as `worker@demo.service`, to query that unit on both sides. The history comparison keeps this choice when you return from the logs.
+Set **Peak journal source** to **Kernel journal** for kernel records. For a systemd unit, choose **Service journal** and enter an exact service instance, such as `worker@demo.service`, to query that unit on both sides. The history comparison keeps this choice when you return from the logs.
 
 The severity selector defaults to **All severities**. A narrower cutoff applies to both remote queries and is recorded in the resulting log comparison, including its saved archive. The history comparison keeps the selected cutoff when you return.
 
@@ -2486,7 +2486,7 @@ The direct request uses `verb: "ssh-process-storage-record"` with `pane`, `conne
 
 ### Read the journal around a process storage peak
 
-In a process storage history, completed recording, or comparison, choose **Journal around storage peak…** and select a read or write peak. A comparison labels the eligible peaks Before or After. A peak needs a measured rate and an active SSH pane whose host, account, and port match the capture. The journal uses that pane's existing SSH connection on a separate channel.
+In a process storage history, completed recording, or comparison, choose **Journal around storage peak…** and select a read or write peak with its system or kernel journal. A comparison labels the eligible peaks Before or After. A peak needs a measured rate and an active SSH pane whose host, account, and port match the capture. The journal uses that pane's existing SSH connection on a separate channel.
 
 The viewer starts with a five-minute range centered on the peak sample's recorded time. Equal peaks use the newest sample. The displayed range uses the Windows machine's local time and offset. **Back to storage history** restores the original view and its budget inputs. Switching panes or disconnecting also returns you to the capture.
 

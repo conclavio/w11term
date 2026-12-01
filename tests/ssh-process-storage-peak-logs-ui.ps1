@@ -21,7 +21,7 @@ function Set-Budget([string]$Name, [string]$Value) {
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Value)
 }
 
-function Open-Peak([string]$Name, [string[]]$Unavailable) {
+function Open-Peak([string]$Name, [string[]]$Unavailable, [string]$Source = 'System journal') {
     $scroll = @{ scroll = $null }
     $triggerName = $script:peakMenu
     $triggerType = $button
@@ -29,23 +29,27 @@ function Open-Peak([string]$Name, [string[]]$Unavailable) {
         $trigger = Find-Element $triggerName $triggerType
         if ($trigger) { Move-NativeControlIntoView $trigger $scroll }
     }.GetNewClosure()
-    $choice = Get-NativeMenuAction $triggerName $Name -VisibleItem -Reveal $reveal
-    foreach ($label in $Unavailable) {
-        if (Find-Element $label $menuItem -Visible) { throw "The peak menu offered '$label' unexpectedly" }
+    $choice = Get-NativeMenuAction $triggerName "$Name${dot}$Source" -VisibleItem -Reveal $reveal
+    foreach ($peak in $Unavailable) {
+        foreach ($scope in 'System journal','Kernel journal') {
+            $label = "$peak${dot}$scope"
+            if (Find-Element $label $menuItem -Visible) { throw "The peak menu offered '$label' unexpectedly" }
+        }
     }
     Invoke-Button $choice
 }
 
-function Assert-Journal([string]$From, [string]$Before, [string]$Event = 'historical system event') {
+function Assert-Journal([string]$From, [string]$Before, [string]$Event = 'historical system event',
+        [string]$Source = 'System journal') {
     $format = 'yyyy-MM-dd HH:mm:ss zzz'
     $invariant = [Globalization.CultureInfo]::InvariantCulture
     $start = [DateTimeOffset]::Parse($From, $invariant).ToLocalTime().ToString($format, $invariant)
     $end = [DateTimeOffset]::Parse($Before, $invariant).ToLocalTime().ToString($format, $invariant)
     $range = "From $start${dot}Before $end"
     try {
-        $null = Wait-Until "system journal with '$range' and '$Event'" {
+        $null = Wait-Until "$Source with '$range' and '$Event'" {
             (Find-Element $range) -and
-                (Find-Element "System journal${dot}historical range") -and
+                (Find-Element "$Source${dot}historical range") -and
                 ((Read-DisplayedHealthLog $window) -like "*$Event*")
         }
     } catch {
@@ -83,8 +87,8 @@ try {
     Set-Budget 'Max write peak increase (B/s)' '0'
     $null = Wait-Until 'the comparison shows the exceeded budget' { Find-Element 'Budget exceeded' }
     $unavailable = @('Before read peak','Before write peak','After read peak')
-    Open-Peak 'After write peak' $unavailable
-    Assert-Journal '2026-01-01T00:05:00Z' '2026-01-01T00:10:00Z' 'command window journal event'
+    Open-Peak 'After write peak' $unavailable 'Kernel journal'
+    Assert-Journal '2026-01-01T00:05:00Z' '2026-01-01T00:10:00Z' 'kernel: block device timeout' 'Kernel journal'
     Back-ToStorage
     $null = Wait-Until 'the comparison remembers the expanded budget and its inputs' {
         (Find-Element 'Budget exceeded') -and (Find-Element $script:peakMenu $button)

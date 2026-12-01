@@ -74,13 +74,15 @@ impl ServiceUnit {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum HostJournal {
     System,
     Kernel,
 }
 
 impl HostJournal {
+    pub const OPTIONS: [Self; 2] = [Self::System, Self::Kernel];
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::System => "System journal",
