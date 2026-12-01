@@ -90,6 +90,15 @@ awk 'function network(    path, line, scan, row, separator, name, counters, inde
      END {
          network()
          block_io()
+         path = "/proc/vmstat"
+         for (row = 0; row < 512 && (getline entry < path) > 0; row++) {
+             if (entry ~ /^oom_kill[[:blank:]]+[0-9]+[[:blank:]]*$/) {
+                 split(entry, vmstat_fields, /[[:blank:]]+/)
+                 printf "oom-kill\t%s\n", vmstat_fields[2]
+                 break
+             }
+         }
+         close(path)
          split("cpu memory io", pressure_resources, " ")
          for (resource_index = 1; resource_index <= 3; resource_index++) {
              resource = pressure_resources[resource_index]

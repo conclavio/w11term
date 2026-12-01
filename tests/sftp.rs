@@ -744,10 +744,26 @@ impl server::Handler for Peer {
             });
             let command_system = journal_window
                 .is_some_and(|window| command == format!("{journal_prefix} {window} --system"));
+            let oom_range = mode == "oom-window"
+                && fs::read_to_string(self.root.join("oom-journal-boot")).is_ok_and(|boot| {
+                    let suffix = format!(".999999 --system --boot={boot} -- _TRANSPORT=kernel");
+                    command
+                        .strip_prefix(journal_prefix)
+                        .and_then(|query| query.strip_prefix(" --since=@"))
+                        .and_then(|query| query.strip_suffix(&suffix))
+                        .and_then(|query| query.split_once(" --until=@"))
+                        .is_some_and(|(from, until)| {
+                            matches!(
+                                (from.parse::<i64>(), until.parse::<i64>()),
+                                (Ok(from), Ok(until)) if from > 0 && from <= until
+                            )
+                        })
+                });
             if !docker
                 && !journal
                 && system.is_none()
                 && !command_system
+                && !oom_range
                 && fixture_window.is_none()
             {
                 s.channel_failure(c)?;
@@ -763,6 +779,13 @@ impl server::Handler for Peer {
                             return;
                         }
                     }
+                } else if oom_range {
+                    let _ = handle
+                        .data(
+                            c,
+                            b"kernel: Out of memory: Killed process 891 (fixture)\n".to_vec(),
+                        )
+                        .await;
                 } else if command_system || command_journal || fixture_window.is_some() {
                     let _ = handle
                         .data(

@@ -78,6 +78,25 @@ class HealthProbe(unittest.TestCase):
             self.assertTrue(path.startswith(b"/"))
             self.assertGreaterEqual(min(map(int, (size, used, available))), 0)
 
+    def test_oom_counter_is_optional_and_preserves_integer_precision(self):
+        with tempfile.TemporaryDirectory(prefix="w11term-vmstat-") as directory:
+            fixture = Path(directory) / "vmstat"
+            probe = (ROOT / "src/ssh/health-probe.sh").read_bytes().replace(
+                b"/proc/vmstat", os.fsencode(fixture)
+            )
+            for contents, expected in [
+                (None, []),
+                (b"pgfault 12\noom_kill_invalid 123\n", []),
+                (b"oom_kill 18446744073709551615\n", [b"oom-kill\t18446744073709551615"]),
+            ]:
+                if contents is not None:
+                    fixture.write_bytes(contents)
+                lines = subprocess.run(
+                    ["/bin/sh"], input=probe, capture_output=True, check=True, timeout=7
+                ).stdout.splitlines()
+                self.assertEqual(lines[-1], b"end")
+                self.assertEqual([line for line in lines if line.startswith(b"oom-kill\t")], expected)
+
     def test_pressure_files_are_optional(self):
         with tempfile.TemporaryDirectory(prefix="w11term-pressure-") as directory:
             cpu = b"some avg10=12.34 avg60=5.60 avg300=1.23 total=123456"

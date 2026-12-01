@@ -940,6 +940,8 @@ Open **SSH Health** and expand **CPU** to see recent utilization for the whole h
 
 Expand **Memory** to see RAM used and swap used over the same window. RAM used is total RAM minus Linux's estimate of available memory. Each chart uses the capacity reported with that sample. Swap history appears when the host reports configured swap during the window.
 
+**Memory** also shows Linux kernel OOM kills since boot and since the previous comparable sample. **Kernel journal for last OOM increase** opens the recorded boot and sample window on the same SSH connection. The link stays available after a quiet refresh. This uses the Linux kernel counter. [Linux OOM killer](https://github.com/torvalds/linux/blob/master/mm/oom_kill.c)
+
 ## Find Linux processes
 
 Open **Processes** in SSH Health to browse the latest process sample. Filter by name or enter a PID for an exact match. Sort by CPU usage, resident memory, storage I/O, PID, or name. The view keeps your filter and sort order as samples refresh. A dash means a process still needs two comparable CPU readings. A partial reading can omit processes when the scan reaches its time or output bounds. Use a row's **Profile PID** action to open CPU capture settings for that process. Review checks its PID and start time on the selected SSH connection. Recording starts after you approve the review and choose a destination.

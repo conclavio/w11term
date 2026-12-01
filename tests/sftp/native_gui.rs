@@ -7554,6 +7554,58 @@ fn assert_handle_channels(root: &Path, shell: &str, expected: usize) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "tracks Linux OOM kills and opens the original boot and sample interval in the kernel journal"]
+async fn native_ssh_health_oom_increase_opens_its_kernel_journal() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, content) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        ("health-process-sample", ""),
+        ("log-history-mode", "oom-window"),
+        ("log-history-trace", ""),
+        ("oom-journal-boot", PREVIOUS_JOURNAL_BOOT),
+        ("pty-trace", ""),
+    ] {
+        fs::write(root.join(name), content).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    let started = chrono::Utc::now().timestamp();
+    drive_mixed_gui("ssh-health-oom-ui.ps1", &ssh, state.path());
+    let finished = chrono::Utc::now().timestamp();
+    let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(shell.lines().count(), 1);
+    let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    assert_eq!(trace.lines().count(), 1);
+    let (channel, query) = trace.trim_end().split_once(' ').unwrap();
+    assert_ne!(channel, shell.trim());
+    assert!(query.ends_with(&format!(
+        " --system --boot={PREVIOUS_JOURNAL_BOOT} -- _TRANSPORT=kernel"
+    )));
+    let seconds = |flag: &str| -> i64 {
+        query
+            .split_whitespace()
+            .find_map(|argument| argument.strip_prefix(flag))
+            .unwrap()
+            .split('.')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let from = seconds("--since=@");
+    let through = seconds("--until=@");
+    assert!(
+        started <= from && from <= through && through <= finished,
+        "{query}"
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "browses, filters, follows, and exports the system and kernel journals"]
 async fn native_ssh_system_journal_reads_and_follows_without_the_service_list() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {

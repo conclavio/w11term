@@ -2396,6 +2396,8 @@ Run `w11term-cli ssh-health-snapshot --pane ID [--connection-generation N] [--pr
 
 The reply includes `pane` and `connection_generation`. It includes the versioned `snapshot` object by default. With `--output-file`, it writes the snapshot to a new JSON file and returns `snapshot_path`. The file opens in the SSH Health viewer and uses Windows-local offsets for both sample timestamps. A requested generation must match the pane's current authenticated connection. Closing or replacing that connection interrupts collection.
 
+The `memory` object includes `oom_kills_since_boot` and `oom_kills_since_previous_sample`. The interval count needs two readings with a known matching boot ID and a nondecreasing counter. Missing or incomparable values are `null`. The Memory panel’s journal link uses the Windows time from the start of the earlier probe to the end of the later probe. The Windows and Linux clocks should agree when matching those times to the journal.
+
 The direct request uses `verb: "ssh-health-snapshot"` with `pane`, optional `connection_generation`, optional booleans `processes` and `process_io` (both default false), and optional absolute `output_file`. When collected, `snapshot.processes.storage_io` includes `readable_processes`, `interval_seconds`, and `baseline_partial`. Each process entry then has a `storage_io` object with `read_bytes_per_second` and `write_bytes_per_second`, or `null` if its rate is unavailable. The interval and baseline coverage are `null` when the samples cannot be compared.
 
 ### Save retained SSH Health history
