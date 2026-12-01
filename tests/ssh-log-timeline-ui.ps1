@@ -10,6 +10,7 @@ $journal = Join-Path $State 'journal.txt'
 $source = Join-Path $State 'application.txt'
 $report = Join-Path $State 'incident.w11timeline'
 $dash = [char]0x2013
+$dot = [char]0xb7
 
 function Click-Timeline([string]$Name) {
     $scroll = @{ scroll = $null }
@@ -21,7 +22,20 @@ function Click-Timeline([string]$Name) {
     })
 }
 
-$saved = & $Cli search-ssh-logs $journal $source --timeline --context 1 --output-file $report ERROR | ConvertFrom-Json
+$utf8 = [Text.UTF8Encoding]::new($false)
+$extra = @(
+    '2026-11-01T10:30:13Z error journal lowercase decoy',
+    '2026-11-01T10:30:14Z ERROR journal continuation',
+    '2026-11-01T10:30:15Z ERROR journal outside the bound'
+)
+[IO.File]::AppendAllText($journal, ($extra -join [char]10) + [char]10, $utf8)
+$expression = '^2026-11-01T10:30:[0-9]{2}Z ERROR (journal|application)'
+$searchArgs = @(
+    'search-ssh-logs', $journal, $source, '--timeline', '--context', '1', '--limit', '13',
+    '--regex', '--match-case', '--original-timestamps', '--from', '2026-11-01T10:30:00Z',
+    '--before', '2026-11-01T10:30:15Z', '--output-file', $report, $expression
+)
+$saved = & $Cli @searchArgs | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or !$saved.ok -or ![FixtureDialog]::SameFile($report, $saved.result.path)) {
     throw 'CLI did not save the timeline at the requested path'
 }
@@ -49,11 +63,35 @@ try {
     $null = Wait-Until 'return restores the same page and selected hit' {
         (Find-Element "Entries 13${dash}13 of 13 saved") -and (Find-Element 'Open original log line' $button)
     }
+    Click-Timeline 'Continue SSH log search'
+    $null = Wait-Until 'the continuation respects the saved filters and advances past the saved hits' {
+        (Find-Element ("Entries 14{0}14" -f $dash)) -and
+            (Find-Element ("14 matching entries {0} 2 source files {0} 0 failed" -f $dot))
+    }
+    Click-Timeline 'Inspect timeline entry 14'
+    $null = Wait-Until 'the continuation uses the saved timestamp and context options' {
+        $context = Read-NativeDocumentText (Find-Element 'Timeline source context')
+        $context -like '*lowercase decoy*2026-11-01T10:30:14Z ERROR journal continuation*outside the bound*' -and
+            $context -notlike '*ERROR journal 11*'
+    }
+    Click-Timeline 'Previous timeline page'
+    $null = Wait-Until 'previous restores the saved page and its selected hit' {
+        (Find-Element "Entries 13$($dash)13 of 13 saved") -and (Find-Element 'Open original log line' $button)
+    }
+
     $original = [IO.File]::ReadAllText($source)
     [IO.File]::WriteAllText($source, $original.Replace('10:30:12Z', '10:30:13Z'), [Text.UTF8Encoding]::new($false))
     Click-Timeline 'Open original log line'
     $null = Wait-Until 'a replaced entry is rejected' { Find-Element 'The source entry no longer matches the timeline timestamp' }
     Click-Timeline 'Return to SSH log timeline'
+    Click-Timeline 'Continue SSH log search'
+    $null = Wait-Until 'a moved anchor timestamp prevents resuming against the altered snapshot' {
+        @(Get-NativeTextLabels) -like '*The original snapshot no longer contains the timeline entry at this position*'
+    }
+    Click-Timeline 'Return to saved SSH log timeline'
+    $null = Wait-Until 'saved context remains available after the failed resume' {
+        (Read-NativeDocumentText (Find-Element 'Timeline source context')) -like '*application failure*'
+    }
 
     Click-Timeline 'Return to diagnostics overview'
     Click-Timeline ('Open saved diagnostic' + [char]0x2026)
@@ -66,7 +104,6 @@ try {
         (Find-Element 'Saved SSH log timeline') -and (Find-Element "Entries 1${dash}12 of 13 saved")
     }
     # Exercise the search workflow with two log types and enough hits to cross a scan batch.
-    $utf8 = [Text.UTF8Encoding]::new($false)
     [IO.File]::WriteAllText($source, $original, $utf8)
     foreach ($second in 0..36) {
         [IO.File]::AppendAllText($journal, ("2026-11-01T10:29:{0:00}Z ERROR journal extra {0}" -f $second) + [char]10, $utf8)
@@ -180,9 +217,9 @@ try {
     Enter-OpenDialogPath $picker $localReport
     $null = Wait-Until 'reopen the GUI-written report' { [FixtureDialog]::ClickButton($picker, 1) }
     $null = Wait-Until 'the GUI-written report opens as a two-entry timeline' {
-        Find-Element ("Entries 1" + $dash + "2 of 2 saved")
+        Find-Element ("Entries 49{0}50 {1} 2 saved" -f $dash, $dot)
     }
-    Click-Timeline 'Inspect timeline entry 2'
+    Click-Timeline 'Inspect timeline entry 50'
     $null = Wait-Until 'saved context remains available after moving the source' {
         (Read-NativeDocumentText (Find-Element 'Timeline source context')) -like '*untimestamped source context*application failure*retry detail*'
     }

@@ -2,9 +2,10 @@ use super::{FileCoverage, SnapshotInput, SnapshotScan, TimeWindow, local_time, r
 use crate::{
     sftp::TransferCancel,
     ssh::health::log_snapshot::{
-        text::{TimestampFormat, log_line},
+        text::{Query, TimestampFormat, log_line},
         timeline_report::{
-            ContextBlock, FORMAT, Hit, MAX_CONTEXT_LINES, MAX_HITS, MAX_SOURCES, Report, Source,
+            ContextBlock, FORMAT, Hit, MAX_CONTEXT_LINES, MAX_HITS, MAX_SOURCES, Report,
+            SavedSearch, Source,
         },
     },
 };
@@ -43,6 +44,13 @@ impl Key {
         Ok(key)
     }
 
+    pub(in crate::ssh::health::log_snapshot) fn identifies(self, hit: &Hit) -> bool {
+        self.file == hit.file_index + 1
+            && self.line == hit.line.get()
+            && DateTime::parse_from_rfc3339(&hit.timestamp)
+                .is_ok_and(|timestamp| timestamp == self.instant)
+    }
+
     pub fn token(self) -> String {
         format!(
             "{}.{:09}/{}:{}",
@@ -74,6 +82,7 @@ pub struct Request {
     pub limit: usize,
     pub context_lines: Option<usize>,
     pub after_entry: Option<Key>,
+    pub verify_after_entry: bool,
 }
 
 pub struct Page {
@@ -83,7 +92,7 @@ pub struct Page {
 }
 
 impl Page {
-    pub fn into_report(self, query: String) -> Report {
+    pub fn into_report(self, query: &Query, request: &Request, entry_offset: usize) -> Report {
         let mut match_count = 0;
         let mut failed_files = 0;
         let files = self
@@ -126,12 +135,21 @@ impl Page {
             .collect();
         Report {
             format: FORMAT.into(),
-            query,
+            query: query.text.clone(),
             files,
             match_count,
             failed_files,
             timeline: self.hits,
             next_after_entry: self.next.map(Key::token),
+            entry_offset,
+            search: Some(SavedSearch {
+                regex: query.regex,
+                match_case: query.match_case,
+                timestamps: request.timestamps,
+                from: request.window.from.map(local_time),
+                before: request.window.before.map(local_time),
+                context_lines: request.context_lines,
+            }),
         }
     }
 }
@@ -168,15 +186,30 @@ pub fn search(
     let mut matches = Matches::new();
     let mut files = Vec::with_capacity(paths.len());
     for (index, path) in paths.iter().enumerate() {
-        let result = search_file(path, index + 1, request, pattern, cancel).map(|(file, local)| {
+        let file_number = index + 1;
+        let result = search_file(path, file_number, request, pattern, cancel);
+        ensure!(!cancel.is_cancelled(), "SSH log search canceled");
+        let anchor_source = request.verify_after_entry
+            && request
+                .after_entry
+                .is_some_and(|key| key.file == file_number);
+        let result = if anchor_source {
+            Ok(result.with_context(|| {
+                format!(
+                    "Verifying the saved timeline position in {}",
+                    path.display()
+                )
+            })?)
+        } else {
+            result
+        };
+        files.push(result.map(|(file, local)| {
             // Commit the candidates only after the entire file was read.
             for (key, text) in local {
                 retain(&mut matches, request.limit, key, || text);
             }
             file
-        });
-        ensure!(!cancel.is_cancelled(), "SSH log search canceled");
-        files.push(result);
+        }));
     }
 
     let matches = matches.into_sorted_vec();
@@ -250,6 +283,10 @@ fn search_file(
     let mut scan = SnapshotScan::open(path, request.window, true, cancel)?;
     let mut matches = Matches::new();
     let mut match_count = 0;
+    let expected_anchor = request
+        .after_entry
+        .filter(|key| request.verify_after_entry && key.file == file);
+    let mut missing_anchor = expected_anchor.is_some();
     while let Some(entry) = scan.next_entry()? {
         let key = Key {
             instant: entry
@@ -258,6 +295,9 @@ fn search_file(
             file,
             line: entry.line,
         };
+        if expected_anchor == Some(key) {
+            missing_anchor = false;
+        }
         if request.after_entry.is_some_and(|after| key <= after) {
             continue;
         }
@@ -268,6 +308,10 @@ fn search_file(
             retain(&mut matches, request.limit, key, || text.into_owned());
         }
     }
+    ensure!(
+        !missing_anchor,
+        "The original snapshot no longer contains the timeline entry at this position"
+    );
     Ok((
         ScannedFile {
             report: FileReport {
@@ -309,6 +353,7 @@ mod tests {
             limit: 10,
             context_lines: None,
             after_entry: None,
+            verify_after_entry: false,
         };
         let cancel = TransferCancel::default();
         cancel.cancel();
@@ -331,6 +376,7 @@ mod tests {
             limit: 50,
             context_lines: Some(1),
             after_entry: None,
+            verify_after_entry: false,
         };
         let pattern = regex::Regex::new("ERROR")?;
         let (file, matches) =

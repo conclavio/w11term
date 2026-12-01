@@ -980,6 +980,81 @@ fn saves_a_reopenable_partial_timeline_without_replacing_an_existing_report() {
 }
 
 #[test]
+fn saved_timeline_resume_retains_the_query_and_requires_the_last_entry_cursor() {
+    use w11term::ssh::health::log_snapshot::{text::TimestampFormat, timeline_report::Report};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_snapshot(
+        &path.join("journal.txt"),
+        "",
+        concat!(
+            "2026-11-01T08:30:00Z ERROR first\n",
+            "2026-11-01T08:31:00Z ERROR second\n",
+        ),
+    );
+    let from = "2026-11-01T01:00:00-07:00";
+    let before = "2026-11-01T01:45:00-07:00";
+    let args = [
+        "journal.txt",
+        "--timeline",
+        "--limit",
+        "1",
+        "--context",
+        "2",
+        "--regex",
+        "--match-case",
+        "--original-timestamps",
+        "--from",
+        from,
+        "--before",
+        before,
+        "--output-file",
+        "incident.w11timeline",
+        "^2026.*Z ERROR",
+    ];
+    let output = run_verb(path, "search-ssh-logs", &args);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_path = path.join("incident.w11timeline");
+    let report = Report::open(&report_path).unwrap();
+    let (search, cursor) = report.continuation().unwrap();
+    assert!(search.regex && search.match_case);
+    assert!(search.timestamps == TimestampFormat::Server);
+    assert_eq!(search.context_lines, Some(2));
+    assert_eq!(report.entry_offset, 0);
+    for (observed, expected) in [(&search.from, from), (&search.before, before)] {
+        assert_eq!(
+            chrono::DateTime::parse_from_rfc3339(observed.as_deref().unwrap()).unwrap(),
+            chrono::DateTime::parse_from_rfc3339(expected).unwrap(),
+        );
+    }
+    assert_eq!(
+        Some(cursor.token().as_str()),
+        report.next_after_entry.as_deref()
+    );
+
+    let mut json: Value = serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
+    let actual = cursor.token();
+    let (instant, _) = actual.split_once('/').unwrap();
+    json["result"]["next_after_entry"] = format!("{instant}/1:2").into();
+    fs::write(&report_path, serde_json::to_vec(&json).unwrap()).unwrap();
+    let load = Report::open(&report_path).unwrap();
+    assert!(load.continuation().is_none());
+    assert_eq!(load.timeline.len(), 1);
+
+    json["result"]["next_after_entry"] = actual.into();
+    json["result"].as_object_mut().unwrap().remove("search");
+    fs::write(&report_path, serde_json::to_vec(&json).unwrap()).unwrap();
+    let legacy = Report::open(&report_path).unwrap();
+    assert!(legacy.continuation().is_none());
+    assert_eq!(legacy.timeline.len(), 1);
+}
+
+#[test]
 fn compares_first_entry_timing_in_ranged_snapshots_and_archives() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

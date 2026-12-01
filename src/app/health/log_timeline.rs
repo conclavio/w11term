@@ -21,6 +21,8 @@ pub enum Action {
     Select(Arc<()>, usize),
     OpenSource(Arc<()>, usize),
     Save(Arc<()>),
+    Continue(Arc<()>),
+    ReturnSaved(Arc<()>),
     Search(search::Action),
 }
 
@@ -31,6 +33,7 @@ pub(super) enum State {
     Failed(String),
 }
 
+#[derive(Clone)]
 pub struct Browser {
     visit: Arc<()>,
     report: Arc<Report>,
@@ -39,6 +42,7 @@ pub struct Browser {
     selected: Option<usize>,
 }
 
+#[derive(Clone)]
 enum Origin {
     Saved(PathBuf),
     Search(search::Batch),
@@ -75,6 +79,11 @@ impl State {
             Self::Ready(browser) => browser.save_button(export_idle, ctx),
             _ => None,
         };
+        let back = match self {
+            Self::Ready(browser) => browser.back(ctx),
+            Self::Search(form) => form.back(ctx),
+            _ => None,
+        };
         Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
             .children((
@@ -85,7 +94,7 @@ impl State {
                         "Close SSH log timeline",
                         ctx.callback(|_| Message::Health(super::Action::Close)),
                         save,
-                        None,
+                        back,
                         ctx,
                     )),
                 Border::new()
@@ -97,14 +106,37 @@ impl State {
 }
 
 impl Browser {
+    fn revisit(&self) -> Box<Self> {
+        Box::new(Self {
+            visit: Arc::new(()),
+            ..self.clone()
+        })
+    }
+
+    fn back(&self, ctx: &ViewContext<TerminalApp>) -> Option<(&'static str, Callback<()>)> {
+        let Origin::Search(batch) = &self.origin else {
+            return None;
+        };
+        batch.saved.as_ref()?;
+        let visit = self.visit.clone();
+        Some((
+            "Return to saved SSH log timeline",
+            ctx.callback(move |_| message(Action::ReturnSaved(visit.clone()))),
+        ))
+    }
+
     fn save_button(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> Option<View> {
         let Origin::Search(batch) = &self.origin else {
             return None;
         };
         let count = self.report.timeline.len();
-        let offset = batch.offset();
+        let offset = self.report.entry_offset;
         let label = if count > 0 && (offset > 0 || batch.next.is_some()) {
-            format!("Save entries {}–{}…", offset + 1, offset + count)
+            format!(
+                "Save entries {}–{}…",
+                offset.saturating_add(1),
+                offset.saturating_add(count)
+            )
         } else {
             "Save timeline…".into()
         };
@@ -139,18 +171,18 @@ impl Browser {
     fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
         let end = self.next_index();
         let count = self.report.timeline.len();
-        let offset = match &self.origin {
-            Origin::Saved(_) => 0,
-            Origin::Search(batch) => batch.offset(),
-        };
+        let offset = self.report.entry_offset;
         let range = if count == 0 {
             "No timeline hits".to_owned()
         } else {
+            let first = offset.saturating_add(self.first + 1);
+            let last = offset.saturating_add(end);
             match &self.origin {
-                Origin::Saved(_) => format!("Entries {}–{end} of {count} saved", self.first + 1),
-                Origin::Search(_) => {
-                    format!("Entries {}–{}", offset + self.first + 1, offset + end)
+                Origin::Saved(_) if offset == 0 => {
+                    format!("Entries {first}–{last} of {count} saved")
                 }
+                Origin::Saved(_) => format!("Entries {first}–{last} · {count} saved"),
+                Origin::Search(_) => format!("Entries {first}–{last}"),
             }
         };
         let previous = self.visit.clone();
@@ -161,7 +193,7 @@ impl Browser {
                 "coverage",
                 caption(&format!(
                     "{} matching entries · {} source files · {} failed",
-                    self.report.match_count + offset as u64,
+                    self.report.match_count.saturating_add(offset as u64),
                     self.report.files.len(),
                     self.report.failed_files,
                 )),
@@ -193,7 +225,7 @@ impl Browser {
         }
         let (has_earlier, has_later) = match &self.origin {
             Origin::Saved(_) => (false, false),
-            Origin::Search(batch) => (batch.offset() > 0, batch.next.is_some()),
+            Origin::Search(batch) => (offset > 0, batch.next.is_some()),
         };
         if count > PAGE_SIZE || has_earlier || has_later {
             rows.push(KeyedView::new(
@@ -220,10 +252,15 @@ impl Browser {
             ));
         }
         if matches!(self.origin, Origin::Saved(_)) && self.report.next_after_entry.is_some() {
-            rows.push(KeyedView::new(
-                "remaining",
-                caption("More hits are available in the CLI search"),
-            ));
+            let more = if self.report.continuation().is_some() {
+                let visit = self.visit.clone();
+                Button::new()
+                    .on_click(ctx.callback(move |_| message(Action::Continue(visit.clone()))))
+                    .content("Continue SSH log search")
+            } else {
+                caption("More hits are available in the CLI search").into()
+            };
+            rows.push(KeyedView::new("remaining", more));
         }
         for (index, source) in self.report.files.iter().enumerate() {
             if let Some(error) = &source.error {
@@ -252,7 +289,10 @@ impl Browser {
                     .style(ButtonStyle::Subtle)
                     .horizontal_alignment(HorizontalAlignment::Stretch)
                     .horizontal_content_alignment(HorizontalAlignment::Stretch)
-                    .automation_name(format!("Inspect timeline entry {}", offset + index + 1))
+                    .automation_name(format!(
+                        "Inspect timeline entry {}",
+                        offset.saturating_add(index + 1)
+                    ))
                     .on_click(ctx.callback(move |_| message(Action::Select(visit.clone(), index))))
                     .content(StackPanel::new().spacing(2.0).children((
                         caption(&format!(
@@ -410,21 +450,38 @@ impl TerminalApp {
             self.health_timeline_search_action(action, ctx);
             return;
         }
-        let Some(saved::ViewState::LogTimeline(State::Ready(browser))) = &mut self.health.saved
-        else {
+        let Some(saved::ViewState::LogTimeline(state)) = &mut self.health.saved else {
             return;
         };
+        let State::Ready(browser) = state else { return };
         match action {
+            Action::Continue(visit)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && matches!(browser.origin, Origin::Saved(_)) =>
+            {
+                if let Some(batch) = search::Batch::resume(browser) {
+                    self.start_log_timeline_search(batch, false, ctx);
+                }
+            }
+            Action::ReturnSaved(visit) if Arc::ptr_eq(&visit, &browser.visit) => {
+                if let Origin::Search(batch) = &browser.origin
+                    && let Some(saved) = &batch.saved
+                {
+                    *state = State::Ready(saved.revisit());
+                }
+            }
             Action::Page(visit, forward) if Arc::ptr_eq(&visit, &browser.visit) => {
                 if forward && browser.next_index() < browser.report.timeline.len() {
                     browser.first = browser.next_index();
                 } else if !forward && browser.first > 0 {
                     browser.first = browser.first.saturating_sub(PAGE_SIZE);
                 } else {
-                    if let Origin::Search(batch) = &browser.origin
-                        && let Some(batch) = batch.adjacent(forward)
-                    {
-                        self.start_log_timeline_search(batch, !forward, ctx);
+                    if let Origin::Search(batch) = &browser.origin {
+                        if let Some(adjacent) = batch.adjacent(forward) {
+                            self.start_log_timeline_search(adjacent, !forward, ctx);
+                        } else if !forward && let Some(saved) = &batch.saved {
+                            *state = State::Ready(saved.revisit());
+                        }
                     }
                     return;
                 }

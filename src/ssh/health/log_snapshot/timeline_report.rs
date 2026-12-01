@@ -1,4 +1,8 @@
-use super::{file::open_read_only, search::TimeCoverage};
+use super::{
+    file::open_read_only,
+    search::{TimeCoverage, timeline::Key},
+    text::{QUERY_LIMIT, TimestampFormat},
+};
 use crate::control::VERSION;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -24,6 +28,24 @@ pub struct Report {
     pub failed_files: usize,
     pub timeline: Vec<Hit>,
     pub next_after_entry: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub entry_offset: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) search: Option<SavedSearch>,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct SavedSearch {
+    pub regex: bool,
+    pub match_case: bool,
+    pub timestamps: TimestampFormat,
+    pub from: Option<String>,
+    pub before: Option<String>,
+    pub context_lines: Option<usize>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -82,6 +104,27 @@ pub struct ContextLine {
 }
 
 impl Report {
+    pub fn continuation(&self) -> Option<(&SavedSearch, Key)> {
+        let search = self.search.as_ref()?;
+        let token = self.next_after_entry.as_deref()?;
+        if !(1..=QUERY_LIMIT).contains(&self.query.len())
+            || token.len() > 128
+            || [&search.from, &search.before]
+                .into_iter()
+                .flatten()
+                .any(|bound| bound.len() > 128)
+            || search
+                .context_lines
+                .is_some_and(|radius| !(1..=MAX_CONTEXT_LINES).contains(&radius))
+        {
+            return None;
+        }
+        let cursor = Key::parse(token).ok()?;
+        let last = self.timeline.last()?;
+        (self.match_count > self.timeline.len() as u64 && cursor.identifies(last))
+            .then_some((search, cursor))
+    }
+
     pub fn write(&self, mut output: impl Write) -> io::Result<()> {
         #[derive(Serialize)]
         struct Envelope<'a> {
@@ -135,7 +178,9 @@ impl Report {
             "Invalid timeline source count"
         );
         ensure!(
-            self.timeline.len() <= MAX_HITS && self.timeline.len() as u64 <= self.match_count,
+            self.timeline.len() <= MAX_HITS
+                && self.timeline.len() as u64 <= self.match_count
+                && self.entry_offset.checked_add(self.timeline.len()).is_some(),
             "Invalid timeline match count"
         );
         ensure!(

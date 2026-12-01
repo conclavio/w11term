@@ -40,6 +40,8 @@ struct Draft {
     query: Query,
     from: String,
     before: String,
+    timestamps: TimestampFormat,
+    context_lines: Option<usize>,
 }
 
 pub(in crate::app::health) struct Form {
@@ -47,6 +49,7 @@ pub(in crate::app::health) struct Form {
     visit: Arc<()>,
     pending: Option<Pending>,
     error: Option<String>,
+    saved: Option<Arc<Browser>>,
 }
 
 struct Pending {
@@ -64,13 +67,44 @@ impl Drop for Pending {
 #[derive(Clone)]
 pub(super) struct Batch {
     draft: Arc<Draft>,
+    offset_base: usize,
+    pub(super) saved: Option<Arc<Browser>>,
     cursors: Vec<Option<timeline::Key>>,
     pub(super) next: Option<timeline::Key>,
 }
 
 impl Batch {
-    pub(super) fn offset(&self) -> usize {
-        (self.cursors.len() - 1) * BATCH_SIZE
+    pub(super) fn resume(browser: &Browser) -> Option<Self> {
+        let report = &browser.report;
+        let (stored, cursor) = report.continuation()?;
+        let draft = Draft {
+            paths: report
+                .files
+                .iter()
+                .map(|source| source.path.clone())
+                .collect(),
+            query: Query {
+                text: report.query.clone(),
+                regex: stored.regex,
+                match_case: stored.match_case,
+            },
+            from: stored.from.clone().unwrap_or_default(),
+            before: stored.before.clone().unwrap_or_default(),
+            timestamps: stored.timestamps,
+            context_lines: stored.context_lines,
+        };
+        Some(Self {
+            draft: Arc::new(draft),
+            offset_base: report.entry_offset + report.timeline.len(),
+            saved: Some(Arc::new(browser.clone())),
+            cursors: vec![Some(cursor)],
+            next: None,
+        })
+    }
+
+    fn offset(&self) -> usize {
+        self.offset_base
+            .saturating_add((self.cursors.len() - 1).saturating_mul(BATCH_SIZE))
     }
 
     pub(super) fn adjacent(&self, forward: bool) -> Option<Self> {
@@ -94,20 +128,21 @@ impl Batch {
                 .transpose()
         };
         let request = timeline::Request {
-            timestamps: TimestampFormat::Windows,
+            timestamps: draft.timestamps,
             window: TimeWindow {
                 from: bound(&draft.from).context("Invalid From time")?,
                 before: bound(&draft.before).context("Invalid Before time")?,
             },
             limit: BATCH_SIZE,
-            context_lines: Some(3),
+            context_lines: draft.context_lines,
             after_entry: self.cursors.last().copied().flatten(),
+            verify_after_entry: self.saved.is_some(),
         };
         let pattern = draft.query.compile().context("Invalid log search")?;
         let page = timeline::search(&draft.paths, &request, &pattern, cancel)?;
         Ok(Loaded {
             next: page.next,
-            report: page.into_report(draft.query.text.clone()),
+            report: page.into_report(&draft.query, &request, self.offset()),
         })
     }
 }
@@ -123,7 +158,20 @@ impl Form {
             visit: Arc::new(()),
             pending: None,
             error: None,
+            saved: None,
         }
+    }
+
+    pub(super) fn back(
+        &self,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<(&'static str, Callback<()>)> {
+        self.saved.as_ref()?;
+        let visit = self.visit.clone();
+        Some((
+            "Return to saved SSH log timeline",
+            ctx.callback(move |_| event(Action::Cancel(visit.clone()))),
+        ))
     }
 
     fn change(&mut self, field: Field) {
@@ -235,6 +283,8 @@ impl TerminalApp {
             query: Query::default(),
             from: String::new(),
             before: String::new(),
+            timestamps: TimestampFormat::Windows,
+            context_lines: Some(3),
         });
     }
 
@@ -256,6 +306,7 @@ impl TerminalApp {
     ) {
         let cancel = TransferCancel::default();
         let mut form = Form::new(batch.draft.as_ref().clone());
+        form.saved = batch.saved.clone();
         let visit = form.visit.clone();
         form.pending = Some(Pending {
             batch: batch.clone(),
@@ -310,14 +361,20 @@ impl TerminalApp {
             Action::Run(visit) if Arc::ptr_eq(&visit, &form.visit) && form.pending.is_none() => {
                 let batch = Batch {
                     draft: Arc::new(form.draft.clone()),
+                    offset_base: 0,
+                    saved: None,
                     cursors: vec![None],
                     next: None,
                 };
                 self.start_log_timeline_search(batch, false, ctx);
             }
             Action::Cancel(visit) if Arc::ptr_eq(&visit, &form.visit) => {
-                form.pending = None;
-                form.visit = Arc::new(());
+                if let Some(saved) = &form.saved {
+                    *state = State::Ready(saved.revisit());
+                } else {
+                    form.pending = None;
+                    form.visit = Arc::new(());
+                }
             }
             Action::Completed(visit, result) if Arc::ptr_eq(&visit, &form.visit) => {
                 let Some(pending) = form.pending.take() else {
