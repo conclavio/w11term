@@ -31,7 +31,6 @@ pub enum Action {
     Export(Arc<()>, report::Export),
     SaveArchive(Arc<()>),
     InspectEntry(Arc<()>, usize, usize),
-    ReturnFromEntry(Arc<()>),
     ReturnToJournals(JournalOrigin),
 }
 
@@ -833,6 +832,7 @@ fn capture_card(side: &str, capture: &Capture) -> View {
     let scope = match header.scope {
         Scope::Recent => caption("Recent entries"),
         Scope::Retained => caption("Retained live output"),
+        Scope::SftpFile => caption(w11term::ssh::health::log_snapshot::SFTP_FILE_SCOPE),
         Scope::Range(range) => inventory::range_caption(range),
     };
     let mut coverage = format!("{} lines compared", capture.compared);
@@ -1064,7 +1064,6 @@ impl TerminalApp {
                     self.inspect_saved_health_log(browser, entry, ctx);
                 }
             }
-            Action::ReturnFromEntry(ticket) => self.return_to_log_comparison(&ticket),
             Action::ReturnToJournals(origin) => {
                 if self.health.journal_comparison == Some(origin)
                     && matches!(&self.health.saved, Some(saved::ViewState::LogComparison(_)))

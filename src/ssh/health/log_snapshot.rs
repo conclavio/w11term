@@ -1,4 +1,4 @@
-//! Header of an exported SSH Health log snapshot.
+//! Header of an exported SSH log snapshot.
 
 use super::{InvocationId, JournalBootId, JournalSeverity, LogRange, ServiceUnit};
 use anyhow::{Context, Result, bail, ensure};
@@ -15,14 +15,18 @@ pub mod comparison;
 pub mod context;
 pub mod file;
 pub mod grouping;
+pub mod search;
 pub mod text;
 pub mod time_lookup;
+pub mod timeline_report;
 
 pub const MAGIC: &str = "w11term SSH log snapshot";
 pub const SYSTEM_JOURNAL_SOURCE: &str = "System journal";
+pub const SFTP_FILE_SCOPE: &str = "Captured SFTP file";
 pub const JOURNAL_SEVERITY_PREFIX: &str = "Journal severity · ";
 pub const JOURNAL_BOOT_PREFIX: &str = "Journal boot · ";
 const MAX_HEADER_BYTES: usize = 64 * 1024;
+const SFTP_SOURCE_PREFIX: &str = "SFTP log ";
 // Display escapes can expand otherwise single-byte control characters sixfold.
 pub const MAX_BYTES: u64 = super::LOG_RANGE_MAX_BYTES as u64 * 6 + MAX_HEADER_BYTES as u64 + 1;
 
@@ -54,6 +58,7 @@ pub enum Scope {
     Range(LogRange),
     Recent,
     Retained,
+    SftpFile,
 }
 
 #[derive(Clone, Debug)]
@@ -106,6 +111,7 @@ impl Header {
             }
             Scope::Retained => writeln!(output, "Retained live output")?,
             Scope::Recent => writeln!(output, "Recent entries")?,
+            Scope::SftpFile => writeln!(output, "{SFTP_FILE_SCOPE}")?,
         }
         writeln!(output, "{clock_label}")?;
         if self.dropped != 0 {
@@ -114,6 +120,37 @@ impl Header {
         if self.shortened {
             writeln!(output, "Some live lines were shortened")?;
         }
+        Ok(())
+    }
+
+    /// Writes the header for a captured file whose body keeps the original bytes.
+    pub fn write_sftp_preamble(mut output: impl Write, endpoint: &str, path: &str) -> Result<()> {
+        use crate::diagnostic_text::safe_text;
+        ensure!(
+            !endpoint.is_empty() && !path.is_empty(),
+            "Missing SFTP log source"
+        );
+        let header = Self {
+            endpoint: safe_text(endpoint),
+            source: format!("{SFTP_SOURCE_PREFIX}{}", safe_text(path)),
+            container_id: None,
+            severity: JournalSeverity::All,
+            boot: None,
+            scope: Scope::SftpFile,
+            clock: Clock::Original,
+            dropped: 0,
+            shortened: false,
+            body_offset: 0,
+        };
+        let mut preamble = Vec::new();
+        writeln!(&mut preamble, "{MAGIC}")?;
+        header.write_metadata(&mut preamble, header.clock.label())?;
+        writeln!(&mut preamble)?;
+        ensure!(
+            preamble.len() <= MAX_HEADER_BYTES,
+            "The SSH log snapshot header exceeds its size limit"
+        );
+        output.write_all(&preamble)?;
         Ok(())
     }
 
@@ -132,8 +169,11 @@ impl Header {
         let source = line()?;
         let system_journal = source == SYSTEM_JOURNAL_SOURCE;
         let service_journal = source.starts_with("Systemd journal for ");
+        let sftp = source
+            .strip_prefix(SFTP_SOURCE_PREFIX)
+            .is_some_and(|path| !path.is_empty());
         ensure!(
-            system_journal || service_journal || source.starts_with("Docker logs for "),
+            system_journal || service_journal || source.starts_with("Docker logs for ") || sftp,
             "Invalid SSH log source"
         );
 
@@ -178,6 +218,7 @@ impl Header {
         let scope = match label.as_str() {
             "Retained live output" => Scope::Retained,
             "Recent entries" => Scope::Recent,
+            SFTP_FILE_SCOPE => Scope::SftpFile,
             label => {
                 let (from, before) = label
                     .strip_prefix("From ")
@@ -193,6 +234,10 @@ impl Header {
                 )?)
             }
         };
+        ensure!(
+            sftp == (scope == Scope::SftpFile),
+            "Invalid SSH log source and scope"
+        );
         let clock = match line()?.as_str() {
             value if value == Clock::Windows.label() => Clock::Windows,
             value if value == Clock::Original.label() => Clock::Original,
@@ -212,6 +257,10 @@ impl Header {
             label = line()?;
         }
         ensure!(label.is_empty(), "Invalid SSH log header terminator");
+        ensure!(
+            !sftp || (dropped == 0 && !shortened),
+            "Unexpected SFTP log retention metadata"
+        );
 
         Ok(Self {
             endpoint,
@@ -247,6 +296,38 @@ fn read_line(input: &mut impl BufRead, offset: &mut usize) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sftp_preamble_round_trips_with_literal_source_metadata() -> Result<()> {
+        let mut snapshot = Vec::new();
+        Header::write_sftp_preamble(&mut snapshot, "dev@[2001:db8::1]:22", "/logs/a\nb")?;
+        let body = b"2026-11-01T01:30:00-07:00 first\r\nlast";
+        snapshot.extend_from_slice(body);
+        let mut input = snapshot.as_slice();
+        let header = Header::read(&mut input)?;
+        assert_eq!(header.endpoint, "dev@[2001:db8::1]:22");
+        assert_eq!(header.source, "SFTP log /logs/a\\nb");
+        assert_eq!(header.scope, Scope::SftpFile);
+        assert_eq!(header.clock, Clock::Original);
+        assert_eq!(header.dropped, 0);
+        assert_eq!(input, body);
+        assert_eq!(&snapshot[header.body_offset as usize..], body);
+
+        let invalid = format!(
+            "{MAGIC}\nSSH dev@example:22\nSystem journal\n{SFTP_FILE_SCOPE}\n{}\n\n",
+            Clock::Original.label()
+        );
+        assert!(Header::read(&mut invalid.as_bytes()).is_err());
+        assert!(
+            Header::write_sftp_preamble(
+                Vec::new(),
+                "dev@example:22",
+                &"x".repeat(MAX_HEADER_BYTES)
+            )
+            .is_err()
+        );
+        Ok(())
+    }
 
     #[test]
     fn reads_legacy_scope_and_locates_the_first_body_byte() {

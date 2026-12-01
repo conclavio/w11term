@@ -2,13 +2,16 @@ use super::file_picker::{DiagnosticStage, PacketExcerptFolderMode};
 use super::*;
 use anyhow::{Result, bail, ensure};
 use std::path::PathBuf;
-use w11term::ssh::PacketCaptureExcerptPair;
+use w11term::ssh::{PacketCaptureExcerptPair, health::log_snapshot::timeline_report::bundle};
 
 pub enum Action {
     Browse,
     BrowseExcerptFolder,
     BrowseComparison,
+    BrowseLogTimelineSources,
     Picked(Arc<()>, Result<Option<Selection>, String>),
+    BundleProgress(Arc<timeline_bundle_job::Worker>, bundle::Progress),
+    CancelBundle(Arc<timeline_bundle_job::Worker>),
     Dropped(DroppedData),
     #[cfg(feature = "ui-smoke")]
     DropFixture(PathBuf),
@@ -23,6 +26,9 @@ pub enum Pick {
 pub enum Selection {
     Files(Pick, Artifact),
     ExcerptFolder(PathBuf),
+    LogTimelineSources(Vec<PathBuf>),
+    LogTimelineBundle(PathBuf),
+    RestoredLogTimeline(PathBuf),
     ExcerptArchive(PathBuf),
     ImportArchive { archive: PathBuf, parent: PathBuf },
     ArchiveSaved(PathBuf),
@@ -34,6 +40,7 @@ fn message(action: Action) -> Message {
 
 const COMPARE: &str = "Compare saved diagnostics…";
 const OPEN_EXCERPTS: &str = "Open paired packet excerpts…";
+const SEARCH_LOGS: &str = "Search saved SSH logs…";
 
 fn artifact(paths: Vec<PathBuf>) -> Result<Artifact> {
     ensure!(
@@ -54,6 +61,7 @@ fn artifact(paths: Vec<PathBuf>) -> Result<Artifact> {
                 Some("pcap" | "pcapng" | "cap") => Kind::PacketCapture,
                 Some("strace") => Kind::SyscallTrace,
                 Some("w11log") => Kind::HealthLogComparison,
+                Some("w11timeline") => Kind::HealthLogTimeline,
                 _ if w11term::ssh::health::log_snapshot::archive::has_magic(path)
                     .unwrap_or(false) =>
                 {
@@ -103,12 +111,13 @@ fn open_selection(paths: Vec<PathBuf>) -> Result<Option<Selection>> {
         if path.is_dir() {
             return Ok(Some(Selection::ExcerptFolder(path.clone())));
         }
-        if path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
-        {
-            return Ok(Some(Selection::ExcerptArchive(path.clone())));
+        if let Some(extension) = path.extension().and_then(|extension| extension.to_str()) {
+            if extension.eq_ignore_ascii_case("w11timelinebundle") {
+                return Ok(Some(Selection::LogTimelineBundle(path.clone())));
+            }
+            if extension.eq_ignore_ascii_case("zip") {
+                return Ok(Some(Selection::ExcerptArchive(path.clone())));
+            }
         }
     }
     Ok(picked_artifact(paths, DiagnosticStage::Open)?
@@ -125,10 +134,12 @@ impl TerminalApp {
             .get_or_insert_with(|| {
                 Menu::new(
                     [
+                        MenuItem::item("search-logs", SEARCH_LOGS),
                         MenuItem::item("compare", COMPARE),
                         MenuItem::item("open-excerpts", OPEN_EXCERPTS),
                     ],
                     ctx.callback(|label: String| match label.as_str() {
+                        SEARCH_LOGS => message(Action::BrowseLogTimelineSources),
                         COMPARE => message(Action::BrowseComparison),
                         OPEN_EXCERPTS => message(Action::BrowseExcerptFolder),
                         _ => Message::ControlIdle,
@@ -191,7 +202,10 @@ impl TerminalApp {
             return;
         }
         let selection = match action {
-            Action::Browse | Action::BrowseComparison | Action::BrowseExcerptFolder => {
+            Action::Browse
+            | Action::BrowseComparison
+            | Action::BrowseExcerptFolder
+            | Action::BrowseLogTimelineSources => {
                 let path = self
                     .diagnostics_recent
                     .entries
@@ -201,7 +215,20 @@ impl TerminalApp {
                 match action {
                     Action::BrowseExcerptFolder => self.browse_packet_excerpts(path, ctx),
                     Action::BrowseComparison => self.browse_diagnostic(path, Pick::Baseline, ctx),
+                    Action::BrowseLogTimelineSources => self.browse_log_timeline_sources(path, ctx),
                     _ => self.browse_diagnostic(path, Pick::Open, ctx),
+                }
+                return;
+            }
+            Action::BundleProgress(worker, progress) => {
+                if let Some(job) = &mut self.diagnostics_recent.bundle_job {
+                    job.update(&worker, progress);
+                }
+                return;
+            }
+            Action::CancelBundle(worker) => {
+                if let Some(job) = &self.diagnostics_recent.bundle_job {
+                    job.cancel(&worker);
                 }
                 return;
             }
@@ -212,6 +239,16 @@ impl TerminalApp {
                     .take_if(|pending| Arc::ptr_eq(pending, &ticket))
                     .is_none()
                 {
+                    return;
+                }
+                if self
+                    .diagnostics_recent
+                    .bundle_job
+                    .take()
+                    .is_some_and(|job| job.canceled())
+                {
+                    self.diagnostics_recent.status =
+                        Some("Portable timeline restore canceled".into());
                     return;
                 }
                 result
@@ -266,6 +303,17 @@ impl TerminalApp {
                 self.diagnostics_recent.status = None;
                 self.open_diagnostic_artifact(&artifact, ctx);
             }
+            Ok(Some(Selection::LogTimelineSources(paths))) => {
+                self.diagnostics_recent.status = None;
+                self.open_log_timeline_search(paths);
+            }
+            Ok(Some(Selection::LogTimelineBundle(path))) => {
+                self.restore_log_timeline_bundle(path, ctx);
+            }
+            Ok(Some(Selection::RestoredLogTimeline(path))) => {
+                self.diagnostics_recent.status = None;
+                self.open_saved_log_timeline(path, ctx);
+            }
             Ok(Some(Selection::ExcerptFolder(folder))) => {
                 self.diagnostics_recent.status = None;
                 let started = self.compare_saved_packet_captures(
@@ -296,7 +344,7 @@ impl TerminalApp {
                 self.diagnostics_recent.status = None;
                 self.compare_saved_diagnostics(&before, &after, ctx);
             }
-            Ok(None) => (),
+            Ok(None) => self.diagnostics_recent.status = None,
             Err(error) => self.diagnostics_recent.status = Some(error),
         }
     }
@@ -320,6 +368,52 @@ impl TerminalApp {
             }
             Ok(picked_artifact(paths, stage)?.map(|artifact| Selection::Files(pick, artifact)))
         });
+    }
+
+    fn browse_log_timeline_sources(&mut self, path: PathBuf, ctx: &ComponentContext<Self>) {
+        let Some(owner) = self.keyboard.hwnd().map(|hwnd| hwnd.0 as usize) else {
+            return;
+        };
+        self.resolve_diagnostic_selection(ctx, move || {
+            use w11term::ssh::health::log_snapshot::timeline_report::MAX_SOURCES;
+            let paths =
+                file_picker::pick_paths(owner, file_picker::Purpose::OpenLogTimelineSources(path))?;
+            ensure!(
+                paths.len() <= MAX_SOURCES && paths.iter().all(|path| path.is_absolute()),
+                "Choose up to {MAX_SOURCES} saved SSH log snapshots with local filesystem paths"
+            );
+            Ok((!paths.is_empty()).then_some(Selection::LogTimelineSources(paths)))
+        });
+    }
+
+    fn restore_log_timeline_bundle(&mut self, archive: PathBuf, ctx: &ComponentContext<Self>) {
+        if self.diagnostics_recent.file_picker.is_some() {
+            return;
+        }
+        let Some(owner) = self.keyboard.hwnd().map(|hwnd| hwnd.0 as usize) else {
+            return;
+        };
+        let sender = ctx.sender();
+        let job = timeline_bundle_job::Job::new(timeline_bundle_job::Kind::Restore).with_updates(
+            move |worker, progress| {
+                sender.send(message(Action::BundleProgress(worker, progress)));
+            },
+        );
+        let worker = job.worker();
+        self.resolve_diagnostic_selection(ctx, move || {
+            let purpose = file_picker::Purpose::RestoreLogTimelineBundle(archive.clone());
+            let Some(parent) = file_picker::pick(owner, purpose)? else {
+                return Ok(None);
+            };
+            let unpacked = bundle::unpack_in_parent_reporting(
+                &archive,
+                &parent.path,
+                worker.token(),
+                |progress| worker.observe(progress),
+            )?;
+            Ok(Some(Selection::RestoredLogTimeline(unpacked.report)))
+        });
+        self.diagnostics_recent.bundle_job = Some(job);
     }
 
     fn browse_packet_excerpts(&mut self, path: PathBuf, ctx: &ComponentContext<Self>) {

@@ -1,0 +1,416 @@
+use super::*;
+use anyhow::Context;
+use w11term::{
+    sftp::TransferCancel,
+    ssh::health::{
+        log_snapshot::{
+            search::{TimeWindow, timeline},
+            text::{Query, TimestampFormat},
+        },
+        parse_log_time,
+    },
+};
+
+const BATCH_SIZE: usize = PAGE_SIZE * 4;
+
+pub enum Action {
+    Edit(Arc<()>),
+    Change(Arc<()>, Field),
+    Run(Arc<()>),
+    Cancel(Arc<()>),
+    Completed(Arc<()>, Result<Box<Loaded>, String>),
+}
+
+pub enum Field {
+    Query(String),
+    From(String),
+    Before(String),
+    Regex(bool),
+    MatchCase(bool),
+}
+
+pub struct Loaded {
+    report: Report,
+    next: Option<timeline::Key>,
+}
+
+#[derive(Clone)]
+struct Draft {
+    paths: Vec<PathBuf>,
+    query: Query,
+    from: String,
+    before: String,
+    timestamps: TimestampFormat,
+    context_lines: Option<usize>,
+}
+
+pub(in crate::app::health) struct Form {
+    draft: Draft,
+    visit: Arc<()>,
+    pending: Option<Pending>,
+    error: Option<String>,
+    saved: Option<Arc<Browser>>,
+}
+
+struct Pending {
+    batch: Batch,
+    cancel: TransferCancel,
+    show_last_page: bool,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Batch {
+    draft: Arc<Draft>,
+    offset_base: usize,
+    pub(super) saved: Option<Arc<Browser>>,
+    cursors: Vec<Option<timeline::Key>>,
+    pub(super) next: Option<timeline::Key>,
+}
+
+impl Batch {
+    pub(super) fn resume(browser: &Browser) -> Option<Self> {
+        let report = &browser.report;
+        let (stored, cursor) = report.continuation()?;
+        let draft = Draft {
+            paths: report
+                .files
+                .iter()
+                .map(|source| source.path.clone())
+                .collect(),
+            query: stored.query(&report.query),
+            from: stored.from.clone().unwrap_or_default(),
+            before: stored.before.clone().unwrap_or_default(),
+            timestamps: stored.timestamps,
+            context_lines: stored.context_lines,
+        };
+        Some(Self {
+            draft: Arc::new(draft),
+            offset_base: report.entry_offset + report.timeline.len(),
+            saved: Some(Arc::new(browser.clone())),
+            cursors: vec![Some(cursor)],
+            next: None,
+        })
+    }
+
+    fn offset(&self) -> usize {
+        self.offset_base
+            .saturating_add((self.cursors.len() - 1).saturating_mul(BATCH_SIZE))
+    }
+
+    pub(super) fn adjacent(&self, forward: bool) -> Option<Self> {
+        let mut batch = self.clone();
+        if forward {
+            batch.cursors.push(Some(self.next?));
+        } else if batch.cursors.len() > 1 {
+            batch.cursors.pop();
+        } else {
+            return None;
+        }
+        Some(batch)
+    }
+
+    fn load(&self, cancel: &TransferCancel) -> anyhow::Result<Loaded> {
+        let draft = &self.draft;
+        let after_entry = self.cursors.last().copied().flatten();
+        let request = if let Some(saved) = &self.saved {
+            let (settings, _) = saved
+                .report
+                .continuation()
+                .context("Invalid saved log search")?;
+            settings.request(
+                BATCH_SIZE,
+                after_entry.context("Missing saved timeline position")?,
+            )?
+        } else {
+            let bound = |value: &str| {
+                let value = value.trim();
+                (!value.is_empty())
+                    .then(|| parse_log_time(value, &Local))
+                    .transpose()
+            };
+            timeline::Request {
+                timestamps: draft.timestamps,
+                window: TimeWindow {
+                    from: bound(&draft.from).context("Invalid From time")?,
+                    before: bound(&draft.before).context("Invalid Before time")?,
+                },
+                limit: BATCH_SIZE,
+                context_lines: draft.context_lines,
+                after_entry,
+                verify_after_entry: false,
+            }
+        };
+        let pattern = draft.query.compile().context("Invalid log search")?;
+        let page = timeline::search(&draft.paths, &request, &pattern, cancel)?;
+        Ok(Loaded {
+            next: page.next,
+            report: page.into_report(&draft.query, &request, self.offset()),
+        })
+    }
+}
+
+fn event(action: Action) -> Message {
+    message(super::Action::Search(action))
+}
+
+impl Form {
+    fn new(draft: Draft) -> Self {
+        Self {
+            draft,
+            visit: Arc::new(()),
+            pending: None,
+            error: None,
+            saved: None,
+        }
+    }
+
+    pub(super) fn back(
+        &self,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<(&'static str, Callback<()>)> {
+        self.saved.as_ref()?;
+        let visit = self.visit.clone();
+        Some((
+            "Return to saved SSH log timeline",
+            ctx.callback(move |_| event(Action::Cancel(visit.clone()))),
+        ))
+    }
+
+    fn change(&mut self, field: Field) {
+        self.error = None;
+        match field {
+            Field::Query(text) => self.draft.query.text = text,
+            Field::From(text) => self.draft.from = text,
+            Field::Before(text) => self.draft.before = text,
+            Field::Regex(value) => self.draft.query.regex = value,
+            Field::MatchCase(value) => self.draft.query.match_case = value,
+        }
+    }
+
+    pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        let idle = self.pending.is_none();
+        let edit = |field: fn(String) -> Field| {
+            let visit = self.visit.clone();
+            ctx.callback(move |text| event(Action::Change(visit.clone(), field(text))))
+        };
+        let check = |field: fn(bool) -> Field| {
+            let visit = self.visit.clone();
+            ctx.callback(move |value| event(Action::Change(visit.clone(), field(value))))
+        };
+        let visit = self.visit.clone();
+        let cancel = self.visit.clone();
+        let filenames = self
+            .draft
+            .paths
+            .iter()
+            .map(|path| {
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                visible(&name.to_string_lossy(), 100)
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
+        StackPanel::new().spacing(6.0).children((
+            caption(&format!("{} selected snapshots", self.draft.paths.len())),
+            caption(&filenames).text_wrapping(TextWrapping::Wrap),
+            TextBox::new()
+                .automation_name("SSH log search text")
+                .placeholder_text("Find in selected snapshots")
+                .is_enabled(idle)
+                .text(&self.draft.query.text)
+                .on_text_changed(edit(Field::Query)),
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children((
+                    CheckBox::new()
+                        .min_width(0.0)
+                        .is_checked(self.draft.query.regex)
+                        .is_enabled(idle)
+                        .on_is_checked_changed(check(Field::Regex))
+                        .content("Regex"),
+                    CheckBox::new()
+                        .min_width(0.0)
+                        .is_checked(self.draft.query.match_case)
+                        .is_enabled(idle)
+                        .on_is_checked_changed(check(Field::MatchCase))
+                        .content("Match case"),
+                )),
+            TextBox::new()
+                .automation_name("From time")
+                .placeholder_text("From time (optional, inclusive)")
+                .is_enabled(idle)
+                .text(&self.draft.from)
+                .on_text_changed(edit(Field::From)),
+            TextBox::new()
+                .automation_name("Before time")
+                .placeholder_text("Before time (optional, exclusive)")
+                .is_enabled(idle)
+                .text(&self.draft.before)
+                .on_text_changed(edit(Field::Before)),
+            caption("Only timestamped entries appear. Use YYYY-MM-DD HH:MM:SS in Windows local time, or include an RFC 3339 offset.")
+                .text_wrapping(TextWrapping::Wrap),
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children((
+                    Button::new()
+                        .style(ButtonStyle::Accent)
+                        .is_enabled(idle && !self.draft.query.text.is_empty())
+                        .on_click(ctx.callback(move |_| event(Action::Run(visit.clone()))))
+                        .content("Search SSH logs"),
+                    if idle {
+                        View::empty()
+                    } else {
+                        Button::new()
+                            .on_click(ctx.callback(move |_| event(Action::Cancel(cancel.clone()))))
+                            .content("Cancel search")
+                    },
+                )),
+            if let Some(error) = &self.error {
+                let text = visible(error, 1400);
+                caption(&text).text_wrapping(TextWrapping::Wrap).into()
+            } else if !idle {
+                caption("Searching saved SSH logs…").into()
+            } else {
+                View::empty()
+            },
+        ))
+    }
+}
+
+impl TerminalApp {
+    pub(in crate::app) fn open_log_timeline_search(&mut self, paths: Vec<PathBuf>) {
+        self.show_log_timeline_form(Draft {
+            paths,
+            query: Query::default(),
+            from: String::new(),
+            before: String::new(),
+            timestamps: TimestampFormat::Windows,
+            context_lines: Some(3),
+        });
+    }
+
+    fn show_log_timeline_form(&mut self, draft: Draft) {
+        self.close_health();
+        self.command_reference.close();
+        self.set_diagnostics_drawer(None);
+        self.health.open = true;
+        self.health.saved = Some(saved::ViewState::LogTimeline(State::Search(Box::new(
+            Form::new(draft),
+        ))));
+    }
+
+    pub(super) fn start_log_timeline_search(
+        &mut self,
+        batch: Batch,
+        show_last_page: bool,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let cancel = TransferCancel::default();
+        let mut form = Form::new(batch.draft.as_ref().clone());
+        form.saved = batch.saved.clone();
+        let visit = form.visit.clone();
+        form.pending = Some(Pending {
+            batch: batch.clone(),
+            cancel: cancel.clone(),
+            show_last_page,
+        });
+        self.health.saved = Some(saved::ViewState::LogTimeline(State::Search(Box::new(form))));
+        let rejected = event(Action::Completed(
+            visit.clone(),
+            Err("SSH log search worker unavailable".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                event(Action::Completed(
+                    visit,
+                    batch
+                        .load(&cancel)
+                        .map(Box::new)
+                        .map_err(|error| format!("{error:#}")),
+                ))
+            },
+            rejected,
+        );
+    }
+
+    pub(super) fn health_timeline_search_action(
+        &mut self,
+        action: Action,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(saved::ViewState::LogTimeline(state)) = &mut self.health.saved else {
+            return;
+        };
+        if let Action::Edit(visit) = action {
+            if let State::Ready(browser) = state
+                && Arc::ptr_eq(&browser.visit, &visit)
+                && let Origin::Search(batch) = &browser.origin
+            {
+                *state = State::Search(Box::new(Form::new(batch.draft.as_ref().clone())));
+            }
+            return;
+        }
+        let State::Search(form) = state else {
+            return;
+        };
+        match action {
+            Action::Change(visit, field)
+                if Arc::ptr_eq(&visit, &form.visit) && form.pending.is_none() =>
+            {
+                form.change(field);
+            }
+            Action::Run(visit) if Arc::ptr_eq(&visit, &form.visit) && form.pending.is_none() => {
+                let batch = Batch {
+                    draft: Arc::new(form.draft.clone()),
+                    offset_base: 0,
+                    saved: None,
+                    cursors: vec![None],
+                    next: None,
+                };
+                self.start_log_timeline_search(batch, false, ctx);
+            }
+            Action::Cancel(visit) if Arc::ptr_eq(&visit, &form.visit) => {
+                if let Some(saved) = &form.saved {
+                    *state = State::Ready(saved.revisit());
+                } else {
+                    form.pending = None;
+                    form.visit = Arc::new(());
+                }
+            }
+            Action::Completed(visit, result) if Arc::ptr_eq(&visit, &form.visit) => {
+                let Some(pending) = form.pending.take() else {
+                    return;
+                };
+                match result {
+                    Ok(loaded) => {
+                        let Loaded { report, next } = *loaded;
+                        let mut batch = pending.batch.clone();
+                        batch.next = next;
+                        let first = if pending.show_last_page {
+                            (report.timeline.len().saturating_sub(1) / PAGE_SIZE) * PAGE_SIZE
+                        } else {
+                            0
+                        };
+                        *state = State::Ready(Box::new(Browser {
+                            visit,
+                            report: Arc::new(report),
+                            origin: Origin::Search(batch),
+                            first,
+                            selected: None,
+                            relink: sources::Relink::default(),
+                        }));
+                    }
+                    Err(error) => form.error = Some(error),
+                }
+            }
+            _ => {}
+        }
+    }
+}

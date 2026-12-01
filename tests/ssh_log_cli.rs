@@ -1,11 +1,11 @@
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, TimeZone};
 use serde_json::Value;
 use std::{
     fs::{self, File},
     path::Path,
     process::{Command, Output},
 };
-use w11term::ssh::health::log_snapshot::archive;
+use w11term::ssh::health::log_snapshot::{Header, archive};
 
 fn run(directory: &Path, args: &[&str]) -> Output {
     run_verb(directory, "compare-ssh-logs", args)
@@ -288,6 +288,1269 @@ fn saved_log_search_rejects_invalid_input_before_reporting_results() {
         assert_eq!(reply["ok"], false);
         assert!(reply["error"].as_str().unwrap().contains(error), "{reply}");
     }
+}
+
+#[test]
+fn searches_journal_and_sftp_snapshots_together_with_per_file_context_and_cursors() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_snapshot(
+        &path.join("journal log.txt"),
+        "300 earlier live lines dropped\n",
+        "unrelated\n2026-11-01T08:30:00Z disk failed\nkeep this context\ndisk failed again",
+    );
+    let mut sftp = Vec::new();
+    Header::write_sftp_preamble(&mut sftp, "tester@peer:2222", "/var/log/app.log").unwrap();
+    sftp.extend(b"2026-11-01T09:30:00Z DISK FAILED\r\nsubsequent context");
+    fs::write(path.join("sftp.txt"), sftp).unwrap();
+    write_snapshot(&path.join("empty-results.txt"), "", "disk recovered");
+
+    let reply = report(run_verb(
+        path,
+        "search-ssh-logs",
+        &[
+            "journal log.txt",
+            "sftp.txt",
+            "empty-results.txt",
+            "--regex",
+            "--original-timestamps",
+            "--limit",
+            "1",
+            "--context",
+            "1",
+            "disk fail[ea]d",
+        ],
+    ));
+    assert_eq!(reply["version"], w11term::control::VERSION);
+    assert_eq!(reply["ok"], true);
+    let result = &reply["result"];
+    assert_eq!(result["match_count"], 3);
+    assert_eq!(result["failed_files"], 0);
+    let results = result["files"].as_array().unwrap();
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0]["path"], "journal log.txt");
+    assert_eq!(results[0]["dropped_lines"], 300);
+    assert_eq!(results[0]["match_count"], 2);
+    assert_eq!(results[0]["next_after_line"], 302);
+    assert_eq!(
+        results[0]["matches"],
+        serde_json::json!([
+            {"line": 302, "text": "2026-11-01T08:30:00Z disk failed"}
+        ])
+    );
+    assert_eq!(
+        results[0]["context"][0]["lines"][2]["text"],
+        "keep this context"
+    );
+    assert_eq!(results[1]["path"], "sftp.txt");
+    assert_eq!(results[1]["endpoint"], "tester@peer:2222");
+    assert_eq!(results[1]["source"], "SFTP log /var/log/app.log");
+    assert_eq!(
+        results[1]["matches"],
+        serde_json::json!([
+            {"line": 1, "text": "2026-11-01T09:30:00Z DISK FAILED"}
+        ])
+    );
+    assert!(results[1]["next_after_line"].is_null());
+    assert_eq!(
+        results[1]["context"][0]["lines"][1]["text"],
+        "subsequent context"
+    );
+    assert_eq!(results[2]["path"], "empty-results.txt");
+    assert_eq!(results[2]["matches"], serde_json::json!([]));
+    assert_eq!(results[2]["context"], serde_json::json!([]));
+}
+
+#[test]
+fn reports_unreadable_batch_inputs_and_continues_to_later_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    fs::write(path.join("raw.txt"), "missing snapshot header\n").unwrap();
+    write_snapshot(&path.join("later.txt"), "", "--disk failed\n--DISK failed");
+    let missing = r"missing folder\lost.txt";
+    let output = run_verb(
+        path,
+        "search-ssh-logs",
+        &[
+            missing,
+            "raw.txt",
+            "later.txt",
+            "--match-case",
+            "--",
+            "--disk",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["ok"], false);
+    assert!(reply["error"].is_string());
+    let result = &reply["result"];
+    assert_eq!(result["failed_files"], 2);
+    assert_eq!(result["match_count"], 1);
+    assert_eq!(result["files"][0]["path"], missing);
+    assert!(
+        result["files"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("Opening the SSH log snapshot")
+    );
+    assert_eq!(result["files"][1]["path"], "raw.txt");
+    assert!(
+        result["files"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("Choose an exported SSH log snapshot")
+    );
+    assert_eq!(result["files"][2]["path"], "later.txt");
+    assert_eq!(
+        result["files"][2]["matches"],
+        serde_json::json!([
+            {"line": 1, "text": "--disk failed"}
+        ])
+    );
+}
+
+#[test]
+fn validates_batch_search_options_before_writing_the_report() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut too_many = vec!["snapshot.txt"; 33];
+    too_many.push("test");
+    for (args, error) in [
+        (&["test"][..], "Provide SSH log snapshot paths"),
+        (&["snapshot.txt", "--regex", "["], "Invalid log search"),
+        (
+            &["snapshot.txt", "--after-line", "1", "test"],
+            "resume from --after-line",
+        ),
+        (
+            &["snapshot.txt", "--context", "21", "test"],
+            "--context cannot exceed",
+        ),
+        (too_many.as_slice(), "Search up to 32 SSH log snapshots"),
+    ] {
+        let output = run_verb(path, "search-ssh-logs", args);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(reply["ok"], false);
+        assert!(reply["error"].as_str().unwrap().contains(error), "{reply}");
+    }
+}
+
+#[test]
+fn restricts_matches_to_absolute_time_without_losing_original_lines_or_context() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let lower = "[2026-11-01 01:30:00.250-0700] disk failed at the lower bound";
+    let upper = "2026-11-01T01:30:00-08:00 disk failed at the upper bound";
+    let untimestamped = "2026-11-01 01:30:00 disk failed without an offset";
+    let followup = "2026-11-01T08:31:00Z disk failed again";
+    let oversized = "x".repeat(70_000);
+    write_snapshot(
+        &path.join("journal.txt"),
+        "500 earlier live lines dropped\n",
+        &format!(
+            "{upper}\n{untimestamped}\n{lower}\n2026-11-01T08:30:00.249999999Z disk failed too early\n{followup}\n2026-11-01T09:29:59Z ready\n2026-11-01T08:32:00Z disk failed {oversized}\nstack trace"
+        ),
+    );
+    let from = "2026-11-01T01:30:00.250-07:00";
+    let before = "2026-11-01T09:30:00Z";
+    let search = |options: &[&str]| {
+        let mut args = vec![
+            "journal.txt",
+            "--from",
+            from,
+            "--before",
+            before,
+            "--original-timestamps",
+        ];
+        args.extend_from_slice(options);
+        args.push("disk failed");
+        report(run_verb(path, "search-ssh-log", &args))["result"].clone()
+    };
+    let first = search(&["--limit", "1", "--context", "2"]);
+    assert_eq!(first["match_count"], 2);
+    assert_eq!(first["retained_lines"], 8);
+    assert_eq!(first["oversized_lines"], 1);
+    assert_eq!(first["next_after_line"], 503);
+    assert_eq!(
+        first["matches"],
+        serde_json::json!([{"line": 503, "text": lower}])
+    );
+    assert_eq!(first["context"][0]["first_line"], 501);
+    assert_eq!(first["context"][0]["lines"][0]["text"], upper);
+    assert_eq!(first["context"][0]["lines"][0]["matched"], false);
+    assert_eq!(first["context"][0]["lines"][1]["text"], untimestamped);
+    assert_eq!(first["context"][0]["lines"][2]["matched"], true);
+    let local = |instant| {
+        DateTime::parse_from_rfc3339(instant)
+            .unwrap()
+            .with_timezone(&Local)
+            .to_rfc3339()
+    };
+    assert_eq!(
+        first["time_window"],
+        serde_json::json!({
+            "from": local(from),
+            "before": local(before),
+            "lines_in_window": 4,
+            "untimestamped_lines": 2,
+        })
+    );
+
+    let next = search(&["--after-line", "503"]);
+    assert_eq!(next["match_count"], 1);
+    assert_eq!(
+        next["matches"],
+        serde_json::json!([{"line": 505, "text": followup}])
+    );
+    assert!(next["next_after_line"].is_null());
+    assert_eq!(next["time_window"], first["time_window"]);
+}
+
+#[test]
+fn batch_search_resolves_local_bounds_and_reports_files_without_timestamps() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let cutoff = Local
+        .with_ymd_and_hms(2026, 6, 15, 12, 0, 0)
+        .single()
+        .unwrap();
+    let earlier = (cutoff - chrono::Duration::seconds(1))
+        .to_utc()
+        .to_rfc3339();
+    let boundary = cutoff.to_utc().to_rfc3339();
+    let mut sftp = Vec::new();
+    Header::write_sftp_preamble(&mut sftp, "tester@peer:2222", "/var/log/app.log").unwrap();
+    sftp.extend(format!("{earlier} incident\r\n{boundary} incident").bytes());
+    fs::write(path.join("sftp.txt"), sftp).unwrap();
+    write_snapshot(
+        &path.join("undated.txt"),
+        "",
+        "incident without a timestamp",
+    );
+
+    for (bound, expected_line, from, before) in [
+        ("--before", 1, None, Some(cutoff.to_rfc3339())),
+        ("--from", 2, Some(cutoff.to_rfc3339()), None),
+    ] {
+        let reply = report(run_verb(
+            path,
+            "search-ssh-logs",
+            &[
+                "sftp.txt",
+                "undated.txt",
+                bound,
+                "2026-06-15 12:00",
+                "incident",
+            ],
+        ));
+        assert_eq!(reply["result"]["match_count"], 1);
+        let results = &reply["result"]["files"];
+        assert_eq!(results[0]["match_count"], 1);
+        assert_eq!(results[0]["matches"][0]["line"], expected_line);
+        assert_eq!(
+            results[0]["time_window"],
+            serde_json::json!({
+                "from": from,
+                "before": before,
+                "lines_in_window": 1,
+                "untimestamped_lines": 0,
+            })
+        );
+        assert_eq!(results[1]["match_count"], 0);
+        assert_eq!(results[1]["time_window"]["lines_in_window"], 0);
+        assert_eq!(results[1]["time_window"]["untimestamped_lines"], 1);
+    }
+}
+
+#[test]
+fn rejects_invalid_time_windows_before_opening_snapshots() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    for verb in ["search-ssh-log", "search-ssh-logs"] {
+        for (args, message) in [
+            (
+                &["--from", "yesterday", "incident"][..],
+                "Invalid --from timestamp",
+            ),
+            (
+                &["--before", "incident"],
+                "--before requires a date and time",
+            ),
+            (
+                &[
+                    "--from",
+                    "2026-11-01T01:30:00-08:00",
+                    "--before",
+                    "2026-11-01T09:30:00Z",
+                    "incident",
+                ],
+                "--from must be earlier than --before",
+            ),
+        ] {
+            let mut command = vec!["absent.txt"];
+            command.extend_from_slice(args);
+            let output = run_verb(path, verb, &command);
+            assert_eq!(output.status.code(), Some(1));
+            assert!(output.stdout.is_empty());
+            let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(reply["ok"], false);
+            assert!(
+                reply["error"].as_str().unwrap().contains(message),
+                "{reply}"
+            );
+        }
+    }
+}
+
+#[test]
+fn timeline_pages_all_sources_by_instant_input_order_and_original_line() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_snapshot(
+        &path.join("journal.txt"),
+        "20 earlier live lines dropped\n",
+        concat!(
+            "2026-11-01T01:30:00-08:00 ERROR second occurrence\n",
+            "[2026-11-01 01:30:00.250-0700] ERROR first journal tie\n",
+            "2026-11-01T07:59:00Z ERROR too early\n",
+            "ERROR no timestamp\n",
+            "2026-11-01T08:30:00.25Z ERROR second journal tie",
+        ),
+    );
+    let mut sftp = Vec::new();
+    Header::write_sftp_preamble(&mut sftp, "tester@peer:2222", "/var/log/app.log").unwrap();
+    sftp.extend(
+        concat!(
+            "2026-11-01T08:30:00.25Z ERROR SFTP tie\r\n",
+            "2026-11-01T08:29:59.999Z ERROR earliest\r\n",
+            "2026-11-01T10:00:00Z ERROR beyond the window\r\n",
+            "2026-11-01T09:30:00Z ERROR other second occurrence",
+        )
+        .bytes(),
+    );
+    fs::write(path.join("sftp.txt"), sftp).unwrap();
+    let search = |after: Option<&str>| {
+        let mut args = vec![
+            "journal.txt",
+            "sftp.txt",
+            "--timeline",
+            "--limit",
+            "2",
+            "--original-timestamps",
+            "--from",
+            "2026-11-01T08:29:00Z",
+            "--before",
+            "2026-11-01T10:00:00Z",
+        ];
+        if let Some(after) = after {
+            args.extend(["--after-entry", after]);
+        }
+        args.push("ERROR");
+        report(run_verb(path, "search-ssh-logs", &args))["result"].clone()
+    };
+    let locations = |result: &Value| {
+        result["timeline"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["path"].as_str().unwrap().to_owned(),
+                    row["line"].as_u64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = search(None);
+    assert_eq!(first["match_count"], 6);
+    assert_eq!(first["files"][0]["path"], "journal.txt");
+    assert_eq!(first["files"][0]["match_count"], 3);
+    assert_eq!(first["files"][0]["time_window"]["untimestamped_lines"], 1);
+    assert_eq!(first["files"][1]["match_count"], 3);
+    assert_eq!(
+        locations(&first),
+        [("sftp.txt".into(), 2), ("journal.txt".into(), 22)]
+    );
+    let expected_local = DateTime::parse_from_rfc3339("2026-11-01T08:29:59.999Z")
+        .unwrap()
+        .with_timezone(&Local)
+        .to_rfc3339();
+    assert_eq!(first["timeline"][0]["timestamp"], expected_local);
+    assert_eq!(
+        first["timeline"][0]["text"],
+        "2026-11-01T08:29:59.999Z ERROR earliest"
+    );
+
+    let second = search(first["next_after_entry"].as_str());
+    assert_eq!(second["match_count"], 4);
+    assert_eq!(
+        locations(&second),
+        [("journal.txt".into(), 25), ("sftp.txt".into(), 1)]
+    );
+    let third = search(second["next_after_entry"].as_str());
+    assert_eq!(third["match_count"], 2);
+    assert_eq!(
+        locations(&third),
+        [("journal.txt".into(), 21), ("sftp.txt".into(), 4)]
+    );
+    assert!(third["next_after_entry"].is_null());
+}
+
+#[test]
+fn timeline_discards_candidates_from_a_file_that_fails_during_the_scan() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_snapshot(
+        &path.join("broken.txt"),
+        &format!("{} earlier live lines dropped\n", usize::MAX - 1),
+        "2026-11-01T08:00:00Z first ERROR\n2026-11-01T08:01:00Z overflow ERROR",
+    );
+    write_snapshot(
+        &path.join("valid.txt"),
+        "",
+        "2026-11-01T08:02:00Z valid ERROR\nERROR without a timestamp",
+    );
+    let output = run_verb(
+        path,
+        "search-ssh-logs",
+        &[
+            "broken.txt",
+            "valid.txt",
+            "--timeline",
+            "--context",
+            "1",
+            "ERROR",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["ok"], false);
+    let result = &reply["result"];
+    assert_eq!(result["failed_files"], 1);
+    assert_eq!(result["match_count"], 1);
+    assert!(
+        result["files"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("line count is out of range")
+    );
+    assert_eq!(result["timeline"].as_array().unwrap().len(), 1);
+    assert_eq!(result["timeline"][0]["path"], "valid.txt");
+    assert_eq!(result["timeline"][0]["line"], 1);
+    assert_eq!(result["timeline"][0]["file_index"], 1);
+    assert_eq!(result["files"][1]["time_window"]["untimestamped_lines"], 1);
+    assert_eq!(
+        result["files"][1]["context"][0]["lines"][1]["text"],
+        "ERROR without a timestamp"
+    );
+    assert!(result["next_after_entry"].is_null());
+}
+
+#[test]
+fn timeline_context_merges_only_the_source_ranges_around_hits_on_the_current_page() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_snapshot(
+        &path.join("journal.txt"),
+        "900 earlier live lines dropped\n",
+        concat!(
+            "2026-11-01T10:30:02Z ERROR journal late\n",
+            "message beside the late hit\n",
+            "2026-11-01T10:29:00Z window opens after this\n",
+            "2026-11-01T10:30:00.25Z ERROR journal early\n",
+            "untimestamped exception detail\n",
+            "2026-11-01T10:30:00.5Z ERROR journal middle\n",
+            "2026-11-01T10:31:00Z exclusive end",
+        ),
+    );
+    let mut sftp = Vec::new();
+    Header::write_sftp_preamble(&mut sftp, "user@peer:2222", "/var/log/app.log").unwrap();
+    sftp.extend(
+        concat!(
+            "2026-11-01T10:30:00Z ERROR SFTP earliest\r\n",
+            "untimestamped retry detail\r\n",
+            "2026-11-01T10:30:00.25Z ERROR SFTP tie\r\n",
+            "after both SFTP hits",
+        )
+        .bytes(),
+    );
+    fs::write(path.join("sftp.txt"), sftp).unwrap();
+    write_snapshot(
+        &path.join("last.txt"),
+        "",
+        "2026-11-01T10:30:04Z ERROR last source",
+    );
+    let search = |after: Option<&str>| {
+        let mut args = vec![
+            "journal.txt",
+            "sftp.txt",
+            "last.txt",
+            "--timeline",
+            "--context",
+            "2",
+            "--limit",
+            "3",
+            "--from",
+            "2026-11-01T10:30:00Z",
+            "--before",
+            "2026-11-01T10:31:00Z",
+            "--original-timestamps",
+        ];
+        if let Some(after) = after {
+            args.extend(["--after-entry", after]);
+        }
+        args.push("ERROR");
+        report(run_verb(path, "search-ssh-logs", &args))["result"].clone()
+    };
+    let lines = |block: &Value| {
+        block["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["line"].as_u64().unwrap(),
+                    row["matched"].as_bool().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = search(None);
+    assert_eq!(first["match_count"], 6);
+    assert_eq!(first["timeline"][0]["file_index"], 1);
+    assert_eq!(first["timeline"][1]["file_index"], 0);
+    let journal = &first["files"][0]["context"][0];
+    assert_eq!(journal["first_line"], 902);
+    assert_eq!(journal["last_line"], 906);
+    assert_eq!(
+        lines(journal),
+        [
+            (902, false),
+            (903, false),
+            (904, true),
+            (905, false),
+            (906, false)
+        ]
+    );
+    assert_eq!(
+        journal["lines"][1]["text"],
+        "2026-11-01T10:29:00Z window opens after this"
+    );
+    assert_eq!(
+        journal["lines"][3]["text"],
+        "untimestamped exception detail"
+    );
+    let sftp = first["files"][1]["context"].as_array().unwrap();
+    assert_eq!(sftp.len(), 1);
+    assert_eq!(
+        lines(&sftp[0]),
+        [(1, true), (2, false), (3, true), (4, false)]
+    );
+    assert_eq!(first["files"][2]["context"], serde_json::json!([]));
+
+    let next = search(Some(first["next_after_entry"].as_str().unwrap()));
+    assert_eq!(next["match_count"], 3);
+    assert_eq!(next["timeline"][0]["line"], 906);
+    assert_eq!(next["timeline"][1]["line"], 901);
+    let journal = next["files"][0]["context"].as_array().unwrap();
+    assert_eq!(journal.len(), 1);
+    assert_eq!(
+        lines(&journal[0]),
+        [
+            (901, true),
+            (902, false),
+            (903, false),
+            (904, false),
+            (905, false),
+            (906, true),
+            (907, false)
+        ]
+    );
+    assert_eq!(next["files"][1]["context"], serde_json::json!([]));
+    assert_eq!(lines(&next["files"][2]["context"][0]), [(1, true)]);
+    assert!(next["next_after_entry"].is_null());
+}
+
+#[test]
+fn validates_timeline_options_before_opening_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    for (args, message) in [
+        (
+            &["--after-entry", "0.000000000/1:1"][..],
+            "--after-entry requires --timeline",
+        ),
+        (
+            &["--timeline", "--after-entry", "invalid"],
+            "Invalid --after-entry cursor",
+        ),
+        (
+            &["--timeline", "--after-entry", "0.000000000/2:1"],
+            "outside the input list",
+        ),
+        (
+            &["--timeline", "--context", "21"],
+            "--context cannot exceed",
+        ),
+    ] {
+        let mut command = vec!["absent.txt"];
+        command.extend_from_slice(args);
+        command.push("ERROR");
+        let output = run_verb(path, "search-ssh-logs", &command);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+    }
+}
+
+#[test]
+fn saves_a_reopenable_partial_timeline_without_replacing_an_existing_report() {
+    use w11term::ssh::health::log_snapshot::timeline_report::Report;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_snapshot(
+        &path.join("journal.txt"),
+        "",
+        "2026-11-01T08:30:00Z ERROR service unavailable\nretry scheduled",
+    );
+    fs::create_dir(path.join("reports")).unwrap();
+    let relative = "reports/incident.w11timeline";
+    let args = [
+        "journal.txt",
+        "missing.txt",
+        "--timeline",
+        "--context",
+        "1",
+        "--output-file",
+        relative,
+        "ERROR",
+    ];
+    let output = run_verb(path, "search-ssh-logs", &args);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["ok"], false);
+    let report_path = Path::new(receipt["result"]["path"].as_str().unwrap());
+    assert!(report_path.is_absolute());
+    let saved = Report::open(report_path).unwrap();
+    assert_eq!(saved.query, "ERROR");
+    assert_eq!(saved.match_count, 1);
+    assert_eq!(saved.failed_files, 1);
+    assert!(saved.files[0].path.is_absolute());
+    assert_eq!(saved.files[0].path.file_name().unwrap(), "journal.txt");
+    assert!(saved.files[1].error.is_some());
+    assert_eq!(saved.timeline[0].line.get(), 1);
+    assert_eq!(saved.files[0].context()[0].lines[1].text, "retry scheduled");
+
+    let original = fs::read(report_path).unwrap();
+    let mut damaged: Value = serde_json::from_slice(&original).unwrap();
+    assert_eq!(damaged["version"], w11term::control::VERSION);
+    assert_eq!(damaged["ok"], false);
+    let files = &damaged["result"]["files"];
+    assert_eq!(files[0]["match_count"], 1);
+    assert_eq!(files[0]["retained_lines"], 2);
+    assert_eq!(files[0]["time_window"]["untimestamped_lines"], 1);
+    assert!(files[1].get("time_window").is_none());
+    assert!(files[1].get("context").is_none());
+
+    let output = run_verb(path, "search-ssh-logs", &args);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(fs::read(report_path).unwrap(), original);
+    damaged["result"]["timeline"][0]["file_index"] = 100.into();
+    let damaged_path = path.join("damaged.w11timeline");
+    fs::write(&damaged_path, serde_json::to_vec(&damaged).unwrap()).unwrap();
+    assert!(
+        Report::open(&damaged_path)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("source index")
+    );
+}
+
+#[test]
+fn saved_timeline_resume_retains_the_query_and_requires_the_last_entry_cursor() {
+    use w11term::ssh::health::log_snapshot::{text::TimestampFormat, timeline_report::Report};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_snapshot(
+        &path.join("journal.txt"),
+        "",
+        concat!(
+            "2026-11-01T08:30:00Z ERROR first\n",
+            "2026-11-01T08:31:00Z ERROR second\n",
+        ),
+    );
+    let from = "2026-11-01T01:00:00-07:00";
+    let before = "2026-11-01T01:45:00-07:00";
+    let args = [
+        "journal.txt",
+        "--timeline",
+        "--limit",
+        "1",
+        "--context",
+        "2",
+        "--regex",
+        "--match-case",
+        "--original-timestamps",
+        "--from",
+        from,
+        "--before",
+        before,
+        "--output-file",
+        "incident.w11timeline",
+        "^2026.*Z ERROR",
+    ];
+    let output = run_verb(path, "search-ssh-logs", &args);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_path = path.join("incident.w11timeline");
+    let report = Report::open(&report_path).unwrap();
+    let (search, cursor) = report.continuation().unwrap();
+    assert!(search.regex && search.match_case);
+    assert!(search.timestamps == TimestampFormat::Server);
+    assert_eq!(search.context_lines, Some(2));
+    assert_eq!(report.entry_offset, 0);
+    for (observed, expected) in [(&search.from, from), (&search.before, before)] {
+        assert_eq!(
+            chrono::DateTime::parse_from_rfc3339(observed.as_deref().unwrap()).unwrap(),
+            chrono::DateTime::parse_from_rfc3339(expected).unwrap(),
+        );
+    }
+    assert_eq!(
+        Some(cursor.token().as_str()),
+        report.next_after_entry.as_deref()
+    );
+
+    let mut json: Value = serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
+    let actual = cursor.token();
+    let (instant, _) = actual.split_once('/').unwrap();
+    json["result"]["next_after_entry"] = format!("{instant}/1:2").into();
+    fs::write(&report_path, serde_json::to_vec(&json).unwrap()).unwrap();
+    let load = Report::open(&report_path).unwrap();
+    assert!(load.continuation().is_none());
+    assert_eq!(load.timeline.len(), 1);
+
+    json["result"]["next_after_entry"] = actual.into();
+    json["result"].as_object_mut().unwrap().remove("search");
+    fs::write(&report_path, serde_json::to_vec(&json).unwrap()).unwrap();
+    let legacy = Report::open(&report_path).unwrap();
+    assert!(legacy.continuation().is_none());
+    assert_eq!(legacy.timeline.len(), 1);
+}
+
+fn prepare_timeline_for_cli_resume(path: &Path) {
+    write_snapshot(
+        &path.join("first.txt"),
+        "",
+        concat!(
+            "2026-11-01T08:30:00Z ERROR first\n",
+            "2026-11-01T08:30:00Z ERROR second\n",
+            "2026-11-01T08:30:01Z error lowercase\n",
+            "2026-11-01T08:30:10Z ERROR excluded\n",
+        ),
+    );
+    write_snapshot(
+        &path.join("next.txt"),
+        "",
+        concat!(
+            "2026-11-01T08:30:00Z ERROR third\n",
+            "2026-11-01T08:30:04Z ERROR fourth\n",
+        ),
+    );
+    report(run_verb(
+        path,
+        "search-ssh-logs",
+        &[
+            "first.txt",
+            "next.txt",
+            "--timeline",
+            "--limit",
+            "1",
+            "--regex",
+            "--match-case",
+            "--original-timestamps",
+            "--from",
+            "2026-11-01T01:30:00-07:00",
+            "--before",
+            "2026-11-01T01:30:10-07:00",
+            "--context",
+            "1",
+            "--output-file",
+            "initial.w11timeline",
+            "^2026.*Z ERROR",
+        ],
+    ));
+}
+
+#[test]
+fn cli_resumes_saved_timeline_pages_across_tied_sources() {
+    use w11term::ssh::health::log_snapshot::timeline_report::Report;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    prepare_timeline_for_cli_resume(path);
+    let resume = |args: &[&str]| run_verb(path, "resume-ssh-log-timeline", args);
+    let reply = report(resume(&["initial.w11timeline", "--limit", "1"]));
+    let result = &reply["result"];
+    assert_eq!(result["entry_offset"], 1);
+    assert_eq!(result["match_count"], 3);
+    assert_eq!(result["timeline"][0]["line"], 2);
+    assert_eq!(
+        result["timeline"][0]["text"],
+        "2026-11-01T08:30:00Z ERROR second"
+    );
+    assert_eq!(
+        result["files"][0]["context"][0]["lines"][2]["text"],
+        "2026-11-01T08:30:01Z error lowercase"
+    );
+    assert!(result["next_after_entry"].is_string());
+
+    let save = [
+        "initial.w11timeline",
+        "--limit",
+        "1",
+        "--output-file",
+        "second.w11timeline",
+    ];
+    let receipt = report(resume(&save));
+    let saved_path = Path::new(receipt["result"]["path"].as_str().unwrap());
+    assert!(saved_path.is_absolute());
+    assert_eq!(receipt["result"]["returned_hits"], 1);
+    assert_eq!(receipt["result"]["has_more"], true);
+    let saved = Report::open(saved_path).unwrap();
+    assert_eq!(saved.entry_offset, 1);
+    assert!(saved.continuation().is_some());
+    let original = fs::read(saved_path).unwrap();
+    let duplicate = resume(&save);
+    assert_eq!(duplicate.status.code(), Some(1));
+    assert!(duplicate.stdout.is_empty());
+    assert_eq!(fs::read(saved_path).unwrap(), original);
+
+    let tail = report(resume(&["second.w11timeline"]));
+    let tail = &tail["result"];
+    assert_eq!(tail["entry_offset"], 2);
+    assert_eq!(tail["match_count"], 2);
+    assert_eq!(tail["timeline"][0]["file_index"], 1);
+    assert_eq!(
+        tail["timeline"][0]["text"],
+        "2026-11-01T08:30:00Z ERROR third"
+    );
+    assert_eq!(
+        tail["timeline"][1]["text"],
+        "2026-11-01T08:30:04Z ERROR fourth"
+    );
+    assert!(tail["next_after_entry"].is_null());
+    let receipt = report(resume(&[
+        "second.w11timeline",
+        "--output-file",
+        "last.w11timeline",
+    ]));
+    assert_eq!(receipt["result"]["returned_hits"], 2);
+    assert_eq!(receipt["result"]["has_more"], false);
+    let exhausted = resume(&["last.w11timeline"]);
+    assert_eq!(exhausted.status.code(), Some(1));
+    assert!(exhausted.stdout.is_empty());
+    let diagnostic: Value = serde_json::from_slice(&exhausted.stderr).unwrap();
+    assert!(
+        diagnostic["error"]
+            .as_str()
+            .unwrap()
+            .contains("no more hits")
+    );
+}
+
+#[test]
+fn cli_checks_saved_timeline_cursors_and_reports_partial_sources() {
+    use w11term::ssh::health::log_snapshot::timeline_report::Report;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    prepare_timeline_for_cli_resume(path);
+    let resume = |args: &[&str]| run_verb(path, "resume-ssh-log-timeline", args);
+
+    let mut legacy: Value =
+        serde_json::from_slice(&fs::read(path.join("initial.w11timeline")).unwrap()).unwrap();
+    legacy["result"].as_object_mut().unwrap().remove("search");
+    fs::write(
+        path.join("legacy.w11timeline"),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    for (args, reason) in [
+        (&["legacy.w11timeline"][..], "no usable search settings"),
+        (
+            &["missing.w11timeline", "--limit", "201"][..],
+            "--limit cannot exceed 200",
+        ),
+        (
+            &["missing.w11timeline", "--limit", "1", "--limit", "2"][..],
+            "only once",
+        ),
+    ] {
+        let output = resume(args);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let diagnostic: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            diagnostic["error"].as_str().unwrap().contains(reason),
+            "{diagnostic}"
+        );
+    }
+
+    fs::rename(path.join("next.txt"), path.join("moved.txt")).unwrap();
+    let partial = resume(&[
+        "initial.w11timeline",
+        "--output-file",
+        "partial.w11timeline",
+    ]);
+    assert_eq!(partial.status.code(), Some(1));
+    assert!(partial.stderr.is_empty());
+    let receipt: Value = serde_json::from_slice(&partial.stdout).unwrap();
+    assert_eq!(receipt["ok"], false);
+    assert_eq!(receipt["result"]["returned_hits"], 1);
+    assert_eq!(receipt["result"]["has_more"], false);
+    let saved = Report::open(&path.join("partial.w11timeline")).unwrap();
+    assert_eq!(saved.failed_files, 1);
+    assert!(saved.files[1].error.is_some());
+    assert_eq!(saved.timeline[0].line.get(), 2);
+
+    let anchor = path.join("first.txt");
+    let replaced = fs::read_to_string(&anchor)
+        .unwrap()
+        .replace("08:30:00Z ERROR first", "08:30:02Z ERROR first");
+    fs::write(anchor, replaced).unwrap();
+    let invalid = resume(&[
+        "initial.w11timeline",
+        "--output-file",
+        "unverified.w11timeline",
+    ]);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(invalid.stdout.is_empty());
+    assert!(!path.join("unverified.w11timeline").exists());
+    let diagnostic: Value = serde_json::from_slice(&invalid.stderr).unwrap();
+    assert!(
+        diagnostic["error"]
+            .as_str()
+            .unwrap()
+            .contains("Verifying the saved timeline position")
+    );
+}
+
+#[test]
+fn cli_relinks_several_moved_snapshots_and_resumes_the_new_report() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    prepare_timeline_for_cli_resume(path);
+    fs::create_dir(path.join("moved logs")).unwrap();
+    let moved = ["moved logs/first.txt", "moved logs/next.txt"];
+    fs::rename(path.join("first.txt"), path.join(moved[0])).unwrap();
+    fs::rename(path.join("next.txt"), path.join(moved[1])).unwrap();
+    let initial = path.join("initial.w11timeline");
+    let original = fs::read(&initial).unwrap();
+    let relink = |destination: &str| {
+        run_verb(
+            path,
+            "relink-ssh-log-timeline",
+            &[
+                "initial.w11timeline",
+                "--source",
+                "0",
+                moved[0],
+                "--source",
+                "1",
+                moved[1],
+                "--output-file",
+                destination,
+            ],
+        )
+    };
+    let receipt = report(relink("relinked.w11timeline"));
+    assert_eq!(receipt["result"]["has_more"], true);
+    assert_eq!(receipt["result"]["failed_files"], 0);
+    assert_eq!(fs::read(&initial).unwrap(), original);
+    let destination = Path::new(receipt["result"]["path"].as_str().unwrap());
+    assert!(destination.is_absolute());
+    let mut expected: Value = serde_json::from_slice(&original).unwrap();
+    for (index, moved) in moved.into_iter().enumerate() {
+        let source = &receipt["result"]["sources"][index];
+        assert_eq!(source["file_index"], index);
+        let local = Path::new(source["path"].as_str().unwrap());
+        assert!(local.is_absolute());
+        assert_eq!(
+            fs::canonicalize(local).unwrap(),
+            fs::canonicalize(path.join(moved)).unwrap()
+        );
+        expected["result"]["files"][index]["path"] = source["path"].clone();
+    }
+    expected["result"]["timeline"][0]["path"] = receipt["result"]["sources"][0]["path"].clone();
+    let saved = fs::read(destination).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&saved).unwrap(), expected);
+
+    let resumed = report(run_verb(
+        path,
+        "resume-ssh-log-timeline",
+        &["relinked.w11timeline"],
+    ));
+    assert_eq!(resumed["result"]["entry_offset"], 1);
+    assert_eq!(
+        resumed["result"]["timeline"][0]["text"],
+        "2026-11-01T08:30:00Z ERROR second"
+    );
+    assert_eq!(
+        resumed["result"]["timeline"][1]["text"],
+        "2026-11-01T08:30:00Z ERROR third"
+    );
+    assert_eq!(
+        resumed["result"]["timeline"][2]["text"],
+        "2026-11-01T08:30:04Z ERROR fourth"
+    );
+    assert!(resumed["result"]["next_after_entry"].is_null());
+
+    for (destination, before) in [
+        ("initial.w11timeline", original),
+        ("relinked.w11timeline", saved),
+    ] {
+        let duplicate = relink(destination);
+        assert_eq!(duplicate.status.code(), Some(1));
+        assert!(duplicate.stdout.is_empty());
+        assert_eq!(fs::read(path.join(destination)).unwrap(), before);
+    }
+}
+
+#[test]
+fn cli_relink_rejects_the_entire_batch_if_any_replacement_is_invalid() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    prepare_timeline_for_cli_resume(path);
+    write_snapshot(
+        &path.join("incomplete.txt"),
+        "",
+        "2026-11-01T08:30:00Z ERROR third",
+    );
+    let original = fs::read(path.join("initial.w11timeline")).unwrap();
+    let cases = [
+        (
+            &[
+                "--source",
+                "0",
+                "first.txt",
+                "--source",
+                "1",
+                "incomplete.txt",
+            ][..],
+            "Verifying replacement for timeline source index 1",
+        ),
+        (
+            &["--source", "0", "missing.txt", "--source", "0", "first.txt"][..],
+            "Specify timeline source index 0 only once",
+        ),
+        (
+            &["--source", "2", "missing.txt"][..],
+            "Timeline source index 2 is out of range",
+        ),
+        (&["--source", "1"][..], "--source requires a snapshot path"),
+    ];
+    for (changes, reason) in cases {
+        let mut args = vec![
+            "initial.w11timeline",
+            "--output-file",
+            "relinked.w11timeline",
+        ];
+        args.extend_from_slice(changes);
+        let output = run_verb(path, "relink-ssh-log-timeline", &args);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let diagnostic: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            diagnostic["error"].as_str().unwrap().contains(reason),
+            "{diagnostic}"
+        );
+        assert!(!path.join("relinked.w11timeline").exists());
+        assert_eq!(
+            fs::read(path.join("initial.w11timeline")).unwrap(),
+            original
+        );
+    }
+}
+
+#[test]
+fn portable_timeline_restores_snapshot_bytes_and_resumes_in_a_new_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    prepare_timeline_for_cli_resume(path);
+    let initial = fs::read(path.join("initial.w11timeline")).unwrap();
+    let expected = ["first.txt", "next.txt"].map(|name| fs::read(path.join(name)).unwrap());
+
+    let pack = || {
+        run_verb(
+            path,
+            "pack-ssh-log-timeline",
+            &[
+                "initial.w11timeline",
+                "--output-file",
+                "incident.w11timelinebundle",
+            ],
+        )
+    };
+    let packed = report(pack());
+    assert_eq!(packed["result"]["source_count"], 2);
+    let archive = fs::read(path.join("incident.w11timelinebundle")).unwrap();
+    let original_path = path.join("first.txt");
+    let original_path = serde_json::to_string(&original_path).unwrap();
+    assert!(
+        !archive
+            .windows(original_path.len())
+            .any(|bytes| bytes == original_path.as_bytes())
+    );
+    assert_eq!(pack().status.code(), Some(1));
+    assert_eq!(
+        fs::read(path.join("incident.w11timelinebundle")).unwrap(),
+        archive
+    );
+
+    fs::rename(path.join("first.txt"), path.join("moved-first")).unwrap();
+    fs::rename(path.join("next.txt"), path.join("moved-next")).unwrap();
+    let unpack = || {
+        run_verb(
+            path,
+            "unpack-ssh-log-timeline",
+            &[
+                "incident.w11timelinebundle",
+                "--output-dir",
+                "new incident folder",
+            ],
+        )
+    };
+    let restored = report(unpack());
+    let result = &restored["result"];
+    let directory = Path::new(result["directory"].as_str().unwrap());
+    let timeline = Path::new(result["report"].as_str().unwrap());
+    assert_eq!(timeline, directory.join("timeline.w11timeline"));
+    let mut report_json: Value = serde_json::from_slice(&initial).unwrap();
+    for (index, bytes) in expected.into_iter().enumerate() {
+        let source = Path::new(result["sources"][index].as_str().unwrap());
+        assert_eq!(source.parent(), Some(directory));
+        assert_eq!(fs::read(source).unwrap(), bytes);
+        report_json["result"]["files"][index]["path"] = result["sources"][index].clone();
+    }
+    report_json["result"]["timeline"][0]["path"] = result["sources"][0].clone();
+    let restored_json = fs::read(timeline).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&restored_json).unwrap(),
+        report_json
+    );
+
+    let resumed = report(run_verb(
+        path,
+        "resume-ssh-log-timeline",
+        &[timeline.to_str().unwrap()],
+    ));
+    assert_eq!(resumed["result"]["entry_offset"], 1);
+    assert_eq!(
+        resumed["result"]["timeline"][0]["text"],
+        "2026-11-01T08:30:00Z ERROR second"
+    );
+    assert_eq!(
+        resumed["result"]["timeline"][1]["text"],
+        "2026-11-01T08:30:00Z ERROR third"
+    );
+    assert_eq!(
+        resumed["result"]["timeline"][2]["text"],
+        "2026-11-01T08:30:04Z ERROR fourth"
+    );
+    assert!(resumed["result"]["next_after_entry"].is_null());
+
+    assert_eq!(unpack().status.code(), Some(1));
+    assert_eq!(fs::read(timeline).unwrap(), restored_json);
+}
+
+#[test]
+fn portable_timeline_rejects_bad_archives_and_does_not_publish_partial_output() {
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path();
+    prepare_timeline_for_cli_resume(path);
+    report(run_verb(
+        path,
+        "pack-ssh-log-timeline",
+        &[
+            "initial.w11timeline",
+            "--output-file",
+            "valid.w11timelinebundle",
+        ],
+    ));
+    let valid = fs::read(path.join("valid.w11timelinebundle")).unwrap();
+    let mut corrupt = valid.clone();
+    *corrupt.last_mut().unwrap() ^= 0x01;
+    let mut trailing = valid.clone();
+    trailing.push(0);
+    for (bytes, expected) in [
+        (corrupt.as_slice(), "checksum does not match"),
+        (&valid[..valid.len() - 1], "length does not match"),
+        (trailing.as_slice(), "length does not match"),
+    ] {
+        fs::write(path.join("invalid.w11timelinebundle"), bytes).unwrap();
+        let output = run_verb(
+            path,
+            "unpack-ssh-log-timeline",
+            &["invalid.w11timelinebundle", "--output-dir", "restored"],
+        );
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            error["error"].as_str().unwrap().contains(expected),
+            "{error}"
+        );
+        assert!(!path.join("restored").exists());
+        assert!(fs::read_dir(path).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".w11term-log-timeline-")
+        }));
+    }
+
+    let anchor = path.join("first.txt");
+    let changed = fs::read_to_string(&anchor)
+        .unwrap()
+        .replace("ERROR first", "ERROR changed");
+    fs::write(anchor, changed).unwrap();
+    let output = run_verb(
+        path,
+        "pack-ssh-log-timeline",
+        &[
+            "initial.w11timeline",
+            "--output-file",
+            "rejected.w11timelinebundle",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("does not match the saved entry")
+    );
+    assert!(!path.join("rejected.w11timelinebundle").exists());
 }
 
 #[test]

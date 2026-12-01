@@ -58,6 +58,20 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
     if verb == logs::CHECK_VERB {
         return Some(run_command(args, logs::CHECK_HELP, logs::check_files));
     }
+    if verb == logs::search::RESUME_VERB {
+        return Some(run_command(
+            args,
+            logs::search::RESUME_HELP,
+            logs::search::resume,
+        ));
+    }
+    if verb == logs::search::BATCH_VERB {
+        return Some(run_command(
+            args,
+            logs::search::BATCH_HELP,
+            logs::search::run_batch,
+        ));
+    }
     if verb == packet_capture::CHECK_VERB {
         return Some(run_command(
             args,
@@ -135,6 +149,15 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         logs::VERB => (logs::HELP, logs::compare_files),
         logs::UNPACK_VERB => (logs::UNPACK_HELP, logs::unpack),
         logs::search::VERB => (logs::search::HELP, logs::search::run),
+        logs::search::RELINK_VERB => (logs::search::RELINK_HELP, logs::search::relink),
+        logs::timeline_bundle::PACK_VERB => (
+            logs::timeline_bundle::PACK_HELP,
+            logs::timeline_bundle::pack,
+        ),
+        logs::timeline_bundle::UNPACK_VERB => (
+            logs::timeline_bundle::UNPACK_HELP,
+            logs::timeline_bundle::unpack,
+        ),
         packet_capture::INSPECT_VERB => {
             (packet_capture::INSPECT_HELP, packet_capture::inspect_file)
         }

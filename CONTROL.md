@@ -1895,7 +1895,7 @@ The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connecti
 
 #### Search a saved SSH log
 
-`w11term-cli search-ssh-log SNAPSHOT [--regex] [--match-case] [--original-timestamps] [--after-line N] [--limit N] [--context N] [--] TEXT` reads one saved SSH log offline. It searches the same text as the viewer, using case-insensitive literal matching and the Windows client's local time zone by default. Use `--original-timestamps` to search the timestamps as saved in the file. Use `--` before search text that starts with `--`.
+`w11term-cli search-ssh-log SNAPSHOT [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--after-line N] [--limit N] [--context N] [--] TEXT` reads one saved SSH log offline, including snapshots from the SFTP full-log viewer. It searches the same text as the viewer, using case-insensitive literal matching and the Windows client's local time zone by default. Use `--original-timestamps` to search the timestamps as saved in the file. Use `--` before search text that starts with `--`.
 
 ```powershell
 $search = w11term-cli search-ssh-log journal.txt --regex 'request .* failed' | ConvertFrom-Json
@@ -1911,6 +1911,88 @@ The JSON reply's `result` gives the source `endpoint` and `source`, `retained_li
 Use `--context N` to include 1 to 20 lines before and after each returned match. The optional `context` array contains excerpts with `first_line`, `last_line`, and ordered `lines`. Excerpts on the same results page are combined when they overlap or touch. Each line includes `line`, `text`, `matched`, and `shortened`. Only matches returned in this page's `matches` array have `matched: true`. Surrounding lines can extend across the paging cursor and may reappear on another page. Excerpts stop at the edges of the capture.
 
 Excerpt text uses the selected timestamp format and is limited to 2 KiB per line, with an ellipsis and `shortened: true` if clipped. Lines over the search limit can appear as shortened context. The `matches` array and `next_after_line` keep their usual format. A search without matches returns an empty `context` array when requested.
+
+Use an inclusive `--from TIME`, an exclusive `--before TIME`, or both to limit matches to an incident window. Enter a Windows-local time such as `2026-11-01 03:15`, or give an offset to distinguish repeated local hours. Each entry is compared by its leading timestamp with an explicit offset, regardless of its display format. Lines without a recognized timestamp can still appear in context, as can surrounding lines outside the window.
+
+With either bound, the per-file result includes `time_window`. Its `from` and `before` fields give the resolved bounds in Windows local time, with `null` at an open end. `lines_in_window` and `untimestamped_lines` describe the full retained capture, including any oversized lines. The match count and cursor still apply to searchable lines after the cursor within the window.
+
+#### Search several saved SSH logs
+
+`w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--limit N] [--context N] [--timeline [--after-entry TOKEN] [--output-file PATH]] [--] TEXT` applies a single search to up to 32 saved logs offline. List the snapshot paths before the search options. In file order, the match limit and context apply separately to each capture.
+
+```powershell
+$search = w11term-cli search-ssh-logs 'web journal.txt' 'app-log.txt' --from '2026-11-01 03:15' --before '2026-11-01 03:45' --regex --limit 5 --context 2 'request .* failed' | ConvertFrom-Json
+$hit = $search.result.files | Where-Object { $_.matches.Count -gt 0 } | Select-Object -First 1
+if ($hit) {
+    w11term --open-health-log $hit.path --line $hit.matches[0].line
+}
+```
+
+`result.files` lists each supplied `path` in input order, with the same matches, context, and coverage fields as the single-file search. A failed file has a `path` and an `error`. The command keeps searching later files. The completed report is written to stdout with `result.failed_files` and the total `result.match_count` from successful searches. Any failed file sets `ok` to false and exits with code 1. An invalid query or option exits with code 1 and reports the error on stderr before opening files.
+
+To continue a truncated result, run `search-ssh-log` on that file with its `next_after_line` as `--after-line`.
+
+Use `--timeline` to merge the matches chronologically across the captures. The limit applies to the merged result. `result.timeline` contains the Windows-local `timestamp`, source `path`, zero-based `file_index` into `result.files`, original `line`, and displayed `text` for each hit. Entries with equal instants follow input file order and then original line order, even when the source file itself is out of order.
+
+`result.files` gives coverage and match counts for the timeline search. Entries without a recognized timestamp are counted in each file's `time_window.untimestamped_lines`. Use the reported path and line to reopen a hit with its surrounding entries. If more results remain, repeat the command with the same file order and search options and pass `result.next_after_entry` verbatim to `--after-entry`.
+
+Combine `--timeline` and `--context N` to include excerpts around the current timeline page in each file's `context` array. Nearby entries stay in original line order, including stack traces without timestamps and lines outside the incident window. Overlapping or adjacent excerpts from the same file are combined. Only hits on the current timeline page have `matched: true`. A file with no hits on that page has an empty `context` array.
+
+Add `--output-file incident.w11timeline` to save the current timeline page and its requested context as a reopenable report. The command prints a JSON receipt with the absolute `result.path` and preserves any existing file at that destination. If some sources failed, the report contains their errors and the command exits with code 1.
+
+Open the report with `w11term --open-health-log-timeline incident.w11timeline`, **Open saved diagnostic…**, or the control command `open-diagnostic --kind health-log-timeline --file incident.w11timeline`. You can inspect the saved context without the original snapshots. **Open original log line** uses the recorded source path and line number.
+Reports with stored search options offer **Continue SSH log search** when more hits remain. Continuation uses the
+original source order, query, match options, time bounds, and context size. It verifies the last saved line's
+position and timestamp in the original snapshot before returning later hits. In **Timeline sources**, use
+**Locate…** to select a moved snapshot. w11term checks its SSH source, retained coverage, and the report's
+saved entries for that file. **Save relinked copy…** saves the updated locations in a separate report.
+
+Use `resume-ssh-log-timeline REPORT [--limit N] [--output-file PATH]` to continue a saved search from a script.
+It uses the same cursor and source checks as Diagnostics and defaults to 50 hits per page. Without an output
+path, stdout is the full versioned JSON report. With a new output path, the JSON receipt includes
+`result.path`, `result.returned_hits`, and `result.has_more`.
+
+```powershell
+$next = w11term-cli resume-ssh-log-timeline 'incident.w11timeline' --limit 50 --output-file 'incident-next.w11timeline' | ConvertFrom-Json
+if ($next.ok -and $next.result.has_more) {
+    w11term-cli resume-ssh-log-timeline $next.result.path
+}
+```
+
+An unavailable non-cursor source is recorded as a file error, and the partial page is returned with exit code 1.
+An exhausted report, unusable saved settings, or an unverifiable cursor produces an error before a new report
+is written.
+
+Use `relink-ssh-log-timeline REPORT --source INDEX SNAPSHOT [--source INDEX SNAPSHOT ...] --output-file PATH`
+to update moved snapshot paths before continuing from a script. Use the zero-based index from `result.files`
+or `file_index` on a timeline hit. Every replacement must pass the SSH source, coverage, and saved-hit
+checks before the command publishes the new report. The receipt includes the updated source indices and paths
+in `result.sources`, the report's `result.failed_files`, and `result.has_more`.
+
+```powershell
+$linked = w11term-cli relink-ssh-log-timeline 'incident.w11timeline' --source 0 'new location/journal.txt' --source 1 'new location/application.txt' --output-file 'incident-relinked.w11timeline' | ConvertFrom-Json
+if ($linked.ok -and $linked.result.has_more) {
+    w11term-cli resume-ssh-log-timeline $linked.result.path
+}
+```
+
+Choose **Save portable bundle…** or **Bundle…** in the timeline header to save a report and its original snapshots.
+Open the bundle with **Open saved diagnostic…** or drop it in Diagnostics, then choose a folder. w11term creates a
+new subfolder there and opens the restored timeline. The window shows verification and copy progress. Choose
+**Cancel** before the finishing step to stop the operation and discard its temporary files.
+
+Use `pack-ssh-log-timeline` to carry the timeline and its original snapshots in one `.w11timelinebundle` file.
+Packing requires the full set of original snapshots or verified replacements. Unpacking checks the stored
+checksums and restores the snapshots in source order with a timeline that can be opened in Diagnostics.
+
+```powershell
+w11term-cli pack-ssh-log-timeline incident.w11timeline --output-file incident.w11timelinebundle
+$restored = w11term-cli unpack-ssh-log-timeline incident.w11timelinebundle --output-dir 'restored incident' | ConvertFrom-Json
+w11term --open-health-log-timeline $restored.result.report
+```
+
+The unpack receipt includes the new `result.directory`, `result.report`, and the ordered `result.sources`
+paths. Choose a new directory in an existing parent folder.
 
 #### SSH log comparison JSON
 

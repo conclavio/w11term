@@ -10,6 +10,7 @@ mod history_comparison;
 mod inventory;
 mod inventory_control;
 mod log_comparison;
+mod log_timeline;
 mod network;
 mod pressure;
 mod process_handles;
@@ -93,6 +94,8 @@ pub enum Action {
     ExportSavedHistoryIntervals(Arc<()>),
     HistoryComparison(history_comparison::Action),
     LogComparison(log_comparison::Action),
+    LogTimeline(log_timeline::Action),
+    ReturnFromSavedLog(Arc<()>),
     Resize(u64, width::Action),
 }
 
@@ -817,6 +820,8 @@ impl TerminalApp {
             }
             Action::HistoryComparison(action) => self.health_history_comparison_action(action, ctx),
             Action::LogComparison(action) => self.health_log_comparison_action(action, ctx),
+            Action::LogTimeline(action) => self.health_log_timeline_action(action, ctx),
+            Action::ReturnFromSavedLog(ticket) => self.return_from_saved_log(&ticket),
             Action::Resize(epoch, action) => self.resize_health(epoch, action),
             Action::Sample(ticket, result)
                 if self

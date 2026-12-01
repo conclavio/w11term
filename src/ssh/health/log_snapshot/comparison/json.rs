@@ -198,6 +198,7 @@ pub(super) fn capture_metadata(capture: &Capture) -> Value {
     let scope = match header.scope {
         Scope::Recent => json!({"kind": "recent"}),
         Scope::Retained => json!({"kind": "retained"}),
+        Scope::SftpFile => json!({"kind": "sftp-file"}),
         Scope::Range(range) => {
             let (from, before) = range.bounds();
             let format = |instant: chrono::DateTime<chrono::Utc>| {

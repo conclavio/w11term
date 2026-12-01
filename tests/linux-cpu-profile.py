@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from perf_data_fixture import split_perf_data, stop_recording
+from perf_data_fixture import LIVE_STARTUP_TIMEOUT, split_perf_data, stop_recording
 
 
 SUPERVISOR = Path("src/ssh/triage/cpu-profile-supervisor.sh").read_text()
@@ -177,7 +177,7 @@ int main(void) { hot_loop(); return 0; }
                 profile = stop_recording(
                     ["/bin/sh", "-c", SUPERVISOR, "w11term-cpu-profile", worker(runner), "29",
                      "capture-raw", pid, ticks, "20", "99", "fp", "32768", "4096"],
-                    ready, sample_time=0.5,
+                    ready, sample_time=0.5, startup_timeout=LIVE_STARTUP_TIMEOUT,
                 )
                 assert profile.returncode == 0, profile.stderr
                 assert hot.poll() is None, "Stopping perf killed the attached process"

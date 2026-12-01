@@ -27,6 +27,7 @@ pub enum Kind {
     HealthHistory,
     HealthLog,
     HealthLogComparison,
+    HealthLogTimeline,
     HealthHistoryComparison,
     HealthProcessHandles,
     HealthProcessStorageHistory,
@@ -45,6 +46,7 @@ impl Kind {
                 | Self::HealthHistoryComparison
                 | Self::HealthProcessStorageComparison
                 | Self::HealthLogComparison
+                | Self::HealthLogTimeline
         )
     }
 

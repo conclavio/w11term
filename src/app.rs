@@ -127,6 +127,7 @@ mod taskbar;
 mod text_diff;
 mod text_export;
 mod text_size;
+mod timeline_bundle_job;
 mod title_tools;
 mod triage;
 mod visual_bell;
@@ -8854,7 +8855,21 @@ impl Component for TerminalApp {
                     .content(format!("{message}  ·  Dismiss")),
             ));
         }
-        if let Some(message) = &self.export.status {
+        if let Some(job) = &self.export.bundle_job {
+            let worker = job.worker();
+            views.push(KeyedView::new(
+                "timeline-bundle-save-progress",
+                Border::new()
+                    .grid_row(1)
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .vertical_alignment(VerticalAlignment::Bottom)
+                    .background(Color::rgb(35, 35, 35))
+                    .padding(8.0)
+                    .content(job.view(context.callback(move |_| {
+                        Message::Export(text_export::Action::CancelBundle(worker.clone()))
+                    }))),
+            ));
+        } else if let Some(message) = &self.export.status {
             views.push(KeyedView::new(
                 "text-export-status",
                 Button::new()

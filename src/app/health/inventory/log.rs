@@ -151,12 +151,7 @@ pub enum PageRead {
     },
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub enum SaveKind {
-    Snapshot,
-    Matches,
-    MatchContext,
-}
+pub use crate::app::text_export::LogSaveKind as SaveKind;
 
 struct Pending {
     ticket: Arc<()>,

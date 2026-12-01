@@ -1,0 +1,380 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
+$dropFixture = Join-Path $State 'diagnostic-drop.json'
+$env:W11TERM_TEST_DIAGNOSTIC_DROP = $dropFixture
+$bundlePause = Join-Path $State 'pause-bundle'
+$env:W11TERM_TEST_TIMELINE_BUNDLE_PAUSE = $bundlePause
+$journal = Join-Path $State 'journal.txt'
+$source = Join-Path $State 'application.txt'
+$report = Join-Path $State 'incident.w11timeline'
+$dash = [char]0x2013
+$dot = [char]0xb7
+
+function Click-Timeline([string]$Name) {
+    $scroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $item = Find-Element $Name $button
+        if (!$item -or !$item.Current.IsEnabled) { return }
+        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
+        else { $item }
+    })
+}
+
+$utf8 = [Text.UTF8Encoding]::new($false)
+function Save-TimelineReport([string]$Path) {
+    Click-Timeline 'Save SSH log timeline'
+    $dialog = Wait-OwnedDialog 'Save SSH log timeline'
+    $null = Wait-Until 'enter the timeline destination' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) -or
+            [FixtureDialog]::SetFilename($dialog, $Path, 'ssh-log-timeline.w11timeline')
+    }
+    $null = Wait-Until 'accept the timeline destination' { [FixtureDialog]::ClickButton($dialog, 1) }
+}
+
+function Locate-TimelineSource([int]$Index, [string]$Path) {
+    Click-Timeline "Locate timeline source $Index"
+    $picker = Wait-OwnedDialog 'Locate SSH log snapshot'
+    Enter-OpenDialogPath $picker $Path
+    $null = Wait-Until 'accept the candidate snapshot' { [FixtureDialog]::ClickButton($picker, 1) }
+}
+
+$extra = @(
+    '2026-11-01T10:30:13Z error journal lowercase decoy',
+    '2026-11-01T10:30:14Z ERROR journal continuation',
+    '2026-11-01T10:30:15Z ERROR journal outside the bound'
+)
+[IO.File]::AppendAllText($journal, ($extra -join [char]10) + [char]10, $utf8)
+$expression = '^2026-11-01T10:30:[0-9]{2}Z ERROR (journal|application)'
+$searchArgs = @(
+    'search-ssh-logs', $journal, $source, '--timeline', '--context', '1', '--limit', '13',
+    '--regex', '--match-case', '--original-timestamps', '--from', '2026-11-01T10:30:00Z',
+    '--before', '2026-11-01T10:30:15Z', '--output-file', $report, $expression
+)
+$saved = & $Cli @searchArgs | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$saved.ok -or ![FixtureDialog]::SameFile($report, $saved.result.path)) {
+    throw 'CLI did not save the timeline at the requested path'
+}
+$app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log-timeline',('"' + $report + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'the offline timeline has two pages' {
+        (Find-Element 'Saved SSH log timeline') -and (Find-Element "Entries 1${dash}12 of 13 saved")
+    }
+    $null = Wait-Until 'the control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening a timeline created a terminal session' }
+
+    function Save-TimelineBundle([string]$Stem) {
+        Click-Timeline 'Save portable SSH log timeline'
+        $saveBundle = Wait-OwnedDialog 'Save portable SSH log timeline'
+        $null = Wait-Until 'enter the portable timeline destination' {
+            [FixtureDialog]::SetCommonDialogFilename($saveBundle, $Stem) -or
+                [FixtureDialog]::SetFilename($saveBundle, $Stem, 'ssh-log-timeline.w11timelinebundle')
+        }
+        $null = Wait-Until 'save the portable timeline' { [FixtureDialog]::ClickButton($saveBundle, 1) }
+    }
+    $cancelSaveFolder = Join-Path $State 'canceled save output'
+    $null = [IO.Directory]::CreateDirectory($cancelSaveFolder)
+    [IO.File]::WriteAllText($bundlePause, 'pause', $utf8)
+    Save-TimelineBundle (Join-Path $cancelSaveFolder 'canceled')
+    $null = Wait-Until 'bundle save reports copying progress' {
+        @(Get-NativeTextLabels) -like 'Saving portable SSH log timeline*Copying 0%'
+    }
+    Click-Timeline 'Cancel portable timeline save'
+    $null = Wait-Until 'the canceled bundle save finishes' {
+        Find-Element 'Portable timeline save canceled' $button
+    }
+    [IO.File]::Delete($bundlePause)
+    if (@([IO.Directory]::GetFileSystemEntries($cancelSaveFolder)).Count -ne 0) {
+        throw 'A canceled bundle save left an output or staging file'
+    }
+
+    $bundlePath = Join-Path $State 'incident.w11timelinebundle'
+    Save-TimelineBundle (Join-Path $State 'incident')
+    $null = Wait-Until 'the GUI publishes the bundle with its default extension' {
+        [IO.File]::Exists($bundlePath)
+    }
+
+    $cliFolder = Join-Path $State 'CLI timeline restore'
+    $cliRestored = & $Cli unpack-ssh-log-timeline $bundlePath --output-dir $cliFolder | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$cliRestored.ok -or ![IO.File]::Exists($cliRestored.result.report)) {
+        throw 'The CLI could not open a bundle saved by Diagnostics'
+    }
+
+    Click-Timeline 'Next timeline page'
+    $null = Wait-Until 'the last hit is on page two' { Find-Element "Entries 13${dash}13 of 13 saved" }
+    Click-Timeline 'Inspect timeline entry 13'
+    $null = Wait-Until 'the SFTP hit shows its captured context' {
+        (Read-NativeDocumentText (Find-Element 'Timeline source context')) -like '*untimestamped source context*application failure*retry detail*'
+    }
+    Click-Timeline 'Open original log line'
+    $null = Wait-Until 'the original SFTP log opens at line two' {
+        (Find-Element 'Saved SSH log snapshot') -and (Find-Element 'Opened at line 2') -and
+            (Read-DisplayedHealthLog $window) -like '*application failure*'
+    }
+    Click-Timeline 'Return to SSH log timeline'
+    $null = Wait-Until 'return restores the same page and selected hit' {
+        (Find-Element "Entries 13${dash}13 of 13 saved") -and (Find-Element 'Open original log line' $button)
+    }
+    Click-Timeline 'Continue SSH log search'
+    $null = Wait-Until 'the continuation respects the saved filters and advances past the saved hits' {
+        (Find-Element ("Entries 14{0}14" -f $dash)) -and
+            (Find-Element ("14 matching entries {0} 2 source files {0} 0 failed" -f $dot))
+    }
+    Click-Timeline 'Inspect timeline entry 14'
+    $null = Wait-Until 'the continuation uses the saved timestamp and context options' {
+        $context = Read-NativeDocumentText (Find-Element 'Timeline source context')
+        $context -like '*lowercase decoy*2026-11-01T10:30:14Z ERROR journal continuation*outside the bound*' -and
+            $context -notlike '*ERROR journal 11*'
+    }
+    Click-Timeline 'Previous timeline page'
+    $null = Wait-Until 'previous restores the saved page and its selected hit' {
+        (Find-Element "Entries 13$($dash)13 of 13 saved") -and (Find-Element 'Open original log line' $button)
+    }
+
+    $original = [IO.File]::ReadAllText($source)
+    [IO.File]::WriteAllText($source, $original.Replace('10:30:12Z', '10:30:13Z'), [Text.UTF8Encoding]::new($false))
+    Click-Timeline 'Open original log line'
+    $null = Wait-Until 'a replaced entry is rejected' { Find-Element 'The source entry no longer matches the timeline timestamp' }
+    Click-Timeline 'Return to SSH log timeline'
+    Click-Timeline 'Continue SSH log search'
+    $null = Wait-Until 'a moved anchor timestamp prevents resuming against the altered snapshot' {
+        @(Get-NativeTextLabels) -like '*The original snapshot no longer contains the timeline entry at this position*'
+    }
+    Click-Timeline 'Return to saved SSH log timeline'
+    $null = Wait-Until 'saved context remains available after the failed resume' {
+        (Read-NativeDocumentText (Find-Element 'Timeline source context')) -like '*application failure*'
+    }
+
+    $relocated = Join-Path $State 'relocated-original-app'
+    $wrong = Join-Path $State 'wrong-original-app'
+    [IO.File]::WriteAllText($source, $original, $utf8)
+    Move-Item -LiteralPath $source -Destination $relocated
+    [IO.File]::WriteAllText($wrong, $original.Replace('application failure', 'different application failure'), $utf8)
+    $expander = Wait-Until 'the timeline source list' { Find-Element 'Timeline sources' }
+    $expander.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Locate-TimelineSource 2 $wrong
+    $null = Wait-Until 'a different message at the same timestamp is rejected' {
+        @(Get-NativeTextLabels) -like '*The chosen snapshot does not match the saved entry at line 2*'
+    }
+    Locate-TimelineSource 2 $relocated
+    $null = Wait-Until 'the timeline links to the moved snapshot' {
+        @(Get-NativeTextLabels) -like '*SSH log snapshot linked*relocated-original-app'
+    }
+    Click-Timeline 'Open original log line'
+    $null = Wait-Until 'original line navigation works with the replacement' {
+        !(Test-Path -LiteralPath $source) -and (Find-Element 'Opened at line 2') -and
+            (Read-DisplayedHealthLog $window) -like '*application failure*'
+    }
+    Click-Timeline 'Return to SSH log timeline'
+    $relinkedReport = Join-Path $State 'relinked-incident.w11timeline'
+    $originalBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($report))
+    Save-TimelineReport $relinkedReport
+    $null = Wait-Until 'the relinked copy is saved' { [IO.File]::Exists($relinkedReport) }
+    $relinked = ([IO.File]::ReadAllText($relinkedReport) | ConvertFrom-Json).result
+    if (![FixtureDialog]::SameFile($relocated, $relinked.files[1].path) -or
+        ![FixtureDialog]::SameFile($relocated, $relinked.timeline[12].path) -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($report)) -cne $originalBytes) {
+        throw 'The saved copy did not consistently relink the source and its hit'
+    }
+    Click-Timeline 'Return to diagnostics overview'
+    Click-Timeline ('Open saved diagnostic' + [char]0x2026)
+    $picker = Wait-OwnedDialog 'Open saved diagnostic'
+    Enter-OpenDialogPath $picker $relinkedReport
+    $null = Wait-Until 'open the relinked copy' { [FixtureDialog]::ClickButton($picker, 1) }
+    Click-Timeline 'Continue SSH log search'
+    $null = Wait-Until 'the saved copy resumes using the relocated snapshot' {
+        (Find-Element ("Entries 14{0}14" -f $dash)) -and
+            (Find-Element ("14 matching entries {0} 2 source files {0} 0 failed" -f $dot))
+    }
+    Click-Timeline 'Return to saved SSH log timeline'
+
+    Click-Timeline 'Return to diagnostics overview'
+    Click-Timeline ('Open saved diagnostic' + [char]0x2026)
+    $picker = Wait-OwnedDialog 'Open saved diagnostic'
+    $null = Wait-Until 'choose the timeline from the picker' {
+        [FixtureDialog]::SetCommonDialogFilename($picker, $report) -or [FixtureDialog]::SetFilename($picker, $report, '')
+    }
+    $null = Wait-Until 'open the picked report' { [FixtureDialog]::ClickButton($picker, 1) }
+    $null = Wait-Until 'the diagnostic picker reopens the timeline' {
+        (Find-Element 'Saved SSH log timeline') -and (Find-Element "Entries 1${dash}12 of 13 saved")
+    }
+    # Exercise the search workflow with two log types and enough hits to cross a scan batch.
+    [IO.File]::WriteAllText($source, $original, $utf8)
+    foreach ($second in 0..36) {
+        [IO.File]::AppendAllText($journal, ("2026-11-01T10:29:{0:00}Z ERROR journal extra {0}" -f $second) + [char]10, $utf8)
+    }
+    [IO.File]::AppendAllText($journal, "2026-11-01T10:30:13Z ERROR journal excluded" + [char]10, $utf8)
+    Copy-Item -LiteralPath $journal -Destination (Join-Path $State 'timeline-journal')
+    Copy-Item -LiteralPath $source -Destination (Join-Path $State 'timeline-application')
+    [IO.File]::WriteAllText((Join-Path $State 'timeline-invalid'), 'Not an SSH snapshot', $utf8)
+
+    Click-Timeline 'Return to diagnostics overview'
+    Invoke-NativeMenuAction 'More diagnostic file actions' ('Search saved SSH logs' + [char]0x2026)
+    $picker = Wait-OwnedDialog 'Choose saved SSH log snapshots'
+    Select-DialogItem $picker 'timeline-journal' -IncludeOffscreen
+    Select-DialogItem $picker 'timeline-application' -Add -IncludeOffscreen
+    Select-DialogItem $picker 'timeline-invalid' -Add -IncludeOffscreen
+    $null = Wait-Until 'open the picked snapshots' { [FixtureDialog]::ClickButton($picker, 1) }
+    $null = Wait-Until 'the search form has all three files' { Find-Element '3 selected snapshots' }
+
+    function Write-TimelineField([string]$Name, [string]$Text) {
+        $field = Wait-Until "editable '$Name'" {
+            $item = Find-Element $Name ([System.Windows.Automation.ControlType]::Edit)
+            if ($item -and $item.Current.IsEnabled) { $item }
+        }
+        $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
+    }
+    $regex = Wait-Until 'the regex option' { Find-Element 'Regex' ([System.Windows.Automation.ControlType]::CheckBox) }
+    $regex.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Write-TimelineField 'SSH log search text' '^.*ERROR (journal|application)'
+    Write-TimelineField 'From time' 'not a date'
+    Click-Timeline 'Search SSH logs'
+    $null = Wait-Until 'the rejected bound stays in the editor' {
+        @(Get-NativeTextLabels) -like 'Invalid From time*'
+    }
+    Write-TimelineField 'From time' '2026-11-01T10:29:00Z'
+    Write-TimelineField 'Before time' '2026-11-01T10:30:13Z'
+    Click-Timeline 'Search SSH logs'
+    $null = Wait-Until 'the first result page counts hits across both sources and reports the failed file' {
+        (Find-Element "Entries 1$($dash)12") -and (@(Get-NativeTextLabels) -like '50 matching entries*1 failed')
+    }
+    if (Find-Element 'Save portable SSH log timeline' $button) {
+        throw 'A search with an invalid source offered a complete bundle'
+    }
+    foreach ($page in 2..5) {
+        Click-Timeline 'Next timeline page'
+        $first = ($page - 1) * 12 + 1
+        $last = [Math]::Min($page * 12, 50)
+        $null = Wait-Until "search result page $page" { Find-Element "Entries $first$dash$last" }
+    }
+
+    Click-Timeline 'Inspect timeline entry 50'
+    $null = Wait-Until 'the final search hit exposes its local source context' {
+        (Read-NativeDocumentText (Find-Element 'Timeline source context')) -like '*untimestamped source context*application failure*retry detail*'
+    }
+    Click-Timeline 'Open original log line'
+    $null = Wait-Until 'a direct search opens the original line' {
+        (Find-Element 'Opened at line 2') -and (Read-DisplayedHealthLog $window) -like '*application failure*'
+    }
+    Click-Timeline 'Return to SSH log timeline'
+    $null = Wait-Until 'return restores the direct search result' {
+        (Find-Element "Entries 49$($dash)50") -and (Find-Element 'Open original log line' $button)
+    }
+    $localReport = Join-Path $State 'search-results.w11timeline'
+    Save-TimelineReport (Join-Path $State 'search-results')
+    $null = Wait-Until 'the timeline is saved with its default extension' { [IO.File]::Exists($localReport) }
+    $originalReport = [Convert]::ToBase64String([IO.File]::ReadAllBytes($localReport))
+    $export = [IO.File]::ReadAllText($localReport) | ConvertFrom-Json
+    $payload = $export.result
+    $application = @($payload.files | Where-Object { $_.source -eq 'SFTP log /var/log/app.log' })
+    if ($export.ok -or $payload.format -ne 'w11term-ssh-log-timeline-v1' -or
+        $payload.query -cne '^.*ERROR (journal|application)' -or
+        $payload.failed_files -ne 1 -or $payload.match_count -ne 2 -or
+        $payload.timeline.Count -ne 2 -or $payload.timeline[1].line -ne 2 -or
+        $payload.timeline[1].text -notlike '*application failure*' -or
+        $application.Count -ne 1 -or $application[0].retained_lines -ne 3 -or
+        $application[0].time_window.untimestamped_lines -ne 2 -or
+        @($application[0].context[0].lines | Where-Object { $_.text -eq 'retry detail' }).Count -ne 1) {
+        throw "Unexpected timeline export $([IO.File]::ReadAllText($localReport))"
+    }
+    Save-TimelineReport (Join-Path $State 'search-results')
+    $exportStatus = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'text-export-status')
+    $null = Wait-Until 'saving again reports that the existing report was kept' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $exportStatus)
+        $item -and $item.Current.Name.StartsWith('Could not save SSH log timeline.')
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($localReport)) -cne $originalReport) {
+        throw 'Saving the timeline replaced an existing report'
+    }
+
+    Click-Timeline 'Previous timeline page'
+    $null = Wait-Until 'travel back across the scan boundary' { Find-Element "Entries 37$($dash)48" }
+    Click-Timeline 'Edit SSH log search'
+    $search = Wait-Until 'the edited search retains its previous input' {
+        Find-Element 'SSH log search text' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    if ($search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne '^.*ERROR (journal|application)') {
+        throw 'Editing the search lost its text'
+    }
+    Move-Item -LiteralPath (Join-Path $State 'timeline-application') -Destination (Join-Path $State 'moved-application')
+    Click-Timeline 'Return to diagnostics overview'
+    Click-Timeline ('Open saved diagnostic' + [char]0x2026)
+    $picker = Wait-OwnedDialog 'Open saved diagnostic'
+    Enter-OpenDialogPath $picker $localReport
+    $null = Wait-Until 'reopen the GUI-written report' { [FixtureDialog]::ClickButton($picker, 1) }
+    $null = Wait-Until 'the GUI-written report opens as a two-entry timeline' {
+        Find-Element ("Entries 49{0}50 {1} 2 saved" -f $dash, $dot)
+    }
+    Click-Timeline 'Inspect timeline entry 50'
+    $null = Wait-Until 'saved context remains available after moving the source' {
+        (Read-NativeDocumentText (Find-Element 'Timeline source context')) -like '*untimestamped source context*application failure*retry detail*'
+    }
+    $restoreParent = Join-Path $State 'native timeline imports'
+    $null = [IO.Directory]::CreateDirectory($restoreParent)
+    function Choose-TimelineRestoreFolder {
+        $folderPicker = Wait-OwnedDialog 'Choose a folder for the SSH log timeline'
+        Select-DialogItem $folderPicker 'native timeline imports'
+        $null = Wait-Until 'restore under the chosen folder' { [FixtureDialog]::ClickButton($folderPicker, 1) }
+    }
+
+    function Open-TimelineBundle([string]$Path) {
+        Click-Timeline ('Open saved diagnostic' + [char]0x2026)
+        $picker = Wait-OwnedDialog 'Open saved diagnostic'
+        Enter-OpenDialogPath $picker $Path
+        $null = Wait-Until 'open the portable bundle from Diagnostics' { [FixtureDialog]::ClickButton($picker, 1) }
+        Choose-TimelineRestoreFolder
+    }
+
+    Click-Timeline 'Return to diagnostics overview'
+    [IO.File]::WriteAllText($bundlePause, 'pause', $utf8)
+    Open-TimelineBundle $bundlePath
+    $null = Wait-Until 'bundle restore reports copying progress' {
+        @(Get-NativeTextLabels) -like 'Restoring portable SSH log timeline*Copying 0%'
+    }
+    Click-Timeline 'Cancel portable timeline restore'
+    $null = Wait-Until 'the canceled bundle restore finishes' {
+        Find-Element 'Portable timeline restore canceled'
+    }
+    [IO.File]::Delete($bundlePause)
+    if (@([IO.Directory]::GetFileSystemEntries($restoreParent)).Count -ne 0) {
+        throw 'A canceled bundle restore left output or a staging folder'
+    }
+
+    $corruptPath = Join-Path $State 'corrupt.w11timelinebundle'
+    $corrupt = [IO.File]::ReadAllBytes($bundlePath)
+    $corrupt[$corrupt.Length - 1] = $corrupt[$corrupt.Length - 1] -bxor 1
+    [IO.File]::WriteAllBytes($corruptPath, $corrupt)
+    [IO.File]::WriteAllText($dropFixture, (ConvertTo-Json -InputObject @($corruptPath) -Compress), $utf8)
+    Click-Timeline 'Drop fixture diagnostic'
+    Choose-TimelineRestoreFolder
+    $null = Wait-Until 'a dropped damaged bundle reports its checksum error' {
+        @(Get-NativeTextLabels) -like '*timeline bundle checksum does not match*'
+    }
+    if (@([IO.Directory]::GetFileSystemEntries($restoreParent)).Count -ne 0) {
+        throw 'Failed bundle import left files under the selected folder'
+    }
+
+    Open-TimelineBundle $bundlePath
+    Click-Timeline 'Continue SSH log search'
+    $null = Wait-Until 'the unpacked report continues through its own snapshots' {
+        (Find-Element ("Entries 14{0}14" -f $dash)) -and
+            (Find-Element ("14 matching entries {0} 2 source files {0} 0 failed" -f $dot))
+    }
+    $folders = @([IO.Directory]::GetDirectories($restoreParent, 'ssh-log-timeline-*'))
+    if ($folders.Count -ne 1 -or ![IO.File]::Exists((Join-Path $folders[0] 'timeline.w11timeline')) -or
+        ![IO.File]::Exists((Join-Path $folders[0] 'snapshot-02.txt'))) {
+        throw 'Diagnostics did not publish the report and snapshots under the selected folder'
+    }
+} catch {
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+} finally {
+    Close-FixtureApp $app
+}

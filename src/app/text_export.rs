@@ -1,6 +1,10 @@
 use super::*;
 use std::{fs::File, io, io::Write, path::PathBuf};
 use tokio::sync::oneshot;
+use w11term::ssh::health::log_snapshot::timeline_report::{
+    Report,
+    bundle::{self, Progress as BundleProgress},
+};
 
 pub(super) const SCROLLBACK_LABEL: &str = "Save scrollback as text…";
 pub(super) const COPY_PANE_IMAGE_LABEL: &str = "Copy pane as image";
@@ -13,6 +17,23 @@ pub(super) const GROUP_SHOWN_REPORT_LABEL: &str = "Save shown results…";
 pub(super) const GROUP_SHOWN_JSON_LABEL: &str = "Save shown results as JSON…";
 
 pub use w11term::control::SshGroupReportFormat as GroupReportFormat;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LogSaveKind {
+    Snapshot,
+    Matches,
+    MatchContext,
+}
+
+impl LogSaveKind {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Snapshot => "Save log snapshot…",
+            Self::Matches => "Save matches…",
+            Self::MatchContext => "Save with context…",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FolderComparisonTarget {
@@ -72,14 +93,16 @@ pub enum Subject {
     SshLogSnapshot,
     SshLogMatches,
     SshLogMatchContext,
-    SftpLogMatches {
+    SftpLog {
         pane: u64,
         generation: u64,
         serial: u64,
-        with_context: bool,
+        kind: LogSaveKind,
     },
     SshLogComparison,
     SshLogComparisonArchive,
+    SshLogTimeline,
+    SshLogTimelineBundle,
     SshHealthSnapshot,
     SshProcessStorageHistory(u32),
     SshProcessStorageComparison,
@@ -130,18 +153,25 @@ impl Subject {
             Self::SshHostList => "SSH host list".into(),
             Self::SshGroupDefinition => "SSH group definition".into(),
             Self::SshLoginReport(_) => "SSH login report".into(),
-            Self::SshLogSnapshot => "SSH log snapshot".into(),
+            Self::SshLogSnapshot
+            | Self::SftpLog {
+                kind: LogSaveKind::Snapshot,
+                ..
+            } => "SSH log snapshot".into(),
             Self::SshLogMatches
-            | Self::SftpLogMatches {
-                with_context: false,
+            | Self::SftpLog {
+                kind: LogSaveKind::Matches,
                 ..
             } => "SSH log matches".into(),
             Self::SshLogMatchContext
-            | Self::SftpLogMatches {
-                with_context: true, ..
+            | Self::SftpLog {
+                kind: LogSaveKind::MatchContext,
+                ..
             } => "SSH log matches with context".into(),
             Self::SshLogComparison => "SSH log comparison report".into(),
             Self::SshLogComparisonArchive => "SSH log comparison file".into(),
+            Self::SshLogTimeline => "SSH log timeline".into(),
+            Self::SshLogTimelineBundle => "portable SSH log timeline".into(),
             Self::SshHealthSnapshot => "SSH Health snapshot".into(),
             Self::SshProcessStorageHistory(_) => "SSH process storage I/O history".into(),
             Self::SshProcessStorageComparison => "SSH process storage I/O comparison".into(),
@@ -232,18 +262,25 @@ impl Subject {
             Self::SshLoginReport(sequence) => {
                 file_picker::Purpose::SshLoginReport(format!("ssh-login-results-{sequence}.txt"))
             }
-            Self::SshLogSnapshot => file_picker::Purpose::SshLogSnapshot,
+            Self::SshLogSnapshot
+            | Self::SftpLog {
+                kind: LogSaveKind::Snapshot,
+                ..
+            } => file_picker::Purpose::SshLogSnapshot,
             Self::SshLogMatches
-            | Self::SftpLogMatches {
-                with_context: false,
+            | Self::SftpLog {
+                kind: LogSaveKind::Matches,
                 ..
             } => file_picker::Purpose::SshLogMatches,
             Self::SshLogMatchContext
-            | Self::SftpLogMatches {
-                with_context: true, ..
+            | Self::SftpLog {
+                kind: LogSaveKind::MatchContext,
+                ..
             } => file_picker::Purpose::SshLogMatchContext,
             Self::SshLogComparison => file_picker::Purpose::SshLogComparison,
             Self::SshLogComparisonArchive => file_picker::Purpose::SshLogComparisonArchive,
+            Self::SshLogTimeline => file_picker::Purpose::SshLogTimeline,
+            Self::SshLogTimelineBundle => file_picker::Purpose::SshLogTimelineBundle,
             Self::SshHealthSnapshot => file_picker::Purpose::SshHealthSnapshot,
             Self::SshProcessStorageHistory(pid) => file_picker::Purpose::SshProcessStorageHistory(
                 format!("ssh-process-storage-{pid}.json"),
@@ -273,6 +310,7 @@ impl Subject {
 pub(super) struct Export {
     pub pending: Option<Subject>,
     pub status: Option<String>,
+    pub bundle_job: Option<timeline_bundle_job::Job>,
     folder_feedback: Option<(FolderComparisonTarget, String)>,
 }
 
@@ -284,6 +322,8 @@ pub enum Action {
     CopiedPane(Subject, Result<bool, String>),
     Captured(u64, Result<String, String>),
     Finished(Subject, Result<Option<PathBuf>, String>),
+    BundleProgress(Arc<timeline_bundle_job::Worker>, BundleProgress),
+    CancelBundle(Arc<timeline_bundle_job::Worker>),
     Dismiss,
 }
 
@@ -402,8 +442,13 @@ impl TerminalApp {
                         Some(Kind::HealthHistoryComparison)
                     }
                     Subject::SshHealthHistory => Some(Kind::HealthHistory),
-                    Subject::SshLogSnapshot => Some(Kind::HealthLog),
+                    Subject::SshLogSnapshot
+                    | Subject::SftpLog {
+                        kind: LogSaveKind::Snapshot,
+                        ..
+                    } => Some(Kind::HealthLog),
                     Subject::SshLogComparisonArchive => Some(Kind::HealthLogComparison),
+                    Subject::SshLogTimeline => Some(Kind::HealthLogTimeline),
                     Subject::TriageComparisonBundle => Some(Kind::TriageComparisonBundle),
                     _ => None,
                 };
@@ -411,20 +456,30 @@ impl TerminalApp {
                     self.remember_diagnostic(kind, [path.clone()], context);
                 }
                 self.export.finish(subject, result);
-                if let Subject::SftpLogMatches {
+                if let Subject::SftpLog {
                     pane,
                     generation,
                     serial,
                     ..
                 } = subject
                 {
-                    self.finish_sftp_log_matches(
+                    self.finish_sftp_log_export(
                         pane,
                         generation,
                         serial,
                         self.export.status.clone(),
                         context,
                     );
+                }
+            }
+            Action::BundleProgress(worker, progress) => {
+                if let Some(job) = &mut self.export.bundle_job {
+                    job.update(&worker, progress);
+                }
+            }
+            Action::CancelBundle(worker) => {
+                if let Some(job) = &self.export.bundle_job {
+                    job.cancel(&worker);
                 }
             }
             Action::Dismiss => {
@@ -549,6 +604,37 @@ impl TerminalApp {
         );
     }
 
+    pub(super) fn begin_timeline_bundle_export(
+        &mut self,
+        report: Arc<Report>,
+        context: &ComponentContext<Self>,
+    ) {
+        if self.export.pending.is_some() {
+            return;
+        }
+        let sender = context.sender();
+        let job = timeline_bundle_job::Job::new(timeline_bundle_job::Kind::Save).with_updates(
+            move |worker, progress| {
+                sender.send(Message::Export(Action::BundleProgress(worker, progress)));
+            },
+        );
+        let worker = job.worker();
+        self.export.bundle_job = Some(job);
+        self.begin_text_export(
+            Subject::SshLogTimelineBundle,
+            move |file| {
+                bundle::pack_reporting(
+                    &mut io::BufWriter::new(file),
+                    report.as_ref().clone(),
+                    worker.token(),
+                    |progress| worker.observe(progress),
+                )
+                .map_err(|error| io::Error::other(format!("{error:#}")))
+            },
+            context,
+        );
+    }
+
     pub(super) fn begin_text_export(
         &mut self,
         subject: Subject,
@@ -655,6 +741,12 @@ impl Export {
 
     fn finish(&mut self, subject: Subject, result: Result<Option<PathBuf>, String>) {
         self.pending = None;
+        if subject == Subject::SshLogTimelineBundle
+            && self.bundle_job.take().is_some_and(|job| job.canceled())
+        {
+            self.status = Some("Portable timeline save canceled".into());
+            return;
+        }
         self.status = match result {
             Ok(Some(path)) => Some(format!("Saved {} to {}", subject.label(), path.display())),
             Ok(None) => None,

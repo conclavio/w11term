@@ -1,15 +1,19 @@
 use crate::sftp::TransferCancel;
 use anyhow::{Context, Result, ensure};
 use regex::{Regex, RegexBuilder};
+use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Read, Write};
 
 pub const LINE_LIMIT: usize = 64 * 1024;
-const QUERY_LIMIT: usize = 4096;
+// Includes the longest supported timestamp and the delimiter that follows it.
+pub(super) const TIMESTAMP_PREFIX_BYTES: usize = 64;
+pub(super) const QUERY_LIMIT: usize = 4096;
 
 use chrono::{DateTime, FixedOffset, Local, TimeZone};
 use std::{borrow::Cow, fmt::Display, sync::LazyLock};
 
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TimestampFormat {
     #[default]
     Windows,
@@ -49,6 +53,12 @@ where
 
 pub fn without_timestamp(line: &str) -> &str {
     split_timestamp(line).0
+}
+
+/// Recognizes the same leading timestamps used for the Windows-local display.
+pub fn leading_timestamp(bytes: &[u8]) -> Option<DateTime<FixedOffset>> {
+    let prefix = String::from_utf8_lossy(&bytes[..bytes.len().min(TIMESTAMP_PREFIX_BYTES)]);
+    timestamp_prefix(&prefix).map(|(_, instant)| instant)
 }
 
 pub(super) fn split_timestamp(line: &str) -> (&str, Option<DateTime<FixedOffset>>) {

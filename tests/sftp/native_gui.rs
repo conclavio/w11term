@@ -7872,6 +7872,33 @@ fn native_saved_ssh_logs_compare_offline() {
     drive_gui("ssh-health-compare-logs-ui.ps1", state.path());
 }
 
+#[test]
+#[ignore = "opens a saved log timeline and inspects a source line in native Diagnostics"]
+fn native_saved_ssh_log_timeline_reopens_its_source_and_page() {
+    use w11term::ssh::health::log_snapshot::Header;
+
+    let state = tempfile::tempdir().unwrap();
+    let mut journal = fs::File::create(state.path().join("journal.txt")).unwrap();
+    writeln!(journal, "w11term SSH log snapshot\nSSH user@journal:22\nSystem journal\nRetained live output\nOriginal log timestamps\n40 earlier live lines dropped\n").unwrap();
+    for second in 0..12 {
+        writeln!(
+            journal,
+            "2026-11-01T10:30:{second:02}Z ERROR journal {second}"
+        )
+        .unwrap();
+    }
+    drop(journal);
+    let mut sftp = fs::File::create(state.path().join("application.txt")).unwrap();
+    Header::write_sftp_preamble(&mut sftp, "user@app:22", "/var/log/app.log").unwrap();
+    writeln!(
+        sftp,
+        "untimestamped source context\n2026-11-01T10:30:12Z ERROR application failure\nretry detail"
+    )
+    .unwrap();
+    drop(sftp);
+    drive_gui("ssh-log-timeline-ui.ps1", state.path());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "drags the native SSH Health sidebar and restores its width after restart"]
 async fn native_ssh_health_sidebar_width_persists_and_fits_the_window() {
