@@ -2,8 +2,8 @@ use super::{Endpoint, HISTORY_KIND, display, read_history};
 use crate::{
     diagnostic_text::ssh_endpoint,
     ssh::health::{
-        BlockIoUsage, HISTORY_INTERVAL, HISTORY_SLOTS, MAX_BLOCK_DEVICES, MAX_CPUS, MAX_INTERFACES,
-        Snapshot,
+        BlockIoTiming, BlockIoUsage, HISTORY_INTERVAL, HISTORY_SLOTS, MAX_BLOCK_DEVICES, MAX_CPUS,
+        MAX_INTERFACES, Snapshot,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -17,8 +17,9 @@ mod compare;
 pub(super) use archive::{ARCHIVE_FILE_LIMIT, ARCHIVE_KIND};
 pub use archive::{ComparisonArchive, TIMED_RECORDING_NAME};
 pub use compare::{
-    CheckReport, Comparison, DEFAULT_MIN_SAMPLES, HistoryHeader, Measurement, Metric, PeakBudget,
-    PeakMetric, PeakReport, RESOURCE_GROUPS, Resource, Side, Unit, format_sample_time,
+    CheckReport, Comparison, DEFAULT_MIN_SAMPLES, DiskBudgets, DiskCheck, DiskPeakBudget,
+    DiskPeakMetric, HistoryHeader, Measurement, Metric, PeakBudget, PeakMetric, PeakReport,
+    RESOURCE_GROUPS, Resource, Side, Unit, format_sample_time, parse_disk_limit,
 };
 
 pub const HISTORY_VERSION: u8 = 1;
@@ -27,6 +28,7 @@ pub struct SavedHistory {
     endpoint: Endpoint,
     pub sampled_at: DateTime<FixedOffset>,
     pub stale: bool,
+    pub boot_id: Option<Arc<str>>,
     pub measured: Vec<Reading>,
 }
 
@@ -74,6 +76,7 @@ struct Document {
     endpoint: Endpoint,
     sampled_at: String,
     stale: bool,
+    boot_id: Option<String>,
     bucket_seconds: u64,
     buckets: Vec<Bucket>,
 }
@@ -150,6 +153,7 @@ struct Device {
     busy_percent: u8,
     read_bytes_per_second: u64,
     write_bytes_per_second: u64,
+    timing: Option<BlockIoTiming>,
 }
 
 impl SavedHistory {
@@ -171,6 +175,12 @@ impl SavedHistory {
         ensure!(
             doc.bucket_seconds == HISTORY_INTERVAL.as_secs() && doc.buckets.len() == HISTORY_SLOTS,
             "Invalid SSH Health history intervals"
+        );
+        ensure!(
+            doc.boot_id
+                .as_deref()
+                .is_none_or(crate::linux_boot::valid_boot_id),
+            "Invalid Linux boot ID in SSH Health history"
         );
         let sampled_at = timestamp(&doc.sampled_at)?;
         let mut measured = Vec::with_capacity(HISTORY_SLOTS);
@@ -199,6 +209,7 @@ impl SavedHistory {
             endpoint: doc.endpoint,
             sampled_at,
             stale: doc.stale,
+            boot_id: doc.boot_id.map(Arc::from),
             measured,
         })
     }
@@ -213,6 +224,13 @@ impl SavedHistory {
 
     pub fn endpoint_parts(&self) -> (&str, &str, u16) {
         (&self.endpoint.host, &self.endpoint.user, self.endpoint.port)
+    }
+
+    fn same_boot(&self, other: &Self) -> Option<bool> {
+        self.boot_id
+            .as_ref()
+            .zip(other.boot_id.as_ref())
+            .map(|(before, after)| before == after)
     }
 }
 
@@ -283,6 +301,7 @@ impl Peaks {
                     busy_percent: percent(device.busy_percent)?,
                     read_bytes_per_second: device.read_bytes_per_second,
                     write_bytes_per_second: device.write_bytes_per_second,
+                    timing: device.timing.unwrap_or_default(),
                 },
             ))
         }))?;

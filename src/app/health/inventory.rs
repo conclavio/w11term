@@ -1218,7 +1218,7 @@ impl TerminalApp {
             Action::Back => {
                 if self.health.command_logs.is_some() {
                     self.close_health();
-                } else if !self.return_from_health_interval_logs() {
+                } else if !self.return_from_saved_health_logs() {
                     self.health.inventory = None;
                     self.health.next_sample = None;
                 }

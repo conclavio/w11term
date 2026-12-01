@@ -61,7 +61,7 @@ pub(super) fn view(
             source,
             current
                 .and_then(|slot| slot.last_sampled_at)
-                .and_then(logs::range_around),
+                .and_then(saved_logs::range_around),
         ) {
             (Some(source), Some(_)) => logs::button(source, inspection.selected, visit, ctx),
             _ => View::empty(),

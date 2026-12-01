@@ -956,6 +956,8 @@ Choose **Save reopenable process storage comparison…** to keep both histories 
 
 Expand **Peak budgets** in the comparison to enter read or write increase limits. The viewer shows each result and how many buckets were measured in Before and After. Choose **Save budget report…** to export the result in the CLI's JSON format. [Process storage history budgets](CONTROL.md#check-saved-process-storage-history-budgets)
 
+Choose **Journal around storage peak…** to read the system journal around the recorded read or write peak. The menu offers peaks from the captures that match the active SSH pane. **Back to storage history** restores the recording or comparison with its budget inputs. [Process storage peak logs](CONTROL.md#read-the-journal-around-a-process-storage-peak)
+
 Use `w11term-cli ssh-process-storage-record` to capture a process’s I/O rates for a fixed duration from a script. It samples over the pane’s existing SSH connection with the sidebar closed and writes the same history format as the toolbar. [Timed process storage recordings](CONTROL.md#record-process-storage-io-for-a-fixed-duration)
 
 Use `w11term-cli check-ssh-process-storage-history BEFORE AFTER --max-read-peak-increase-bps 4096` to check a read peak regression offline. You can set a separate write budget and require a minimum number of measured buckets in each capture. [Process storage history budgets](CONTROL.md#check-saved-process-storage-history-budgets)
@@ -1004,6 +1006,10 @@ Run `w11term-cli check-packet-captures` or `check-packet-excerpts` to enforce CI
 
 Expand **Disk I/O** in SSH Health to see per-device read and write rates, time spent busy during the sample interval, and requests currently in flight. The list puts the busiest devices first. Device and partition rows can show activity from the same storage stack. A new or reset device needs two comparable readings for rates. The regular **Disk** section shows mount capacity and directory sizes. [Linux block I/O statistics](https://docs.kernel.org/admin-guide/iostats.html)
 
+**Read wait** and **Write wait** show how long completed requests spent in the Linux block layer on average. A dash means the interval had no completed requests in that direction or Linux did not provide a comparable timing. **Avg queue** estimates the average number of requests in flight over the sample interval. Saved SSH Health snapshots and their comparisons carry all three measurements. [Snapshot fields](CONTROL.md#collect-an-ssh-health-snapshot)
+
+Open a device's two-minute history to see how its waits and queue depth changed. In a saved history or recording, **Jump to peak** opens the bucket with the highest measured wait or queue depth. History comparisons track coverage separately for each measurement and keep replacement devices separate. [Compare saved SSH Health histories](CONTROL.md#compare-saved-ssh-health-histories)
+
 Choose **Show history** beside a device to see its last two minutes of busy time, read rates, and write rates. Busy time uses a fixed 0–100% scale, and read and write rates share a scale. Each position shows the highest reading from its five-second interval. Dots mark missing readings and underscores mark measured zero activity. A replacement device starts its own history even if Linux reuses the device number.
 
 Choose **Rank processes by storage I/O** in Disk I/O, or select **Storage I/O** in the Processes sort menu. The list ranks processes across the host by combined read and accounted write rates and shows the two rates separately. After two comparable samples, the coverage line shows how many processes could be measured and how many counters the SSH account could read. A reused PID, unreadable file, or decreasing counter leaves the rate unavailable. Select any row for process details. Switching to another sort order stops collection of the storage counters. [Linux process I/O accounting](https://docs.kernel.org/filesystems/proc.html#proc-pid-io-display-the-io-accounting-fields)
@@ -1038,7 +1044,13 @@ Use `w11term-cli ssh-health-record --pane ID --seconds 30 --output-file health.j
 
 Use `w11term-cli compare-ssh-health-history before.json after.json --changes-only` to compare peak readings and sample coverage across two saved histories. The offline JSON report includes the Windows time and offset of each peak. Add `--format markdown` for a shareable report. [Compare saved SSH Health histories](CONTROL.md#compare-saved-ssh-health-histories)
 
+When the captures show different Linux boots, the comparison keeps core, interface, and disk readings on their original sides. Host-wide CPU, RAM, and pressure still show their changes. [Comparison scope](CONTROL.md#compare-saved-ssh-health-histories)
+
 Use `w11term-cli check-ssh-health-history before.json after.json --max-cpu-peak-increase-pp 5` to enforce a peak regression budget in a script. Checks can also cover RAM and I/O stalls. [Check saved SSH Health history budgets](CONTROL.md#check-saved-ssh-health-history-budgets)
+
+Add `--disk 259:0 --max-disk-read-wait-increase-ms 2.5` to check one disk's peak read wait. Write wait and average queue depth have separate limits. Both histories need matching SSH endpoint, Linux boot ID, and device identity. [Disk timing budgets](CONTROL.md#check-saved-disk-timing-budgets)
+
+In an SSH Health history comparison, select a measurement in **Disk I/O** and expand **Disk timing budgets**. The panel checks the selected device against the displayed Before and After histories. **Save disk timing budget report…** exports the same JSON as the CLI. [Disk timing budgets](CONTROL.md#check-saved-disk-timing-budgets)
 
 Reopen a history from **Diagnostics overview → Open saved diagnostic…**, from recent diagnostics, or with `w11term --open-health-history PATH`. The sample heading and interval selector show the date, time, and offset in the viewing machine’s Windows time zone. Expand a resource to inspect its recorded peaks and gaps. If a device was replaced during the recording, its identities appear on separate rows.
 

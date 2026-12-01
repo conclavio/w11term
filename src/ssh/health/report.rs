@@ -41,6 +41,8 @@ impl Report {
         cpu: CpuUsage,
         stale: bool,
     ) -> Self {
+        let previous =
+            previous.filter(|before| current.snapshot.can_compare_counters(&before.snapshot));
         Self {
             endpoint: Endpoint {
                 host: host.into(),
@@ -136,16 +138,23 @@ impl Report {
             .readings(previous)
             .map(|device| {
                 let (major, minor) = device.identifier;
+                let interval = device.usage.map(|usage| {
+                    let mut interval = json!({
+                        "read_bytes_per_second": usage.read_bytes_per_second,
+                        "write_bytes_per_second": usage.write_bytes_per_second,
+                        "busy_percent": usage.busy_percent
+                    });
+                    if usage.timing.has_values() {
+                        interval["timing"] = json!(usage.timing);
+                    }
+                    interval
+                });
                 json!({
                     "device_number": format!("{major}:{minor}"),
                     "name": String::from_utf8_lossy(device.name),
                     "name_bytes_base64": encoded_if_non_utf8(device.name),
                     "in_flight": device.in_flight,
-                    "interval": device.usage.map(|usage| json!({
-                        "read_bytes_per_second": usage.read_bytes_per_second,
-                        "write_bytes_per_second": usage.write_bytes_per_second,
-                        "busy_percent": usage.busy_percent
-                    }))
+                    "interval": interval
                 })
             })
             .collect();

@@ -1,6 +1,6 @@
 use super::{ComparisonArchive, DeviceId, Endpoint, InterfaceId, Reading, SavedHistory};
 use crate::diagnostic_text::bytes;
-use crate::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS};
+use crate::ssh::health::{BlockIoTiming, BlockIoUsage, HISTORY_INTERVAL, HISTORY_SLOTS};
 use anyhow::Result;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
@@ -15,7 +15,10 @@ use std::{
 
 mod check;
 mod markdown;
-pub use check::{CheckReport, DEFAULT_MIN_SAMPLES, PeakBudget, PeakMetric};
+pub use check::{
+    CheckReport, DEFAULT_MIN_SAMPLES, DiskBudgets, DiskCheck, DiskPeakBudget, DiskPeakMetric,
+    PeakBudget, PeakMetric, parse_disk_limit,
+};
 
 pub const RESOURCE_GROUPS: [&str; 5] = ["CPU", "Memory", "Pressure stalls", "Network", "Disk I/O"];
 
@@ -42,6 +45,9 @@ pub enum Metric {
     DiskBusy,
     DiskRead,
     DiskWrite,
+    DiskReadWait,
+    DiskWriteWait,
+    DiskAverageQueue,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -50,6 +56,8 @@ pub enum Unit {
     Percent,
     BasisPoints,
     BytesPerSecond,
+    Microseconds,
+    ThousandthsOfRequest,
 }
 
 const HOST_METRICS: [Metric; 8] = [
@@ -61,6 +69,15 @@ const HOST_METRICS: [Metric; 8] = [
     Metric::MemoryFullStall,
     Metric::IoSomeStall,
     Metric::IoFullStall,
+];
+
+const DISK_METRICS: [Metric; 6] = [
+    Metric::DiskBusy,
+    Metric::DiskRead,
+    Metric::DiskWrite,
+    Metric::DiskReadWait,
+    Metric::DiskWriteWait,
+    Metric::DiskAverageQueue,
 ];
 
 fn host_readings(sample: &Reading) -> impl Iterator<Item = (Metric, u64)> {
@@ -130,6 +147,7 @@ pub struct Measurement {
     pub metric: Metric,
     pub resource: Option<Resource>,
     pub source: Option<Side>,
+    split_by_boot: bool,
     pub peaks: [Option<PeakReport<DateTime<FixedOffset>>>; 2],
 }
 
@@ -165,11 +183,14 @@ impl Measurement {
     pub fn name(&self, swapped: bool) -> String {
         let mut label = self.label();
         if let Some(source) = self.source {
-            label.push_str(if (source == Side::After) != swapped {
-                " · After endpoint"
-            } else {
-                " · Before endpoint"
-            });
+            label.push_str(
+                match (self.split_by_boot, (source == Side::After) != swapped) {
+                    (true, true) => " · After boot",
+                    (true, false) => " · Before boot",
+                    (false, true) => " · After endpoint",
+                    (false, false) => " · Before endpoint",
+                },
+            );
         }
         label
     }
@@ -234,6 +255,11 @@ struct Document<'a> {
     schema_version: u8,
     interval_seconds: u64,
     same_endpoint: bool,
+    same_boot: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    before_boot_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after_boot_id: Option<&'a str>,
     before: Coverage<'a>,
     after: Coverage<'a>,
     measurements: Vec<Row<'a>>,
@@ -269,8 +295,29 @@ impl Comparison {
         self.before.endpoint == self.after.endpoint
     }
 
+    pub fn same_boot(&self) -> Option<bool> {
+        self.before.same_boot(&self.after)
+    }
+
+    pub fn resource_scope_notice(&self) -> Option<&'static str> {
+        if !self.same_endpoint() {
+            return Some(
+                "Different SSH endpoints · Core, interface, and disk readings are shown separately.",
+            );
+        }
+        match self.same_boot() {
+            Some(true) => None,
+            Some(false) => Some(
+                "Different Linux boots · Core, interface, and disk readings are shown separately.",
+            ),
+            None => Some(
+                "Linux boot identity unavailable · Resource matches use the recorded identifiers.",
+            ),
+        }
+    }
+
     fn peak_pairs(&self) -> BTreeMap<Key<'_>, [Option<Peak>; 2]> {
-        let same_endpoint = self.same_endpoint();
+        let split_resources = !self.same_endpoint() || self.same_boot() == Some(false);
         let mut peaks = BTreeMap::<Key<'_>, [Option<Peak>; 2]>::new();
         for metric in HOST_METRICS {
             peaks.insert(
@@ -286,12 +333,13 @@ impl Comparison {
             .into_iter()
             .enumerate()
         {
-            history.collect_peaks(&mut peaks, index, (!same_endpoint).then_some(side));
+            history.collect_peaks(&mut peaks, index, split_resources.then_some(side));
         }
         peaks
     }
 
     pub fn measurements(&self) -> Vec<Measurement> {
+        let split_by_boot = self.same_endpoint() && self.same_boot() == Some(false);
         let histories = [&self.before, &self.after];
         let timestamps = histories.map(|history| {
             let mut slots = [history.sampled_at; HISTORY_SLOTS];
@@ -307,6 +355,7 @@ impl Comparison {
                 metric: key.metric,
                 resource: key.identity.map(Identity::resource),
                 source: key.source,
+                split_by_boot,
                 peaks: [
                     before.map(|peak| peak.report(timestamps[0][peak.number as usize])),
                     after.map(|peak| peak.report(timestamps[1][peak.number as usize])),
@@ -372,6 +421,9 @@ impl Comparison {
             schema_version: 1,
             interval_seconds: HISTORY_INTERVAL.as_secs(),
             same_endpoint: self.same_endpoint(),
+            same_boot: self.same_boot(),
+            before_boot_id: self.before.boot_id.as_deref(),
+            after_boot_id: self.after.boot_id.as_deref(),
             before: self.before.coverage(),
             after: self.after.coverage(),
             measurements,
@@ -437,9 +489,11 @@ impl SavedHistory {
             }
             for (id, usage) in &sample.block {
                 let identity = Some(Identity::Device(id));
-                observe(Metric::DiskBusy, identity, u64::from(usage.busy_percent));
-                observe(Metric::DiskRead, identity, usage.read_bytes_per_second);
-                observe(Metric::DiskWrite, identity, usage.write_bytes_per_second);
+                for metric in DISK_METRICS {
+                    if let Some(value) = metric.disk_reading(usage) {
+                        observe(metric, identity, value);
+                    }
+                }
             }
         }
     }
@@ -487,6 +541,9 @@ impl Metric {
             Self::DiskBusy => (4, "Busy"),
             Self::DiskRead => (4, "Read"),
             Self::DiskWrite => (4, "Write"),
+            Self::DiskReadWait => (4, "Read wait"),
+            Self::DiskWriteWait => (4, "Write wait"),
+            Self::DiskAverageQueue => (4, "Avg queue"),
         }
     }
 
@@ -503,6 +560,20 @@ impl Metric {
             Self::NetworkReceive | Self::NetworkTransmit | Self::DiskRead | Self::DiskWrite => {
                 Unit::BytesPerSecond
             }
+            Self::DiskReadWait | Self::DiskWriteWait => Unit::Microseconds,
+            Self::DiskAverageQueue => Unit::ThousandthsOfRequest,
+        }
+    }
+
+    fn disk_reading(self, usage: &BlockIoUsage) -> Option<u64> {
+        match self {
+            Self::DiskBusy => Some(u64::from(usage.busy_percent)),
+            Self::DiskRead => Some(usage.read_bytes_per_second),
+            Self::DiskWrite => Some(usage.write_bytes_per_second),
+            Self::DiskReadWait => usage.timing.read_wait_micros,
+            Self::DiskWriteWait => usage.timing.write_wait_micros,
+            Self::DiskAverageQueue => usage.timing.average_queue_thousandths,
+            _ => None,
         }
     }
 }
@@ -514,6 +585,8 @@ impl Unit {
             Self::Percent => format!("{value}{suffix}"),
             Self::BasisPoints => format!("{}.{:02}{suffix}", value / 100, value % 100),
             Self::BytesPerSecond => format!("{}/s", bytes(value)),
+            Self::Microseconds => BlockIoTiming::format_wait(value),
+            Self::ThousandthsOfRequest => BlockIoTiming::format_queue(value),
         }
     }
 }
@@ -530,18 +603,7 @@ impl Measurement {
             (Metric::NetworkTransmit, Some(Resource::Interface(id))) => {
                 sample.network.get(id).map(|rates| rates.1)
             }
-            (Metric::DiskBusy, Some(Resource::Device(id))) => sample
-                .block
-                .get(id)
-                .map(|usage| u64::from(usage.busy_percent)),
-            (Metric::DiskRead, Some(Resource::Device(id))) => sample
-                .block
-                .get(id)
-                .map(|usage| usage.read_bytes_per_second),
-            (Metric::DiskWrite, Some(Resource::Device(id))) => sample
-                .block
-                .get(id)
-                .map(|usage| usage.write_bytes_per_second),
+            (metric, Some(Resource::Device(id))) => metric.disk_reading(sample.block.get(id)?),
             (metric, None) => host_readings(sample)
                 .find_map(|(reading, value)| (reading == metric).then_some(value)),
             _ => None,

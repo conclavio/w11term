@@ -345,7 +345,7 @@ fn compares_recorded_peaks_coverage_and_exact_device_identities_offline() {
     let dir = directory.path();
     let before_times = ["2026-11-01T08:59:45Z", "2026-11-01T08:59:55Z"];
     let after_times = ["2026-11-01T09:00:00Z", "2026-11-01T09:00:05Z"];
-    let before = history(
+    let mut before = history(
         21,
         before_times,
         [history_peaks(40, u64::MAX, 7), history_peaks(40, 0, 7)],
@@ -358,6 +358,36 @@ fn compares_recorded_peaks_coverage_and_exact_device_identities_offline() {
     after["buckets"][23]["peaks"]["memory"]["swap_used_percent"] = json!(0);
     after["buckets"][23]["peaks"]["pressure"]["io_full_percent"] = json!(2.75);
     after["stale"] = json!(true);
+    let add_disk = |capture: &mut Value, bucket, timing| {
+        capture["buckets"][bucket]["peaks"]["block_io"]["devices"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "name": "sdb", "device_number": "8:16", "device_sequence": 9,
+                "busy_percent": 0, "read_bytes_per_second": 0, "write_bytes_per_second": 0,
+                "timing": timing
+            }));
+    };
+    before["buckets"][23]["peaks"]["block_io"]["devices"][0]["timing"] =
+        json!({"read_wait_micros": 2500});
+    after["buckets"][22]["peaks"]["block_io"]["devices"][0]["timing"] =
+        json!({"read_wait_micros": 3000});
+    add_disk(
+        &mut before,
+        23usize,
+        json!({
+            "read_wait_micros": 8333, "write_wait_micros": 0, "average_queue_thousandths": 0
+        }),
+    );
+    for bucket in [22usize, 23] {
+        add_disk(
+            &mut after,
+            bucket,
+            json!({
+                "read_wait_micros": 16000, "average_queue_thousandths": 1250
+            }),
+        );
+    }
     write(&dir.join("before file.json"), &before);
     write(&dir.join("after.json"), &after);
 
@@ -408,12 +438,40 @@ fn compares_recorded_peaks_coverage_and_exact_device_identities_offline() {
     assert_eq!(network["delta"], "-18446744073709551615");
     let disks: Vec<_> = rows
         .iter()
-        .filter(|row| row["metric"] == "disk_busy")
+        .filter(|row| row["metric"] == "disk_busy" && row["identity"]["name"] == "sda")
         .collect();
     assert_eq!(disks.len(), 2);
     assert_eq!(disks[0]["identity"]["device_sequence"], 7);
     assert_eq!(disks[1]["identity"]["device_sequence"], 8);
     assert!(disks.iter().all(|row| row["delta"].is_null()));
+    let waits: Vec<_> = rows
+        .iter()
+        .filter(|row| row["metric"] == "disk_read_wait")
+        .collect();
+    assert_eq!(waits.len(), 3);
+    assert!(
+        waits
+            .iter()
+            .filter(|row| row["identity"]["name"] == "sda")
+            .all(|row| row["delta"].is_null())
+    );
+    let paired = waits
+        .iter()
+        .find(|row| row["identity"]["name"] == "sdb")
+        .unwrap();
+    assert_eq!(paired["unit"], "microseconds");
+    assert_eq!(paired["before"]["measured_intervals"], 1);
+    assert_eq!(paired["after"]["measured_intervals"], 2);
+    assert_eq!(paired["after"]["seconds_before_latest_interval"], 0);
+    assert_eq!(paired["delta"], "7667");
+    let write = metric("disk_write_wait");
+    assert_eq!(write["before"]["value"], 0);
+    assert!(write["after"].is_null());
+    assert!(write["delta"].is_null());
+    let queue = metric("disk_average_queue");
+    assert_eq!(queue["unit"], "thousandths_of_request");
+    assert_eq!(queue["before"]["value"], 0);
+    assert_eq!(queue["delta"], "1250");
 
     let markdown = compare_history(
         dir,
@@ -439,6 +497,8 @@ fn compares_recorded_peaks_coverage_and_exact_device_identities_offline() {
     assert!(markdown.contains(&format!("After 60% · 2 intervals measured · {peak_stamp}")));
     assert!(markdown.contains("Change +20 pp"));
     assert!(markdown.contains("Change +0.25 pp"));
+    assert!(markdown.contains("Change +7.667 ms"));
+    assert!(markdown.contains("Change +1.250"));
     assert!(markdown.contains("Swap used"));
     assert!(markdown.contains("Before unavailable\n  - After 0%"));
     assert!(markdown.contains("Device 8:0 · Seq 7"));
@@ -504,6 +564,83 @@ fn scopes_resource_ids_to_their_endpoint_and_keeps_existing_reports() {
     assert!(!invalid.status.success());
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("percentage outside"));
     assert!(!dir.join("invalid.json").exists());
+}
+
+#[test]
+fn splits_resources_across_known_boots_and_keeps_legacy_pairing() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let boot = "0b95c6a7-b869-42c8-9a3c-061d23ac6001";
+    let rebooted = "0b95c6a7-b869-42c8-9a3c-061d23ac6002";
+    let timestamps = ["2026-01-01T07:59:55Z", "2026-01-01T08:00:00Z"];
+    let peaks = |cpu| {
+        let mut readings = history_peaks(cpu, 2048, 7);
+        readings["block_io"]["devices"][0]["timing"] = json!({"read_wait_micros": 4000});
+        readings
+    };
+    let mut before = history(22, timestamps, [peaks(40), peaks(40)]);
+    before["boot_id"] = json!(boot);
+    write(&dir.join("before.json"), &before);
+    let mut after = history(22, timestamps, [peaks(60), peaks(60)]);
+    after["boot_id"] = json!(rebooted);
+    write(&dir.join("after.json"), &after);
+    let report = |flags: &[&str]| {
+        let output = compare_history(dir, &[&["before.json", "after.json"][..], flags].concat());
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let split = report(&["--changes-only"]);
+    assert_eq!(split["same_endpoint"], true);
+    assert_eq!(split["same_boot"], false);
+    assert_eq!(split["before_boot_id"], boot);
+    assert_eq!(split["after_boot_id"], rebooted);
+    let scopes = |report: &Value, metric: &str| -> Vec<Value> {
+        report["measurements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["metric"] == metric)
+            .cloned()
+            .collect()
+    };
+    assert_eq!(scopes(&split, "total_cpu")[0]["delta"], "20");
+    let resources = ["cpu_core", "network_receive", "disk_busy", "disk_read_wait"];
+    for metric in resources {
+        let readings = scopes(&split, metric);
+        assert_eq!(readings.len(), 2, "{metric}");
+        assert_eq!(readings[0]["source"], "before");
+        assert_eq!(readings[1]["source"], "after");
+        assert!(readings[0]["after"].is_null() && readings[1]["before"].is_null());
+        assert!(readings.iter().all(|row| row["delta"].is_null()));
+    }
+    let output = compare_history(dir, &["before.json", "after.json", "--format", "markdown"]);
+    assert!(output.status.success());
+    let markdown = String::from_utf8(output.stdout).unwrap();
+    assert!(markdown.contains("Different Linux boots"));
+    assert!(markdown.contains("sda · Read wait · Device 8:0 · Seq 7 · Before boot"));
+    assert!(markdown.contains("sda · Read wait · Device 8:0 · Seq 7 · After boot"));
+    assert!(markdown.contains(boot) && markdown.contains(rebooted));
+
+    after["boot_id"] = json!(boot);
+    write(&dir.join("after.json"), &after);
+    let paired = report(&[]);
+    assert_eq!(paired["same_boot"], true);
+    for metric in resources {
+        let readings = scopes(&paired, metric);
+        assert_eq!(readings.len(), 1, "{metric}");
+        assert!(readings[0].get("source").is_none() && !readings[0]["delta"].is_null());
+    }
+
+    after.as_object_mut().unwrap().remove("boot_id");
+    write(&dir.join("after.json"), &after);
+    let legacy = report(&[]);
+    assert!(legacy["same_boot"].is_null());
+    assert!(legacy.get("after_boot_id").is_none());
+    assert_eq!(legacy["measurements"], paired["measurements"]);
 }
 
 #[test]
@@ -666,6 +803,37 @@ fn rejects_invalid_history_budget_arguments() {
     assert!(check(&["--max-cpu-peak-increase-pp", "0.001"]).contains("two decimal places"));
     assert!(check(&["--min-samples", "0"]).contains("from 1 to 24"));
     assert!(check(&["--min-samples", "25"]).contains("from 1 to 24"));
+    assert!(check(&["--max-disk-queue-increase", "1"]).contains("require --disk"));
+    assert!(check(&["--disk", "8:0"]).contains("at least one disk timing limit"));
+    assert!(check(&["--disk", "8:4294967296"]).contains("MAJOR:MINOR"));
+    assert!(check(&["--disk", "+8:0"]).contains("MAJOR:MINOR"));
+    for invalid in ["-1", "0.0001", "1e3", "0."] {
+        assert!(
+            check(&["--disk", "8:0", "--max-disk-queue-increase", invalid])
+                .contains("up to three decimal places")
+        );
+    }
+    assert!(
+        check(&[
+            "--disk",
+            "8:0",
+            "--max-disk-queue-increase",
+            "18446744073709551.616"
+        ])
+        .contains("too large")
+    );
+    assert!(check(&["--disk", "8:0", "--disk", "8:1"]).contains("only once"));
+    assert!(
+        check(&[
+            "--disk",
+            "8:0",
+            "--max-disk-queue-increase",
+            "0",
+            "--max-disk-queue-increase",
+            "0"
+        ])
+        .contains("only once")
+    );
     assert!(
         check(&[
             "--max-ram-peak-increase-pp",
@@ -675,6 +843,216 @@ fn rejects_invalid_history_budget_arguments() {
         ])
         .contains("only once")
     );
+}
+
+fn disk_budget_history([early, late]: [Value; 2]) -> Value {
+    let timestamps = ["2026-11-01T08:59:55Z", "2026-11-01T09:00:00Z"];
+    let mut capture = history(
+        22,
+        timestamps,
+        [history_peaks(20, 0, 7), history_peaks(20, 0, 7)],
+    );
+    capture["boot_id"] = json!("0b95c6a7-b869-42c8-9a3c-061d23ac6001");
+    for (bucket, timing) in [(22, early), (23, late)] {
+        capture["buckets"][bucket]["peaks"]["block_io"]["devices"][0]["timing"] = timing;
+    }
+    capture
+}
+
+#[test]
+fn checks_disk_timing_budgets_from_files_or_a_comparison_archive() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let before = disk_budget_history([
+        json!({"read_wait_micros": 8333, "write_wait_micros": 12000, "average_queue_thousandths": 0}),
+        json!({"read_wait_micros": 8000, "write_wait_micros": 11000, "average_queue_thousandths": 0}),
+    ]);
+    let mut after = disk_budget_history([
+        json!({"read_wait_micros": 16000, "write_wait_micros": 0, "average_queue_thousandths": 1250}),
+        json!({"read_wait_micros": 16000, "write_wait_micros": 0, "average_queue_thousandths": 1200}),
+    ]);
+    for bucket in [22, 23] {
+        after["buckets"][bucket]["peaks"]["cpu"]["total_percent"] = Value::Null;
+    }
+    write(&dir.join("before.json"), &before);
+    write(&dir.join("after.json"), &after);
+    let flags = [
+        "--disk",
+        "8:0",
+        "--max-disk-read-wait-increase-ms",
+        "7.667",
+        "--max-disk-write-wait-increase-ms",
+        "0",
+        "--max-disk-queue-increase",
+        "1.250",
+    ];
+    let check = |inputs: &[&str], flags: &[&str], code| {
+        let result = check_history(dir, &[inputs, flags].concat());
+        assert_eq!(
+            result.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let inputs = ["before.json", "after.json"];
+    let passed = check(&inputs, &flags, 0);
+    assert_eq!(passed["kind"], "w11term-ssh-health-history-check");
+    assert_eq!(passed["checks"], json!([]));
+    assert_eq!(passed["outcome"], "passed");
+    let disk = &passed["disk"];
+    assert_eq!(disk["device_number"], "8:0");
+    assert_eq!(disk["before_boot_id"], before["boot_id"]);
+    assert_eq!(disk["after_boot_id"], after["boot_id"]);
+    assert_eq!(disk["before_identities"][0]["device_sequence"], 7);
+    assert_eq!(disk["before_identities"], disk["after_identities"]);
+    let checks = disk["checks"].as_array().unwrap();
+    assert_eq!(checks[0]["metric"], "read-wait");
+    assert_eq!(checks[0]["unit"], "microseconds");
+    assert_eq!(checks[0]["maximum_increase"], 7667);
+    assert_eq!(checks[0]["observed_increase"], 7667);
+    assert_eq!(checks[0]["after"]["measured_intervals"], 2);
+    assert_eq!(checks[0]["after"]["seconds_before_latest_interval"], 0);
+    assert_eq!(checks[1]["metric"], "write-wait");
+    assert_eq!(checks[1]["after"]["value"], 0);
+    assert_eq!(checks[1]["observed_increase"], 0);
+    assert_eq!(checks[2]["unit"], "thousandths_of_request");
+    assert_eq!(checks[2]["observed_increase"], 1250);
+
+    let failed = check(
+        &inputs,
+        &[
+            "--max-cpu-peak-increase-pp",
+            "0",
+            "--disk",
+            "8:0",
+            "--max-disk-read-wait-increase-ms",
+            "7.666",
+        ],
+        2,
+    );
+    assert_eq!(failed["checks"][0]["reason"], "missing-peak");
+    assert_eq!(failed["disk"]["checks"][0]["outcome"], "exceeded");
+    let archive = compare_history(
+        dir,
+        &[
+            "before.json",
+            "after.json",
+            "--archive",
+            "--output-file",
+            "pair.json",
+        ],
+    );
+    assert!(
+        archive.status.success(),
+        "{}",
+        String::from_utf8_lossy(&archive.stderr)
+    );
+    fs::remove_file(dir.join("before.json")).unwrap();
+    fs::remove_file(dir.join("after.json")).unwrap();
+    assert_eq!(check(&["pair.json"], &flags, 0), passed);
+    let receipt = check(
+        &["pair.json"],
+        &[
+            "--disk",
+            "8:0",
+            "--max-disk-queue-increase",
+            "1.249",
+            "--output-file",
+            "disk-budget.json",
+        ],
+        2,
+    );
+    assert_eq!(receipt["ok"], true);
+    let exported: Value =
+        serde_json::from_slice(&fs::read(dir.join("disk-budget.json")).unwrap()).unwrap();
+    assert_eq!(exported["disk"]["checks"][0]["observed_increase"], 1250);
+}
+
+#[test]
+fn disk_peak_checks_require_the_same_verified_device_and_per_metric_coverage() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let capture = disk_budget_history([
+        json!({"read_wait_micros": 1000}),
+        json!({"read_wait_micros": 1000}),
+    ]);
+    write(&dir.join("before.json"), &capture);
+    let flags = [
+        "before.json",
+        "after.json",
+        "--disk",
+        "8:0",
+        "--max-disk-read-wait-increase-ms",
+        "0",
+    ];
+    for reason in [
+        "different-endpoint",
+        "missing-boot-id",
+        "different-boot",
+        "ambiguous-device",
+        "missing-device",
+        "unknown-device-sequence",
+        "device-changed",
+        "missing-peak",
+        "insufficient-samples",
+        "stale-history",
+    ] {
+        let mut after = capture.clone();
+        match reason {
+            "different-endpoint" => after["endpoint"]["port"] = json!(22),
+            "missing-boot-id" => {
+                after.as_object_mut().unwrap().remove("boot_id");
+            }
+            "different-boot" => after["boot_id"] = json!("0b95c6a7-b869-42c8-9a3c-061d23ac6002"),
+            "ambiguous-device" => {
+                after["buckets"][22]["peaks"]["block_io"]["devices"][0]["device_sequence"] =
+                    json!(8);
+            }
+            "missing-device" | "unknown-device-sequence" | "device-changed" | "missing-peak" => {
+                for slot in [22, 23] {
+                    let devices = &mut after["buckets"][slot]["peaks"]["block_io"]["devices"];
+                    match reason {
+                        "missing-device" => *devices = json!([]),
+                        "unknown-device-sequence" => devices[0]["device_sequence"] = json!(0),
+                        "device-changed" => devices[0]["device_sequence"] = json!(8),
+                        _ => devices[0]["timing"] = Value::Null,
+                    }
+                }
+            }
+            "insufficient-samples" => {
+                after["buckets"][22]["peaks"]["block_io"]["devices"][0]["timing"] = Value::Null;
+            }
+            "stale-history" => after["stale"] = json!(true),
+            _ => unreachable!(),
+        }
+        write(&dir.join("after.json"), &after);
+        let output = check_history(dir, &flags);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{reason}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["outcome"], "inconclusive");
+        let check = &report["disk"]["checks"][0];
+        assert_eq!(check["reason"], reason);
+        assert!(check["observed_increase"].is_null());
+        if reason == "ambiguous-device" {
+            assert_eq!(
+                report["disk"]["after_identities"].as_array().unwrap().len(),
+                2
+            );
+            assert!(check["after"].is_null());
+        }
+        if reason == "insufficient-samples" {
+            assert_eq!(check["after"]["measured_intervals"], 1);
+            let args = [flags.as_slice(), &["--min-samples", "1"]].concat();
+            assert_eq!(check_history(dir, &args).status.code(), Some(0));
+        }
+    }
 }
 
 #[test]
@@ -1004,8 +1382,30 @@ fn reports_deltas_and_coverage_without_starting_w11term() {
         "interfaces": [{"name": "eth0", "receive_bytes_per_second": 0,
             "packet_problems": {"state": "unavailable"}}]
     });
+    let mut after = sample(8, timestamp);
+    for (snapshot, timing) in [
+        (
+            &mut before,
+            json!({"read_wait_micros": 8333, "average_queue_thousandths": 2500}),
+        ),
+        (
+            &mut after,
+            json!({"read_wait_micros": 16000, "write_wait_micros": 0, "average_queue_thousandths": 0}),
+        ),
+    ] {
+        snapshot["block_io"] = json!({
+            "partial": false,
+            "devices": [{
+                "name": "nvme0n1", "device_number": "259:0", "in_flight": 0,
+                "interval": {
+                    "read_bytes_per_second": 2048, "write_bytes_per_second": 4096,
+                    "busy_percent": 60, "timing": timing
+                }
+            }]
+        });
+    }
     write(&directory.path().join("before file.json"), &before);
-    write(&directory.path().join("after.json"), &sample(8, timestamp));
+    write(&directory.path().join("after.json"), &after);
 
     let full = compare(directory.path(), &["before file.json", "after.json"]);
     assert!(
@@ -1037,6 +1437,9 @@ fn reports_deltas_and_coverage_without_starting_w11term() {
     assert!(changed.contains("Before 6.0 MiB · After 8.0 MiB · Change +2.0 MiB"));
     assert!(changed.contains("RX · Before 0 B/s · After Unavailable"));
     assert!(changed.contains("Reported only in Before"));
+    assert!(changed.contains("Read wait · Before 8.333 ms · After 16.000 ms · Change +7.667 ms"));
+    assert!(changed.contains("Write wait · Before Unavailable · After 0.000 ms"));
+    assert!(changed.contains("Avg queue · Before 2.500 · After 0.000 · Change −2.500"));
     assert!(!changed.contains("Swap total"));
     assert!(!changed.contains("## CPU"));
 

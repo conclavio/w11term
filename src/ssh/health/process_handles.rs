@@ -255,8 +255,7 @@ fn parse_limit(value: Option<&[u8]>) -> Result<Option<OpenFileLimit>> {
 
 fn validate_boot_id(value: &str) -> Result<()> {
     ensure!(
-        crate::linux_boot::valid_kernel_id(value)
-            && value.bytes().any(|byte| byte != b'0' && byte != b'-'),
+        crate::linux_boot::valid_boot_id(value),
         "Invalid Linux boot ID"
     );
     Ok(())

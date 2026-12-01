@@ -7,11 +7,13 @@ use w11term::{
     ssh::health::saved::{
         display,
         history::{
-            Comparison, HistoryHeader, Measurement, RESOURCE_GROUPS as GROUPS, Unit,
+            Comparison, HistoryHeader, Measurement, RESOURCE_GROUPS as GROUPS, Resource, Unit,
             format_sample_time as local_time,
         },
     },
 };
+
+mod budgets;
 
 pub(super) const TITLE: &str = "SSH Health history comparison";
 const SWAP: &str = "Swap Before and After histories";
@@ -28,6 +30,7 @@ pub enum Action {
     ReturnToRecording(Arc<()>),
     Change(Arc<()>, Change),
     Save(Arc<()>, Export),
+    SaveDiskBudget(Arc<()>, Arc<budgets::Request>),
 }
 
 pub enum Export {
@@ -100,7 +103,7 @@ impl State {
                             }),
                         ),
                     ));
-                (browser.view(ctx), Some(actions))
+                (browser.view(export_idle, ctx), Some(actions))
             }
         };
         Grid::new()
@@ -259,7 +262,14 @@ impl Browser {
         ctx.callback(move |_| message(Action::Change(visit.clone(), change.clone())))
     }
 
-    fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+    fn selected_disk(&self) -> Option<(u32, u32)> {
+        match self.rows[self.selected?].measurement.resource.as_ref()? {
+            Resource::Device(device) => Some(device.number),
+            _ => None,
+        }
+    }
+
+    fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let group = self.visit.clone();
         let filter = self.visit.clone();
         let toggle = self.visit.clone();
@@ -293,12 +303,9 @@ impl Browser {
                         ),
                     )
                 })),
-            if self.model.same_endpoint() {
-                View::empty()
-            } else {
-                caption("Different SSH endpoints · Device and core readings are shown separately")
-                    .into()
-            },
+            self.model
+                .resource_scope_notice()
+                .map_or_else(View::empty, |notice| caption(notice).into()),
             Grid::new()
                 .columns([GridLength::Star(1.0), GridLength::Auto])
                 .column_spacing(6.0)
@@ -331,6 +338,14 @@ impl Browser {
                     message(Action::Change(filter.clone(), Change::Filter(query)))
                 })),
             content,
+            budgets::view(
+                &self.visit,
+                &self.model,
+                self.selected_disk(),
+                self.order[0] == 1,
+                export_idle,
+                ctx,
+            ),
             self.selected
                 .map_or_else(View::empty, |id| self.selection(&self.rows[id])),
         ))
@@ -413,7 +428,7 @@ impl Browser {
         let scale = match unit {
             Unit::Percent => 100,
             Unit::BasisPoints => peak.max(100),
-            Unit::BytesPerSecond => peak.max(1),
+            Unit::BytesPerSecond | Unit::Microseconds | Unit::ThousandthsOfRequest => peak.max(1),
         };
         let captions = [
             KeyedView::new(
@@ -777,6 +792,28 @@ impl TerminalApp {
                         );
                     }
                 }
+            }
+            Action::SaveDiskBudget(visit, request) => {
+                let Some(saved::ViewState::HistoryComparison(State::Ready(browser))) =
+                    &self.health.saved
+                else {
+                    return;
+                };
+                if !Arc::ptr_eq(&visit, &browser.visit)
+                    || browser.selected_disk() != Some(request.number)
+                    || (browser.order[0] == 1) != request.swapped
+                {
+                    return;
+                }
+                let model = browser.model.clone();
+                self.begin_text_export(
+                    text_export::Subject::SshDiskTimingBudget,
+                    move |file| {
+                        let report = request.report(&model).map_err(std::io::Error::other)?;
+                        report.write(file)
+                    },
+                    ctx,
+                );
             }
         }
     }

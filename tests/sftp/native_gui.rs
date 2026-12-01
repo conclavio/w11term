@@ -432,6 +432,175 @@ fn native_saved_process_storage_histories_compare_on_one_scale() {
     drive_gui("ssh-process-storage-comparison-ui.ps1", path);
 }
 
+#[test]
+#[ignore = "checks and exports per-disk timing budgets from the saved Health comparison UI"]
+fn native_saved_ssh_health_history_checks_disk_timing_budgets() {
+    let state = tempfile::tempdir().unwrap();
+    let path = state.path();
+    fs::write(path.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    let boot = "0b95c6a7-b869-42c8-9a3c-061d23ac6001";
+    for (name, wait, second_sequence, boot_id, timestamps) in [
+        (
+            "before.json",
+            8333,
+            8,
+            boot,
+            ["2026-11-01T08:59:45Z", "2026-11-01T08:59:50Z"],
+        ),
+        (
+            "after.json",
+            16000,
+            11,
+            boot,
+            ["2026-11-01T09:00:00Z", "2026-11-01T09:00:05Z"],
+        ),
+        (
+            "rebooted.json",
+            16000,
+            11,
+            "0b95c6a7-b869-42c8-9a3c-061d23ac6002",
+            ["2026-11-01T09:00:00Z", "2026-11-01T09:00:05Z"],
+        ),
+    ] {
+        let buckets: Vec<_> = (0usize..24)
+            .map(|index| {
+                let interval = index.checked_sub(22);
+                let peaks = interval.map(|_| {
+                    let disk = |name, number, sequence| json!({
+                        "name":name, "device_number":number, "device_sequence":sequence,
+                        "busy_percent":10, "read_bytes_per_second":2048, "write_bytes_per_second":0,
+                        "timing":{"read_wait_micros":wait,"write_wait_micros":0,"average_queue_thousandths":1500}
+                    });
+                    json!({
+                        "cpu":{"logical_cpus":[]},
+                        "memory":{}, "pressure":{"window_seconds":10},
+                        "network":{"interfaces":[]},
+                        "block_io":{"devices":[disk("nvme0n1","259:0",7),disk("sdb","8:16",second_sequence)]}
+                    })
+                });
+                json!({
+                    "seconds_before_latest_interval": (23 - index) * 5,
+                    "last_sampled_at": interval.map(|index| timestamps[index]),
+                    "peaks":peaks,
+                })
+            })
+            .collect();
+        let capture = json!({
+            "kind":"w11term-ssh-health-history", "schema_version":1,
+            "endpoint":{"host":"health-fixture.example","user":"test","port":2222},
+            "boot_id":boot_id,
+            "sampled_at":timestamps[1], "stale":false, "bucket_seconds":5, "buckets":buckets,
+        });
+        fs::write(path.join(name), serde_json::to_vec(&capture).unwrap()).unwrap();
+    }
+    drive_gui("ssh-disk-timing-budget-ui.ps1", path);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens the system journal around the selected process storage peak on the matching SSH pane"]
+async fn native_ssh_process_storage_peaks_open_the_matching_system_journal() {
+    use std::num::NonZeroU32;
+    use w11term::ssh::health::{
+        HISTORY_SLOTS,
+        process_io::{
+            StorageInterval,
+            history::{Observation, Report, Status},
+        },
+    };
+
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("system-journal-mode", "ok"),
+        ("log-history-mode", "command-window"),
+        (
+            "log-history-command-windows",
+            "--since=@1767225900 --until=@1767226199.999999\n",
+        ),
+        ("log-history-trace", ""),
+        ("pty-trace", ""),
+        ("services-trace", ""),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    let write_report = |name, port, time, rates: [(Option<u64>, Option<u64>); 2]| {
+        let peak = chrono::DateTime::parse_from_rfc3339(time).unwrap();
+        let mut buckets = std::array::from_fn(|_| None);
+        for (index, (read, write)) in rates.into_iter().enumerate() {
+            let sampled_at = peak + chrono::Duration::seconds(index as i64 * 5);
+            buckets[HISTORY_SLOTS - 2 + index] = Some(Observation::new(
+                sampled_at,
+                StorageInterval {
+                    elapsed: Duration::from_secs(5),
+                    read,
+                    write,
+                },
+            ));
+        }
+        let report = Report::new(
+            (&ssh.host, &ssh.user, port),
+            (NonZeroU32::new(42).unwrap(), 7),
+            peak + chrono::Duration::seconds(5),
+            Status::Stopped,
+            buckets,
+        );
+        report
+            .write(fs::File::create(state.path().join(name)).unwrap())
+            .unwrap();
+    };
+    write_report(
+        "before.json",
+        ssh.port,
+        "2026-07-01T00:07:30.400Z",
+        [(Some(8192), None), (Some(1024), None)],
+    );
+    write_report(
+        "other-port.json",
+        ssh.port ^ 1,
+        "2026-07-01T00:07:30.400Z",
+        [(Some(1024), Some(1024)), (Some(512), Some(0))],
+    );
+    write_report(
+        "after.json",
+        ssh.port,
+        "2026-01-01T00:07:30.700Z",
+        [(None, Some(8192)), (None, Some(4096))],
+    );
+    drive_mixed_gui("ssh-process-storage-peak-logs-ui.ps1", &ssh, state.path());
+
+    let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(shell.lines().count(), 1);
+    assert!(
+        fs::read_to_string(root.join("services-trace"))
+            .unwrap()
+            .is_empty()
+    );
+    let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    let commands: Vec<_> = trace
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            command
+        })
+        .collect();
+    let journal = |since, until| {
+        format!(
+            "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@{since} --until=@{until}.999999 --system"
+        )
+    };
+    let summer = journal(1782864300, 1782864599);
+    let winter = journal(1767225900, 1767226199);
+    assert_eq!(
+        commands,
+        [summer.as_str(), winter.as_str(), winter.as_str()]
+    );
+    server.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "records process storage rates through the real control pipe and SSH connection"]
 async fn native_ssh_process_storage_can_record_and_check_the_result_with_health_closed() {
@@ -694,16 +863,18 @@ async fn native_ssh_health_snapshot_freezes_the_current_measurements() {
     };
     let root = remote.path();
     let start = concat!(
-        "w11term-health-v1\nuptime\t100.25\nload\t1.0\t0.5\t0.1\n",
+        "w11term-health-v1\nboot-id\t0b95c6a7-b869-42c8-9a3c-061d23ac6001\n",
+        "uptime\t100.25\nload\t1.0\t0.5\t0.1\n",
         "cpu\tcpu\t50\t0\t0\t150\ncpu\tcpu0\t50\t0\t0\t150\n",
         "memory\tMemTotal\t8192\nmemory\tMemFree\t4096\nmemory\tMemAvailable\t6144\n",
         "network\teth0\t2\t1024\t2048\t1\t3\t5\t7\nnetwork-end\t100.25\tcomplete\n",
-        "block-io\t259\t0\tnvme0n1\t15\t100\t200\t8000\t7\nblock-io-end\t100.25\tcomplete\n",
+        "block-io\t259\t0\tnvme0n1\t15\t100\t200\t8000\t7\t10\t100\t20\t200\t10000\nblock-io-end\t100.25\tcomplete\n",
         "end\n"
     );
     let selected = [
         concat!(
-            "w11term-health-v1\nuptime\t105.50\nload\t1.5\t0.5\t0.1\n",
+            "w11term-health-v1\nboot-id\t0b95c6a7-b869-42c8-9a3c-061d23ac6001\n",
+            "uptime\t105.50\nload\t1.5\t0.5\t0.1\n",
             "cpu\tcpu\t100\t0\t0\t200\ncpu\tcpu0\t100\t0\t0\t200\n",
             "memory\tMemTotal\t8192\nmemory\tMemFree\t4096\nmemory\tMemAvailable\t6144\n",
             "pressure\tio\tsome avg10=2.50 avg60=1.00 avg300=0.25\n",
@@ -715,14 +886,15 @@ async fn native_ssh_health_snapshot_freezes_the_current_measurements() {
         concat!(
             "space\t10240\t5120\t5120\t/data archive\n",
             "network\teth0\t2\t11776\t2048\t3\t10\t5\t10\nnetwork-end\t105.50\tcomplete\n",
-            "block-io\t259\t0\tnvme0n1\t15\t121\t242\t11150\t2\nblock-io-end\t105.50\tcomplete\n",
+            "block-io\t259\t0\tnvme0n1\t15\t121\t242\t11150\t2\t13\t125\t27\t284\t23125\nblock-io-end\t105.50\tcomplete\n",
             "end\n"
         )
         .as_bytes(),
     ]
     .concat();
     let next = concat!(
-        "w11term-health-v1\nuptime\t110.75\nload\t4.0\t2.0\t0.1\n",
+        "w11term-health-v1\nboot-id\t0b95c6a7-b869-42c8-9a3c-061d23ac6001\n",
+        "uptime\t110.75\nload\t4.0\t2.0\t0.1\n",
         "cpu\tcpu\t130\t0\t0\t300\nmemory\tMemTotal\t16384\nmemory\tMemFree\t8192\nend\n"
     );
     for (name, data) in [
@@ -777,7 +949,12 @@ async fn native_ssh_health_snapshot_freezes_the_current_measurements() {
         json!({
             "read_bytes_per_second": 2048,
             "write_bytes_per_second": 4096,
-            "busy_percent": 60
+            "busy_percent": 60,
+            "timing": {
+                "read_wait_micros": 8333,
+                "write_wait_micros": 12000,
+                "average_queue_thousandths": 2500
+            }
         })
     );
     let network = &report["network"]["interfaces"][0];

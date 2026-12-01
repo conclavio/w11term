@@ -159,11 +159,12 @@ try {
         $history = $reportBytes | ConvertFrom-Json
         $first = $history.buckets[-2]
         $second = $history.buckets[-1]
+        $bootId = '0b95c6a7-b869-42c8-9a3c-061d23ac6001'
         if ($recordingClock.Elapsed.TotalSeconds -lt 5 -or
             $receipt.connection_generation -ne $generation -or $receipt.successful_samples -ne 2 -or
             $receipt.missed_samples -ne 0 -or $receipt.stale -or
             !( [FixtureDialog]::SameFile($receipt.history_path, $recordedPath) ) -or
-            $history.kind -cne 'w11term-ssh-health-history' -or $history.buckets.Count -ne 24 -or
+            $history.kind -cne 'w11term-ssh-health-history' -or $history.boot_id -cne $bootId -or $history.buckets.Count -ne 24 -or
             $history.buckets[-3].peaks -ne $null -or $first.seconds_before_latest_interval -ne 5 -or
             $first.peaks.cpu.total_percent -ne $null -or $first.peaks.memory.ram_used_percent -ne 25 -or
             $second.last_sampled_at -cne $receipt.sampled_at -or $second.peaks.cpu.total_percent -ne 50 -or
@@ -171,6 +172,13 @@ try {
             $second.peaks.network.interfaces[0].receive_bytes_per_second -ne 2048 -or
             $second.peaks.block_io.devices[0].busy_percent -ne 60 -or (Find-Element 'SSH Health panel')) {
             throw 'Timed Health capture did not preserve adjacent intervals, resource rates, or the background pane'
+        }
+        $diskCheckArgs = @('check-ssh-health-history', $recordedPath, $recordedPath, '--disk', '259:0',
+            '--max-disk-read-wait-increase-ms', '0', '--min-samples', '1')
+        $diskCheck = & $Cli @diskCheckArgs | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or $diskCheck.disk.before_boot_id -cne $bootId -or
+            $diskCheck.disk.checks[0].before.value -ne 8333 -or $diskCheck.disk.checks[0].observed_increase -ne 0) {
+            throw 'Disk regression check did not use the boot and timing evidence from the recording'
         }
         $existing = & $Cli --pid $app.Id ssh-health-record --pane $remote --seconds 5 --output-file $recordedPath |
             ConvertFrom-Json
@@ -206,8 +214,9 @@ try {
     $null = Wait-Until 'progress for a new recording' { Find-Element 'SSH Health recording progress' $progress }
     Click-HealthSnapshot 'Close SSH Health'
     $null = Wait-Until 'SSH Health is closed during collection' { !(Find-Element 'SSH Health panel') }
-    $null = Control @('send-text','--pane',"$remote",'--no-paste','health-sidebar-recording-shell-still-live')
-    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3','health-sidebar-recording-shell-still-live')
+    # Start a fresh terminal row so earlier echo probes cannot split this marker across a wrap.
+    $null = Control @('send-text','--pane',"$remote",'--no-paste',"`r`nhealth-sidebar-echo")
+    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3','health-sidebar-echo')
     Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
     $null = Wait-Until 'both timed samples are ready after returning to the sidebar' {
         (Find-Element 'SSH Health recording ready') -and (Find-Element '2 of 2 samples collected')
@@ -484,6 +493,13 @@ try {
     Set-NativeExpansion 'CPU' $true
     $null = Wait-Until 'loaded per-core values are accessible' { Find-Element 'CPU 0' }
     Set-NativeExpansion 'CPU' $false
+    Set-NativeExpansion 'Disk I/O' $true
+    $null = Wait-Until 'the reopened snapshot shows disk timing' {
+        Get-NativeTextLabels | Where-Object {
+            $_.Contains("Read wait 8.333 ms${dot}Write wait 12.000 ms${dot}Avg queue 2.500")
+        }
+    }
+    Set-NativeExpansion 'Disk I/O' $false
     Set-NativeExpansion 'Processes' $true
     $null = Wait-Until 'the saved process CPU reading and partial coverage are visible' {
         (Find-Element 'worker (PID 42)') -and
@@ -559,6 +575,7 @@ try {
     $older.peaks.block_io.devices = @([pscustomobject]@{
         name = 'nvme0n1'; device_number = '259:0'; device_sequence = 21
         busy_percent = 60; read_bytes_per_second = 2048; write_bytes_per_second = 0
+        timing = @{read_wait_micros = 20000; write_wait_micros = $null; average_queue_thousandths = 2500}
     })
     $inspection.buckets[-1].peaks.network.interfaces = @([pscustomobject]@{
         name = 'eth0'; ifindex = 12; receive_bytes_per_second = 8192; transmit_bytes_per_second = 0
@@ -566,6 +583,7 @@ try {
     $inspection.buckets[-1].peaks.block_io.devices = @([pscustomobject]@{
         name = 'nvme0n1'; device_number = '259:0'; device_sequence = 22
         busy_percent = 35; read_bytes_per_second = 4096; write_bytes_per_second = 0
+        timing = @{read_wait_micros = 1000; write_wait_micros = 0; average_queue_thousandths = 0}
     })
     $inspection.buckets[-2].last_sampled_at = $null
     $inspection.buckets[-2].peaks = $null
@@ -589,13 +607,13 @@ try {
         (Find-Element "eth0${dot}Interface index 12") -and
             (Find-Element "RX 4.0 KiB/s${dot}TX 0 B/s") -and
             (Find-Element "nvme0n1${dot}Device 259:0${dot}Sequence 21") -and
-            (Find-Element "60% busy${dot}Read 2.0 KiB/s${dot}Write 0 B/s")
+            (Find-Element "60% busy${dot}Read 2.0 KiB/s${dot}Write 0 B/s${dot}Read wait 20.000 ms${dot}Avg queue 2.500")
     }
     Select-NativeComboItem $selector "5 s before latest${dot}No sample" -Close
     $null = Wait-Until 'a missing interval clears earlier metrics' {
         (Find-Element 'No readings were recorded in this interval.') -and !(Find-Element "RAM used${dot}74%")
     }
-    Invoke-Button (Get-NativeMenuAction 'Jump to peak' "RAM used${dot}74%" -VisibleItem)
+    Invoke-Button (Get-NativeMenuAction 'Jump to peak' "Read wait nvme0n1${dot}20.000 ms" -VisibleItem)
     try {
         $null = Wait-Until 'jumping to a peak restores its recorded interval and other readings' {
             (Find-Element "Last sample in interval${dot}$olderStamp") -and
@@ -678,6 +696,18 @@ try {
         (Find-Element 'SSH Health history comparison') -and
             (Find-Element "Before${dot}recorded-health.json") -and (Find-Element "After${dot}inspect-health-history.json")
     }
+    Select-NativeComboItem 'History resource group' 'Disk I/O' -Close
+    $diskFilter = Wait-Until 'disk timing measurement filter' {
+        Find-Element 'Filter history measurements' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $diskFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue(
+        "Read wait${dot}Device 259:0${dot}Seq 21")
+    $null = Wait-Until 'the replaced disk has its own wait chart and millisecond scale' {
+        (Find-Element 'Before peak unavailable') -and
+            (Find-Element "After history${dot}Peak 20.000 ms") -and
+            (Find-Element "5 s per interval${dot}Shared scale 0$([char]0x2013)20.000 ms")
+    }
+    $diskFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
     Select-NativeComboItem 'History resource group' 'Memory' -Close
     $comparisonPeakTime = $olderTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
     $null = Wait-Until 'history comparison shows the memory peaks, shared scale, and timestamp' {

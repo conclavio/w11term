@@ -15,13 +15,14 @@ const STORAGE_DIRECTIONS: [StorageDirection; 2] = [StorageDirection::Read, Stora
 const MINIMUM: &str = "Minimum measured buckets per capture";
 
 pub(super) fn view(
-    visit: &Arc<()>,
+    visit: &Visit,
     reports: [&Arc<Report>; 2],
     export_idle: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     View::component::<Panel>(Input {
-        visit: visit.clone(),
+        visit: visit.token.clone(),
+        draft: visit.budgets.clone(),
         reports: reports.map(Arc::clone),
         export_idle,
         sender: ctx.sender(),
@@ -31,6 +32,7 @@ pub(super) fn view(
 #[derive(Clone)]
 struct Input {
     visit: Arc<()>,
+    draft: Draft,
     reports: [Arc<Report>; 2],
     export_idle: bool,
     sender: LocalSender<Message>,
@@ -48,17 +50,17 @@ enum Action {
     Minimum(String),
 }
 
-struct Panel {
-    visit: Arc<()>,
+pub(super) type Draft = Rc<RefCell<Fields>>;
+
+pub(super) struct Fields {
     expanded: bool,
     limits: [String; 2],
     minimum: String,
 }
 
-impl Panel {
-    fn new(visit: Arc<()>) -> Self {
+impl Default for Fields {
+    fn default() -> Self {
         Self {
-            visit,
             expanded: false,
             limits: Default::default(),
             minimum: DEFAULT_MIN_SAMPLES.to_string(),
@@ -66,33 +68,35 @@ impl Panel {
     }
 }
 
+struct Panel(Draft);
+
 impl Component for Panel {
     type Input = Input;
     type Message = Action;
 
     fn create(input: &Input, _: &ComponentContext<Self>) -> Self {
-        Self::new(input.visit.clone())
+        Self(input.draft.clone())
     }
 
     fn input_changed(&mut self, input: &Input, _: &ComponentContext<Self>) {
-        if !Arc::ptr_eq(&self.visit, &input.visit) {
-            *self = Self::new(input.visit.clone());
-        }
+        self.0 = input.draft.clone();
     }
 
     fn update(&mut self, action: Action, _: &ComponentContext<Self>) {
+        let mut fields = self.0.borrow_mut();
         match action {
-            Action::Expanded(expanded) => self.expanded = expanded,
-            Action::Limit(index, value) => self.limits[index] = value,
-            Action::Minimum(value) => self.minimum = value,
+            Action::Expanded(expanded) => fields.expanded = expanded,
+            Action::Limit(index, value) => fields.limits[index] = value,
+            Action::Minimum(value) => fields.minimum = value,
         }
     }
 
     fn view(&self, input: &Input, ctx: &mut ViewContext<Self>) -> View {
+        let fields = self.0.borrow();
         let limit = |index: usize| {
             field(
                 LIMITS[index],
-                &self.limits[index],
+                &fields.limits[index],
                 "Optional",
                 ctx.callback(move |value| Action::Limit(index, value)),
             )
@@ -100,7 +104,7 @@ impl Component for Panel {
         Expander::new()
             .automation_name(TITLE)
             .horizontal_alignment(HorizontalAlignment::Stretch)
-            .is_expanded(self.expanded)
+            .is_expanded(fields.expanded)
             .on_is_expanded_changed(ctx.callback(Action::Expanded))
             .slots([
                 SlotView::new(ExpanderSlot::Header, TextBlock::new().text(TITLE)),
@@ -108,15 +112,15 @@ impl Component for Panel {
                     ExpanderSlot::Content,
                     StackPanel::new().spacing(8.0).children((
                         comparison::pair(limit(0), limit(1)),
-                        field(MINIMUM, &self.minimum, "", ctx.callback(Action::Minimum)),
-                        self.result(input),
+                        field(MINIMUM, &fields.minimum, "", ctx.callback(Action::Minimum)),
+                        fields.result(input),
                     )),
                 ),
             ])
     }
 }
 
-impl Panel {
+impl Fields {
     fn result(&self, input: &Input) -> View {
         let report = match self.report(input) {
             Ok(None) => return caption("Enter a read or write limit.").into(),

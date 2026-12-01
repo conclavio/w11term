@@ -1,7 +1,7 @@
 //! Linux host tools over session channels separate from the terminal.
 use super::{ConnectionShare, ShareSlot, triage};
 use anyhow::{Context, Result, bail, ensure};
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::{oneshot, watch};
 
 mod block_io;
@@ -14,7 +14,8 @@ mod log_range;
 pub mod log_snapshot;
 mod network;
 pub use block_io::{
-    BlockDeviceReading, BlockIoSample, BlockIoUsage, MAX_DEVICES as MAX_BLOCK_DEVICES,
+    BlockDeviceReading, BlockIoSample, BlockIoTiming, BlockIoUsage,
+    MAX_DEVICES as MAX_BLOCK_DEVICES,
 };
 pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
 pub use disk::{RemotePath, Usage as DiskUsage};
@@ -278,6 +279,7 @@ pub struct Mount {
 #[derive(Debug)]
 pub struct Snapshot {
     pub uptime_seconds: u64,
+    pub boot_id: Option<Arc<str>>,
     pub load: [f64; 3],
     pub cpu: CpuTicks,
     pub cores: BTreeMap<u32, CpuTicks>,
@@ -295,8 +297,12 @@ pub struct CpuUsage {
 }
 
 impl Snapshot {
+    pub fn can_compare_counters(&self, before: &Self) -> bool {
+        self.boot_id == before.boot_id && self.uptime_seconds >= before.uptime_seconds
+    }
+
     pub fn cpu_usage(&self, previous: Option<&Self>) -> CpuUsage {
-        let previous = previous.filter(|before| self.uptime_seconds >= before.uptime_seconds);
+        let previous = previous.filter(|before| self.can_compare_counters(before));
         let total = previous.and_then(|before| self.cpu.utilization(before.cpu));
         let cores = self
             .cores
@@ -361,6 +367,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
         .and_then(|raw| raw.strip_suffix(b"\nend\n"))
         .context("Incomplete or unsupported Linux Health reply")?;
     let mut uptime_seconds = None;
+    let mut boot_id = None;
     let mut load = None;
     let mut cpu = None;
     let mut cores = BTreeMap::new();
@@ -375,6 +382,16 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
         let line = String::from_utf8_lossy(raw_line);
         let mut fields = line.split('\t');
         match fields.next().context("Missing Health record type")? {
+            "boot-id" => {
+                let id = fields.next().context("Missing Linux boot ID")?;
+                ensure!(
+                    boot_id.is_none()
+                        && fields.next().is_none()
+                        && crate::linux_boot::valid_boot_id(id),
+                    "Invalid Linux boot ID in Health reply"
+                );
+                boot_id = Some(Arc::from(id));
+            }
             "uptime" => {
                 let value = fields.next().context("Missing uptime")?;
                 uptime_seconds = Some(value.split('.').next().unwrap_or(value).parse()?);
@@ -485,6 +502,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
     mounts.sort_by(|a, b| a.path.cmp(&b.path).then(a.id.cmp(&b.id)));
     Ok(Snapshot {
         uptime_seconds: uptime_seconds.context("Missing uptime")?,
+        boot_id,
         load: load.context("Missing load averages")?,
         cpu: cpu.context("Missing aggregate CPU counters")?,
         cores,
@@ -500,6 +518,25 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn health_counters_require_compatible_boots_even_when_uptime_increases() {
+        let read = |boot_id: &str, uptime, work| {
+            parse(
+                format!(
+                    "w11term-health-v1\nboot-id\t{boot_id}\nuptime\t{uptime}\nload\t0\t0\t0\ncpu\tcpu\t{work}\t0\t0\t100\nmemory\tMemTotal\t8\nmemory\tMemFree\t4\nend\n"
+                ).as_bytes()
+            )
+        };
+        let boot = "0b95c6a7-b869-42c8-9a3c-061d23ac6001";
+        let previous = read(boot, 100, 100).unwrap();
+        let next = read(boot, 105, 110).unwrap();
+        let rebooted = read("0b95c6a7-b869-42c8-9a3c-061d23ac6002", 110, 120).unwrap();
+        assert_eq!(previous.boot_id.as_deref(), Some(boot));
+        assert_eq!(next.cpu_usage(Some(&previous)).total, Some(100));
+        assert_eq!(rebooted.cpu_usage(Some(&next)).total, None);
+        assert!(read("00000000-0000-0000-0000-000000000000", 110, 120).is_err());
+    }
 
     #[test]
     fn two_busy_cores_are_visible_beneath_a_quiet_aggregate() {

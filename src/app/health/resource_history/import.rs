@@ -33,8 +33,8 @@ impl Endpoint {
         )
     }
 
-    pub(super) fn matches(&self, (host, user, port): (&str, &str, u16)) -> bool {
-        self.host.eq_ignore_ascii_case(host) && self.user == user && self.port == port
+    pub(super) fn parts(&self) -> (&str, &str, u16) {
+        (&self.host, &self.user, self.port)
     }
 }
 
@@ -76,6 +76,7 @@ impl Opened {
             window: Window {
                 latest: SLOTS as u64 - 1,
                 measured,
+                boot_id: history.boot_id,
             },
         }
     }

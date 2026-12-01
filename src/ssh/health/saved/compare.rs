@@ -97,6 +97,8 @@ enum Unit {
     Throughput,
     Percent,
     TenthsPercent,
+    DiskWait,
+    AverageQueue,
 }
 
 impl Unit {
@@ -113,6 +115,8 @@ impl Unit {
                 value % 10,
                 if delta { " pp" } else { "%" }
             ),
+            Unit::DiskWait => BlockIoTiming::format_wait(value),
+            Unit::AverageQueue => BlockIoTiming::format_queue(value),
         }
     }
 
@@ -397,14 +401,44 @@ fn disks(before: Option<&Collection<Disk>>, after: Option<&Collection<Disk>>) ->
                 before.map(|d| u64::from(d.in_flight)),
                 after.map(|d| u64::from(d.in_flight)),
             );
+            let [old_timing, new_timing] = [old, new].map(|d| d.and_then(|d| d.timing));
+            let old_timing = old_timing.unwrap_or_default();
+            let new_timing = new_timing.unwrap_or_default();
+            let timing = [
+                (
+                    "Read wait",
+                    Unit::DiskWait,
+                    old_timing.read_wait_micros,
+                    new_timing.read_wait_micros,
+                ),
+                (
+                    "Write wait",
+                    Unit::DiskWait,
+                    old_timing.write_wait_micros,
+                    new_timing.write_wait_micros,
+                ),
+                (
+                    "Avg queue",
+                    Unit::AverageQueue,
+                    old_timing.average_queue_thousandths,
+                    new_timing.average_queue_thousandths,
+                ),
+            ]
+            .into_iter()
+            .filter(|(_, _, before, after)| before.is_some() || after.is_some())
+            .map(|(label, unit, before, after)| unit.compare(before, after).labeled(label));
             (
                 format!("{} ({})", display(&disk.name), display(&disk.device_number)),
-                joined([
-                    read.labeled("Read"),
-                    write.labeled("Write"),
-                    busy.labeled("Busy time"),
-                    queue.labeled("In flight"),
-                ])
+                joined(
+                    [
+                        read.labeled("Read"),
+                        write.labeled("Write"),
+                        busy.labeled("Busy time"),
+                        queue.labeled("In flight"),
+                    ]
+                    .into_iter()
+                    .chain(timing),
+                )
                 .entry_presence(before.is_some(), after.is_some()),
             )
         }),

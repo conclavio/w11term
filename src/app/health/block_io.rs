@@ -48,6 +48,14 @@ impl Row {
             caption(&self.name),
             caption(&activity).automation_name(format!("{} · {activity}", self.name)),
             rate,
+            self.usage
+                .filter(|usage| usage.timing.has_values())
+                .map_or_else(View::empty, |usage| {
+                    let text = usage.timing.summary();
+                    caption(&text)
+                        .automation_name(format!("{} · {text}", self.name))
+                        .into()
+                }),
         ));
         let mounts = if self.mounted {
             let device = self.id.clone();

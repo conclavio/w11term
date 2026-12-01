@@ -13,6 +13,8 @@ struct Document<'a> {
     endpoint: Endpoint<'a>,
     sampled_at: String,
     stale: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    boot_id: Option<&'a str>,
     bucket_seconds: u64,
     buckets: Vec<Bucket>,
 }
@@ -56,7 +58,7 @@ impl Window {
     }
 
     fn report<'a>(
-        &self,
+        &'a self,
         (host, user, port): (&'a str, &'a str, u16),
         sampled_at: DateTime<FixedOffset>,
         stale: bool,
@@ -76,6 +78,7 @@ impl Window {
             endpoint: Endpoint { host, user, port },
             sampled_at: timestamp(sampled_at),
             stale,
+            boot_id: self.boot_id.as_deref(),
             bucket_seconds,
             buckets,
         }
@@ -106,7 +109,7 @@ fn measurements(slot: &Slot) -> Value {
         .iter()
         .map(|(id, usage)| {
             let (major, minor) = id.number;
-            json!({
+            let mut row = json!({
                 "device_number": format!("{major}:{minor}"),
                 "device_sequence": id.sequence,
                 "name": String::from_utf8_lossy(&id.name),
@@ -114,7 +117,11 @@ fn measurements(slot: &Slot) -> Value {
                 "busy_percent": usage.busy_percent,
                 "read_bytes_per_second": usage.read_bytes_per_second,
                 "write_bytes_per_second": usage.write_bytes_per_second
-            })
+            });
+            if usage.timing.has_values() {
+                row["timing"] = json!(usage.timing);
+            }
+            row
         })
         .collect();
     let [cpu, memory, memory_full, io, io_full] = slot
@@ -184,6 +191,11 @@ mod tests {
             read_bytes_per_second: 128,
             write_bytes_per_second: 0,
             busy_percent: 75,
+            timing: w11term::ssh::health::BlockIoTiming {
+                read_wait_micros: Some(8750),
+                write_wait_micros: None,
+                average_queue_thousandths: Some(0),
+            },
         };
         slot.add_block([(&device, usage)].into_iter());
         history.advance(start + POLL * 2, 110);
@@ -245,6 +257,10 @@ mod tests {
             0
         );
         assert_eq!(peaks["block_io"]["devices"][0]["device_sequence"], 58);
+        assert_eq!(
+            peaks["block_io"]["devices"][0]["timing"],
+            json!({"read_wait_micros": 8750, "write_wait_micros": null, "average_queue_thousandths": 0})
+        );
         assert_eq!(buckets[23]["last_sampled_at"], report["sampled_at"]);
         assert!(buckets[23]["peaks"]["cpu"]["total_percent"].is_null());
 

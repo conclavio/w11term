@@ -2,7 +2,7 @@ use super::*;
 use chrono::{DateTime, FixedOffset};
 use std::collections::{BTreeSet, VecDeque};
 use w11term::ssh::health::{
-    BlockIoUsage, MAX_BLOCK_DEVICES, MAX_INTERFACES, Memory, PressureStalls,
+    BlockIoTiming, BlockIoUsage, MAX_BLOCK_DEVICES, MAX_INTERFACES, Memory, PressureStalls,
     saved::history::HISTORY_VERSION,
 };
 
@@ -19,6 +19,7 @@ pub(super) struct History {
     origin: Option<Instant>,
     previous: Option<Instant>,
     uptime: Option<u64>,
+    boot_id: Option<Arc<str>>,
     slot: u64,
     measured: VecDeque<Arc<Slot>>,
 }
@@ -71,6 +72,18 @@ impl Slot {
                 peak.write_bytes_per_second = peak
                     .write_bytes_per_second
                     .max(usage.write_bytes_per_second);
+                peak.timing.read_wait_micros = peak
+                    .timing
+                    .read_wait_micros
+                    .max(usage.timing.read_wait_micros);
+                peak.timing.write_wait_micros = peak
+                    .timing
+                    .write_wait_micros
+                    .max(usage.timing.write_wait_micros);
+                peak.timing.average_queue_thousandths = peak
+                    .timing
+                    .average_queue_thousandths
+                    .max(usage.timing.average_queue_thousandths);
             },
         );
     }
@@ -123,6 +136,7 @@ fn used_percentage(used: u64, total: u64) -> Option<u8> {
 pub(super) struct Window {
     latest: u64,
     measured: Arc<[Arc<Slot>]>,
+    boot_id: Option<Arc<str>>,
 }
 
 pub(super) struct Sample {
@@ -210,6 +224,7 @@ impl History {
         Window {
             latest: self.slot,
             measured: self.measured.iter().cloned().collect(),
+            boot_id: self.boot_id.clone(),
         }
     }
 
@@ -222,7 +237,11 @@ impl History {
         network: impl Iterator<Item = (&'a network::InterfaceId, (u64, u64))> + Clone,
         block: impl Iterator<Item = (&'a disk::Device, BlockIoUsage)> + Clone,
     ) -> Sample {
+        if self.boot_id != snapshot.boot_id {
+            *self = Self::default();
+        }
         let consecutive = self.advance(at, snapshot.uptime_seconds);
+        self.boot_id.clone_from(&snapshot.boot_id);
         let previous = previous.filter(|_| consecutive);
         let w11term::ssh::health::CpuUsage { total, cores } = snapshot.cpu_usage(previous);
         self.add(
@@ -435,13 +454,56 @@ impl Window {
             12.0,
         )
         .map_or_else(View::empty, |plot| chart_row("Busy", plot));
+        let [read_wait, write_wait, queue] = block_timing_charts(name, series);
         StackPanel::new().spacing(3.0).children((
             caption("Last 2 minutes · Shared read/write scale"),
             busy,
             read,
             write,
+            read_wait,
+            write_wait,
+            queue,
         ))
     }
+}
+
+fn block_timing_charts(name: &str, series: [Option<BlockIoUsage>; SLOTS]) -> [View; 3] {
+    let read_wait = series.map(|point| point?.timing.read_wait_micros);
+    let write_wait = series.map(|point| point?.timing.write_wait_micros);
+    let queue = series.map(|point| point?.timing.average_queue_thousandths);
+    let wait_scale = read_wait
+        .into_iter()
+        .chain(write_wait)
+        .flatten()
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    let queue_scale = queue.into_iter().flatten().max().unwrap_or(0).max(1);
+    let row = |label: &str, points, scale, format_value: fn(u64) -> String| {
+        chart(
+            &format!("{name} {label}"),
+            points,
+            scale,
+            12.0,
+            format_value,
+        )
+        .map_or_else(View::empty, |plot| chart_row(label, plot))
+    };
+    [
+        row(
+            "Read wait",
+            read_wait,
+            wait_scale,
+            BlockIoTiming::format_wait,
+        ),
+        row(
+            "Write wait",
+            write_wait,
+            wait_scale,
+            BlockIoTiming::format_wait,
+        ),
+        row("Avg queue", queue, queue_scale, BlockIoTiming::format_queue),
+    ]
 }
 
 fn pressure_percent(basis_points: u64) -> String {
@@ -823,13 +885,30 @@ mod tests {
             busy_percent,
             read_bytes_per_second,
             write_bytes_per_second,
+            timing: BlockIoTiming::default(),
         };
 
         history.advance(start, 300);
         history.add(None, std::iter::empty(), memory);
         let slot = history.current_slot().unwrap();
-        slot.add_block([(&original, usage(68, 4_096, 0))].into_iter());
-        slot.add_block([(&original, usage(20, 0, 8_192))].into_iter());
+        let read = BlockIoUsage {
+            timing: BlockIoTiming {
+                read_wait_micros: Some(8750),
+                average_queue_thousandths: Some(2500),
+                ..Default::default()
+            },
+            ..usage(68, 4_096, 0)
+        };
+        let write = BlockIoUsage {
+            timing: BlockIoTiming {
+                write_wait_micros: Some(0),
+                average_queue_thousandths: Some(500),
+                ..Default::default()
+            },
+            ..usage(20, 0, 8_192)
+        };
+        slot.add_block([(&original, read)].into_iter());
+        slot.add_block([(&original, write)].into_iter());
 
         history.advance(start + POLL, 305);
         history.add(None, std::iter::empty(), memory);
@@ -843,7 +922,17 @@ mod tests {
         let window = history.window();
         assert_eq!(
             &window.block_series(&original)[SLOTS - 3..],
-            &[Some(usage(68, 4_096, 8_192)), None, None]
+            &[
+                Some(BlockIoUsage {
+                    timing: BlockIoTiming {
+                        write_wait_micros: Some(0),
+                        ..read.timing
+                    },
+                    ..usage(68, 4_096, 8_192)
+                }),
+                None,
+                None,
+            ]
         );
         assert_eq!(
             &window.block_series(&replacement)[SLOTS - 3..],

@@ -8,3 +8,7 @@ pub(crate) fn valid_kernel_id(value: &str) -> bool {
             }
         })
 }
+
+pub(crate) fn valid_boot_id(value: &str) -> bool {
+    valid_kernel_id(value) && value.bytes().any(|byte| byte != b'0' && byte != b'-')
+}

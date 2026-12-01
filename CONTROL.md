@@ -2213,6 +2213,8 @@ $comparisonExit = $LASTEXITCODE
 
 ### Collect an SSH Health snapshot
 
+When the host supplies comparable timing counters, each block device's `interval.timing` object includes `read_wait_micros` and `write_wait_micros` for completed requests, and `average_queue_thousandths` for the mean requests in flight over the interval. Unavailable readings are `null`, including wait times when no request of that direction completed. Older snapshots and intervals without any timing omit the object.
+
 Run `w11term-cli ssh-health-snapshot --pane ID [--connection-generation N] [--processes] [--process-io] [--output-file PATH]` against a connected Linux SSH pane. The command takes two bounded readings on sibling SSH channels and waits one second between them. The interactive pane remains available and the command leaves focus and the sidebar alone. Add `--processes` to include process CPU and resident memory, or use `--process-io` to include those readings and process storage I/O.
 
 The reply includes `pane` and `connection_generation`. It includes the versioned `snapshot` object by default. With `--output-file`, it writes the snapshot to a new JSON file and returns `snapshot_path`. The file opens in the SSH Health viewer and uses Windows-local offsets for both sample timestamps. A requested generation must match the pane's current authenticated connection. Closing or replacing that connection interrupts collection.
@@ -2224,6 +2226,8 @@ The direct request uses `verb: "ssh-health-snapshot"` with `pane`, optional `con
 Open **SSH Health** on a connected pane and wait for a sample. Run `w11term-cli ssh-health-history --pane ID [--connection-generation N] [--output-file PATH]` to read the two-minute history already retained by that window. The command uses no additional SSH probes and leaves focus and the sidebar alone. A requested generation must match the pane’s current authenticated connection.
 
 The reply includes `pane`, `connection_generation`, `sampled_at`, and `stale`. It includes the offline viewer’s versioned `history` object by default. With `--output-file`, it saves a new JSON file and returns `history_path`. A stale report contains the last good readings and their original Windows-local offsets. The command fails clearly when the pane has no retained sample or the destination already exists.
+
+Each bucket keeps the largest measured read wait, write wait, and average queue depth for each block device in the optional `peaks.block_io.devices[].timing` object. The fields use the same units as snapshot timing. Missing readings remain gaps. Older history files open with the disk rates and busy time they captured.
 
 The direct request uses `verb: "ssh-health-history"` with `pane`, optional `connection_generation`, and optional absolute `output_file`.
 
@@ -2247,7 +2251,11 @@ Run `w11term-cli compare-ssh-health-history (BEFORE AFTER | ARCHIVE) [--format j
 
 The versioned `w11term-ssh-health-history-comparison` JSON gives each input's endpoint, sample times, stale flag and measured intervals. `missing_intervals_within_span` counts gaps between the first and last recorded intervals. Each metric reports its peak, the most recent interval that reached it, and how many intervals measured it. Dates and offsets use the Windows time zone. Whole percentages use `percent`, pressure uses `basis_points` with 100 basis points per percentage point, and transfer rates use `bytes_per_second`. `delta` is After minus Before as a signed decimal string in the same scale, or `null` when either reading is missing.
 
-Host-wide peaks can be compared across endpoints. Per-core, interface, and device readings pair only when the SSH user, host, and port match and the resource identity matches. On different endpoints those rows carry a `source` of `before` or `after`. Interfaces use their raw name and index, and block devices use their raw name, number, and device sequence.
+Host-wide peaks can be compared across endpoints and boots. Per-core, interface, and device readings pair when the SSH endpoint and resource identity match. If the captures identify different Linux boots, the resource rows stay separate even when those identifiers match. Rows scoped to one endpoint or boot carry a `source` of `before` or `after` and a null delta. Interfaces use their raw name and index, and block devices use their raw name, number, and device sequence.
+
+`same_boot` is true or false when both boot IDs were captured, and null when either is unavailable. The report includes `before_boot_id` and `after_boot_id` when known. With an older capture that lacks a boot ID, comparisons still use the recorded resource identifiers and the viewer and Markdown report identify the missing boot evidence.
+
+The JSON uses `disk_read_wait` and `disk_write_wait` in `microseconds`, and `disk_average_queue` in `thousandths_of_request`. The GUI and Markdown show waits in milliseconds and queue depth in requests.
 
 Use `w11term-cli compare-ssh-health-history BEFORE AFTER --archive --output-file PATH` to save both validated recordings together. The versioned `w11term-ssh-health-history-comparison-archive` format carries each original filename and history under `before` and `after`. The Windows viewer saves the histories it loaded in the displayed order. Give `compare-ssh-health-history ARCHIVE` a single archive to generate the peak comparison again, or open it in Diagnostics.
 
@@ -2260,6 +2268,16 @@ Run `w11term-cli check-ssh-health-history BEFORE AFTER` with one or more of `--m
 Each checked metric needs at least two measured intervals in both histories. Use `--min-samples N` to choose a minimum from 1 to 24. A stale history, a missing peak, or insufficient measurements makes that check inconclusive. The first CPU sample of a timed recording establishes a baseline, so record for at least ten seconds to get two CPU measurements under normal conditions.
 
 The command exits **0** when all checks pass, **2** when a qualified increase exceeds a limit, and **1** when the result is inconclusive or an error occurs. A qualified failure still returns **2** if another metric is inconclusive. The versioned JSON report includes the basis-point limits and increases, peak intervals and local timestamps, sample counts, and reasons for inconclusive measurements. Use `--output-file PATH` to save the report to a new file, including a report that records a failed or inconclusive budget.
+
+#### Check saved disk timing budgets
+
+In an SSH Health history comparison, choose **Disk I/O**, select a device measurement, and expand **Disk timing budgets**. Enter one or more limits to see the measured peaks, sample counts, and result. Swapping Before and After recalculates the result using the same limits. Selecting another device starts a fresh draft. Choose **Save disk timing budget report…** to export the displayed check as JSON.
+
+Use `--disk MAJOR:MINOR` with one or more of `--max-disk-read-wait-increase-ms N`, `--max-disk-write-wait-increase-ms N`, and `--max-disk-queue-increase N`. Take the device number from Disk I/O in the saved comparison. Wait limits are milliseconds and the queue limit counts average requests in flight. All three accept nonnegative decimals with up to three fractional digits. The limits can run alone or alongside the CPU, RAM, and stall checks. The same flags work with an archive.
+
+A disk check needs the same SSH endpoint, the same Linux `boot_id`, and one identity for the requested device number in each history. The raw name and nonzero Linux device sequence must agree. A missing device, changed identity, unavailable sequence, or multiple identities for the number makes the disk checks inconclusive. Histories from different boots or without a boot ID are also inconclusive for disk timing. Stale histories and incomplete timing coverage follow the same rules as host checks. A measured zero counts toward `--min-samples`.
+
+The optional `disk` object contains `device_number`, the Before and After boot IDs and identity lists, and `checks`. Each disk check identifies its metric and unit and reports the maximum and observed increases and peak evidence. Wait units are `microseconds` and queue units are `thousandths_of_request`. The top-level `checks` array and its `basis_points` unit remain the host metrics. The exit status reflects all requested checks.
 
 ### Record process storage I/O for a fixed duration
 
@@ -2274,6 +2292,12 @@ Choose a multiple of five seconds from 5 through 115. The first probe creates a 
 The command returns the pane and connection generation with `report_path` when saving to a new file or `report` when no output path is supplied. The JSON uses the same process storage history format as **Save storage history…** and records the requested duration in `recording_seconds`. Open it in Diagnostics or pass it to the budget checker. Use at least ten seconds for the default two-bucket check under normal sampling conditions.
 
 The direct request uses `verb: "ssh-process-storage-record"` with `pane`, `connection_generation`, `process_pid`, `process_start_ticks`, `seconds`, and an optional absolute `output_file`.
+
+### Read the journal around a process storage peak
+
+In a process storage history, completed recording, or comparison, choose **Journal around storage peak…** and select a read or write peak. A comparison labels the eligible peaks Before or After. A peak needs a measured rate and an active SSH pane whose host, account, and port match the capture. The journal uses that pane's existing SSH connection on a separate channel.
+
+The viewer starts with a five-minute range centered on the peak sample's recorded time. Equal peaks use the newest sample. The displayed range uses the Windows machine's local time and offset. **Back to storage history** restores the original view and its budget inputs. Switching panes or disconnecting also returns you to the capture.
 
 ### Check saved process storage history budgets
 
