@@ -58,6 +58,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
     if verb == logs::CHECK_VERB {
         return Some(run_command(args, logs::CHECK_HELP, logs::check_files));
     }
+    if verb == logs::search::RESUME_VERB {
+        return Some(run_command(
+            args,
+            logs::search::RESUME_HELP,
+            logs::search::resume,
+        ));
+    }
     if verb == logs::search::BATCH_VERB {
         return Some(run_command(
             args,

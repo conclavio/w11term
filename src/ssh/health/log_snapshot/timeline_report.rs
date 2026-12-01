@@ -1,13 +1,14 @@
 use super::{
     file::open_read_only,
     search::{
-        TimeCoverage,
-        timeline::{Key, verify_replacement},
+        TimeCoverage, TimeWindow,
+        timeline::{Key, Request, search, verify_replacement},
     },
-    text::{QUERY_LIMIT, TimestampFormat},
+    text::{QUERY_LIMIT, Query, TimestampFormat},
 };
 use crate::{control::VERSION, sftp::TransferCancel};
 use anyhow::{Context, Result, ensure};
+use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, BufReader, Write},
@@ -49,6 +50,35 @@ pub struct SavedSearch {
     pub from: Option<String>,
     pub before: Option<String>,
     pub context_lines: Option<usize>,
+}
+
+impl SavedSearch {
+    pub fn query(&self, text: &str) -> Query {
+        Query {
+            text: text.to_owned(),
+            regex: self.regex,
+            match_case: self.match_case,
+        }
+    }
+
+    pub fn request(&self, limit: usize, cursor: Key) -> Result<Request> {
+        let time = |value: Option<&str>| {
+            value
+                .map(|value| DateTime::parse_from_rfc3339(value).map(|stamp| stamp.to_utc()))
+                .transpose()
+        };
+        Ok(Request {
+            timestamps: self.timestamps,
+            window: TimeWindow {
+                from: time(self.from.as_deref()).context("Invalid saved From time")?,
+                before: time(self.before.as_deref()).context("Invalid saved Before time")?,
+            },
+            limit,
+            context_lines: self.context_lines,
+            after_entry: Some(cursor),
+            verify_after_entry: true,
+        })
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -163,6 +193,25 @@ impl Report {
         let last = self.timeline.last()?;
         (self.match_count > self.timeline.len() as u64 && cursor.identifies(last))
             .then_some((search, cursor))
+    }
+
+    pub fn continue_page(&self, limit: usize, cancel: &TransferCancel) -> Result<Self> {
+        ensure!(
+            self.next_after_entry.is_some(),
+            "The saved SSH log timeline has no more hits"
+        );
+        let (settings, cursor) = self
+            .continuation()
+            .context("The saved SSH log timeline has no usable search settings or cursor")?;
+        let query = settings.query(&self.query);
+        let pattern = query.compile().context("Invalid saved log search")?;
+        let request = settings.request(limit, cursor)?;
+        let paths: Vec<_> = self.files.iter().map(|file| file.path.clone()).collect();
+        let offset = self
+            .entry_offset
+            .checked_add(self.timeline.len())
+            .context("The saved timeline entry offset is out of range")?;
+        Ok(search(&paths, &request, &pattern, cancel)?.into_report(&query, &request, offset))
     }
 
     pub fn write(&self, mut output: impl Write) -> io::Result<()> {

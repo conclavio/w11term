@@ -22,6 +22,7 @@ use w11term::{
 
 #[path = "search/timeline.rs"]
 mod timeline;
+pub(crate) use timeline::{RESUME_HELP, RESUME_VERB, resume};
 
 pub(crate) const VERB: &str = "search-ssh-log";
 pub(crate) const HELP: &str = concat!(

@@ -1947,6 +1947,22 @@ position and timestamp in the original snapshot before returning later hits. In 
 **Locate…** to select a moved snapshot. w11term checks its SSH source, retained coverage, and the report's
 saved entries for that file. **Save relinked copy…** saves the updated locations in a separate report.
 
+Use `resume-ssh-log-timeline REPORT [--limit N] [--output-file PATH]` to continue a saved search from a script.
+It uses the same cursor and source checks as Diagnostics and defaults to 50 hits per page. Without an output
+path, stdout is the full versioned JSON report. With a new output path, the JSON receipt includes
+`result.path`, `result.returned_hits`, and `result.has_more`.
+
+```powershell
+$next = w11term-cli resume-ssh-log-timeline 'incident.w11timeline' --limit 50 --output-file 'incident-next.w11timeline' | ConvertFrom-Json
+if ($next.ok -and $next.result.has_more) {
+    w11term-cli resume-ssh-log-timeline $next.result.path
+}
+```
+
+An unavailable non-cursor source is recorded as a file error, and the partial page is returned with exit code 1.
+An exhausted report, unusable saved settings, or an unverifiable cursor produces an error before a new report
+is written.
+
 #### SSH log comparison JSON
 
 Generate the same report without a running window using `w11term-cli compare-ssh-logs BEFORE AFTER` or `w11term-cli compare-ssh-logs ARCHIVE`. Output goes to stdout by default. `--output-file PATH` saves a new file atomically and prints a JSON receipt. Exit code `1` reports errors on stderr.

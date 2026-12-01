@@ -1054,6 +1054,204 @@ fn saved_timeline_resume_retains_the_query_and_requires_the_last_entry_cursor() 
     assert_eq!(legacy.timeline.len(), 1);
 }
 
+fn prepare_timeline_for_cli_resume(path: &Path) {
+    write_snapshot(
+        &path.join("first.txt"),
+        "",
+        concat!(
+            "2026-11-01T08:30:00Z ERROR first\n",
+            "2026-11-01T08:30:00Z ERROR second\n",
+            "2026-11-01T08:30:01Z error lowercase\n",
+            "2026-11-01T08:30:10Z ERROR excluded\n",
+        ),
+    );
+    write_snapshot(
+        &path.join("next.txt"),
+        "",
+        concat!(
+            "2026-11-01T08:30:00Z ERROR third\n",
+            "2026-11-01T08:30:04Z ERROR fourth\n",
+        ),
+    );
+    report(run_verb(
+        path,
+        "search-ssh-logs",
+        &[
+            "first.txt",
+            "next.txt",
+            "--timeline",
+            "--limit",
+            "1",
+            "--regex",
+            "--match-case",
+            "--original-timestamps",
+            "--from",
+            "2026-11-01T01:30:00-07:00",
+            "--before",
+            "2026-11-01T01:30:10-07:00",
+            "--context",
+            "1",
+            "--output-file",
+            "initial.w11timeline",
+            "^2026.*Z ERROR",
+        ],
+    ));
+}
+
+#[test]
+fn cli_resumes_saved_timeline_pages_across_tied_sources() {
+    use w11term::ssh::health::log_snapshot::timeline_report::Report;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    prepare_timeline_for_cli_resume(path);
+    let resume = |args: &[&str]| run_verb(path, "resume-ssh-log-timeline", args);
+    let reply = report(resume(&["initial.w11timeline", "--limit", "1"]));
+    let result = &reply["result"];
+    assert_eq!(result["entry_offset"], 1);
+    assert_eq!(result["match_count"], 3);
+    assert_eq!(result["timeline"][0]["line"], 2);
+    assert_eq!(
+        result["timeline"][0]["text"],
+        "2026-11-01T08:30:00Z ERROR second"
+    );
+    assert_eq!(
+        result["files"][0]["context"][0]["lines"][2]["text"],
+        "2026-11-01T08:30:01Z error lowercase"
+    );
+    assert!(result["next_after_entry"].is_string());
+
+    let save = [
+        "initial.w11timeline",
+        "--limit",
+        "1",
+        "--output-file",
+        "second.w11timeline",
+    ];
+    let receipt = report(resume(&save));
+    let saved_path = Path::new(receipt["result"]["path"].as_str().unwrap());
+    assert!(saved_path.is_absolute());
+    assert_eq!(receipt["result"]["returned_hits"], 1);
+    assert_eq!(receipt["result"]["has_more"], true);
+    let saved = Report::open(saved_path).unwrap();
+    assert_eq!(saved.entry_offset, 1);
+    assert!(saved.continuation().is_some());
+    let original = fs::read(saved_path).unwrap();
+    let duplicate = resume(&save);
+    assert_eq!(duplicate.status.code(), Some(1));
+    assert!(duplicate.stdout.is_empty());
+    assert_eq!(fs::read(saved_path).unwrap(), original);
+
+    let tail = report(resume(&["second.w11timeline"]));
+    let tail = &tail["result"];
+    assert_eq!(tail["entry_offset"], 2);
+    assert_eq!(tail["match_count"], 2);
+    assert_eq!(tail["timeline"][0]["file_index"], 1);
+    assert_eq!(
+        tail["timeline"][0]["text"],
+        "2026-11-01T08:30:00Z ERROR third"
+    );
+    assert_eq!(
+        tail["timeline"][1]["text"],
+        "2026-11-01T08:30:04Z ERROR fourth"
+    );
+    assert!(tail["next_after_entry"].is_null());
+    let receipt = report(resume(&[
+        "second.w11timeline",
+        "--output-file",
+        "last.w11timeline",
+    ]));
+    assert_eq!(receipt["result"]["returned_hits"], 2);
+    assert_eq!(receipt["result"]["has_more"], false);
+    let exhausted = resume(&["last.w11timeline"]);
+    assert_eq!(exhausted.status.code(), Some(1));
+    assert!(exhausted.stdout.is_empty());
+    let diagnostic: Value = serde_json::from_slice(&exhausted.stderr).unwrap();
+    assert!(
+        diagnostic["error"]
+            .as_str()
+            .unwrap()
+            .contains("no more hits")
+    );
+}
+
+#[test]
+fn cli_checks_saved_timeline_cursors_and_reports_partial_sources() {
+    use w11term::ssh::health::log_snapshot::timeline_report::Report;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    prepare_timeline_for_cli_resume(path);
+    let resume = |args: &[&str]| run_verb(path, "resume-ssh-log-timeline", args);
+
+    let mut legacy: Value =
+        serde_json::from_slice(&fs::read(path.join("initial.w11timeline")).unwrap()).unwrap();
+    legacy["result"].as_object_mut().unwrap().remove("search");
+    fs::write(
+        path.join("legacy.w11timeline"),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    for (args, reason) in [
+        (&["legacy.w11timeline"][..], "no usable search settings"),
+        (
+            &["missing.w11timeline", "--limit", "201"][..],
+            "--limit cannot exceed 200",
+        ),
+        (
+            &["missing.w11timeline", "--limit", "1", "--limit", "2"][..],
+            "only once",
+        ),
+    ] {
+        let output = resume(args);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let diagnostic: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            diagnostic["error"].as_str().unwrap().contains(reason),
+            "{diagnostic}"
+        );
+    }
+
+    fs::rename(path.join("next.txt"), path.join("moved.txt")).unwrap();
+    let partial = resume(&[
+        "initial.w11timeline",
+        "--output-file",
+        "partial.w11timeline",
+    ]);
+    assert_eq!(partial.status.code(), Some(1));
+    assert!(partial.stderr.is_empty());
+    let receipt: Value = serde_json::from_slice(&partial.stdout).unwrap();
+    assert_eq!(receipt["ok"], false);
+    assert_eq!(receipt["result"]["returned_hits"], 1);
+    assert_eq!(receipt["result"]["has_more"], false);
+    let saved = Report::open(&path.join("partial.w11timeline")).unwrap();
+    assert_eq!(saved.failed_files, 1);
+    assert!(saved.files[1].error.is_some());
+    assert_eq!(saved.timeline[0].line.get(), 2);
+
+    let anchor = path.join("first.txt");
+    let replaced = fs::read_to_string(&anchor)
+        .unwrap()
+        .replace("08:30:00Z ERROR first", "08:30:02Z ERROR first");
+    fs::write(anchor, replaced).unwrap();
+    let invalid = resume(&[
+        "initial.w11timeline",
+        "--output-file",
+        "unverified.w11timeline",
+    ]);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(invalid.stdout.is_empty());
+    assert!(!path.join("unverified.w11timeline").exists());
+    let diagnostic: Value = serde_json::from_slice(&invalid.stderr).unwrap();
+    assert!(
+        diagnostic["error"]
+            .as_str()
+            .unwrap()
+            .contains("Verifying the saved timeline position")
+    );
+}
+
 #[test]
 fn compares_first_entry_timing_in_ranged_snapshots_and_archives() {
     let directory = tempfile::tempdir().unwrap();

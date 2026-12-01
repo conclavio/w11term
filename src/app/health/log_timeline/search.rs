@@ -83,11 +83,7 @@ impl Batch {
                 .iter()
                 .map(|source| source.path.clone())
                 .collect(),
-            query: Query {
-                text: report.query.clone(),
-                regex: stored.regex,
-                match_case: stored.match_case,
-            },
+            query: stored.query(&report.query),
             from: stored.from.clone().unwrap_or_default(),
             before: stored.before.clone().unwrap_or_default(),
             timestamps: stored.timestamps,
@@ -121,22 +117,34 @@ impl Batch {
 
     fn load(&self, cancel: &TransferCancel) -> anyhow::Result<Loaded> {
         let draft = &self.draft;
-        let bound = |value: &str| {
-            let value = value.trim();
-            (!value.is_empty())
-                .then(|| parse_log_time(value, &Local))
-                .transpose()
-        };
-        let request = timeline::Request {
-            timestamps: draft.timestamps,
-            window: TimeWindow {
-                from: bound(&draft.from).context("Invalid From time")?,
-                before: bound(&draft.before).context("Invalid Before time")?,
-            },
-            limit: BATCH_SIZE,
-            context_lines: draft.context_lines,
-            after_entry: self.cursors.last().copied().flatten(),
-            verify_after_entry: self.saved.is_some(),
+        let after_entry = self.cursors.last().copied().flatten();
+        let request = if let Some(saved) = &self.saved {
+            let (settings, _) = saved
+                .report
+                .continuation()
+                .context("Invalid saved log search")?;
+            settings.request(
+                BATCH_SIZE,
+                after_entry.context("Missing saved timeline position")?,
+            )?
+        } else {
+            let bound = |value: &str| {
+                let value = value.trim();
+                (!value.is_empty())
+                    .then(|| parse_log_time(value, &Local))
+                    .transpose()
+            };
+            timeline::Request {
+                timestamps: draft.timestamps,
+                window: TimeWindow {
+                    from: bound(&draft.from).context("Invalid From time")?,
+                    before: bound(&draft.before).context("Invalid Before time")?,
+                },
+                limit: BATCH_SIZE,
+                context_lines: draft.context_lines,
+                after_entry,
+                verify_after_entry: false,
+            }
         };
         let pattern = draft.query.compile().context("Invalid log search")?;
         let page = timeline::search(&draft.paths, &request, &pattern, cancel)?;
