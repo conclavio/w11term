@@ -10,6 +10,7 @@ $peerRoot = [IO.File]::ReadAllText((Join-Path $State 'peer-fixture-root'))
 $baselineUnit = 'worker@canonical.service'
 $peerUnit = 'worker@peer.service'
 $invocation = '0123456789abcdef0123456789abcdef'
+$older = 'ffffffffffffffffffffffffffffffff'
 $dot = ' ' + [char]0xb7 + ' '
 
 function Assert-Comparison([string]$Path, [string]$AfterUnit, [string[]]$ExtraOptions) {
@@ -64,7 +65,7 @@ try {
         '--before',$invocation,'--after',$invocation.ToUpperInvariant(),'--after-pane',"$peer",
         '--connection-generation',"$baselineGeneration",'--severity','warning')
     $stalePath = Join-Path $State 'stale peer.w11log'
-    $stale = & $Cli --pid $app.Id @options --after-connection-generation $originalPeer --output-file $stalePath | ConvertFrom-Json
+    $stale = & $Cli --pid $app.Id @options --first 1m --after-connection-generation $originalPeer --output-file $stalePath | ConvertFrom-Json
     if ($LASTEXITCODE -ne 1 -or $stale.ok -or $stale.error -notlike '*Selecting the After SSH pane*' -or
         $stale.error -notlike '*no longer has that authenticated SSH connection*' -or (Test-Path -LiteralPath $stalePath)) {
         throw "A retired After connection was used: $($stale | ConvertTo-Json -Compress)"
@@ -97,6 +98,40 @@ try {
     }
     Assert-Window $report.metadata.before.scope 1793521800 1793521860
     Assert-Window $report.metadata.after.scope 1793525400 1793525460
+
+    $matched = Join-Path $State 'matched first minute.w11log'
+    $reply = Control ($options + $peerOptions + @('--first','1m','--output-file',$matched))
+    if ($reply.first_seconds -ne 60 -or
+        $reply.before_range.from -ne 1793521800 -or $reply.before_range.before -ne 1793521860 -or
+        $reply.after_range.from -ne 1793525400 -or $reply.after_range.before -ne 1793525460 -or
+        $reply.connection_generation -ne $baselineGeneration -or $reply.after_connection_generation -ne $peerGeneration) {
+        throw "Matched capture did not use both selected run starts: $($reply | ConvertTo-Json -Compress)"
+    }
+    $check = & $Cli check-ssh-logs $matched --filter 'dependencies ready' --max-delay-ms 250 --max-missing 0 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or $check.first_entry_timing.comparable_messages -ne 1 -or
+        $check.first_entry_timing.largest_delay.delay_ms -ne 6000 -or
+        [DateTimeOffset]::Parse($check.before.scope.from).ToUnixTimeSeconds() -ne 1793521800 -or
+        [DateTimeOffset]::Parse($check.after.scope.from).ToUnixTimeSeconds() -ne 1793525400) {
+        throw "Matched capture did not preserve the ranges and first-entry timing: $($check | ConvertTo-Json -Depth 8 -Compress)"
+    }
+
+    $localRuns = Join-Path $State 'two runs on one connection.w11log'
+    $reply = Control @('compare-ssh-service-runs','--pane',"$baseline",'--service',$baselineUnit,
+        '--before',$invocation,'--after',$older,'--severity','warning','--first','60s','--output-file',$localRuns)
+    if ($reply.before_range.from -ne 1793521800 -or $reply.before_range.before -ne 1793521860 -or
+        $reply.after_range.from -ne 1793518200 -or $reply.after_range.before -ne 1793518260 -or
+        $reply.after -cne $older -or $reply.after_connection_generation -ne $baselineGeneration) {
+        throw "The two invocation IDs did not resolve on the shared connection: $($reply | ConvertTo-Json -Compress)"
+    }
+
+    $absentPath = Join-Path $State 'unlisted invocation.w11log'
+    $absentOptions = $options.Clone()
+    $absentOptions[[Array]::IndexOf($absentOptions, '--after') + 1] = ('a' * 32)
+    $absent = & $Cli --pid $app.Id @absentOptions @peerOptions --first 1m --output-file $absentPath | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $absent.ok -or $absent.error -notlike '*Resolving the After service-run window*' -or
+        $absent.error -notlike '*absent from the bounded service-run listing*' -or (Test-Path -LiteralPath $absentPath)) {
+        throw "An unlisted invocation left a comparison or skipped the bounded lookup error: $($absent | ConvertTo-Json -Compress)"
+    }
 
     $mixed = Join-Path $State 'window and recent.w11log'
     $sameRun = @('compare-ssh-service-runs','--pane',"$baseline",'--service',$baselineUnit,

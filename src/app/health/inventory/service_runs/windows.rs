@@ -58,9 +58,7 @@ impl Preset {
     ];
 
     pub(super) fn range(self, first: DateTime<Utc>) -> Option<LogRange> {
-        let from = DateTime::from_timestamp(first.timestamp(), 0)?;
-        let until = from.checked_add_signed(Duration::seconds(self.seconds))?;
-        LogRange::new(from, until).ok()
+        LogRange::starting_at(first, Duration::seconds(self.seconds)).ok()
     }
 
     pub(super) fn menu(

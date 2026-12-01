@@ -107,6 +107,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after_range: Option<crate::ssh::health::log_snapshot::capture::Bounds>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_seconds: Option<std::num::NonZeroU64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         after_pane: Option<std::num::NonZeroU64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after_connection_generation: Option<std::num::NonZeroU64>,
@@ -1690,6 +1692,7 @@ impl Registry {
                 after,
                 before_range,
                 after_range,
+                first_seconds,
                 after_pane,
                 after_connection_generation,
                 after_unit,
@@ -1713,6 +1716,7 @@ impl Registry {
                             range: after_range,
                         },
                     ],
+                    first_seconds,
                     severity,
                     output_file,
                 )
@@ -3244,6 +3248,10 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             }
             | Request::CompareSshServiceRuns {
                 after_range: Some(_),
+                ..
+            }
+            | Request::CompareSshServiceRuns {
+                first_seconds: Some(_),
                 ..
             } => 180,
             Request::CompareSshServiceRuns { .. } => TIMEOUT.as_secs() + 35,

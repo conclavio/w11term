@@ -1847,10 +1847,19 @@ w11term-cli compare-ssh-service-runs --pane 4 --service worker.service `
   --output-file repeated-hour.w11log
 ```
 
-The command saves a new `.w11log` bundle atomically once both captures succeed. Its JSON receipt includes `pane`, `connection_generation`, `unit`, `before`, `after`, `after_pane`, `after_connection_generation`, `after_unit`, `severity`, and the absolute `path`. The bundle records each SSH endpoint and can be opened in Diagnostics or checked offline with `compare-ssh-logs` and `check-ssh-logs`.
+Use `--first 1m` to capture equal-length windows starting at each invocation's first listed journal second. Durations accept positive whole seconds, minutes, hours, or days, such as `30s`, `5m`, or `1h`. Both invocations must appear in the bounded listings returned by `ssh-health-service-runs`. Journal retention or the listing scan can make the first listed entry later than the service start. For older invocations outside the listing, use explicit windows. Use either `--first` or explicit bounds.
+
+```powershell
+w11term-cli compare-ssh-service-runs --pane 4 --service worker.service `
+  --before 0123456789abcdef0123456789abcdef --after ffffffffffffffffffffffffffffffff `
+  --first 1m --output-file worker-startup.w11log
+w11term-cli check-ssh-logs worker-startup.w11log --filter 'dependencies ready' --max-delay-ms 250 --max-missing 0
+```
+
+The command saves a new `.w11log` bundle atomically once both captures succeed. Its JSON receipt includes `pane`, `connection_generation`, `unit`, `before`, `after`, `after_pane`, `after_connection_generation`, `after_unit`, `severity`, and the absolute `path`. For `--first`, it also includes `first_seconds` and the resolved `before_range` and `after_range`. The bundle records each SSH endpoint and can be opened in Diagnostics or checked offline with `compare-ssh-logs` and `check-ssh-logs`.
 The receipt includes `before_range` or `after_range` for each side with an explicit window. The saved comparison displays that side's bounds in the Windows client's time zone.
 
-The direct request uses `verb: "compare-ssh-service-runs"`, `pane`, `unit`, `before`, `after`, and an absolute `output_file`. It also accepts `connection_generation`, `after_pane`, `after_connection_generation`, `after_unit`, and `severity`, which defaults to `all`. Use optional `before_range` and `after_range` objects with `from` and `before` in absolute Unix seconds.
+The direct request uses `verb: "compare-ssh-service-runs"`, `pane`, `unit`, `before`, `after`, and an absolute `output_file`. It also accepts `connection_generation`, `after_pane`, `after_connection_generation`, `after_unit`, and `severity`, which defaults to `all`. Use optional `before_range` and `after_range` objects with `from` and `before` in absolute Unix seconds. For matched windows, send a positive `first_seconds` and omit both explicit ranges.
 
 #### Capture SSH log snapshots
 

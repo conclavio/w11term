@@ -37,6 +37,16 @@ impl LogRange {
         (self.from, self.until)
     }
 
+    /// Start at the whole second containing the supplied journal entry.
+    pub fn starting_at(first: DateTime<Utc>, duration: Duration) -> Result<Self> {
+        let from = DateTime::from_timestamp(first.timestamp(), 0)
+            .context("The first journal entry is outside the supported calendar")?;
+        let until = from
+            .checked_add_signed(duration)
+            .context("The selected log range is outside the supported calendar")?;
+        Self::new(from, until)
+    }
+
     pub fn last(now: DateTime<Utc>, duration: Duration) -> Result<Self> {
         let before = end_of_current_second(now)?;
         let from = before

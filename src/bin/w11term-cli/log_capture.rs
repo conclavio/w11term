@@ -18,7 +18,9 @@ pub(super) const COMPARE_SERVICE_RUNS_HELP: &str = concat!(
     "--before ID --after ID --output-file PATH ",
     "[--severity all|notice|warning|error|critical] [--connection-generation N] ",
     "[--after-pane ID] [--after-service UNIT] [--after-connection-generation N] ",
-    "[--before-from TIME --before-until TIME] [--after-from TIME --after-until TIME]"
+    "[--first DURATION | [--before-from TIME --before-until TIME] ",
+    "[--after-from TIME --after-until TIME]]\n",
+    "--first uses each run's first listed journal second and a duration such as 30s or 1m."
 );
 
 #[derive(Default)]
@@ -65,6 +67,7 @@ pub(super) fn parse_service_runs(
     let mut after = None;
     let mut before_window = WindowArgs::default();
     let mut after_window = WindowArgs::default();
+    let mut first_seconds = None;
     let mut after_pane = None::<NonZeroU64>;
     let mut after_connection_generation = None;
     let mut after_unit = None;
@@ -92,6 +95,9 @@ pub(super) fn parse_service_runs(
             "--before-until" if compare => before_window.until = Some(value()?),
             "--after-from" if compare => after_window.from = Some(value()?),
             "--after-until" if compare => after_window.until = Some(value()?),
+            "--first" if compare => {
+                first_seconds = NonZeroU64::new(duration(&value()?, &flag)?.num_seconds() as u64);
+            }
             "--after-pane" if compare => {
                 after_pane = Some(value()?.parse().context("invalid --after-pane")?);
             }
@@ -124,6 +130,10 @@ pub(super) fn parse_service_runs(
     let after = after.context("--after ID is required")?;
     let before_range = before_window.resolve("before")?;
     let after_range = after_window.resolve("after")?;
+    ensure!(
+        first_seconds.is_none() || (before_range.is_none() && after_range.is_none()),
+        "--first cannot be combined with explicit capture windows"
+    );
     let after_service = after_unit
         .as_deref()
         .map(ServiceUnit::parse_instance)
@@ -141,6 +151,7 @@ pub(super) fn parse_service_runs(
         after,
         before_range,
         after_range,
+        first_seconds,
         after_pane,
         after_connection_generation,
         after_unit,
@@ -209,7 +220,7 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
             "--boot" => boot = Some(value()?),
             "--from" => from = Some(value()?),
             "--before" => before = Some(value()?),
-            "--last" => last = Some(duration(&value()?)?),
+            "--last" => last = Some(duration(&value()?, &flag)?),
             "--today" => today = true,
             "--command-id" => {
                 command_id = Some(
@@ -284,26 +295,30 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
     })
 }
 
-fn duration(value: &str) -> Result<TimeDelta> {
-    let error = "--last requires a positive whole number followed by s, m, h, or d";
+fn duration(value: &str, flag: &str) -> Result<TimeDelta> {
+    let error = || format!("{flag} requires a positive whole number followed by s, m, h, or d");
     let (digits, unit) = value
         .split_at_checked(value.len().saturating_sub(1))
-        .context(error)?;
+        .with_context(error)?;
     let multiplier = match unit {
         "s" => 1,
         "m" => 60,
         "h" => 3600,
         "d" => 86_400,
-        _ => bail!("{error}"),
+        _ => bail!("{}", error()),
     };
-    ensure!(digits.bytes().all(|byte| byte.is_ascii_digit()), "{error}");
+    ensure!(
+        digits.bytes().all(|byte| byte.is_ascii_digit()),
+        "{}",
+        error()
+    );
     digits
         .parse::<i64>()
         .ok()
         .filter(|&amount| amount > 0)
         .and_then(|amount| amount.checked_mul(multiplier))
         .and_then(TimeDelta::try_seconds)
-        .context(error)
+        .with_context(error)
 }
 
 #[cfg(test)]
@@ -313,7 +328,7 @@ mod tests {
     #[test]
     fn accepts_only_positive_whole_durations_with_supported_units() {
         for (input, seconds) in [("1s", 1), ("15m", 900), ("2h", 7200), ("1d", 86_400)] {
-            assert_eq!(duration(input).unwrap().num_seconds(), seconds);
+            assert_eq!(duration(input, "--last").unwrap().num_seconds(), seconds);
         }
         for input in [
             "",
@@ -326,8 +341,62 @@ mod tests {
             "99999999999999d",
             "é",
         ] {
-            assert!(duration(input).is_err(), "{input:?}");
+            assert!(duration(input, "--last").is_err(), "{input:?}");
         }
+    }
+
+    #[test]
+    fn matched_service_run_windows_are_resolved_by_the_connected_instance() -> Result<()> {
+        let base = [
+            "--service",
+            "worker.service",
+            "--before",
+            "abcdef0123456789abcdef0123456789",
+            "--after",
+            "0123456789abcdef0123456789abcdef",
+            "--output-file",
+            "logs.w11log",
+        ];
+        let parse = |extra: &[&str]| {
+            parse_service_runs(
+                COMPARE_SERVICE_RUNS_VERB,
+                base.into_iter()
+                    .chain(extra.iter().copied())
+                    .map(str::to_owned),
+                Some(7),
+            )
+        };
+        let request = serde_json::to_value(parse(&["--first", "5m", "--after-pane", "8"])?)?;
+        assert_eq!(request["first_seconds"], 300);
+        assert_eq!(request["after_pane"], 8);
+        assert!(request.get("before_range").is_none());
+        assert!(request.get("after_range").is_none());
+
+        let recent = serde_json::to_value(parse(&[])?)?;
+        assert!(recent.get("first_seconds").is_none());
+        let conflict = parse(&[
+            "--first",
+            "1m",
+            "--after-from",
+            "2026-11-01T08:30:00Z",
+            "--after-until",
+            "2026-11-01T08:31:00Z",
+        ]);
+        assert!(
+            conflict
+                .unwrap_err()
+                .to_string()
+                .contains("explicit capture windows")
+        );
+        for extra in [
+            &["--first"][..],
+            &["--first", "0s"],
+            &["--first", "1.5m"],
+            &["--first", "1m", "--first", "2m"],
+        ] {
+            assert!(parse(extra).is_err(), "{extra:?}");
+        }
+        Ok(())
     }
 
     #[test]

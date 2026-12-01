@@ -8047,6 +8047,10 @@ async fn native_ssh_log_cli_compares_service_runs_across_connections() {
     let peer_unit = warning.replace("worker@canonical.service", "worker@peer.service");
     let before_window = format!("--since=@1793521800 --until=@1793521859.999999{warning}");
     let after_window = format!("--since=@1793525400 --until=@1793525459.999999{peer_unit}");
+    let older_window = format!(
+        "--since=@1793518200 --until=@1793518259.999999{}",
+        warning.replace(CURRENT_INVOCATION, OLDER_INVOCATION)
+    );
     for (root, message) in [
         (before_remote.path(), "baseline invocation warning\n"),
         (after_remote.path(), "peer invocation warning\n"),
@@ -8055,29 +8059,62 @@ async fn native_ssh_log_cli_compares_service_runs_across_connections() {
         fs::write(root.join("services-trace"), "").unwrap();
         fs::write(root.join("invocation-journal-warning-output"), message).unwrap();
     }
-    for (root, window, message, lines) in [
+    let record = |invocation, micros| json!({"__REALTIME_TIMESTAMP":micros,"_SYSTEMD_INVOCATION_ID":invocation});
+    for (root, records) in [
         (
             before_remote.path(),
-            &before_window,
-            "baseline window warning\n",
-            205,
+            [
+                record(CURRENT_INVOCATION, "1793521810000000"),
+                record(CURRENT_INVOCATION, "1793521800123456"),
+                record(OLDER_INVOCATION, "1793518200123456"),
+            ],
         ),
         (
             after_remote.path(),
-            &after_window,
+            [
+                record(OLDER_INVOCATION, "1793529000123456"),
+                record(CURRENT_INVOCATION, "1793525412000000"),
+                record(CURRENT_INVOCATION, "1793525400123456"),
+            ],
+        ),
+    ] {
+        let [one, two, three] = records;
+        fs::write(
+            root.join("service-runs-output"),
+            format!("records\n{one}\n{two}\n{three}\n"),
+        )
+        .unwrap();
+    }
+    for (root, windows, message, lines, timing) in [
+        (
+            before_remote.path(),
+            format!("{before_window}\n{older_window}"),
+            "baseline window warning\n",
+            205,
+            "2026-11-01T08:30:01+0000 dependencies ready\n",
+        ),
+        (
+            after_remote.path(),
+            after_window.clone(),
             "peer window warning\n",
             206,
+            "2026-11-01T09:30:07+0000 dependencies ready\n",
         ),
     ] {
         fs::write(root.join("log-history-mode"), "journal-windows").unwrap();
         fs::write(root.join("log-history-trace"), "").unwrap();
-        fs::write(root.join("log-history-journal-windows"), window).unwrap();
+        fs::write(root.join("log-history-journal-windows"), windows).unwrap();
         fs::write(
             root.join("log-history-journal-window-0"),
-            message.repeat(lines),
+            message.repeat(lines) + timing,
         )
         .unwrap();
     }
+    fs::write(
+        before_remote.path().join("log-history-journal-window-1"),
+        "older invocation warning\n",
+    )
+    .unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(
         state.path().join("profiles.json"),
@@ -8101,22 +8138,38 @@ async fn native_ssh_log_cli_compares_service_runs_across_connections() {
     drive_gui("ssh-log-compare-hosts-cli.ps1", state.path());
 
     let missing_window = format!("--since=@1793525460 --until=@1793525519.999999{peer_unit}");
-    for (root, shells, queries, windows) in [
+    for (root, shells, listings, queries, windows) in [
         (
             before_remote.path(),
             1,
+            3,
             &[&warning, &warning, &warning][..],
-            &[&before_window, &before_window, &before_window][..],
+            &[
+                &before_window,
+                &before_window,
+                &before_window,
+                &older_window,
+                &before_window,
+                &before_window,
+            ][..],
         ),
         (
             after_remote.path(),
             2,
+            2,
             &[&warning, &peer_unit][..],
-            &[&after_window, &missing_window][..],
+            &[&after_window, &after_window, &missing_window][..],
         ),
     ] {
         let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
         assert_eq!(shell.lines().count(), shells);
+        let run_queries = fs::read_to_string(root.join("service-runs-trace")).unwrap();
+        assert_eq!(run_queries.lines().count(), listings);
+        assert!(
+            run_queries
+                .lines()
+                .all(|channel| shell.lines().all(|shell_channel| channel != shell_channel))
+        );
         let log = fs::read_to_string(root.join("services-trace")).unwrap();
         let mut trace = log.lines();
         for query in queries {
