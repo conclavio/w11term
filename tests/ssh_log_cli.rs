@@ -607,6 +607,175 @@ fn rejects_invalid_time_windows_before_opening_snapshots() {
 }
 
 #[test]
+fn timeline_pages_all_sources_by_instant_input_order_and_original_line() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_snapshot(
+        &path.join("journal.txt"),
+        "20 earlier live lines dropped\n",
+        concat!(
+            "2026-11-01T01:30:00-08:00 ERROR second occurrence\n",
+            "[2026-11-01 01:30:00.250-0700] ERROR first journal tie\n",
+            "2026-11-01T07:59:00Z ERROR too early\n",
+            "ERROR no timestamp\n",
+            "2026-11-01T08:30:00.25Z ERROR second journal tie",
+        ),
+    );
+    let mut sftp = Vec::new();
+    Header::write_sftp_preamble(&mut sftp, "tester@peer:2222", "/var/log/app.log").unwrap();
+    sftp.extend(
+        concat!(
+            "2026-11-01T08:30:00.25Z ERROR SFTP tie\r\n",
+            "2026-11-01T08:29:59.999Z ERROR earliest\r\n",
+            "2026-11-01T10:00:00Z ERROR beyond the window\r\n",
+            "2026-11-01T09:30:00Z ERROR other second occurrence",
+        )
+        .bytes(),
+    );
+    fs::write(path.join("sftp.txt"), sftp).unwrap();
+    let search = |after: Option<&str>| {
+        let mut args = vec![
+            "journal.txt",
+            "sftp.txt",
+            "--timeline",
+            "--limit",
+            "2",
+            "--original-timestamps",
+            "--from",
+            "2026-11-01T08:29:00Z",
+            "--before",
+            "2026-11-01T10:00:00Z",
+        ];
+        if let Some(after) = after {
+            args.extend(["--after-entry", after]);
+        }
+        args.push("ERROR");
+        report(run_verb(path, "search-ssh-logs", &args))["result"].clone()
+    };
+    let locations = |result: &Value| {
+        result["timeline"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["path"].as_str().unwrap().to_owned(),
+                    row["line"].as_u64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = search(None);
+    assert_eq!(first["match_count"], 6);
+    assert_eq!(first["files"][0]["path"], "journal.txt");
+    assert_eq!(first["files"][0]["match_count"], 3);
+    assert_eq!(first["files"][0]["time_window"]["untimestamped_lines"], 1);
+    assert_eq!(first["files"][1]["match_count"], 3);
+    assert_eq!(
+        locations(&first),
+        [("sftp.txt".into(), 2), ("journal.txt".into(), 22)]
+    );
+    let expected_local = DateTime::parse_from_rfc3339("2026-11-01T08:29:59.999Z")
+        .unwrap()
+        .with_timezone(&Local)
+        .to_rfc3339();
+    assert_eq!(first["timeline"][0]["timestamp"], expected_local);
+    assert_eq!(
+        first["timeline"][0]["text"],
+        "2026-11-01T08:29:59.999Z ERROR earliest"
+    );
+
+    let second = search(first["next_after_entry"].as_str());
+    assert_eq!(second["match_count"], 4);
+    assert_eq!(
+        locations(&second),
+        [("journal.txt".into(), 25), ("sftp.txt".into(), 1)]
+    );
+    let third = search(second["next_after_entry"].as_str());
+    assert_eq!(third["match_count"], 2);
+    assert_eq!(
+        locations(&third),
+        [("journal.txt".into(), 21), ("sftp.txt".into(), 4)]
+    );
+    assert!(third["next_after_entry"].is_null());
+}
+
+#[test]
+fn timeline_discards_candidates_from_a_file_that_fails_during_the_scan() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_snapshot(
+        &path.join("broken.txt"),
+        &format!("{} earlier live lines dropped\n", usize::MAX - 1),
+        "2026-11-01T08:00:00Z first ERROR\n2026-11-01T08:01:00Z overflow ERROR",
+    );
+    write_snapshot(
+        &path.join("valid.txt"),
+        "",
+        "2026-11-01T08:02:00Z valid ERROR\nERROR without a timestamp",
+    );
+    let output = run_verb(
+        path,
+        "search-ssh-logs",
+        &["broken.txt", "valid.txt", "--timeline", "ERROR"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["ok"], false);
+    let result = &reply["result"];
+    assert_eq!(result["failed_files"], 1);
+    assert_eq!(result["match_count"], 1);
+    assert!(
+        result["files"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("line count is out of range")
+    );
+    assert_eq!(result["timeline"].as_array().unwrap().len(), 1);
+    assert_eq!(result["timeline"][0]["path"], "valid.txt");
+    assert_eq!(result["timeline"][0]["line"], 1);
+    assert_eq!(result["files"][1]["time_window"]["untimestamped_lines"], 1);
+    assert!(result["next_after_entry"].is_null());
+}
+
+#[test]
+fn validates_timeline_options_before_opening_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    for (args, message) in [
+        (
+            &["--after-entry", "0.000000000/1:1"][..],
+            "--after-entry requires --timeline",
+        ),
+        (
+            &["--timeline", "--after-entry", "invalid"],
+            "Invalid --after-entry cursor",
+        ),
+        (
+            &["--timeline", "--after-entry", "0.000000000/2:1"],
+            "outside the input list",
+        ),
+        (
+            &["--timeline", "--context", "1"],
+            "Use --context with a file-order search",
+        ),
+    ] {
+        let mut command = vec!["absent.txt"];
+        command.extend_from_slice(args);
+        command.push("ERROR");
+        let output = run_verb(path, "search-ssh-logs", &command);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+    }
+}
+
+#[test]
 fn compares_first_entry_timing_in_ranged_snapshots_and_archives() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
