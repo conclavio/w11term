@@ -2,7 +2,7 @@ use super::{
     import::{Endpoint, Opened},
     *,
 };
-use crate::app::health::{recording, report::RecordedHistory};
+use crate::app::health::{recording, report::RecordedHistory, saved_logs};
 use std::path::PathBuf;
 use w11term::{
     diagnostic_history::Kind,
@@ -302,9 +302,9 @@ impl State {
                 baseline_error,
             } => {
                 let enabled = export_idle && baseline_picker.is_none();
-                let source = session
-                    .filter(|_| enabled)
-                    .and_then(|session| logs::connection(session, &loaded.doc.endpoint));
+                let source = session.filter(|_| enabled).and_then(|session| {
+                    saved_logs::connection(session, loaded.doc.endpoint.parts())
+                });
                 let body = loaded.view(visit, expanded, *inspection, enabled, source, ctx);
                 if loaded.recording().is_some() {
                     let compare = visit.clone();

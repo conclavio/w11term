@@ -2275,6 +2275,12 @@ The command returns the pane and connection generation with `report_path` when s
 
 The direct request uses `verb: "ssh-process-storage-record"` with `pane`, `connection_generation`, `process_pid`, `process_start_ticks`, `seconds`, and an optional absolute `output_file`.
 
+### Read the journal around a process storage peak
+
+In a process storage history, completed recording, or comparison, choose **Journal around storage peak…** and select a read or write peak. A comparison labels the eligible peaks Before or After. A peak needs a measured rate and an active SSH pane whose host, account, and port match the capture. The journal uses that pane's existing SSH connection on a separate channel.
+
+The viewer starts with a five-minute range centered on the peak sample's recorded time. Equal peaks use the newest sample. The displayed range uses the Windows machine's local time and offset. **Back to storage history** restores the original view and its budget inputs. Switching panes or disconnecting also returns you to the capture.
+
 ### Check saved process storage history budgets
 
 In a process storage comparison, expand **Peak budgets** and enter a read limit, a write limit, or both. The viewer updates the results as you edit and shows the exact increase in bytes per second and the measured bucket counts on each side. The minimum defaults to two buckets per direction in each capture. Limits belong to the open comparison. Set them again when reopening an archive.

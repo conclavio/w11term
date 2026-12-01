@@ -433,6 +433,111 @@ fn native_saved_process_storage_histories_compare_on_one_scale() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens the system journal around the selected process storage peak on the matching SSH pane"]
+async fn native_ssh_process_storage_peaks_open_the_matching_system_journal() {
+    use std::num::NonZeroU32;
+    use w11term::ssh::health::{
+        HISTORY_SLOTS,
+        process_io::{
+            StorageInterval,
+            history::{Observation, Report, Status},
+        },
+    };
+
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, value) in [
+        ("system-journal-mode", "ok"),
+        ("log-history-mode", "command-window"),
+        (
+            "log-history-command-windows",
+            "--since=@1767225900 --until=@1767226199.999999\n",
+        ),
+        ("log-history-trace", ""),
+        ("pty-trace", ""),
+        ("services-trace", ""),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    let write_report = |name, port, time, rates: [(Option<u64>, Option<u64>); 2]| {
+        let peak = chrono::DateTime::parse_from_rfc3339(time).unwrap();
+        let mut buckets = std::array::from_fn(|_| None);
+        for (index, (read, write)) in rates.into_iter().enumerate() {
+            let sampled_at = peak + chrono::Duration::seconds(index as i64 * 5);
+            buckets[HISTORY_SLOTS - 2 + index] = Some(Observation::new(
+                sampled_at,
+                StorageInterval {
+                    elapsed: Duration::from_secs(5),
+                    read,
+                    write,
+                },
+            ));
+        }
+        let report = Report::new(
+            (&ssh.host, &ssh.user, port),
+            (NonZeroU32::new(42).unwrap(), 7),
+            peak + chrono::Duration::seconds(5),
+            Status::Stopped,
+            buckets,
+        );
+        report
+            .write(fs::File::create(state.path().join(name)).unwrap())
+            .unwrap();
+    };
+    write_report(
+        "before.json",
+        ssh.port,
+        "2026-07-01T00:07:30.400Z",
+        [(Some(8192), None), (Some(1024), None)],
+    );
+    write_report(
+        "other-port.json",
+        ssh.port ^ 1,
+        "2026-07-01T00:07:30.400Z",
+        [(Some(1024), Some(1024)), (Some(512), Some(0))],
+    );
+    write_report(
+        "after.json",
+        ssh.port,
+        "2026-01-01T00:07:30.700Z",
+        [(None, Some(8192)), (None, Some(4096))],
+    );
+    drive_mixed_gui("ssh-process-storage-peak-logs-ui.ps1", &ssh, state.path());
+
+    let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(shell.lines().count(), 1);
+    assert!(
+        fs::read_to_string(root.join("services-trace"))
+            .unwrap()
+            .is_empty()
+    );
+    let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    let commands: Vec<_> = trace
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            command
+        })
+        .collect();
+    let journal = |since, until| {
+        format!(
+            "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@{since} --until=@{until}.999999 --system"
+        )
+    };
+    let summer = journal(1782864300, 1782864599);
+    let winter = journal(1767225900, 1767226199);
+    assert_eq!(
+        commands,
+        [summer.as_str(), winter.as_str(), winter.as_str()]
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "records process storage rates through the real control pipe and SSH connection"]
 async fn native_ssh_process_storage_can_record_and_check_the_result_with_health_closed() {
     let accepted = Arc::new(AtomicUsize::new(0));

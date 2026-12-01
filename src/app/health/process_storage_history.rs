@@ -16,6 +16,7 @@ use w11term::{
 
 mod budgets;
 mod comparison;
+mod peak_logs;
 
 const TITLE: &str = "Saved process storage I/O history";
 const COMPARISON_TITLE: &str = "Process storage I/O history comparison";
@@ -123,23 +124,31 @@ pub enum HistoryAction {
     Back(Arc<()>),
     SaveComparison(Arc<()>),
     SaveBudgetReport(Arc<()>, Arc<BudgetReport>),
+    PeakLogs(peak_logs::Request),
 }
 
 #[derive(Clone)]
 pub(super) struct RecordingView {
     visit: Arc<()>,
+    log_visit: Arc<()>,
     report: Arc<Report>,
     picker: Option<Arc<()>>,
     error: Option<String>,
 }
 
+#[derive(Default)]
+pub(super) struct Visit {
+    token: Arc<()>,
+    budgets: budgets::Draft,
+}
+
 pub(super) enum State {
     Loading(Arc<()>, bool),
-    Ready(Arc<()>, Box<Loaded>),
+    Ready(Visit, Box<Loaded>),
     Failed(String, bool),
     Recording(RecordingView),
     Compared {
-        visit: Arc<()>,
+        visit: Visit,
         baseline: Box<SavedHistory>,
         recording: RecordingView,
     },
@@ -149,6 +158,7 @@ impl State {
     pub(super) fn recording(visit: Arc<()>, report: Arc<Report>) -> Self {
         Self::Recording(RecordingView {
             visit,
+            log_visit: Arc::new(()),
             report,
             picker: None,
             error: None,
@@ -164,9 +174,17 @@ impl State {
 
     fn comparison_visit(&self) -> Option<&Arc<()>> {
         match self {
-            Self::Ready(visit, loaded) if loaded.after.is_some() => Some(visit),
-            Self::Compared { visit, .. } => Some(visit),
+            Self::Ready(visit, loaded) if loaded.after.is_some() => Some(&visit.token),
+            Self::Compared { visit, .. } => Some(&visit.token),
             _ => None,
+        }
+    }
+
+    pub(super) fn renew_log_visit(&mut self) {
+        match self {
+            Self::Ready(visit, _) | Self::Compared { visit, .. } => visit.token = Arc::new(()),
+            Self::Recording(recording) => recording.log_visit = Arc::new(()),
+            _ => {}
         }
     }
 
@@ -194,7 +212,12 @@ impl State {
         }
     }
 
-    pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(
+        &self,
+        export_idle: bool,
+        session: Option<&Session>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let comparison = self.is_comparison();
         let body = match self {
             Self::Loading(_, _) => caption("Opening saved process storage I/O data…").into(),
@@ -223,6 +246,13 @@ impl State {
                 baseline,
                 recording,
             } => comparison::view(visit, baseline, &recording.report, None, export_idle, ctx),
+        };
+        let body = if let Some(journal) =
+            session.and_then(|session| peak_logs::button(self, session, export_idle, ctx))
+        {
+            StackPanel::new().spacing(6.0).children((journal, body))
+        } else {
+            body
         };
         let (action, back, close) = match self {
             Self::Recording(recording) => {
@@ -258,11 +288,11 @@ impl State {
             Self::Compared {
                 visit, recording, ..
             } => {
-                let back = visit.clone();
+                let back = visit.token.clone();
                 let actions = StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .children((
-                        comparison_save(visit, export_idle, ctx),
+                        comparison_save(&visit.token, export_idle, ctx),
                         recording_save(recording, export_idle, ctx),
                     ));
                 (
@@ -275,7 +305,7 @@ impl State {
                 )
             }
             Self::Ready(visit, loaded) if loaded.after.is_some() => (
-                Some(comparison_save(visit, export_idle, ctx)),
+                Some(comparison_save(&visit.token, export_idle, ctx)),
                 None,
                 "Close process storage I/O history comparison",
             ),
@@ -490,7 +520,7 @@ impl TerminalApp {
                 match result {
                     Ok(Some(baseline)) => {
                         *state = State::Compared {
-                            visit: ticket,
+                            visit: Visit::default(),
                             baseline,
                             recording: recording.clone(),
                         };
@@ -509,7 +539,7 @@ impl TerminalApp {
                     && let State::Compared {
                         visit, recording, ..
                     } = state
-                    && Arc::ptr_eq(visit, &ticket)
+                    && Arc::ptr_eq(&visit.token, &ticket)
                 {
                     *state = State::Recording(recording.clone());
                 }
@@ -530,13 +560,14 @@ impl TerminalApp {
                     );
                 }
             }
+            HistoryAction::PeakLogs(request) => self.open_process_storage_peak_logs(request),
         }
     }
 
     fn save_process_storage_comparison(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
         let (before, after, after_name) = match &self.health.saved {
             Some(saved::ViewState::ProcessStorageHistory(State::Ready(current, loaded)))
-                if Arc::ptr_eq(current, visit) =>
+                if Arc::ptr_eq(&current.token, visit) =>
             {
                 let Some(after) = &loaded.after else { return };
                 (&loaded.before, after.report.as_ref(), after.name())
@@ -545,7 +576,7 @@ impl TerminalApp {
                 visit: current,
                 baseline,
                 recording,
-            })) if Arc::ptr_eq(current, visit) => (
+            })) if Arc::ptr_eq(&current.token, visit) => (
                 baseline.as_ref(),
                 recording.report.as_ref(),
                 Cow::Borrowed(RECORDING_NAME),
@@ -706,7 +737,8 @@ impl TerminalApp {
                     }
                 }
                 Some(saved::ViewState::ProcessStorageHistory(State::Ready(
-                    ticket, loaded,
+                    Visit::default(),
+                    loaded,
                 )))
             }
             Ok(None) => None,

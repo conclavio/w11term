@@ -956,6 +956,8 @@ Choose **Save reopenable process storage comparison…** to keep both histories 
 
 Expand **Peak budgets** in the comparison to enter read or write increase limits. The viewer shows each result and how many buckets were measured in Before and After. Choose **Save budget report…** to export the result in the CLI's JSON format. [Process storage history budgets](CONTROL.md#check-saved-process-storage-history-budgets)
 
+Choose **Journal around storage peak…** to read the system journal around the recorded read or write peak. The menu offers peaks from the captures that match the active SSH pane. **Back to storage history** restores the recording or comparison with its budget inputs. [Process storage peak logs](CONTROL.md#read-the-journal-around-a-process-storage-peak)
+
 Use `w11term-cli ssh-process-storage-record` to capture a process’s I/O rates for a fixed duration from a script. It samples over the pane’s existing SSH connection with the sidebar closed and writes the same history format as the toolbar. [Timed process storage recordings](CONTROL.md#record-process-storage-io-for-a-fixed-duration)
 
 Use `w11term-cli check-ssh-process-storage-history BEFORE AFTER --max-read-peak-increase-bps 4096` to check a read peak regression offline. You can set a separate write budget and require a minimum number of measured buckets in each capture. [Process storage history budgets](CONTROL.md#check-saved-process-storage-history-budgets)

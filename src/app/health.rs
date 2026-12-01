@@ -21,6 +21,7 @@ mod recording;
 mod report;
 mod resource_history;
 mod saved;
+mod saved_logs;
 mod width;
 pub(super) use inventory::LogDestination;
 pub(super) use saved::artifact_kind as saved_artifact_kind;
@@ -129,7 +130,7 @@ struct Rankings {
 pub(super) struct Panel {
     pub(super) open: bool,
     saved: Option<saved::ViewState>,
-    log_inspection: Option<resource_history::saved_view::State>,
+    log_inspection: Option<saved::ViewState>,
     command_logs: Option<command_logs::Context>,
     baseline_picker: Option<Arc<()>>,
     baseline_error: Option<String>,
@@ -869,7 +870,7 @@ impl TerminalApp {
         });
         if self.health.connection != connection {
             // A historical log range belongs to the pane used to open it.
-            if self.return_from_health_interval_logs() {
+            if self.return_from_saved_health_logs() {
                 return;
             }
             let endpoint = connection.and_then(|connection| {

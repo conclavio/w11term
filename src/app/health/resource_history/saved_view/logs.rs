@@ -1,35 +1,13 @@
 use super::*;
 use crate::app::health::LogDestination;
-use w11term::ssh::health::LogRange;
 
 const MENU: &str = "Logs around sample…";
-const HALF_WINDOW_SECONDS: i64 = 150;
 
 pub struct Request {
     visit: Arc<()>,
     source: Connection,
     interval: usize,
     destination: LogDestination,
-}
-
-pub(super) fn connection(session: &Session, endpoint: &Endpoint) -> Option<Connection> {
-    let generation = session.health_connection_generation()?;
-    let link = session.ssh_connection_at(generation)?;
-    let (host, user, port, _) = link.verified_endpoint();
-    endpoint.matches((host, user, port)).then_some(Connection {
-        pane: session.pane_id,
-        generation,
-    })
-}
-
-pub(super) fn range_around(time: DateTime<FixedOffset>) -> Option<LogRange> {
-    let second = time.timestamp();
-    if second < 0 {
-        return None;
-    }
-    let from = DateTime::from_timestamp((second - HALF_WINDOW_SECONDS).max(0), 0)?;
-    let before = DateTime::from_timestamp(second + HALF_WINDOW_SECONDS, 0)?;
-    LogRange::new(from, before).ok()
 }
 
 pub(super) fn button(
@@ -113,7 +91,7 @@ impl TerminalApp {
             || inspection.selected != request.interval
             || self
                 .triage_session()
-                .and_then(|live| connection(live, &loaded.doc.endpoint))
+                .and_then(|live| saved_logs::connection(live, loaded.doc.endpoint.parts()))
                 != Some(request.source)
         {
             return;
@@ -124,58 +102,14 @@ impl TerminalApp {
             .intervals()
             .nth(request.interval)
             .and_then(|(_, slot)| slot?.last_sampled_at)
-            .and_then(range_around)
+            .and_then(saved_logs::range_around)
         else {
             return;
         };
-        if self.health.connection != Some(request.source) {
-            let endpoint = loaded.doc.endpoint.label();
-            self.health.select(Some(request.source), Some(endpoint));
-        }
-        let Some(saved::ViewState::History(state)) = self.health.saved.take() else {
-            return;
-        };
-        self.health.log_inspection = Some(state);
-        let browser = request.destination.browser(range, "Back to interval");
-        self.open_health_inventory(browser);
-    }
-
-    pub(in crate::app::health) fn return_from_health_interval_logs(&mut self) -> bool {
-        let Some(mut state) = self.health.log_inspection.take() else {
-            return false;
-        };
-        if let State::Ready { visit, .. } = &mut state {
-            *visit = Arc::new(());
-        }
-        self.health.inventory = None;
-        self.health.next_sample = None;
-        self.health.saved = Some(saved::ViewState::History(state));
-        true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn centers_the_range_on_the_selected_instant_across_a_repeated_hour() {
-        let first = DateTime::parse_from_rfc3339("2026-11-01T01:30:00.950-07:00").unwrap();
-        let second = DateTime::parse_from_rfc3339("2026-11-01T01:30:00.950-08:00").unwrap();
-        let (from, before) = range_around(first).unwrap().bounds();
-        assert_eq!(from.to_rfc3339(), "2026-11-01T08:27:30+00:00");
-        assert_eq!(before.to_rfc3339(), "2026-11-01T08:32:30+00:00");
-        let (other_from, other_before) = range_around(second).unwrap().bounds();
-        assert_eq!((other_from - from).num_seconds(), 3600);
-        assert_eq!((other_before - before).num_seconds(), 3600);
-    }
-
-    #[test]
-    fn endpoint_matching_includes_account_and_port() {
-        let endpoint = Endpoint::new(("server.example", "Admin", 2222));
-        assert!(endpoint.matches(("SERVER.example", "Admin", 2222)));
-        assert!(!endpoint.matches(("SERVER.example", "admin", 2222)));
-        assert!(!endpoint.matches(("SERVER.example", "Admin", 22)));
-        assert!(!endpoint.matches(("other.example", "Admin", 2222)));
+        self.open_saved_health_logs(
+            request.source,
+            loaded.doc.endpoint.label(),
+            request.destination.browser(range, "Back to interval"),
+        );
     }
 }

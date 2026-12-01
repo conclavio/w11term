@@ -1,0 +1,106 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+
+$script:peakMenu = 'Journal around storage peak' + [char]0x2026
+$dot = ' ' + [char]0xb7 + ' '
+$menuItem = [System.Windows.Automation.ControlType]::MenuItem
+
+function Open-StorageHistory([string]$Name, [string]$After) {
+    $request = @('open-diagnostic','--window',"$windowId",'--kind','health-process-storage-history',
+        '--file',(Join-Path $State $Name))
+    if ($After) { $request += @('--compare-with',(Join-Path $State $After)) }
+    $null = Control $request
+}
+
+function Set-Budget([string]$Name, [string]$Value) {
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $field = Wait-Until "available budget '$Name'" { Find-Element $Name $edit }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Value)
+}
+
+function Open-Peak([string]$Name, [string[]]$Unavailable) {
+    $scroll = @{ scroll = $null }
+    $triggerName = $script:peakMenu
+    $triggerType = $button
+    $reveal = {
+        $trigger = Find-Element $triggerName $triggerType
+        if ($trigger) { Move-NativeControlIntoView $trigger $scroll }
+    }.GetNewClosure()
+    $choice = Get-NativeMenuAction $triggerName $Name -VisibleItem -Reveal $reveal
+    foreach ($label in $Unavailable) {
+        if (Find-Element $label $menuItem -Visible) { throw "The peak menu offered '$label' unexpectedly" }
+    }
+    Invoke-Button $choice
+}
+
+function Assert-Journal([string]$From, [string]$Before, [string]$Event = 'historical system event') {
+    $format = 'yyyy-MM-dd HH:mm:ss zzz'
+    $invariant = [Globalization.CultureInfo]::InvariantCulture
+    $start = [DateTimeOffset]::Parse($From, $invariant).ToLocalTime().ToString($format, $invariant)
+    $end = [DateTimeOffset]::Parse($Before, $invariant).ToLocalTime().ToString($format, $invariant)
+    $range = "From $start${dot}Before $end"
+    try {
+        $null = Wait-Until "system journal with '$range' and '$Event'" {
+            (Find-Element $range) -and
+                (Find-Element "System journal${dot}historical range") -and
+                ((Read-DisplayedHealthLog $window) -like "*$Event*")
+        }
+    } catch {
+        throw "$_ Visible text: $((Get-NativeTextLabels) -join ' | ')"
+    }
+}
+
+function Back-ToStorage {
+    Invoke-Button (Wait-Until 'back to storage history' { Find-Element 'Back to storage history' $button })
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $remote = (Control @('list')).sessions[0].id
+    $login = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+
+    Open-StorageHistory 'other-port.json'
+    $null = Wait-Until 'the file for a different port opens' {
+        Get-NativeTextLabels | Where-Object { $_ -like '*other-port.json' }
+    }
+    if (Find-Element $script:peakMenu $button) { throw 'A history for another SSH port offered a journal' }
+
+    Open-StorageHistory 'before.json'
+    Open-Peak 'Read peak' @('Write peak')
+    Assert-Journal '2026-07-01T00:05:00Z' '2026-07-01T00:10:00Z'
+    Back-ToStorage
+    $null = Wait-Until 'the saved history returns with peak navigation' { Find-Element $script:peakMenu $button }
+
+    Open-StorageHistory 'other-port.json' 'after.json'
+    Set-NativeExpansion 'Peak budgets' $true
+    Set-Budget 'Minimum measured buckets per capture' '1'
+    Set-Budget 'Max write peak increase (B/s)' '0'
+    $null = Wait-Until 'the comparison shows the exceeded budget' { Find-Element 'Budget exceeded' }
+    $unavailable = @('Before read peak','Before write peak','After read peak')
+    Open-Peak 'After write peak' $unavailable
+    Assert-Journal '2026-01-01T00:05:00Z' '2026-01-01T00:10:00Z' 'command window journal event'
+    Back-ToStorage
+    $null = Wait-Until 'the comparison remembers the expanded budget and its inputs' {
+        (Find-Element 'Budget exceeded') -and (Find-Element $script:peakMenu $button)
+    }
+
+    Open-Peak 'After write peak' $unavailable
+    Assert-Journal '2026-01-01T00:05:00Z' '2026-01-01T00:10:00Z' 'command window journal event'
+    $current = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','3')
+    if ($current.connection_generation -ne $login.connection_generation) { throw 'Journal navigation replaced the SSH connection' }
+    $null = Control @('open','--profile','Palette PowerShell','--activate')
+    $null = Wait-Until 'switching panes restores the comparison without exposing logs on the local pane' {
+        (Find-Element 'Process storage I/O history comparison') -and
+            (Find-Element 'Budget exceeded') -and !(Find-Element $script:peakMenu $button)
+    }
+} catch {
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+} finally {
+    Close-FixtureApp $app
+}

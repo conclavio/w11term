@@ -2,7 +2,7 @@ use super::*;
 use w11term::ssh::health::process_io::history::Coverage;
 
 pub(super) fn view(
-    visit: &Arc<()>,
+    visit: &Visit,
     baseline: &SavedHistory,
     after: &Arc<Report>,
     after_label: Option<&str>,
