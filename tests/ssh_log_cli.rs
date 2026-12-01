@@ -62,6 +62,128 @@ fn report(output: Output) -> Value {
 }
 
 #[test]
+fn searches_a_saved_log_offline_and_pages_by_original_line() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let oversized = "Disk[0] ".repeat(9_000);
+    write_snapshot(
+        &path.join("worker log.txt"),
+        "1000 earlier live lines dropped\nSome live lines were shortened\n",
+        &format!(
+            "Disk[0] failed\r\n\r\n{oversized}\nDISK[0] retrying\ndisk0 ready\ndisk[0] settled"
+        ),
+    );
+    let search = |args: &[&str]| {
+        let mut command = vec!["worker log.txt"];
+        command.extend_from_slice(args);
+        let output = report(run_verb(path, "search-ssh-log", &command));
+        assert_eq!(output["ok"], true);
+        output["result"].clone()
+    };
+
+    let first = search(&["--limit", "1", "Disk[0]"]);
+    assert_eq!(
+        first,
+        serde_json::json!({
+            "endpoint": "test@example:22",
+            "source": "System journal",
+            "dropped_lines": 1000,
+            "shortened": true,
+            "retained_lines": 6,
+            "oversized_lines": 1,
+            "match_count": 3,
+            "next_after_line": 1001,
+            "matches": [{"line": 1001, "text": "Disk[0] failed"}],
+        })
+    );
+    let cursor = first["next_after_line"].to_string();
+    let rest = search(&["--after-line", &cursor, "Disk[0]"]);
+    assert_eq!(rest["match_count"], 2);
+    assert!(rest["next_after_line"].is_null());
+    assert_eq!(
+        rest["matches"],
+        serde_json::json!([
+            {"line": 1004, "text": "DISK[0] retrying"},
+            {"line": 1006, "text": "disk[0] settled"}
+        ])
+    );
+    assert_eq!(
+        search(&["--regex", "--match-case", r"^disk\[0\]"])["matches"],
+        serde_json::json!([{"line": 1006, "text": "disk[0] settled"}])
+    );
+    let empty = search(&["--after-line", "1006", "Disk[0]"]);
+    assert_eq!(empty["match_count"], 0);
+    assert_eq!(empty["matches"], serde_json::json!([]));
+}
+
+#[test]
+fn saved_log_search_matches_the_selected_timestamp_display() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let stamp = "2026-11-01T08:30:01Z";
+    let local = DateTime::parse_from_rfc3339(stamp)
+        .unwrap()
+        .with_timezone(&Local)
+        .to_rfc3339();
+    write_snapshot(
+        &path.join("snap.txt"),
+        "",
+        &format!("{stamp} started\n--literal option"),
+    );
+    let search = |args: &[&str]| {
+        let mut command = vec!["snap.txt"];
+        command.extend_from_slice(args);
+        report(run_verb(path, "search-ssh-log", &command))["result"]["matches"].clone()
+    };
+    assert_eq!(
+        search(&[&local]),
+        serde_json::json!([{"line": 1, "text": format!("{local} started")}])
+    );
+    assert_eq!(
+        search(&["--original-timestamps", stamp]),
+        serde_json::json!([{"line": 1, "text": format!("{stamp} started")}])
+    );
+    assert_eq!(
+        search(&["--", "--literal"]),
+        serde_json::json!([{"line": 2, "text": "--literal option"}])
+    );
+}
+
+#[test]
+fn saved_log_search_rejects_invalid_input_before_reporting_results() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_snapshot(&path.join("snap.txt"), "", "some log text");
+    fs::write(path.join("raw.txt"), "not a saved snapshot\n").unwrap();
+    write_snapshot(
+        &path.join("overflow.txt"),
+        &format!("{} earlier live lines dropped\n", usize::MAX),
+        "log",
+    );
+    for (args, error) in [
+        (&["snap.txt", "--regex", "["][..], "Invalid log search"),
+        (
+            &["snap.txt", "--limit", "201", "log"],
+            "--limit cannot exceed",
+        ),
+        (
+            &["snap.txt", "--after-line", "0", "log"],
+            "positive integer",
+        ),
+        (&["snap.txt", "--regex", "--regex", "log"], "only once"),
+        (&["raw.txt", "log"], "Choose an exported SSH log snapshot"),
+        (&["overflow.txt", "log"], "line count is out of range"),
+    ] {
+        let output = run_verb(path, "search-ssh-log", args);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(reply["ok"], false);
+        assert!(reply["error"].as_str().unwrap().contains(error), "{reply}");
+    }
+}
+
+#[test]
 fn compares_first_entry_timing_in_ranged_snapshots_and_archives() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

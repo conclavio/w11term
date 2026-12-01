@@ -15,6 +15,9 @@ use w11term::{
     },
 };
 
+#[path = "logs/search.rs"]
+pub(super) mod search;
+
 pub(super) const VERB: &str = "compare-ssh-logs";
 pub(super) const HELP: &str = concat!(
     "w11term-cli compare-ssh-logs (BEFORE AFTER | ARCHIVE) ",

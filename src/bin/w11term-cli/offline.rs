@@ -134,6 +134,7 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         health::COMPARE_HISTORY_VERB => (health::COMPARE_HISTORY_HELP, health::compare_histories),
         logs::VERB => (logs::HELP, logs::compare_files),
         logs::UNPACK_VERB => (logs::UNPACK_HELP, logs::unpack),
+        logs::search::VERB => (logs::search::HELP, logs::search::run),
         packet_capture::INSPECT_VERB => {
             (packet_capture::INSPECT_HELP, packet_capture::inspect_file)
         }

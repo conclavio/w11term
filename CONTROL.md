@@ -1889,6 +1889,21 @@ w11term-cli ssh-health-log --pane 4 --connection-generation 2 --command-id 37 --
 
 The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connection_generation`, an absolute `output_file`, and `options`. The `options.source` object has a `kind` of `journal`, `service`, or `container`. The `service` source requires `unit` and accepts optional `invocation`. The `container` source requires `id`. Both journal sources accept optional `boot` and `severity`. The optional `options.range` object takes absolute Unix seconds in `from` and `before`. The CLI resolves `--last` and `--today` into this same object. To use a command, pass `command_id` and `connection_generation` on the request and omit `options.range`. The optional `options.original_timestamps` defaults to false.
 
+#### Search a saved SSH log
+
+`w11term-cli search-ssh-log SNAPSHOT [--regex] [--match-case] [--original-timestamps] [--after-line N] [--limit N] [--] TEXT` reads one saved SSH log offline. It searches the same text as the viewer, using case-insensitive literal matching and the Windows client's local time zone by default. Use `--original-timestamps` to search the timestamps as saved in the file. Use `--` before search text that starts with `--`.
+
+```powershell
+$search = w11term-cli search-ssh-log journal.txt --regex 'request .* failed' | ConvertFrom-Json
+if ($search.result.match_count -gt 0) {
+    w11term --open-health-log journal.txt --line $search.result.matches[0].line
+}
+```
+
+The JSON reply's `result` gives the source `endpoint` and `source`, `retained_lines`, `dropped_lines`, and `shortened` from the saved capture. `oversized_lines` counts the retained lines over the viewer's 64 KiB search limit. Those lines are skipped. Each row in `matches` has `line` and `text`. Line numbers include any earlier dropped live lines. The rows run in original file order.
+
+`match_count` counts all matching lines after the optional exclusive `--after-line` cursor. The response returns up to 50 rows by default. Set `--limit` between 1 and 200. If more rows remain, pass `next_after_line` as `--after-line` with the same file and search options. Otherwise the cursor is null. A search with zero matches exits successfully. Input and read errors exit with code 1 and a JSON error on stderr.
+
 #### SSH log comparison JSON
 
 Generate the same report without a running window using `w11term-cli compare-ssh-logs BEFORE AFTER` or `w11term-cli compare-ssh-logs ARCHIVE`. Output goes to stdout by default. `--output-file PATH` saves a new file atomically and prints a JSON receipt. Exit code `1` reports errors on stderr.

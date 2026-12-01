@@ -40,7 +40,13 @@ function Check-LastPage {
     }
 }
 
-$app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log',('"' + $saved + '"'),'--line','14350') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+$search = & $Cli search-ssh-log $saved --regex '^Startup diagnostic line marker\.$' | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$search.ok -or $search.result.match_count -ne 1 -or
+    $search.result.matches[0].line -ne 14350) {
+    throw "Offline search failed to locate the launch target: $($search | ConvertTo-Json -Compress)"
+}
+$lineToOpen = $search.result.matches[0].line.ToString($invariant)
+$app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log',('"' + $saved + '"'),'--line',$lineToOpen) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
