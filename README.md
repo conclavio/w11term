@@ -1056,6 +1056,8 @@ Reopen a history from **Diagnostics overview → Open saved diagnostic…**, fro
 
 In an open recording or a saved history, choose **Logs around sample…** under **Inspect interval** when a matching SSH pane is active. Choose **System journal** for the whole host, or choose **Service journal** or **Docker logs** and select a specific source. The viewer opens a five-minute range centered on the selected sample. System and service journal queries use the recorded Linux boot ID when available. The bounds use Windows local time, and **Time range…** lets you adjust them. **Back to interval** restores your selected sample and baseline. Changing panes or losing the SSH connection returns you to the interval.
 
+The interval's **Service journal** picker looks for services in the newest 2,048 journal entries in that range. It can find units that have since been removed. Choose **Current services** to browse the host's installed and loaded units for the same journal range.
+
 Choose **Compare saved diagnostics…** and select two histories to see their peak changes and sample coverage in one view. Choose a resource group or filter by name, then select a measurement to see both histories on a shared scale. **Changes only** shows peaks or coverage that changed. The comparison remembers the order you choose in recent diagnostics.
 
 When the active SSH pane matches one of the captures, choose **Journal around Before peak** or **Journal around After peak** beneath its selected measurement. The system journal opens a five-minute range around that peak and uses the Linux boot ID when the capture recorded one. **Back to history comparison** restores the selected measurement and any disk timing budget inputs.

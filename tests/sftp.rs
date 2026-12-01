@@ -570,6 +570,28 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(expected) = fs::read(self.root.join("journal-services-command"))
+            && command.starts_with(b"LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --system --no-pager --quiet --reverse --output=json ")
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("journal-services-trace"))?,
+                "{c} {}",
+                String::from_utf8_lossy(command)
+            )?;
+            if command != expected {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            s.channel_success(c)?;
+            s.data(c, fs::read(self.root.join("journal-services-output"))?)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("log-history-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && command.contains(" --since=")

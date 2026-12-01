@@ -2,9 +2,9 @@ use super::*;
 use std::num::NonZeroU32;
 use w11term::ssh::health::{
     CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerId, ContainerUsage, InvocationId,
-    JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter, JournalSeverity, LogFollow,
-    LogRange, ProcessDetails, Service, ServiceDependency, ServiceDetails, ServiceMainProcess,
-    ServiceRunList, ServiceUnit, SystemdTimer, Target,
+    JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter, JournalServices,
+    JournalSeverity, LogFollow, LogRange, ProcessDetails, Service, ServiceDependency,
+    ServiceDetails, ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer, Target,
 };
 
 mod boots;
@@ -229,6 +229,7 @@ pub enum Action {
     InspectMainProcess(Arc<()>, ServiceMainProcess),
     BrowseMainProcessDirectory(Arc<()>),
     MonitorContainerUsage(Arc<()>, bool),
+    ServiceListing(Arc<()>, bool),
     SystemJournal(Arc<()>),
     OpenTimers(Arc<()>),
     TimerList(Arc<()>, timers::Action),
@@ -242,6 +243,7 @@ pub enum Action {
 
 pub enum Data {
     List(Vec<Row>),
+    JournalServices(JournalServices),
     Log(log::Snapshot, Option<LogRange>, JournalFilter),
     JournalBoots(Vec<JournalBoot>),
     Timers(Vec<SystemdTimer>),
@@ -269,6 +271,7 @@ struct Pending {
 #[derive(Clone)]
 enum Request {
     Inventory(Kind),
+    JournalServices(LogRange, Option<JournalBootId>),
     Log(LogSource, Option<LogRange>),
     JournalBoots,
     Timers,
@@ -294,6 +297,9 @@ impl Request {
             Self::Inventory(Kind::Docker) => target
                 .containers_blocking(canceled)
                 .map(|rows| Data::List(rows.into_iter().map(Row::from).collect())),
+            Self::JournalServices(range, boot) => target
+                .journal_services_blocking(range, boot, canceled)
+                .map(Data::JournalServices),
             Self::JournalBoots => target
                 .journal_boots_blocking(canceled)
                 .map(Data::JournalBoots),
@@ -363,6 +369,16 @@ impl From<Container> for Row {
     }
 }
 
+enum IntervalServices {
+    Journal(Option<JournalScan>),
+    Current,
+}
+
+struct JournalScan {
+    entries: usize,
+    capped: bool,
+}
+
 pub(super) struct Browser {
     kind: Kind,
     visit: Arc<()>,
@@ -377,6 +393,7 @@ pub(super) struct Browser {
     resume_follow_on_load: bool,
     start_range: Option<LogRange>,
     start_boot: Option<JournalBootId>,
+    interval_services: Option<IntervalServices>,
     return_label: &'static str,
     direct: bool,
     process: Option<(NonZeroU32, u64)>,
@@ -451,6 +468,14 @@ impl LogDestination {
             ..Browser::new(kind)
         }
     }
+
+    pub(super) fn interval_browser(self, range: LogRange, boot: Option<JournalBootId>) -> Browser {
+        let mut browser = self.browser(range, "Back to interval", boot);
+        if matches!(self, Self::Service) {
+            browser.interval_services = Some(IntervalServices::Journal(None));
+        }
+        browser
+    }
 }
 
 impl Browser {
@@ -484,6 +509,7 @@ impl Browser {
             resume_follow_on_load: false,
             start_range: None,
             start_boot: None,
+            interval_services: None,
             return_label: "Back to Health",
             direct: false,
             process: None,
@@ -557,6 +583,16 @@ impl Browser {
         matches!(&self.pending, Some(pending) if matches!(pending.request, Request::JournalBoots))
     }
 
+    fn lists_journal_services(&self) -> bool {
+        matches!(self.interval_services, Some(IntervalServices::Journal(_)))
+    }
+
+    fn set_rows(&mut self, rows: Vec<Row>) {
+        self.rows = rows;
+        self.list_loaded = true;
+        self.update_matches();
+    }
+
     fn next_request(&mut self) -> Option<Request> {
         if self.pending() {
             return None;
@@ -576,7 +612,13 @@ impl Browser {
                 Request::ProcessService(pid, started)
             } else {
                 self.refresh_state = false;
-                Request::Inventory(self.kind)
+                if self.lists_journal_services()
+                    && let Some(range) = self.start_range
+                {
+                    Request::JournalServices(range, self.start_boot.clone())
+                } else {
+                    Request::Inventory(self.kind)
+                }
             };
             self.started = true;
             Some(request)
@@ -642,7 +684,11 @@ impl Browser {
         } else if self.timers.is_some() {
             "Refresh systemd timers"
         } else if self.listing() {
-            labels.refresh_list
+            if self.lists_journal_services() {
+                "Refresh services in interval"
+            } else {
+                labels.refresh_list
+            }
         } else if self.is_process_service() && self.selected.is_none() {
             "Find process service"
         } else {
@@ -889,7 +935,10 @@ impl Browser {
                         ));
                     }
                     self.selected_target_view(&mut body, target, change_allowed, ctx);
-                    if target.available() && self.action_review.is_none() {
+                    if target.available()
+                        && self.action_review.is_none()
+                        && !self.lists_journal_services()
+                    {
                         body.push(KeyedView::new(
                             "inspect-target",
                             self.inspect_button(target, &name, false, ctx),
@@ -942,6 +991,7 @@ impl Browser {
         if let Some(pending) = &self.pending {
             let status = match pending.request {
                 Request::Inventory(_) => Some(labels.loading_list),
+                Request::JournalServices(..) => Some("Finding services in the journal…"),
                 Request::Log(..) => Some(log_labels.loading),
                 Request::JournalBoots | Request::Timers => None,
                 Request::ProcessService(..) => Some("Finding the systemd service…"),
@@ -1005,10 +1055,12 @@ impl Browser {
             ));
         }
         if let Some(row) = self.selected_row(target) {
-            body.push(KeyedView::new(
-                "inventory-state",
-                caption(&diagnostics::safe_text(&row.status)),
-            ));
+            if !row.status.is_empty() {
+                body.push(KeyedView::new(
+                    "inventory-state",
+                    caption(&diagnostics::safe_text(&row.status)),
+                ));
+            }
             if self.start_range.is_none() {
                 let enabled = change_allowed && !self.pending() && !self.history.editing();
                 let actions = self.action_review.as_ref().map_or_else(
@@ -1049,13 +1101,45 @@ impl Browser {
             } else {
                 View::empty()
             };
+            let switch = self
+                .interval_services
+                .as_ref()
+                .map_or_else(View::empty, |_| {
+                    let visit = self.visit.clone();
+                    ComboBox::new()
+                        .automation_name("Service list")
+                        .items_source(["Services in interval", "Current services"])
+                        .selected_index(Some(usize::from(!self.lists_journal_services())))
+                        .is_enabled(!self.pending())
+                        .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                            index.map_or(Message::ControlIdle, |index| {
+                                message(Action::ServiceListing(visit.clone(), index == 0))
+                            })
+                        }))
+                        .into()
+                });
             body.push(KeyedView::new(
                 "system-tools",
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(6.0)
-                    .children((journal, timers)),
+                    .children((journal, timers, switch)),
             ));
+        }
+        if let Some(IntervalServices::Journal(Some(scan))) = &self.interval_services {
+            let status = if scan.capped {
+                Some(format!(
+                    "Services found in the newest {} journal entries",
+                    scan.entries
+                ))
+            } else if self.rows.is_empty() {
+                Some("No service entries found in this interval".into())
+            } else {
+                None
+            };
+            if let Some(status) = status {
+                body.push(KeyedView::new("journal-scan", caption(&status)));
+            }
         }
         body.push(KeyedView::new(
             "filter",
@@ -1113,11 +1197,15 @@ impl Browser {
                     let name = diagnostics::safe_text(&row.name);
                     let status = diagnostics::safe_text(&row.status);
                     let description = diagnostics::safe_text(&row.description);
-                    let fields = std::iter::once(KeyedView::new("state", detail(&name, &status)))
-                        .chain(
-                            (!description.is_empty())
-                                .then(|| KeyedView::new("description", caption(&description))),
-                        );
+                    let state: View = if status.is_empty() {
+                        TextBlock::new().text(&name).into()
+                    } else {
+                        detail(&name, &status)
+                    };
+                    let fields = std::iter::once(KeyedView::new("state", state)).chain(
+                        (!description.is_empty())
+                            .then(|| KeyedView::new("description", caption(&description))),
+                    );
                     let content = StackPanel::new().spacing(2.0).keyed_children(fields);
                     let item = if row.target.available() {
                         let target = row.target.clone();
@@ -1136,7 +1224,7 @@ impl Browser {
                     } else {
                         content
                     };
-                    let item = if row.target.available() {
+                    let item = if row.target.available() && !self.lists_journal_services() {
                         Grid::new()
                             .columns([GridLength::Star(1.0), GridLength::Auto])
                             .column_spacing(4.0)
@@ -1330,6 +1418,7 @@ impl TerminalApp {
                     && browser.timers.is_none()
                     && browser.action_review.is_none()
                     && browser.can_refresh()
+                    && !browser.lists_journal_services()
                     && target.available() =>
             {
                 let name = if browser.listing() {
@@ -1378,6 +1467,26 @@ impl TerminalApp {
                     }),
                     SYSTEM_JOURNAL.into(),
                 );
+            }
+            Action::ServiceListing(visit, journal)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.listing()
+                    && browser.interval_services.is_some()
+                    && browser.inspection.is_none()
+                    && !browser.pending()
+                    && journal != browser.lists_journal_services() =>
+            {
+                browser.interval_services = Some(if journal {
+                    IntervalServices::Journal(None)
+                } else {
+                    IntervalServices::Current
+                });
+                browser.visit = Arc::new(());
+                browser.rows.clear();
+                browser.update_matches();
+                browser.list_loaded = false;
+                browser.started = false;
+                browser.error = None;
             }
             Action::OpenTimers(visit)
                 if Arc::ptr_eq(&visit, &browser.visit)
@@ -1496,10 +1605,25 @@ impl TerminalApp {
                 browser.error = None;
                 let resume_follow = std::mem::take(&mut browser.resume_follow_on_load);
                 match result {
-                    Ok(Data::List(rows)) => {
-                        browser.rows = rows;
-                        browser.list_loaded = true;
-                        browser.update_matches();
+                    Ok(Data::List(rows)) => browser.set_rows(rows),
+                    Ok(Data::JournalServices(services)) => {
+                        browser.set_rows(
+                            services
+                                .units
+                                .into_iter()
+                                .map(|unit| Row {
+                                    name: unit.name().into(),
+                                    target: InventoryTarget::Service(unit),
+                                    status: String::new(),
+                                    description: String::new(),
+                                })
+                                .collect(),
+                        );
+                        browser.interval_services =
+                            Some(IntervalServices::Journal(Some(JournalScan {
+                                entries: services.scanned,
+                                capped: services.capped,
+                            })));
                     }
                     Ok(Data::Log(snapshot, range, filter)) => {
                         browser.history.loaded = range;

@@ -112,13 +112,31 @@ try {
     }
     Open-LogMenu 'Service journal'
     Check-Scope '2026-07-01T00:05:00Z' '2026-07-01T00:10:00Z'
+    $retired = 'Journal for retired@west.service'
+    $currentService = 'Journal for worker@demo.service'
+    $null = Wait-Until 'the capped historical list includes removed units and manager messages' {
+        (Find-Element $retired $button) -and (Find-Element 'Journal for manager-only.service' $button) -and
+            (Find-Element 'Services found in the newest 2048 journal entries') -and
+            !(Find-Element 'Journal for outside-limit.service' $button)
+    }
+    if (([IO.File]::ReadAllLines((Join-Path $fixture 'services-trace'))).Count -ne 0) {
+        throw 'Finding historical services loaded the live inventory'
+    }
+    Select-NativeComboItem 'Service list' 'Current services' -Close
+    $null = Wait-Until 'the current service inventory is available explicitly' {
+        (Find-Element $currentService $button) -and !(Find-Element $retired $button)
+    }
+    Select-NativeComboItem 'Service list' 'Services in interval' -Close
+    $null = Wait-Until 'returning to the historical list restores its journal services' {
+        (Find-Element $retired $button) -and !(Find-Element $currentService $button)
+    }
     Click-Interval 'System journal'
     $null = Wait-Until 'the system journal opened from the service picker keeps the captured boot' {
         (Find-Element $bootLabel) -and (Read-DisplayedHealthLog $window) -like '*command window journal event*'
     }
     Click-Interval 'Back to services'
-    Click-Interval 'Journal for worker@demo.service'
-    $null = Wait-Until 'the selected service journal shows the captured boot' {
+    Click-Interval $retired
+    $null = Wait-Until 'the removed service journal shows the captured boot' {
         (Find-Element $bootLabel) -and (Read-DisplayedHealthLog $window) -like '*command window journal event*'
     }
     $snapshot = Join-Path $State 'captured-boot-service.txt'
@@ -132,7 +150,8 @@ try {
     $null = Wait-Until 'the service log snapshot retains its captured boot' {
         if (![IO.File]::Exists($snapshot)) { return }
         $text = [IO.File]::ReadAllText($snapshot)
-        $text.Contains("Journal boot${dot}$bootId") -and $text.Contains('command window journal event')
+        $text.Contains('Systemd journal for retired@west.service') -and
+            $text.Contains("Journal boot${dot}$bootId") -and $text.Contains('command window journal event')
     }
 
     Click-Interval 'Back to services'

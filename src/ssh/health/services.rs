@@ -5,10 +5,12 @@ use tokio::sync::oneshot;
 
 mod dependencies;
 mod inspect;
+mod journal_units;
 mod runs;
 mod timers;
 pub use dependencies::ServiceDependency;
 pub use inspect::{MainExit, ServiceDetails};
+pub use journal_units::JournalServices;
 pub use runs::ServiceRunList;
 pub use timers::SystemdTimer;
 
@@ -23,7 +25,7 @@ const MAX_SERVICES: usize = 4096;
 const QUERY_DEADLINE: Duration = Duration::from_secs(7);
 pub const JOURNAL_LINES: usize = 200;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ServiceUnit(String);
 
 fn unit_name_syntax(name: &str) -> bool {

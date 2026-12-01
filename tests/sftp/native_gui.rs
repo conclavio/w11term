@@ -7765,7 +7765,22 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
     let selected = "a".repeat(64);
     let boot = "9bad41f7-3825-4cc5-b7e9-28eba53a1615";
     let system_window = "--since=@1782864300 --until=@1782864599.999999 --system --boot=9bad41f738254cc5b7e928eba53a1615";
-    let service_window = "--since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service' --boot=9bad41f738254cc5b7e928eba53a1615";
+    let service_window = "--since=@1782864300 --until=@1782864599.999999 --unit='retired@west.service' --boot=9bad41f738254cc5b7e928eba53a1615";
+    let discovery = concat!(
+        "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --system --no-pager --quiet --reverse --output=json ",
+        "--output-fields=_SYSTEMD_UNIT,UNIT,OBJECT_SYSTEMD_UNIT,COREDUMP_UNIT,_PID,_UID,MESSAGE_ID --lines=2049 ",
+        "--since=@1782864300 --until=@1782864599.999999 --boot=9bad41f738254cc5b7e928eba53a1615"
+    );
+    let scan = concat!(
+        "{\"_SYSTEMD_UNIT\":\"retired@west.service\"}\n",
+        "{\"_PID\":\"1\",\"UNIT\":\"manager-only.service\"}\n"
+    )
+    .to_owned()
+        + &"{}\n".repeat(2046)
+        + "{\"_SYSTEMD_UNIT\":\"outside-limit.service\"}\n";
+    fs::write(root.join("journal-services-command"), discovery).unwrap();
+    fs::write(root.join("journal-services-output"), scan).unwrap();
+    fs::write(root.join("journal-services-trace"), "").unwrap();
     fs::write(
         root.join("log-history-journal-windows"),
         [system_window, service_window].join("\n"),
@@ -7854,6 +7869,16 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
 
     let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
     assert_eq!(shell.lines().count(), 1);
+    let scan_trace = fs::read_to_string(root.join("journal-services-trace")).unwrap();
+    let scans: Vec<_> = scan_trace
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            command
+        })
+        .collect();
+    assert_eq!(scans, [discovery, discovery]);
     let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
     let commands: Vec<_> = trace
         .lines()

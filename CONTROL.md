@@ -2231,6 +2231,8 @@ Each bucket keeps the largest measured read wait, write wait, and average queue 
 
 In **Inspect interval**, **Logs around sample…** opens a five-minute window around the selected measurement on the matching SSH pane. System and service journals use the history's `boot_id` when it was recorded, and their saved log snapshots include that boot ID. Older histories use the time window across available boots. Docker logs use the same time window.
 
+**Service journal** lists exact service instances found in up to 2,048 available journal entries in the window. The picker shows when it reached that limit. **Current services** switches to the live inventory and keeps the original time and boot filters when you open a unit's journal.
+
 The direct request uses `verb: "ssh-health-history"` with `pane`, optional `connection_generation`, and optional absolute `output_file`.
 
 ### Record SSH Health for a fixed duration

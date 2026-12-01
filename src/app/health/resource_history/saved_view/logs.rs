@@ -116,7 +116,7 @@ impl TerminalApp {
         self.open_saved_health_logs(
             request.source,
             loaded.doc.endpoint.label(),
-            request.destination.browser(range, "Back to interval", boot),
+            request.destination.interval_browser(range, boot),
         );
     }
 }
