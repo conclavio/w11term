@@ -154,6 +154,9 @@ impl Report {
                 for category in Category::ALL {
                     visit(Group::Category(category), self.table(category))?;
                 }
+                if let Some(table) = self.model.timing_table() {
+                    visit(Group::Timing, table)?;
+                }
                 Ok(())
             }
             ReportRows::Current { group, table, .. } => visit(*group, table),
@@ -183,7 +186,7 @@ impl Report {
                     "- Export scope · Current results · {}",
                     group.label()
                 )?;
-                writeln!(output, "- Sort · {}", sort.label())?;
+                writeln!(output, "- Sort · {}", sort.label_for(*group))?;
                 if !filter.text.is_empty() {
                     writeln!(output, "- Applied filter {}", literal(&filter.text))?;
                     writeln!(
@@ -201,6 +204,13 @@ impl Report {
             "- Captured changes · {new} new · {missing} missing · {frequency} frequency changes · {} unchanged",
             self.model.unchanged
         )?;
+        if let Some(table) = self.model.timing_table() {
+            writeln!(
+                output,
+                "- First-entry timing changes from the capture starts · {}",
+                table.len
+            )?;
+        }
         let [before, after] = self.sides;
         write_capture(
             &mut output,
@@ -252,6 +262,9 @@ impl Report {
                     line(a),
                     line(b),
                 )?;
+                if let Some(timing) = row.occurrences.first_timing(self.sides) {
+                    writeln!(output, "  {}", timing_caption(timing))?;
+                }
                 Ok(())
             })
             .map_err(io::Error::other)

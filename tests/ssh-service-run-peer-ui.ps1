@@ -157,6 +157,15 @@ try {
     $null = Wait-Until 'the preset result includes the baseline entry' {
         Find-Element 'baseline first minute complete'
     }
+    Select-NativeComboItem 'Log change category' 'First-entry timing changes' -Close
+    $null = Wait-Until 'an unchanged message count can still have a timing shift' {
+        (Find-Element 'dependencies ready') -and
+            (Find-Element "Since window start${dot}Before 1.000 s${dot}After 7.000 s${dot}Shift +6.000 s")
+    }
+    Set-NativeExpansion 'dependencies ready' $true
+    $null = Wait-Until 'timing rows retain both original entry links' {
+        (Find-Element 'Open Before log entry' $button) -and (Find-Element 'Open After log entry' $button)
+    }
     Click-Ready 'Back to service runs'
     $null = Wait-Until 'Back restores both preset windows' {
         (Find-Element $presetBeforeLabel) -and (Find-Element $presetAfterLabel)

@@ -52,6 +52,88 @@ fn report(output: Output) -> Value {
 }
 
 #[test]
+fn compares_first_entry_timing_in_ranged_snapshots_and_archives() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    for (name, scope, content) in [
+        (
+            "before.txt",
+            "From 2026-11-01T01:30:00-07:00 · Before 2026-11-01T01:31:00-07:00",
+            concat!(
+                "2026-11-01T08:30:01.250Z request 100 settled\n",
+                "2026-11-01T08:30:02Z frequency\n",
+                "2026-11-01T08:30:10Z on time\n",
+                "2026-11-01T08:30:22Z long move\n",
+                "2026-11-01T08:31:00Z outside range\n",
+            ),
+        ),
+        (
+            "after.txt",
+            "From 2026-11-01T01:30:00-08:00 · Before 2026-11-01T01:31:00-08:00",
+            concat!(
+                "2026-11-01T01:30:02-0800 long move\n",
+                "2026-11-01T01:30:03.750-0800 request 200 settled\n",
+                "2026-11-01T01:30:05-0800 frequency\n",
+                "2026-11-01T01:30:06-0800 frequency\n",
+                "2026-11-01T01:30:10-0800 on time\n",
+                "2026-11-01T01:30:12-0800 outside range\n",
+            ),
+        ),
+    ] {
+        fs::write(
+            path.join(name),
+            format!(
+                "w11term SSH log snapshot\nSSH test@example:22\nSystem journal\n{scope}\nOriginal log timestamps\n\n{content}"
+            ),
+        )
+        .unwrap();
+    }
+    let snapshots = ["before.txt", "after.txt", "--group-regex", "[0-9]+"];
+    let all = report(run(path, &snapshots));
+    assert_eq!(all["metadata"]["first_entry_timing_changes"], 3);
+    assert_eq!(all["metadata"]["counts"]["unchanged"], 4);
+    assert_eq!(all["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        all["rows"][0]["first_entry_timing"],
+        serde_json::json!({"before_ms": 2000, "after_ms": 5000, "delta_ms": 3000})
+    );
+    assert_eq!(all["timing_rows"].as_array().unwrap().len(), 3);
+
+    let view = ["--category", "timing", "--sort", "change", "--swap"];
+    let mut direct = snapshots.to_vec();
+    direct.extend(view);
+    let expected = report(run(path, &direct));
+    assert_eq!(
+        expected["metadata"]["view"]["order"],
+        "largest_timing_shift"
+    );
+    let rows = expected["rows"].as_array().unwrap();
+    assert_eq!(rows[0]["message"], "long move");
+    assert_eq!(rows[0]["first_entry_timing"]["delta_ms"], 20000);
+    assert_eq!(rows[1]["message"], "frequency");
+    assert_eq!(rows[2]["message"], "request * settled");
+    assert_eq!(rows[2]["category"], "timing");
+    assert_eq!(rows[2]["delta"], 0);
+    assert_eq!(rows[2]["before_line"], 2);
+    assert_eq!(rows[2]["after_line"], 1);
+    assert_eq!(
+        rows[2]["first_entry_timing"],
+        serde_json::json!({"before_ms": 3750, "after_ms": 1250, "delta_ms": -2500})
+    );
+    let mut pack = snapshots.to_vec();
+    pack.extend(["--archive", "--output-file", "timing.w11log"]);
+    assert_eq!(report(run(path, &pack))["ok"], true);
+    let mut from_archive = vec!["timing.w11log"];
+    from_archive.extend(view);
+    assert_eq!(report(run(path, &from_archive)), expected);
+
+    write_snapshot(&path.join("recent.txt"), "", "long move\n");
+    let mixed = run(path, &["recent.txt", "after.txt", "--category", "timing"]);
+    assert_eq!(mixed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&mixed.stderr).contains("capture windows on both logs"));
+}
+
+#[test]
 fn compares_snapshots_and_saved_groups_offline_with_the_same_json() {
     let fixture = tempfile::tempdir().unwrap();
     let path = fixture.path();

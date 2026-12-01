@@ -39,6 +39,7 @@ impl Comparison {
             "grouping_regex": self.grouping.as_deref(),
             "before": capture_metadata(&self.captures[before]),
             "after": capture_metadata(&self.captures[after]),
+            "first_entry_timing_changes": self.timing_table().map(|table| table.len),
             "counts": {
                 "new": new,
                 "missing": missing,
@@ -49,48 +50,78 @@ impl Comparison {
         output
             .write_all(b"{\"kind\":\"w11term-ssh-log-comparison\",\"version\":1,\"metadata\":")?;
         serde_json::to_writer(&mut output, &metadata)?;
-        output.write_all(b",\"rows\":[")?;
-        let cancel = TransferCancel::default();
-        let mut first = true;
-        let tables: &[&Table] = match &rows {
-            JsonRows::All => &ordered,
-            JsonRows::Current { table, .. } => std::slice::from_ref(table),
-        };
-        for table in tables {
-            table
-                .visit(&cancel, |row| {
-                    let category = row
-                        .category(swapped)
-                        .context("A comparison row has no change category")?;
-                    let [before_count, after_count] = sides.map(|side| row.occurrences.count[side]);
-                    let [before_line, after_line] = sides.map(|side| {
-                        let line = row.occurrences.first[side];
-                        (line != 0).then_some(line)
-                    });
-                    if !first {
-                        output.write_all(b",")?;
-                    }
-                    first = false;
-                    output.write_all(b"\n")?;
-                    serde_json::to_writer(
-                        &mut output,
-                        &ExportRow {
-                            category: category_code(category),
-                            message: &row.message,
-                            before_count,
-                            after_count,
-                            delta: after_count as i128 - before_count as i128,
-                            before_line,
-                            after_line,
-                        },
-                    )?;
-                    Ok(())
-                })
-                .map_err(io::Error::other)?;
+        output.write_all(b",\"rows\":")?;
+        match rows {
+            JsonRows::All => {
+                write_rows(&mut output, &ordered, sides, false)?;
+                if let Some(table) = self.timing_table() {
+                    output.write_all(b",\"timing_rows\":")?;
+                    write_rows(&mut output, &[table], sides, true)?;
+                }
+            }
+            JsonRows::Current { table, group, .. } => {
+                write_rows(&mut output, &[table], sides, group == Group::Timing)?;
+            }
         }
-        output.write_all(b"\n]}\n")?;
+        output.write_all(b"}\n")?;
         output.flush()
     }
+}
+
+fn write_rows(
+    output: &mut impl Write,
+    tables: &[&Table],
+    sides: [usize; 2],
+    timing: bool,
+) -> io::Result<()> {
+    output.write_all(b"[")?;
+    let cancel = TransferCancel::default();
+    let mut first = true;
+    for table in tables {
+        table
+            .visit(&cancel, |row| {
+                let category = if timing {
+                    "timing"
+                } else {
+                    category_code(
+                        row.category(sides[0] == 1)
+                            .context("A comparison row has no change category")?,
+                    )
+                };
+                let [before_count, after_count] = sides.map(|side| row.occurrences.count[side]);
+                let [before_line, after_line] = sides.map(|side| {
+                    let line = row.occurrences.first[side];
+                    (line != 0).then_some(line)
+                });
+                if !first {
+                    output.write_all(b",")?;
+                }
+                first = false;
+                output.write_all(b"\n")?;
+                serde_json::to_writer(
+                    &mut *output,
+                    &ExportRow {
+                        category,
+                        message: &row.message,
+                        before_count,
+                        after_count,
+                        delta: after_count as i128 - before_count as i128,
+                        before_line,
+                        after_line,
+                        first_entry_timing: row.occurrences.first_timing(sides).map(|timing| {
+                            ExportTiming {
+                                before_ms: timing.before_ms,
+                                after_ms: timing.after_ms,
+                                delta_ms: timing.delta_ms(),
+                            }
+                        }),
+                    },
+                )?;
+                Ok(())
+            })
+            .map_err(io::Error::other)?;
+    }
+    output.write_all(b"\n]")
 }
 
 #[derive(Serialize)]
@@ -102,6 +133,15 @@ struct ExportRow<'a> {
     delta: i128,
     before_line: Option<usize>,
     after_line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_entry_timing: Option<ExportTiming>,
+}
+
+#[derive(Serialize)]
+struct ExportTiming {
+    before_ms: i64,
+    after_ms: i64,
+    delta_ms: i64,
 }
 
 fn category_code(category: Category) -> &'static str {
@@ -129,10 +169,13 @@ fn view_metadata(rows: &JsonRows<'_>) -> Value {
             let category = match group {
                 Group::All => "all_changes",
                 Group::Category(category) => category_code(*category),
+                Group::Timing => "timing",
             };
             let order = match sort {
                 Sort::Message => "message",
+                Sort::Largest if *group == Group::Timing => "largest_timing_shift",
                 Sort::Largest => "largest_change",
+                Sort::Timing => "largest_timing_shift",
             };
             let filter = filter_metadata(filter);
             json!({"scope": "current", "category": category, "order": order, "filter": filter})

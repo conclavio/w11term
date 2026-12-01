@@ -1,8 +1,8 @@
 use super::{
-    Header, archive,
+    Header, Scope, archive,
     file::{open_read_only, open_snapshot_file, reopen_snapshot_source},
     grouping,
-    text::{LINE_LIMIT, Query, read_line, without_timestamp},
+    text::{LINE_LIMIT, Query, read_line, split_timestamp},
 };
 use crate::sftp::TransferCancel;
 use anyhow::{Context, Result, ensure};
@@ -35,6 +35,7 @@ pub enum Sort {
     #[default]
     Message,
     Largest,
+    Timing,
 }
 
 impl Sort {
@@ -44,14 +45,25 @@ impl Sort {
         match self {
             Self::Message => "Message text",
             Self::Largest => "Largest change first",
+            Self::Timing => "Largest timing shift first",
         }
     }
 
-    fn priority(self, counts: &Counts) -> Reverse<usize> {
+    pub fn label_for(self, group: Group) -> &'static str {
+        if self == Self::Largest && group == Group::Timing {
+            return Self::Timing.label();
+        }
+        self.label()
+    }
+
+    fn priority(self, counts: &Counts) -> Reverse<u64> {
         let [before, after] = counts.count;
         Reverse(match self {
             Self::Message => 0,
-            Self::Largest => before.abs_diff(after),
+            Self::Largest => before.abs_diff(after) as u64,
+            Self::Timing => counts
+                .first_timing([0, 1])
+                .map_or(0, |timing| timing.delta_ms().unsigned_abs()),
         })
     }
 }
@@ -103,20 +115,27 @@ impl Category {
 pub enum Group {
     All,
     Category(Category),
+    Timing,
 }
 
 impl Group {
-    pub const CHOICES: [Self; 4] = [
+    const CHOICES: [Self; 5] = [
         Self::All,
         Self::Category(Category::New),
         Self::Category(Category::Missing),
         Self::Category(Category::Frequency),
+        Self::Timing,
     ];
+
+    pub fn choices(timing: bool) -> &'static [Self] {
+        &Self::CHOICES[..Self::CHOICES.len() - usize::from(!timing)]
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::All => "All changes",
             Self::Category(category) => category.label(),
+            Self::Timing => "First-entry timing changes",
         }
     }
 
@@ -124,6 +143,7 @@ impl Group {
         match self {
             Self::All => Self::All,
             Self::Category(category) => Self::Category(category.swapped()),
+            Self::Timing => Self::Timing,
         }
     }
 }
@@ -132,13 +152,31 @@ impl Group {
 pub struct Counts {
     pub count: [usize; 2],
     pub first: [usize; 2],
+    #[serde(default, skip_serializing_if = "no_elapsed")]
+    elapsed_ms: [Option<i64>; 2],
+}
+
+fn no_elapsed(values: &[Option<i64>; 2]) -> bool {
+    *values == [None; 2]
+}
+
+pub struct FirstTiming {
+    pub before_ms: i64,
+    pub after_ms: i64,
+}
+
+impl FirstTiming {
+    pub fn delta_ms(&self) -> i64 {
+        self.after_ms - self.before_ms
+    }
 }
 
 impl Counts {
-    fn record(&mut self, side: usize, line: usize) {
+    fn record(&mut self, side: usize, line: usize, elapsed_ms: Option<i64>) {
         self.count[side] += 1;
         if self.first[side] == 0 {
             self.first[side] = line;
+            self.elapsed_ms[side] = elapsed_ms;
         }
     }
 
@@ -149,8 +187,17 @@ impl Counts {
                 || other.first[side] != 0 && other.first[side] < self.first[side]
             {
                 self.first[side] = other.first[side];
+                self.elapsed_ms[side] = other.elapsed_ms[side];
             }
         }
+    }
+
+    pub fn first_timing(&self, sides: [usize; 2]) -> Option<FirstTiming> {
+        let [before_ms, after_ms] = sides.map(|side| self.elapsed_ms[side]);
+        Some(FirstTiming {
+            before_ms: before_ms?,
+            after_ms: after_ms?,
+        })
     }
 
     fn category(&self) -> Option<Category> {
@@ -203,6 +250,7 @@ pub struct Comparison {
     pub unchanged: usize,
     pub grouping: Option<String>,
     tables: [Arc<Table>; 3],
+    timing: Option<Arc<Table>>,
     temporary: Option<Arc<TemporarySnapshots>>,
 }
 
@@ -332,12 +380,25 @@ impl Comparison {
             TableWriter::new()?,
             TableWriter::new()?,
         ];
+        let mut timing = [&before, &after]
+            .into_iter()
+            .all(|capture| matches!(capture.header.scope, Scope::Range(_)))
+            .then(TableWriter::new)
+            .transpose()?;
         let mut unchanged = 0;
         sorter.finish(cancel, |row| {
             if let Some(category) = row.occurrences.category() {
                 tables[category.index()].push(&row)?;
             } else {
                 unchanged += 1;
+            }
+            if let Some(table) = &mut timing
+                && row
+                    .occurrences
+                    .first_timing([0, 1])
+                    .is_some_and(|timing| timing.delta_ms() != 0)
+            {
+                table.push(&row)?;
             }
             Ok(())
         })?;
@@ -351,12 +412,17 @@ impl Comparison {
                 Arc::new(missing.finish()?),
                 Arc::new(frequency.finish()?),
             ],
+            timing: timing.map(TableWriter::finish).transpose()?.map(Arc::new),
             temporary: None,
         })
     }
 
     pub fn table(&self, category: Category) -> &Arc<Table> {
         &self.tables[category.index()]
+    }
+
+    pub fn timing_table(&self) -> Option<&Arc<Table>> {
+        self.timing.as_ref()
     }
 
     pub fn view_table(
@@ -381,24 +447,29 @@ impl Comparison {
         pattern: Option<&regex::Regex>,
         cancel: &TransferCancel,
     ) -> Result<Arc<Table>> {
-        match group {
-            Group::Category(category) => {
-                let table = self.table(category);
-                if sort == Sort::Message && pattern.is_none() {
-                    Ok(table.clone())
-                } else {
-                    materialize_rows(sort, pattern, cancel, |emit| table.visit(cancel, emit))
-                        .map(Arc::new)
-                }
-            }
+        let (table, sort) = match group {
             Group::All => {
                 let paths: [&Path; 3] = self.tables.each_ref().map(|table| table.path.as_ref());
-                materialize_rows(sort, pattern, cancel, |emit| {
+                return materialize_rows(sort, pattern, cancel, |emit| {
                     merge(&paths, Sort::Message, cancel, emit)
                 })
-                .map(Arc::new)
+                .map(Arc::new);
             }
+            Group::Category(category) => (self.table(category), sort),
+            Group::Timing => (
+                self.timing_table()
+                    .context("First-entry timing needs capture windows on both logs")?,
+                if sort == Sort::Largest {
+                    Sort::Timing
+                } else {
+                    sort
+                },
+            ),
+        };
+        if sort == Sort::Message && pattern.is_none() {
+            return Ok(table.clone());
         }
+        materialize_rows(sort, pattern, cancel, |emit| table.visit(cancel, emit)).map(Arc::new)
     }
 }
 
@@ -430,6 +501,10 @@ impl Sorter {
         let mut compared = 0;
         let mut skipped = 0;
         let mut number = header.dropped;
+        let bounds = match header.scope {
+            Scope::Range(range) => Some(range.bounds()),
+            _ => None,
+        };
         while !input.fill_buf()?.is_empty() {
             number = number
                 .checked_add(1)
@@ -440,15 +515,19 @@ impl Sorter {
             }
             compared += 1;
             let decoded = String::from_utf8_lossy(&line);
-            let message = without_timestamp(&decoded);
+            let (message, stamp) = split_timestamp(&decoded);
+            let elapsed = bounds.zip(stamp).and_then(|((from, until), stamp)| {
+                let stamp = stamp.to_utc();
+                (stamp >= from && stamp < until).then(|| (stamp - from).num_milliseconds())
+            });
             let message = grouping.map_or(Cow::Borrowed(message), |pattern| {
                 grouping::mask(message, pattern)
             });
             if let Some(counts) = self.keys.get_mut(message.as_ref()) {
-                counts.record(side, number);
+                counts.record(side, number, elapsed);
             } else {
                 let mut counts = Counts::default();
-                counts.record(side, number);
+                counts.record(side, number, elapsed);
                 self.bytes += message.len();
                 self.keys.insert(message.into_owned(), counts);
                 if self.keys.len() >= groups || self.bytes >= SORT_BYTES {
@@ -504,14 +583,23 @@ impl Sorter {
     }
 }
 
-#[derive(Default)]
 struct RankedRows {
+    sort: Sort,
     rows: Vec<Row>,
     bytes: usize,
     runs: Vec<TempPath>,
 }
 
 impl RankedRows {
+    fn new(sort: Sort) -> Self {
+        Self {
+            sort,
+            rows: Vec::new(),
+            bytes: 0,
+            runs: Vec::new(),
+        }
+    }
+
     fn push(&mut self, row: Row, groups: usize) -> Result<()> {
         self.bytes += row.message.len();
         self.rows.push(row);
@@ -523,9 +611,9 @@ impl RankedRows {
 
     fn sort(&mut self) {
         self.rows.sort_unstable_by(|a, b| {
-            Sort::Largest
+            self.sort
                 .priority(&a.occurrences)
-                .cmp(&Sort::Largest.priority(&b.occurrences))
+                .cmp(&self.sort.priority(&b.occurrences))
                 .then_with(|| a.message.cmp(&b.message))
         });
     }
@@ -558,7 +646,7 @@ impl RankedRows {
             return Ok(());
         }
         self.spill()?;
-        merge_runs(self.runs, Sort::Largest, cancel, emit)
+        merge_runs(self.runs, self.sort, cancel, emit)
     }
 }
 
@@ -685,17 +773,17 @@ fn materialize_rows(
     scan: impl FnOnce(&mut dyn FnMut(Row) -> Result<()>) -> Result<()>,
 ) -> Result<Table> {
     let mut output = TableWriter::new()?;
-    let mut ranked = RankedRows::default();
+    let mut ranked = RankedRows::new(sort);
     scan(&mut |row| {
         if pattern.is_none_or(|pattern| pattern.is_match(&row.message)) {
             match sort {
                 Sort::Message => output.push(&row)?,
-                Sort::Largest => ranked.push(row, SORT_GROUPS)?,
+                Sort::Largest | Sort::Timing => ranked.push(row, SORT_GROUPS)?,
             }
         }
         Ok(())
     })?;
-    if sort == Sort::Largest {
+    if sort != Sort::Message {
         ranked.finish(cancel, |row| output.push(&row))?;
     }
     output.finish()
@@ -850,9 +938,48 @@ mod tests {
     }
 
     #[test]
+    fn timing_keeps_the_first_original_line_when_groups_spill() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let paths = ["before.txt", "after.txt"].map(|name| directory.path().join(name));
+        let source = |body| {
+            format!(
+                "{MAGIC}\nSSH host:22\nSystem journal\nFrom 2026-07-01T00:00:00Z · Before 2026-07-01T00:01:00Z\nOriginal log timestamps\n\n{body}"
+            )
+        };
+        std::fs::write(
+            &paths[0],
+            source(concat!(
+                "missing stamp\n",
+                "2026-07-01T00:00:01.200Z repeated\n",
+                "2026-07-01T00:00:09Z missing stamp\n",
+                "2026-07-01T00:00:10Z repeated\n",
+            )),
+        )?;
+        std::fs::write(
+            &paths[1],
+            source(concat!(
+                "2026-07-01T00:00:03.500Z repeated\n",
+                "2026-07-01T00:00:08Z missing stamp\n",
+            )),
+        )?;
+        let cancel = TransferCancel::default();
+        let model = Comparison::compare(paths, None, &cancel, 1)?;
+        let table = model.timing_table().unwrap();
+        assert_eq!(table.len, 1);
+        let row = table.page(0, 1, &cancel)?.pop().unwrap();
+        assert_eq!(row.message, "repeated");
+        assert_eq!(row.occurrences.first, [2, 1]);
+        let timing = row.occurrences.first_timing([0, 1]).unwrap();
+        assert_eq!(timing.before_ms, 1200);
+        assert_eq!(timing.after_ms, 3500);
+        assert_eq!(timing.delta_ms(), 2300);
+        Ok(())
+    }
+
+    #[test]
     fn ranks_absolute_changes_across_spills_with_message_ties() -> Result<()> {
         let cancel = TransferCancel::default();
-        let mut ranking = RankedRows::default();
+        let mut ranking = RankedRows::new(Sort::Largest);
         for index in (0..173).rev() {
             let occurrences = [1, 2 + index % 11];
             ranking.push(
@@ -865,6 +992,7 @@ mod tests {
                             [occurrences[1], occurrences[0]]
                         },
                         first: [index + 1, index + 2],
+                        ..Counts::default()
                     },
                 },
                 4,

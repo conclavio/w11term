@@ -8210,12 +8210,18 @@ async fn native_ssh_health_compares_service_runs_with_a_peer() {
         (
             before_root,
             (&before_range, "baseline window complete\n"),
-            (&before_first, "baseline first minute complete\n"),
+            (
+                &before_first,
+                "baseline first minute complete\n2026-07-01T00:05:01+0000 dependencies ready\n",
+            ),
         ),
         (
             peer_root,
             (&after_range, "peer window failed\n"),
-            (&after_first, "peer first minute failed\n"),
+            (
+                &after_first,
+                "peer first minute failed\n2026-01-01T00:04:42+0000 dependencies ready\n",
+            ),
         ),
     ] {
         fs::write(root.join("log-history-mode"), "journal-windows").unwrap();

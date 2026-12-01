@@ -48,8 +48,12 @@ where
 }
 
 pub fn without_timestamp(line: &str) -> &str {
-    let Some((parts, _)) = timestamp_prefix(line) else {
-        return line;
+    split_timestamp(line).0
+}
+
+pub(super) fn split_timestamp(line: &str) -> (&str, Option<DateTime<FixedOffset>>) {
+    let Some((parts, instant)) = timestamp_prefix(line) else {
+        return (line, None);
     };
     let end = parts
         .name("close")
@@ -57,7 +61,10 @@ pub fn without_timestamp(line: &str) -> &str {
         .expect("timestamp prefix matched")
         .end();
     let message = &line[end..];
-    message.strip_prefix([' ', '\t']).unwrap_or(message)
+    (
+        message.strip_prefix([' ', '\t']).unwrap_or(message),
+        Some(instant),
+    )
 }
 
 fn timestamp_prefix(line: &str) -> Option<(regex::Captures<'_>, DateTime<FixedOffset>)> {

@@ -11,8 +11,8 @@ use w11term::{
             Scope,
             capture::Options,
             comparison::{
-                Capture, CaptureRequest, CaptureSource, Category, Comparison, Group, JsonRows, Row,
-                Sort, Table,
+                Capture, CaptureRequest, CaptureSource, Category, Comparison, FirstTiming, Group,
+                JsonRows, Row, Sort, Table,
             },
         },
     },
@@ -249,10 +249,19 @@ impl Browser {
         });
         let category = Category::ALL
             .into_iter()
-            .find(|&category| model.table(category).len != 0)
-            .unwrap_or(Category::New);
+            .find(|&category| model.table(category).len != 0);
+        let group = category.map_or_else(
+            || {
+                if model.timing_table().is_some_and(|table| table.len != 0) {
+                    Group::Timing
+                } else {
+                    Group::Category(Category::New)
+                }
+            },
+            Group::Category,
+        );
         let selection = Selection {
-            group: Group::Category(category),
+            group,
             filter: Query::default(),
             sort: Sort::default(),
             swapped: false,
@@ -429,6 +438,7 @@ impl Browser {
         let idle = self.pending.is_none();
         let category_visit = self.visit.clone();
         let sort_visit = self.visit.clone();
+        let groups = Group::choices(self.model.timing_table().is_some());
         let mut rows = vec![
             KeyedView::new(
                 "before",
@@ -443,14 +453,24 @@ impl Browser {
                 )),
             ),
             KeyedView::new(
+                "timing-totals",
+                self.model.timing_table().map_or_else(View::empty, |table| {
+                    caption(&format!(
+                        "{} first-entry timing changes from the capture starts",
+                        table.len
+                    ))
+                    .into()
+                }),
+            ),
+            KeyedView::new(
                 "category",
                 ComboBox::new()
                     .automation_name("Log change category")
                     .horizontal_alignment(HorizontalAlignment::Stretch)
                     .is_enabled(idle)
-                    .items_source(Group::CHOICES.map(Group::label))
+                    .items_source(groups.iter().map(|group| group.label()))
                     .selected_index(
-                        Group::CHOICES
+                        groups
                             .iter()
                             .position(|&group| group == page.selection.group),
                     )
@@ -476,7 +496,9 @@ impl Browser {
                             .automation_name("Log message sort order")
                             .horizontal_alignment(HorizontalAlignment::Stretch)
                             .is_enabled(idle)
-                            .items_source(Sort::ALL.map(Sort::label))
+                            .items_source(
+                                Sort::ALL.map(|sort| sort.label_for(page.selection.group)),
+                            )
                             .selected_index(
                                 Sort::ALL
                                     .iter()
@@ -589,6 +611,17 @@ impl Browser {
         };
         let open = self.expanded == Some(index);
         let visit = self.visit.clone();
+        let in_timing_view = self.page.selection.group == Group::Timing;
+        let timing = row
+            .occurrences
+            .first_timing([before, after])
+            .map(timing_caption);
+        let timing_view = |show: bool| {
+            if show && let Some(text) = &timing {
+                return caption(text).into();
+            }
+            View::empty()
+        };
         let details = if open {
             let [before_line, after_line] =
                 [row.occurrences.first[before], row.occurrences.first[after]];
@@ -620,6 +653,7 @@ impl Browser {
                     line(after_line)
                 )),
                 caption(&message_text).is_text_selection_enabled(true),
+                timing_view(!in_timing_view),
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(4.0)
@@ -641,9 +675,11 @@ impl Browser {
             .slots([
                 SlotView::new(
                     ExpanderSlot::Header,
-                    StackPanel::new()
-                        .spacing(2.0)
-                        .children((caption(&trimmed), caption(&counts))),
+                    StackPanel::new().spacing(2.0).children((
+                        caption(&trimmed),
+                        caption(&counts),
+                        timing_view(in_timing_view),
+                    )),
                 ),
                 SlotView::new(ExpanderSlot::Content, details),
             ])
@@ -710,7 +746,8 @@ impl Browser {
         let grouping = self.grouping_text().filter(|_| regroup).map(str::to_owned);
         let reuse = match change {
             Change::Category(index) => {
-                let Some(&group) = Group::CHOICES.get(index) else {
+                let groups = Group::choices(self.model.timing_table().is_some());
+                let Some(&group) = groups.get(index) else {
                     return;
                 };
                 if group == selection.group {
@@ -778,6 +815,17 @@ impl Browser {
             rejected,
         );
     }
+}
+
+fn timing_caption(timing: FirstTiming) -> String {
+    let format = |ms| format!("{}.{:03} s", ms / 1000, ms % 1000);
+    let [before, after] = [timing.before_ms as u64, timing.after_ms as u64];
+    format!(
+        "Since window start · Before {} · After {} · Shift {}",
+        format(before),
+        format(after),
+        signed_delta(before, after, format)
+    )
 }
 
 fn capture_card(side: &str, capture: &Capture) -> View {
