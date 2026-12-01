@@ -12,9 +12,11 @@ use std::{
 pub mod archive;
 pub mod capture;
 pub mod comparison;
+pub mod context;
 pub mod file;
 pub mod grouping;
 pub mod text;
+pub mod time_lookup;
 
 pub const MAGIC: &str = "w11term SSH log snapshot";
 pub const SYSTEM_JOURNAL_SOURCE: &str = "System journal";

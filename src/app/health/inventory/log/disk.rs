@@ -1,6 +1,10 @@
-use super::{MATCH_CONTEXT, PAGE_LINES, Query, TimestampFormat};
-use crate::app::log_index::{Index, LINE_LIMIT};
+use super::{MATCH_CONTEXT, PAGE_LINES, Query, TimestampFormat, results::Cursor};
+use crate::app::{
+    log_index::{Index, LINE_LIMIT, MatchLines},
+    log_text,
+};
 use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, Utc};
 use regex::Regex;
 use std::{
     fs::File,
@@ -9,11 +13,14 @@ use std::{
 };
 use tokio::sync::oneshot;
 use w11term::{
+    options::LogLocation,
     sftp::TransferCancel,
-    ssh::health::log_snapshot::text::{log_line, write_log},
+    ssh::health::log_snapshot::{
+        context::MatchContext,
+        text::{log_line, write_log},
+        time_lookup,
+    },
 };
-
-const WORD_BITS: usize = u64::BITS as usize;
 
 pub(super) struct Snapshot {
     index: Mutex<Index>,
@@ -26,6 +33,11 @@ pub(super) struct Snapshot {
 pub struct Page {
     pub(super) first: usize,
     pub(super) lines: Arc<[String]>,
+}
+
+pub(super) struct ResolvedEntry {
+    pub(super) index: usize,
+    pub(super) timestamp: Option<DateTime<Utc>>,
 }
 
 impl Snapshot {
@@ -43,9 +55,10 @@ impl Snapshot {
     pub(super) fn reopen(
         file: File,
         start: u64,
-        entry: Option<usize>,
+        dropped: usize,
+        location: Option<LogLocation>,
         cancel: &TransferCancel,
-    ) -> Result<Self> {
+    ) -> Result<(Self, Option<ResolvedEntry>)> {
         let index = Index::build_log_range(Arc::new(file), start, || {
             anyhow::ensure!(
                 !cancel.is_cancelled(),
@@ -53,13 +66,39 @@ impl Snapshot {
             );
             Ok(())
         })?;
-        Self::prepare(index, entry, cancel)
+        let len = index.stats().lines;
+        ensure!(
+            dropped.checked_add(len).is_some(),
+            "The SSH log snapshot line count is out of range"
+        );
+        let entry = match location {
+            None => None,
+            Some(LogLocation::Line(number)) => {
+                let index = log_text::original_line_index(Some(number.get()), dropped, len)
+                    .map_err(anyhow::Error::msg)?;
+                Some(ResolvedEntry {
+                    index,
+                    timestamp: None,
+                })
+            }
+            Some(LogLocation::Time(requested)) => {
+                let (index, timestamp) =
+                    time_lookup::find_entry(&mut index.reader()?, requested, cancel)?;
+                Some(ResolvedEntry {
+                    index,
+                    timestamp: Some(timestamp),
+                })
+            }
+        };
+        Ok((
+            Self::prepare(index, entry.as_ref().map(|entry| entry.index), cancel)?,
+            entry,
+        ))
     }
 
     fn prepare(index: Index, entry: Option<usize>, cancel: &TransferCancel) -> Result<Self> {
         let stats = index.stats();
         let first = if let Some(entry) = entry {
-            ensure!(entry < stats.lines, "The saved log entry is out of range");
             entry.saturating_sub(MATCH_CONTEXT)
         } else {
             stats.lines.saturating_sub(PAGE_LINES)
@@ -81,6 +120,20 @@ impl Snapshot {
         read_page(&index, first, cancel)
     }
 
+    pub(super) fn page_at_time(
+        &self,
+        time: DateTime<Utc>,
+        cancel: &TransferCancel,
+    ) -> Result<(usize, Page)> {
+        let index = self
+            .index
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Log index unavailable"))?;
+        let (line, _) = time_lookup::find_entry(&mut index.reader()?, time, cancel)?;
+        let page = read_page(&index, line.saturating_sub(log_text::LINE_CONTEXT), cancel)?;
+        Ok((line, page))
+    }
+
     pub(super) fn find(
         &self,
         query: &Query,
@@ -93,8 +146,7 @@ impl Snapshot {
             .lock()
             .map_err(|_| anyhow::anyhow!("Log index unavailable"))?;
         let mut matches = Matches {
-            words: vec![0; self.len.div_ceil(WORD_BITS)],
-            count: 0,
+            lines: MatchLines::new(self.len),
             pattern,
         };
         index.visit_lines(0..self.len, LINE_LIMIT, cancel, |line, bytes, clipped| {
@@ -103,12 +155,32 @@ impl Snapshot {
                     .pattern
                     .is_match(&timestamps.for_line(&log_line(bytes)))
             {
-                matches.words[line / WORD_BITS] |= 1 << (line % WORD_BITS);
-                matches.count += 1;
+                matches.lines.insert(line);
             }
             Ok(())
         })?;
         Ok(matches)
+    }
+
+    pub(super) fn visit_matching_lines(
+        &self,
+        cursors: impl Iterator<Item = Cursor>,
+        cancel: &TransferCancel,
+        mut visit: impl FnMut(Cursor, &str) -> Result<()>,
+    ) -> Result<()> {
+        let index = self
+            .index
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Log index unavailable"))?;
+        for cursor in cursors {
+            let line = cursor.line;
+            ensure!(line < self.len, "The matching log line is unavailable");
+            index.visit_lines(line..line + 1, LINE_LIMIT, cancel, |_, bytes, clipped| {
+                ensure!(!clipped, "A matching log line was shortened");
+                visit(cursor, &log_line(bytes))
+            })?;
+        }
+        Ok(())
     }
 
     pub(super) fn write(
@@ -145,7 +217,7 @@ impl Snapshot {
                 LINE_LIMIT,
                 &TransferCancel::default(),
                 |line, bytes, clipped| {
-                    if matches.contains(line) {
+                    if matches.lines.contains(line) {
                         ensure!(!clipped, "A matching log line was shortened");
                         let text = log_line(bytes);
                         writeln!(
@@ -160,64 +232,46 @@ impl Snapshot {
                 },
             )
             .map_err(io::Error::other)?;
-        if written != matches.count {
+        if written != matches.lines.len() {
             return Err(io::Error::other("The original log matches are unavailable"));
         }
         Ok(())
     }
+
+    pub(super) fn write_match_context(
+        &self,
+        output: &mut MatchContext<'_, impl Write>,
+        matches: &Matches,
+        timestamps: TimestampFormat,
+        dropped: usize,
+    ) -> io::Result<()> {
+        let index = self
+            .index
+            .lock()
+            .map_err(|_| io::Error::other("Log index unavailable"))?;
+        index
+            .visit_lines(
+                0..self.len,
+                LINE_LIMIT,
+                &TransferCancel::default(),
+                |line, bytes, clipped| {
+                    let text = log_line(bytes);
+                    output.push(
+                        dropped + line + 1,
+                        &timestamps.for_line(&text),
+                        matches.lines.contains(line),
+                        clipped,
+                    )?;
+                    Ok(())
+                },
+            )
+            .map_err(io::Error::other)
+    }
 }
 
 pub struct Matches {
-    // A broad search can match every line. Keep one bit per line and recover
-    // the byte offset only for the match currently being displayed.
-    words: Vec<u64>,
-    pub(super) count: usize,
+    pub(super) lines: MatchLines,
     pub(super) pattern: Regex,
-}
-
-impl Matches {
-    fn contains(&self, line: usize) -> bool {
-        self.words
-            .get(line / WORD_BITS)
-            .is_some_and(|word| word & (1 << (line % WORD_BITS)) != 0)
-    }
-
-    pub(super) fn first(&self) -> Option<usize> {
-        self.next_from(0)
-    }
-
-    pub(super) fn adjacent(&self, line: usize, forward: bool) -> Option<usize> {
-        if forward {
-            return self.next_from(line + 1);
-        }
-        let before = line.checked_sub(1)?;
-        let block = before / WORD_BITS;
-        let mask = u64::MAX >> (WORD_BITS - 1 - before % WORD_BITS);
-        let word = self.words[block] & mask;
-        if word != 0 {
-            return Some(block * WORD_BITS + (WORD_BITS - 1 - word.leading_zeros() as usize));
-        }
-        self.words[..block]
-            .iter()
-            .rposition(|word| *word != 0)
-            .map(|block| {
-                block * WORD_BITS + (WORD_BITS - 1 - self.words[block].leading_zeros() as usize)
-            })
-    }
-
-    fn next_from(&self, start: usize) -> Option<usize> {
-        let block = start / WORD_BITS;
-        let word = self.words.get(block)? & (u64::MAX << (start % WORD_BITS));
-        if word != 0 {
-            return Some(block * WORD_BITS + word.trailing_zeros() as usize);
-        }
-        let next = block + 1;
-        self.words[next..]
-            .iter()
-            .position(|word| *word != 0)
-            .map(|offset| next + offset)
-            .map(|block| block * WORD_BITS + self.words[block].trailing_zeros() as usize)
-    }
 }
 
 fn read_page(index: &Index, first: usize, cancel: &TransferCancel) -> Result<Page> {
@@ -278,15 +332,15 @@ mod tests {
             match_case: true,
         };
         let matches = snapshot.find(&query, TimestampFormat::Windows, &cancel)?;
-        assert_eq!(matches.count, 4);
-        assert_eq!(matches.first(), Some(63));
-        assert_eq!(matches.adjacent(63, true), Some(64));
-        assert_eq!(matches.adjacent(64, true), Some(516_129));
-        assert_eq!(matches.adjacent(516_129, true), Some(LINES - 1));
-        assert_eq!(matches.adjacent(LINES - 1, true), None);
-        assert_eq!(matches.adjacent(516_129, false), Some(64));
-        assert_eq!(matches.adjacent(64, false), Some(63));
-        assert_eq!(matches.adjacent(63, false), None);
+        assert_eq!(matches.lines.len(), 4);
+        assert_eq!(matches.lines.first(), Some(63));
+        assert_eq!(matches.lines.adjacent(63, true), Some(64));
+        assert_eq!(matches.lines.adjacent(64, true), Some(516_129));
+        assert_eq!(matches.lines.adjacent(516_129, true), Some(LINES - 1));
+        assert_eq!(matches.lines.adjacent(LINES - 1, true), None);
+        assert_eq!(matches.lines.adjacent(516_129, false), Some(64));
+        assert_eq!(matches.lines.adjacent(64, false), Some(63));
+        assert_eq!(matches.lines.adjacent(63, false), None);
         cancel.cancel();
         assert!(
             snapshot

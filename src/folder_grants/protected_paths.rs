@@ -73,6 +73,15 @@ fn protected_optional(path: &Path) -> Result<Option<Vec<u16>>> {
 }
 
 pub(super) fn check(root: &FolderRoot, scope: &FolderScope) -> Result<()> {
+    let executable = std::env::current_exe().ok();
+    check_paths(root, scope, executable.as_deref().and_then(Path::parent))
+}
+
+fn check_paths(
+    root: &FolderRoot,
+    scope: &FolderScope,
+    executable_dir: Option<&Path>,
+) -> Result<()> {
     let selected =
         volume_path(root.directory_handle()).context("Checking the selected writable folder")?;
     // A first grant may precede creation of the permissions store. Establish
@@ -123,8 +132,7 @@ pub(super) fn check(root: &FolderRoot, scope: &FolderScope) -> Result<()> {
     }
     // Protect the directory containing the running executable against DLL/binary
     // planting when --profiles resides outside the install directory.
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(exe_dir) = exe.parent()
+    if let Some(exe_dir) = executable_dir
         && let Some(exe_resolved) =
             protected_optional(exe_dir).context("Checking the w11term executable directory")?
         && overlaps(&selected, &exe_resolved)?
@@ -176,8 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn writable_selection_excludes_catalog_parent_even_through_hardlink_and_blocks_exe_dir()
-    -> Result<()> {
+    fn writable_selection_excludes_catalog_parent_even_through_hardlink() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let data = temp.path().join("State");
         let real_dir = temp.path().join("Dotfiles");
@@ -204,19 +211,35 @@ mod tests {
         // A subdirectory strictly below the catalog's parent does not expose
         // profiles.json or its sibling lock/temp files and remains shareable.
         check(&FolderRoot::open(&work_sub)?, &scope)?;
+        Ok(())
+    }
 
-        if let Ok(exe) = std::env::current_exe()
-            && let Some(exe_dir) = exe.parent()
-        {
-            let root = FolderRoot::open(exe_dir)?;
+    #[test]
+    fn writable_selection_protects_the_executable_directory() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let install = temp.path().join("Install");
+        let bin = install.join("bin");
+        let resources = bin.join("Resources");
+        let work = temp.path().join("Work");
+        let config = temp.path().join("Config");
+        std::fs::create_dir_all(&resources)?;
+        std::fs::create_dir(&work)?;
+        std::fs::create_dir(&config)?;
+        let catalog = config.join("profiles.json");
+        std::fs::write(&catalog, b"{}")?;
+        let scope = FolderScope::new(catalog, "pilot".into(), temp.path().join("State"));
+
+        for blocked in [&install, &bin, &resources] {
+            let root = FolderRoot::open(blocked)?;
             assert!(
-                check(&root, &scope)
+                check_paths(&root, &scope, Some(&bin))
                     .unwrap_err()
                     .to_string()
-                    .contains("Write access would expose"),
-                "executable directory must be protected"
+                    .contains("Write access would expose w11term's executable directory"),
+                "{blocked:?}"
             );
         }
+        check_paths(&FolderRoot::open(&work)?, &scope, Some(&bin))?;
         Ok(())
     }
 }

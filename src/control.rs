@@ -107,6 +107,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after_range: Option<crate::ssh::health::log_snapshot::capture::Bounds>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_seconds: Option<std::num::NonZeroU64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         after_pane: Option<std::num::NonZeroU64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after_connection_generation: Option<std::num::NonZeroU64>,
@@ -406,6 +408,10 @@ pub enum Request {
     OpenDiagnostic {
         window_id: WindowId,
         artifact: Artifact,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<std::num::NonZeroUsize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_time: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         compare_with: Vec<PathBuf>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1690,6 +1696,7 @@ impl Registry {
                 after,
                 before_range,
                 after_range,
+                first_seconds,
                 after_pane,
                 after_connection_generation,
                 after_unit,
@@ -1713,6 +1720,7 @@ impl Registry {
                             range: after_range,
                         },
                     ],
+                    first_seconds,
                     severity,
                     output_file,
                 )
@@ -2186,6 +2194,8 @@ impl Registry {
             Request::OpenDiagnostic {
                 window_id,
                 artifact,
+                line,
+                at_time,
                 compare_with,
                 working_report,
                 failing_report,
@@ -2199,7 +2209,11 @@ impl Registry {
                         syscall: [working_report, failing_report],
                         capture: [before_report, after_report],
                     },
-                )?;
+                )?
+                .with_log_location(crate::options::LogLocation::from_args(
+                    line,
+                    at_time.as_deref(),
+                )?)?;
                 let ui = self.window_ui(window_id)?;
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::OpenDiagnostic { launch, reply });
@@ -3244,6 +3258,10 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             }
             | Request::CompareSshServiceRuns {
                 after_range: Some(_),
+                ..
+            }
+            | Request::CompareSshServiceRuns {
+                first_seconds: Some(_),
                 ..
             } => 180,
             Request::CompareSshServiceRuns { .. } => TIMEOUT.as_secs() + 35,

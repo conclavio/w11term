@@ -563,6 +563,16 @@ Choose **Follow tail** to refresh about once a second and keep new output in vie
 
 Choose **Open full log…** from the file actions, search results, or a paused tail. It opens on the newest page with selectable monospace text, aligned line numbers, and color for common timestamps and severity labels. A leading ISO timestamp with an explicit offset is shown in the client’s Windows time zone, using the offset in effect on that date. Clear **Windows local timestamps** to view the original timestamp. **Find** searches the timestamps as displayed and supports regex and case matching. **Previous match** and **Next match** jump between matching lines.
 
+After finding a match, choose **Save matches…** beside **Find** to write a local UTF-8 report. It includes the SSH endpoint, remote path, search options, and matching lines from every page with their original line numbers. The report uses the selected timestamp format and the snapshot available when the save dialog opens. It records any lines skipped by the 64 KiB search limit.
+
+Choose **Show matches** to browse the captured file's matching lines. Select a line to see its surrounding entries, then choose **Back to matches** to return to the same results page. **Save with context…** includes nearby entries for the whole search. Resuming follow clears the list so a later search uses the new capture.
+
+Enter a line number next to the displayed range and choose **Go to line** to highlight that line. An out-of-range number leaves the current page visible and reports the available range. Like paging or searching, jumping to a line pauses follow.
+
+Enter an incident time and choose **Go to time** to highlight the earliest captured timestamp at or after that instant. Use a Windows-local time such as `2026-06-30 17:05` or include a UTC offset to distinguish repeated local times. The jump searches the captured text and pauses follow.
+
+Choose **Copy log entry** when a line is highlighted to copy the SSH endpoint, remote path, original line number, and displayed entry as plain text.
+
 Choose **Follow log** to jump to the end and read appended bytes as the log grows. **Pause follow** keeps your current position while checks for new output continue. Paging or searching also pauses follow. A shorter file or a changed byte sample at the saved boundaries marks a log change. Resuming follow after such a change opens the current file and restarts line numbering. The viewer uses a temporary local file and supports up to 256 MiB. Very long lines are shortened for display, and lines over 64 KiB are skipped during search. The lightweight **Follow tail** view continues to work for larger files.
 
 Choose **Properties…** on a file, folder or symbolic link to read its current metadata. The dialog shows the remote path, entry type, size in bytes, octal permissions, numeric owner and group, and modification and access times in the Windows time zone. Unreported fields are marked **Not reported**. For a symbolic link, the dialog shows the link’s own attributes and asks the server for its target path. This also works for a dangling link.
@@ -1110,13 +1120,17 @@ Choose **Journal for this invocation** to see entries from the selected service 
 
 Use `w11term-cli ssh-health-service-runs --pane ID --service UNIT` to discover recent invocation IDs without opening SSH Health. Pass a returned ID and connection generation to `ssh-health-log` to capture that run. [Service run discovery](CONTROL.md#list-systemd-service-runs)
 
-Use `w11term-cli compare-ssh-service-runs` with two invocation IDs to save a `.w11log` comparison for offline inspection. Add `--after-pane` to compare against a second connected host and `--after-service` when its systemd unit has a different name. Set an independent journal window for either side with its `--before-from` and `--before-until` or `--after-from` and `--after-until` options. [Live comparison options](CONTROL.md#compare-live-systemd-service-runs)
+Use `w11term-cli compare-ssh-service-runs` with two invocation IDs to save a `.w11log` comparison for offline inspection. Add `--after-pane` to compare against a second connected host and `--after-service` when its systemd unit has a different name. Use `--first 1m` to match windows from each run's first listed journal second. Set independent windows with `--before-from` and `--before-until` or `--after-from` and `--after-until`. [Live comparison options](CONTROL.md#compare-live-systemd-service-runs)
 
 Choose **Recent service runs** to open an earlier invocation’s journal. The picker lists up to 20 runs with journal times in the Windows client’s time zone and shows the offset in effect at each timestamp. On hosts without a usable invocation list, it groups the latest 2,048 journal records and labels those times as observations. Select a run to open its journal, then choose **Back to service runs** to return to the picker. [journalctl invocation listing](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)
 
 Select runs as **Before** and **After**, then choose **Compare run journals** to read up to 200 recent entries from each invocation. When two or more runs are available, the picker starts with the preceding and latest recorded runs. Choose a severity cutoff to apply it to both queries before capture. The SSH log comparison records each exact invocation ID and cutoff and supports opening original entries and saving a reopenable comparison. **Back to service runs** restores the run order, windows, and cutoff.
 
 Choose **Before time window…** or **After time window…** to capture that side over a specific period. The editor starts with the selected run's observed journal span. The start is inclusive and the end is exclusive. Times use the Windows client's time zone, and an explicit offset distinguishes a repeated hour. You can combine a window with recent entries or compare two windows from one invocation. **Use recent Before entries** and **Use recent After entries** reset each side independently.
+
+With two distinct runs selected, choose **Match run windows…** to set both sides to the same elapsed duration from each run's first listed journal second. Choose 30 seconds or 1, 5, or 15 minutes, then review both windows before comparing. Each window remains editable. If journal retention or the bounded run scan excluded earlier records, the first listed entry can occur after the service started.
+
+When both captures have a time window, choose **First-entry timing changes** to see which messages first appeared earlier or later in their own window, even when the counts match. **Largest timing shift first** ranks them by the magnitude of the shift. Expand a row to open the original entries. Timing uses the first captured entry with its original line number and requires a recognized timestamp on that entry in both windows.
 
 In **After SSH pane**, select a connected Linux SSH pane in the same window to compare against another host. The picker loads runs for the same unit. Choose **Find peer services** to search the peer's loaded and installed service instances by name, state, or description. Selecting a result loads its runs. You can also enter an exact name in **After service unit** and choose **Load peer service runs**. Pick the After run and compare. The result shows both SSH endpoints. Returning to the picker restores both choices, and a peer reconnect requires loading its runs again.
 
@@ -1156,7 +1170,21 @@ Use the **Save log snapshot** button next to **Time range…** to write a UTF-8 
 
 After **Find** returns results, choose **Save matches…** beside the match count to save only the matching lines from the whole search. The text report includes the source, search options, and the line numbers and timestamp format shown in the viewer. This also works when searching a saved snapshot offline.
 
-Reopen the report from **Diagnostics overview → Open saved diagnostic…**, **Recent files**, or with `w11term --open-health-log PATH`. The read-only viewer indexes the exported text and can search the full snapshot offline. By default it displays timestamps in the viewing machine’s Windows time zone. Clear **Windows local timestamps** to see the exact timestamps saved in the file.
+Choose **Show matches** to browse the matching lines by page in SSH Health or in a saved snapshot. Select a result to open its original log context. **Back to matches** returns to the same results page. Line numbers include earlier dropped entries, and changing the search or timestamp display clears the results.
+
+From the results list, **Save with context…** exports the whole search with up to three lines before and after each match. The UTF-8 report labels each row as a match or context and includes overlapping lines once. Surrounding text over 2 KiB is marked as shortened. Matching rows keep their full captured text, and all rows use the selected timestamp display.
+
+Use **Go to line** to return to an original line number from an export. SSH Health and saved snapshots use the displayed line numbers, including the original numbering when earlier live output was dropped.
+
+Use **Go to time** beside the log navigation controls in SSH Health and saved logs. It resolves the timestamp across the whole capture and leaves the current page visible when no entry qualifies.
+
+Choose **Copy log entry** when a line is highlighted to copy the SSH endpoint, source, original line number, and displayed entry as plain text. For saved snapshots, the copied reference also includes the local path.
+
+Reopen the report from **Diagnostics overview → Open saved diagnostic…**, **Recent files**, or with `w11term --open-health-log PATH`. Add `--line N` to open a saved snapshot at an original line number from a report. The read-only viewer indexes the exported text and can search the full snapshot offline. By default it displays timestamps in the viewing machine’s Windows time zone. Clear **Windows local timestamps** to see the exact timestamps saved in the file.
+
+Use `w11term --open-health-log journal.txt --at-time '2026-11-01T01:30:00-07:00'` to open the earliest timestamped entry at or after an incident time. Include a UTC offset to distinguish repeated local times. With no offset, the command interprets the date and time in the Windows time zone. [Saved-log launch and receipt](CONTROL.md#open-ssh-diagnostics)
+
+Use `w11term-cli search-ssh-log journal.txt --regex 'request .* failed'` to search a saved snapshot without opening a window. It returns matching lines as JSON with the original line numbers you can pass to `--line`. Add `--context 3` to include nearby entries in the reply. [Saved log search options](CONTROL.md#search-a-saved-ssh-log)
 
 Use **Compare saved diagnostics…** to open two SSH log snapshots as Before and After. The comparison groups identical messages after removing valid leading timestamps and shows new messages, missing messages, and changes in frequency. Choose **All changes** in the category picker to search all three types together. That view labels each result by how it changed. **Filter messages** searches every page in the selected view and defaults to case-insensitive literal matching. Select **Regex** or **Match case**, then choose **Apply**. Clear the field and apply again to see every result. Expand a message and choose **Open Before** or **Open After** to highlight its first occurrence in the original snapshot, with surrounding entries. **Back** restores the same comparison page, category, filter, and expanded message. The capture summaries show the source, time range, and any dropped, shortened, or oversized lines. Diagnostics keeps the pair in recent comparisons. You can also launch `w11term --open-health-log BEFORE --compare-with AFTER`.
 

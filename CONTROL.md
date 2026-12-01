@@ -1797,6 +1797,12 @@ Choose **Save reopenable process storage comparison…** on either comparison vi
 
 For a text report from **Save log snapshot**, use `open-diagnostic --window ID --kind health-log --file PATH` or launch `w11term --open-health-log PATH`. The read-only viewer restores the saved scope, pages through the captured log offline, and supports literal or regex search.
 
+Add `--line N` to either command to open one SSH log snapshot at a specific original line. Numbering includes any earlier entries dropped from retained live output. The control request uses a positive integer `line` and echoes the resolved line in a successful reply. If the requested line is unavailable, the command fails with the available range. Open a single snapshot when specifying a line.
+
+Use `--at-time TIME` with either command to open the earliest captured timestamp at or after that instant. The lookup uses absolute timestamps, even when entries are out of order. Equal timestamps select the first entry in file order. Use RFC 3339 or Windows-local `YYYY-MM-DD HH:MM[:SS]`. Include an offset when the local hour repeats. The command skips entries without a recognized leading timestamp and offset, and fails if the snapshot has no qualifying entry.
+
+Send the time as the optional `at_time` string on a direct control request. Specify one snapshot and choose between `line` and `at_time`. A successful timed open returns the resolved original `line` and its `timestamp` in RFC 3339 with the Windows client's offset at that instant.
+
 For a reopenable SSH log comparison saved as one `.w11log` file, use `open-diagnostic --window ID --kind health-log-comparison --file PATH` or launch `w11term --open-health-log-comparison PATH`. The control reply reports `comparison: true`. The file includes both original snapshots in the saved Before and After order.
 
 For a Linux triage comparison bundle, use `open-diagnostic --window ID --kind triage-comparison-bundle --file PATH` or launch `w11term --open-triage-comparison PATH`. The control reply reports `comparison: true`.
@@ -1847,10 +1853,19 @@ w11term-cli compare-ssh-service-runs --pane 4 --service worker.service `
   --output-file repeated-hour.w11log
 ```
 
-The command saves a new `.w11log` bundle atomically once both captures succeed. Its JSON receipt includes `pane`, `connection_generation`, `unit`, `before`, `after`, `after_pane`, `after_connection_generation`, `after_unit`, `severity`, and the absolute `path`. The bundle records each SSH endpoint and can be opened in Diagnostics or checked offline with `compare-ssh-logs` and `check-ssh-logs`.
+Use `--first 1m` to capture equal-length windows starting at each invocation's first listed journal second. Durations accept positive whole seconds, minutes, hours, or days, such as `30s`, `5m`, or `1h`. Both invocations must appear in the bounded listings returned by `ssh-health-service-runs`. Journal retention or the listing scan can make the first listed entry later than the service start. For older invocations outside the listing, use explicit windows. Use either `--first` or explicit bounds.
+
+```powershell
+w11term-cli compare-ssh-service-runs --pane 4 --service worker.service `
+  --before 0123456789abcdef0123456789abcdef --after ffffffffffffffffffffffffffffffff `
+  --first 1m --output-file worker-startup.w11log
+w11term-cli check-ssh-logs worker-startup.w11log --filter 'dependencies ready' --max-delay-ms 250 --max-missing 0
+```
+
+The command saves a new `.w11log` bundle atomically once both captures succeed. Its JSON receipt includes `pane`, `connection_generation`, `unit`, `before`, `after`, `after_pane`, `after_connection_generation`, `after_unit`, `severity`, and the absolute `path`. For `--first`, it also includes `first_seconds` and the resolved `before_range` and `after_range`. The bundle records each SSH endpoint and can be opened in Diagnostics or checked offline with `compare-ssh-logs` and `check-ssh-logs`.
 The receipt includes `before_range` or `after_range` for each side with an explicit window. The saved comparison displays that side's bounds in the Windows client's time zone.
 
-The direct request uses `verb: "compare-ssh-service-runs"`, `pane`, `unit`, `before`, `after`, and an absolute `output_file`. It also accepts `connection_generation`, `after_pane`, `after_connection_generation`, `after_unit`, and `severity`, which defaults to `all`. Use optional `before_range` and `after_range` objects with `from` and `before` in absolute Unix seconds.
+The direct request uses `verb: "compare-ssh-service-runs"`, `pane`, `unit`, `before`, `after`, and an absolute `output_file`. It also accepts `connection_generation`, `after_pane`, `after_connection_generation`, `after_unit`, and `severity`, which defaults to `all`. Use optional `before_range` and `after_range` objects with `from` and `before` in absolute Unix seconds. For matched windows, send a positive `first_seconds` and omit both explicit ranges.
 
 #### Capture SSH log snapshots
 
@@ -1878,6 +1893,25 @@ w11term-cli ssh-health-log --pane 4 --connection-generation 2 --command-id 37 --
 
 The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connection_generation`, an absolute `output_file`, and `options`. The `options.source` object has a `kind` of `journal`, `service`, or `container`. The `service` source requires `unit` and accepts optional `invocation`. The `container` source requires `id`. Both journal sources accept optional `boot` and `severity`. The optional `options.range` object takes absolute Unix seconds in `from` and `before`. The CLI resolves `--last` and `--today` into this same object. To use a command, pass `command_id` and `connection_generation` on the request and omit `options.range`. The optional `options.original_timestamps` defaults to false.
 
+#### Search a saved SSH log
+
+`w11term-cli search-ssh-log SNAPSHOT [--regex] [--match-case] [--original-timestamps] [--after-line N] [--limit N] [--context N] [--] TEXT` reads one saved SSH log offline. It searches the same text as the viewer, using case-insensitive literal matching and the Windows client's local time zone by default. Use `--original-timestamps` to search the timestamps as saved in the file. Use `--` before search text that starts with `--`.
+
+```powershell
+$search = w11term-cli search-ssh-log journal.txt --regex 'request .* failed' | ConvertFrom-Json
+if ($search.result.match_count -gt 0) {
+    w11term --open-health-log journal.txt --line $search.result.matches[0].line
+}
+```
+
+The JSON reply's `result` gives the source `endpoint` and `source`, `retained_lines`, `dropped_lines`, and `shortened` from the saved capture. `oversized_lines` counts the retained lines over the viewer's 64 KiB search limit. Those lines are skipped. Each row in `matches` has `line` and `text`. Line numbers include any earlier dropped live lines. The rows run in original file order.
+
+`match_count` counts all matching lines after the optional exclusive `--after-line` cursor. The response returns up to 50 rows by default. Set `--limit` between 1 and 200. If more rows remain, pass `next_after_line` as `--after-line` with the same file and search options. Otherwise the cursor is null. A search with zero matches exits successfully. Input and read errors exit with code 1 and a JSON error on stderr.
+
+Use `--context N` to include 1 to 20 lines before and after each returned match. The optional `context` array contains excerpts with `first_line`, `last_line`, and ordered `lines`. Excerpts on the same results page are combined when they overlap or touch. Each line includes `line`, `text`, `matched`, and `shortened`. Only matches returned in this page's `matches` array have `matched: true`. Surrounding lines can extend across the paging cursor and may reappear on another page. Excerpts stop at the edges of the capture.
+
+Excerpt text uses the selected timestamp format and is limited to 2 KiB per line, with an ellipsis and `shortened: true` if clipped. Lines over the search limit can appear as shortened context. The `matches` array and `next_after_line` keep their usual format. A search without matches returns an empty `context` array when requested.
+
 #### SSH log comparison JSON
 
 Generate the same report without a running window using `w11term-cli compare-ssh-logs BEFORE AFTER` or `w11term-cli compare-ssh-logs ARCHIVE`. Output goes to stdout by default. `--output-file PATH` saves a new file atomically and prints a JSON receipt. Exit code `1` reports errors on stderr.
@@ -1886,11 +1920,13 @@ Generate the same report without a running window using `w11term-cli compare-ssh
 w11term-cli compare-ssh-logs before.txt after.txt --filter 'request .* failed' --regex --category all --sort change --output-file report.json
 ```
 
-Use `--category all|new|missing|frequency`, `--sort message|change`, and `--filter TEXT` with optional `--regex` and `--match-case` to select rows. A saved bundle supplies its grouping rule. `--group-regex PATTERN` applies a rule to either input form, and `--clear-grouping` clears an archive's rule. `--swap` exchanges Before and After before applying the category and reporting signed deltas.
+Use `--category all|new|missing|frequency|timing`, `--sort message|change`, and `--filter TEXT` with optional `--regex` and `--match-case` to select rows. A saved bundle supplies its grouping rule. `--group-regex PATTERN` applies a rule to either input form, and `--clear-grouping` clears an archive's rule. `--swap` exchanges Before and After before applying the category and reporting signed deltas.
 
 Select **JSON report** when exporting all changes or current results from the log comparison. The report has `kind` equal to `w11term-ssh-log-comparison` and an integer `version` of `1`. Its `metadata` contains the Before and After source names and capture coverage, totals for the comparison, the applied grouping regex if present, and the export scope, sort order, and filter.
 
-Each entry in `rows` contains `category`, `message`, numeric `before_count` and `after_count`, and a signed numeric `delta` equal to After minus Before. `before_line` and `after_line` are the first original line numbers, or `null` where the message is absent. Category values are `new`, `missing`, and `frequency`. Time range endpoints use ISO 8601 timestamps with the viewing machine’s Windows offsets. **Export current results** includes every matching page in the displayed order.
+Each entry in `rows` contains `category`, `message`, numeric `before_count` and `after_count`, and a signed numeric `delta` equal to After minus Before. `before_line` and `after_line` are the first original line numbers, or `null` where the message is absent. Count-change category values are `new`, `missing`, and `frequency`. Time range endpoints use ISO 8601 timestamps with the viewing machine’s Windows offsets. **Export current results** includes every matching page in the displayed order.
+
+Use `--category timing` on two ranged captures for messages whose first captured occurrence moved, including messages with the same count. `--sort change` sorts this category by the absolute timing shift. Timing rows have category `timing`; `first_entry_timing` gives `before_ms` and `after_ms` measured from the start of their respective windows, and signed `delta_ms` equal to After minus Before. Both first entries must have recognized timestamps inside their windows. The default report keeps count changes in `rows` and includes a separate `timing_rows` array for two ranged inputs. Count-change rows also include `first_entry_timing` when both paired timestamps are available.
 
 #### Save an SSH log comparison bundle
 
@@ -1911,10 +1947,13 @@ Use `w11term-cli check-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle. Use `-
 
 ```powershell
 w11term-cli check-ssh-logs before.txt after.txt --filter '^ERROR' --regex --max-new 0 --max-increase 2 --output-file check.json
+w11term-cli check-ssh-logs worker-runs.w11log --filter 'dependencies ready' --max-delay-ms 250 --max-missing 0
 w11term-cli check-ssh-logs deploy.w11log --filter '^deployment ready' --regex --max-missing 0 --max-decrease 0
 ```
 
 The versioned `w11term-ssh-log-check` report records the outcome, each limit and observed value, source coverage, and the largest increase with its original line numbers. When a missing-message or decrease limit is requested and a matching count went down, `largest_decrease` gives the message, counts, decrease, and first original line numbers. The After line is `null` if the message disappeared. Exit code `0` passes, `2` means a limit was exceeded, and `1` means the check was inconclusive or an error occurred. If either snapshot reports dropped or shortened lines, or the comparison skips oversized entries, the default outcome is inconclusive. Use `--allow-partial` to apply the limits to the captured rows with the coverage details still present.
+
+Use `--max-delay-ms N` to limit how much later a shared message first appears in After, measured from the start of each capture window. The limit is inclusive and accepts zero. Use `--max-missing` alongside it to catch messages that disappear. The timing check needs two ranged captures and at least one matching shared message with valid first-entry timestamps in both windows. It is inconclusive by default if a matching shared message has an unusable first-entry timestamp. `--allow-partial` applies the budget to the measurable messages when at least one remains. The JSON `first_entry_timing` object reports timing coverage and the largest positive delay with both original line numbers and their elapsed times. The observed value is zero if all measurable messages appeared at the same time or earlier in After, and `null` when timing could not be measured.
 
 Add `--compare-with AFTER` to either command to compare two saved SSH logs offline. The comparison shows new and missing messages and frequency changes after removing valid leading timestamps.
 

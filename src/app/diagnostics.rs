@@ -103,9 +103,21 @@ impl ControlOpen {
     }
 
     pub(super) fn finish<T>(&mut self, ticket: &Arc<()>, result: &Result<Option<T>, String>) {
-        if let Some(open) = self.0.take_if(|open| Arc::ptr_eq(&open.ticket, ticket)) {
+        self.finish_with(ticket, result, |_, _| {});
+    }
+
+    pub(super) fn finish_with<T>(
+        &mut self,
+        ticket: &Arc<()>,
+        result: &Result<Option<T>, String>,
+        complete: impl FnOnce(&mut serde_json::Value, &T),
+    ) {
+        if let Some(mut open) = self.0.take_if(|open| Arc::ptr_eq(&open.ticket, ticket)) {
             let reply = match result {
-                Ok(Some(_)) => Ok(open.receipt),
+                Ok(Some(value)) => {
+                    complete(&mut open.receipt, value);
+                    Ok(open.receipt)
+                }
                 Ok(None) => Err("Opening the diagnostic was canceled".into()),
                 Err(error) => Err(error.clone()),
             };
@@ -581,13 +593,14 @@ impl TerminalApp {
             let _ = reply.send(Err("The diagnostic viewer did not start loading".into()));
             return;
         };
+        let receipt = serde_json::json!({
+            "window_id": self.registry.window_id(),
+            "kind": kind,
+            "comparison": comparison,
+        });
         self.diagnostic_control.0 = Some(PendingOpen {
             ticket,
-            receipt: serde_json::json!({
-                "window_id": self.registry.window_id(),
-                "kind": kind,
-                "comparison": comparison,
-            }),
+            receipt,
             reply,
         });
     }
@@ -599,6 +612,9 @@ impl TerminalApp {
     ) {
         match launch {
             DiagnosticLaunch::Open(artifact) => self.open_diagnostic_artifact(&artifact, ctx),
+            DiagnosticLaunch::HealthLogAt { path, location } => {
+                self.open_saved_health_log(path, Some(location), ctx)
+            }
             DiagnosticLaunch::Compare { before, after } => {
                 self.compare_saved_diagnostics(&before, &after, ctx)
             }
@@ -997,7 +1013,7 @@ impl TerminalApp {
             (Kind::HealthProcessStorageComparison, [path]) => {
                 self.open_archived_process_storage_comparison(path.clone(), ctx)
             }
-            (Kind::HealthLog, [path]) => self.open_saved_health_log(path.clone(), ctx),
+            (Kind::HealthLog, [path]) => self.open_saved_health_log(path.clone(), None, ctx),
             (Kind::HealthLogComparison, [path]) => {
                 self.open_archived_health_log_comparison(path.clone(), ctx);
             }

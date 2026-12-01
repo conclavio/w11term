@@ -2,7 +2,8 @@ use super::*;
 use crate::ssh::{
     CaptureStop, TriageReport, TriageTarget,
     health::{
-        InvocationId, JournalSeverity, ProcessScope, ServiceUnit, Target as HealthTarget,
+        InvocationId, JournalSeverity, LogRange, ProcessScope, ServiceRunList, ServiceUnit,
+        Target as HealthTarget,
         log_snapshot::{
             capture as health_log,
             comparison::{CaptureRequest, CaptureSource, save_journal_archive},
@@ -11,7 +12,7 @@ use crate::ssh::{
     },
     triage::{cpu_profile::Recording, diagnostic_destination},
 };
-use chrono::{Local, SecondsFormat};
+use chrono::{Local, SecondsFormat, TimeDelta};
 use std::{
     io::Write,
     num::{NonZeroU32, NonZeroU64},
@@ -28,6 +29,51 @@ pub(super) struct ServiceRunSelection<'a> {
     pub unit: &'a str,
     pub invocation: &'a str,
     pub range: Option<health_log::Bounds>,
+}
+
+fn first_service_run_window(
+    list: &ServiceRunList,
+    invocation: &InvocationId,
+    duration: TimeDelta,
+) -> Result<LogRange> {
+    let run = list
+        .runs
+        .iter()
+        .find(|run| run.id == *invocation)
+        .with_context(|| {
+            format!(
+                "Invocation {} is absent from the bounded service-run listing. Supply explicit capture windows to compare an older invocation.",
+                invocation.as_str()
+            )
+        })?;
+    LogRange::starting_at(run.first, duration)
+}
+
+async fn first_service_run_windows(
+    [
+        (before_target, before_unit, before_id),
+        (after_target, after_unit, after_id),
+    ]: [(&HealthTarget, &ServiceUnit, &InvocationId); 2],
+    shared_listing: bool,
+    duration: TimeDelta,
+) -> Result<[LogRange; 2]> {
+    let before_runs = before_target
+        .service_runs(before_unit)
+        .await
+        .context("Listing Before service runs")?;
+    let before = first_service_run_window(&before_runs, before_id, duration)
+        .context("Resolving the Before service-run window")?;
+    let after_runs = if shared_listing {
+        before_runs
+    } else {
+        after_target
+            .service_runs(after_unit)
+            .await
+            .context("Listing After service runs")?
+    };
+    let after = first_service_run_window(&after_runs, after_id, duration)
+        .context("Resolving the After service-run window")?;
+    Ok([before, after])
 }
 
 pub(super) struct CpuCommandReview<'a> {
@@ -105,9 +151,22 @@ impl Registry {
     pub(super) async fn compare_ssh_service_runs(
         &self,
         [before, after]: [ServiceRunSelection<'_>; 2],
+        first_seconds: Option<NonZeroU64>,
         severity: JournalSeverity,
         output_file: PathBuf,
     ) -> Result<Value> {
+        ensure!(
+            first_seconds.is_none() || (before.range.is_none() && after.range.is_none()),
+            "first_seconds cannot be combined with explicit capture windows"
+        );
+        let first_duration = first_seconds
+            .map(|seconds| {
+                i64::try_from(seconds.get())
+                    .ok()
+                    .and_then(TimeDelta::try_seconds)
+                    .context("Invalid first-service-run duration")
+            })
+            .transpose()?;
         let before_unit =
             ServiceUnit::parse_instance(before.unit).context("Invalid Before service")?;
         let after_unit =
@@ -149,6 +208,20 @@ impl Registry {
             .ssh_health_target(after.pane, after_generation)
             .await
             .context("Selecting the After SSH pane")?;
+        let [before_range, after_range] = if let Some(duration) = first_duration {
+            first_service_run_windows(
+                [
+                    (&before_target, &before_unit, &before_id),
+                    (&after_target, &after_unit, &after_id),
+                ],
+                same_pane && before_unit == after_unit,
+                duration,
+            )
+            .await?
+            .map(Some)
+        } else {
+            [before_range, after_range]
+        };
         let (_before_cancel, before_canceled) = oneshot::channel();
         let (_after_cancel, after_canceled) = oneshot::channel();
         let mut receipt = json!({
@@ -163,11 +236,14 @@ impl Registry {
             "severity": severity,
             "path": output_file,
         });
-        if let Some(range) = before.range {
-            receipt["before_range"] = json!(range);
+        if let Some(first_seconds) = first_seconds {
+            receipt["first_seconds"] = json!(first_seconds);
         }
-        if let Some(range) = after.range {
-            receipt["after_range"] = json!(range);
+        if let Some(range) = before_range {
+            receipt["before_range"] = json!(health_log::Bounds::from(range));
+        }
+        if let Some(range) = after_range {
+            receipt["after_range"] = json!(health_log::Bounds::from(range));
         }
         let requests = [
             CaptureRequest {

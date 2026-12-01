@@ -42,6 +42,16 @@ fn write_snapshot(path: &Path, coverage: &str, contents: &str) {
     .unwrap();
 }
 
+fn write_ranged_snapshot(path: &Path, from: &str, until: &str, contents: &str) {
+    fs::write(
+        path,
+        format!(
+            "w11term SSH log snapshot\nSSH test@example:22\nSystem journal\nFrom {from} · Before {until}\nOriginal log timestamps\n\n{contents}"
+        ),
+    )
+    .unwrap();
+}
+
 fn report(output: Output) -> Value {
     assert!(
         output.status.success(),
@@ -49,6 +59,450 @@ fn report(output: Output) -> Value {
         String::from_utf8_lossy(&output.stderr)
     );
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn searches_a_saved_log_offline_and_pages_by_original_line() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let oversized = "Disk[0] ".repeat(9_000);
+    write_snapshot(
+        &path.join("worker log.txt"),
+        "1000 earlier live lines dropped\nSome live lines were shortened\n",
+        &format!(
+            "Disk[0] failed\r\n\r\n{oversized}\nDISK[0] retrying\ndisk0 ready\ndisk[0] settled"
+        ),
+    );
+    let search = |args: &[&str]| {
+        let mut command = vec!["worker log.txt"];
+        command.extend_from_slice(args);
+        let output = report(run_verb(path, "search-ssh-log", &command));
+        assert_eq!(output["ok"], true);
+        output["result"].clone()
+    };
+
+    let first = search(&["--limit", "1", "Disk[0]"]);
+    assert_eq!(
+        first,
+        serde_json::json!({
+            "endpoint": "test@example:22",
+            "source": "System journal",
+            "dropped_lines": 1000,
+            "shortened": true,
+            "retained_lines": 6,
+            "oversized_lines": 1,
+            "match_count": 3,
+            "next_after_line": 1001,
+            "matches": [{"line": 1001, "text": "Disk[0] failed"}],
+        })
+    );
+    let cursor = first["next_after_line"].to_string();
+    let rest = search(&["--after-line", &cursor, "Disk[0]"]);
+    assert_eq!(rest["match_count"], 2);
+    assert!(rest["next_after_line"].is_null());
+    assert_eq!(
+        rest["matches"],
+        serde_json::json!([
+            {"line": 1004, "text": "DISK[0] retrying"},
+            {"line": 1006, "text": "disk[0] settled"}
+        ])
+    );
+    assert_eq!(
+        search(&["--regex", "--match-case", r"^disk\[0\]"])["matches"],
+        serde_json::json!([{"line": 1006, "text": "disk[0] settled"}])
+    );
+    let empty = search(&["--after-line", "1006", "Disk[0]"]);
+    assert_eq!(empty["match_count"], 0);
+    assert_eq!(empty["matches"], serde_json::json!([]));
+}
+
+#[test]
+fn saved_log_search_matches_the_selected_timestamp_display() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let stamp = "2026-11-01T08:30:01Z";
+    let local = DateTime::parse_from_rfc3339(stamp)
+        .unwrap()
+        .with_timezone(&Local)
+        .to_rfc3339();
+    write_snapshot(
+        &path.join("snap.txt"),
+        "",
+        &format!("{stamp} started\n--literal option"),
+    );
+    let search = |args: &[&str]| {
+        let mut command = vec!["snap.txt"];
+        command.extend_from_slice(args);
+        report(run_verb(path, "search-ssh-log", &command))["result"]["matches"].clone()
+    };
+    assert_eq!(
+        search(&[&local]),
+        serde_json::json!([{"line": 1, "text": format!("{local} started")}])
+    );
+    assert_eq!(
+        search(&["--original-timestamps", stamp]),
+        serde_json::json!([{"line": 1, "text": format!("{stamp} started")}])
+    );
+    assert_eq!(
+        search(&["--", "--literal"]),
+        serde_json::json!([{"line": 2, "text": "--literal option"}])
+    );
+    let context = report(run_verb(
+        path,
+        "search-ssh-log",
+        &["snap.txt", "--context", "1", "--", "--literal"],
+    ));
+    assert_eq!(
+        context["result"]["context"][0]["lines"][0]["text"],
+        format!("{local} started")
+    );
+}
+
+#[test]
+fn saved_log_context_merges_windows_and_uses_the_returned_matches_as_anchors() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_snapshot(
+        &path.join("snap.txt"),
+        "10 earlier live lines dropped\n",
+        concat!(
+            "marker first\ncontext for two markers\nmarker second\nafter second\n",
+            "gap one\ngap two\ngap three\nbefore third\nmarker third\nafter third\nmarker last",
+        ),
+    );
+    let search = |args: &[&str]| {
+        let mut command = vec!["snap.txt", "--context"];
+        command.extend_from_slice(args);
+        report(run_verb(path, "search-ssh-log", &command))["result"].clone()
+    };
+    let first = search(&["1", "--limit", "3", "--regex", "^marker "]);
+    assert_eq!(first["match_count"], 4);
+    assert_eq!(first["next_after_line"], 19);
+    assert_eq!(first["matches"].as_array().unwrap().len(), 3);
+    let line = |line, text, matched| serde_json::json!({"line": line, "text": text, "matched": matched, "shortened": false});
+    assert_eq!(
+        first["context"],
+        serde_json::json!([
+            {"first_line": 11, "last_line": 14, "lines": [
+                line(11, "marker first", true), line(12, "context for two markers", false),
+                line(13, "marker second", true), line(14, "after second", false),
+            ]},
+            {"first_line": 18, "last_line": 20, "lines": [
+                line(18, "before third", false), line(19, "marker third", true),
+                line(20, "after third", false),
+            ]}
+        ])
+    );
+    let second = search(&["2", "--after-line", "19", "--regex", "^marker "]);
+    assert_eq!(second["match_count"], 1);
+    assert!(second["next_after_line"].is_null());
+    assert_eq!(
+        second["context"],
+        serde_json::json!([{"first_line": 19, "last_line": 21, "lines": [
+            line(19, "marker third", false), line(20, "after third", false),
+            line(21, "marker last", true),
+        ]}])
+    );
+    let empty = search(&["20", "absent"]);
+    assert_eq!(empty["context"], serde_json::json!([]));
+}
+
+#[test]
+fn saved_log_context_shortens_long_utf8_lines_without_affecting_exact_matches() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let oversized = "雪".repeat(30_000);
+    let full_match = format!("marker {}", "🛠".repeat(1_000));
+    write_snapshot(
+        &path.join("snap.txt"),
+        "",
+        &format!("{oversized}\r\n{full_match}\r\nshort\r\n"),
+    );
+    let reply = report(run_verb(
+        path,
+        "search-ssh-log",
+        &["snap.txt", "--context", "1", "marker"],
+    ));
+    let result = &reply["result"];
+    assert_eq!(result["match_count"], 1);
+    assert_eq!(result["oversized_lines"], 1);
+    assert_eq!(result["matches"][0]["text"], full_match);
+
+    let context = result["context"][0]["lines"].as_array().unwrap();
+    assert_eq!(context.len(), 3);
+    assert_eq!(context[0]["line"], 1);
+    assert_eq!(context[0]["matched"], false);
+    assert_eq!(context[0]["shortened"], true);
+    assert_eq!(
+        context[0]["text"].as_str().unwrap(),
+        format!("{}…", "雪".repeat(681))
+    );
+    assert_eq!(context[1]["line"], 2);
+    assert_eq!(context[1]["matched"], true);
+    assert_eq!(context[1]["shortened"], true);
+    assert_eq!(
+        context[1]["text"].as_str().unwrap(),
+        format!("marker {}…", "🛠".repeat(509))
+    );
+    assert_eq!(
+        context[2],
+        serde_json::json!({"line": 3, "text": "short", "matched": false, "shortened": false})
+    );
+}
+
+#[test]
+fn saved_log_search_rejects_invalid_input_before_reporting_results() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_snapshot(&path.join("snap.txt"), "", "some log text");
+    fs::write(path.join("raw.txt"), "not a saved snapshot\n").unwrap();
+    write_snapshot(
+        &path.join("overflow.txt"),
+        &format!("{} earlier live lines dropped\n", usize::MAX),
+        "log",
+    );
+    for (args, error) in [
+        (&["snap.txt", "--regex", "["][..], "Invalid log search"),
+        (&["snap.txt", "--context", "0", "log"], "positive integer"),
+        (
+            &["snap.txt", "--context", "21", "log"],
+            "--context cannot exceed",
+        ),
+        (&["snap.txt", "--context", "log"], "positive integer"),
+        (
+            &["snap.txt", "--limit", "201", "log"],
+            "--limit cannot exceed",
+        ),
+        (
+            &["snap.txt", "--after-line", "0", "log"],
+            "positive integer",
+        ),
+        (&["snap.txt", "--regex", "--regex", "log"], "only once"),
+        (&["raw.txt", "log"], "Choose an exported SSH log snapshot"),
+        (&["overflow.txt", "log"], "line count is out of range"),
+    ] {
+        let output = run_verb(path, "search-ssh-log", args);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(reply["ok"], false);
+        assert!(reply["error"].as_str().unwrap().contains(error), "{reply}");
+    }
+}
+
+#[test]
+fn compares_first_entry_timing_in_ranged_snapshots_and_archives() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    for (name, from, until, content) in [
+        (
+            "before.txt",
+            "2026-11-01T01:30:00-07:00",
+            "2026-11-01T01:31:00-07:00",
+            concat!(
+                "2026-11-01T08:30:01.250Z request 100 settled\n",
+                "2026-11-01T08:30:02Z frequency\n",
+                "2026-11-01T08:30:10Z on time\n",
+                "2026-11-01T08:30:22Z long move\n",
+                "2026-11-01T08:31:00Z outside range\n",
+            ),
+        ),
+        (
+            "after.txt",
+            "2026-11-01T01:30:00-08:00",
+            "2026-11-01T01:31:00-08:00",
+            concat!(
+                "2026-11-01T01:30:02-0800 long move\n",
+                "2026-11-01T01:30:03.750-0800 request 200 settled\n",
+                "2026-11-01T01:30:05-0800 frequency\n",
+                "2026-11-01T01:30:06-0800 frequency\n",
+                "2026-11-01T01:30:10-0800 on time\n",
+                "2026-11-01T01:30:12-0800 outside range\n",
+            ),
+        ),
+    ] {
+        write_ranged_snapshot(&path.join(name), from, until, content);
+    }
+    let snapshots = ["before.txt", "after.txt", "--group-regex", "[0-9]+"];
+    let all = report(run(path, &snapshots));
+    assert_eq!(all["metadata"]["first_entry_timing_changes"], 3);
+    assert_eq!(all["metadata"]["counts"]["unchanged"], 4);
+    assert_eq!(all["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        all["rows"][0]["first_entry_timing"],
+        serde_json::json!({"before_ms": 2000, "after_ms": 5000, "delta_ms": 3000})
+    );
+    assert_eq!(all["timing_rows"].as_array().unwrap().len(), 3);
+
+    let view = ["--category", "timing", "--sort", "change", "--swap"];
+    let mut direct = snapshots.to_vec();
+    direct.extend(view);
+    let expected = report(run(path, &direct));
+    assert_eq!(
+        expected["metadata"]["view"]["order"],
+        "largest_timing_shift"
+    );
+    let rows = expected["rows"].as_array().unwrap();
+    assert_eq!(rows[0]["message"], "long move");
+    assert_eq!(rows[0]["first_entry_timing"]["delta_ms"], 20000);
+    assert_eq!(rows[1]["message"], "frequency");
+    assert_eq!(rows[2]["message"], "request * settled");
+    assert_eq!(rows[2]["category"], "timing");
+    assert_eq!(rows[2]["delta"], 0);
+    assert_eq!(rows[2]["before_line"], 2);
+    assert_eq!(rows[2]["after_line"], 1);
+    assert_eq!(
+        rows[2]["first_entry_timing"],
+        serde_json::json!({"before_ms": 3750, "after_ms": 1250, "delta_ms": -2500})
+    );
+    let mut pack = snapshots.to_vec();
+    pack.extend(["--archive", "--output-file", "timing.w11log"]);
+    assert_eq!(report(run(path, &pack))["ok"], true);
+    let mut from_archive = vec!["timing.w11log"];
+    from_archive.extend(view);
+    assert_eq!(report(run(path, &from_archive)), expected);
+
+    write_snapshot(&path.join("recent.txt"), "", "long move\n");
+    let mixed = run(path, &["recent.txt", "after.txt", "--category", "timing"]);
+    assert_eq!(mixed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&mixed.stderr).contains("capture windows on both logs"));
+
+    let delay_check = |limit| {
+        [
+            "--filter",
+            r"^request \* settled$",
+            "--regex",
+            "--max-missing",
+            "0",
+            "--max-delay-ms",
+            limit,
+        ]
+    };
+    let exceeded = check(
+        path,
+        &[snapshots.as_slice(), &delay_check("2499")].concat(),
+        2,
+    );
+    assert_eq!(exceeded["outcome"], "exceeded");
+    assert_eq!(exceeded["matched_changes"], 0);
+    assert_eq!(exceeded["checks"][0]["outcome"], "passed");
+    assert_eq!(
+        exceeded["checks"][1],
+        serde_json::json!({
+            "metric": "largest_first_entry_delay_ms",
+            "maximum": 2499,
+            "observed": 2500,
+            "outcome": "exceeded",
+        })
+    );
+    assert_eq!(
+        exceeded["first_entry_timing"],
+        serde_json::json!({
+            "ranged_captures": true,
+            "comparable_messages": 1,
+            "unmeasurable_messages": 0,
+            "largest_delay": {
+                "message": "request * settled",
+                "before_line": 1,
+                "after_line": 2,
+                "before_ms": 1250,
+                "after_ms": 3750,
+                "delay_ms": 2500,
+            },
+        })
+    );
+    assert_eq!(
+        check(
+            path,
+            &[&["timing.w11log"][..], &delay_check("2499")].concat(),
+            2
+        ),
+        exceeded
+    );
+    let on_limit = check(
+        path,
+        &[&["timing.w11log"][..], &delay_check("2500")].concat(),
+        0,
+    );
+    assert_eq!(on_limit["checks"][1]["observed"], 2500);
+    let earlier = check(
+        path,
+        &[&["timing.w11log", "--swap"][..], &delay_check("0")].concat(),
+        0,
+    );
+    assert_eq!(earlier["checks"][1]["observed"], 0);
+    assert_eq!(earlier["first_entry_timing"]["comparable_messages"], 1);
+    assert!(earlier["first_entry_timing"]["largest_delay"].is_null());
+}
+
+#[test]
+fn delay_check_requires_measurable_shared_messages() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    for (name, contents) in [
+        (
+            "before.txt",
+            concat!(
+                "no first stamp\n",
+                "2026-07-01T12:00:01Z ready\n",
+                "2026-07-01T12:00:06Z no first stamp\n",
+                "2026-07-01T12:01:00Z exclusive boundary\n",
+            ),
+        ),
+        (
+            "after.txt",
+            concat!(
+                "2026-07-01T12:00:01Z ready\n",
+                "2026-07-01T12:00:07Z no first stamp\n",
+                "2026-07-01T12:00:10Z exclusive boundary\n",
+            ),
+        ),
+    ] {
+        write_ranged_snapshot(
+            &path.join(name),
+            "2026-07-01T12:00:00Z",
+            "2026-07-01T12:01:00Z",
+            contents,
+        );
+    }
+    let args = ["before.txt", "after.txt", "--max-delay-ms", "0"];
+    let report = check(path, &args, 1);
+    assert_eq!(report["outcome"], "inconclusive");
+    assert_eq!(report["checks"][0]["observed"], 0);
+    assert_eq!(report["first_entry_timing"]["comparable_messages"], 1);
+    assert_eq!(report["first_entry_timing"]["unmeasurable_messages"], 2);
+    let allowed = check(path, &[args.as_slice(), &["--allow-partial"]].concat(), 0);
+    assert_eq!(allowed["checks"][0]["observed"], 0);
+    assert!(allowed["first_entry_timing"]["largest_delay"].is_null());
+
+    for (filter, unmeasurable) in [("no first stamp", 1), ("absent", 0)] {
+        let empty = check(
+            path,
+            &[args.as_slice(), &["--filter", filter, "--allow-partial"]].concat(),
+            1,
+        );
+        assert_eq!(empty["outcome"], "inconclusive");
+        assert!(empty["checks"][0]["observed"].is_null());
+        assert_eq!(empty["first_entry_timing"]["comparable_messages"], 0);
+        assert_eq!(
+            empty["first_entry_timing"]["unmeasurable_messages"],
+            unmeasurable
+        );
+    }
+    write_snapshot(&path.join("recent.txt"), "", "ready\n");
+    let mixed = check(
+        path,
+        &[
+            "recent.txt",
+            "after.txt",
+            "--max-delay-ms",
+            "0",
+            "--allow-partial",
+        ],
+        1,
+    );
+    assert_eq!(mixed["first_entry_timing"]["ranged_captures"], false);
+    assert!(mixed["checks"][0]["observed"].is_null());
 }
 
 #[test]
@@ -708,6 +1162,15 @@ fn rejects_invalid_checks_without_opening_inputs_or_creating_reports() {
     for args in [
         vec!["missing.w11log"],
         vec!["missing.w11log", "--max-new", "-1"],
+        vec!["missing.w11log", "--max-delay-ms", "-1"],
+        vec!["missing.w11log", "--max-delay-ms", "1.5"],
+        vec![
+            "missing.w11log",
+            "--max-delay-ms",
+            "0",
+            "--max-delay-ms",
+            "1",
+        ],
         vec![
             "missing.w11log",
             "--max-increase",

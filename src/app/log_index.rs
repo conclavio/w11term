@@ -37,6 +37,9 @@ struct Scan {
 
 type LogReader = Take<BufReader<File>>;
 
+mod matches;
+pub(super) use matches::MatchLines;
+
 impl Scan {
     fn consume(&mut self, bytes: &[u8], offsets: &mut Vec<u64>, reject_nul: bool) -> Result<()> {
         for (i, &byte) in bytes.iter().enumerate() {
@@ -190,10 +193,55 @@ impl Index {
     }
 
     pub(super) fn reader(&self) -> Result<impl BufRead> {
+        self.reader_prefix(self.scan.bytes)
+    }
+
+    pub(super) fn reader_prefix(&self, end: u64) -> Result<LogReader> {
         let start = self.offsets[0];
+        ensure!(
+            (start..=self.scan.bytes).contains(&end),
+            "The captured log prefix is unavailable"
+        );
         let mut file = self.source.try_clone()?;
         file.seek(SeekFrom::Start(start))?;
-        Ok(BufReader::with_capacity(64 * 1024, file).take(self.scan.bytes - start))
+        Ok(BufReader::with_capacity(64 * 1024, file).take(end - start))
+    }
+
+    pub(super) fn visit_matching_prefix(
+        &self,
+        end: u64,
+        pattern: &regex::Regex,
+        timestamps: TimestampFormat,
+        cancel: &TransferCancel,
+        mut visit: impl FnMut(usize, &str) -> Result<()>,
+    ) -> Result<()> {
+        self.visit_prefix(end, cancel, |line, bytes, clipped| {
+            if !clipped {
+                let decoded = String::from_utf8_lossy(bytes);
+                let text = timestamps.for_line(&decoded);
+                if pattern.is_match(&text) {
+                    visit(line, &text)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn visit_prefix(
+        &self,
+        end: u64,
+        cancel: &TransferCancel,
+        mut visit: impl FnMut(usize, &[u8], bool) -> Result<()>,
+    ) -> Result<()> {
+        let mut reader = self.reader_prefix(end)?;
+        let mut bytes = Vec::new();
+        let mut line = 0;
+        while !reader.fill_buf()?.is_empty() {
+            line += 1;
+            let clipped = read_line(&mut reader, &mut bytes, LINE_LIMIT, cancel)?;
+            visit(line, &bytes, clipped)?;
+        }
+        Ok(())
     }
 
     fn reader_at(&self, line: usize, cancel: &TransferCancel) -> Result<LogReader> {
@@ -228,16 +276,7 @@ impl Index {
             // Replace stray non-UTF-8 and control bytes for display. Search
             // uses the source bytes decoded as UTF-8 with the same replacement.
             let text = String::from_utf8_lossy(&bytes);
-            let mut row = text
-                .chars()
-                .map(|ch| {
-                    if ch != '\t' && ch.is_control() {
-                        '�'
-                    } else {
-                        ch
-                    }
-                })
-                .collect::<String>();
+            let mut row = super::log_text::visible_text(&text);
             if clipped {
                 row.push('…');
             }
@@ -390,12 +429,57 @@ mod tests {
             index.find(&regex, Direction::Next, 999_998, timestamps, &cancel)?,
             Some(199)
         );
+        let mut hits = Vec::new();
+        index.visit_matching_prefix(
+            index.scan.bytes,
+            &regex.compile()?,
+            timestamps,
+            &cancel,
+            |line, _| {
+                hits.push(line);
+                Ok(())
+            },
+        )?;
+        assert_eq!(hits, [200, 999_999]);
         cancel.cancel();
         assert!(
             index
                 .find(&regex, Direction::First, 0, timestamps, &cancel)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn matching_prefix_keeps_the_captured_end_and_skips_oversized_lines() -> Result<()> {
+        let cancel = TransferCancel::default();
+        let mut file = tempfile::tempfile()?;
+        file.write_all(b"hit one\n")?;
+        writeln!(file, "hit {}", "x".repeat(LINE_LIMIT))?;
+        file.write_all(b"hit partial")?;
+        let end = file.metadata()?.len();
+        let mut index = Index::build(Arc::new(file), &cancel)?;
+        let mut append = tempfile::tempfile()?;
+        let suffix = b" completed\nhit appended\n";
+        append.write_all(suffix)?;
+        index.append(&append, end + suffix.len() as u64, &cancel)?;
+
+        let query = Query {
+            text: "hit".into(),
+            ..Default::default()
+        };
+        let mut rows = Vec::new();
+        index.visit_matching_prefix(
+            end,
+            &query.compile()?,
+            TimestampFormat::Server,
+            &cancel,
+            |line, text| {
+                rows.push((line, text.to_owned()));
+                Ok(())
+            },
+        )?;
+        assert_eq!(rows, [(1, "hit one".into()), (3, "hit partial".into())]);
         Ok(())
     }
 

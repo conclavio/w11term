@@ -3675,8 +3675,10 @@ impl TerminalApp {
                     _,
                     _,
                     log_document::Action::Loaded(_)
-                        | log_document::Action::Read(_)
+                        | log_document::Action::Read(..)
                         | log_document::Action::Jumped(_)
+                        | log_document::Action::MatchesSaved(_)
+                        | log_document::Action::MatchResultsReady(_)
                 )
                 | Listed(..)
                 | LinkTargetListed(..)
@@ -3761,6 +3763,7 @@ impl TerminalApp {
         }
         let mut outcome = TransferOutcome::Failed;
         let mut dotfile_excerpt = None;
+        let mut log_match_export = None;
         let result = (|| -> Result<()> {
             match action {
                 Search(_, generation, action)
@@ -3909,6 +3912,30 @@ impl TerminalApp {
                     outcome = TransferOutcome::Cancelled;
                 }
                 ClosePreview(_, _, serial) => files.close_preview(serial),
+                Log(_, generation, serial, log_document::Action::CopyEntry)
+                    if generation == files.generation && may_open_dialog =>
+                {
+                    if let Some(connection) = session.ssh_connection_at(generation) {
+                        let (host, user, port, _) = connection.verified_endpoint();
+                        files.copy_log_entry(
+                            serial,
+                            &w11term::diagnostic_text::ssh_endpoint(user, host, port),
+                        );
+                    }
+                }
+                Log(_, generation, serial, log_document::Action::SaveMatches(with_context))
+                    if generation == files.generation
+                        && may_open_dialog
+                        && self.export.pending.is_none() =>
+                {
+                    if let Some(connection) = session.ssh_connection_at(generation) {
+                        let (host, user, port, _) = connection.verified_endpoint();
+                        let endpoint = w11term::diagnostic_text::ssh_endpoint(user, host, port);
+                        log_match_export = files
+                            .capture_log_matches(serial, endpoint, with_context)
+                            .map(|capture| (generation, serial, with_context, capture));
+                    }
+                }
                 Log(_, generation, serial, action) if generation == files.generation => {
                     if matches!(action, log_document::Action::Poll) {
                         if visible && may_open_dialog {
@@ -4857,6 +4884,37 @@ impl TerminalApp {
                 context,
             );
         }
+        if let Some((generation, serial, with_context, capture)) = log_match_export {
+            self.begin_text_export(
+                text_export::Subject::SftpLogMatches {
+                    pane,
+                    generation,
+                    serial,
+                    with_context,
+                },
+                move |file| capture.write(file),
+                context,
+            );
+        }
+    }
+
+    pub(super) fn finish_sftp_log_matches(
+        &mut self,
+        pane: u64,
+        generation: u64,
+        serial: u64,
+        status: Option<String>,
+        context: &ComponentContext<Self>,
+    ) {
+        self.file_action(
+            FileAction::Log(
+                pane,
+                generation,
+                serial,
+                log_document::Action::MatchesSaved(status),
+            ),
+            context,
+        );
     }
 }
 

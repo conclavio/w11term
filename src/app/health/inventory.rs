@@ -1331,6 +1331,10 @@ impl TerminalApp {
             self.save_health_log(visit, *kind, ctx);
             return;
         }
+        if let Action::Document(visit, log::Action::CopyEntry) = &action {
+            self.copy_health_log_entry(visit);
+            return;
+        }
         if let Some(saved::ViewState::Log(snapshot)) = &mut self.health.saved {
             if let Action::Document(visit, action) = action {
                 snapshot.update(&visit, action, ctx);

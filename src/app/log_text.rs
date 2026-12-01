@@ -1,7 +1,10 @@
 //! Shared search options and rendering for captured SSH log text.
-use std::sync::LazyLock;
+use chrono::{DateTime, Local, Utc};
+use std::{fmt::Write as _, path::Path, sync::LazyLock};
 use windows_reactor::{
-    AutomationExt, Color, RichText, RichTextBlock, RichTextInline, RichTextRun, TextWrapping,
+    AutomationExt, Button, Callback, ChildrenControl, Color, ContentControl, Grid, GridChildExt,
+    GridLength, LayoutControl, Orientation, RichText, RichTextBlock, RichTextInline, RichTextRun,
+    StackPanel, TextBlock, TextBox, TextWrapping, VerticalAlignment, View,
 };
 
 pub(super) use w11term::ssh::health::log_snapshot::text::{Query, TimestampFormat};
@@ -11,6 +14,146 @@ const MATCH: Color = Color::rgb(134, 199, 255);
 const ERROR: Color = Color::rgb(255, 157, 161);
 const WARNING: Color = Color::rgb(247, 203, 119);
 const INFO: Color = Color::rgb(131, 211, 181);
+
+pub(super) const LINE_CONTEXT: usize = 2;
+
+pub(super) fn visible_text(text: &str) -> String {
+    text.chars()
+        .map(|ch| {
+            if ch != '\t' && ch.is_control() {
+                '�'
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+pub(super) fn line_index(text: &str, first: usize, len: usize) -> Result<usize, String> {
+    let text = text.trim();
+    let number = if text.bytes().all(|byte| byte.is_ascii_digit()) {
+        text.parse().ok()
+    } else {
+        None
+    };
+    original_line_index(number, first, len)
+}
+
+pub(super) fn original_line_index(
+    number: Option<usize>,
+    first: usize,
+    len: usize,
+) -> Result<usize, String> {
+    let Some(last) = first.checked_add(len).filter(|_| len > 0) else {
+        return Err("No line numbers are available in this snapshot.".into());
+    };
+    if let Some(number) = number
+        && (first + 1..=last).contains(&number)
+    {
+        return Ok(number - first - 1);
+    }
+    Err(format!("Enter a line number from {} to {last}.", first + 1))
+}
+
+pub(super) fn line_navigation(
+    summary: &str,
+    summary_id: &str,
+    input: &str,
+    enabled: bool,
+    on_input: Callback<String>,
+    on_jump: Callback<()>,
+) -> View {
+    Grid::new()
+        .columns([GridLength::Star(1.0), GridLength::Auto])
+        .column_spacing(6.0)
+        .children((
+            TextBlock::new()
+                .automation_id(summary_id)
+                .text(summary)
+                .text_wrapping(TextWrapping::Wrap)
+                .vertical_alignment(VerticalAlignment::Center),
+            StackPanel::new()
+                .grid_column(1)
+                .orientation(Orientation::Horizontal)
+                .spacing(4.0)
+                .children((
+                    TextBox::new()
+                        .automation_name("Log line number")
+                        .placeholder_text("Line")
+                        .width(82.0)
+                        .min_width(0.0)
+                        .is_enabled(enabled)
+                        .text(input)
+                        .on_text_changed(on_input),
+                    Button::new()
+                        .is_enabled(enabled && !input.trim().is_empty())
+                        .on_click(on_jump)
+                        .content("Go to line"),
+                )),
+        ))
+}
+
+pub(super) fn parse_time(text: &str) -> Result<DateTime<Utc>, String> {
+    w11term::ssh::health::parse_log_time(text, &Local).map_err(|error| format!("{error:#}"))
+}
+
+pub(super) fn copy_entry(
+    endpoint: &str,
+    source: &str,
+    snapshot: Option<&Path>,
+    line: usize,
+    text: &str,
+) -> String {
+    match w11term::clipboard::write(&entry_reference(endpoint, source, snapshot, line, text)) {
+        Ok(()) => format!("Copied log entry at line {line}"),
+        Err(error) => format!("Could not copy the log entry. {error:#}"),
+    }
+}
+
+fn entry_reference(
+    endpoint: &str,
+    source: &str,
+    snapshot: Option<&Path>,
+    line: usize,
+    text: &str,
+) -> String {
+    use w11term::diagnostic_text::safe_text;
+    let mut reference = format!("SSH {}\r\n{}\r\n", safe_text(endpoint), safe_text(source));
+    if let Some(path) = snapshot {
+        let _ = write!(
+            reference,
+            "Snapshot {}\r\n",
+            safe_text(&path.to_string_lossy())
+        );
+    }
+    let _ = write!(reference, "Line {line}\r\n{}", safe_text(text));
+    reference
+}
+
+pub(super) fn time_navigation(
+    input: &str,
+    enabled: bool,
+    on_input: Callback<String>,
+    on_jump: Callback<()>,
+) -> View {
+    Grid::new()
+        .columns([GridLength::Star(1.0), GridLength::Auto])
+        .column_spacing(6.0)
+        .children((
+            TextBox::new()
+                .automation_name("Log timestamp")
+                .placeholder_text("YYYY-MM-DD HH:MM")
+                .min_width(0.0)
+                .is_enabled(enabled)
+                .text(input)
+                .on_text_changed(on_input),
+            Button::new()
+                .grid_column(1)
+                .is_enabled(enabled && !input.trim().is_empty())
+                .on_click(on_jump)
+                .content("Go to time"),
+        ))
+}
 
 pub(super) fn view(
     name: &str,
@@ -107,6 +250,50 @@ fn run(text: &str, is_bold: bool) -> RichTextRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copies_source_path_and_original_line_as_literal_text() {
+        let reference = entry_reference(
+            "dev@[2001:db8::1]:2222",
+            "System journal",
+            Some(Path::new(r"C:\Logs\worker log.txt")),
+            2003,
+            "2026-11-01T01:30:00-07:00 worker ready 雪",
+        );
+        assert_eq!(
+            reference,
+            concat!(
+                "SSH dev@[2001:db8::1]:2222\r\nSystem journal\r\n",
+                "Snapshot C:\\Logs\\worker log.txt\r\nLine 2003\r\n",
+                "2026-11-01T01:30:00-07:00 worker ready 雪",
+            )
+        );
+        assert_eq!(
+            entry_reference(
+                "dev@example:22",
+                "SFTP /var/log/a\nb",
+                None,
+                3,
+                "response\rtext"
+            ),
+            "SSH dev@example:22\r\nSFTP /var/log/a\\nb\r\nLine 3\r\nresponse\\rtext",
+        );
+    }
+
+    #[test]
+    fn validates_original_line_numbers_in_retained_and_complete_logs() {
+        assert_eq!(line_index(" 1 ", 0, 10), Ok(0));
+        assert_eq!(line_index("1001", 1000, 60), Ok(0));
+        assert_eq!(line_index("1060", 1000, 60), Ok(59));
+        for input in ["1000", "1061", "0", "+1001", "1.5", "18446744073709551616"] {
+            assert_eq!(
+                line_index(input, 1000, 60).unwrap_err(),
+                "Enter a line number from 1001 to 1060."
+            );
+        }
+        assert!(line_index("1", 0, 0).is_err());
+        assert!(line_index("1", usize::MAX, 2).is_err());
+    }
 
     #[test]
     fn styles_timestamps_and_log_levels_and_preserves_the_original_text() {
