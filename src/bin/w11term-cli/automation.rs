@@ -23,6 +23,7 @@ pub(super) fn parse(
     );
     let command_detail = matches!(verb, "get-command" | "wait-command");
     let running_output = matches!(verb, "get-running-output" | "wait-running-output");
+    let process_recording = matches!(verb, "ssh-descriptor-record" | "ssh-process-storage-record");
     let mut cols = None;
     let mut rows = None;
     let mut profile = None;
@@ -101,6 +102,7 @@ pub(super) fn parse(
             "--pane"
                 if pane_wait
                     || running_output
+                    || process_recording
                     || matches!(
                         verb,
                         "close-pane"
@@ -118,7 +120,6 @@ pub(super) fn parse(
                             | "ssh-health-snapshot"
                             | "ssh-health-history"
                             | "ssh-health-record"
-                            | "ssh-descriptor-record"
                     ) =>
             {
                 ensure!(pane.is_none(), "specify --pane only once");
@@ -412,7 +413,7 @@ pub(super) fn parse(
                 ensure!(!process_io, "specify --process-io only once");
                 process_io = true;
             }
-            "--seconds" if matches!(verb, "ssh-health-record" | "ssh-descriptor-record") => {
+            "--seconds" if verb == "ssh-health-record" || process_recording => {
                 ensure!(recording_seconds.is_none(), "specify --seconds only once");
                 let seconds = value(&mut args)?
                     .parse()
@@ -420,7 +421,7 @@ pub(super) fn parse(
                 w11term::ssh::health::validate_record_duration(seconds)?;
                 recording_seconds = Some(seconds);
             }
-            "--process-pid" if verb == "ssh-descriptor-record" => {
+            "--process-pid" if process_recording => {
                 ensure!(process_pid.is_none(), "specify --process-pid only once");
                 process_pid = Some(
                     value(&mut args)?
@@ -428,7 +429,7 @@ pub(super) fn parse(
                         .context("--process-pid requires a positive Linux PID")?,
                 );
             }
-            "--process-start-ticks" if verb == "ssh-descriptor-record" => {
+            "--process-start-ticks" if process_recording => {
                 ensure!(
                     process_start_ticks.is_none(),
                     "specify --process-start-ticks only once"
@@ -439,13 +440,13 @@ pub(super) fn parse(
             }
             "--output-file"
                 if command_detail
+                    || process_recording
                     || matches!(
                         verb,
                         "linux-triage"
                             | "ssh-health-snapshot"
                             | "ssh-health-history"
                             | "ssh-health-record"
-                            | "ssh-descriptor-record"
                     ) =>
             {
                 ensure!(output_path.is_none(), "specify --output-file only once");
@@ -495,17 +496,17 @@ pub(super) fn parse(
                 connection_generation = Some(value(&mut args)?.parse()?)
             }
             "--connection-generation"
-                if matches!(
-                    verb,
-                    "disconnect-ssh-shell"
-                        | "wait-for-text"
-                        | "wait-command"
-                        | "linux-triage"
-                        | "ssh-health-snapshot"
-                        | "ssh-health-history"
-                        | "ssh-health-record"
-                        | "ssh-descriptor-record"
-                ) =>
+                if process_recording
+                    || matches!(
+                        verb,
+                        "disconnect-ssh-shell"
+                            | "wait-for-text"
+                            | "wait-command"
+                            | "linux-triage"
+                            | "ssh-health-snapshot"
+                            | "ssh-health-history"
+                            | "ssh-health-record"
+                    ) =>
             {
                 ensure!(
                     connection_generation.is_none(),
@@ -937,21 +938,40 @@ pub(super) fn parse(
                 .context("--connection-generation requires a positive integer")?,
             output_file: output_file.map(|file| file.path),
         },
-        "ssh-descriptor-record" => Request::SshDescriptorRecord {
-            pane: pane
+        "ssh-descriptor-record" | "ssh-process-storage-record" => {
+            let pane = pane
                 .filter(|pane| *pane > 0)
-                .context("provide a positive --pane ID")?,
-            seconds: recording_seconds.context("--seconds is required")?,
-            connection_generation: std::num::NonZeroU64::try_from(
+                .context("provide a positive --pane ID")?;
+            let seconds = recording_seconds.context("--seconds is required")?;
+            let connection_generation = std::num::NonZeroU64::try_from(
                 connection_generation
                     .context("provide --connection-generation from ssh-health-snapshot")?,
             )
-            .context("--connection-generation requires a positive integer")?,
-            process_pid: process_pid.context("--process-pid is required")?,
-            process_start_ticks: process_start_ticks
-                .context("--process-start-ticks is required")?,
-            output_file: output_file.map(|file| file.path),
-        },
+            .context("--connection-generation requires a positive integer")?;
+            let process_pid = process_pid.context("--process-pid is required")?;
+            let process_start_ticks =
+                process_start_ticks.context("--process-start-ticks is required")?;
+            let output_file = output_file.map(|file| file.path);
+            if verb == "ssh-descriptor-record" {
+                Request::SshDescriptorRecord {
+                    pane,
+                    seconds,
+                    connection_generation,
+                    process_pid,
+                    process_start_ticks,
+                    output_file,
+                }
+            } else {
+                Request::SshProcessStorageRecord {
+                    pane,
+                    seconds,
+                    connection_generation,
+                    process_pid,
+                    process_start_ticks,
+                    output_file,
+                }
+            }
+        }
         "preview-linux-triage" => Request::LinuxTriage {
             pane: pane
                 .filter(|pane| *pane > 0)
@@ -1508,15 +1528,10 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_recording_requires_a_reviewed_connection_and_process() {
-        let invoke = |args: &[&str]| {
-            parse(
-                "ssh-descriptor-record",
-                args.iter().map(|arg| arg.to_string()),
-                None,
-                None,
-            )
-            .map(|invocation| invocation.request)
+    fn process_recordings_require_a_reviewed_connection_and_process() {
+        let invoke = |verb, args: &[&str]| {
+            parse(verb, args.iter().map(|arg| arg.to_string()), None, None)
+                .map(|invocation| invocation.request)
         };
         let args = [
             "--pane",
@@ -1530,18 +1545,20 @@ mod tests {
             "--process-start-ticks",
             "9000",
         ];
-        assert_eq!(
-            serde_json::to_value(invoke(&args).unwrap()).unwrap(),
-            serde_json::json!({
-                "verb":"ssh-descriptor-record","pane":7,"seconds":5,
-                "connection_generation":4,"process_pid":42,"process_start_ticks":9000
-            })
-        );
-        assert!(invoke(&args[..8]).is_err());
-        for index in [1, 3, 5, 7] {
-            let mut invalid = args;
-            invalid[index] = "0";
-            assert!(invoke(&invalid).is_err(), "{invalid:?}");
+        for verb in ["ssh-descriptor-record", "ssh-process-storage-record"] {
+            assert_eq!(
+                serde_json::to_value(invoke(verb, &args).unwrap()).unwrap(),
+                serde_json::json!({
+                    "verb":verb,"pane":7,"seconds":5,
+                    "connection_generation":4,"process_pid":42,"process_start_ticks":9000
+                })
+            );
+            assert!(invoke(verb, &args[..8]).is_err());
+            for index in [1, 3, 5, 7] {
+                let mut invalid = args;
+                invalid[index] = "0";
+                assert!(invoke(verb, &invalid).is_err(), "{invalid:?}");
+            }
         }
     }
 

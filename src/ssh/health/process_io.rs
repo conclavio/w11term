@@ -5,6 +5,7 @@ use std::{num::NonZeroU32, time::Duration};
 use tokio::sync::oneshot;
 
 pub mod history;
+mod record;
 
 #[derive(Clone, Copy, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -152,19 +153,31 @@ impl Target {
         self,
         pid: NonZeroU32,
         started: u64,
-        cancel: oneshot::Receiver<()>,
+        mut cancel: oneshot::Receiver<()>,
     ) -> Result<StorageSample> {
+        super::super::NETWORK.block_on(async move {
+            tokio::select! {
+                biased;
+                _ = &mut cancel => anyhow::bail!("SSH process storage I/O was canceled"),
+                result = self.process_storage_sample(pid, started) => result,
+            }
+        })
+    }
+
+    async fn process_storage_sample(&self, pid: NonZeroU32, started: u64) -> Result<StorageSample> {
         let command = format!(
             "/bin/sh -c {} w11term-health-process-io {pid} {started} watch",
             triage::quote(PROBE),
         );
-        let response = self.read_blocking(
-            "SSH process storage I/O",
-            command,
-            Duration::from_secs(4),
-            1024,
-            cancel,
-        )?;
+        let response = self
+            .read_on_connection(
+                "SSH process storage I/O",
+                command,
+                Duration::from_secs(4),
+                1024,
+                false,
+            )
+            .await?;
         parse_storage(&response)
     }
 }

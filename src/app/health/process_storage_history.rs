@@ -105,10 +105,11 @@ impl State {
 fn metadata(path: &Path, report: &Report) -> Vec<KeyedView> {
     let (host, user, port) = report.endpoint();
     let (pid, start) = report.identity();
-    let status = match report.status {
-        Status::Running => "Watching when saved",
-        Status::Paused => "Paused when saved",
-        Status::Stopped => "Stopped when saved",
+    let status = match (report.recording_seconds, report.status) {
+        (Some(seconds), _) => format!("Completed {seconds}-second recording"),
+        (None, Status::Running) => "Watching when saved".into(),
+        (None, Status::Paused) => "Paused when saved".into(),
+        (None, Status::Stopped) => "Stopped when saved".into(),
     };
     let mut rows = vec![
         KeyedView::new(
@@ -123,7 +124,7 @@ fn metadata(path: &Path, report: &Report) -> Vec<KeyedView> {
             "identity",
             caption(&format!("PID {pid} · Start time {start} ticks")),
         ),
-        KeyedView::new("state", caption(status)),
+        KeyedView::new("state", caption(&status)),
     ];
     if let Ok(saved) = report.saved_at() {
         rows.push(KeyedView::new(

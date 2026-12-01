@@ -2259,6 +2259,16 @@ Each checked metric needs at least two measured intervals in both histories. Use
 
 The command exits **0** when all checks pass, **2** when a qualified increase exceeds a limit, and **1** when the result is inconclusive or an error occurs. A qualified failure still returns **2** if another metric is inconclusive. The versioned JSON report includes the basis-point limits and increases, peak intervals and local timestamps, sample counts, and reasons for inconclusive measurements. Use `--output-file PATH` to save the report to a new file, including a report that records a failed or inconclusive budget.
 
+### Record process storage I/O for a fixed duration
+
+Run `w11term-cli ssh-process-storage-record --pane ID --connection-generation N --process-pid PID --process-start-ticks TICKS --seconds 30 --output-file PATH`. Get the connection generation from `ssh-health-snapshot --pane ID --processes` and the PID and `start_ticks` from its process list. The command keeps sampling the original process and SSH connection while you use the terminal or switch tabs.
+
+Choose a multiple of five seconds from 5 through 115. The first probe creates a baseline. Each later probe checks the original PID and start time again and measures the rates over the actual elapsed Linux time. A missed interval or decreasing counter leaves a gap. A failed probe, reused PID, lost connection, or capture with no measured rates fails the command without saving a report. Closing the requesting CLI before sampling completes cancels collection. Each transport supports one timed Health, descriptor, or process storage recording at a time.
+
+The command returns the pane and connection generation with `report_path` when saving to a new file or `report` when no output path is supplied. The JSON uses the same process storage history format as **Save storage history…** and records the requested duration in `recording_seconds`. Open it in Diagnostics or pass it to the budget checker. Use at least ten seconds for the default two-bucket check under normal sampling conditions.
+
+The direct request uses `verb: "ssh-process-storage-record"` with `pane`, `connection_generation`, `process_pid`, `process_start_ticks`, `seconds`, and an optional absolute `output_file`.
+
 ### Check saved process storage history budgets
 
 Run `w11term-cli check-ssh-process-storage-history BEFORE AFTER` with one or both of `--max-read-peak-increase-bps N` and `--max-write-peak-increase-bps N`. Each limit is a whole number of bytes per second. A lower After peak counts as zero increase, and a peak exactly at the limit passes. Both captures can come from different process instances or hosts. Keep the workload and capture windows comparable.
@@ -2271,7 +2281,7 @@ The command returns **0** if all limits pass, **2** if any adequately measured i
 
 Run `w11term-cli ssh-descriptor-record --pane ID --connection-generation N --process-pid PID --process-start-ticks TICKS --seconds 30 --output-file before.json` to record a fresh descriptor history with the sidebar closed. Get the connection generation from a successful `ssh-health-snapshot --pane ID --processes` reply and the PID and `start_ticks` from its process list.
 
-Use a multiple of five seconds from 5 through 115. Sampling starts immediately on a sibling SSH channel. The final reading also captures the handle details. A changed connection, PID or known Linux boot aborts the recording. Each transport supports one timed Health or descriptor recording at a time. With `--output-file`, the destination must be new and the reply contains `report_path`. Without it, the reply contains the report under `report`. A successful recording opens as an SSH process handle report.
+Use a multiple of five seconds from 5 through 115. Sampling starts immediately on a sibling SSH channel. The final reading also captures the handle details. A changed connection, PID or known Linux boot aborts the recording. Each transport supports one timed Health, descriptor, or process storage recording at a time. With `--output-file`, the destination must be new and the reply contains `report_path`. Without it, the reply contains the report under `report`. A successful recording opens as an SSH process handle report.
 
 The direct request uses `verb: "ssh-descriptor-record"` with `pane`, `connection_generation`, `process_pid`, `process_start_ticks`, `seconds`, and an optional absolute `output_file`.
 

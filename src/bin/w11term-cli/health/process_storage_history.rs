@@ -210,12 +210,16 @@ pub(crate) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
 fn source(report: &Report) -> Result<Value> {
     let (host, user, port) = report.endpoint();
     let (pid, start) = report.identity();
-    Ok(json!({
+    let mut source = json!({
         "endpoint": {"host": host, "user": user, "port": port},
         "process": {"pid": pid, "start_time_ticks": start},
         "saved_at": local_stamp(report.saved_at()?),
         "status": report.status,
-    }))
+    });
+    if let Some(seconds) = report.recording_seconds {
+        source["recording_seconds"] = json!(seconds);
+    }
+    Ok(source)
 }
 
 fn local_stamp(time: DateTime<FixedOffset>) -> String {
