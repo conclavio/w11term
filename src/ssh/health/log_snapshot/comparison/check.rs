@@ -1,4 +1,7 @@
-use super::{Capture, Category, Comparison, Query, Row, TransferCancel, json};
+use super::{
+    Capture, Category, Comparison, Input, Query, Row, SORT_GROUPS, Sorter, TransferCancel,
+    grouping, json,
+};
 use crate::ssh::health::saved::Outcome;
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -11,6 +14,7 @@ pub struct Limits {
     pub max_increase: Option<usize>,
     pub max_missing: Option<usize>,
     pub max_decrease: Option<usize>,
+    pub max_delay_ms: Option<u64>,
 }
 
 impl Limits {
@@ -23,7 +27,8 @@ impl Limits {
                 self.max_decrease
             ]
             .iter()
-            .any(Option::is_some),
+            .any(Option::is_some)
+                || self.max_delay_ms.is_some(),
             "Specify at least one SSH log limit"
         );
         Ok(())
@@ -45,6 +50,8 @@ pub struct CheckReport<'a> {
     largest_increase: Option<LargestIncrease>,
     #[serde(skip_serializing_if = "Option::is_none")]
     largest_decrease: Option<LargestDecrease>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_entry_timing: Option<TimingCoverage>,
     checks: Vec<Evaluation>,
 }
 
@@ -74,9 +81,119 @@ struct CountChange {
 #[derive(Serialize)]
 struct Evaluation {
     metric: &'static str,
-    maximum: usize,
-    observed: usize,
+    maximum: u64,
+    observed: Option<u64>,
     outcome: Outcome,
+}
+
+impl Evaluation {
+    fn new(metric: &'static str, maximum: u64, observed: Option<u64>, incomplete: bool) -> Self {
+        let outcome = match observed {
+            _ if incomplete => Outcome::Inconclusive,
+            None => Outcome::Inconclusive,
+            Some(value) if value > maximum => Outcome::Exceeded,
+            Some(_) => Outcome::Passed,
+        };
+        Self {
+            metric,
+            maximum,
+            observed,
+            outcome,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct TimingCoverage {
+    ranged_captures: bool,
+    comparable_messages: usize,
+    unmeasurable_messages: usize,
+    largest_delay: Option<LargestDelay>,
+}
+
+#[derive(Serialize)]
+struct LargestDelay {
+    message: String,
+    before_line: usize,
+    after_line: usize,
+    before_ms: i64,
+    after_ms: i64,
+    delay_ms: u64,
+}
+
+impl TimingCoverage {
+    fn measure(
+        comparison: &Comparison,
+        sides: [usize; 2],
+        filter: Option<&regex::Regex>,
+        cancel: &TransferCancel,
+    ) -> Result<Self> {
+        let mut coverage = Self {
+            ranged_captures: comparison.timing_table().is_some(),
+            comparable_messages: 0,
+            unmeasurable_messages: 0,
+            largest_delay: None,
+        };
+        if !coverage.ranged_captures {
+            return Ok(coverage);
+        }
+        // The comparison view keeps timing shifts. The check also needs equal
+        // timings and shared messages whose first entries have no usable stamp.
+        let grouping = comparison
+            .grouping
+            .as_deref()
+            .map(grouping::compile)
+            .transpose()?;
+        let mut sorter = Sorter::default();
+        for (side, capture) in comparison.captures.iter().enumerate() {
+            sorter.read(
+                Input::reopen(capture)?,
+                side,
+                SORT_GROUPS,
+                grouping.as_ref(),
+                filter,
+                cancel,
+            )?;
+        }
+        sorter.finish(cancel, |row| {
+            coverage.record(row, sides);
+            Ok(())
+        })?;
+        Ok(coverage)
+    }
+
+    fn record(&mut self, row: Row, sides: [usize; 2]) {
+        let [before_line, after_line] = sides.map(|side| row.occurrences.first[side]);
+        if before_line == 0 || after_line == 0 {
+            return;
+        }
+        let Some(timing) = row.occurrences.first_timing(sides) else {
+            self.unmeasurable_messages += 1;
+            return;
+        };
+        self.comparable_messages += 1;
+        if let Ok(delay_ms) = u64::try_from(timing.delta_ms())
+            && delay_ms > 0
+            && self
+                .largest_delay
+                .as_ref()
+                .is_none_or(|largest| delay_ms > largest.delay_ms)
+        {
+            self.largest_delay = Some(LargestDelay {
+                message: row.message,
+                before_line,
+                after_line,
+                before_ms: timing.before_ms,
+                after_ms: timing.after_ms,
+                delay_ms,
+            });
+        }
+    }
+
+    fn observed(&self) -> Option<u64> {
+        (self.comparable_messages > 0)
+            .then(|| self.largest_delay.as_ref().map_or(0, |row| row.delay_ms))
+    }
 }
 
 impl CheckReport<'_> {
@@ -133,10 +250,10 @@ impl Comparison {
             .into_iter()
             .filter_map(|(name, capture)| incomplete(capture).then_some(name))
             .collect::<Vec<_>>();
-        let inconclusive = !allow_partial && !incomplete_sources.is_empty();
+        let incomplete = !allow_partial && !incomplete_sources.is_empty();
         let increase = largest_increase.as_ref().map_or(0, |(amount, _)| *amount);
         let decrease = largest_decrease.as_ref().map_or(0, |(amount, _)| *amount);
-        let checks: Vec<_> = [
+        let mut checks: Vec<_> = [
             ("new_messages", limits.max_new, new_messages),
             ("largest_count_increase", limits.max_increase, increase),
             ("missing_messages", limits.max_missing, missing_messages),
@@ -144,23 +261,31 @@ impl Comparison {
         ]
         .into_iter()
         .filter_map(|(metric, limit, observed)| {
-            let maximum = limit?;
-            let outcome = if inconclusive {
-                Outcome::Inconclusive
-            } else if observed > maximum {
-                Outcome::Exceeded
-            } else {
-                Outcome::Passed
-            };
-            Some(Evaluation {
+            Some(Evaluation::new(
                 metric,
-                maximum,
-                observed,
-                outcome,
-            })
+                limit? as u64,
+                Some(observed as u64),
+                incomplete,
+            ))
         })
         .collect();
-        let outcome = if inconclusive {
+        let first_entry_timing = if let Some(maximum) = limits.max_delay_ms {
+            let coverage = TimingCoverage::measure(self, sides, pattern.as_ref(), cancel)
+                .context("Measuring first-entry timing")?;
+            checks.push(Evaluation::new(
+                "largest_first_entry_delay_ms",
+                maximum,
+                coverage.observed(),
+                incomplete || (!allow_partial && coverage.unmeasurable_messages != 0),
+            ));
+            Some(coverage)
+        } else {
+            None
+        };
+        let outcome = if checks
+            .iter()
+            .any(|check| check.outcome == Outcome::Inconclusive)
+        {
             Outcome::Inconclusive
         } else if checks
             .iter()
@@ -185,6 +310,7 @@ impl Comparison {
                 .map(|(increase, change)| LargestIncrease { change, increase }),
             largest_decrease: largest_decrease
                 .map(|(decrease, change)| LargestDecrease { change, decrease }),
+            first_entry_timing,
             checks,
         })
     }

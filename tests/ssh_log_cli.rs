@@ -42,6 +42,16 @@ fn write_snapshot(path: &Path, coverage: &str, contents: &str) {
     .unwrap();
 }
 
+fn write_ranged_snapshot(path: &Path, from: &str, until: &str, contents: &str) {
+    fs::write(
+        path,
+        format!(
+            "w11term SSH log snapshot\nSSH test@example:22\nSystem journal\nFrom {from} · Before {until}\nOriginal log timestamps\n\n{contents}"
+        ),
+    )
+    .unwrap();
+}
+
 fn report(output: Output) -> Value {
     assert!(
         output.status.success(),
@@ -55,10 +65,11 @@ fn report(output: Output) -> Value {
 fn compares_first_entry_timing_in_ranged_snapshots_and_archives() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
-    for (name, scope, content) in [
+    for (name, from, until, content) in [
         (
             "before.txt",
-            "From 2026-11-01T01:30:00-07:00 · Before 2026-11-01T01:31:00-07:00",
+            "2026-11-01T01:30:00-07:00",
+            "2026-11-01T01:31:00-07:00",
             concat!(
                 "2026-11-01T08:30:01.250Z request 100 settled\n",
                 "2026-11-01T08:30:02Z frequency\n",
@@ -69,7 +80,8 @@ fn compares_first_entry_timing_in_ranged_snapshots_and_archives() {
         ),
         (
             "after.txt",
-            "From 2026-11-01T01:30:00-08:00 · Before 2026-11-01T01:31:00-08:00",
+            "2026-11-01T01:30:00-08:00",
+            "2026-11-01T01:31:00-08:00",
             concat!(
                 "2026-11-01T01:30:02-0800 long move\n",
                 "2026-11-01T01:30:03.750-0800 request 200 settled\n",
@@ -80,13 +92,7 @@ fn compares_first_entry_timing_in_ranged_snapshots_and_archives() {
             ),
         ),
     ] {
-        fs::write(
-            path.join(name),
-            format!(
-                "w11term SSH log snapshot\nSSH test@example:22\nSystem journal\n{scope}\nOriginal log timestamps\n\n{content}"
-            ),
-        )
-        .unwrap();
+        write_ranged_snapshot(&path.join(name), from, until, content);
     }
     let snapshots = ["before.txt", "after.txt", "--group-regex", "[0-9]+"];
     let all = report(run(path, &snapshots));
@@ -131,6 +137,143 @@ fn compares_first_entry_timing_in_ranged_snapshots_and_archives() {
     let mixed = run(path, &["recent.txt", "after.txt", "--category", "timing"]);
     assert_eq!(mixed.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&mixed.stderr).contains("capture windows on both logs"));
+
+    let delay_check = |limit| {
+        [
+            "--filter",
+            r"^request \* settled$",
+            "--regex",
+            "--max-missing",
+            "0",
+            "--max-delay-ms",
+            limit,
+        ]
+    };
+    let exceeded = check(
+        path,
+        &[snapshots.as_slice(), &delay_check("2499")].concat(),
+        2,
+    );
+    assert_eq!(exceeded["outcome"], "exceeded");
+    assert_eq!(exceeded["matched_changes"], 0);
+    assert_eq!(exceeded["checks"][0]["outcome"], "passed");
+    assert_eq!(
+        exceeded["checks"][1],
+        serde_json::json!({
+            "metric": "largest_first_entry_delay_ms",
+            "maximum": 2499,
+            "observed": 2500,
+            "outcome": "exceeded",
+        })
+    );
+    assert_eq!(
+        exceeded["first_entry_timing"],
+        serde_json::json!({
+            "ranged_captures": true,
+            "comparable_messages": 1,
+            "unmeasurable_messages": 0,
+            "largest_delay": {
+                "message": "request * settled",
+                "before_line": 1,
+                "after_line": 2,
+                "before_ms": 1250,
+                "after_ms": 3750,
+                "delay_ms": 2500,
+            },
+        })
+    );
+    assert_eq!(
+        check(
+            path,
+            &[&["timing.w11log"][..], &delay_check("2499")].concat(),
+            2
+        ),
+        exceeded
+    );
+    let on_limit = check(
+        path,
+        &[&["timing.w11log"][..], &delay_check("2500")].concat(),
+        0,
+    );
+    assert_eq!(on_limit["checks"][1]["observed"], 2500);
+    let earlier = check(
+        path,
+        &[&["timing.w11log", "--swap"][..], &delay_check("0")].concat(),
+        0,
+    );
+    assert_eq!(earlier["checks"][1]["observed"], 0);
+    assert_eq!(earlier["first_entry_timing"]["comparable_messages"], 1);
+    assert!(earlier["first_entry_timing"]["largest_delay"].is_null());
+}
+
+#[test]
+fn delay_check_requires_measurable_shared_messages() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    for (name, contents) in [
+        (
+            "before.txt",
+            concat!(
+                "no first stamp\n",
+                "2026-07-01T12:00:01Z ready\n",
+                "2026-07-01T12:00:06Z no first stamp\n",
+                "2026-07-01T12:01:00Z exclusive boundary\n",
+            ),
+        ),
+        (
+            "after.txt",
+            concat!(
+                "2026-07-01T12:00:01Z ready\n",
+                "2026-07-01T12:00:07Z no first stamp\n",
+                "2026-07-01T12:00:10Z exclusive boundary\n",
+            ),
+        ),
+    ] {
+        write_ranged_snapshot(
+            &path.join(name),
+            "2026-07-01T12:00:00Z",
+            "2026-07-01T12:01:00Z",
+            contents,
+        );
+    }
+    let args = ["before.txt", "after.txt", "--max-delay-ms", "0"];
+    let report = check(path, &args, 1);
+    assert_eq!(report["outcome"], "inconclusive");
+    assert_eq!(report["checks"][0]["observed"], 0);
+    assert_eq!(report["first_entry_timing"]["comparable_messages"], 1);
+    assert_eq!(report["first_entry_timing"]["unmeasurable_messages"], 2);
+    let allowed = check(path, &[args.as_slice(), &["--allow-partial"]].concat(), 0);
+    assert_eq!(allowed["checks"][0]["observed"], 0);
+    assert!(allowed["first_entry_timing"]["largest_delay"].is_null());
+
+    for (filter, unmeasurable) in [("no first stamp", 1), ("absent", 0)] {
+        let empty = check(
+            path,
+            &[args.as_slice(), &["--filter", filter, "--allow-partial"]].concat(),
+            1,
+        );
+        assert_eq!(empty["outcome"], "inconclusive");
+        assert!(empty["checks"][0]["observed"].is_null());
+        assert_eq!(empty["first_entry_timing"]["comparable_messages"], 0);
+        assert_eq!(
+            empty["first_entry_timing"]["unmeasurable_messages"],
+            unmeasurable
+        );
+    }
+    write_snapshot(&path.join("recent.txt"), "", "ready\n");
+    let mixed = check(
+        path,
+        &[
+            "recent.txt",
+            "after.txt",
+            "--max-delay-ms",
+            "0",
+            "--allow-partial",
+        ],
+        1,
+    );
+    assert_eq!(mixed["first_entry_timing"]["ranged_captures"], false);
+    assert!(mixed["checks"][0]["observed"].is_null());
 }
 
 #[test]
@@ -790,6 +933,15 @@ fn rejects_invalid_checks_without_opening_inputs_or_creating_reports() {
     for args in [
         vec!["missing.w11log"],
         vec!["missing.w11log", "--max-new", "-1"],
+        vec!["missing.w11log", "--max-delay-ms", "-1"],
+        vec!["missing.w11log", "--max-delay-ms", "1.5"],
+        vec![
+            "missing.w11log",
+            "--max-delay-ms",
+            "0",
+            "--max-delay-ms",
+            "1",
+        ],
         vec![
             "missing.w11log",
             "--max-increase",

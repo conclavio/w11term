@@ -1913,10 +1913,13 @@ Use `w11term-cli check-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle. Use `-
 
 ```powershell
 w11term-cli check-ssh-logs before.txt after.txt --filter '^ERROR' --regex --max-new 0 --max-increase 2 --output-file check.json
+w11term-cli check-ssh-logs worker-runs.w11log --filter 'dependencies ready' --max-delay-ms 250 --max-missing 0
 w11term-cli check-ssh-logs deploy.w11log --filter '^deployment ready' --regex --max-missing 0 --max-decrease 0
 ```
 
 The versioned `w11term-ssh-log-check` report records the outcome, each limit and observed value, source coverage, and the largest increase with its original line numbers. When a missing-message or decrease limit is requested and a matching count went down, `largest_decrease` gives the message, counts, decrease, and first original line numbers. The After line is `null` if the message disappeared. Exit code `0` passes, `2` means a limit was exceeded, and `1` means the check was inconclusive or an error occurred. If either snapshot reports dropped or shortened lines, or the comparison skips oversized entries, the default outcome is inconclusive. Use `--allow-partial` to apply the limits to the captured rows with the coverage details still present.
+
+Use `--max-delay-ms N` to limit how much later a shared message first appears in After, measured from the start of each capture window. The limit is inclusive and accepts zero. Use `--max-missing` alongside it to catch messages that disappear. The timing check needs two ranged captures and at least one matching shared message with valid first-entry timestamps in both windows. It is inconclusive by default if a matching shared message has an unusable first-entry timestamp. `--allow-partial` applies the budget to the measurable messages when at least one remains. The JSON `first_entry_timing` object reports timing coverage and the largest positive delay with both original line numbers and their elapsed times. The observed value is zero if all measurable messages appeared at the same time or earlier in After, and `null` when timing could not be measured.
 
 Add `--compare-with AFTER` to either command to compare two saved SSH logs offline. The comparison shows new and missing messages and frequency changes after removing valid leading timestamps.
 

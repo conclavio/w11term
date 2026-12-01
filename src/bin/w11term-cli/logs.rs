@@ -29,6 +29,7 @@ pub(super) const CHECK_VERB: &str = "check-ssh-logs";
 pub(super) const CHECK_HELP: &str = concat!(
     "w11term-cli check-ssh-logs (BEFORE AFTER | ARCHIVE) ",
     "[--max-new N] [--max-increase N] [--max-missing N] [--max-decrease N] ",
+    "[--max-delay-ms N] ",
     "[--filter TEXT [--regex] [--match-case]] ",
     "[--group-regex PATTERN | --clear-grouping] [--swap] [--allow-partial] [--output-file PATH]\n",
     "Specify at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
@@ -238,6 +239,14 @@ pub(super) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
             "--max-increase" => &mut limits.max_increase,
             "--max-missing" => &mut limits.max_missing,
             "--max-decrease" => &mut limits.max_decrease,
+            "--max-delay-ms" => {
+                limits.max_delay_ms = Some(
+                    value()?
+                        .parse()
+                        .context("--max-delay-ms requires a nonnegative integer")?,
+                );
+                return Ok(true);
+            }
             "--allow-partial" => {
                 allow_partial = true;
                 return Ok(true);

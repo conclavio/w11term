@@ -370,10 +370,10 @@ impl Comparison {
         let regex = pattern.as_deref().map(grouping::compile).transpose()?;
         let mut sorter = Sorter::default();
         let before = sorter
-            .read(before, 0, groups, regex.as_ref(), cancel)
+            .read(before, 0, groups, regex.as_ref(), None, cancel)
             .context("Reading the Before log")?;
         let after = sorter
-            .read(after, 1, groups, regex.as_ref(), cancel)
+            .read(after, 1, groups, regex.as_ref(), None, cancel)
             .context("Reading the After log")?;
         let mut tables = [
             TableWriter::new()?,
@@ -487,6 +487,7 @@ impl Sorter {
         side: usize,
         groups: usize,
         grouping: Option<&regex::Regex>,
+        filter: Option<&regex::Regex>,
         cancel: &TransferCancel,
     ) -> Result<Capture> {
         check_cancel(cancel)?;
@@ -516,12 +517,15 @@ impl Sorter {
             compared += 1;
             let decoded = String::from_utf8_lossy(&line);
             let (message, stamp) = split_timestamp(&decoded);
+            let message = grouping.map_or(Cow::Borrowed(message), |pattern| {
+                grouping::mask(message, pattern)
+            });
+            if filter.is_some_and(|pattern| !pattern.is_match(&message)) {
+                continue;
+            }
             let elapsed = bounds.zip(stamp).and_then(|((from, until), stamp)| {
                 let stamp = stamp.to_utc();
                 (stamp >= from && stamp < until).then(|| (stamp - from).num_milliseconds())
-            });
-            let message = grouping.map_or(Cow::Borrowed(message), |pattern| {
-                grouping::mask(message, pattern)
             });
             if let Some(counts) = self.keys.get_mut(message.as_ref()) {
                 counts.record(side, number, elapsed);
