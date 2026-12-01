@@ -14,7 +14,8 @@ $minimum = 'Minimum measured buckets per capture'
 
 function Set-Budget([string]$Name, [string]$Value) {
     $edit = [System.Windows.Automation.ControlType]::Edit
-    $field = Wait-Until "the '$Name' field is visible" { Find-Element $Name $edit -Visible }
+    # The comparison can scroll horizontally. ValuePattern works for either column without scrolling.
+    $field = Wait-Until "the '$Name' field is available" { Find-Element $Name $edit }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Value)
 }
 
@@ -60,7 +61,7 @@ try {
     $saveBudget = 'Save budget report' + [char]0x2026
     $guiReport = Join-Path $State 'gui-budget.json'
     $cliReport = Join-Path $State 'cli-budget.json'
-    Invoke-Button (Wait-Until 'save the budget result' { Find-Element $saveBudget $button -Visible })
+    Invoke-Button (Wait-Until 'save the budget result' { Find-Element $saveBudget $button })
     $dialog = Wait-OwnedDialog 'Save process storage I/O budget report'
     $null = Wait-Until 'enter the budget report path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $guiReport) -or
@@ -92,7 +93,7 @@ try {
     Set-Budget $readLimit '-1'
     $null = Wait-Until 'a negative rate is rejected' {
         (Find-Element 'Read limit must be a nonnegative whole number of bytes per second.') -and
-            !(Find-Element 'Budgets passed') -and !(Find-Element $saveBudget $button -Visible)
+            !(Find-Element 'Budgets passed') -and !(Find-Element $saveBudget $button)
     }
     Set-NativeExpansion 'Peak budgets' $false
     $save = 'Save reopenable process storage comparison' + [char]0x2026
