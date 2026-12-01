@@ -113,7 +113,11 @@ try {
     Run-Palette 'Settings'
     Click 'Edit profile palette-ssh'
     Select-NativeComboItem 'Authentication' 'Windows vault password' -Close
+    $null = Wait-Until 'the profile editor applies the vault authentication mode' {
+        Find-Element 'The first successful password sign-in saves the password in Windows Credential Manager on this PC.'
+    }
     Click 'Save profile changes'
+    $null = Wait-Until 'the edited profile is saved' { Find-Element 'Changes saved.' }
     $reference = Wait-Until 'profile contains only the vault reference' {
         $profile = Read-Profile
         if ($profile.auth -ceq 'windows-vault' -and $profile.credential_ref -cmatch '^[0-9a-f]{32}$') {
@@ -158,7 +162,10 @@ try {
     if ([FixtureVault]::Entries($reference, $false) -ne 1) { throw 'Cancelling changed the vault' }
 } catch {
     $reason = $_
-    if ($app -and !$app.HasExited) { Control @('list') | ConvertTo-Json -Depth 8 | Write-Output }
+    if ($app -and !$app.HasExited) {
+        Control @('list') | ConvertTo-Json -Depth 8 | Write-Output
+        "Visible text: $((Get-NativeTextLabels) -join ' | ')" | Write-Output
+    }
     throw "$($reason.Exception.Message)$([char]10)$($reason.ScriptStackTrace)"
 } finally {
     try {

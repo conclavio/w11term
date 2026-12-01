@@ -12,14 +12,27 @@ const MAX_BOOTS: usize = 64;
 pub struct JournalBootId(String);
 
 impl JournalBootId {
+    pub fn from_kernel_id(value: &str) -> Option<Self> {
+        crate::linux_boot::valid_boot_id(value).then(|| Self(value.replace('-', "")))
+    }
+
     pub(super) fn parse(value: &str) -> Result<Self> {
         ensure!(
             value.len() == 32
                 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
                 && value.bytes().any(|byte| byte != b'0'),
-            "Invalid system journal boot ID"
+            "Invalid journal boot ID"
         );
         Ok(Self(value.to_ascii_lowercase()))
+    }
+
+    pub(super) fn parse_input(value: &str) -> Result<Self> {
+        if value.len() == 36
+            && let Some(id) = Self::from_kernel_id(&value.to_ascii_lowercase())
+        {
+            return Ok(id);
+        }
+        Self::parse(value)
     }
 
     pub fn as_str(&self) -> &str {

@@ -1054,9 +1054,17 @@ In an SSH Health history comparison, select a measurement in **Disk I/O** and ex
 
 Reopen a history from **Diagnostics overview → Open saved diagnostic…**, from recent diagnostics, or with `w11term --open-health-history PATH`. The sample heading and interval selector show the date, time, and offset in the viewing machine’s Windows time zone. Expand a resource to inspect its recorded peaks and gaps. If a device was replaced during the recording, its identities appear on separate rows.
 
-In an open recording or a saved history, choose **Logs around sample…** under **Inspect interval** when a matching SSH pane is active. Choose **System journal** for the whole host, or choose **Service journal** or **Docker logs** and select a specific source. The viewer opens a five-minute range centered on the selected sample. The bounds use Windows local time, and **Time range…** lets you adjust them. **Back to interval** restores your selected sample and baseline. Changing panes or losing the SSH connection returns you to the interval.
+In an open recording or a saved history, choose **Logs around sample…** under **Inspect interval** when a matching SSH pane is active. Choose **System journal** for the whole host, or choose **Service journal** or **Docker logs** and select a specific source. The viewer opens a five-minute range centered on the selected sample. System and service journal queries use the recorded Linux boot ID when available. The bounds use Windows local time, and **Time range…** lets you adjust them. **Back to interval** restores your selected sample and baseline. Changing panes or losing the SSH connection returns you to the interval.
+
+The interval's **Service journal** picker looks for services in the newest 2,048 journal entries in that range. It can find units that have since been removed. Choose **Current services** to browse the host's installed and loaded units for the same journal range.
 
 Choose **Compare saved diagnostics…** and select two histories to see their peak changes and sample coverage in one view. Choose a resource group or filter by name, then select a measurement to see both histories on a shared scale. **Changes only** shows peaks or coverage that changed. The comparison remembers the order you choose in recent diagnostics.
+
+When the active SSH pane matches one of the captures, choose **Journal around Before peak** or **Journal around After peak** beneath its selected measurement. The system journal opens a five-minute range around that peak and uses the Linux boot ID when the capture recorded one. **Back to history comparison** restores the selected measurement and any disk timing budget inputs.
+
+When each peak has a matching connected SSH pane in this window, **Compare peak journals** reads the two windows into the SSH log comparison. Choose **Service journal** and enter an exact systemd unit to compare that service on both sides. The comparison can use background panes or two different hosts. If several panes match one capture, focus the pane you want to use. Inspect individual entries, export the message changes, or save a reopenable comparison. The log comparison uses the displayed Before and After order.
+
+Choose **Find services in peak windows** to fill the service field from names seen in either journal. The suggestions identify which side recorded each unit. Type part of a name to narrow the list, or enter a full unit directly.
 
 Choose **Save reopenable SSH Health history comparison…** to keep both recordings and their displayed Before and After order in one JSON file. Reopen it from **Open saved diagnostic…**, recent diagnostics, or with `w11term --open-health-history-comparison PATH`. The archive still opens after the original files move.
 
@@ -1149,6 +1157,8 @@ Use **Export log comparison** to save Markdown or JSON. **Export all changes** i
 Run `w11term-cli compare-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle to produce the same JSON offline. [CLI options and JSON fields](CONTROL.md#ssh-log-comparison-json)
 
 Run `w11term-cli ssh-health-log --pane ID --output-file snapshot.txt` to capture logs from an already connected SSH pane. Use `--last 15m` for an elapsed window or `--today` for the Windows client's local calendar day. Pass `--command-id` and its connection generation to use the time window of a completed shell command. The capture uses a separate SSH channel and leaves the window and sidebar alone. Log entries and range bounds use the Windows client’s time zone by default, with the offset for each date. The output opens in Diagnostics and works with the offline comparison and check commands. [Capture options](CONTROL.md#capture-ssh-log-snapshots)
+
+Add `--boot BOOT_ID` to either a system journal or `--service UNIT` capture to select a Linux boot. You can pass the boot ID from a saved SSH Health history directly.
 
 Use `w11term-cli check-ssh-logs` in CI to limit new or missing messages and increases or decreases in message frequency. [Exit codes and capture coverage](CONTROL.md#check-ssh-log-limits)
 

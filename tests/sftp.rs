@@ -570,6 +570,28 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(expected) = fs::read(self.root.join("journal-services-command"))
+            && command.starts_with(b"LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --system --no-pager --quiet --reverse --output=json ")
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("journal-services-trace"))?,
+                "{c} {}",
+                String::from_utf8_lossy(command)
+            )?;
+            if command != expected {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            s.channel_success(c)?;
+            s.data(c, fs::read(self.root.join("journal-services-output"))?)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("log-history-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && command.contains(" --since=")
@@ -606,9 +628,10 @@ impl server::Handler for Peer {
                         matches!((from.parse::<i64>(), through.parse::<i64>()),
                             (Ok(from), Ok(through)) if from >= 0 && from <= through)
                     });
+            let repeated_window = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1793521800 --until=@1793525399.999999 --unit='worker@demo.service'";
             let repeated_hour = mode == "repeated-hour"
-                && command
-                    == "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1793521800 --until=@1793525399.999999 --unit='worker@demo.service'";
+                && (command == repeated_window
+                    || command == format!("{repeated_window} --boot={PREVIOUS_JOURNAL_BOOT}"));
             let journal = preset_journal
                 || command_journal
                 || repeated_hour
@@ -619,9 +642,28 @@ impl server::Handler for Peer {
                 command,
                 "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --system",
             );
+            let fixture_window = (mode == "journal-windows")
+                .then(|| fs::read_to_string(self.root.join("log-history-journal-windows")).ok())
+                .flatten()
+                .and_then(|windows| {
+                    let suffix = command.strip_prefix(journal_prefix)?.strip_prefix(' ')?;
+                    windows.lines().position(|window| window == suffix)
+                });
+            let fixture_output = fixture_window.and_then(|index| {
+                fs::read(
+                    self.root
+                        .join(format!("log-history-journal-window-{index}")),
+                )
+                .ok()
+            });
             let command_system = journal_window
                 .is_some_and(|window| command == format!("{journal_prefix} {window} --system"));
-            if !docker && !journal && system.is_none() && !command_system {
+            if !docker
+                && !journal
+                && system.is_none()
+                && !command_system
+                && fixture_window.is_none()
+            {
                 s.channel_failure(c)?;
                 return Ok(());
             }
@@ -635,9 +677,13 @@ impl server::Handler for Peer {
                             return;
                         }
                     }
-                } else if command_system || command_journal {
+                } else if command_system || command_journal || fixture_window.is_some() {
                     let _ = handle
-                        .data(c, b"command window journal event\n".to_vec())
+                        .data(
+                            c,
+                            fixture_output
+                                .unwrap_or_else(|| b"command window journal event\n".to_vec()),
+                        )
                         .await;
                 } else if docker && mode == "command-window" {
                     let _ = handle
@@ -1416,7 +1462,18 @@ impl server::Handler for Peer {
                 || command.starts_with("LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl "))
         {
             let journal = !command.starts_with("/bin/sh");
-            let kind = if journal { "journal" } else { "services" };
+            let pinned = self.root.join("pinned-service-output").is_file()
+                && command
+                    == format!(
+                        "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --unit='worker@demo.service' --boot={PREVIOUS_JOURNAL_BOOT}"
+                    );
+            let kind = if pinned {
+                "pinned-service"
+            } else if journal {
+                "journal"
+            } else {
+                "services"
+            };
             let mut trace = fs::OpenOptions::new()
                 .append(true)
                 .open(self.root.join("services-trace"))?;
@@ -1424,7 +1481,9 @@ impl server::Handler for Peer {
             if journal {
                 writeln!(trace, "{command}")?;
             }
-            if mode == "reject" || (journal && !command.ends_with("--unit='worker@demo.service'")) {
+            if mode == "reject"
+                || (journal && !pinned && !command.ends_with("--unit='worker@demo.service'"))
+            {
                 s.channel_failure(c)?;
                 return Ok(());
             }

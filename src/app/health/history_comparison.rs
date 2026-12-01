@@ -1,6 +1,9 @@
 use super::*;
 use super::{report::RecordedHistory, resource_history::saved_view};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 use w11term::{
     diagnostic_history::Kind,
     diagnostic_text::signed_delta,
@@ -14,6 +17,7 @@ use w11term::{
 };
 
 mod budgets;
+mod peak_journal;
 
 pub(super) const TITLE: &str = "SSH Health history comparison";
 const SWAP: &str = "Swap Before and After histories";
@@ -31,6 +35,10 @@ pub enum Action {
     Change(Arc<()>, Change),
     Save(Arc<()>, Export),
     SaveDiskBudget(Arc<()>, Arc<budgets::Request>),
+    OpenPeakJournal(peak_journal::Request),
+    ComparePeakJournals(peak_journal::PairRequest, Option<String>),
+    FindPeakServices(peak_journal::PairRequest),
+    PeakServicesFinished(Arc<()>, peak_journal::ServiceScan),
 }
 
 pub enum Export {
@@ -62,7 +70,18 @@ impl State {
         }
     }
 
-    pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn renew_log_visit(&mut self) {
+        if let Self::Ready(browser) = self {
+            browser.visit = Arc::new(());
+        }
+    }
+
+    pub(super) fn view(
+        &self,
+        export_idle: bool,
+        app: &TerminalApp,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let mut back = None;
         let (body, action) = match self {
             Self::Loading(_) => (caption("Opening SSH Health histories…").into(), None),
@@ -103,7 +122,7 @@ impl State {
                             }),
                         ),
                     ));
-                (browser.view(export_idle, ctx), Some(actions))
+                (browser.view(export_idle, app, ctx), Some(actions))
             }
         };
         Grid::new()
@@ -157,6 +176,9 @@ pub struct Browser {
     page: usize,
     selected: Option<usize>,
     list_revision: u64,
+    budget_draft: Arc<Mutex<budgets::Draft>>,
+    journal_draft: Arc<Mutex<peak_journal::Draft>>,
+    service_discovery: peak_journal::ServiceDiscovery,
 }
 
 impl Browser {
@@ -187,6 +209,9 @@ impl Browser {
             page: 0,
             selected: None,
             list_revision: 0,
+            budget_draft: Arc::default(),
+            journal_draft: Arc::default(),
+            service_discovery: peak_journal::ServiceDiscovery::default(),
         };
         browser.refilter();
         Ok(Box::new(browser))
@@ -269,7 +294,7 @@ impl Browser {
         }
     }
 
-    fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    fn view(&self, export_idle: bool, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
         let group = self.visit.clone();
         let filter = self.visit.clone();
         let toggle = self.visit.clone();
@@ -341,13 +366,14 @@ impl Browser {
             budgets::view(
                 &self.visit,
                 &self.model,
+                &self.budget_draft,
                 self.selected_disk(),
                 self.order[0] == 1,
                 export_idle,
                 ctx,
             ),
             self.selected
-                .map_or_else(View::empty, |id| self.selection(&self.rows[id])),
+                .map_or_else(View::empty, |id| self.selection(id, app, export_idle, ctx)),
         ))
     }
 
@@ -415,7 +441,15 @@ impl Browser {
         ))
     }
 
-    fn selection(&self, row: &Row) -> View {
+    fn selection(
+        &self,
+        id: usize,
+        app: &TerminalApp,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let row = &self.rows[id];
+        let session = app.triage_session();
         let unit = row.measurement.metric.unit();
         let points = self.model.series(&row.measurement);
         let peak = points
@@ -445,6 +479,10 @@ impl Browser {
                     unit.format_value(scale, false)
                 )),
             ),
+            KeyedView::new(
+                "peak-journal-comparison",
+                peak_journal::compare_controls(self, app, id, export_idle, ctx),
+            ),
         ];
         let sides = self.order.into_iter().enumerate().map(|(index, source)| {
             let label = SIDES[index];
@@ -464,9 +502,13 @@ impl Browser {
             });
             KeyedView::new(
                 label,
-                StackPanel::new()
-                    .spacing(2.0)
-                    .children((caption(&evidence), chart.unwrap_or_else(View::empty))),
+                StackPanel::new().spacing(2.0).children((
+                    caption(&evidence),
+                    session.map_or_else(View::empty, |session| {
+                        peak_journal::button(self, session, id, index, export_idle, ctx)
+                    }),
+                    chart.unwrap_or_else(View::empty),
+                )),
             )
         });
         Border::new()
@@ -814,6 +856,18 @@ impl TerminalApp {
                     },
                     ctx,
                 );
+            }
+            Action::OpenPeakJournal(request) => self.open_comparison_peak_journal(request),
+            Action::ComparePeakJournals(request, unit) => {
+                self.open_comparison_peak_journal_pair(request, unit, ctx)
+            }
+            Action::FindPeakServices(request) => self.find_peak_journal_services(request, ctx),
+            Action::PeakServicesFinished(ticket, scan) => {
+                if let Some(saved::ViewState::HistoryComparison(State::Ready(browser))) =
+                    &mut self.health.saved
+                {
+                    browser.service_discovery.finish(&ticket, scan);
+                }
             }
         }
     }

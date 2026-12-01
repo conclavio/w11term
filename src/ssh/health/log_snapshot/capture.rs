@@ -41,6 +41,8 @@ pub enum Source {
     },
     Service {
         unit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        boot: Option<String>,
     },
     Container {
         id: String,
@@ -85,24 +87,26 @@ impl From<LogRange> for Bounds {
 
 enum Destination {
     Journal(JournalFilter),
-    Service(ServiceUnit),
+    Service(ServiceUnit, Option<JournalBootId>),
     Container(ContainerId),
 }
 
 impl Source {
     fn destination(&self) -> Result<Destination> {
+        let boot_id =
+            |boot: &Option<String>| boot.as_deref().map(JournalBootId::parse_input).transpose();
         Ok(match self {
             Self::Journal { severity, boot } => Destination::Journal(JournalFilter {
                 severity: *severity,
-                boot: boot.as_deref().map(JournalBootId::parse).transpose()?,
+                boot: boot_id(boot)?,
             }),
-            Self::Service { unit } => {
+            Self::Service { unit, boot } => {
                 let unit = ServiceUnit::parse(unit)?;
                 ensure!(
                     unit.has_journal(),
                     "Select a specific systemd service instance"
                 );
-                Destination::Service(unit)
+                Destination::Service(unit, boot_id(boot)?)
             }
             Self::Container { id } => Destination::Container(ContainerId::parse(id.clone())?),
         })
@@ -139,10 +143,13 @@ impl Snapshot {
         let endpoint = safe_text(&ssh_endpoint(user, host, port));
         let (source, container_id, filter) = match &destination {
             Destination::Journal(filter) => (SYSTEM_JOURNAL_SOURCE.into(), None, filter.clone()),
-            Destination::Service(unit) => (
+            Destination::Service(unit, boot) => (
                 format!("Systemd journal for {}", safe_text(unit.name())),
                 None,
-                JournalFilter::default(),
+                JournalFilter {
+                    boot: boot.clone(),
+                    ..JournalFilter::default()
+                },
             ),
             Destination::Container(id) => (
                 format!("Docker logs for {}", id.full()),
@@ -155,9 +162,11 @@ impl Snapshot {
                 Destination::Journal(filter) => {
                     target.journal_range_blocking(Journal::System(&filter), range, &mut cancel)?
                 }
-                Destination::Service(unit) => {
-                    target.service_log_range_blocking(unit, range, &mut cancel)?
-                }
+                Destination::Service(unit, boot) => target.journal_range_blocking(
+                    Journal::Service(&unit, boot.as_ref()),
+                    range,
+                    &mut cancel,
+                )?,
                 Destination::Container(id) => {
                     target.container_log_range_blocking(id, range, &mut cancel)?
                 }
@@ -167,7 +176,9 @@ impl Snapshot {
                 Destination::Journal(filter) => {
                     target.journal_blocking(Journal::System(&filter), cancel)?
                 }
-                Destination::Service(unit) => target.service_journal_blocking(unit, cancel)?,
+                Destination::Service(unit, boot) => {
+                    target.journal_blocking(Journal::Service(&unit, boot.as_ref()), cancel)?
+                }
                 Destination::Container(id) => target.container_logs_blocking(id, cancel)?,
             })
         };
@@ -215,6 +226,47 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn validates_and_normalizes_old_and_new_control_service_requests() -> Result<()> {
+        let old: Options = serde_json::from_value(json!({
+            "source": {"kind": "service", "unit": "worker@demo.service"}
+        }))?;
+        assert!(matches!(
+            old.source.destination()?,
+            Destination::Service(unit, None) if unit.name() == "worker@demo.service"
+        ));
+
+        let compact = "9bad41f738254cc5b7e928eba53a1615";
+        for boot in [compact, "9BAD41F7-3825-4CC5-B7E9-28EBA53A1615"] {
+            let options: Options = serde_json::from_value(json!({
+                "source": {"kind": "service", "unit": "worker@demo.service", "boot": boot}
+            }))?;
+            assert!(matches!(
+                options.source.destination()?,
+                Destination::Service(unit, Some(id))
+                    if unit.name() == "worker@demo.service" && id.as_str() == compact
+            ));
+        }
+        for boot in [
+            "0",
+            "00000000-0000-0000-0000-000000000000",
+            "9bad41f7_3825-4cc5-b7e9-28eba53a1615",
+        ] {
+            let options: Options = serde_json::from_value(json!({
+                "source": {"kind": "service", "unit": "worker@demo.service", "boot": boot}
+            }))?;
+            assert!(options.validate().is_err());
+        }
+        assert!(
+            serde_json::from_value::<Options>(json!({
+                "source": {"kind": "container", "id": "a".repeat(64), "boot": compact}
+            }))
+            .is_err()
+        );
+        Ok(())
+    }
 
     #[test]
     fn includes_both_command_boundary_seconds_across_the_repeated_hour() -> Result<()> {

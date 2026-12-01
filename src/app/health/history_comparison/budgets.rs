@@ -43,6 +43,7 @@ impl Request {
 pub(super) fn view(
     visit: &Arc<()>,
     model: &Arc<Comparison>,
+    draft: &Arc<Mutex<Draft>>,
     device: Option<(u32, u32)>,
     swapped: bool,
     export_idle: bool,
@@ -51,6 +52,7 @@ pub(super) fn view(
     View::component::<Panel>(Input {
         visit: visit.clone(),
         model: model.clone(),
+        draft: draft.clone(),
         device,
         swapped,
         export_idle,
@@ -62,6 +64,7 @@ pub(super) fn view(
 struct Input {
     visit: Arc<()>,
     model: Arc<Comparison>,
+    draft: Arc<Mutex<Draft>>,
     device: Option<(u32, u32)>,
     swapped: bool,
     export_idle: bool,
@@ -84,11 +87,7 @@ enum Edit {
 }
 
 struct Panel {
-    visit: Arc<()>,
-    device: Option<(u32, u32)>,
-    expanded: bool,
-    limits: [String; 3],
-    minimum: String,
+    draft: Arc<Mutex<Draft>>,
 }
 
 impl Component for Panel {
@@ -96,30 +95,26 @@ impl Component for Panel {
     type Message = Edit;
 
     fn create(input: &Input, _: &ComponentContext<Self>) -> Self {
+        input
+            .draft
+            .lock()
+            .expect("disk timing budget draft")
+            .select(input.device);
         Self {
-            visit: input.visit.clone(),
-            device: input.device,
-            expanded: false,
-            limits: Default::default(),
-            minimum: DEFAULT_MIN_SAMPLES.to_string(),
+            draft: input.draft.clone(),
         }
     }
 
     fn input_changed(&mut self, input: &Input, ctx: &ComponentContext<Self>) {
-        if !Arc::ptr_eq(&self.visit, &input.visit) {
-            *self = Self::create(input, ctx);
-        } else if input.device.is_some() && self.device != input.device {
-            self.device = input.device;
-            self.limits = Default::default();
-            self.minimum = DEFAULT_MIN_SAMPLES.to_string();
-        }
+        *self = Self::create(input, ctx);
     }
 
     fn update(&mut self, edit: Edit, _: &ComponentContext<Self>) {
+        let mut draft = self.draft.lock().expect("disk timing budget draft");
         match edit {
-            Edit::Expanded(expanded) => self.expanded = expanded,
-            Edit::Limit(index, value) => self.limits[index] = value,
-            Edit::Minimum(value) => self.minimum = value,
+            Edit::Expanded(expanded) => draft.expanded = expanded,
+            Edit::Limit(index, value) => draft.limits[index] = value,
+            Edit::Minimum(value) => draft.minimum = value,
         }
     }
 
@@ -127,11 +122,12 @@ impl Component for Panel {
         let Some((major, minor)) = input.device else {
             return View::empty();
         };
-        let content = if self.expanded {
+        let draft = self.draft.lock().expect("disk timing budget draft");
+        let content = if draft.expanded {
             let limit = |index: usize| {
                 field(
                     LIMITS[index].1,
-                    &self.limits[index],
+                    &draft.limits[index],
                     "Optional",
                     ctx.callback(move |value| Edit::Limit(index, value)),
                 )
@@ -141,8 +137,8 @@ impl Component for Panel {
                 limit(0),
                 limit(1),
                 limit(2),
-                field(MINIMUM, &self.minimum, "", ctx.callback(Edit::Minimum)),
-                self.result(input, (major, minor)),
+                field(MINIMUM, &draft.minimum, "", ctx.callback(Edit::Minimum)),
+                draft.result(input, (major, minor)),
             ))
         } else {
             View::empty()
@@ -150,7 +146,7 @@ impl Component for Panel {
         Expander::new()
             .automation_name(TITLE)
             .horizontal_alignment(HorizontalAlignment::Stretch)
-            .is_expanded(self.expanded)
+            .is_expanded(draft.expanded)
             .on_is_expanded_changed(ctx.callback(Edit::Expanded))
             .slots([
                 SlotView::new(ExpanderSlot::Header, TextBlock::new().text(TITLE)),
@@ -159,7 +155,35 @@ impl Component for Panel {
     }
 }
 
-impl Panel {
+pub(super) struct Draft {
+    device: Option<(u32, u32)>,
+    expanded: bool,
+    limits: [String; 3],
+    minimum: String,
+}
+
+impl Default for Draft {
+    fn default() -> Self {
+        Self {
+            device: None,
+            expanded: false,
+            limits: Default::default(),
+            minimum: DEFAULT_MIN_SAMPLES.to_string(),
+        }
+    }
+}
+
+impl Draft {
+    fn select(&mut self, device: Option<(u32, u32)>) {
+        if device.is_some() && self.device != device {
+            *self = Self {
+                device,
+                expanded: self.expanded,
+                ..Self::default()
+            };
+        }
+    }
+
     fn request(&self, number: (u32, u32), swapped: bool) -> Result<Option<Request>, String> {
         let minimum = self
             .minimum

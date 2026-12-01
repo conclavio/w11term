@@ -100,12 +100,9 @@ impl ViewState {
         if comparison { COMPARISON_TITLE } else { TITLE }
     }
 
-    pub(super) fn view(
-        &self,
-        export_idle: bool,
-        session: Option<&Session>,
-        ctx: &ViewContext<TerminalApp>,
-    ) -> View {
+    pub(super) fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+        let export_idle = app.export.pending.is_none();
+        let session = app.triage_session();
         if let Self::Handles(state) = self {
             return state.view(export_idle, ctx);
         }
@@ -113,13 +110,13 @@ impl ViewState {
             return state.view(export_idle, session, ctx);
         }
         if let Self::HistoryComparison(state) = self {
-            return state.view(export_idle, ctx);
+            return state.view(export_idle, app, ctx);
         }
         if let Self::Log(state) = self {
             return state.view(export_idle, ctx);
         }
         if let Self::LogComparison(state) = self {
-            return state.view(export_idle, ctx);
+            return state.view(export_idle, app.health.log_inspection.is_some(), ctx);
         }
         if let Self::ProcessStorageHistory(state) = self {
             return state.view(export_idle, session, ctx);

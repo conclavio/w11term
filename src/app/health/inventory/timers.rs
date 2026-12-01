@@ -219,7 +219,7 @@ impl TerminalApp {
         journal.direct = true;
         journal.return_label = "Back to timers";
         let name = unit.name().to_owned();
-        journal.select_log(LogSource::Target(InventoryTarget::Service(unit)), name);
+        journal.select_target_log(InventoryTarget::Service(unit), name);
         journal.return_browser = self.health.inventory.take().map(Box::new);
         self.health.inventory = Some(journal);
     }

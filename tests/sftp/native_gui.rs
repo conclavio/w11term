@@ -497,6 +497,219 @@ fn native_saved_ssh_health_history_checks_disk_timing_budgets() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens the selected SSH Health comparison peak's time and boot on the matching pane"]
+async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let (Source::Ssh(other), other_remote, _, other_server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let other_root = other_remote.path();
+    let other_window = "--since=@1782864315 --until=@1782864614.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6003";
+    let other_service = "--since=@1782864315 --until=@1782864614.999999 --unit='worker@demo.service' --boot=0b95c6a7b86942c89a3c061d23ac6003";
+    fs::write(other_root.join("log-history-mode"), "journal-windows").unwrap();
+    fs::write(other_root.join("log-history-trace"), "").unwrap();
+    fs::write(other_root.join("pty-trace"), "").unwrap();
+    fs::write(
+        other_root.join("log-history-journal-windows"),
+        [other_window, other_service].join("\n"),
+    )
+    .unwrap();
+    fs::write(
+        other_root.join("log-history-journal-window-0"),
+        "2026-07-01T00:07:45+0000 cross-host journal event\n",
+    )
+    .unwrap();
+    fs::write(
+        other_root.join("log-history-journal-window-1"),
+        "2026-07-01T00:07:45+0000 cross-host service event\n",
+    )
+    .unwrap();
+    fs::write(root.join("log-history-mode"), "journal-windows").unwrap();
+    fs::write(root.join("log-history-trace"), "").unwrap();
+    fs::write(root.join("pty-trace"), "").unwrap();
+    let windows = [
+        "--since=@1782864300 --until=@1782864599.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6001",
+        "--since=@1782864310 --until=@1782864609.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6002",
+        "--since=@1782864315 --until=@1782864614.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6002",
+        "--since=@1782864305 --until=@1782864604.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6001",
+        "--since=@1782864320 --until=@1782864619.999999 --system",
+    ];
+    let service_window = "--since=@1782864305 --until=@1782864604.999999 --unit='worker@demo.service' --boot=0b95c6a7b86942c89a3c061d23ac6001";
+    let scan_prefix = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --system --no-pager --quiet --reverse --output=json --output-fields=_SYSTEMD_UNIT,UNIT,OBJECT_SYSTEMD_UNIT,COREDUMP_UNIT,_PID,_UID,MESSAGE_ID --lines=2049";
+    let scans = [
+        (
+            root,
+            "--since=@1782864305 --until=@1782864604.999999 --boot=0b95c6a7b86942c89a3c061d23ac6001",
+            "baseline-only.service",
+        ),
+        (
+            other_root,
+            "--since=@1782864315 --until=@1782864614.999999 --boot=0b95c6a7b86942c89a3c061d23ac6003",
+            "peer-only.service",
+        ),
+    ];
+    for (path, range, unit) in scans {
+        let records = [
+            json!({"_SYSTEMD_UNIT":unit}),
+            json!({"_SYSTEMD_UNIT":"worker@demo.service"}),
+        ];
+        fs::write(
+            path.join("journal-services-command"),
+            format!("{scan_prefix} {range}"),
+        )
+        .unwrap();
+        fs::write(path.join("journal-services-trace"), "").unwrap();
+        fs::write(
+            path.join("journal-services-output"),
+            records.map(|record| record.to_string()).join("\n"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        root.join("log-history-journal-windows"),
+        windows
+            .into_iter()
+            .chain([service_window])
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("log-history-journal-window-5"),
+        "2026-07-01T00:07:35+0000 baseline service event\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("log-history-journal-window-2"),
+        "2026-07-01T00:07:45+0000 higher-load peak event\n2026-07-01T00:07:46+0000 shared peak event\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("log-history-journal-window-3"),
+        "2026-07-01T00:07:35+0000 baseline-only peak event\n2026-07-01T00:07:36+0000 shared peak event\n",
+    )
+    .unwrap();
+
+    let state = tempfile::tempdir().unwrap();
+    for (name, times, wait, boot, port) in [
+        (
+            "before.json",
+            ["2026-07-01T00:07:30.700Z", "2026-07-01T00:07:35.700Z"],
+            8333,
+            Some("0b95c6a7-b869-42c8-9a3c-061d23ac6001"),
+            ssh.port,
+        ),
+        (
+            "after.json",
+            ["2026-07-01T00:07:40.400Z", "2026-07-01T00:07:45.400Z"],
+            16000,
+            Some("0b95c6a7-b869-42c8-9a3c-061d23ac6002"),
+            ssh.port,
+        ),
+        (
+            "legacy.json",
+            ["2026-07-01T00:07:50.400Z", "2026-07-01T00:07:55.400Z"],
+            12000,
+            None,
+            ssh.port,
+        ),
+        (
+            "other-port.json",
+            ["2026-07-01T00:07:40.400Z", "2026-07-01T00:07:45.400Z"],
+            16000,
+            Some("0b95c6a7-b869-42c8-9a3c-061d23ac6003"),
+            other.port,
+        ),
+    ] {
+        let buckets: Vec<_> = (0usize..24)
+            .map(|index| {
+                let interval = index.checked_sub(22);
+                let peaks = interval.map(|index| json!({
+                    "cpu":{"total_percent":50, "logical_cpus":[]},
+                    "memory":{}, "pressure":{"window_seconds":10},
+                    "network":{"interfaces":[]},
+                    "block_io":{"devices":[{
+                        "name":"nvme0n1", "device_number":"259:0", "device_sequence":7,
+                        "busy_percent":10, "read_bytes_per_second":2048, "write_bytes_per_second":0,
+                        "timing":{"read_wait_micros":if index == 0 { wait } else { 1000 }}
+                    }]}
+                }));
+                json!({
+                    "seconds_before_latest_interval": (23 - index) * 5,
+                    "last_sampled_at": interval.map(|index| times[index]),
+                    "peaks":peaks,
+                })
+            })
+            .collect();
+        let capture = json!({
+            "kind":"w11term-ssh-health-history", "schema_version":1,
+            "endpoint":{"host":ssh.host,"user":ssh.user,"port":port},
+            "boot_id":boot,
+            "sampled_at":times[1], "stale":false, "bucket_seconds":5, "buckets":buckets,
+        });
+        fs::write(
+            state.path().join(name),
+            serde_json::to_vec(&capture).unwrap(),
+        )
+        .unwrap();
+    }
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": {
+            "palette-ssh": ssh, "peer-ssh": other,
+            "Palette PowerShell": {"backend":"local","executable":"powershell.exe","args":["-NoProfile","-NoLogo"]}
+        }})).unwrap(),
+    ).unwrap();
+    drive_gui("ssh-health-comparison-peak-logs-ui.ps1", state.path());
+
+    let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(shell.lines().count(), 1);
+    let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    let (commands, channels): (Vec<_>, std::collections::BTreeSet<_>) = trace
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            (command, channel)
+        })
+        .unzip();
+    assert_eq!(channels.len(), windows.len() + 2);
+    let prefix = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso";
+    assert_eq!(
+        commands,
+        windows
+            .into_iter()
+            .chain([windows[3], service_window])
+            .map(|window| format!("{prefix} {window}"))
+            .collect::<Vec<_>>()
+    );
+    let shell = fs::read_to_string(other_root.join("pty-trace")).unwrap();
+    assert_eq!(shell.lines().count(), 1);
+    let trace = fs::read_to_string(other_root.join("log-history-trace")).unwrap();
+    let lines: Vec<_> = trace.lines().collect();
+    assert_eq!(lines.len(), 2);
+    for (line, expected) in lines.into_iter().zip([other_window, other_service]) {
+        let (channel, command) = line.split_once(' ').unwrap();
+        assert_ne!(channel, shell.trim());
+        assert_eq!(command, format!("{prefix} {expected}"));
+    }
+    for (path, range, _) in scans {
+        let trace = fs::read_to_string(path.join("journal-services-trace")).unwrap();
+        let shell = fs::read_to_string(path.join("pty-trace")).unwrap();
+        let lines: Vec<_> = trace.lines().collect();
+        assert_eq!(lines.len(), 1);
+        let (channel, command) = lines[0].split_once(' ').unwrap();
+        assert_ne!(channel, shell.trim());
+        assert_eq!(command, format!("{scan_prefix} {range}"));
+    }
+    server.abort();
+    other_server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens the system journal around the selected process storage peak on the matching SSH pane"]
 async fn native_ssh_process_storage_peaks_open_the_matching_system_journal() {
     use std::num::NonZeroU32;
@@ -7548,6 +7761,10 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
         ("services-mode", "ok"),
         ("services-trace", ""),
         (
+            "pinned-service-output",
+            "2026-11-01T08:55:00+0000 recent boot-scoped service event\n",
+        ),
+        (
             "services-output",
             "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded active running Demo worker\ninstalled\nworker@demo.service enabled enabled\nend\n",
         ),
@@ -7575,11 +7792,26 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
     let journal = fs::read_to_string(root.join("system-journal-trace")).unwrap();
     let ranges = fs::read_to_string(root.join("log-history-trace")).unwrap();
     assert_eq!(journal.lines().count(), 1);
-    assert_eq!(ranges.lines().count(), 8);
+    assert_eq!(ranges.lines().count(), 9);
     for line in journal.lines().chain(ranges.lines()) {
         let (channel, _) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell.trim());
     }
+    let recent = fs::read_to_string(root.join("services-trace")).unwrap();
+    let mut lines = recent.lines();
+    let channel = lines
+        .find_map(|line| line.strip_prefix("pinned-service "))
+        .unwrap();
+    assert_ne!(channel, shell.trim());
+    assert_eq!(
+        lines.next().unwrap(),
+        format!(
+            "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --unit='worker@demo.service' --boot={PREVIOUS_JOURNAL_BOOT}"
+        )
+    );
+    assert!(ranges.lines().any(|line| line.ends_with(&format!(
+        " --since=@1793521800 --until=@1793525399.999999 --unit='worker@demo.service' --boot={PREVIOUS_JOURNAL_BOOT}"
+    ))));
     let header = w11term::ssh::health::log_snapshot::Header::read(&mut std::io::BufReader::new(
         fs::File::open(state.path().join("journal snapshot.txt")).unwrap(),
     ))
@@ -7588,6 +7820,16 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
         header.severity,
         w11term::ssh::health::JournalSeverity::Warning
     );
+    use w11term::ssh::health::log_snapshot::Scope;
+    for (name, is_range) in [("pinned recent.txt", false), ("pinned range.txt", true)] {
+        let header = w11term::ssh::health::log_snapshot::Header::read(
+            &mut std::io::BufReader::new(fs::File::open(state.path().join(name)).unwrap()),
+        )
+        .unwrap();
+        assert_eq!(header.source, "Systemd journal for worker@demo.service");
+        assert_eq!(header.boot.unwrap().as_str(), PREVIOUS_JOURNAL_BOOT);
+        assert_eq!(matches!(header.scope, Scope::Range(_)), is_range);
+    }
     server.abort();
 }
 
@@ -7660,12 +7902,35 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
     };
     let root = remote.path();
     let selected = "a".repeat(64);
+    let boot = "9bad41f7-3825-4cc5-b7e9-28eba53a1615";
+    let system_window = "--since=@1782864300 --until=@1782864599.999999 --system --boot=9bad41f738254cc5b7e928eba53a1615";
+    let service_window = "--since=@1782864300 --until=@1782864599.999999 --unit='retired@west.service' --boot=9bad41f738254cc5b7e928eba53a1615";
+    let discovery = concat!(
+        "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --system --no-pager --quiet --reverse --output=json ",
+        "--output-fields=_SYSTEMD_UNIT,UNIT,OBJECT_SYSTEMD_UNIT,COREDUMP_UNIT,_PID,_UID,MESSAGE_ID --lines=2049 ",
+        "--since=@1782864300 --until=@1782864599.999999 --boot=9bad41f738254cc5b7e928eba53a1615"
+    );
+    let scan = concat!(
+        "{\"_SYSTEMD_UNIT\":\"retired@west.service\"}\n",
+        "{\"_PID\":\"1\",\"UNIT\":\"manager-only.service\"}\n"
+    )
+    .to_owned()
+        + &"{}\n".repeat(2046)
+        + "{\"_SYSTEMD_UNIT\":\"outside-limit.service\"}\n";
+    fs::write(root.join("journal-services-command"), discovery).unwrap();
+    fs::write(root.join("journal-services-output"), scan).unwrap();
+    fs::write(root.join("journal-services-trace"), "").unwrap();
+    fs::write(
+        root.join("log-history-journal-windows"),
+        [system_window, service_window].join("\n"),
+    )
+    .unwrap();
     let container = json!({"ID":selected,"Names":"web","Image":"nginx","State":"running","Status":"Up","Ports":""});
     fs::write(root.join("docker-id"), &selected).unwrap();
     fs::write(root.join("docker-list"), container.to_string()).unwrap();
     for (name, value) in [
         ("system-journal-mode", "ok"),
-        ("log-history-mode", "ok"),
+        ("log-history-mode", "journal-windows"),
         ("log-history-trace", ""),
         ("pty-trace", ""),
         ("docker-mode", "ok"),
@@ -7681,7 +7946,7 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
     }
 
     let state = tempfile::tempdir().unwrap();
-    let write_history = |name: &str, older: &str, latest: &str, port| {
+    let write_history = |name: &str, older: &str, latest: &str, port, boot| {
         let buckets: Vec<_> = (0..24)
             .map(|index| {
                 let sample = match index {
@@ -7705,6 +7970,7 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
         let doc = json!({
             "kind": "w11term-ssh-health-history", "schema_version": 1,
             "endpoint": {"host": ssh.host, "user": ssh.user, "port": port},
+            "boot_id": boot,
             "sampled_at": latest, "stale": false, "bucket_seconds": 5, "buckets": buckets,
         });
         fs::write(state.path().join(name), serde_json::to_vec(&doc).unwrap()).unwrap();
@@ -7714,24 +7980,44 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
         "2026-01-01T00:07:30.700Z",
         "2026-01-01T00:07:40.700Z",
         ssh.port,
+        Some(boot),
     );
     write_history(
         "summer.json",
         "2026-07-01T00:07:20.400Z",
         "2026-07-01T00:07:30.400Z",
         ssh.port,
+        Some(boot),
+    );
+    write_history(
+        "legacy.json",
+        "2026-07-01T00:07:20.400Z",
+        "2026-07-01T00:07:30.400Z",
+        ssh.port,
+        None,
     );
     write_history(
         "other-port.json",
         "2026-01-01T00:07:30.700Z",
         "2026-01-01T00:07:40.700Z",
         ssh.port ^ 1,
+        Some(boot),
     );
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-health-interval-logs-ui.ps1", &ssh, state.path());
 
     let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
     assert_eq!(shell.lines().count(), 1);
+    let scan_trace = fs::read_to_string(root.join("journal-services-trace")).unwrap();
+    let scans: Vec<_> = scan_trace
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            command
+        })
+        .collect();
+    assert_eq!(scans, [discovery, discovery]);
     let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
     let commands: Vec<_> = trace
         .lines()
@@ -7744,12 +8030,15 @@ async fn native_ssh_health_interval_opens_logs_on_the_matching_pane() {
     let docker = format!(
         "LC_ALL=C docker container logs --timestamps --since=2026-01-01T00:05:00Z --until=2026-01-01T00:09:59.999999999Z -- {selected}"
     );
+    let journal = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso";
     assert_eq!(
         commands,
         [
-            docker.as_str(),
-            "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --system",
-            "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service'",
+            docker,
+            format!("{journal} {system_window}"),
+            format!("{journal} {system_window}"),
+            format!("{journal} {service_window}"),
+            format!("{journal} --since=@1782864300 --until=@1782864599.999999 --system"),
         ]
     );
     server.abort();

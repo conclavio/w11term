@@ -172,6 +172,18 @@ public static class Viewer {
 }
 '@
 
+function Test-ViewerMarker([string]$Path, [string]$Expected) {
+    if (![IO.File]::Exists($Path)) { return $false }
+    try {
+        [IO.File]::ReadAllText($Path) -ceq $Expected
+    } catch [IO.IOException] {
+        $code = $_.Exception.GetBaseException().HResult -band 0xffff
+        if ($code -notin 2, 32, 33) { throw }
+        # The fixture viewer can still hold the file open when it first appears.
+        $false
+    }
+}
+
 function Click([string]$Name, [System.Windows.Automation.ControlType]$Type = $button) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
         $item = Find-Element $Name $Type
@@ -338,7 +350,7 @@ function Open-Conversation([string]$Label, [string]$Filter) {
     Click 'Open conversation in Wireshark'
     $null = Wait-Until "Wireshark receives the original file and display filter for '$Label'" {
         $filterPath = $conversationCapture + '.filter'
-        [IO.File]::Exists($filterPath) -and [IO.File]::ReadAllText($filterPath) -ceq $Filter
+        (Test-ViewerMarker $filterPath $Filter)
     }
 }
 
@@ -351,8 +363,8 @@ function Open-BothInWireshark([string]$Action, [string]$Before, [string]$BeforeF
     Click $Action
     $null = Wait-Until 'both original captures reach Wireshark with their expected filters' {
         (Find-Element 'Opened both captures in Wireshark') -and
-            [IO.File]::Exists($beforePath) -and [IO.File]::ReadAllText($beforePath) -ceq $BeforeFilter -and
-            [IO.File]::Exists($afterPath) -and [IO.File]::ReadAllText($afterPath) -ceq $AfterFilter
+            (Test-ViewerMarker $beforePath $BeforeFilter) -and
+            (Test-ViewerMarker $afterPath $AfterFilter)
     }
 }
 
@@ -478,8 +490,7 @@ try {
     Click 'Open interval in Wireshark'
     $null = Wait-Until 'the original capture and exact UTC interval reach Wireshark' {
         $displayFilter = $olderCapture + '.filter'
-        [IO.File]::Exists($displayFilter) -and [IO.File]::ReadAllText($displayFilter) -ceq
-            'frame.time >= "1970-01-01T00:00:01.499136000Z" && frame.time < "1970-01-01T00:00:01.507328000Z"'
+        (Test-ViewerMarker $displayFilter 'frame.time >= "1970-01-01T00:00:01.499136000Z" && frame.time < "1970-01-01T00:00:01.507328000Z"')
     }
     $excerpt = Join-Path $State 'selected wireless interval.pcapng'
     Save-CaptureExcerpt ('Save capture excerpt' + [char]0x2026) $excerpt
@@ -495,7 +506,7 @@ try {
     Click 'Open in Wireshark'
     $null = Wait-Until 'the local capture reaches Wireshark without an SSH pane' {
         $opened = $olderCapture + '.opened'
-        [IO.File]::Exists($opened) -and [IO.File]::ReadAllText($opened) -ceq '-r'
+        (Test-ViewerMarker $opened '-r')
     }
     Select-Capture $partialCapture
     $null = Wait-Until 'a damaged capture retains its complete packets and can open in Wireshark' {
@@ -577,14 +588,14 @@ try {
     Click 'Open conversation in Wireshark'
     $null = Wait-Until 'the default After file is launched with the compared pair filter' {
         $filterPath = $olderCapture + '.filter'
-        [IO.File]::Exists($filterPath) -and [IO.File]::ReadAllText($filterPath) -ceq $ipv4Filter
+        (Test-ViewerMarker $filterPath $ipv4Filter)
     }
     Select-ComparisonCaptureSide 'Before capture'
     Remove-Item -LiteralPath ($conversationCapture + '.filter') -ErrorAction Stop
     Click 'Open conversation in Wireshark'
     $null = Wait-Until 'the same filter is sent to the original Before capture' {
         $filterPath = $conversationCapture + '.filter'
-        [IO.File]::Exists($filterPath) -and [IO.File]::ReadAllText($filterPath) -ceq $ipv4Filter
+        (Test-ViewerMarker $filterPath $ipv4Filter)
     }
     $openBoth = 'Open both conversations in Wireshark'
     Open-BothInWireshark $openBoth $conversationCapture $ipv4Filter $olderCapture $ipv4Filter
@@ -701,14 +712,12 @@ try {
     Click 'Open Before interval in Wireshark'
     $null = Wait-Until 'the elapsed interval translates to the Before file clock' {
         $filter = $conversationCapture + '.filter'
-        [IO.File]::Exists($filter) -and [IO.File]::ReadAllText($filter) -ceq
-            'frame.time >= "1970-01-01T00:00:01.000000000Z" && frame.time < "1970-01-01T00:00:01.262144000Z"'
+        (Test-ViewerMarker $filter 'frame.time >= "1970-01-01T00:00:01.000000000Z" && frame.time < "1970-01-01T00:00:01.262144000Z"')
     }
     Click 'Open After interval in Wireshark'
     $null = Wait-Until 'the same elapsed interval translates to the After file clock' {
         $filter = $slowerCapture + '.filter'
-        [IO.File]::Exists($filter) -and [IO.File]::ReadAllText($filter) -ceq
-            'frame.time >= "1970-01-01T00:00:02.000000000Z" && frame.time < "1970-01-01T00:00:02.262144000Z"'
+        (Test-ViewerMarker $filter 'frame.time >= "1970-01-01T00:00:02.000000000Z" && frame.time < "1970-01-01T00:00:02.262144000Z"')
     }
     $intervals = Wait-CaptureCombo 'Compared timeline intervals'
     $intervals.SetFocus()
@@ -737,7 +746,7 @@ try {
         $filterPath = $slowerCapture + '.filter'
         $expected = "($ipv4Filter) && " +
             '(frame.time >= "1970-01-01T00:00:02.262144000Z" && frame.time < "1970-01-01T00:00:02.524288000Z")'
-        [IO.File]::Exists($filterPath) -and [IO.File]::ReadAllText($filterPath) -ceq $expected
+        (Test-ViewerMarker $filterPath $expected)
     }
     Select-ComparisonCaptureSide 'Before capture'
     Click 'Open conversation in Wireshark'
@@ -745,7 +754,7 @@ try {
         $filterPath = $conversationCapture + '.filter'
         $expected = "($ipv4Filter) && " +
             '(frame.time >= "1970-01-01T00:00:01.262144000Z" && frame.time < "1970-01-01T00:00:01.524288000Z")'
-        [IO.File]::Exists($filterPath) -and [IO.File]::ReadAllText($filterPath) -ceq $expected
+        (Test-ViewerMarker $filterPath $expected)
     }
     $beforeTimeFilter = 'frame.time >= "1970-01-01T00:00:01.262144000Z" && frame.time < "1970-01-01T00:00:01.524288000Z"'
     $afterTimeFilter = 'frame.time >= "1970-01-01T00:00:02.262144000Z" && frame.time < "1970-01-01T00:00:02.524288000Z"'
@@ -810,7 +819,7 @@ try {
     $null = Wait-Until 'the selected conversation and elapsed filter still target their original file' {
         $expected = "($ipv4Filter) && " +
             '(frame.time >= "1970-01-01T00:00:01.786432000Z" && frame.time < "1970-01-01T00:00:02.048576000Z")'
-        [IO.File]::Exists($selectedFilterPath) -and [IO.File]::ReadAllText($selectedFilterPath) -ceq $expected
+        (Test-ViewerMarker $selectedFilterPath $expected)
     }
     $swappedBase = Join-Path $State 'swapped elapsed comparison'
     Save-PacketComparison $swappedBase -Json
@@ -829,22 +838,30 @@ try {
     $null = Wait-Until 'the full comparison returns without choosing the files again' {
         (Find-Element 'IP conversation changes 3') -and !(Find-Element 'Compare whole captures' $button)
     }
-    $ending = Wait-CaptureCombo 'Compared timeline range end'
-    $ending.SetFocus()
-    $ending.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    $boundary = Wait-Until 'an end boundary several buckets later is selectable' {
-        Find-Element '+3.145728 s' ([System.Windows.Automation.ControlType]::ListItem)
+    Select-NativeComboItem 'Compared timeline range end' '+3.145728 s' -Close
+    $beforeRangeStart = Format-PacketTime 17864320
+    $beforeRangeEnd = Format-PacketTime 41457280
+    $filterPath = $conversationCapture + '.filter'
+    if ([IO.File]::Exists($filterPath)) { Remove-Item -LiteralPath $filterPath }
+    $scroll = @{ scroll = $null }
+    $openRange = Wait-Until 'the exact elapsed range is rendered and can be opened' {
+        if (!(Find-Element "Before local time${dot}$beforeRangeStart to before $beforeRangeEnd") -or
+            !(Find-Element "Before interval${dot}3 packets${dot}106 captured bytes") -or
+            !(Find-Element "After interval${dot}1 packets${dot}38 captured bytes")) { return }
+        $open = Find-Element 'Open Before interval in Wireshark' $button
+        if (!$open -or !$open.Current.IsEnabled) { return }
+        if ($open.Current.IsOffscreen) { Move-NativeControlIntoView $open $scroll }
+        else { $open }
     }
-    $boundary.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    $null = Wait-Until 'the selected range sums all covered packets on both charts' {
-        (Find-Element "Before interval${dot}3 packets${dot}106 captured bytes") -and
-        (Find-Element "After interval${dot}1 packets${dot}38 captured bytes")
-    }
-    Click 'Open Before interval in Wireshark'
-    $null = Wait-Until 'Wireshark receives the whole elapsed range on the Before clock' {
-        $filterPath = $conversationCapture + '.filter'
-        [IO.File]::ReadAllText($filterPath) -ceq
-            'frame.time >= "1970-01-01T00:00:01.786432000Z" && frame.time < "1970-01-01T00:00:04.145728000Z"'
+    Invoke-Button $openRange
+    $expectedRangeFilter = 'frame.time >= "1970-01-01T00:00:01.786432000Z" && frame.time < "1970-01-01T00:00:04.145728000Z"'
+    try {
+        $null = Wait-Until 'Wireshark receives the whole elapsed range on the Before clock' {
+            Test-ViewerMarker $filterPath $expectedRangeFilter
+        }
+    } catch {
+        $received = Get-Content -LiteralPath $filterPath -Raw -ErrorAction SilentlyContinue
+        throw "$($_.Exception.Message). Received filter: '$received'."
     }
     $beforeExcerpt = Join-Path $State 'before range.pcap'
     Save-CaptureExcerpt ('Save Before excerpt' + [char]0x2026) $beforeExcerpt
@@ -964,7 +981,7 @@ try {
         $row.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
         Click 'Open port pair in Wireshark'
         $null = Wait-Until "Wireshark receives the original file and exact $kind port filter" {
-            [IO.File]::Exists($transportFilterPath) -and [IO.File]::ReadAllText($transportFilterPath) -ceq $expected
+            (Test-ViewerMarker $transportFilterPath $expected)
         }
     }
     $scopeLabel = "Limit port pair to timeline interval${dot}+0.000 to +0.131072 s"
@@ -1022,12 +1039,12 @@ try {
     Click 'Open conversation in Wireshark'
     $null = Wait-Until 'the After capture opens with the exact TCP pair filter' {
         $filterPath = $olderCapture + '.filter'
-        [IO.File]::Exists($filterPath) -and [IO.File]::ReadAllText($filterPath) -ceq $tcpPortFilter
+        (Test-ViewerMarker $filterPath $tcpPortFilter)
     }
     Select-ComparisonCaptureSide 'Before capture'
     Click 'Open conversation in Wireshark'
     $null = Wait-Until 'the Before capture opens with the same TCP pair filter' {
-        [IO.File]::Exists($transportFilterPath) -and [IO.File]::ReadAllText($transportFilterPath) -ceq $tcpPortFilter
+        (Test-ViewerMarker $transportFilterPath $tcpPortFilter)
     }
     Open-BothInWireshark $openBoth $protocolCapture $tcpPortFilter $olderCapture $tcpPortFilter
     Click 'Back to capture'
@@ -1087,7 +1104,7 @@ try {
     $expected = Udp-PortFilter 50015
     $null = Wait-Until 'Wireshark receives the lower-ranked standalone port pair' {
         $filterPath = $manyPortsCapture + '.filter'
-        [IO.File]::Exists($filterPath) -and [IO.File]::ReadAllText($filterPath) -ceq $expected
+        (Test-ViewerMarker $filterPath $expected)
     }
     Set-Field 'Filter port pairs' 'tcp 50015'
     $null = Wait-Until 'the standalone port view reports an empty filter result' {
@@ -1113,7 +1130,7 @@ try {
     $expected = Udp-PortFilter 50015
     $null = Wait-Until 'Wireshark opens the filtered transport pair' {
         $filterPath = $olderCapture + '.filter'
-        [IO.File]::Exists($filterPath) -and [IO.File]::ReadAllText($filterPath) -ceq $expected
+        (Test-ViewerMarker $filterPath $expected)
     }
     $elapsedLabel = "Limit to elapsed interval${dot}+0.000 to +0.262144 s"
     (Wait-CheckBox $elapsedLabel ([System.Windows.Automation.ToggleState]::Off)).Toggle()
@@ -1156,7 +1173,7 @@ try {
     Click 'Open conversation in Wireshark'
     $null = Wait-Until 'clearing the interval allows the whole untimed capture to open again' {
         $filterPath = $emptyCapture + '.filter'
-        [IO.File]::Exists($filterPath) -and [IO.File]::ReadAllText($filterPath) -ceq $ipv4Filter
+        (Test-ViewerMarker $filterPath $ipv4Filter)
     }
     Open-BothInWireshark $openBoth $manyPortsCapture $ipv4Filter $emptyCapture $ipv4Filter
     Click 'Back to capture'
@@ -1415,7 +1432,7 @@ try {
     Click 'Open in Wireshark'
     $null = Wait-Until 'viewer receives the saved path and -r flag' {
         $opened = $destination + '.opened'
-        [IO.File]::Exists($opened) -and [IO.File]::ReadAllText($opened) -ceq '-r'
+        (Test-ViewerMarker $opened '-r')
     }
     $other = Join-Path (Split-Path -Parent $destination) 'packet-report-empty.pcap'
     Write-CaptureFixture $other 1 @()

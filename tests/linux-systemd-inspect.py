@@ -249,12 +249,38 @@ def check_drop_ins():
         root("rmdir", "--", directory)
 
 
+def record_invocation(unit, journal, message):
+    # Keep the writer in the service cgroup until journald attributes its marker.
+    root("systemd-run", "--quiet", "--collect", f"--unit={unit}", "--property=Type=exec",
+         "--property=StandardOutput=journal", sys.executable, "-c",
+         "import sys, time; print(sys.argv[1], flush=True); time.sleep(30)", message)
+    try:
+        invocation = subprocess.check_output(
+            ["systemctl", "show", "--property=InvocationID", "--value", "--", unit],
+            text=True, timeout=3,
+        ).strip()
+        assert invocation, f"Service manager did not return an invocation ID for {unit}"
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            output = subprocess.check_output(journal, text=True, timeout=3)
+            for entry in map(json.loads, output.splitlines()):
+                if (entry.get("MESSAGE") == message
+                        and entry.get("_SYSTEMD_INVOCATION_ID") == invocation):
+                    return entry
+            time.sleep(0.1)
+        raise AssertionError(f"Journal did not attribute {message!r} to {invocation} for {unit}")
+    finally:
+        root("systemctl", "stop", "--", unit)
+
+
 def check_invocation_journal():
     unit = f"w11term-journal-{uuid.uuid4().hex}.service"
     messages = ("w11term first service run", "w11term second service run")
+    journal = ["sudo", "-n", "journalctl", "--no-pager", "--quiet", "--output=json",
+               "--system", f"--unit={unit}"]
+    observed = []
     for message in messages:
-        root("systemd-run", "--quiet", "--wait", "--collect", f"--unit={unit}",
-             "--property=StandardOutput=journal", "/bin/echo", message)
+        observed.append(record_invocation(unit, journal, message))
         # The next transient run can reuse the unit once the manager collects it.
         for _ in range(25):
             status = subprocess.run(
@@ -267,27 +293,42 @@ def check_invocation_journal():
         else:
             raise AssertionError(f"Transient unit was not collected: {unit}")
     root("journalctl", "--sync")
-    journal = ["sudo", "-n", "journalctl", "--no-pager", "--quiet", "--output=json",
-               "--system", f"--unit={unit}"]
-    output = subprocess.check_output(journal, text=True, timeout=12)
-    observed = {
-        entry["MESSAGE"]: entry["_SYSTEMD_INVOCATION_ID"]
-        for entry in map(json.loads, output.splitlines())
-        if entry.get("MESSAGE") in messages
-    }
-    assert observed.keys() == set(messages), observed
-    assert observed[messages[0]] != observed[messages[1]], observed
-    id = observed[messages[0]]
+    first, second = observed
+    older = first["_SYSTEMD_INVOCATION_ID"]
+    newer = second["_SYSTEMD_INVOCATION_ID"]
+    assert older != newer, (older, newer)
     filtered = subprocess.check_output(
-        [*journal, "--", f"_SYSTEMD_INVOCATION_ID={id}", "+",
-         f"OBJECT_SYSTEMD_INVOCATION_ID={id}", "+", f"INVOCATION_ID={id}", "+",
-         f"USER_INVOCATION_ID={id}"],
+        [*journal, "--", f"_SYSTEMD_INVOCATION_ID={older}", "+",
+         f"OBJECT_SYSTEMD_INVOCATION_ID={older}", "+", f"INVOCATION_ID={older}", "+",
+         f"USER_INVOCATION_ID={older}"],
         text=True,
         timeout=12,
     )
     result = [entry["MESSAGE"] for entry in map(json.loads, filtered.splitlines())]
     assert messages[0] in result and messages[1] not in result, result
-    check_service_runs(unit, observed[messages[0]], observed[messages[1]])
+    check_service_runs(unit, older, newer)
+    check_historical_journal_services(unit, first, second)
+
+
+def check_historical_journal_services(unit, first, second):
+    boot = first["_BOOT_ID"]
+    assert second["_BOOT_ID"] == boot
+    start = int(first["__REALTIME_TIMESTAMP"]) // 1_000_000
+    stop = int(second["__REALTIME_TIMESTAMP"]) // 1_000_000
+    output = subprocess.check_output(
+        ["sudo", "-n", "journalctl", "--system", "--no-pager", "--quiet", "--reverse",
+         "--output=json",
+         "--output-fields=_SYSTEMD_UNIT,UNIT,OBJECT_SYSTEMD_UNIT,COREDUMP_UNIT,_PID,_UID,MESSAGE_ID",
+         "--lines=2049", f"--since=@{start}", f"--until=@{stop}.999999", f"--boot={boot}"],
+        text=True, timeout=12,
+    )
+    entries = [json.loads(line) for line in output.splitlines()]
+    assert 0 < len(entries) <= 2049, len(entries)
+    assert any(entry.get("_SYSTEMD_UNIT") == unit for entry in entries), unit
+    assert all(entry["_BOOT_ID"] == boot and "MESSAGE" not in entry for entry in entries)
+    times = [int(entry["__REALTIME_TIMESTAMP"]) for entry in entries]
+    assert times == sorted(times, reverse=True), times
+    assert all(start * 1_000_000 <= stamp < (stop + 1) * 1_000_000 for stamp in times), times
 
 
 def check_service_runs(unit, older, newer):

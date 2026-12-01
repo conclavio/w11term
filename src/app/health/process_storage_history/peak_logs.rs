@@ -178,7 +178,7 @@ impl TerminalApp {
         self.open_saved_health_logs(
             choice.source,
             endpoint,
-            LogDestination::SystemJournal.browser(range, "Back to storage history"),
+            LogDestination::SystemJournal.browser(range, "Back to storage history", None),
         );
     }
 }

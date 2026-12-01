@@ -52,6 +52,7 @@ impl TerminalApp {
             }) => {
                 *visit = Arc::new(());
             }
+            saved::ViewState::HistoryComparison(state) => state.renew_log_visit(),
             saved::ViewState::ProcessStorageHistory(state) => state.renew_log_visit(),
             _ => {}
         }
