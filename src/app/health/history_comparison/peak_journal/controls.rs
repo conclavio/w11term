@@ -165,7 +165,6 @@ impl PairControls {
                                 Edit::Unit(unit.to_owned())
                             }),
                         ))
-                        .into()
                 };
                 StackPanel::new().spacing(3.0).keyed_children(
                     std::iter::once(KeyedView::new("picker", picker))
