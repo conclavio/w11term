@@ -33,10 +33,20 @@ function Set-Field([string]$Name, [string]$Text) {
 }
 
 function Wait-Journal([string]$Text, [string]$Without) {
-    $null = Wait-Until "system journal shows '$Text'" {
+    $null = Wait-Until "journal shows '$Text'" {
         $shown = Read-DisplayedHealthLog $window
         $shown -and $shown.Contains($Text) -and (!$Without -or !$shown.Contains($Without))
     }
+}
+
+function Save-Journal([string]$Path) {
+    Click-Journal ('Save log snapshot' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH log snapshot'
+    $null = Wait-Until 'choose snapshot path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) -or
+            [FixtureDialog]::SetFilename($dialog, $Path, 'ssh-log-snapshot.txt')
+    }
+    $null = Wait-Until 'save the journal' { [FixtureDialog]::ClickButton($dialog, 1) }
 }
 
 function Local-BootTime([string]$Timestamp) {
@@ -147,13 +157,7 @@ try {
         Find-Element "System journal${dot}historical range"
     }
     $path = Join-Path $State 'system-journal.txt'
-    Click-Journal ('Save log snapshot' + [char]0x2026)
-    $dialog = Wait-OwnedDialog 'Save SSH log snapshot'
-    $null = Wait-Until 'choose snapshot path' {
-        [FixtureDialog]::SetCommonDialogFilename($dialog, $path) -or
-            [FixtureDialog]::SetFilename($dialog, $path, 'ssh-log-snapshot.txt')
-    }
-    $null = Wait-Until 'save the system journal' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Save-Journal $path
     $null = Wait-Until 'the saved snapshot names its boot and severity' {
         if (![IO.File]::Exists($path)) { return }
         $header = [IO.File]::ReadAllText($path)
@@ -173,7 +177,59 @@ try {
         (Find-Element 'The server rejected the SSH exec request for SSH systemd services') -and
             (Find-Element 'System journal' $button)
     }
+    Click-Journal 'Kernel journal'
+    Wait-Journal 'kernel: nvme controller reset' 'recent system login'
+    Set-Field 'Find in kernel journal' 'nvme'
+    Click-Journal 'Find'
+    $null = Wait-Until 'kernel-only search finds the device record' {
+        Find-Element ('Match 1 of 1' + $dot + 'line 1')
+    }
+    Select-NativeComboItem 'Journal severity' 'Errors and above' -Close
+    Wait-Journal 'recent out-of-memory error' 'nvme controller reset'
+    Click-Journal 'Follow log'
+    $kernelChannel = Wait-LiveLogChannel $followTrace 3
+    Wait-Journal 'initial kernel follow error'
+    [IO.File]::AppendAllText((Join-Path $fixture 'live-log-kernel-output'),
+        '2026-07-01T00:05:06+0000 kernel: live driver error' + [Environment]::NewLine)
+    Wait-Journal 'live driver error'
+    Confirm-Shell $remote '/kernel-follow-shell-active/'
+
+    Set-NativeExpansion 'Journal boots' $true
+    Select-NativeComboItem 'Journal boot' ('Boot -2' + $dot + $bootTime) -Close
+    Wait-LiveLogClose $followTrace $kernelChannel
+    Wait-Journal 'previous boot out-of-memory error' 'live driver error'
+    Click-Journal ('Time range' + [char]0x2026)
+    Set-Field 'Log range from' '2026-07-01T00:05:00Z'
+    Set-Field 'Log range before' '2026-07-01T00:10:00Z'
+    Click-Journal 'Load range'
+    Wait-Journal 'historical out-of-memory error' 'historical system login'
+    $null = Wait-Until 'the kernel journal identifies its historical scope' {
+        Find-Element ('Kernel journal' + $dot + 'historical range')
+    }
+    $kernelGui = Join-Path $State 'kernel-journal.txt'
+    Save-Journal $kernelGui
+    $null = Wait-Until 'the exported kernel snapshot records the selected source, severity, and boot' {
+        if (![IO.File]::Exists($kernelGui)) { return }
+        $saved = [IO.File]::ReadAllText($kernelGui)
+        $saved -match '(?m)^Kernel journal$' -and $saved.Contains('Journal severity' + $dot + 'Errors and above') -and
+            $saved.Contains('Journal boot' + $dot + $previousBootId) -and $saved.Contains('historical out-of-memory error')
+    }
+
+    $kernelCli = Join-Path $State 'kernel-cli.txt'
+    $reply = Control @('ssh-health-log','--pane',"$remote",'--connection-generation',"$($login.connection_generation)",
+        '--kernel','--severity','error','--boot',$previousBootId,'--from','2026-07-01T00:05:00Z',
+        '--before','2026-07-01T00:10:00Z','--output-file',$kernelCli)
+    if ($reply.source -cne 'Kernel journal' -or $reply.snapshot_path -cne $kernelCli) {
+        throw 'Unexpected kernel journal capture receipt'
+    }
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$kernelCli)
+    $null = Wait-Until 'the offline viewer recognizes the CLI kernel snapshot and its filters' {
+        (Find-Element 'Saved SSH log snapshot') -and (Find-Element 'Kernel journal') -and
+            (Find-Element ('Journal severity' + $dot + 'Errors and above')) -and
+            (Find-Element ('Journal boot' + $dot + $previousBootId))
+    }
+    Wait-Journal 'historical out-of-memory error' 'historical system login'
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$path)
     $null = Wait-Until 'the saved system snapshot is recognized by the offline viewer' {
         (Find-Element 'Saved SSH log snapshot') -and (Find-Element 'System journal') -and

@@ -1871,7 +1871,7 @@ The direct request uses `verb: "compare-ssh-service-runs"`, `pane`, `unit`, `bef
 
 Run `w11term-cli ssh-health-log --pane ID --output-file PATH` against an already connected Linux SSH pane. It reads through a separate SSH channel and leaves focus and the sidebar alone. Use `--connection-generation N` to pin the request to the authenticated connection from `wait-ssh-connected`. The command writes a new UTF-8 snapshot atomically and returns `pane`, `connection_generation`, `endpoint`, `source`, and `snapshot_path`. Existing files are protected.
 
-The default source is the system journal. Use `--service UNIT` for a specific systemd service or `--container FULL_ID` for Docker. Both journal sources accept `--boot BOOT_ID` and `--severity all|notice|warning|error|critical`. Supply the 32-digit hexadecimal ID from the journal or the hyphenated `boot_id` from an SSH Health capture. The snapshot records the ID in hexadecimal without hyphens.
+The default source is the system journal. Use `--kernel` for kernel records, `--service UNIT` for a specific systemd service, or `--container FULL_ID` for Docker. All journal sources accept `--boot BOOT_ID` and `--severity all|notice|warning|error|critical`. Supply the 32-digit hexadecimal ID from the journal or the hyphenated `boot_id` from an SSH Health capture. The snapshot records the ID in hexadecimal without hyphens.
 
 Add `--invocation ID` to `--service UNIT` to capture one systemd service run. Use the nonzero 32-digit hexadecimal invocation ID from SSH Health service details. Boot, severity, and time or command ranges also apply to an invocation capture. The saved snapshot and its receipt identify the unit and invocation.
 
@@ -1884,6 +1884,7 @@ For a completed shell command, use `--command-id ID` with the pane and connectio
 ```powershell
 w11term-cli ssh-health-log --pane 4 --journal --severity warning --output-file recent.txt
 w11term-cli ssh-health-log --pane 4 --journal --severity warning --last 15m --output-file last-15m.txt
+w11term-cli ssh-health-log --pane 4 --kernel --severity error --last 15m --output-file kernel.txt
 w11term-cli ssh-health-log --pane 4 --service worker.service --today --output-file today.txt
 w11term-cli ssh-health-log --pane 4 --service worker.service --invocation 0123456789abcdef0123456789abcdef --severity warning --output-file run.txt
 w11term-cli ssh-health-log --pane 4 --service worker.service --boot 9bad41f7-3825-4cc5-b7e9-28eba53a1615 --output-file previous-boot.txt
@@ -1891,7 +1892,7 @@ w11term-cli ssh-health-log --pane 4 --service worker.service --from '2026-11-01 
 w11term-cli ssh-health-log --pane 4 --connection-generation 2 --command-id 37 --service worker.service --output-file deploy-37.txt
 ```
 
-The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connection_generation`, an absolute `output_file`, and `options`. The `options.source` object has a `kind` of `journal`, `service`, or `container`. The `service` source requires `unit` and accepts optional `invocation`. The `container` source requires `id`. Both journal sources accept optional `boot` and `severity`. The optional `options.range` object takes absolute Unix seconds in `from` and `before`. The CLI resolves `--last` and `--today` into this same object. To use a command, pass `command_id` and `connection_generation` on the request and omit `options.range`. The optional `options.original_timestamps` defaults to false.
+The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connection_generation`, an absolute `output_file`, and `options`. The `options.source` object has a `kind` of `journal`, `kernel`, `service`, or `container`. The `service` source requires `unit` and accepts optional `invocation`. The `container` source requires `id`. All journal sources accept optional `boot` and `severity`. The optional `options.range` object takes absolute Unix seconds in `from` and `before`. The CLI resolves `--last` and `--today` into this same object. To use a command, pass `command_id` and `connection_generation` on the request and omit `options.range`. The optional `options.original_timestamps` defaults to false.
 
 #### Search a saved SSH log
 

@@ -128,7 +128,7 @@ impl Capture {
 fn describe_source(target: &LogSource, name: &str) -> (String, Option<String>) {
     let name = diagnostics::safe_text(name);
     match target {
-        LogSource::SystemJournal(_) => (SYSTEM_JOURNAL.into(), None),
+        LogSource::Host(scope, _) => (scope.label().into(), None),
         LogSource::Target(InventoryTarget::Service(_), _) => {
             (format!("Systemd journal for {name}"), None)
         }

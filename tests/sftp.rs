@@ -480,6 +480,9 @@ impl server::Handler for Peer {
                 command,
                 "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow --system",
             );
+            let kernel = self.root.join("live-log-kernel-output").is_file()
+                && command
+                    == "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow --system --priority=err -- _TRANSPORT=kernel";
             let service_follow = "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow --unit='worker@demo.service'";
             let service_severity =
                 service_journal_severity(command, service_follow).filter(|severity| {
@@ -498,6 +501,7 @@ impl server::Handler for Peer {
                     || service_severity.is_some()
                     || system.is_some()
                     || invocation.is_some()
+                    || kernel
             };
             trace_live_log(&self.root, &format!("follow {c} {command}"))?;
             if !exact {
@@ -512,7 +516,11 @@ impl server::Handler for Peer {
                     || system.or(service_severity).unwrap_or_default().to_owned(),
                     |severity| format!("-invocation{severity}"),
                 );
-                let output = root.join(format!("live-log{suffix}-output"));
+                let output = if kernel {
+                    root.join("live-log-kernel-output")
+                } else {
+                    root.join(format!("live-log{suffix}-output"))
+                };
                 let _ = tokio::time::timeout(Duration::from_secs(20), async {
                     let mut sent = 0;
                     if docker {
@@ -628,6 +636,38 @@ impl server::Handler for Peer {
             }
             s.channel_success(c)?;
             s.data(c, fs::read(self.root.join("journal-services-output"))?)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if self.root.join("kernel-journal-trace").is_file()
+            && let Ok(command) = std::str::from_utf8(command)
+            && let Some(query) = command
+                .strip_prefix("LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso ")
+                .and_then(|query| query.strip_suffix(" -- _TRANSPORT=kernel"))
+        {
+            writeln!(
+                fs::OpenOptions::new().append(true).open(self.root.join("kernel-journal-trace"))?,
+                "{c} {query}"
+            )?;
+            let record = match query {
+                "--lines=200 --system" => "kernel: nvme controller reset",
+                "--lines=200 --system --priority=err" => "kernel: recent out-of-memory error",
+                query if query == format!("--lines=200 --system --priority=err --boot={PREVIOUS_JOURNAL_BOOT}") => {
+                    "kernel: previous boot out-of-memory error"
+                }
+                query if query == format!("--since=@1782864300 --until=@1782864599.999999 --system --priority=err --boot={PREVIOUS_JOURNAL_BOOT}") => {
+                    "kernel: historical out-of-memory error"
+                }
+                _ => {
+                    s.channel_failure(c)?;
+                    return Ok(());
+                }
+            };
+            s.channel_success(c)?;
+            s.data(c, format!("2026-07-01T00:05:01+0000 {record}\n").into_bytes())?;
             s.exit_status_request(c, 0)?;
             s.eof(c)?;
             s.close(c)?;

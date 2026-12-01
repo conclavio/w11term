@@ -21,7 +21,8 @@ pub mod time_lookup;
 pub mod timeline_report;
 
 pub const MAGIC: &str = "w11term SSH log snapshot";
-pub const SYSTEM_JOURNAL_SOURCE: &str = "System journal";
+pub const SYSTEM_JOURNAL_SOURCE: &str = super::HostJournal::System.label();
+pub const KERNEL_JOURNAL_SOURCE: &str = super::HostJournal::Kernel.label();
 pub const SFTP_FILE_SCOPE: &str = "Captured SFTP file";
 pub const JOURNAL_SEVERITY_PREFIX: &str = "Journal severity · ";
 pub const JOURNAL_BOOT_PREFIX: &str = "Journal boot · ";
@@ -167,13 +168,15 @@ impl Header {
             .context("Invalid SSH log endpoint")?
             .to_owned();
         let source = line()?;
-        let system_journal = source == SYSTEM_JOURNAL_SOURCE;
-        let service_journal = source.starts_with("Systemd journal for ");
+        let journal = matches!(
+            source.as_str(),
+            SYSTEM_JOURNAL_SOURCE | KERNEL_JOURNAL_SOURCE
+        ) || source.starts_with("Systemd journal for ");
         let sftp = source
             .strip_prefix(SFTP_SOURCE_PREFIX)
             .is_some_and(|path| !path.is_empty());
         ensure!(
-            system_journal || service_journal || source.starts_with("Docker logs for ") || sftp,
+            journal || source.starts_with("Docker logs for ") || sftp,
             "Invalid SSH log source"
         );
 
@@ -194,10 +197,7 @@ impl Header {
             None
         };
         let severity = if let Some(value) = label.strip_prefix(JOURNAL_SEVERITY_PREFIX) {
-            ensure!(
-                system_journal || service_journal,
-                "Unexpected journal severity"
-            );
+            ensure!(journal, "Unexpected journal severity");
             let severity = JournalSeverity::OPTIONS
                 .into_iter()
                 .find(|severity| severity.label() == value)
@@ -208,7 +208,7 @@ impl Header {
             JournalSeverity::All
         };
         let boot = if let Some(value) = label.strip_prefix(JOURNAL_BOOT_PREFIX) {
-            ensure!(system_journal || service_journal, "Unexpected journal boot");
+            ensure!(journal, "Unexpected journal boot");
             let id = JournalBootId::parse(value)?;
             label = line()?;
             Some(id)
@@ -362,7 +362,11 @@ mod tests {
             );
             Header::read(&mut text.as_bytes())
         };
-        for source in [SYSTEM_JOURNAL_SOURCE, "Systemd journal for worker.service"] {
+        for source in [
+            SYSTEM_JOURNAL_SOURCE,
+            KERNEL_JOURNAL_SOURCE,
+            "Systemd journal for worker.service",
+        ] {
             let parsed = read(source, JournalSeverity::Warning.label()).unwrap();
             assert_eq!(parsed.severity, JournalSeverity::Warning);
             assert_eq!(parsed.scope, Scope::Recent);

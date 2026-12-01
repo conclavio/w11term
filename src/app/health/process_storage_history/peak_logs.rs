@@ -1,5 +1,5 @@
 use super::*;
-use w11term::ssh::health::LogRange;
+use w11term::ssh::health::{HostJournal, LogRange};
 
 const MENU: &str = "Journal around storage peak…";
 
@@ -178,7 +178,11 @@ impl TerminalApp {
         self.open_saved_health_logs(
             choice.source,
             endpoint,
-            LogDestination::SystemJournal.browser(range, "Back to storage history", None),
+            LogDestination::Host(HostJournal::System).browser(
+                range,
+                "Back to storage history",
+                None,
+            ),
         );
     }
 }

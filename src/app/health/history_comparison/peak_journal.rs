@@ -1,6 +1,6 @@
 use super::*;
 use w11term::ssh::health::{
-    JournalBootId, LogRange,
+    HostJournal, JournalBootId, LogRange,
     log_snapshot::capture::{Options, Source},
     saved::history::Side,
 };
@@ -262,7 +262,7 @@ impl TerminalApp {
         self.open_saved_health_logs(
             target.connection,
             endpoint,
-            LogDestination::SystemJournal.browser(
+            LogDestination::Host(HostJournal::System).browser(
                 target.range,
                 "Back to history comparison",
                 target.boot,

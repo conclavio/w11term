@@ -1,13 +1,13 @@
 //! Snapshots collected on the authenticated pane's sibling SSH channel.
 use super::{
-    Clock, Header, MAGIC, SYSTEM_JOURNAL_SOURCE, Scope,
+    Clock, Header, MAGIC, Scope,
     text::{TimestampFormat, write_log},
 };
 use crate::{
     diagnostic_text::{safe_text, ssh_endpoint},
     ssh::health::{
-        ContainerId, InvocationId, Journal, JournalBootId, JournalFilter, JournalSeverity,
-        LogRange, ServiceUnit, Target, parse_log_time,
+        ContainerId, HostJournal, InvocationId, Journal, JournalBootId, JournalFilter,
+        JournalSeverity, LogRange, ServiceUnit, Target, parse_log_time,
     },
 };
 use anyhow::{Context, Result};
@@ -34,6 +34,12 @@ pub struct Options {
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Source {
     Journal {
+        #[serde(default)]
+        severity: JournalSeverity,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        boot: Option<String>,
+    },
+    Kernel {
         #[serde(default)]
         severity: JournalSeverity,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,7 +96,7 @@ impl From<LogRange> for Bounds {
 }
 
 enum Destination {
-    Journal(JournalFilter),
+    Host(HostJournal, JournalFilter),
     Service(ServiceUnit, JournalFilter),
     Invocation(ServiceUnit, InvocationId, JournalFilter),
     Container(ContainerId),
@@ -101,10 +107,20 @@ impl Source {
         let boot_id =
             |boot: &Option<String>| boot.as_deref().map(JournalBootId::parse_input).transpose();
         Ok(match self {
-            Self::Journal { severity, boot } => Destination::Journal(JournalFilter {
-                severity: *severity,
-                boot: boot_id(boot)?,
-            }),
+            Self::Journal { severity, boot } | Self::Kernel { severity, boot } => {
+                let scope = if matches!(self, Self::Kernel { .. }) {
+                    HostJournal::Kernel
+                } else {
+                    HostJournal::System
+                };
+                Destination::Host(
+                    scope,
+                    JournalFilter {
+                        severity: *severity,
+                        boot: boot_id(boot)?,
+                    },
+                )
+            }
             Self::Service {
                 unit,
                 invocation,
@@ -198,7 +214,7 @@ impl Snapshot {
         let (host, user, port, _) = target.link.verified_endpoint();
         let endpoint = safe_text(&ssh_endpoint(user, host, port));
         let (source, container_id, filter) = match &destination {
-            Destination::Journal(filter) => (SYSTEM_JOURNAL_SOURCE.into(), None, filter.clone()),
+            Destination::Host(scope, filter) => (scope.label().into(), None, filter.clone()),
             Destination::Service(unit, filter) => (
                 format!("Systemd journal for {}", safe_text(unit.name())),
                 None,
@@ -215,8 +231,8 @@ impl Snapshot {
         };
         let body = if let Some(range) = range {
             Body::Range(match destination {
-                Destination::Journal(filter) => {
-                    target.journal_range_blocking(Journal::System(&filter), range, &mut cancel)?
+                Destination::Host(scope, filter) => {
+                    target.journal_range_blocking(scope.journal(&filter), range, &mut cancel)?
                 }
                 Destination::Service(unit, filter) => target.journal_range_blocking(
                     Journal::Service(&unit, &filter),
@@ -234,8 +250,8 @@ impl Snapshot {
             })
         } else {
             Body::Recent(match destination {
-                Destination::Journal(filter) => {
-                    target.journal_blocking(Journal::System(&filter), cancel)?
+                Destination::Host(scope, filter) => {
+                    target.journal_blocking(scope.journal(&filter), cancel)?
                 }
                 Destination::Service(unit, filter) => {
                     target.journal_blocking(Journal::Service(&unit, &filter), cancel)?

@@ -7521,7 +7521,7 @@ fn assert_handle_channels(root: &Path, shell: &str, expected: usize) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "browses, filters by boot and severity, follows, and exports the system journal"]
+#[ignore = "browses, filters, follows, and exports the system and kernel journals"]
 async fn native_ssh_system_journal_reads_and_follows_without_the_service_list() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
         unreachable!()
@@ -7545,6 +7545,11 @@ async fn native_ssh_system_journal_reads_and_follows_without_the_service_list() 
         (
             "system-journal-previous-error-output",
             "2026-07-01T00:05:01+0000 kernel: recent previous boot error\n",
+        ),
+        ("kernel-journal-trace", ""),
+        (
+            "live-log-kernel-output",
+            "2026-07-01T00:05:05+0000 kernel: initial kernel follow error\n",
         ),
         ("journal-boots-mode", "denied"),
         ("journal-boots-trace", ""),
@@ -7630,10 +7635,31 @@ async fn native_ssh_system_journal_reads_and_follows_without_the_service_list() 
             .count(),
         2
     );
-    assert_follow_channels(root, shell, 2);
+    assert_follow_channels(root, shell, 3);
+    let kernel = fs::read_to_string(root.join("kernel-journal-trace")).unwrap();
+    let previous = format!("--lines=200 --system --priority=err --boot={PREVIOUS_JOURNAL_BOOT}");
+    let range = format!(
+        "--since=@1782864300 --until=@1782864599.999999 --system --priority=err --boot={PREVIOUS_JOURNAL_BOOT}"
+    );
+    let kernel_queries = [
+        "--lines=200 --system",
+        "--lines=200 --system --priority=err",
+        &previous,
+        &range,
+        &range,
+    ];
+    assert_eq!(kernel.lines().count(), kernel_queries.len());
+    for (line, query) in kernel.lines().zip(kernel_queries) {
+        let (channel, actual) = line.split_once(' ').unwrap();
+        assert_ne!(channel, shell);
+        assert_eq!(actual, query);
+    }
     let boot_reads = fs::read_to_string(root.join("journal-boots-trace")).unwrap();
-    assert_eq!(boot_reads.lines().count(), 3);
-    for (line, expected) in boot_reads.lines().zip(["denied", "ok", "rotated"]) {
+    assert_eq!(boot_reads.lines().count(), 4);
+    for (line, expected) in boot_reads
+        .lines()
+        .zip(["denied", "ok", "rotated", "rotated"])
+    {
         let (channel, mode) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell);
         assert_eq!(mode, expected);
