@@ -74,7 +74,9 @@ try {
         '--max-write-peak-increase-bps', '0', '--output-file', $cliReport)
     $null = & $Cli @checkArgs
     if ($LASTEXITCODE -ne 2) { throw 'The CLI did not report an exceeded budget' }
-    if ((Get-FileHash -LiteralPath $guiReport).Hash -cne (Get-FileHash -LiteralPath $cliReport).Hash) {
+    $guiBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($guiReport))
+    $cliBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliReport))
+    if ($guiBytes -cne $cliBytes) {
         throw 'The Diagnostics export differs from the CLI budget report'
     }
     Set-Budget $minimum '3'
