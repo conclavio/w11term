@@ -1819,7 +1819,7 @@ The direct request uses `verb: "ssh-health-service-runs"`, `pane`, `unit`, and o
 
 #### Compare live systemd service runs
 
-Pass two distinct invocation IDs for one service to `compare-ssh-service-runs`. Both journal reads use the same authenticated pane and the same severity threshold. Each capture reads the latest 200 matching entries with a 256 KiB output limit. Use `ssh-health-log --invocation` for separately chosen time ranges or boot filters.
+Pass two invocation IDs to `compare-ssh-service-runs`. By default both reads use the pane and unit named by `--pane` and `--service`. Select another connected pane with `--after-pane ID` and, when the unit names differ, use `--after-service UNIT`. If both sides use the same pane and unit, choose distinct invocation IDs. Both reads use the same severity threshold. Each capture reads the latest 200 matching entries with a 256 KiB output limit. Use `ssh-health-log --invocation` for separately chosen time ranges or boot filters.
 
 ```powershell
 w11term-cli compare-ssh-service-runs --pane 4 --service worker.service `
@@ -1828,9 +1828,18 @@ w11term-cli compare-ssh-service-runs --pane 4 --service worker.service `
 w11term-cli compare-ssh-logs worker-runs.w11log --category all
 ```
 
-The first command saves a new `.w11log` bundle atomically once both captures succeed. Its JSON receipt includes `pane`, `connection_generation`, `unit`, `before`, `after`, `severity`, and the absolute `path`. Open the bundle in Diagnostics or use `compare-ssh-logs` and `check-ssh-logs` offline. With `--connection-generation`, use the value returned by `ssh-health-service-runs` or `wait-ssh-connected`.
+To compare a working host in pane 4 with a peer host in pane 9, supply the generation from each pane's own `ssh-health-service-runs` or `wait-ssh-connected` reply. Omit either generation to use that pane's current authenticated connection. When both sides use one pane, the command pins both reads to the same connection.
 
-The direct request uses `verb: "compare-ssh-service-runs"`, `pane`, `unit`, `before`, `after`, and an absolute `output_file`. It accepts optional `connection_generation` and `severity`, which defaults to `all`.
+```powershell
+w11term-cli compare-ssh-service-runs --pane 4 --service worker@blue.service `
+  --before $baselineId --connection-generation $baselineGeneration `
+  --after-pane 9 --after-service worker@green.service --after $peerId `
+  --after-connection-generation $peerGeneration --severity warning --output-file hosts.w11log
+```
+
+The command saves a new `.w11log` bundle atomically once both captures succeed. Its JSON receipt includes `pane`, `connection_generation`, `unit`, `before`, `after`, `after_pane`, `after_connection_generation`, `after_unit`, `severity`, and the absolute `path`. The bundle records each SSH endpoint and can be opened in Diagnostics or checked offline with `compare-ssh-logs` and `check-ssh-logs`.
+
+The direct request uses `verb: "compare-ssh-service-runs"`, `pane`, `unit`, `before`, `after`, and an absolute `output_file`. It also accepts `connection_generation`, `after_pane`, `after_connection_generation`, `after_unit`, and `severity`, which defaults to `all`.
 
 #### Capture SSH log snapshots
 

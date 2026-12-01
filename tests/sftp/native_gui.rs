@@ -8033,6 +8033,71 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "compares service journals from two authenticated SSH panes without taking focus"]
+async fn native_ssh_log_cli_compares_service_runs_across_connections() {
+    let (Source::Ssh(before), before_remote, _, before_server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let (Source::Ssh(after), after_remote, _, after_server) = fixture_connections(false, 2).await
+    else {
+        unreachable!()
+    };
+    assert_ne!(before.port, after.port);
+    for (root, message) in [
+        (before_remote.path(), "baseline invocation warning\n"),
+        (after_remote.path(), "peer invocation warning\n"),
+    ] {
+        fs::write(root.join("pty-trace"), "").unwrap();
+        fs::write(root.join("services-trace"), "").unwrap();
+        fs::write(root.join("invocation-journal-warning-output"), message).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": {
+            "baseline-ssh": before,
+            "peer-ssh": after,
+            "Palette PowerShell": {
+                "backend": "local",
+                "executable": "powershell.exe",
+                "args": ["-NoProfile", "-NoLogo"]
+            }
+        }}))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        state.path().join("peer-fixture-root"),
+        after_remote.path().to_str().unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-log-compare-hosts-cli.ps1", state.path());
+
+    let warning = INVOCATION_JOURNAL_FILTER.replacen(" -- ", " --priority=warning -- ", 1);
+    let peer_unit = warning.replace("worker@canonical.service", "worker@peer.service");
+    for (root, shells, queries) in [
+        (before_remote.path(), 1, [&warning, &warning]),
+        (after_remote.path(), 2, [&warning, &peer_unit]),
+    ] {
+        let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
+        assert_eq!(shell.lines().count(), shells);
+        let log = fs::read_to_string(root.join("services-trace")).unwrap();
+        let mut trace = log.lines();
+        for query in queries {
+            let channel = trace
+                .next()
+                .and_then(|line| line.strip_prefix("invocation-journal "))
+                .unwrap();
+            assert!(shell.lines().all(|shell_channel| channel != shell_channel));
+            assert!(trace.next().unwrap().ends_with(query), "{log}");
+        }
+        assert!(trace.next().is_none(), "{log}");
+    }
+    before_server.abort();
+    after_server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "reads manual and preset historical Docker and systemd log ranges in the Windows time zone"]
 async fn native_ssh_log_history_uses_absolute_ranges_and_bounds_output() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {

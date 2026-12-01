@@ -655,6 +655,9 @@ mod tests {
         assert_eq!(wire["after"], newer);
         assert_eq!(wire["severity"], "warning");
         assert_eq!(wire["connection_generation"], 8);
+        assert!(wire.get("after_pane").is_none());
+        assert!(wire.get("after_connection_generation").is_none());
+        assert!(wire.get("after_unit").is_none());
         assert_eq!(
             wire["output_file"],
             serde_json::to_value(std::path::absolute("runs.w11log")?)?
@@ -676,6 +679,36 @@ mod tests {
                 parse_line(&format!("{command} {suffix}")).is_err(),
                 "{suffix}"
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn service_run_comparison_passes_separate_after_pane_unit_and_generation() -> Result<()> {
+        let id = "0123456789abcdef0123456789abcdef";
+        let command = format!(
+            "compare-ssh-service-runs --pane 4 --service worker.service --before {id} --after {id} --output-file runs.w11log"
+        );
+        let parse_line = |flags: &str| {
+            let arguments = format!("{command} {flags}");
+            parse(arguments.split_whitespace().map(str::to_owned))
+        };
+        let (_, request) = parse_line(
+            "--after-pane 9 --connection-generation 3 --after-connection-generation 6 --after-service worker@peer.service",
+        )?;
+        let wire = serde_json::to_value(request)?;
+        assert_eq!(wire["after_pane"], 9);
+        assert_eq!(wire["after_connection_generation"], 6);
+        assert_eq!(wire["after_unit"], "worker@peer.service");
+        assert!(parse_line("--after-pane 9").is_ok());
+        assert!(parse_line("--after-service worker@peer.service").is_ok());
+        for flags in [
+            "--after-pane 4",
+            "--after-pane 0 --after-service worker@peer.service",
+            "--after-pane 9 --after-connection-generation 0",
+            "--after-pane 9 --after-service worker@.service",
+        ] {
+            assert!(parse_line(flags).is_err(), "{flags}");
         }
         Ok(())
     }

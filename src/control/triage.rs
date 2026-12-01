@@ -23,6 +23,13 @@ pub(super) struct CapturePaths {
     pub report: Option<PathBuf>,
 }
 
+pub(super) struct ServiceRunSelection<'a> {
+    pub pane: u64,
+    pub generation: Option<NonZeroU64>,
+    pub unit: &'a str,
+    pub invocation: &'a str,
+}
+
 pub(super) struct CpuCommandReview<'a> {
     pub generation: NonZeroU64,
     pub review_id: &'a str,
@@ -97,40 +104,64 @@ async fn publish_cpu_profile(
 impl Registry {
     pub(super) async fn compare_ssh_service_runs(
         &self,
-        pane: u64,
-        generation: Option<NonZeroU64>,
-        unit: &str,
-        ids: [&str; 2],
+        [before, after]: [ServiceRunSelection<'_>; 2],
         severity: JournalSeverity,
         output_file: PathBuf,
     ) -> Result<Value> {
-        let unit = ServiceUnit::parse_instance(unit)?;
-        let [before, after] = InvocationId::parse_distinct_pair(ids)?;
+        let before_unit =
+            ServiceUnit::parse_instance(before.unit).context("Invalid Before service")?;
+        let after_unit =
+            ServiceUnit::parse_instance(after.unit).context("Invalid After service")?;
+        let same_pane = before.pane == after.pane;
+        let [before_id, after_id] = InvocationId::parse_pair(
+            [before.invocation, after.invocation],
+            same_pane && before_unit == after_unit,
+        )?;
         diagnostic_destination(&output_file, "SSH log comparison bundle")?;
-        let before_target = self.ssh_health_target(pane, generation).await?;
+        let before_target = self
+            .ssh_health_target(before.pane, before.generation)
+            .await
+            .context("Selecting the Before SSH pane")?;
         let generation = NonZeroU64::new(before_target.connection_generation())
             .context("Missing SSH connection generation")?;
-        let after_target = self.ssh_health_target(pane, Some(generation)).await?;
+        let after_generation = if same_pane {
+            ensure!(
+                after
+                    .generation
+                    .is_none_or(|expected| expected == generation),
+                "Before and After must use the same connection when they share a pane"
+            );
+            Some(generation)
+        } else {
+            after.generation
+        };
+        let after_target = self
+            .ssh_health_target(after.pane, after_generation)
+            .await
+            .context("Selecting the After SSH pane")?;
         let (_before_cancel, before_canceled) = oneshot::channel();
         let (_after_cancel, after_canceled) = oneshot::channel();
         let receipt = json!({
-            "pane": pane,
+            "pane": before.pane,
             "connection_generation": generation,
-            "unit": unit.name(),
-            "before": before.as_str(),
-            "after": after.as_str(),
+            "unit": before_unit.name(),
+            "before": before_id.as_str(),
+            "after": after_id.as_str(),
+            "after_pane": after.pane,
+            "after_connection_generation": after_target.connection_generation(),
+            "after_unit": after_unit.name(),
             "severity": severity,
             "path": output_file,
         });
         let requests = [
             CaptureRequest {
                 target: before_target,
-                source: CaptureSource::ServiceRun(unit.clone(), before, severity),
+                source: CaptureSource::ServiceRun(before_unit, before_id, severity),
                 canceled: before_canceled,
             },
             CaptureRequest {
                 target: after_target,
-                source: CaptureSource::ServiceRun(unit, after, severity),
+                source: CaptureSource::ServiceRun(after_unit, after_id, severity),
                 canceled: after_canceled,
             },
         ];

@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{Local, TimeDelta, Utc};
-use std::{collections::HashSet, path};
+use std::{collections::HashSet, num::NonZeroU64, path};
 use w11term::{
     control::Request,
     ssh::health::{
@@ -16,7 +16,8 @@ pub(super) const COMPARE_SERVICE_RUNS_VERB: &str = "compare-ssh-service-runs";
 pub(super) const COMPARE_SERVICE_RUNS_HELP: &str = concat!(
     "w11term-cli [--pid PID] compare-ssh-service-runs --pane ID --service UNIT ",
     "--before ID --after ID --output-file PATH ",
-    "[--severity all|notice|warning|error|critical] [--connection-generation N]"
+    "[--severity all|notice|warning|error|critical] [--connection-generation N] ",
+    "[--after-pane ID] [--after-service UNIT] [--after-connection-generation N]"
 );
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] ssh-health-log --pane ID --output-file PATH ",
@@ -41,6 +42,9 @@ pub(super) fn parse_service_runs(
     let mut connection_generation = None;
     let mut before = None;
     let mut after = None;
+    let mut after_pane = None::<NonZeroU64>;
+    let mut after_connection_generation = None;
+    let mut after_unit = None;
     let mut output_file = None;
     let mut severity = JournalSeverity::All;
     while let Some(flag) = args.next() {
@@ -61,6 +65,17 @@ pub(super) fn parse_service_runs(
             }
             "--before" if compare => before = Some(value()?),
             "--after" if compare => after = Some(value()?),
+            "--after-pane" if compare => {
+                after_pane = Some(value()?.parse().context("invalid --after-pane")?);
+            }
+            "--after-connection-generation" if compare => {
+                after_connection_generation = Some(
+                    value()?
+                        .parse()
+                        .context("invalid After connection generation")?,
+                );
+            }
+            "--after-service" if compare => after_unit = Some(value()?),
             "--output-file" if compare => output_file = Some(path::absolute(value()?)?),
             "--severity" if compare => severity = parse_severity(value()?)?,
             _ => bail!("Unknown option {flag} for {verb}"),
@@ -70,7 +85,7 @@ pub(super) fn parse_service_runs(
         .filter(|&pane| pane > 0)
         .context("provide a positive --pane ID")?;
     let unit = unit.context("--service UNIT is required")?;
-    ServiceUnit::parse_instance(&unit)?;
+    let before_unit = ServiceUnit::parse_instance(&unit)?;
     if !compare {
         return Ok(Request::SshHealthServiceRuns {
             pane,
@@ -80,13 +95,23 @@ pub(super) fn parse_service_runs(
     }
     let before = before.context("--before ID is required")?;
     let after = after.context("--after ID is required")?;
-    InvocationId::parse_distinct_pair([&before, &after])?;
+    let after_service = after_unit
+        .as_deref()
+        .map(ServiceUnit::parse_instance)
+        .transpose()
+        .context("Invalid --after-service")?;
+    let same_source = after_pane.is_none_or(|other| other.get() == pane)
+        && after_service.is_none_or(|other| other == before_unit);
+    InvocationId::parse_pair([&before, &after], same_source)?;
     Ok(Request::CompareSshServiceRuns {
         pane,
         connection_generation,
         unit,
         before,
         after,
+        after_pane,
+        after_connection_generation,
+        after_unit,
         severity,
         output_file: output_file.context("--output-file PATH is required")?,
     })

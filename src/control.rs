@@ -102,6 +102,12 @@ pub enum Request {
         unit: String,
         before: String,
         after: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_pane: Option<std::num::NonZeroU64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_connection_generation: Option<std::num::NonZeroU64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_unit: Option<String>,
         #[serde(
             default,
             skip_serializing_if = "crate::ssh::health::JournalSeverity::is_all"
@@ -1678,14 +1684,27 @@ impl Registry {
                 unit,
                 before,
                 after,
+                after_pane,
+                after_connection_generation,
+                after_unit,
                 severity,
                 output_file,
             } => {
                 self.compare_ssh_service_runs(
-                    pane,
-                    connection_generation,
-                    &unit,
-                    [&before, &after],
+                    [
+                        triage::ServiceRunSelection {
+                            pane,
+                            generation: connection_generation,
+                            unit: &unit,
+                            invocation: &before,
+                        },
+                        triage::ServiceRunSelection {
+                            pane: after_pane.map_or(pane, std::num::NonZeroU64::get),
+                            generation: after_connection_generation,
+                            unit: after_unit.as_deref().unwrap_or(&unit),
+                            invocation: &after,
+                        },
+                    ],
                     severity,
                     output_file,
                 )

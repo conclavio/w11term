@@ -58,13 +58,16 @@ const OLDER_INVOCATION: &str = "ffffffffffffffffffffffffffffffff";
 const CURRENT_INVOCATION: &str = "0123456789abcdef0123456789abcdef";
 
 #[cfg(feature = "ui-smoke")]
-fn invocation_fixture_severity(arguments: &str, id: &str) -> Option<&'static str> {
+fn invocation_fixture_severity(root: &Path, arguments: &str, id: &str) -> Option<&'static str> {
     let (unit, expected) = INVOCATION_JOURNAL_FILTER.split_once(" -- ").unwrap();
     let (options, fields) = arguments.split_once(" -- ")?;
     if fields != expected.replace(CURRENT_INVOCATION, id) {
         return None;
     }
-    match options.strip_prefix(unit)? {
+    let override_unit = fs::read_to_string(root.join("invocation-journal-unit"))
+        .ok()
+        .map(|unit| format!(" --system --unit='{unit}'"));
+    match options.strip_prefix(override_unit.as_deref().unwrap_or(unit))? {
         "" => Some(""),
         " --priority=warning" => Some("-warning"),
         " --priority=err" => Some("-error"),
@@ -466,7 +469,7 @@ impl server::Handler for Peer {
                 .strip_prefix(
                     "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow",
                 )
-                .and_then(|arguments| invocation_fixture_severity(arguments, CURRENT_INVOCATION))
+                .and_then(|arguments| invocation_fixture_severity(&self.root, arguments, CURRENT_INVOCATION))
                 .filter(|severity| self.root.join(format!("live-log-invocation{severity}-output")).is_file());
             let system = system_journal_fixture(
                 &self.root,
@@ -1466,7 +1469,7 @@ impl server::Handler for Peer {
             && let Some(arguments) = command.strip_prefix(
                 "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200",
             )
-            && let Some(severity) = invocation_fixture_severity(arguments, OLDER_INVOCATION)
+            && let Some(severity) = invocation_fixture_severity(&self.root, arguments, OLDER_INVOCATION)
             && let Ok(body) = fs::read(self.root.join(format!("older-invocation{severity}-output")))
         {
             writeln!(
@@ -1485,7 +1488,7 @@ impl server::Handler for Peer {
             && let Some(arguments) = command.strip_prefix(
                 "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200",
             )
-            && let Some(severity) = invocation_fixture_severity(arguments, CURRENT_INVOCATION)
+            && let Some(severity) = invocation_fixture_severity(&self.root, arguments, CURRENT_INVOCATION)
             && let Ok(body) = fs::read(self.root.join(format!("invocation-journal{severity}-output")))
         {
             writeln!(
