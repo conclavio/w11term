@@ -1062,7 +1062,7 @@ Choose **Compare saved diagnostics…** and select two histories to see their pe
 
 When the active SSH pane matches one of the captures, choose **Journal around Before peak** or **Journal around After peak** beneath its selected measurement. The system journal opens a five-minute range around that peak and uses the Linux boot ID when the capture recorded one. **Back to history comparison** restores the selected measurement and any disk timing budget inputs.
 
-When both peaks match the active SSH pane, **Compare peak journals** reads the two windows into the SSH log comparison. Inspect individual entries, export the message changes, or save a reopenable comparison. The log comparison uses the displayed Before and After order.
+When each peak has a matching connected SSH pane in this window, **Compare peak journals** reads the two windows into the SSH log comparison. It can use background panes or two different hosts. If several panes match one capture, focus the pane you want to use. Inspect individual entries, export the message changes, or save a reopenable comparison. The log comparison uses the displayed Before and After order.
 
 Choose **Save reopenable SSH Health history comparison…** to keep both recordings and their displayed Before and After order in one JSON file. Reopen it from **Open saved diagnostic…**, recent diagnostics, or with `w11term --open-health-history-comparison PATH`. The archive still opens after the original files move.
 

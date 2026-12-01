@@ -165,6 +165,30 @@ try {
     $null = Wait-Until 'the saved pair reopens with both logs while a local pane is active' {
         (Find-Element $summary) -and (Find-Element 'baseline-only peak event')
     }
+
+    $localPane = ((Control @('list')).sessions | Where-Object active).id
+    $peer = (Control @('open','--profile','peer-ssh','--activate')).pane
+    $peerLogin = Control @('wait-ssh-connected','--pane',"$peer",'--timeout','15')
+    $null = Control @('focus-pane','--pane',"$localPane")
+    Open-Comparison 'other-port.json'
+    $null = Wait-Until 'both background endpoints offer the paired journal action' {
+        (Find-Element $comparePeaks $button) -and !(Find-Element $beforePeak $button) -and
+            !(Find-Element $afterPeak $button)
+    }
+    Click-Comparison $comparePeaks
+    $crossSummary = "1 new${separator}2 missing${separator}0 frequency changes${separator}0 unchanged"
+    $null = Wait-Until 'the comparison includes the second host journal and boot' {
+        (Find-Element $crossSummary) -and (Find-Element 'cross-host journal event') -and
+            (Find-Element "Journal boot${separator}0b95c6a7b86942c89a3c061d23ac6003")
+    }
+    if (((Control @('list')).sessions | Where-Object active).id -ne $localPane -or
+        (Control @('wait-ssh-connected','--pane',"$peer",'--timeout','3')).connection_generation -ne $peerLogin.connection_generation) {
+        throw 'The cross-host comparison changed the active pane or replaced the peer connection'
+    }
+    Click-Comparison $back
+    $null = Wait-Until 'the two-host Health comparison returns with journal access' {
+        (Find-Element "After${separator}other-port.json") -and (Find-Element $comparePeaks $button)
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

@@ -77,7 +77,7 @@ impl State {
     pub(super) fn view(
         &self,
         export_idle: bool,
-        session: Option<&Session>,
+        app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let mut back = None;
@@ -120,7 +120,7 @@ impl State {
                             }),
                         ),
                     ));
-                (browser.view(export_idle, session, ctx), Some(actions))
+                (browser.view(export_idle, app, ctx), Some(actions))
             }
         };
         Grid::new()
@@ -288,12 +288,7 @@ impl Browser {
         }
     }
 
-    fn view(
-        &self,
-        export_idle: bool,
-        session: Option<&Session>,
-        ctx: &ViewContext<TerminalApp>,
-    ) -> View {
+    fn view(&self, export_idle: bool, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
         let group = self.visit.clone();
         let filter = self.visit.clone();
         let toggle = self.visit.clone();
@@ -371,9 +366,8 @@ impl Browser {
                 export_idle,
                 ctx,
             ),
-            self.selected.map_or_else(View::empty, |id| {
-                self.selection(id, session, export_idle, ctx)
-            }),
+            self.selected
+                .map_or_else(View::empty, |id| self.selection(id, app, export_idle, ctx)),
         ))
     }
 
@@ -444,11 +438,12 @@ impl Browser {
     fn selection(
         &self,
         id: usize,
-        session: Option<&Session>,
+        app: &TerminalApp,
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let row = &self.rows[id];
+        let session = app.triage_session();
         let unit = row.measurement.metric.unit();
         let points = self.model.series(&row.measurement);
         let peak = points
@@ -480,9 +475,7 @@ impl Browser {
             ),
             KeyedView::new(
                 "peak-journal-comparison",
-                session.map_or_else(View::empty, |session| {
-                    peak_journal::compare_button(self, session, id, export_idle, ctx)
-                }),
+                peak_journal::compare_button(self, app, id, export_idle, ctx),
             ),
         ];
         let sides = self.order.into_iter().enumerate().map(|(index, source)| {

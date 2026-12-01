@@ -503,6 +503,20 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
         unreachable!()
     };
     let root = remote.path();
+    let (Source::Ssh(other), other_remote, _, other_server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let other_root = other_remote.path();
+    let other_window = "--since=@1782864315 --until=@1782864614.999999 --system --boot=0b95c6a7b86942c89a3c061d23ac6003";
+    fs::write(other_root.join("log-history-mode"), "journal-windows").unwrap();
+    fs::write(other_root.join("log-history-trace"), "").unwrap();
+    fs::write(other_root.join("pty-trace"), "").unwrap();
+    fs::write(other_root.join("log-history-journal-windows"), other_window).unwrap();
+    fs::write(
+        other_root.join("log-history-journal-window-0"),
+        "2026-07-01T00:07:45+0000 cross-host journal event\n",
+    )
+    .unwrap();
     fs::write(root.join("log-history-mode"), "journal-windows").unwrap();
     fs::write(root.join("log-history-trace"), "").unwrap();
     fs::write(root.join("pty-trace"), "").unwrap();
@@ -552,8 +566,8 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
             "other-port.json",
             ["2026-07-01T00:07:40.400Z", "2026-07-01T00:07:45.400Z"],
             16000,
-            None,
-            ssh.port ^ 1,
+            Some("0b95c6a7-b869-42c8-9a3c-061d23ac6003"),
+            other.port,
         ),
     ] {
         let buckets: Vec<_> = (0usize..24)
@@ -588,7 +602,14 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
         )
         .unwrap();
     }
-    drive_mixed_gui("ssh-health-comparison-peak-logs-ui.ps1", &ssh, state.path());
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": {
+            "palette-ssh": ssh, "peer-ssh": other,
+            "Palette PowerShell": {"backend":"local","executable":"powershell.exe","args":["-NoProfile","-NoLogo"]}
+        }})).unwrap(),
+    ).unwrap();
+    drive_gui("ssh-health-comparison-peak-logs-ui.ps1", state.path());
 
     let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
     assert_eq!(shell.lines().count(), 1);
@@ -601,14 +622,26 @@ async fn native_ssh_health_comparison_peaks_open_the_matching_system_journal() {
             (command, channel)
         })
         .unzip();
-    assert_eq!(channels.len(), windows.len());
+    assert_eq!(channels.len(), windows.len() + 1);
+    let prefix = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso";
     assert_eq!(
         commands,
-        windows.map(|window| format!(
-            "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso {window}"
-        ))
+        windows
+            .into_iter()
+            .chain([windows[3]])
+            .map(|window| format!("{prefix} {window}"))
+            .collect::<Vec<_>>()
     );
+    let shell = fs::read_to_string(other_root.join("pty-trace")).unwrap();
+    assert_eq!(shell.lines().count(), 1);
+    let trace = fs::read_to_string(other_root.join("log-history-trace")).unwrap();
+    let lines: Vec<_> = trace.lines().collect();
+    assert_eq!(lines.len(), 1);
+    let (channel, command) = lines[0].split_once(' ').unwrap();
+    assert_ne!(channel, shell.trim());
+    assert_eq!(command, format!("{prefix} {other_window}"));
     server.abort();
+    other_server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

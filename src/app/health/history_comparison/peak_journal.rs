@@ -19,7 +19,7 @@ pub struct PairRequest {
     visit: Arc<()>,
     row: usize,
     order: [usize; 2],
-    connection: Connection,
+    connections: [Connection; 2],
 }
 
 struct Target {
@@ -28,13 +28,18 @@ struct Target {
     boot: Option<JournalBootId>,
 }
 
-fn target(browser: &Browser, session: &Session, row: usize, history: usize) -> Option<Target> {
+fn target(
+    browser: &Browser,
+    row: usize,
+    history: usize,
+    resolve: impl FnOnce((&str, &str, u16)) -> Option<Connection>,
+) -> Option<Target> {
     let time = browser.rows[row].measurement.peaks[history]
         .as_ref()?
         .sampled_at;
     let side = [Side::Before, Side::After][history];
     let capture = browser.model.history(side);
-    let connection = saved_logs::connection(session, capture.endpoint_parts())?;
+    let connection = resolve(capture.endpoint_parts())?;
     let boot = match capture.boot_id.as_deref() {
         Some(id) => Some(JournalBootId::from_kernel_id(id)?),
         None => None,
@@ -46,24 +51,36 @@ fn target(browser: &Browser, session: &Session, row: usize, history: usize) -> O
     })
 }
 
-fn pair(browser: &Browser, session: &Session, row: usize) -> Option<[Target; 2]> {
+fn pair(browser: &Browser, app: &TerminalApp, row: usize) -> Option<[Target; 2]> {
     let [before, after] = browser.order;
+    let resolve = |endpoint: (&str, &str, u16)| app.peak_journal_connection(endpoint);
     Some([
-        target(browser, session, row, before)?,
-        target(browser, session, row, after)?,
+        target(browser, row, before, resolve)?,
+        target(browser, row, after, resolve)?,
     ])
+}
+
+fn choose_connection(
+    active: Option<Connection>,
+    mut matching: impl Iterator<Item = Connection>,
+) -> Option<Connection> {
+    active.or_else(|| {
+        let first = matching.next()?;
+        matching.next().is_none().then_some(first)
+    })
 }
 
 pub(super) fn compare_button(
     browser: &Browser,
-    session: &Session,
+    app: &TerminalApp,
     row: usize,
     enabled: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
-    let Some([before, _]) = pair(browser, session, row) else {
+    let Some(pair) = pair(browser, app, row) else {
         return View::empty();
     };
+    let connections = pair.map(|target| target.connection);
     let visit = browser.visit.clone();
     let order = browser.order;
     Button::new()
@@ -75,7 +92,7 @@ pub(super) fn compare_button(
                 visit: visit.clone(),
                 row,
                 order,
-                connection: before.connection,
+                connections,
             }))
         }))
         .content("Compare peak journals")
@@ -90,7 +107,9 @@ pub(super) fn button(
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let history = browser.order[position];
-    let Some(target) = target(browser, session, row, history) else {
+    let Some(target) = target(browser, row, history, |endpoint| {
+        saved_logs::connection(session, endpoint)
+    }) else {
         return View::empty();
     };
     let visit = browser.visit.clone();
@@ -111,13 +130,32 @@ pub(super) fn button(
 }
 
 impl TerminalApp {
+    fn peak_journal_sessions(&self) -> impl Iterator<Item = &Session> {
+        self.tabs
+            .entries()
+            .iter()
+            .filter_map(|entry| match &entry.value.page {
+                Page::Terminal(live) => Some(live.session.as_ref()),
+                _ => None,
+            })
+    }
+
+    fn peak_journal_connection(&self, endpoint: (&str, &str, u16)) -> Option<Connection> {
+        let active = self
+            .triage_session()
+            .and_then(|session| saved_logs::connection(session, endpoint));
+        let matching = self
+            .peak_journal_sessions()
+            .filter_map(|session| saved_logs::connection(session, endpoint));
+        choose_connection(active, matching)
+    }
+
     pub(super) fn open_comparison_peak_journal_pair(
         &mut self,
         request: PairRequest,
         ctx: &ComponentContext<Self>,
     ) {
-        let (Some(saved::ViewState::HistoryComparison(State::Ready(browser))), Some(session)) =
-            (&self.health.saved, self.triage_session())
+        let Some(saved::ViewState::HistoryComparison(State::Ready(browser))) = &self.health.saved
         else {
             return;
         };
@@ -129,17 +167,21 @@ impl TerminalApp {
         {
             return;
         }
-        let Some(pair) = pair(browser, session, request.row).filter(|pair| {
-            pair.iter()
-                .all(|target| target.connection == request.connection)
-        }) else {
+        let Some(pair) = pair(browser, self, request.row)
+            .filter(|pair| [pair[0].connection, pair[1].connection] == request.connections)
+        else {
             return;
         };
-        let generation = request.connection.generation;
+        let capture = |connection: Connection| {
+            self.peak_journal_sessions()
+                .find(|session| session.pane_id == connection.pane)
+                .context("The matching SSH pane closed")?
+                .health_target(connection.generation)
+        };
         let targets = (|| {
             Ok([
-                session.health_target(generation)?,
-                session.health_target(generation)?,
+                capture(request.connections[0])?,
+                capture(request.connections[1])?,
             ])
         })();
         let windows = pair.map(|target| Options {
@@ -167,9 +209,10 @@ impl TerminalApp {
         {
             return;
         }
-        let Some(target) = target(browser, session, request.row, request.history)
-            .filter(|target| target.connection == request.connection)
-        else {
+        let Some(target) = target(browser, request.row, request.history, |endpoint| {
+            saved_logs::connection(session, endpoint)
+        })
+        .filter(|target| target.connection == request.connection) else {
             return;
         };
         let endpoint = browser.headers[request.history].endpoint.clone();
@@ -182,5 +225,26 @@ impl TerminalApp {
                 target.boot,
             ),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uses_the_active_match_or_one_unambiguous_background_connection() {
+        let first = Connection {
+            pane: 3,
+            generation: 2,
+        };
+        let second = Connection {
+            pane: 7,
+            generation: 9,
+        };
+        assert!(choose_connection(None, std::iter::empty()).is_none());
+        assert!(choose_connection(None, [first].into_iter()) == Some(first));
+        assert!(choose_connection(None, [first, second].into_iter()).is_none());
+        assert!(choose_connection(Some(second), [first, second].into_iter()) == Some(second));
     }
 }
