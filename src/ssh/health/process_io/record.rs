@@ -6,9 +6,28 @@ use crate::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS, validate_record_durati
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Local;
 use std::num::NonZeroU32;
-use tokio::time::{self, Instant};
+use tokio::{
+    sync::oneshot,
+    time::{self, Instant},
+};
 
 impl Target {
+    pub fn record_process_storage_blocking(
+        self,
+        pid: NonZeroU32,
+        started: u64,
+        seconds: u64,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<Report> {
+        crate::ssh::NETWORK.block_on(async {
+            tokio::select! {
+                biased;
+                _ = &mut cancel => bail!("Process storage recording canceled"),
+                result = self.record_process_storage_history(pid, started, seconds) => result,
+            }
+        })
+    }
+
     pub(crate) async fn record_process_storage_history(
         &self,
         pid: NonZeroU32,

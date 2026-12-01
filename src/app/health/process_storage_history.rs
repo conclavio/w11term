@@ -15,6 +15,7 @@ mod comparison;
 
 const TITLE: &str = "Saved process storage I/O history";
 const COMPARISON_TITLE: &str = "Process storage I/O history comparison";
+const RECORDING_TITLE: &str = "Process storage I/O recording";
 
 struct SavedHistory {
     path: PathBuf,
@@ -37,6 +38,7 @@ pub(super) enum State {
     Loading(Arc<()>, bool),
     Ready(Box<Loaded>),
     Failed(String, bool),
+    Recording(Arc<()>, Arc<Report>),
 }
 
 impl State {
@@ -51,31 +53,53 @@ impl State {
         match self {
             Self::Loading(_, comparison) | Self::Failed(_, comparison) => *comparison,
             Self::Ready(loaded) => loaded.after.is_some(),
+            Self::Recording(..) => false,
         }
     }
 
     pub(super) fn title(&self) -> &'static str {
-        if self.is_comparison() {
-            COMPARISON_TITLE
-        } else {
-            TITLE
+        match self {
+            Self::Recording(..) => RECORDING_TITLE,
+            _ if self.is_comparison() => COMPARISON_TITLE,
+            _ => TITLE,
         }
     }
 
-    pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        use recording::Action as RecordingAction;
+
         let comparison = self.is_comparison();
         let body = match self {
             Self::Loading(_, _) => caption("Opening saved process storage I/O data…").into(),
             Self::Failed(error, _) => caption(&diagnostics::safe_text(error)).into(),
             Self::Ready(loaded) => match &loaded.after {
                 Some(after) => comparison::view(&loaded.before, after),
-                None => report_view(&loaded.before),
+                None => report_view(Some(&loaded.before.path), &loaded.before.report),
             },
+            Self::Recording(_, report) => report_view(None, report),
         };
-        let close = if comparison {
-            "Close process storage I/O history comparison"
+        let (action, back, close) = if let Self::Recording(ticket, _) = self {
+            let save = ticket.clone();
+            let back = ticket.clone();
+            (
+                Some(saved::comparison_button(
+                    recording::PROCESS_SAVE,
+                    "\u{e74e}",
+                    export_idle,
+                    ctx.callback(move |_| recording::message(RecordingAction::Save(save.clone()))),
+                )),
+                Some((
+                    "Return to SSH Health",
+                    ctx.callback(move |_| {
+                        recording::message(RecordingAction::ReturnFromInspection(back.clone()))
+                    }),
+                )),
+                "Close process storage I/O recording",
+            )
+        } else if comparison {
+            (None, None, "Close process storage I/O history comparison")
         } else {
-            "Close saved process storage I/O history"
+            (None, None, "Close saved process storage I/O history")
         };
         let mut scroll = ScrollViewer::new();
         if comparison {
@@ -90,8 +114,8 @@ impl State {
                         self.title(),
                         close,
                         ctx.callback(|_| Message::Health(Action::Close)),
-                        None,
-                        None,
+                        action,
+                        back,
                         ctx,
                     )),
                 Border::new()
@@ -102,7 +126,7 @@ impl State {
     }
 }
 
-fn metadata(path: &Path, report: &Report) -> Vec<KeyedView> {
+fn metadata(path: Option<&Path>, report: &Report) -> Vec<KeyedView> {
     let (host, user, port) = report.endpoint();
     let (pid, start) = report.identity();
     let status = match (report.recording_seconds, report.status) {
@@ -111,11 +135,14 @@ fn metadata(path: &Path, report: &Report) -> Vec<KeyedView> {
         (None, Status::Paused) => "Paused when saved".into(),
         (None, Status::Stopped) => "Stopped when saved".into(),
     };
-    let mut rows = vec![
-        KeyedView::new(
+    let mut rows = Vec::new();
+    if let Some(path) = path {
+        rows.push(KeyedView::new(
             "path",
             caption(&diagnostics::safe_text(&path.to_string_lossy())),
-        ),
+        ));
+    }
+    rows.extend([
         KeyedView::new(
             "endpoint",
             caption(&diagnostics::ssh_endpoint(user, host, port)),
@@ -125,7 +152,7 @@ fn metadata(path: &Path, report: &Report) -> Vec<KeyedView> {
             caption(&format!("PID {pid} · Start time {start} ticks")),
         ),
         KeyedView::new("state", caption(&status)),
-    ];
+    ]);
     if let Ok(saved) = report.saved_at() {
         rows.push(KeyedView::new(
             "saved",
@@ -135,9 +162,8 @@ fn metadata(path: &Path, report: &Report) -> Vec<KeyedView> {
     rows
 }
 
-fn report_view(history: &SavedHistory) -> View {
-    let report = &history.report;
-    let mut rows = metadata(&history.path, report);
+fn report_view(path: Option<&Path>, report: &Report) -> View {
+    let mut rows = metadata(path, report);
     rows.extend(charts(&report.buckets));
     rows.push(KeyedView::new(
         "intervals",

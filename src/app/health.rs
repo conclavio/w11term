@@ -723,7 +723,13 @@ impl TerminalApp {
                 self.process_handles_action(action, ctx);
             }
             Action::ProcessInspection(action)
-                if self.health.open && self.health.saved.is_none() =>
+                if self.health.open
+                    && (self.health.saved.is_none()
+                        || matches!(
+                            action,
+                            process_inspection::Action::StorageSample(..)
+                                | process_inspection::Action::Loaded(..)
+                        )) =>
             {
                 self.process_inspection_action(action, ctx);
             }
@@ -1090,7 +1096,7 @@ impl TerminalApp {
                         if let Some(handles) = handles {
                             handles.export_menu(can_export, ctx)
                         } else if let Some(tool) = process_tool {
-                            tool.watch_buttons(can_export, ctx)
+                            tool.watch_buttons(&health.recording, can_export, ctx)
                         } else {
                             inventory.map_or_else(
                                 || {

@@ -79,9 +79,9 @@ pub(super) fn view(before: &SavedHistory, after: &SavedHistory) -> View {
 
 fn side(label: &str, history: &SavedHistory) -> View {
     let heading = KeyedView::new("side", TextBlock::new().text(label));
-    StackPanel::new()
-        .spacing(4.0)
-        .keyed_children(std::iter::once(heading).chain(metadata(&history.path, &history.report)))
+    StackPanel::new().spacing(4.0).keyed_children(
+        std::iter::once(heading).chain(metadata(Some(&history.path), &history.report)),
+    )
 }
 
 fn pair(left: View, right: View) -> View {

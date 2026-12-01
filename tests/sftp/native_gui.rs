@@ -460,16 +460,7 @@ async fn native_ssh_process_storage_can_record_and_check_the_result_with_health_
     server.abort();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "watches verified process storage rates over a sibling SSH channel"]
-async fn native_ssh_process_storage_history_pauses_resumes_and_stops_on_reuse() {
-    let accepted = Arc::new(AtomicUsize::new(0));
-    let (Source::Ssh(ssh), remote, _, server) =
-        fixture_counting_accepts(false, 1, accepted.clone()).await
-    else {
-        unreachable!()
-    };
-    let root = remote.path();
+fn prepare_storage_inspector_fixture(root: &std::path::Path) {
     for (name, value) in [
         ("health-mode", "sample"),
         ("health-trace", ""),
@@ -491,6 +482,46 @@ async fn native_ssh_process_storage_history_pauses_resumes_and_stops_on_reuse() 
     ] {
         fs::write(root.join(name), value).unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "records a process from SSH Health and inspects and saves it after a tab switch"]
+async fn native_ssh_process_storage_recording_survives_leaving_the_inspector() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    prepare_storage_inspector_fixture(root);
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-process-storage-recording-ui.ps1", &ssh, state.path());
+
+    let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(pty.lines().count(), 1);
+    let trace = fs::read_to_string(root.join("process-storage-watch-trace")).unwrap();
+    assert_eq!(trace.lines().count(), 3, "{trace}");
+    assert!(
+        trace.lines().all(|channel| channel != pty.trim()),
+        "{trace}"
+    );
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "watches verified process storage rates over a sibling SSH channel"]
+async fn native_ssh_process_storage_history_pauses_resumes_and_stops_on_reuse() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    prepare_storage_inspector_fixture(root);
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-process-storage-watch-ui.ps1", &ssh, state.path());
