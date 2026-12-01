@@ -147,9 +147,26 @@ impl Browser {
         self.pending.is_none() && !self.watch.pending()
     }
 
-    pub(super) fn watch_buttons(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn recording_target(
+        &self,
+        visit: &Arc<()>,
+        panel: &Panel,
+    ) -> Option<(Connection, NonZeroU32, u64)> {
+        (matches!(self.kind, Kind::Io)
+            && Arc::ptr_eq(visit, &self.visit)
+            && self.matches_live(panel))
+        .then_some((self.source, self.identity.0, self.identity.1))
+    }
+
+    pub(super) fn watch_buttons(
+        &self,
+        recording: &recording::State,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         if matches!(self.kind, Kind::Io) {
-            self.watch.buttons(&self.visit, export_idle, ctx)
+            let record = recording.process_button(&self.visit, ctx);
+            self.watch.buttons(&self.visit, record, export_idle, ctx)
         } else {
             View::empty()
         }

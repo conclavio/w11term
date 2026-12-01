@@ -1,5 +1,7 @@
-use super::StorageInterval;
-use crate::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS, saved::read_bounded};
+use super::{StorageDirection, StorageInterval};
+use crate::ssh::health::{
+    HISTORY_INTERVAL, HISTORY_SLOTS, saved::read_bounded, validate_record_duration,
+};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, FixedOffset, SecondsFormat};
 use serde::{Deserialize, Serialize};
@@ -8,6 +10,10 @@ use std::{
     num::NonZeroU32,
     path::Path,
 };
+
+mod archive;
+pub mod budget;
+pub use archive::{ARCHIVE_KIND, ARCHIVE_MAX_BYTES, Archive, ArchiveEntry};
 
 pub const KIND: &str = "w11term-ssh-process-storage-history";
 pub const MAX_BYTES: u64 = 48 * 1024;
@@ -33,6 +39,13 @@ impl Observation {
     pub fn sample_time(&self) -> Result<DateTime<FixedOffset>> {
         DateTime::parse_from_rfc3339(&self.sampled_at).context("Invalid storage sample time")
     }
+
+    pub fn rate(&self, direction: StorageDirection) -> Option<u64> {
+        match direction {
+            StorageDirection::Read => self.read_bytes_per_second,
+            StorageDirection::Write => self.write_bytes_per_second,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -43,20 +56,31 @@ pub enum Status {
     Stopped,
 }
 
-#[derive(Deserialize, Serialize)]
+pub struct Coverage<'a> {
+    pub measured_buckets: usize,
+    pub peak: Option<Peak<'a>>,
+}
+
+pub struct Peak<'a> {
+    pub bytes_per_second: u64,
+    pub seconds_before_latest_interval: u64,
+    pub sample: &'a Observation,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 struct Endpoint {
     host: String,
     user: String,
     port: u16,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Process {
     pid: NonZeroU32,
     start_time_ticks: u64,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Report {
     kind: String,
     schema_version: u32,
@@ -64,6 +88,8 @@ pub struct Report {
     process: Process,
     saved_at: String,
     pub status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_seconds: Option<u64>,
     bucket_seconds: u64,
     pub buckets: [Option<Observation>; HISTORY_SLOTS],
 }
@@ -90,6 +116,7 @@ impl Report {
             },
             saved_at: stamp(saved_at),
             status,
+            recording_seconds: None,
             bucket_seconds: HISTORY_INTERVAL.as_secs(),
             buckets,
         }
@@ -105,6 +132,31 @@ impl Report {
 
     pub fn saved_at(&self) -> Result<DateTime<FixedOffset>> {
         DateTime::parse_from_rfc3339(&self.saved_at).context("Invalid storage history save time")
+    }
+
+    pub fn coverage(&self, direction: StorageDirection) -> Coverage<'_> {
+        let mut measured_buckets = 0;
+        // An equal peak in a later bucket takes precedence.
+        let peak = self
+            .buckets
+            .iter()
+            .enumerate()
+            .filter_map(|(index, bucket)| {
+                let sample = bucket.as_ref()?;
+                let bytes_per_second = sample.rate(direction)?;
+                measured_buckets += 1;
+                Some(Peak {
+                    bytes_per_second,
+                    seconds_before_latest_interval: (HISTORY_SLOTS - 1 - index) as u64
+                        * self.bucket_seconds,
+                    sample,
+                })
+            })
+            .max_by_key(|peak| peak.bytes_per_second);
+        Coverage {
+            measured_buckets,
+            peak,
+        }
     }
 
     pub fn write(&self, output: impl Write) -> io::Result<()> {
@@ -126,26 +178,38 @@ impl Report {
     fn parse(bytes: &[u8]) -> Result<Self> {
         let report: Self =
             serde_json::from_slice(bytes).context("Invalid SSH process storage history")?;
+        report.validate()?;
+        Ok(report)
+    }
+
+    fn validate(&self) -> Result<()> {
         ensure!(
-            report.kind == KIND && report.schema_version == 1,
+            self.kind == KIND && self.schema_version == 1,
             "Unsupported SSH process storage history format"
         );
         ensure!(
-            report.bucket_seconds == HISTORY_INTERVAL.as_secs()
-                && !report.endpoint.host.is_empty()
-                && !report.endpoint.user.is_empty()
-                && report.endpoint.port != 0,
+            self.bucket_seconds == HISTORY_INTERVAL.as_secs()
+                && !self.endpoint.host.is_empty()
+                && !self.endpoint.user.is_empty()
+                && self.endpoint.port != 0,
             "Invalid SSH process storage history metadata"
         );
-        report.saved_at()?;
-        for sample in report.buckets.iter().flatten() {
+        self.saved_at()?;
+        if let Some(seconds) = self.recording_seconds {
+            validate_record_duration(seconds)?;
+            ensure!(
+                matches!(self.status, Status::Stopped),
+                "Invalid process storage recording status"
+            );
+        }
+        for sample in self.buckets.iter().flatten() {
             sample.sample_time()?;
             ensure!(
                 sample.interval_seconds > 0.0 && sample.interval_seconds <= 30.0,
                 "Invalid storage rate interval"
             );
         }
-        Ok(report)
+        Ok(())
     }
 }
 
@@ -196,6 +260,7 @@ mod tests {
         let opened = Report::open(file.path()).unwrap();
         assert_eq!(opened.identity(), (pid, 7));
         assert_eq!(opened.endpoint(), ("::1", "worker", 2222));
+        assert_eq!(opened.recording_seconds, None);
         assert_eq!(opened.saved_at().unwrap().offset(), last.offset());
         let old = opened.buckets[HISTORY_SLOTS - 3].as_ref().unwrap();
         assert_eq!(old.read_bytes_per_second, Some(0));
@@ -208,6 +273,18 @@ mod tests {
 
         let mut invalid: serde_json::Value =
             serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
+        invalid["recording_seconds"] = serde_json::json!(10);
+        assert!(Report::parse(&serde_json::to_vec(&invalid).unwrap()).is_err());
+        invalid["status"] = serde_json::json!("stopped");
+        assert_eq!(
+            Report::parse(&serde_json::to_vec(&invalid).unwrap())
+                .unwrap()
+                .recording_seconds,
+            Some(10)
+        );
+        invalid["recording_seconds"] = serde_json::json!(6);
+        assert!(Report::parse(&serde_json::to_vec(&invalid).unwrap()).is_err());
+        invalid["recording_seconds"] = serde_json::json!(10);
         invalid["buckets"][HISTORY_SLOTS - 1]["interval_seconds"] = serde_json::json!(0);
         assert!(Report::parse(&serde_json::to_vec(&invalid).unwrap()).is_err());
         file.as_file().set_len(MAX_BYTES + 1).unwrap();

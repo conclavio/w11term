@@ -3,12 +3,6 @@ use std::cmp::Reverse;
 
 pub(super) const TITLE: &str = "Process storage I/O";
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub enum StorageDirection {
-    Read,
-    Write,
-}
-
 #[derive(Default)]
 pub(super) struct Group {
     processes: usize,

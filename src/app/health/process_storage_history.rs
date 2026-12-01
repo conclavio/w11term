@@ -1,42 +1,175 @@
 use super::*;
-use std::path::{Path, PathBuf};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+};
 use w11term::{
     diagnostic_history::Kind,
     ssh::health::{
         HISTORY_SLOTS,
-        process_io::history::{Observation, Report, Status},
+        process_io::{
+            StorageDirection,
+            history::{Archive, ArchiveEntry, Observation, Report, Status, budget::BudgetReport},
+        },
     },
 };
 
+mod budgets;
 mod comparison;
 
 const TITLE: &str = "Saved process storage I/O history";
 const COMPARISON_TITLE: &str = "Process storage I/O history comparison";
+const RECORDING_TITLE: &str = "Process storage I/O recording";
+const BASELINE: &str = "Compare with saved process storage history…";
+const SAVE_COMPARISON: &str = "Save reopenable process storage comparison…";
+const RECORDING_NAME: &str = "Timed recording";
 
-struct SavedHistory {
-    path: PathBuf,
-    report: Report,
+enum Location {
+    File(PathBuf),
+    Embedded(String),
+}
+
+pub struct SavedHistory {
+    location: Location,
+    report: Arc<Report>,
 }
 
 impl SavedHistory {
     fn open(path: PathBuf) -> anyhow::Result<Self> {
         let report = Report::open(&path)?;
-        Ok(Self { path, report })
+        Ok(Self {
+            location: Location::File(path),
+            report: Arc::new(report),
+        })
+    }
+
+    fn embedded(entry: ArchiveEntry) -> Self {
+        Self {
+            location: Location::Embedded(entry.name),
+            report: Arc::new(entry.history),
+        }
+    }
+
+    fn label(&self) -> Cow<'_, str> {
+        match &self.location {
+            Location::File(path) => path.to_string_lossy(),
+            Location::Embedded(name) => Cow::Borrowed(name),
+        }
+    }
+
+    fn name(&self) -> Cow<'_, str> {
+        match &self.location {
+            Location::File(path) => path.file_name().map_or_else(
+                || Cow::Borrowed("Unnamed history"),
+                std::ffi::OsStr::to_string_lossy,
+            ),
+            Location::Embedded(name) => Cow::Borrowed(name),
+        }
+    }
+
+    fn file(&self) -> Option<&Path> {
+        match &self.location {
+            Location::File(path) => Some(path),
+            Location::Embedded(_) => None,
+        }
     }
 }
 
 pub struct Loaded {
     before: SavedHistory,
     after: Option<SavedHistory>,
+    archive: Option<PathBuf>,
+}
+
+enum OpenSource {
+    Files(PathBuf, Option<PathBuf>),
+    Archive(PathBuf),
+}
+
+impl OpenSource {
+    fn load(self) -> anyhow::Result<Loaded> {
+        match self {
+            Self::Files(before, after) => {
+                let before = SavedHistory::open(before).context(if after.is_some() {
+                    "Opening the Before storage history"
+                } else {
+                    "Opening the process storage history"
+                })?;
+                let after = after
+                    .map(SavedHistory::open)
+                    .transpose()
+                    .context("Opening the After storage history")?;
+                Ok(Loaded {
+                    before,
+                    after,
+                    archive: None,
+                })
+            }
+            Self::Archive(path) => {
+                let archive = Archive::open(&path)?;
+                Ok(Loaded {
+                    before: SavedHistory::embedded(archive.before),
+                    after: Some(SavedHistory::embedded(archive.after)),
+                    archive: Some(path),
+                })
+            }
+        }
+    }
+}
+
+pub enum HistoryAction {
+    Choose(Arc<()>),
+    Selected(Arc<()>, Result<Option<Box<SavedHistory>>, String>),
+    Back(Arc<()>),
+    SaveComparison(Arc<()>),
+    SaveBudgetReport(Arc<()>, Arc<BudgetReport>),
+}
+
+#[derive(Clone)]
+pub(super) struct RecordingView {
+    visit: Arc<()>,
+    report: Arc<Report>,
+    picker: Option<Arc<()>>,
+    error: Option<String>,
 }
 
 pub(super) enum State {
     Loading(Arc<()>, bool),
-    Ready(Box<Loaded>),
+    Ready(Arc<()>, Box<Loaded>),
     Failed(String, bool),
+    Recording(RecordingView),
+    Compared {
+        visit: Arc<()>,
+        baseline: Box<SavedHistory>,
+        recording: RecordingView,
+    },
 }
 
 impl State {
+    pub(super) fn recording(visit: Arc<()>, report: Arc<Report>) -> Self {
+        Self::Recording(RecordingView {
+            visit,
+            report,
+            picker: None,
+            error: None,
+        })
+    }
+
+    pub(super) fn recording_visit(&self) -> Option<&Arc<()>> {
+        match self {
+            Self::Recording(recording) => Some(&recording.visit),
+            _ => None,
+        }
+    }
+
+    fn comparison_visit(&self) -> Option<&Arc<()>> {
+        match self {
+            Self::Ready(visit, loaded) if loaded.after.is_some() => Some(visit),
+            Self::Compared { visit, .. } => Some(visit),
+            _ => None,
+        }
+    }
+
     pub(super) fn pending(&self) -> Option<Arc<()>> {
         match self {
             Self::Loading(ticket, _) => Some(ticket.clone()),
@@ -47,32 +180,107 @@ impl State {
     fn is_comparison(&self) -> bool {
         match self {
             Self::Loading(_, comparison) | Self::Failed(_, comparison) => *comparison,
-            Self::Ready(loaded) => loaded.after.is_some(),
+            Self::Ready(_, loaded) => loaded.after.is_some(),
+            Self::Compared { .. } => true,
+            Self::Recording(..) => false,
         }
     }
 
     pub(super) fn title(&self) -> &'static str {
-        if self.is_comparison() {
-            COMPARISON_TITLE
-        } else {
-            TITLE
+        match self {
+            Self::Recording(..) => RECORDING_TITLE,
+            _ if self.is_comparison() => COMPARISON_TITLE,
+            _ => TITLE,
         }
     }
 
-    pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let comparison = self.is_comparison();
         let body = match self {
             Self::Loading(_, _) => caption("Opening saved process storage I/O data…").into(),
             Self::Failed(error, _) => caption(&diagnostics::safe_text(error)).into(),
-            Self::Ready(loaded) => match &loaded.after {
-                Some(after) => comparison::view(&loaded.before, after),
-                None => report_view(&loaded.before),
+            Self::Ready(visit, loaded) => match &loaded.after {
+                Some(after) => comparison::view(
+                    visit,
+                    &loaded.before,
+                    &after.report,
+                    Some(&after.label()),
+                    export_idle,
+                    ctx,
+                ),
+                None => report_view(Some(&loaded.before.label()), &loaded.before.report, None),
             },
+            Self::Recording(recording) => {
+                let notice = if recording.picker.is_some() {
+                    Some("Opening baseline process storage I/O history…")
+                } else {
+                    recording.error.as_deref()
+                };
+                report_view(None, &recording.report, notice)
+            }
+            Self::Compared {
+                visit,
+                baseline,
+                recording,
+            } => comparison::view(visit, baseline, &recording.report, None, export_idle, ctx),
         };
-        let close = if comparison {
-            "Close process storage I/O history comparison"
-        } else {
-            "Close saved process storage I/O history"
+        let (action, back, close) = match self {
+            Self::Recording(recording) => {
+                let visit = recording.visit.clone();
+                let back = visit.clone();
+                let can_act = export_idle && recording.picker.is_none();
+                let actions = StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .children((
+                        saved::comparison_button(
+                            BASELINE,
+                            "\u{e8ab}",
+                            can_act,
+                            ctx.callback(move |_| {
+                                history_message(HistoryAction::Choose(visit.clone()))
+                            }),
+                        ),
+                        recording_save(recording, can_act, ctx),
+                    ));
+                (
+                    Some(actions),
+                    Some((
+                        "Return to SSH Health",
+                        ctx.callback(move |_| {
+                            recording::message(recording::Action::ReturnFromInspection(
+                                back.clone(),
+                            ))
+                        }),
+                    )),
+                    "Close process storage I/O recording",
+                )
+            }
+            Self::Compared {
+                visit, recording, ..
+            } => {
+                let back = visit.clone();
+                let actions = StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .children((
+                        comparison_save(visit, export_idle, ctx),
+                        recording_save(recording, export_idle, ctx),
+                    ));
+                (
+                    Some(actions),
+                    Some((
+                        "Return to process storage recording",
+                        ctx.callback(move |_| history_message(HistoryAction::Back(back.clone()))),
+                    )),
+                    "Close process storage I/O history comparison",
+                )
+            }
+            Self::Ready(visit, loaded) if loaded.after.is_some() => (
+                Some(comparison_save(visit, export_idle, ctx)),
+                None,
+                "Close process storage I/O history comparison",
+            ),
+            _ if comparison => (None, None, "Close process storage I/O history comparison"),
+            _ => (None, None, "Close saved process storage I/O history"),
         };
         let mut scroll = ScrollViewer::new();
         if comparison {
@@ -87,8 +295,8 @@ impl State {
                         self.title(),
                         close,
                         ctx.callback(|_| Message::Health(Action::Close)),
-                        None,
-                        None,
+                        action,
+                        back,
                         ctx,
                     )),
                 Border::new()
@@ -99,19 +307,51 @@ impl State {
     }
 }
 
-fn metadata(path: &Path, report: &Report) -> Vec<KeyedView> {
+fn recording_save(
+    recording: &RecordingView,
+    enabled: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let visit = recording.visit.clone();
+    saved::comparison_button(
+        recording::PROCESS_SAVE,
+        "\u{e74e}",
+        enabled,
+        ctx.callback(move |_| recording::message(recording::Action::Save(visit.clone()))),
+    )
+}
+
+fn comparison_save(visit: &Arc<()>, enabled: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    let visit = visit.clone();
+    saved::comparison_button(
+        SAVE_COMPARISON,
+        "\u{e792}",
+        enabled,
+        ctx.callback(move |_| history_message(HistoryAction::SaveComparison(visit.clone()))),
+    )
+}
+
+fn history_message(action: HistoryAction) -> Message {
+    Message::Health(Action::ProcessStorageHistory(action))
+}
+
+fn metadata(label: Option<&str>, report: &Report) -> Vec<KeyedView> {
     let (host, user, port) = report.endpoint();
     let (pid, start) = report.identity();
-    let status = match report.status {
-        Status::Running => "Watching when saved",
-        Status::Paused => "Paused when saved",
-        Status::Stopped => "Stopped when saved",
+    let status = match (report.recording_seconds, report.status) {
+        (Some(seconds), _) => format!("Completed {seconds}-second recording"),
+        (None, Status::Running) => "Watching when saved".into(),
+        (None, Status::Paused) => "Paused when saved".into(),
+        (None, Status::Stopped) => "Stopped when saved".into(),
     };
-    let mut rows = vec![
-        KeyedView::new(
+    let mut rows = Vec::new();
+    if let Some(label) = label {
+        rows.push(KeyedView::new(
             "path",
-            caption(&diagnostics::safe_text(&path.to_string_lossy())),
-        ),
+            caption(&diagnostics::safe_text(label)),
+        ));
+    }
+    rows.extend([
         KeyedView::new(
             "endpoint",
             caption(&diagnostics::ssh_endpoint(user, host, port)),
@@ -120,8 +360,8 @@ fn metadata(path: &Path, report: &Report) -> Vec<KeyedView> {
             "identity",
             caption(&format!("PID {pid} · Start time {start} ticks")),
         ),
-        KeyedView::new("state", caption(status)),
-    ];
+        KeyedView::new("state", caption(&status)),
+    ]);
     if let Ok(saved) = report.saved_at() {
         rows.push(KeyedView::new(
             "saved",
@@ -131,9 +371,11 @@ fn metadata(path: &Path, report: &Report) -> Vec<KeyedView> {
     rows
 }
 
-fn report_view(history: &SavedHistory) -> View {
-    let report = &history.report;
-    let mut rows = metadata(&history.path, report);
+fn report_view(label: Option<&str>, report: &Report, notice: Option<&str>) -> View {
+    let mut rows = metadata(label, report);
+    if let Some(notice) = notice {
+        rows.insert(0, KeyedView::new("baseline-status", caption(notice)));
+    }
     rows.extend(charts(&report.buckets));
     rows.push(KeyedView::new(
         "intervals",
@@ -188,10 +430,8 @@ fn format_rate(rate: u64) -> String {
 type Series = [Option<u64>; HISTORY_SLOTS];
 
 fn series(points: &[Option<Observation>; HISTORY_SLOTS]) -> [Series; 2] {
-    [
-        std::array::from_fn(|index| points[index].as_ref()?.read_bytes_per_second),
-        std::array::from_fn(|index| points[index].as_ref()?.write_bytes_per_second),
-    ]
+    [StorageDirection::Read, StorageDirection::Write]
+        .map(|direction| std::array::from_fn(|index| points[index].as_ref()?.rate(direction)))
 }
 
 fn plot(label: &str, points: Series, scale: u64) -> Option<View> {
@@ -224,12 +464,162 @@ pub(super) fn charts(
 }
 
 impl TerminalApp {
+    pub(super) fn process_storage_history_action(
+        &mut self,
+        action: HistoryAction,
+        ctx: &ComponentContext<Self>,
+    ) {
+        match action {
+            HistoryAction::Choose(visit) => self.choose_process_storage_baseline(&visit, ctx),
+            HistoryAction::Selected(ticket, result) => {
+                let Some(saved::ViewState::ProcessStorageHistory(state)) = &mut self.health.saved
+                else {
+                    return;
+                };
+                let State::Recording(recording) = state else {
+                    return;
+                };
+                if !recording
+                    .picker
+                    .as_ref()
+                    .is_some_and(|picker| Arc::ptr_eq(picker, &ticket))
+                {
+                    return;
+                }
+                recording.picker = None;
+                match result {
+                    Ok(Some(baseline)) => {
+                        *state = State::Compared {
+                            visit: ticket,
+                            baseline,
+                            recording: recording.clone(),
+                        };
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        recording.error = Some(format!(
+                            "Could not open the process storage baseline · {}",
+                            diagnostics::safe_text(&error),
+                        ))
+                    }
+                }
+            }
+            HistoryAction::Back(ticket) => {
+                if let Some(saved::ViewState::ProcessStorageHistory(state)) = &mut self.health.saved
+                    && let State::Compared {
+                        visit, recording, ..
+                    } = state
+                    && Arc::ptr_eq(visit, &ticket)
+                {
+                    *state = State::Recording(recording.clone());
+                }
+            }
+            HistoryAction::SaveComparison(visit) => {
+                self.save_process_storage_comparison(&visit, ctx)
+            }
+            HistoryAction::SaveBudgetReport(visit, report) => {
+                if let Some(saved::ViewState::ProcessStorageHistory(state)) = &self.health.saved
+                    && state
+                        .comparison_visit()
+                        .is_some_and(|current| Arc::ptr_eq(current, &visit))
+                {
+                    self.begin_text_export(
+                        text_export::Subject::SshProcessStorageBudget,
+                        move |file| report.write(file),
+                        ctx,
+                    );
+                }
+            }
+        }
+    }
+
+    fn save_process_storage_comparison(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
+        let (before, after, after_name) = match &self.health.saved {
+            Some(saved::ViewState::ProcessStorageHistory(State::Ready(current, loaded)))
+                if Arc::ptr_eq(current, visit) =>
+            {
+                let Some(after) = &loaded.after else { return };
+                (&loaded.before, after.report.as_ref(), after.name())
+            }
+            Some(saved::ViewState::ProcessStorageHistory(State::Compared {
+                visit: current,
+                baseline,
+                recording,
+            })) if Arc::ptr_eq(current, visit) => (
+                baseline.as_ref(),
+                recording.report.as_ref(),
+                Cow::Borrowed(RECORDING_NAME),
+            ),
+            _ => return,
+        };
+        let archive = Archive::new([(&before.name(), &before.report), (&after_name, after)]);
+        self.begin_text_export(
+            text_export::Subject::SshProcessStorageComparison,
+            move |file| archive.write(file),
+            ctx,
+        );
+    }
+
+    fn choose_process_storage_baseline(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
+        let Some(owner) = self
+            .keyboard
+            .hwnd()
+            .filter(|_| self.export.pending.is_none())
+        else {
+            return;
+        };
+        let Some(saved::ViewState::ProcessStorageHistory(State::Recording(recording))) =
+            &mut self.health.saved
+        else {
+            return;
+        };
+        if !Arc::ptr_eq(&recording.visit, visit) || recording.picker.is_some() {
+            return;
+        }
+        let owner = owner.0 as usize;
+        let ticket = Arc::new(());
+        recording.picker = Some(ticket.clone());
+        recording.error = None;
+        let rejected = history_message(HistoryAction::Selected(
+            ticket.clone(),
+            Err("Process storage comparison worker is unavailable".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |scope| {
+                let load = || -> anyhow::Result<_> {
+                    if scope.is_cancelled() {
+                        return Ok(None);
+                    }
+                    let selection =
+                        file_picker::pick(owner, file_picker::Purpose::OpenProcessStorageBaseline)?;
+                    selection
+                        .filter(|_| !scope.is_cancelled())
+                        .map(|selection| SavedHistory::open(selection.path).map(Box::new))
+                        .transpose()
+                };
+                history_message(HistoryAction::Selected(
+                    ticket,
+                    load().map_err(|error| format!("{error:#}")),
+                ))
+            },
+            rejected,
+        );
+    }
+
     pub(in crate::app) fn open_saved_process_storage_history(
         &mut self,
         path: PathBuf,
         ctx: &ComponentContext<Self>,
     ) {
-        self.begin_process_storage_history(path, None, ctx);
+        self.begin_process_storage_history(OpenSource::Files(path, None), ctx);
+    }
+
+    pub(in crate::app) fn open_archived_process_storage_comparison(
+        &mut self,
+        path: PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_process_storage_history(OpenSource::Archive(path), ctx);
     }
 
     pub(in crate::app) fn compare_saved_process_storage_histories(
@@ -240,21 +630,16 @@ impl TerminalApp {
         if self.health.snapshot_ticket().is_some() {
             return false;
         }
-        self.begin_process_storage_history(before, Some(after), ctx);
+        self.begin_process_storage_history(OpenSource::Files(before, Some(after)), ctx);
         true
     }
 
-    fn begin_process_storage_history(
-        &mut self,
-        before: PathBuf,
-        after: Option<PathBuf>,
-        ctx: &ComponentContext<Self>,
-    ) {
+    fn begin_process_storage_history(&mut self, source: OpenSource, ctx: &ComponentContext<Self>) {
         self.close_health();
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
         let ticket = Arc::new(());
-        let comparison = after.is_some();
+        let comparison = !matches!(source, OpenSource::Files(_, None));
         self.health.open = true;
         self.health.saved = Some(saved::ViewState::ProcessStorageHistory(State::Loading(
             ticket.clone(),
@@ -269,19 +654,11 @@ impl TerminalApp {
                 let result = if scope.is_cancelled() {
                     Ok(None)
                 } else {
-                    let read = || -> anyhow::Result<_> {
-                        let before = SavedHistory::open(before).context(if comparison {
-                            "Opening the Before storage history"
-                        } else {
-                            "Opening the process storage history"
-                        })?;
-                        let after = after
-                            .map(SavedHistory::open)
-                            .transpose()
-                            .context("Opening the After storage history")?;
-                        Ok(Some(Box::new(Loaded { before, after })))
-                    };
-                    read().map_err(|error| format!("{error:#}"))
+                    source
+                        .load()
+                        .map(Box::new)
+                        .map(Some)
+                        .map_err(|error| format!("{error:#}"))
                 };
                 Message::Health(Action::SavedProcessStorageLoaded(ticket, result))
             },
@@ -310,19 +687,26 @@ impl TerminalApp {
         }
         self.health.saved = match result {
             Ok(Some(loaded)) => {
-                let before = &loaded.before.path;
                 let kind = Kind::HealthProcessStorageHistory;
-                self.remember_diagnostic(kind, [before.clone()], ctx);
-                if let Some(after) = &loaded.after {
-                    self.remember_diagnostic(kind, [after.path.clone()], ctx);
-                    self.remember_diagnostic_comparison(
-                        kind,
-                        [vec![before.clone()], vec![after.path.clone()]],
+                if let Some(archive) = &loaded.archive {
+                    self.remember_diagnostic(
+                        Kind::HealthProcessStorageComparison,
+                        [archive.clone()],
                         ctx,
                     );
+                } else if let Some(before) = loaded.before.file() {
+                    self.remember_diagnostic(kind, [before.to_path_buf()], ctx);
+                    if let Some(after) = loaded.after.as_ref().and_then(SavedHistory::file) {
+                        self.remember_diagnostic(kind, [after.to_path_buf()], ctx);
+                        self.remember_diagnostic_comparison(
+                            kind,
+                            [vec![before.to_path_buf()], vec![after.to_path_buf()]],
+                            ctx,
+                        );
+                    }
                 }
                 Some(saved::ViewState::ProcessStorageHistory(State::Ready(
-                    loaded,
+                    ticket, loaded,
                 )))
             }
             Ok(None) => None,

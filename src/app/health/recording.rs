@@ -1,10 +1,48 @@
 use super::{report::RecordedHistory, resource_history::saved_view, *};
+use std::num::NonZeroU32;
+use w11term::ssh::health::process_io::{StorageDirection, history::Report as StorageReport};
 
-const START: &str = "Record SSH Health history";
-const CANCEL: &str = "Cancel SSH Health recording";
-const INSPECT: &str = "Inspect SSH Health recording";
 pub(super) const SAVE: &str = "Save SSH Health recording…";
-const DISMISS: &str = "Dismiss SSH Health recording";
+pub(super) const PROCESS_SAVE: &str = "Save process storage recording…";
+
+struct Labels {
+    start: &'static str,
+    cancel: &'static str,
+    inspect: &'static str,
+    save: &'static str,
+    dismiss: &'static str,
+    activity: &'static str,
+    ready: &'static str,
+    canceled: &'static str,
+    progress: &'static str,
+    final_sample: &'static str,
+}
+
+const HEALTH: Labels = Labels {
+    start: "Record SSH Health history",
+    cancel: "Cancel SSH Health recording",
+    inspect: "Inspect SSH Health recording",
+    save: SAVE,
+    dismiss: "Dismiss SSH Health recording",
+    activity: "SSH Health",
+    ready: "SSH Health recording ready",
+    canceled: "SSH Health recording canceled",
+    progress: "SSH Health recording progress",
+    final_sample: "Waiting for the final Health sample…",
+};
+const PROCESS: Labels = Labels {
+    start: "Record process storage I/O",
+    cancel: "Cancel process storage recording",
+    inspect: "Inspect process storage recording",
+    save: PROCESS_SAVE,
+    dismiss: "Dismiss process storage recording",
+    activity: "process storage I/O",
+    ready: "Process storage recording ready",
+    canceled: "Process storage recording canceled",
+    progress: "Process storage recording progress",
+    final_sample: "Waiting for the final storage sample…",
+};
+
 const DURATIONS: [(u64, &str); 5] = [
     (5, "Record for 5 seconds"),
     (15, "Record for 15 seconds"),
@@ -13,10 +51,47 @@ const DURATIONS: [(u64, &str); 5] = [
     (115, "Record for 115 seconds"),
 ];
 
+#[derive(Clone)]
+pub enum Selection {
+    Health(flame_graph::Connection),
+    Process(Arc<()>),
+}
+
+impl PartialEq for Selection {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Health(a), Self::Health(b)) => a == b,
+            (Self::Process(a), Self::Process(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Subject {
+    Health,
+    Process(NonZeroU32, u64),
+}
+
+impl Subject {
+    fn labels(self) -> &'static Labels {
+        match self {
+            Self::Health => &HEALTH,
+            Self::Process(..) => &PROCESS,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum Completed {
+    Health(Arc<RecordedHistory>),
+    Process(Arc<StorageReport>),
+}
+
 pub enum Action {
-    Start(flame_graph::Connection, u64),
+    Start(Selection, u64),
     Cancel(Arc<()>),
-    Finish(Arc<()>, Result<Arc<RecordedHistory>, String>),
+    Finish(Arc<()>, Result<Completed, String>),
     Inspect(Arc<()>),
     ReturnFromInspection(Arc<()>),
     SaveInspection(Arc<()>),
@@ -32,12 +107,14 @@ pub(super) enum State {
         ticket: Arc<()>,
         cancel: Option<oneshot::Sender<()>>,
         endpoint: String,
+        subject: Subject,
         started: Instant,
         seconds: u64,
     },
     Finished {
         ticket: Arc<()>,
-        result: Result<Arc<RecordedHistory>, String>,
+        subject: Subject,
+        result: Result<Completed, String>,
     },
 }
 
@@ -46,11 +123,12 @@ impl State {
         matches!(self, Self::Idle | Self::Finished { result: Err(_), .. })
     }
 
-    fn completed(&self, ticket: &Arc<()>) -> Option<Arc<RecordedHistory>> {
+    fn completed(&self, ticket: &Arc<()>) -> Option<Completed> {
         match self {
             Self::Finished {
                 ticket: current,
                 result: Ok(report),
+                ..
             } if Arc::ptr_eq(current, ticket) => Some(report.clone()),
             _ => None,
         }
@@ -61,8 +139,16 @@ impl State {
         source: flame_graph::Connection,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        self.menu(Selection::Health(source), ctx)
+    }
+
+    pub(super) fn process_button(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+        self.menu(Selection::Process(visit.clone()), ctx)
+    }
+
+    fn menu(&self, selection: Selection, ctx: &ViewContext<TerminalApp>) -> View {
         View::component::<DurationMenu>(MenuInput {
-            source,
+            selection,
             enabled: self.can_start(),
             sender: ctx.sender(),
         })
@@ -88,16 +174,22 @@ impl State {
                 ticket,
                 cancel,
                 endpoint,
+                subject,
                 started,
                 seconds,
             } => {
+                let labels = subject.labels();
                 let elapsed = started.elapsed().as_secs().min(*seconds);
                 let status = if cancel.is_none() {
-                    "Canceling SSH Health recording…".into()
+                    format!("Canceling {} recording…", labels.activity)
                 } else if elapsed == *seconds {
-                    "Waiting for the final Health sample…".into()
+                    labels.final_sample.into()
                 } else {
-                    format!("Recording SSH Health · {} s left", seconds - elapsed)
+                    format!(
+                        "Recording {} · {} s left",
+                        labels.activity,
+                        seconds - elapsed
+                    )
                 };
                 row(
                     StackPanel::new().spacing(3.0).children((
@@ -106,13 +198,13 @@ impl State {
                             .text_wrapping(TextWrapping::Wrap),
                         caption(endpoint),
                         ProgressBar::new()
-                            .automation_name("SSH Health recording progress")
+                            .automation_name(labels.progress)
                             .maximum(*seconds as f64)
                             .value(elapsed as f64)
                             .is_indeterminate(cancel.is_none() || elapsed == *seconds),
                     )),
                     [action(
-                        CANCEL,
+                        labels.cancel,
                         "\u{e71a}",
                         cancel.is_some(),
                         ticket,
@@ -122,27 +214,58 @@ impl State {
             }
             Self::Finished {
                 ticket,
+                subject,
                 result: Ok(report),
-            } => row(
-                StackPanel::new().spacing(3.0).children((
-                    TextBlock::new()
-                        .text("SSH Health recording ready")
-                        .text_wrapping(TextWrapping::Wrap),
-                    caption(&report.endpoint()),
-                    caption(&report.sample_summary()),
-                )),
-                [
-                    action(INSPECT, "\u{e9d9}", true, ticket, Action::Inspect),
-                    action(SAVE, "\u{e74e}", export_idle, ticket, Action::Save),
-                    action(DISMISS, "\u{e8bb}", export_idle, ticket, Action::Dismiss),
-                ],
-            ),
+            } => {
+                let labels = subject.labels();
+                let (endpoint, summary) = match report {
+                    Completed::Health(report) => (report.endpoint(), report.sample_summary()),
+                    Completed::Process(report) => {
+                        let (host, user, port) = report.endpoint();
+                        let pid = report.identity().0;
+                        let endpoint = diagnostics::ssh_endpoint(user, host, port);
+                        let [read, write] = [StorageDirection::Read, StorageDirection::Write]
+                            .map(|direction| report.coverage(direction).measured_buckets);
+                        (
+                            format!("{endpoint} · PID {pid}"),
+                            format!("Measured intervals · Read {read} · Write {write}"),
+                        )
+                    }
+                };
+                row(
+                    StackPanel::new().spacing(3.0).children((
+                        TextBlock::new()
+                            .text(labels.ready)
+                            .text_wrapping(TextWrapping::Wrap),
+                        caption(&endpoint),
+                        caption(&summary),
+                    )),
+                    [
+                        action(labels.inspect, "\u{e9d9}", true, ticket, Action::Inspect),
+                        action(labels.save, "\u{e74e}", export_idle, ticket, Action::Save),
+                        action(
+                            labels.dismiss,
+                            "\u{e8bb}",
+                            export_idle,
+                            ticket,
+                            Action::Dismiss,
+                        ),
+                    ],
+                )
+            }
             Self::Finished {
                 ticket,
+                subject,
                 result: Err(error),
             } => row(
                 caption(&triage::display_output(error)),
-                [action(DISMISS, "\u{e8bb}", true, ticket, Action::Dismiss)],
+                [action(
+                    subject.labels().dismiss,
+                    "\u{e8bb}",
+                    true,
+                    ticket,
+                    Action::Dismiss,
+                )],
             ),
         };
         Some(KeyedView::new("health-recording", content))
@@ -169,14 +292,14 @@ fn row(text: impl Into<View>, actions: impl IntoIterator<Item = View>) -> View {
 
 #[derive(Clone)]
 struct MenuInput {
-    source: flame_graph::Connection,
+    selection: Selection,
     enabled: bool,
     sender: LocalSender<Message>,
 }
 
 impl PartialEq for MenuInput {
     fn eq(&self, other: &Self) -> bool {
-        self.source == other.source && self.enabled == other.enabled
+        self.selection == other.selection && self.enabled == other.enabled
     }
 }
 
@@ -191,7 +314,11 @@ impl Component for DurationMenu {
     }
 
     fn view(&self, input: &Self::Input, _: &mut ViewContext<Self>) -> View {
-        let source = input.source;
+        let selection = input.selection.clone();
+        let label = match selection {
+            Selection::Health(_) => HEALTH.start,
+            Selection::Process(_) => PROCESS.start,
+        };
         let menu = Menu::new(
             DURATIONS.map(|(seconds, name)| MenuItem::item(seconds, name)),
             input.sender.callback(move |label: String| {
@@ -199,18 +326,18 @@ impl Component for DurationMenu {
                     .iter()
                     .find(|(_, name)| *name == label)
                     .map_or(Message::ControlIdle, |&(seconds, _)| {
-                        message(Action::Start(source, seconds))
+                        message(Action::Start(selection.clone(), seconds))
                     })
             }),
         );
-        title_tools::button(START)
+        title_tools::button(label)
             .width(32.0)
             .height(28.0)
             .is_enabled(input.enabled)
             .content(
                 FontIcon::new()
                     .glyph("\u{e7c8}")
-                    .tooltip_with(title_tools::below(START)),
+                    .tooltip_with(title_tools::below(label)),
             )
             .menu(menu)
     }
@@ -219,7 +346,9 @@ impl Component for DurationMenu {
 impl TerminalApp {
     pub(super) fn health_recording_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         match action {
-            Action::Start(source, seconds) => self.begin_health_recording(source, seconds, ctx),
+            Action::Start(selection, seconds) => {
+                self.begin_health_recording(selection, seconds, ctx)
+            }
             Action::Cancel(ticket) => {
                 if let State::Running {
                     ticket: pending,
@@ -236,6 +365,7 @@ impl TerminalApp {
                 let State::Running {
                     ticket: pending,
                     cancel,
+                    subject,
                     ..
                 } = &self.health.recording
                 else {
@@ -243,11 +373,15 @@ impl TerminalApp {
                 };
                 if Arc::ptr_eq(pending, &ticket) {
                     let result = if cancel.is_none() {
-                        Err("SSH Health recording canceled".into())
+                        Err(subject.labels().canceled.into())
                     } else {
                         result
                     };
-                    self.health.recording = State::Finished { ticket, result };
+                    self.health.recording = State::Finished {
+                        ticket,
+                        subject: *subject,
+                        result,
+                    };
                 }
             }
             Action::Inspect(ticket) => {
@@ -255,15 +389,23 @@ impl TerminalApp {
                     && self.health.saved.is_none()
                     && let Some(report) = self.health.recording.completed(&ticket)
                 {
-                    self.open_recorded_health_history(report, ctx);
+                    match report {
+                        Completed::Health(report) => self.open_recorded_health_history(report, ctx),
+                        Completed::Process(report) => {
+                            self.health.saved = Some(saved::ViewState::ProcessStorageHistory(
+                                process_storage_history::State::recording(ticket, report),
+                            ));
+                        }
+                    }
                 }
             }
             Action::ReturnFromInspection(visit) => {
-                if let Some(saved::ViewState::History(state)) = &self.health.saved
-                    && state
-                        .recording_visit()
-                        .is_some_and(|current| Arc::ptr_eq(current, &visit))
-                {
+                let current = match &self.health.saved {
+                    Some(saved::ViewState::History(state)) => state.recording_visit(),
+                    Some(saved::ViewState::ProcessStorageHistory(state)) => state.recording_visit(),
+                    _ => None,
+                };
+                if current.is_some_and(|current| Arc::ptr_eq(current, &visit)) {
                     self.health.saved = None;
                     self.health.next_sample = None;
                 }
@@ -281,11 +423,15 @@ impl TerminalApp {
                     self.save_recorded_health_history(report, ctx);
                 }
             }
-            Action::Save(ticket) => {
-                if let Some(report) = self.health.recording.completed(&ticket) {
-                    self.save_recorded_health_history(report, ctx);
-                }
-            }
+            Action::Save(ticket) => match self.health.recording.completed(&ticket) {
+                Some(Completed::Health(report)) => self.save_recorded_health_history(report, ctx),
+                Some(Completed::Process(report)) => self.begin_text_export(
+                    text_export::Subject::SshProcessStorageHistory(report.identity().0.get()),
+                    move |file| report.write(file),
+                    ctx,
+                ),
+                None => {}
+            },
             Action::Dismiss(ticket) => {
                 if matches!(&self.health.recording, State::Finished { ticket: current, .. } if Arc::ptr_eq(current, &ticket))
                 {
@@ -309,33 +455,55 @@ impl TerminalApp {
 
     fn begin_health_recording(
         &mut self,
-        source: flame_graph::Connection,
+        selection: Selection,
         seconds: u64,
         ctx: &ComponentContext<Self>,
     ) {
         let health = &self.health;
-        if !health.open
-            || health.saved.is_some()
-            || !health.recording.can_start()
-            || health.connection
-                != Some(Connection {
-                    pane: source.pane,
-                    generation: source.generation,
-                })
-        {
+        if !health.open || health.saved.is_some() || !health.recording.can_start() {
             return;
         }
+        let (source, subject) = match selection {
+            Selection::Health(source) => {
+                let source = Connection {
+                    pane: source.pane,
+                    generation: source.generation,
+                };
+                if health.connection != Some(source) {
+                    return;
+                }
+                (source, Subject::Health)
+            }
+            Selection::Process(visit) => {
+                let Some((source, pid, started)) = health
+                    .process_inspection
+                    .as_ref()
+                    .and_then(|inspection| inspection.recording_target(&visit, health))
+                else {
+                    return;
+                };
+                (source, Subject::Process(pid, started))
+            }
+        };
         let ticket = Arc::new(());
         let target = self
-            .triage_session()
+            .health_log_session()
             .filter(|session| session.pane_id == source.pane)
             .context("The selected SSH pane no longer exists")
-            .and_then(|session| session.health_target(source.generation));
-        let target = match target {
+            .and_then(|session| {
+                let target = session.health_target(source.generation)?;
+                let link = session
+                    .ssh_connection_at(source.generation)
+                    .context("The selected SSH connection changed")?;
+                let (host, user, port, _) = link.verified_endpoint();
+                Ok((target, diagnostics::ssh_endpoint(user, host, port)))
+            });
+        let (target, endpoint) = match target {
             Ok(target) => target,
             Err(error) => {
                 self.health.recording = State::Finished {
                     ticket,
+                    subject,
                     result: Err(format!("{error:#}")),
                 };
                 return;
@@ -345,21 +513,33 @@ impl TerminalApp {
         self.health.recording = State::Running {
             ticket: ticket.clone(),
             cancel: Some(cancel),
-            endpoint: health.endpoint.clone().unwrap_or_default(),
+            endpoint: match subject {
+                Subject::Health => endpoint,
+                Subject::Process(pid, _) => format!("{endpoint} · PID {pid}"),
+            },
+            subject,
             started: Instant::now(),
             seconds,
         };
         let rejected = message(Action::Finish(
             ticket.clone(),
-            Err("SSH Health recording worker is unavailable".into()),
+            Err(format!(
+                "{} recording worker is unavailable",
+                subject.labels().activity
+            )),
         ));
         ctx.spawn_background_with_rejection(
             move |_| {
-                let result = target
-                    .record_blocking(seconds, canceled)
-                    .and_then(RecordedHistory::new)
-                    .map(Arc::new)
-                    .map_err(|error| format!("{error:#}"));
+                let result = match subject {
+                    Subject::Health => target
+                        .record_blocking(seconds, canceled)
+                        .and_then(RecordedHistory::new)
+                        .map(|report| Completed::Health(Arc::new(report))),
+                    Subject::Process(pid, started) => target
+                        .record_process_storage_blocking(pid, started, seconds, canceled)
+                        .map(|report| Completed::Process(Arc::new(report))),
+                }
+                .map_err(|error| format!("{error:#}"));
                 message(Action::Finish(ticket, result))
             },
             rejected,

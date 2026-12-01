@@ -61,6 +61,7 @@ pub enum Action {
         Arc<()>,
         Result<Option<Box<process_storage_history::Loaded>>, String>,
     ),
+    ProcessStorageHistory(process_storage_history::HistoryAction),
     CaptureInterface(flame_graph::Connection, String),
     ToggleNetworkHistory(flame_graph::Connection, network::InterfaceId),
     ToggleDiskHistory(flame_graph::Connection, disk::Device),
@@ -723,12 +724,21 @@ impl TerminalApp {
                 self.process_handles_action(action, ctx);
             }
             Action::ProcessInspection(action)
-                if self.health.open && self.health.saved.is_none() =>
+                if self.health.open
+                    && (self.health.saved.is_none()
+                        || matches!(
+                            action,
+                            process_inspection::Action::StorageSample(..)
+                                | process_inspection::Action::Loaded(..)
+                        )) =>
             {
                 self.process_inspection_action(action, ctx);
             }
             Action::SavedProcessStorageLoaded(ticket, result) => {
                 self.saved_process_storage_history_loaded(ticket, result, ctx);
+            }
+            Action::ProcessStorageHistory(action) => {
+                self.process_storage_history_action(action, ctx)
             }
             Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
             Action::ToggleNetworkHistory(source, id) => self.toggle_network_history(source, id),
@@ -1090,7 +1100,7 @@ impl TerminalApp {
                         if let Some(handles) = handles {
                             handles.export_menu(can_export, ctx)
                         } else if let Some(tool) = process_tool {
-                            tool.watch_buttons(can_export, ctx)
+                            tool.watch_buttons(&health.recording, can_export, ctx)
                         } else {
                             inventory.map_or_else(
                                 || {

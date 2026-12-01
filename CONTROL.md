@@ -1787,11 +1787,13 @@ To open a self-contained comparison, use `open-diagnostic --window ID --kind hea
 
 Use `open-diagnostic --window ID --kind health-process-handles --file REPORT` or launch `w11term --open-health-handles REPORT` to inspect a saved open-handle snapshot or a report with an embedded baseline.
 
+Add `--compare-with AFTER` to either command to compare two independently saved handle snapshots offline, with `REPORT` as Before. The recorded SSH endpoint, user, PID, and process start ticks must match. When both samples record a `boot_id`, it must match too. Missing boot IDs are accepted and flagged in the comparison view.
+
 Use `open-diagnostic --window ID --kind health-process-storage-history --file REPORT` or launch `w11term --open-health-process-storage-history REPORT` to reopen a **Save storage history…** report. It contains the verified SSH endpoint, PID and Linux start time, and 24 five-second buckets. Each observed bucket records the Windows-local sample timestamp, actual elapsed Linux seconds, and separate read and write rates in bytes per second. JSON `null` preserves gaps and unavailable rates. The viewer restores both charts and displays the sample times using the viewing machine’s Windows time zone.
 
 Add `--compare-with AFTER` to either command to show Before and After on a common chart scale. The comparison keeps each report’s process identity, displays the number of measured buckets for each direction, and shows the change between the observed peaks when both exist. Interval rows align by age within each report and keep their individual sample times.
 
-Add `--compare-with AFTER` to either command to compare two independently saved snapshots offline, with `REPORT` as Before. The recorded SSH endpoint, user, PID, and process start ticks must match. When both samples record a `boot_id`, it must match too. Missing boot IDs are accepted and flagged in the comparison view.
+Choose **Save reopenable process storage comparison…** on either comparison view to write both histories in order in one `w11term-ssh-process-storage-comparison-archive` JSON file. The archive embeds the histories and their display names, so it opens after the original files move. Open it from Diagnostics, use `open-diagnostic --window ID --kind health-process-storage-comparison --file ARCHIVE`, or launch `w11term --open-health-process-storage-comparison ARCHIVE`. The control reply includes `comparison: true`.
 
 For a text report from **Save log snapshot**, use `open-diagnostic --window ID --kind health-log --file PATH` or launch `w11term --open-health-log PATH`. The read-only viewer restores the saved scope, pages through the captured log offline, and supports literal or regex search.
 
@@ -2259,11 +2261,39 @@ Each checked metric needs at least two measured intervals in both histories. Use
 
 The command exits **0** when all checks pass, **2** when a qualified increase exceeds a limit, and **1** when the result is inconclusive or an error occurs. A qualified failure still returns **2** if another metric is inconclusive. The versioned JSON report includes the basis-point limits and increases, peak intervals and local timestamps, sample counts, and reasons for inconclusive measurements. Use `--output-file PATH` to save the report to a new file, including a report that records a failed or inconclusive budget.
 
+### Record process storage I/O for a fixed duration
+
+In **SSH Health → Processes → Process I/O**, choose **Record process storage I/O** and select a duration. You can leave the inspector or close Health while it runs. Return to Health for the original endpoint, PID, progress, and cancellation. When the capture completes, **Inspect process storage recording** shows its charts and intervals before you save it. **Save process storage recording…** exports the same history format used by Diagnostics and the offline check.
+
+From the recording inspector, choose **Compare with saved process storage history…** and select a baseline JSON file. The saved history is Before and the current recording is After. The charts share a scale and align buckets by age within each capture. **Back** returns to the same recording. **Save process storage recording…** is also available from the comparison.
+
+Run `w11term-cli ssh-process-storage-record --pane ID --connection-generation N --process-pid PID --process-start-ticks TICKS --seconds 30 --output-file PATH`. Get the connection generation from `ssh-health-snapshot --pane ID --processes` and the PID and `start_ticks` from its process list. The command keeps sampling the original process and SSH connection while you use the terminal or switch tabs.
+
+Choose a multiple of five seconds from 5 through 115. The first probe creates a baseline. Each later probe checks the original PID and start time again and measures the rates over the actual elapsed Linux time. A missed interval or decreasing counter leaves a gap. A failed probe, reused PID, lost connection, or capture with no measured rates fails the command without saving a report. Closing the requesting CLI before sampling completes cancels collection. Each transport supports one timed Health, descriptor, or process storage recording at a time.
+
+The command returns the pane and connection generation with `report_path` when saving to a new file or `report` when no output path is supplied. The JSON uses the same process storage history format as **Save storage history…** and records the requested duration in `recording_seconds`. Open it in Diagnostics or pass it to the budget checker. Use at least ten seconds for the default two-bucket check under normal sampling conditions.
+
+The direct request uses `verb: "ssh-process-storage-record"` with `pane`, `connection_generation`, `process_pid`, `process_start_ticks`, `seconds`, and an optional absolute `output_file`.
+
+### Check saved process storage history budgets
+
+In a process storage comparison, expand **Peak budgets** and enter a read limit, a write limit, or both. The viewer updates the results as you edit and shows the exact increase in bytes per second and the measured bucket counts on each side. The minimum defaults to two buckets per direction in each capture. Limits belong to the open comparison. Set them again when reopening an archive.
+
+Choose **Save budget report…** to write the current result, thresholds, and source details in the same versioned JSON format as the CLI. The report is available for passed, exceeded, and inconclusive checks.
+
+Run `w11term-cli check-ssh-process-storage-history BEFORE AFTER` with one or both of `--max-read-peak-increase-bps N` and `--max-write-peak-increase-bps N`. Each limit is a whole number of bytes per second. A lower After peak counts as zero increase, and a peak exactly at the limit passes. Both captures can come from different process instances or hosts. Keep the workload and capture windows comparable.
+
+Pass one saved comparison archive in place of the two paths to check the embedded Before and After histories offline.
+
+Each checked direction needs two measured buckets in each history by default. Use `--min-samples N` to choose a minimum from 1 to 24. A measured zero counts and a missing rate leaves a gap. The check compares the highest observed rates over each full capture. The JSON includes both process identities, per-direction coverage, and each peak’s bucket age, actual sample interval, and timestamp in the viewing machine’s Windows time zone.
+
+The command returns **0** if all limits pass, **2** if any adequately measured increase exceeds its limit, and **1** if no limit is exceeded and a result is inconclusive, or if an error occurs. Use `--output-file PATH` to write the versioned `w11term-ssh-process-storage-history-check` JSON to a new file. Stdout reports the file path and the budget result still determines the exit code.
+
 ### Check saved SSH descriptor peaks
 
 Run `w11term-cli ssh-descriptor-record --pane ID --connection-generation N --process-pid PID --process-start-ticks TICKS --seconds 30 --output-file before.json` to record a fresh descriptor history with the sidebar closed. Get the connection generation from a successful `ssh-health-snapshot --pane ID --processes` reply and the PID and `start_ticks` from its process list.
 
-Use a multiple of five seconds from 5 through 115. Sampling starts immediately on a sibling SSH channel. The final reading also captures the handle details. A changed connection, PID or known Linux boot aborts the recording. Each transport supports one timed Health or descriptor recording at a time. With `--output-file`, the destination must be new and the reply contains `report_path`. Without it, the reply contains the report under `report`. A successful recording opens as an SSH process handle report.
+Use a multiple of five seconds from 5 through 115. Sampling starts immediately on a sibling SSH channel. The final reading also captures the handle details. A changed connection, PID or known Linux boot aborts the recording. Each transport supports one timed Health, descriptor, or process storage recording at a time. With `--output-file`, the destination must be new and the reply contains `report_path`. Without it, the reply contains the report under `report`. A successful recording opens as an SSH process handle report.
 
 The direct request uses `verb: "ssh-descriptor-record"` with `pane`, `connection_generation`, `process_pid`, `process_start_ticks`, `seconds`, and an optional absolute `output_file`.
 

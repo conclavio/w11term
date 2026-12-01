@@ -30,6 +30,7 @@ pub enum Kind {
     HealthHistoryComparison,
     HealthProcessHandles,
     HealthProcessStorageHistory,
+    HealthProcessStorageComparison,
     CpuProfile,
     PacketCapture,
     SyscallTrace,
@@ -42,6 +43,7 @@ impl Kind {
             Self::TriageComparisonBundle
                 | Self::HealthComparison
                 | Self::HealthHistoryComparison
+                | Self::HealthProcessStorageComparison
                 | Self::HealthLogComparison
         )
     }

@@ -100,6 +100,7 @@ impl State {
     pub(super) fn buttons(
         &self,
         visit: &Arc<()>,
+        record: View,
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
@@ -140,7 +141,7 @@ impl State {
         StackPanel::new()
             .grid_column(1)
             .orientation(Orientation::Horizontal)
-            .children((toggle, save))
+            .children((toggle, record, save))
     }
 
     pub(super) fn view(&self) -> Vec<KeyedView> {

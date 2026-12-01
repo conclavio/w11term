@@ -122,9 +122,9 @@ function Read-NativeDocumentText([System.Windows.Automation.AutomationElement]$E
             $document = $pattern.DocumentRange
             if ($document) { $document.GetText(-1) }
         }
-    } catch [System.Windows.Automation.ElementNotAvailableException] {
+    } catch {
         # A viewer can replace the text element while automation is reading it.
-        return
+        if (!(Test-RetiredNativeProvider $_)) { throw }
     }
 }
 
