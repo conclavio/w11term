@@ -1918,7 +1918,7 @@ With either bound, the per-file result includes `time_window`. Its `from` and `b
 
 #### Search several saved SSH logs
 
-`w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--limit N] [--context N | --timeline [--after-entry TOKEN]] [--] TEXT` applies a single search to up to 32 saved logs offline. List the snapshot paths before the search options. In file order, the match limit and context apply separately to each capture.
+`w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--limit N] [--context N] [--timeline [--after-entry TOKEN]] [--] TEXT` applies a single search to up to 32 saved logs offline. List the snapshot paths before the search options. In file order, the match limit and context apply separately to each capture.
 
 ```powershell
 $search = w11term-cli search-ssh-logs 'web journal.txt' 'app-log.txt' --from '2026-11-01 03:15' --before '2026-11-01 03:45' --regex --limit 5 --context 2 'request .* failed' | ConvertFrom-Json
@@ -1932,9 +1932,11 @@ if ($hit) {
 
 To continue a truncated result, run `search-ssh-log` on that file with its `next_after_line` as `--after-line`.
 
-Use `--timeline` to merge the matches chronologically across the captures. The limit applies to the merged result. `result.timeline` contains the Windows-local `timestamp`, source `path`, original `line`, and displayed `text` for each hit. Entries with equal instants follow input file order and then original line order, even when the source file itself is out of order.
+Use `--timeline` to merge the matches chronologically across the captures. The limit applies to the merged result. `result.timeline` contains the Windows-local `timestamp`, source `path`, zero-based `file_index` into `result.files`, original `line`, and displayed `text` for each hit. Entries with equal instants follow input file order and then original line order, even when the source file itself is out of order.
 
 `result.files` gives coverage and match counts for the timeline search. Entries without a recognized timestamp are counted in each file's `time_window.untimestamped_lines`. Use the reported path and line to reopen a hit with its surrounding entries. If more results remain, repeat the command with the same file order and search options and pass `result.next_after_entry` verbatim to `--after-entry`.
+
+Combine `--timeline` and `--context N` to include excerpts around the current timeline page in each file's `context` array. Nearby entries stay in original line order, including stack traces without timestamps and lines outside the incident window. Overlapping or adjacent excerpts from the same file are combined. Only hits on the current timeline page have `matched: true`. A file with no hits on that page has an empty `context` array.
 
 #### SSH log comparison JSON
 

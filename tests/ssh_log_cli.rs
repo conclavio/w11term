@@ -717,7 +717,14 @@ fn timeline_discards_candidates_from_a_file_that_fails_during_the_scan() {
     let output = run_verb(
         path,
         "search-ssh-logs",
-        &["broken.txt", "valid.txt", "--timeline", "ERROR"],
+        &[
+            "broken.txt",
+            "valid.txt",
+            "--timeline",
+            "--context",
+            "1",
+            "ERROR",
+        ],
     );
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stderr.is_empty());
@@ -735,8 +742,138 @@ fn timeline_discards_candidates_from_a_file_that_fails_during_the_scan() {
     assert_eq!(result["timeline"].as_array().unwrap().len(), 1);
     assert_eq!(result["timeline"][0]["path"], "valid.txt");
     assert_eq!(result["timeline"][0]["line"], 1);
+    assert_eq!(result["timeline"][0]["file_index"], 1);
     assert_eq!(result["files"][1]["time_window"]["untimestamped_lines"], 1);
+    assert_eq!(
+        result["files"][1]["context"][0]["lines"][1]["text"],
+        "ERROR without a timestamp"
+    );
     assert!(result["next_after_entry"].is_null());
+}
+
+#[test]
+fn timeline_context_merges_only_the_source_ranges_around_hits_on_the_current_page() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_snapshot(
+        &path.join("journal.txt"),
+        "900 earlier live lines dropped\n",
+        concat!(
+            "2026-11-01T10:30:02Z ERROR journal late\n",
+            "message beside the late hit\n",
+            "2026-11-01T10:29:00Z window opens after this\n",
+            "2026-11-01T10:30:00.25Z ERROR journal early\n",
+            "untimestamped exception detail\n",
+            "2026-11-01T10:30:00.5Z ERROR journal middle\n",
+            "2026-11-01T10:31:00Z exclusive end",
+        ),
+    );
+    let mut sftp = Vec::new();
+    Header::write_sftp_preamble(&mut sftp, "user@peer:2222", "/var/log/app.log").unwrap();
+    sftp.extend(
+        concat!(
+            "2026-11-01T10:30:00Z ERROR SFTP earliest\r\n",
+            "untimestamped retry detail\r\n",
+            "2026-11-01T10:30:00.25Z ERROR SFTP tie\r\n",
+            "after both SFTP hits",
+        )
+        .bytes(),
+    );
+    fs::write(path.join("sftp.txt"), sftp).unwrap();
+    write_snapshot(
+        &path.join("last.txt"),
+        "",
+        "2026-11-01T10:30:04Z ERROR last source",
+    );
+    let search = |after: Option<&str>| {
+        let mut args = vec![
+            "journal.txt",
+            "sftp.txt",
+            "last.txt",
+            "--timeline",
+            "--context",
+            "2",
+            "--limit",
+            "3",
+            "--from",
+            "2026-11-01T10:30:00Z",
+            "--before",
+            "2026-11-01T10:31:00Z",
+            "--original-timestamps",
+        ];
+        if let Some(after) = after {
+            args.extend(["--after-entry", after]);
+        }
+        args.push("ERROR");
+        report(run_verb(path, "search-ssh-logs", &args))["result"].clone()
+    };
+    let lines = |block: &Value| {
+        block["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["line"].as_u64().unwrap(),
+                    row["matched"].as_bool().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = search(None);
+    assert_eq!(first["match_count"], 6);
+    assert_eq!(first["timeline"][0]["file_index"], 1);
+    assert_eq!(first["timeline"][1]["file_index"], 0);
+    let journal = &first["files"][0]["context"][0];
+    assert_eq!(journal["first_line"], 902);
+    assert_eq!(journal["last_line"], 906);
+    assert_eq!(
+        lines(journal),
+        [
+            (902, false),
+            (903, false),
+            (904, true),
+            (905, false),
+            (906, false)
+        ]
+    );
+    assert_eq!(
+        journal["lines"][1]["text"],
+        "2026-11-01T10:29:00Z window opens after this"
+    );
+    assert_eq!(
+        journal["lines"][3]["text"],
+        "untimestamped exception detail"
+    );
+    let sftp = first["files"][1]["context"].as_array().unwrap();
+    assert_eq!(sftp.len(), 1);
+    assert_eq!(
+        lines(&sftp[0]),
+        [(1, true), (2, false), (3, true), (4, false)]
+    );
+    assert_eq!(first["files"][2]["context"], serde_json::json!([]));
+
+    let next = search(Some(first["next_after_entry"].as_str().unwrap()));
+    assert_eq!(next["match_count"], 3);
+    assert_eq!(next["timeline"][0]["line"], 906);
+    assert_eq!(next["timeline"][1]["line"], 901);
+    let journal = next["files"][0]["context"].as_array().unwrap();
+    assert_eq!(journal.len(), 1);
+    assert_eq!(
+        lines(&journal[0]),
+        [
+            (901, true),
+            (902, false),
+            (903, false),
+            (904, false),
+            (905, false),
+            (906, true),
+            (907, false)
+        ]
+    );
+    assert_eq!(next["files"][1]["context"], serde_json::json!([]));
+    assert_eq!(lines(&next["files"][2]["context"][0]), [(1, true)]);
+    assert!(next["next_after_entry"].is_null());
 }
 
 #[test]
@@ -757,8 +894,8 @@ fn validates_timeline_options_before_opening_files() {
             "outside the input list",
         ),
         (
-            &["--timeline", "--context", "1"],
-            "Use --context with a file-order search",
+            &["--timeline", "--context", "21"],
+            "--context cannot exceed",
         ),
     ] {
         let mut command = vec!["absent.txt"];

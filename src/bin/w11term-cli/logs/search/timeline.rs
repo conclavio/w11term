@@ -1,4 +1,7 @@
-use super::{BatchOutput, FileCoverage, Options, SnapshotScan, local_time};
+use super::{
+    BatchOutput, ContextBlock, FileCoverage, Options, SnapshotInput, SnapshotScan, local_time,
+    read_context,
+};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -47,12 +50,20 @@ struct FileReport {
     #[serde(flatten)]
     coverage: FileCoverage,
     match_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<Vec<ContextBlock>>,
+}
+
+struct ScannedFile {
+    report: FileReport,
+    input: Option<SnapshotInput>,
 }
 
 #[derive(Serialize)]
 struct TimelineEntry<'a> {
     timestamp: String,
     path: &'a str,
+    file_index: usize,
     line: usize,
     text: String,
 }
@@ -71,21 +82,54 @@ pub(super) fn run(
             .is_none_or(|key| key.file <= paths.len()),
         "The --after-entry cursor references a file outside the input list"
     );
-    let mut output = BatchOutput::new(stdout)?;
     let mut matches = Matches::new();
+    let mut files = Vec::with_capacity(paths.len());
     for (index, path) in paths.iter().enumerate() {
         let result =
-            search_file(Path::new(path), index + 1, options, pattern).map(|(report, local)| {
+            search_file(Path::new(path), index + 1, options, pattern).map(|(file, local)| {
                 // Commit the candidates only after the entire file was read.
                 for (key, text) in local {
                     retain(&mut matches, options.limit, key, || text);
                 }
-                (report.match_count, report)
+                file
             });
-        output.file(path, result)?;
+        files.push(result);
     }
 
     let matches = matches.into_sorted_vec();
+    if let Some(radius) = options.context_lines {
+        let mut anchors = vec![Vec::new(); paths.len()];
+        for (key, _) in &matches {
+            anchors[key.file - 1].push(key.line);
+        }
+        for ((file, path), mut anchors) in files.iter_mut().zip(paths).zip(anchors) {
+            if let Ok(file) = file {
+                anchors.sort_unstable();
+                let mut input = file
+                    .input
+                    .take()
+                    .context("The scanned snapshot is unavailable")?;
+                file.report.context = Some(
+                    read_context(
+                        &mut input,
+                        &file.report.coverage,
+                        &anchors,
+                        radius,
+                        options.timestamps,
+                    )
+                    .with_context(|| format!("Reading context in {path}"))?,
+                );
+            }
+        }
+    }
+
+    let mut output = BatchOutput::new(stdout)?;
+    for (path, file) in paths.iter().zip(files) {
+        output.file(
+            path,
+            file.map(|file| (file.report.match_count, file.report)),
+        )?;
+    }
     output.finish(|output, total| {
         let cursor = matches
             .last()
@@ -96,6 +140,7 @@ pub(super) fn run(
             .map(|(key, text)| TimelineEntry {
                 timestamp: local_time(key.instant),
                 path: &paths[key.file - 1],
+                file_index: key.file - 1,
                 line: key.line,
                 text,
             })
@@ -113,7 +158,7 @@ fn search_file(
     file: usize,
     options: &Options,
     pattern: &regex::Regex,
-) -> Result<(FileReport, Matches)> {
+) -> Result<(ScannedFile, Matches)> {
     let mut scan = SnapshotScan::open(path, options.window, true)?;
     let mut matches = Matches::new();
     let mut match_count = 0;
@@ -136,9 +181,14 @@ fn search_file(
         }
     }
     Ok((
-        FileReport {
-            coverage: scan.coverage,
-            match_count,
+        ScannedFile {
+            report: FileReport {
+                coverage: scan.coverage,
+                match_count,
+                context: None,
+            },
+            // Keep the opened file through context collection, even if its path is replaced.
+            input: options.context_lines.is_some().then_some(scan.input),
         },
         matches,
     ))
@@ -152,5 +202,45 @@ fn retain(matches: &mut Matches, limit: usize, key: Key, text: impl FnOnce() -> 
         && key < latest.0
     {
         *latest = (key, text());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use w11term::ssh::health::log_snapshot::Header;
+
+    #[test]
+    fn context_uses_the_scanned_file_even_if_the_path_is_replaced() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("log.txt");
+        let mut snapshot = Vec::new();
+        Header::write_sftp_preamble(&mut snapshot, "user@server:22", "/var/log/app.log")?;
+        snapshot.extend_from_slice(b"2026-11-01T10:30:00Z ERROR\noriginal detail\n");
+        fs::write(&path, snapshot)?;
+        let options = super::super::parse(
+            "ERROR",
+            &["--timeline", "--context", "1"].map(str::to_owned),
+            super::super::BATCH_VERB,
+        )?;
+        let pattern = options.query.compile()?;
+        let (file, matches) = search_file(&path, 1, &options, &pattern)?;
+        fs::rename(&path, directory.path().join("moved.txt"))?;
+        fs::write(&path, b"replacement log")?;
+
+        let mut input = file.input.context("Missing context input")?;
+        let line = matches.peek().context("Missing match")?.0.line;
+        let blocks = read_context(
+            &mut input,
+            &file.report.coverage,
+            &[line],
+            1,
+            options.timestamps,
+        )?;
+        assert_eq!(blocks[0].lines[1].line, 2);
+        assert_eq!(blocks[0].lines[1].text, "original detail");
+        assert!(!blocks[0].lines[1].matched);
+        Ok(())
     }
 }

@@ -37,7 +37,7 @@ pub(crate) const HELP: &str = concat!(
 pub(crate) const BATCH_VERB: &str = "search-ssh-logs";
 pub(crate) const BATCH_HELP: &str = concat!(
     "w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] ",
-    "[--from TIME] [--before TIME] [--limit N] [--context N | --timeline [--after-entry TOKEN]] [--] TEXT\n",
+    "[--from TIME] [--before TIME] [--limit N] [--context N] [--timeline [--after-entry TOKEN]] [--] TEXT\n",
     "Searches up to 32 saved SSH logs offline and reports each file's matches or error in input order. ",
     "With --timeline, the limit applies to the merged chronological result. ",
     "--from is inclusive, --before is exclusive, and an omitted offset uses Windows local time."
@@ -164,10 +164,6 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
     ensure!(
         options.timeline || options.after_entry.is_none(),
         "--after-entry requires --timeline"
-    );
-    ensure!(
-        !options.timeline || options.context_lines.is_none(),
-        "Use --context with a file-order search"
     );
     Ok(options)
 }
@@ -350,11 +346,15 @@ impl<'a> BatchOutput<'a> {
     }
 }
 
-struct SnapshotScan {
+struct SnapshotInput {
     reader: BufReader<File>,
     body_offset: u64,
-    bytes: Vec<u8>,
     cancel: TransferCancel,
+}
+
+struct SnapshotScan {
+    input: SnapshotInput,
+    bytes: Vec<u8>,
     window: TimeWindow,
     coverage: FileCoverage,
 }
@@ -371,10 +371,12 @@ impl SnapshotScan {
         let mut reader = BufReader::with_capacity(LINE_LIMIT, file);
         reader.seek(SeekFrom::Start(header.body_offset))?;
         Ok(Self {
-            reader,
-            body_offset: header.body_offset,
+            input: SnapshotInput {
+                reader,
+                body_offset: header.body_offset,
+                cancel: TransferCancel::default(),
+            },
             bytes: Vec::new(),
-            cancel: TransferCancel::default(),
             window,
             coverage: FileCoverage {
                 endpoint: header.endpoint,
@@ -392,14 +394,15 @@ impl SnapshotScan {
     }
 
     fn next(&mut self) -> Result<Option<Entry<'_>>> {
-        while !self.reader.fill_buf()?.is_empty() {
+        let SnapshotInput { reader, cancel, .. } = &mut self.input;
+        while !reader.fill_buf()?.is_empty() {
             self.coverage.retained_lines += 1;
             let line = self
                 .coverage
                 .dropped_lines
                 .checked_add(self.coverage.retained_lines)
                 .context("The SSH log snapshot line count is out of range")?;
-            let oversized = read_line(&mut self.reader, &mut self.bytes, LINE_LIMIT, &self.cancel)?;
+            let oversized = read_line(reader, &mut self.bytes, LINE_LIMIT, cancel)?;
             self.coverage.oversized_lines += usize::from(oversized);
             let instant = if let Some(coverage) = &mut self.coverage.time_window {
                 let Some(stamp) = leading_timestamp(&self.bytes).map(|stamp| stamp.to_utc()) else {
@@ -451,36 +454,39 @@ fn search_file(path: &Path, options: &Options, pattern: &regex::Regex) -> Result
     } else {
         None
     };
-    let mut report = SearchReport {
+    let context = if let Some(radius) = options.context_lines {
+        let anchors: Vec<_> = matches.iter().map(|entry| entry.line).collect();
+        Some(read_context(
+            &mut scan.input,
+            &scan.coverage,
+            &anchors,
+            radius,
+            options.timestamps,
+        )?)
+    } else {
+        None
+    };
+    Ok(SearchReport {
         coverage: scan.coverage,
         match_count,
         next_after_line,
         matches,
-        context: None,
-    };
-    if let Some(radius) = options.context_lines {
-        scan.reader.seek(SeekFrom::Start(scan.body_offset))?;
-        report.context = Some(read_context(
-            &mut scan.reader,
-            &report,
-            radius,
-            options.timestamps,
-            &scan.cancel,
-        )?);
-    }
-    Ok(report)
+        context,
+    })
 }
 
-fn context_ranges(report: &SearchReport, radius: usize) -> Vec<RangeInclusive<usize>> {
+// Anchors are original line numbers in ascending order.
+fn context_ranges(
+    coverage: &FileCoverage,
+    anchors: &[usize],
+    radius: usize,
+) -> Vec<RangeInclusive<usize>> {
     let mut ranges: Vec<RangeInclusive<usize>> = Vec::new();
     // The initial scan has already checked the last original line number.
-    let last = report.coverage.dropped_lines + report.coverage.retained_lines;
-    for entry in &report.matches {
-        let start = entry
-            .line
-            .saturating_sub(radius)
-            .max(report.coverage.dropped_lines + 1);
-        let end = entry.line.saturating_add(radius).min(last);
+    let last = coverage.dropped_lines + coverage.retained_lines;
+    for &line in anchors {
+        let start = line.saturating_sub(radius).max(coverage.dropped_lines + 1);
+        let end = line.saturating_add(radius).min(last);
         if let Some(previous) = ranges.last_mut()
             && start <= previous.end().saturating_add(1)
         {
@@ -493,16 +499,25 @@ fn context_ranges(report: &SearchReport, radius: usize) -> Vec<RangeInclusive<us
 }
 
 fn read_context(
-    reader: &mut impl BufRead,
-    report: &SearchReport,
+    input: &mut SnapshotInput,
+    coverage: &FileCoverage,
+    anchors: &[usize],
     radius: usize,
     timestamps: TimestampFormat,
-    cancel: &TransferCancel,
 ) -> Result<Vec<ContextBlock>> {
+    if anchors.is_empty() {
+        return Ok(Vec::new());
+    }
+    let SnapshotInput {
+        reader,
+        body_offset,
+        cancel,
+    } = input;
+    reader.seek(SeekFrom::Start(*body_offset))?;
     let mut context = Vec::new();
     let mut bytes = Vec::new();
-    let mut consumed = report.coverage.dropped_lines;
-    for range in context_ranges(report, radius) {
+    let mut consumed = coverage.dropped_lines;
+    for range in context_ranges(coverage, anchors, radius) {
         let (first_line, last_line) = range.clone().into_inner();
         for _ in consumed..first_line - 1 {
             read_line(reader, &mut bytes, 0, cancel)?;
@@ -517,14 +532,10 @@ fn read_context(
             let text = log_line(&bytes);
             let text = timestamps.for_line(&text);
             let (text, shortened) = excerpt_text(&text, clipped);
-            let matched = report
-                .matches
-                .binary_search_by_key(&line, |entry| entry.line)
-                .is_ok();
             lines.push(ContextLine {
                 line,
                 text,
-                matched,
+                matched: anchors.binary_search(&line).is_ok(),
                 shortened,
             });
         }
