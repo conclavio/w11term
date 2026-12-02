@@ -53,8 +53,7 @@ function Open-RemoteEditor {
     Click-Work 'Edit'
 }
 
-function Open-SavedCopies {
-    Invoke-SftpFolderAction ('Saved VS Code copies' + [char]0x2026)
+function Select-SavedFile {
     Click-Work "Open saved copies for /shell directory/$name"
     $null = Wait-Until 'opening from the saved list lands in the working-copy selector' {
         Find-Element 'Saved VS Code copies' ([System.Windows.Automation.ControlType]::ComboBox)
@@ -128,7 +127,25 @@ try {
     $null = Wait-Until 'the Files drawer is outside the recovered file directory' {
         (Find-Element 'shell directory/' $button) -and !(Find-Element $name $button)
     }
-    Open-SavedCopies
+    $wire = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($remote))) 'transfer-trace'
+    $wireBefore = [IO.File]::ReadAllText($wire)
+    [IO.File]::Delete($remote)
+    Invoke-SftpFolderAction ('Saved VS Code copies' + [char]0x2026)
+    Click-Work "Browse local copies of /shell directory/$name"
+    Click-Work "Open local copy $copy in VS Code"
+    $null = Wait-Until 'the original local copy reopens even though the remote file is absent' {
+        [IO.File]::ReadAllText($trace) -ceq $copy
+    }
+    Click-Work "Open local copy $other in VS Code"
+    $null = Wait-Until 'the next local copy reopens independently' {
+        [IO.File]::ReadAllText($trace) -ceq $other
+    }
+    if ([IO.File]::Exists($remote) -or [IO.File]::ReadAllText($wire) -cne $wireBefore) {
+        throw 'Opening a local working copy contacted the remote file'
+    }
+    [IO.File]::WriteAllText($remote, "competing edit before recovery`n", $utf8)
+    Click-Work 'Back to saved files'
+    Select-SavedFile
     Select-WorkingCopy $copy -Stale
     Click-Work ('Merge copy' + [char]0x2026)
     $null = Wait-Until 'overlapping changes open the resolver for the saved copy' {

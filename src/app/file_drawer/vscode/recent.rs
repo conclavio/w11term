@@ -23,6 +23,56 @@ pub struct Files {
     pub limited: bool,
 }
 
+pub(in crate::app::file_drawer) struct LocalTarget {
+    directory: PathBuf,
+    digest: String,
+    filename: String,
+}
+
+impl LocalTarget {
+    pub(in crate::app::file_drawer) fn new(
+        data: &Path,
+        peer: &BookmarkPeer,
+        remote: &str,
+    ) -> Result<Self> {
+        let (_, name) = split_remote_file(remote).context("Invalid remote working-copy path")?;
+        let digest = target_digest(peer, remote)?;
+        Ok(Self {
+            directory: data.join("editor-work").join(&digest),
+            digest,
+            filename: working_name(name),
+        })
+    }
+
+    pub(in crate::app::file_drawer) fn catalog(&self) -> Result<Catalog> {
+        catalog(&self.directory, &self.digest, &self.filename, None)
+    }
+
+    pub(in crate::app::file_drawer) fn reopen(&self, path: PathBuf) -> Result<()> {
+        self.validate(&path)?;
+        super::reopen(path)?;
+        Ok(())
+    }
+
+    fn validate(&self, path: &Path) -> Result<()> {
+        let draft = path
+            .parent()
+            .filter(|work| work.ends_with(WORK_DIRECTORY))
+            .and_then(Path::parent)
+            .filter(|draft| draft.parent() == Some(&self.directory))
+            .context("Choose a registered copy for this SSH file")?;
+        ensure!(
+            regular_directory(&self.directory)
+                && path
+                    .file_name()
+                    .is_some_and(|name| name == self.filename.as_str()),
+            "Choose a registered copy for this SSH file"
+        );
+        registered_record(draft, &self.digest, &self.filename)?;
+        Ok(())
+    }
+}
+
 impl Registration {
     pub(super) fn new(data: &Path, peer: &BookmarkPeer, path: &str) -> Result<Option<Self>> {
         if split_remote_file(path).is_none() {
@@ -204,6 +254,33 @@ mod tests {
             ]
         );
         assert!(!files.limited);
+        Ok(())
+    }
+
+    #[test]
+    fn local_catalog_uses_only_registered_copies_for_the_verified_peer_and_path() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let original = peer(22, "SHA256:host")?;
+        let remote = "/etc/file.txt";
+        let (draft, copy) = save(data.path(), &original, remote)?;
+        let (_different, foreign) = save(data.path(), &original, "/other/file.txt")?;
+        let separate = peer(22, "SHA256:separate-host")?;
+        let (_other_peer, other_copy) = save(data.path(), &separate, remote)?;
+        fs::remove_file(draft.path().join(ORIGINAL_FILE))?;
+
+        let target = LocalTarget::new(data.path(), &original, remote)?;
+        let catalog = target.catalog()?;
+        assert_eq!(catalog.copies.len(), 1);
+        assert_eq!(catalog.copies[0].path, copy);
+        assert_eq!(catalog.copies[0].action, CopyAction::Local);
+        assert!(!catalog.copies[0].label.contains("Remote file changed"));
+        assert!(target.validate(&copy).is_ok());
+        assert!(target.validate(&foreign).is_err());
+        assert!(target.validate(&other_copy).is_err());
+
+        fs::remove_file(draft.path().join(RECOVERY_RECORD))?;
+        assert!(target.validate(&copy).is_err());
+        assert!(target.catalog()?.copies.is_empty());
         Ok(())
     }
 

@@ -537,6 +537,8 @@ To resume after closing w11term, reopen the same remote file in **Edit** and cho
 
 If you only remember the host, open **Files → More folder actions → Saved VS Code copies…**. The list groups new handoffs by remote file for the current authenticated SSH destination and shows the most recently modified copies first. Select a file to read its current contents and go straight to the copy selector. Earlier handoffs without an index entry are still available from **Recover VS Code copy…** on the remote file.
 
+If the remote file was removed, renamed, or has become unreadable, choose **Local copies…** beside that file. Pick a saved version by its Windows-local modification time and size to reopen it in VS Code. This uses the registered Windows working file and does not send an SFTP request.
+
 Copies made against older remote contents are marked **Remote file changed**. New handoffs keep the original remote text alongside the working copy in the local application data directory. Choose **Merge copy…** to combine separate edits and resolve overlaps inside w11term. Copies without the original text can be merged manually in VS Code using the displayed path. **Upload reviewed changes** checks the remote file again before replacing it.
 
 Use **Browse…** to select a registered copy directly, including one outside the list. The picker starts in that file's working-copy directory. Open its dated draft folder, then **work**, and select the saved file. Copies created before recovery was added can still be opened directly from **editor-work** in the application data directory.

@@ -3686,7 +3686,11 @@ impl TerminalApp {
                 | Picked(..)
                 | ComparisonReady(..)
                 | EditorWorkReady(..)
-                | RecentCopies(_, _, recent_copies::Action::Listed(..))
+                | RecentCopies(
+                    _,
+                    _,
+                    recent_copies::Action::Listed(..) | recent_copies::Action::LocalReady(..)
+                )
                 | Markdown(_, _, _, markdown::Action::Parsed(_))
                 | Log(
                     _,
@@ -4111,7 +4115,9 @@ impl TerminalApp {
                         && (may_open_dialog
                             || matches!(
                                 action,
-                                recent_copies::Action::Listed(..) | recent_copies::Action::Close(_)
+                                recent_copies::Action::Listed(..)
+                                    | recent_copies::Action::LocalReady(..)
+                                    | recent_copies::Action::Close(_)
                             )) =>
                 {
                     files.recent_copies_action(pane, action, session, context)?;

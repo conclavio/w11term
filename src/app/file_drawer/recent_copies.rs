@@ -1,5 +1,8 @@
 use super::*;
-use vscode::recent::{self, Files};
+use vscode::{
+    Catalog,
+    recent::{self, Files, LocalTarget},
+};
 
 #[derive(Clone)]
 pub enum Action {
@@ -7,6 +10,23 @@ pub enum Action {
     Close(Arc<()>),
     Listed(Arc<()>, Result<Arc<Files>, String>),
     Open(Arc<()>, String),
+    BrowseLocal(Arc<()>, String),
+    BackToFiles(Arc<()>),
+    OpenLocal(Arc<()>, PathBuf),
+    LocalReady(Arc<()>, Result<LocalUpdate, String>),
+}
+
+#[derive(Clone)]
+pub enum LocalUpdate {
+    Listed(Arc<Catalog>),
+    Opened,
+}
+
+struct LocalCopies {
+    ticket: Arc<()>,
+    remote: String,
+    target: Arc<LocalTarget>,
+    catalog: Option<Arc<Catalog>>,
 }
 
 pub(super) struct Panel {
@@ -14,6 +34,7 @@ pub(super) struct Panel {
     files: Option<Result<Arc<Files>, String>>,
     opening: bool,
     status: String,
+    local: Option<LocalCopies>,
 }
 
 pub(super) struct Open {
@@ -32,66 +53,10 @@ impl Panel {
         let message =
             move |action| Message::Files(FileAction::RecentCopies(pane, generation, action));
         let mut rows = Vec::new();
-        match &self.files {
-            None => rows.push(KeyedView::new(
-                "loading",
-                TextBlock::new().text("Finding saved copies…"),
-            )),
-            Some(Err(error)) => rows.push(KeyedView::new(
-                "error",
-                TextBlock::new()
-                    .text(error)
-                    .text_wrapping(TextWrapping::Wrap),
-            )),
-            Some(Ok(files)) => {
-                if files.paths.is_empty() {
-                    rows.push(KeyedView::new(
-                        "empty",
-                        TextBlock::new().text("No saved copies for this SSH connection."),
-                    ));
-                }
-                rows.extend(files.paths.iter().map(|(path, time)| {
-                    let path = path.clone();
-                    let ticket = self.ticket.clone();
-                    let label = format!("Open saved copies for {path}");
-                    let mut details = vec![KeyedView::new(
-                        "path",
-                        TextBlock::new()
-                            .text(&path)
-                            .text_wrapping(TextWrapping::Wrap),
-                    )];
-                    if let Some(time) = time {
-                        details.push(KeyedView::new(
-                            "modified",
-                            TextBlock::new().font_size(12.0).text(
-                                chrono::DateTime::<chrono::Local>::from(*time)
-                                    .format("%Y-%m-%d %H:%M %:z")
-                                    .to_string(),
-                            ),
-                        ));
-                    }
-                    KeyedView::new(
-                        label.as_str(),
-                        Button::new()
-                            .automation_name(&label)
-                            .horizontal_alignment(HorizontalAlignment::Stretch)
-                            .horizontal_content_alignment(HorizontalAlignment::Stretch)
-                            .is_enabled(!self.opening)
-                            .on_click(context.callback(move |_| {
-                                message(Action::Open(ticket.clone(), path.clone()))
-                            }))
-                            .content(StackPanel::new().spacing(2.0).keyed_children(details)),
-                    )
-                }));
-                if files.limited {
-                    rows.push(KeyedView::new(
-                        "limit",
-                        TextBlock::new()
-                            .text("Use Recover VS Code copy from the file editor for other copies.")
-                            .text_wrapping(TextWrapping::Wrap),
-                    ));
-                }
-            }
+        if let Some(local) = &self.local {
+            rows = local.rows(self.opening, message, context);
+        } else {
+            self.file_rows(&mut rows, message, context);
         }
         let mut content = Vec::new();
         if !self.status.is_empty() {
@@ -121,6 +86,163 @@ impl Panel {
                     .keyed_children(content),
             )
     }
+
+    fn file_rows(
+        &self,
+        rows: &mut Vec<KeyedView>,
+        message: impl Fn(Action) -> Message + Copy + 'static,
+        context: &ViewContext<TerminalApp>,
+    ) {
+        match &self.files {
+            None => rows.push(KeyedView::new(
+                "loading",
+                TextBlock::new().text("Finding saved copies…"),
+            )),
+            Some(Err(error)) => rows.push(KeyedView::new(
+                "error",
+                TextBlock::new()
+                    .text(error)
+                    .text_wrapping(TextWrapping::Wrap),
+            )),
+            Some(Ok(files)) => {
+                if files.paths.is_empty() {
+                    rows.push(KeyedView::new(
+                        "empty",
+                        TextBlock::new().text("No saved copies for this SSH connection."),
+                    ));
+                }
+                rows.extend(files.paths.iter().map(|(path, time)| {
+                    let browse = Action::BrowseLocal(self.ticket.clone(), path.clone());
+                    let path = path.clone();
+                    let ticket = self.ticket.clone();
+                    let label = format!("Open saved copies for {path}");
+                    let local_label = format!("Browse local copies of {path}");
+                    let mut details = vec![KeyedView::new(
+                        "path",
+                        TextBlock::new()
+                            .text(&path)
+                            .text_wrapping(TextWrapping::Wrap),
+                    )];
+                    if let Some(time) = time {
+                        details.push(KeyedView::new(
+                            "modified",
+                            TextBlock::new().font_size(12.0).text(
+                                chrono::DateTime::<chrono::Local>::from(*time)
+                                    .format("%Y-%m-%d %H:%M %:z")
+                                    .to_string(),
+                            ),
+                        ));
+                    }
+                    KeyedView::new(
+                        label.as_str(),
+                        Grid::new()
+                            .columns([GridLength::STAR, GridLength::Auto])
+                            .children((
+                                Button::new()
+                                    .automation_name(&label)
+                                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                                    .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                                    .is_enabled(!self.opening)
+                                    .on_click(context.callback(move |_| {
+                                        message(Action::Open(ticket.clone(), path.clone()))
+                                    }))
+                                    .content(
+                                        StackPanel::new().spacing(2.0).keyed_children(details),
+                                    ),
+                                Border::new()
+                                    .grid_column(1)
+                                    .padding(Thickness::new(6.0, 0.0, 0.0, 0.0))
+                                    .content(
+                                        Button::new()
+                                            .automation_name(&local_label)
+                                            .is_enabled(!self.opening)
+                                            .on_click(
+                                                context.callback(move |_| message(browse.clone())),
+                                            )
+                                            .content("Local copies…"),
+                                    ),
+                            )),
+                    )
+                }));
+                if files.limited {
+                    rows.push(KeyedView::new(
+                        "limit",
+                        TextBlock::new()
+                            .text("Use Recover VS Code copy from the file editor for other copies.")
+                            .text_wrapping(TextWrapping::Wrap),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn can_open_file(&self, ticket: &Arc<()>, path: &str) -> bool {
+        Arc::ptr_eq(&self.ticket, ticket)
+            && !self.opening
+            && self.local.is_none()
+            && self
+                .files
+                .as_ref()
+                .and_then(|result| result.as_ref().ok())
+                .is_some_and(|files| files.paths.iter().any(|(saved, _)| saved == path))
+    }
+}
+
+impl LocalCopies {
+    fn rows(
+        &self,
+        opening: bool,
+        message: impl Fn(Action) -> Message + Copy + 'static,
+        context: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
+        let ticket = self.ticket.clone();
+        let mut rows = vec![
+            KeyedView::new(
+                "back",
+                Button::new()
+                    .is_enabled(!opening)
+                    .on_click(
+                        context.callback(move |_| message(Action::BackToFiles(ticket.clone()))),
+                    )
+                    .content("Back to saved files"),
+            ),
+            KeyedView::new(
+                "remote-path",
+                TextBlock::new()
+                    .text(&self.remote)
+                    .text_wrapping(TextWrapping::Wrap),
+            ),
+        ];
+        if let Some(catalog) = &self.catalog {
+            if catalog.copies.is_empty() {
+                rows.push(KeyedView::new(
+                    "empty",
+                    TextBlock::new().text("No registered local copies are available."),
+                ));
+            }
+            for copy in &catalog.copies {
+                let path = copy.path.clone();
+                let action = Action::OpenLocal(self.ticket.clone(), path.clone());
+                let name = format!("Open local copy {} in VS Code", path.display());
+                rows.push(KeyedView::new(
+                    name.as_str(),
+                    Button::new()
+                        .automation_name(&name)
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .is_enabled(!opening)
+                        .on_click(context.callback(move |_| message(action.clone())))
+                        .content(format!("{} · Open in VS Code", copy.label)),
+                ));
+            }
+            if catalog.limited {
+                rows.push(KeyedView::new(
+                    "limit",
+                    TextBlock::new().text("Additional local copies are omitted."),
+                ));
+            }
+        }
+        rows
+    }
 }
 
 impl FileDrawer {
@@ -149,6 +271,7 @@ impl FileDrawer {
                     files: None,
                     opening: false,
                     status: String::new(),
+                    local: None,
                 });
                 let rejected = Message::Files(FileAction::RecentCopies(
                     pane,
@@ -192,23 +315,98 @@ impl FileDrawer {
                     panel.files = Some(result);
                 }
             }
+            Action::BrowseLocal(ticket, path) => {
+                let Some(panel) = self
+                    .recent_copies
+                    .as_mut()
+                    .filter(|p| p.can_open_file(&ticket, &path))
+                else {
+                    return Ok(());
+                };
+                let generation = self.generation;
+                let connection = session
+                    .ssh_connection_at(generation)
+                    .context("The SSH connection changed")?;
+                let peer = BookmarkPeer::from_connection(&connection);
+                let target = Arc::new(LocalTarget::new(&w11term::keys::data_dir()?, &peer, &path)?);
+                let ticket = Arc::new(());
+                panel.opening = true;
+                panel.status = "Finding local copies…".into();
+                panel.local = Some(LocalCopies {
+                    ticket: ticket.clone(),
+                    remote: path,
+                    target: target.clone(),
+                    catalog: None,
+                });
+                queue_local(pane, generation, ticket, context, move || {
+                    target
+                        .catalog()
+                        .map(|catalog| LocalUpdate::Listed(Arc::new(catalog)))
+                });
+            }
+            Action::BackToFiles(ticket) => {
+                if let Some(panel) = self.recent_copies.as_mut().filter(|panel| {
+                    !panel.opening
+                        && panel
+                            .local
+                            .as_ref()
+                            .is_some_and(|local| Arc::ptr_eq(&local.ticket, &ticket))
+                }) {
+                    panel.local = None;
+                    panel.status.clear();
+                }
+            }
+            Action::OpenLocal(ticket, copy) => {
+                let Some(panel) = self.recent_copies.as_mut().filter(|panel| !panel.opening) else {
+                    return Ok(());
+                };
+                let Some(local) = panel.local.as_ref().filter(|local| {
+                    Arc::ptr_eq(&local.ticket, &ticket)
+                        && local.catalog.as_ref().is_some_and(|catalog| {
+                            catalog.copies.iter().any(|entry| entry.path == copy)
+                        })
+                }) else {
+                    return Ok(());
+                };
+                let target = local.target.clone();
+                panel.opening = true;
+                panel.status = "Opening the local copy…".into();
+                queue_local(pane, self.generation, ticket, context, move || {
+                    target.reopen(copy).map(|()| LocalUpdate::Opened)
+                });
+            }
+            Action::LocalReady(ticket, result) => {
+                let Some(panel) = &mut self.recent_copies else {
+                    return Ok(());
+                };
+                let Some(local) = panel
+                    .local
+                    .as_mut()
+                    .filter(|local| Arc::ptr_eq(&local.ticket, &ticket))
+                else {
+                    return Ok(());
+                };
+                panel.opening = false;
+                match result {
+                    Ok(LocalUpdate::Listed(catalog)) => {
+                        local.catalog = Some(catalog);
+                        panel.status.clear();
+                    }
+                    Ok(LocalUpdate::Opened) => {
+                        panel.status = "Opened the local copy in VS Code.".into()
+                    }
+                    Err(error) => panel.status = error,
+                }
+            }
             Action::Open(ticket, path) => {
                 let Some(panel) = self
                     .recent_copies
                     .as_mut()
-                    .filter(|panel| Arc::ptr_eq(&panel.ticket, &ticket) && !panel.opening)
+                    .filter(|panel| panel.can_open_file(&ticket, &path))
                 else {
                     return Ok(());
                 };
-                if self.pending.is_some()
-                    || self.parsing
-                    || self.editor.is_some()
-                    || !panel
-                        .files
-                        .as_ref()
-                        .and_then(|result| result.as_ref().ok())
-                        .is_some_and(|files| files.paths.iter().any(|(saved, _)| saved == &path))
-                {
+                if self.pending.is_some() || self.parsing || self.editor.is_some() {
                     return Ok(());
                 }
                 panel.opening = true;
@@ -268,4 +466,28 @@ impl FileDrawer {
             .err()
             .unwrap_or_else(|| "Could not open the saved file in the editor".into());
     }
+}
+
+fn queue_local(
+    pane: u64,
+    generation: u64,
+    ticket: Arc<()>,
+    context: &ComponentContext<TerminalApp>,
+    work: impl FnOnce() -> Result<LocalUpdate> + Send + 'static,
+) {
+    let result = move |ticket, update| {
+        Message::Files(FileAction::RecentCopies(
+            pane,
+            generation,
+            Action::LocalReady(ticket, update),
+        ))
+    };
+    let rejected = result(
+        ticket.clone(),
+        Err("The working-copy reader is unavailable".into()),
+    );
+    context.spawn_background_with_rejection(
+        move |_| result(ticket, work().map_err(|error| format!("{error:#}"))),
+        rejected,
+    );
 }

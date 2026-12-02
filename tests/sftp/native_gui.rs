@@ -8860,6 +8860,7 @@ async fn native_sftp_vscode_recovers_working_copy_and_uploads_only_the_reviewed_
         unreachable!()
     };
     fs::write(remote.path().join("posix-rename-version"), "1").unwrap();
+    fs::write(remote.path().join("transfer-trace"), "").unwrap();
     let parent = remote.path().join("shell directory");
     fs::create_dir_all(&parent).unwrap();
     let remote_path = parent.join("deploy [雪].sh");

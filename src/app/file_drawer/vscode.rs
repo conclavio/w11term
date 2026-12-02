@@ -170,6 +170,7 @@ pub(super) struct CopyEntry {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum CopyAction {
+    Local,
     Review,
     Merge,
     Manual,
@@ -187,7 +188,7 @@ impl CopyEntry {
             },
         );
         let size = w11term::diagnostic_text::bytes(meta.len());
-        let label = if action == CopyAction::Review {
+        let label = if matches!(action, CopyAction::Local | CopyAction::Review) {
             format!("{time} · {size}")
         } else {
             format!("{time} · {size} · Remote file changed")
@@ -305,53 +306,12 @@ impl Recovery {
     }
 
     pub(super) fn catalog(&self) -> Result<Catalog> {
-        let meta = match fs::symlink_metadata(&self.directory) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Catalog::default()),
-            Err(error) => return Err(error).context("Reading the local working-copy directory"),
-        };
-        ensure!(
-            meta.is_dir() && !reparse_point(&meta),
-            "The local editor working directory must be a regular directory"
-        );
-        let mut catalog = Catalog::default();
-        for (index, entry) in fs::read_dir(&self.directory)?.enumerate() {
-            if index == COPY_SCAN_LIMIT {
-                catalog.limited = true;
-                break;
-            }
-            let Ok(entry) = entry else { continue };
-            let draft = entry.path();
-            let Ok(record) = self.registered_record(&draft) else {
-                continue;
-            };
-            let path = draft.join(WORK_DIRECTORY).join(&record.filename);
-            if let Ok(meta) = fs::symlink_metadata(&path)
-                && meta.is_file()
-                && !reparse_point(&meta)
-            {
-                let action = if record.original_sha256 == self.record.original_sha256 {
-                    CopyAction::Review
-                } else if fs::symlink_metadata(draft.join(ORIGINAL_FILE))
-                    .is_ok_and(|meta| meta.is_file() && !reparse_point(&meta))
-                {
-                    CopyAction::Merge
-                } else {
-                    CopyAction::Manual
-                };
-                catalog
-                    .copies
-                    .push(CopyEntry::from_metadata(path, &meta, action));
-            }
-        }
-        catalog.copies.sort_unstable_by(|a, b| {
-            b.modified
-                .cmp(&a.modified)
-                .then_with(|| a.path.cmp(&b.path))
-        });
-        catalog.limited |= catalog.copies.len() > COPY_DISPLAY_LIMIT;
-        catalog.copies.truncate(COPY_DISPLAY_LIMIT);
-        Ok(catalog)
+        catalog(
+            &self.directory,
+            &self.record.target_sha256,
+            &self.record.filename,
+            Some(&self.record.original_sha256),
+        )
     }
 
     fn read(&self, path: &Path) -> Result<MergeCandidate> {
@@ -394,6 +354,63 @@ impl Recovery {
     fn registered_record(&self, draft: &Path) -> Result<RecoveryRecord> {
         registered_record(draft, &self.record.target_sha256, &self.record.filename)
     }
+}
+
+fn catalog(
+    directory: &Path,
+    target: &str,
+    filename: &str,
+    current_hash: Option<&str>,
+) -> Result<Catalog> {
+    let meta = match fs::symlink_metadata(directory) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Catalog::default()),
+        Err(error) => return Err(error).context("Reading the local working-copy directory"),
+    };
+    ensure!(
+        meta.is_dir() && !reparse_point(&meta),
+        "The local editor working directory must be a regular directory"
+    );
+    let mut catalog = Catalog::default();
+    for (index, entry) in fs::read_dir(directory)?.enumerate() {
+        if index == COPY_SCAN_LIMIT {
+            catalog.limited = true;
+            break;
+        }
+        let Ok(entry) = entry else { continue };
+        let draft = entry.path();
+        let Ok(record) = registered_record(&draft, target, filename) else {
+            continue;
+        };
+        let path = draft.join(WORK_DIRECTORY).join(&record.filename);
+        if let Ok(meta) = fs::symlink_metadata(&path)
+            && meta.is_file()
+            && !reparse_point(&meta)
+        {
+            let action = match current_hash {
+                None => CopyAction::Local,
+                Some(hash) if hash == record.original_sha256 => CopyAction::Review,
+                Some(_)
+                    if fs::symlink_metadata(draft.join(ORIGINAL_FILE))
+                        .is_ok_and(|meta| meta.is_file() && !reparse_point(&meta)) =>
+                {
+                    CopyAction::Merge
+                }
+                Some(_) => CopyAction::Manual,
+            };
+            catalog
+                .copies
+                .push(CopyEntry::from_metadata(path, &meta, action));
+        }
+    }
+    catalog.copies.sort_unstable_by(|a, b| {
+        b.modified
+            .cmp(&a.modified)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    catalog.limited |= catalog.copies.len() > COPY_DISPLAY_LIMIT;
+    catalog.copies.truncate(COPY_DISPLAY_LIMIT);
+    Ok(catalog)
 }
 
 fn registered_record(draft: &Path, target: &str, filename: &str) -> Result<RecoveryRecord> {
